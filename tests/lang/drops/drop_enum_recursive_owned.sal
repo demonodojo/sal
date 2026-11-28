@@ -1,0 +1,33 @@
+# exit: 35
+# A recursive fn whose enum comes from another fn that builds it (`innermost(&base)` / `tc(e)`)
+# hands the caller a box it owns and frees, every iteration.
+enum Ex
+    XIdent(String)
+    XField(Ex, String)
+    XCall(String, Int)
+
+fn tc(e: &Ex) -> Ex ! alloc
+    e.clone()
+
+fn innermost(e: &Ex) -> Ex ! alloc
+    match e
+        XField(base, field) => innermost(&base)
+        _ => tc(e)
+
+fn visit(e: &Ex) -> Int ! alloc
+    match e
+        XCall(n, k) => k
+        _ => 0
+
+fn field(base: &Ex) -> Int ! alloc
+    inner = innermost(base)
+    visit(&inner)
+
+fn main() -> Int ! alloc
+    a = XField(XCall(d"f", 7), d"x")
+    n = 0
+    i = 0
+    while i < 5
+        n = n + field(&a)
+        i = i + 1
+    n

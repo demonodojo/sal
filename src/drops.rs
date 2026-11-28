@@ -50,6 +50,11 @@ thread_local! {
     /// User fns whose enum result is built by the fn on every path: the caller owns the box.
     /// A fn that hands back a borrowed enum (a reference parameter or its field) is not one.
     static FRESH_ENUM_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// The fns `fresh_enum_return_fns` still holds while it reads the bodies.
+    static FRESH_ENUM_SEED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// Whether a call to a fn that builds its enum builds one too (`fresh_enum_return_fns`). Off
+    /// while the compiler builds `selfhost/`, whose sources release those results by hand.
+    static ENUM_CALLS_FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// User fns that return a by-value parameter (`fn same[T](x: T) -> T`) -> the indices of
     /// those parameters. Given a fresh temporary, the result is that same fresh temporary.
     static PASSTHRU_FNS: std::cell::RefCell<HashMap<String, Vec<usize>>> = std::cell::RefCell::new(HashMap::new());
@@ -160,7 +165,7 @@ fn is_enum_type(name: &str) -> bool {
 }
 
 /// Every return of the fn (and its tail) builds the enum: a variant constructor, a bare
-/// unit variant or a `clone`, possibly under a `match` / `if`. Such a fn hands the caller a fresh box;
+/// unit variant, a `clone` or a call to another such fn, possibly under a `match` / `if`. Such a fn hands the caller a fresh box;
 /// one that returns a borrowed enum (a reference parameter, a field read, a local) does not.
 fn fresh_enum_return_fns(
     prog: &Program,
@@ -171,18 +176,26 @@ fn fresh_enum_return_fns(
         .values()
         .flat_map(|e| e.variants.iter().filter(|v| !v.fields.is_empty()).map(|v| v.name.clone()))
         .collect();
-    let mut out = HashSet::new();
     let own = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None });
-    for f in own.chain(callees.iter().copied()) {
-        let Type::Named { name: ret, .. } = &f.ret else {
-            continue;
-        };
-        if !enums.contains_key(ret) || !enum_block_fresh(&f.body, &has_fields) {
-            continue;
+    let fns: Vec<&FnDef> = own
+        .chain(callees.iter().copied())
+        .filter(|f| matches!(&f.ret, Type::Named { name, .. } if enums.contains_key(name)))
+        .collect();
+    // Greatest fixpoint, as `owned_return_fns`: every fn that returns an enum starts in and is
+    // dropped when some path hands out a box it did not build; a call to a fn still in builds
+    // one (`innermost(&base)` of a recursive fn). A name stays when some fn with it passes.
+    let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
+    loop {
+        FRESH_ENUM_SEED.with(|s| *s.borrow_mut() = set.clone());
+        let next: HashSet<String> =
+            fns.iter().filter(|f| set.contains(&f.name) && enum_block_fresh(&f.body, &has_fields)).map(|f| f.name.clone()).collect();
+        if next == set {
+            break;
         }
-        out.insert(f.name.clone());
+        set = next;
     }
-    out
+    FRESH_ENUM_SEED.with(|s| s.borrow_mut().clear());
+    set
 }
 
 /// The body only `return`s (and ends in) a fresh enum construction.
@@ -199,7 +212,8 @@ fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>) -> bool {
     match e {
         // `x.clone()` (`enum_copy` by now) is a new box the caller owns (SPEC «Memoria»).
         Expr::Call { func, .. } => {
-            matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields.contains(name) || name == "enum_copy")
+            matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields.contains(name) || name == "enum_copy"
+                || (ENUM_CALLS_FRESH.with(|c| c.get()) && FRESH_ENUM_SEED.with(|s| s.borrow().contains(name))))
         }
         Expr::Ident { name, .. } => has_fields.get(name).is_none() && VARIANT_CTORS.with(|c| c.borrow().contains(name)),
         Expr::Match { arms, .. } => arms.iter().all(|a| enum_expr_fresh(&a.body, has_fields)),
@@ -4304,4 +4318,12 @@ impl BinderScan<'_> {
 /// `dict_get(..)` / `chan_recv(..)`: a fresh `Option` box.
 fn is_recv_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_get" || name == "chan_recv"))
+}
+
+/// Run `f` with calls to fresh-enum fns counted as fresh or not (see `ENUM_CALLS_FRESH`).
+pub fn with_enum_calls_fresh<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    let prev = ENUM_CALLS_FRESH.with(|c| c.replace(enabled));
+    let out = f();
+    ENUM_CALLS_FRESH.with(|c| c.set(prev));
+    out
 }

@@ -3,6 +3,7 @@ name = "sal"
 version = "0.7.1"
 edition = "2021"
 description = "Bootstrap compiler for the sal language"
+default-run = "sal"
 
 [[bin]]
 name = "sal"

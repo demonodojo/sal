@@ -778,20 +778,60 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
             # A tensor returned by value is the caller's (`user_call_kind` in src/drops.rs).
             map_put(m, str_own(&("rett:" + f.name)), 1)
         k = dr_ret_kind(m, &f.ret)
-        if k == 0
-            0
-        elsif k == 5 && dr_enum_block_fresh(m, &f.body) == 0
-            # A fn that returns a borrowed enum (a reference parameter or its field) hands the
-            # caller an alias: it is not released.
-            0
-        else
-            _t = if k == 5
-                map_put(m, str_own(&("tryk:" + f.name)), dr_try_payload_kind(m, &f.ret))
-                map_put(m, str_own(&("retak:" + f.name)), dr_tk_args_packed(m, &f.ret, 0, 1, 0))
-            else
-                0
+        if k == 5
+            # Decided by `enum_fresh_fix` once every fn of the graph is a candidate (`efr:`).
+            map_put(m, str_own(&("efr:" + f.name)), 1)
+        elsif k != 0
             map_put(m, str_own(&("retk:" + f.name)), k)
         ret_kinds_put(m, fns, i + 1, n)
+
+# The fns that build the enum they return on every path: the greatest fixed point of
+# `fresh_enum_return_fns` in src/drops.rs. Every candidate (`efr:`) starts in and is dropped when
+# some path hands out a box it did not build; a call to a fn still in builds one. A name stays
+# when some fn with it passes. A fn that returns a borrowed enum (a reference parameter or its
+# field) hands the caller an alias and is not released.
+fn enum_fresh_fix(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
+    ok = map_new()
+    enum_fresh_ok(m, ok, own, 0, own.len())
+    enum_fresh_ok(m, ok, others, 0, others.len())
+    dropped = enum_fresh_drop(m, ok, own, 0, own.len()) + enum_fresh_drop(m, ok, others, 0, others.len())
+    if dropped > 0
+        enum_fresh_fix(m, own, others)
+    else
+        enum_fresh_put(m, own, 0, own.len()) + enum_fresh_put(m, others, 0, others.len())
+
+fn enum_fresh_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        if map_get(m, str_own(&("efr:" + f.name))) == 1 && dr_enum_block_fresh(m, &f.body) == 1
+            map_put(ok, str_own(&f.name), 1)
+        enum_fresh_ok(m, ok, fns, i + 1, n)
+
+fn enum_fresh_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        here = if map_get(m, str_own(&("efr:" + f.name))) == 1 && map_get(ok, str_own(&f.name)) == 0
+            map_put(m, str_own(&("efr:" + f.name)), 0)
+            1
+        else
+            0
+        here + enum_fresh_drop(m, ok, fns, i + 1, n)
+
+# `retk:` 5 with the release of the payload of `try f()` (`tryk:`) and of the type arguments (`retak:`).
+fn enum_fresh_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        if map_get(m, str_own(&("efr:" + f.name))) == 1
+            map_put(m, str_own(&("tryk:" + f.name)), dr_try_payload_kind(m, &f.ret))
+            map_put(m, str_own(&("retak:" + f.name)), dr_tk_args_packed(m, &f.ret, 0, 1, 0))
+            map_put(m, str_own(&("retk:" + f.name)), 5)
+        enum_fresh_put(m, fns, i + 1, n)
 
 # How the payload `try f()` moves out of the `Option`/`Result` that `f` returns is released
 # (`try_payload_kind` in src/drops.rs): 1 a `String`, else as `dr_ret_kind`; 0 for a reference.
@@ -849,12 +889,20 @@ fn dr_enum_stmts_fresh(m: Int, stmts: &List[TStmt], i: Int, n: Int) -> Int ! all
 fn dr_enum_expr_fresh(m: Int, e: &Expr) -> Int ! alloc
     match e
         # `x.clone()` (`enum_copy` by now) is a new box the caller owns.
-        XCall(name, args, targs, xp) => dr_enum_variant_has_fields(m, &name) + name.eq("enum_copy")
+        # A call to a fn still among the fresh candidates (`efr:`) builds one too.
+        XCall(name, args, targs, xp) => dr_enum_variant_has_fields(m, &name) + name.eq("enum_copy") + dr_enum_call_fresh(m, &name) > 0
         XIdent(nm) => dr_enum_variant_unit(m, &nm)
         XMatch(scrut, arms) => dr_enum_arms_fresh(m, &arms, 0, arms.len())
         XIf(cond, then_b, else_b, has_else, elsifs) => dr_enum_if_fresh(m, &then_b, &else_b, has_else, &elsifs)
         XBlock(b) => dr_enum_block_fresh(m, &b)
         _ => 0
+
+# A call to a fn still among the fresh candidates, unless `efr_nocall` (building `selfhost/`).
+fn dr_enum_call_fresh(m: Int, name: &String) -> Int ! alloc
+    if map_get(m, str_own(&"efr_nocall")) == 1
+        0
+    else
+        map_get(m, str_own(&("efr:" + name))) == 1
 
 fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n

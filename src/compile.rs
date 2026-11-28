@@ -346,8 +346,11 @@ fn compile_single_module(
 
     let is_selfhost = module_path.components().any(|c| c.as_os_str() == "selfhost");
     // Selfhost AST shares enum/list boxes; Rust field-overwrite drops would free them twice.
+    // Its sources also release by hand the enum a fn returns from another such fn.
     let mut ir = crate::ir::with_field_overwrite_drops(!is_selfhost, || {
-        lower_program_with_callables_env(program, callables, strings_env.clone(), callees)
+        crate::drops::with_enum_calls_fresh(!is_selfhost, || {
+            lower_program_with_callables_env(program, callables, strings_env.clone(), callees)
+        })
     });
     let box_shell = !is_selfhost;
     fuse_module_opts(&mut ir, box_shell);
