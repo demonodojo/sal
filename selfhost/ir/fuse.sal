@@ -3697,7 +3697,7 @@ fn drop_glue_call(cx: &mut Cx, sname: &String, base: Int) -> Int ! alloc
     ir_push(cx, ir_call(0, str_own(&("drop." + sname)), args, 0))
 
 fn fn_modes_of(md: Int, name: &String) -> Int ! alloc
-    ms = map_get(md, str_own(name))
+    ms = map_get_str(md, name)
     if ms == 0
         vec_new()
     else
@@ -3708,7 +3708,7 @@ fn params_inferred(md: Int, f: &TFn) -> List[TParam] ! alloc
     params_inferred_named(md, &f.name, &f.params)
 
 fn params_inferred_named(md: Int, name: &String, params: &List[TParam]) -> List[TParam] ! alloc
-    ms = map_get(md, str_own(&("inferred:" + name)))
+    ms = map_get_str(md, &("inferred:" + name))
     out = List.new[TParam]()
     params_inferred_go(params, ms, 0, params.len(), &mut out)
     out
@@ -4171,9 +4171,11 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     enum_fresh_fix(vec_get(denv, 0), &tp.fns, seen)
     any_ret_kinds_put(vec_get(denv, 0), &tp.protocols)
     # The callees of other modules too (`value_kind` of std/reflect/reflect.sal), as `owned_return_fns`.
-    owned_fns_fix(vec_get(denv, 0), &tp.fns, seen)
     passthru_put(vec_get(denv, 0), &tp.fns, 0, tp.fns.len())
     passthru_close(vec_get(denv, 0), &tp.fns)
+    passthru_put_others(vec_get(denv, 0), &tp.fns, seen)
+    # After `pass:`: a fn whose result is `trim_go(s.dup())` owns it.
+    owned_fns_fix(vec_get(denv, 0), &tp.fns, seen)
     cons = dr_cons_list(&tp.fns)
     ro = dr_read_only_t(tp, vec_get(denv, 0), &cons, seen)
     modes = map_new()
@@ -4299,7 +4301,7 @@ fn callee_modes_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         0
     else
         f = fns.get(i)
-        if map_get(m, str_own(&f.name)) == 0
+        if map_get_str(m, &f.name) == 0
             own = vec_new()
             callee_modes_vec(own, &f.params, 0, f.params.len())
             map_put(m, str_own(&f.name), own)
@@ -4533,9 +4535,9 @@ fn ret_desc_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         0
     else
         f = list_get(fns, i)
-        drop = map_get(m, str_own(&("dropkind:" + trim_spaces(f.ret.clone()))))
+        drop = map_get_str(m, &("dropkind:" + trim_spaces(f.ret.clone())))
         map_put(m, str_own(&("dropfn:" + f.name)), drop)
-        h = map_get(m, str_own(&("desc:" + trim_spaces(f.ret.clone()))))
+        h = map_get_str(m, &("desc:" + trim_spaces(f.ret.clone())))
         if h == 0
             ret_desc_keys(m, fns, i + 1, n)
         else

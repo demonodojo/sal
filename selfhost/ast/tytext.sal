@@ -193,3 +193,8 @@ fn ty_nominal(t: &String) -> String ! alloc
 fn str_own(s: &String) -> Int ! alloc
     owned = s.dup()
     (&owned).to_int()
+
+# A lookup borrows its key (`sal_map_get` only compares it): no handle is made, so the caller
+# releases the `String` it built for the key.
+fn map_get_str(m: Int, key: &String) -> Int ! alloc
+    map_get(m, key.to_int())

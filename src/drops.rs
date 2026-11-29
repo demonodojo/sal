@@ -998,7 +998,6 @@ pub fn insert_drops(
         .collect();
     USER_FNS.with(|f| *f.borrow_mut() = user_fns);
     FRESH_ENUM_FNS.with(|f| *f.borrow_mut() = fresh_enum_return_fns(prog, callees, enums));
-    OWNED_FNS.with(|f| *f.borrow_mut() = owned_return_fns(prog, callees, &variants, &defs));
     PASSTHRU_CALLS.with(|c| c.borrow_mut().clear());
     PASSTHRU_FNS.with(|m| {
         let mut out = crate::ir::returns_param_map(prog);
@@ -1007,9 +1006,28 @@ pub fn insert_drops(
                 idx.retain(|&i| f.params.get(i).is_some_and(|p| !matches!(p.ty, Type::Ref { .. })));
             }
         }
+        // The callees of other modules too (`ty_trim_go` of selfhost/ast/tshape.sal): a name that
+        // this module does not define and only one callee has.
+        let local: HashSet<&str> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.name.as_str()) } else { None }).collect();
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for f in callees {
+            *seen.entry(f.name.as_str()).or_default() += 1;
+        }
+        let others: Vec<&FnDef> = callees
+            .iter()
+            .copied()
+            .filter(|f| !local.contains(f.name.as_str()) && seen[f.name.as_str()] == 1)
+            .collect();
+        for (name, mut idx) in crate::ir::returns_param_map_fns(&others) {
+            let f = others.iter().find(|f| f.name == name).unwrap();
+            idx.retain(|&i| f.params.get(i).is_some_and(|p| !matches!(p.ty, Type::Ref { .. })));
+            out.entry(name).or_insert(idx);
+        }
         out.retain(|_, v| !v.is_empty());
         *m.borrow_mut() = out;
     });
+    // After `PASSTHRU_FNS`: a fn whose result is `trim_go(s.dup())` owns it.
+    OWNED_FNS.with(|f| *f.borrow_mut() = owned_return_fns(prog, callees, &variants, &defs));
     REF_PARAMS.with(|r| {
         *r.borrow_mut() = prog
             .items
@@ -1308,7 +1326,8 @@ fn fresh_builtin(e: &Expr) -> bool {
 /// A `String` the caller owns: a fresh builtin, a fresh local, or a field read of a parameter
 /// (`return n.name` after `take`).
 fn owned_string_return(e: &Expr, params: &HashSet<String>, fresh_locals: &HashSet<String>) -> bool {
-    if owned_fresh(e) || is_any_string_call(e) {
+    // `trim_go(s.dup())` of a fn that returns its by-value parameter: the fresh argument.
+    if owned_fresh(e) || is_any_string_call(e) || is_passthru_fresh(e) {
         return true;
     }
     if matches!(e, Expr::Ident { name, .. } if fresh_locals.contains(name)) {

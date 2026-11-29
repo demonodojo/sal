@@ -1885,9 +1885,14 @@ fn lower_fn(
 /// branch, or a tail that is `p`). The caller must not release that result: it is the
 /// argument it already owns.
 pub(crate) fn returns_param_map(prog: &Program) -> HashMap<String, Vec<usize>> {
+    let fns: Vec<&FnDef> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None }).collect();
+    returns_param_map_fns(&fns)
+}
+
+/// `returns_param_map` over a list of fns (a module's, or the callees it imports).
+pub(crate) fn returns_param_map_fns(fns: &[&FnDef]) -> HashMap<String, Vec<usize>> {
     let mut m = HashMap::new();
-    for item in &prog.items {
-        let Item::Fn(f) = item else { continue };
+    for f in fns {
         let idx: Vec<usize> = f
             .params
             .iter()
@@ -1902,8 +1907,7 @@ pub(crate) fn returns_param_map(prog: &Program) -> HashMap<String, Vec<usize>> {
     // A tail that hands the parameter to a fn that returns it (`id(id(x))`) returns it too.
     loop {
         let mut grew = false;
-        for item in &prog.items {
-            let Item::Fn(f) = item else { continue };
+        for f in fns {
             let Some(tail) = f.body.tail.as_deref() else { continue };
             for (i, p) in f.params.iter().enumerate() {
                 if m.get(&f.name).is_some_and(|idx: &Vec<usize>| idx.contains(&i)) {

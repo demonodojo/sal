@@ -1,0 +1,15 @@
+# exit: 9
+# A fn whose result is `f(fresh)` of a fn that returns its by-value parameter owns that result,
+# also when both fns live in another module: the caller releases the `String` it reads.
+import "mods/texto.sal"
+
+fn same(t: &String, name: &String) -> Int ! alloc
+    after_first(t).eq(name)
+
+fn main() -> Int ! alloc
+    n = 0
+    i = 0
+    while i < 4
+        n = n + same(&"&Int  ", &"Int") + same(&"", &"Unknown")
+        i = i + 1
+    n + after_first(&"xab ").len() - 1

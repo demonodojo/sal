@@ -21,3 +21,18 @@ fn digits(n: Int) -> String ! alloc
 
 fn digit(v: Int) -> String ! alloc
     String.from_char(48 + v)
+
+# Strips the trailing spaces: hands back the `String` it was given, or a slice of it.
+fn trim_end(s: String) -> String ! alloc
+    n = s.len()
+    if n > 0 && s.char(n - 1) == 32
+        trim_end(s.slice(0, n - 1))
+    else
+        s
+
+# The text after the first character, without trailing spaces: a fresh copy given to `trim_end`.
+fn after_first(t: &String) -> String ! alloc
+    if t.len() == 0
+        "Unknown"
+    else
+        trim_end(t.slice(1, t.len()))

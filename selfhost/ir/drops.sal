@@ -354,7 +354,7 @@ fn dx_copy_elem_args(targs: &String) -> Int ! alloc
 fn dx_list_glue(c: &DC, targs: &String) -> Int ! alloc
     if targs.len() == 0
         0
-    elsif map_get(c.variants, str_own(&("glue:" + trim_spaces(targs.dup())))) == 0
+    elsif map_get_str(c.variants, &("glue:" + trim_spaces(targs.dup()))) == 0
         0
     else
         1
@@ -393,9 +393,9 @@ fn dx_val_owned(v: &String, variants: Int) -> Int ! alloc
     t = trim_spaces(v.dup())
     if dr_tm(&t, &"String") == 1
         1
-    elsif map_get(variants, str_own(&("enum:" + t))) != 0
+    elsif map_get_str(variants, &("enum:" + t)) != 0
         1
-    elsif map_get(variants, str_own(&("desc:" + t))) != 0
+    elsif map_get_str(variants, &("desc:" + t)) != 0
         1
     else
         0
@@ -427,7 +427,7 @@ fn dx_list_owns(targs: &String) -> Int ! alloc
         dr_tm(targs, &"String")
 
 fn dr_flat_rec(c: &DC, name: &String) -> Int ! alloc
-    map_get(c.variants, str_own(&("struct:" + name)))
+    map_get_str(c.variants, &("struct:" + name))
 
 # `list_push`, a struct ctor, … take the whole box; a user fn only scalarizes the fields.
 fn dr_transfers_box(c: &DC, name: &String) -> Int ! alloc
@@ -484,7 +484,7 @@ fn dx_field_fresh(c: &DC, code: Int, a: &Expr) -> Int ! alloc
 
 # Whether variant `name` has fields.
 fn dr_variant_has_fields(c: &DC, name: &String) -> Int ! alloc
-    rec = map_get(c.variants, str_own(name))
+    rec = map_get_str(c.variants, name)
     if rec == 0
         0
     elsif vec_get(rec, 0) == 1
@@ -495,7 +495,7 @@ fn dr_variant_has_fields(c: &DC, name: &String) -> Int ! alloc
 # User fns whose `String` result the caller owns (`owned_return_fns` in src/drops.rs): the
 # variant map holds `ownfn:<name>` for each of them.
 fn dr_owned_name(vm: Int, name: &String) -> Int ! alloc
-    if map_get(vm, str_own(&("ownfn:" + name))) == 1
+    if map_get_str(vm, &("ownfn:" + name)) == 1
         1
     else
         0
@@ -545,7 +545,7 @@ fn owned_fns_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! all
         0
     else
         f = fns.get(i)
-        here = if dr_owned_name(m, &f.name) == 1 && map_get(ok, str_own(&f.name)) == 0
+        here = if dr_owned_name(m, &f.name) == 1 && map_get_str(ok, &f.name) == 0
             map_put(m, str_own(&("ownfn:" + f.name)), 0)
             1
         else
@@ -561,6 +561,55 @@ fn passthru_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         f = fns.get(i)
         passthru_params(m, &f, 0, f.params.len())
         passthru_put(m, fns, i + 1, n)
+
+# The callees of other modules (`seen`) too: a name the module (`own`) does not define and only
+# one callee has (`PASSTHRU_FNS` in src/drops.rs).
+fn passthru_put_others(m: Int, own: &List[TFn], seen: &List[TFn]) -> Int ! alloc
+    passthru_others_go(m, own, seen, 0, seen.len())
+    passthru_close_others(m, own, seen)
+
+fn passthru_others_go(m: Int, own: &List[TFn], seen: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = seen.get(i)
+        if passthru_other(own, seen, &f.name) == 1
+            passthru_params(m, &f, 0, f.params.len())
+        passthru_others_go(m, own, seen, i + 1, n)
+
+fn passthru_close_others(m: Int, own: &List[TFn], seen: &List[TFn]) -> Int ! alloc
+    if passthru_close_others_go(m, own, seen, 0, seen.len(), 0) == 1
+        passthru_close_others(m, own, seen)
+    else
+        0
+
+fn passthru_close_others_go(m: Int, own: &List[TFn], seen: &List[TFn], i: Int, n: Int, grew: Int) -> Int ! alloc
+    if i >= n
+        grew
+    else
+        f = seen.get(i)
+        g2 = if passthru_other(own, seen, &f.name) == 1
+            passthru_close_params(m, &f, 0, f.params.len(), grew)
+        else
+            grew
+        passthru_close_others_go(m, own, seen, i + 1, n, g2)
+
+fn passthru_other(own: &List[TFn], seen: &List[TFn], name: &String) -> Int ! alloc
+    if passthru_name_count(own, name, 0, own.len()) == 0 && passthru_name_count(seen, name, 0, seen.len()) == 1
+        1
+    else
+        0
+
+fn passthru_name_count(fns: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        here = if f.name.eq(name) == 1
+            1
+        else
+            0
+        here + passthru_name_count(fns, name, i + 1, n)
 
 # A tail that hands the parameter to a fn that returns it (`id(id(x))`) returns it too: repeat
 # until nothing is added (the loop of `returns_param_map`). `rp:<fn>:<i>` is the unfiltered
@@ -585,7 +634,7 @@ fn passthru_close_params(m: Int, f: &TFn, j: Int, n: Int, grew: Int) -> Int ! al
     else
         p = f.params.get(j)
         suffix = f.name + ":" + j.to_str()
-        if map_get(m, str_own(&("rp:" + suffix))) == 0 && tail_call_passes(m, &"rp:", &f.body.tail, &p.name) == 1
+        if map_get_str(m, &("rp:" + suffix)) == 0 && tail_call_passes(m, &"rp:", &f.body.tail, &p.name) == 1
             map_put(m, str_own(&("rp:" + suffix)), 1)
             if dr_ty_is_ref(&p.ty) == 0
                 map_put(m, str_own(&("pass:" + suffix)), 1)
@@ -603,7 +652,7 @@ fn tail_call_passes(m: Int, prefix: &String, e: &Expr, name: &String) -> Int ! a
 fn tail_call_arg(m: Int, prefix: &String, g: &String, args: &List[Expr], name: &String, i: Int) -> Int ! alloc
     if i >= args.len()
         0
-    elsif map_get(m, str_own(&(prefix + g + ":" + i.to_str()))) == 1 && tail_arg_passes(m, prefix, &args.get(i), name) == 1
+    elsif map_get_str(m, &(prefix + g + ":" + i.to_str())) == 1 && tail_arg_passes(m, prefix, &args.get(i), name) == 1
         1
     else
         tail_call_arg(m, prefix, g, args, name, i + 1)
@@ -673,14 +722,14 @@ fn dx_passthru_call(vm: Int, name: &String, args: &List[Expr], xp: Int) -> Int !
     if dx_passthru_arg(vm, name, args, 0, args.len()) == 1
         1
     elsif xp > 0
-        map_get(vm, str_own(&("ptc:" + xp.to_str())))
+        map_get_str(vm, &("ptc:" + xp.to_str()))
     else
         0
 
 fn dx_passthru_arg(vm: Int, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif map_get(vm, str_own(&("pass:" + name + ":" + i.to_str()))) == 1 && dx_is_fresh_temp_v(vm, &args.get(i)) == 1
+    elsif map_get_str(vm, &("pass:" + name + ":" + i.to_str())) == 1 && dx_is_fresh_temp_v(vm, &args.get(i)) == 1
         1
     else
         dx_passthru_arg(vm, name, args, i + 1, n)
@@ -734,7 +783,7 @@ fn note_passthru_call(vm: Int, name: &String, args: &List[Expr], xp: Int, fresh:
 fn note_passthru_hit(vm: Int, name: &String, args: &List[Expr], fresh: &List[String], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif map_get(vm, str_own(&("pass:" + name + ":" + i.to_str()))) == 1 && note_passthru_fresh_arg(&args.get(i), fresh) == 1
+    elsif map_get_str(vm, &("pass:" + name + ":" + i.to_str())) == 1 && note_passthru_fresh_arg(&args.get(i), fresh) == 1
         1
     else
         note_passthru_hit(vm, name, args, fresh, i + 1, n)
@@ -772,7 +821,7 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         rt = trim_type_piece(&f.ret)
         if ty_is_string(&f.ret) == 1
             map_put(m, str_own(&("retstr:" + f.name)), 1)
-        if map_get(m, str_own(&("sname:" + rt))) == 1
+        if map_get_str(m, &("sname:" + rt)) == 1
             map_put(m, str_own(&("rets:" + f.name)), str_own(&rt))
         if ty_base(&rt).eq("Tensor") == 1
             # A tensor returned by value is the caller's (`user_call_kind` in src/drops.rs).
@@ -805,7 +854,7 @@ fn enum_fresh_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! allo
         0
     else
         f = fns.get(i)
-        if map_get(m, str_own(&("efr:" + f.name))) == 1 && dr_enum_block_fresh(m, &f.body) == 1
+        if map_get_str(m, &("efr:" + f.name)) == 1 && dr_enum_block_fresh(m, &f.body) == 1
             map_put(ok, str_own(&f.name), 1)
         enum_fresh_ok(m, ok, fns, i + 1, n)
 
@@ -814,7 +863,7 @@ fn enum_fresh_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! al
         0
     else
         f = fns.get(i)
-        here = if map_get(m, str_own(&("efr:" + f.name))) == 1 && map_get(ok, str_own(&f.name)) == 0
+        here = if map_get_str(m, &("efr:" + f.name)) == 1 && map_get_str(ok, &f.name) == 0
             map_put(m, str_own(&("efr:" + f.name)), 0)
             1
         else
@@ -827,7 +876,7 @@ fn enum_fresh_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         0
     else
         f = fns.get(i)
-        if map_get(m, str_own(&("efr:" + f.name))) == 1
+        if map_get_str(m, &("efr:" + f.name)) == 1
             map_put(m, str_own(&("tryk:" + f.name)), dr_try_payload_kind(m, &f.ret))
             map_put(m, str_own(&("retak:" + f.name)), dr_tk_args_packed(m, &f.ret, 0, 1, 0))
             map_put(m, str_own(&("retk:" + f.name)), 5)
@@ -856,7 +905,7 @@ fn dr_ret_kind(m: Int, ret: &String) -> Int ! alloc
         2
     elsif t.eq("Dict") == 1
         4
-    elsif map_get(m, str_own(&("enum:" + t))) != 0
+    elsif map_get_str(m, &("enum:" + t)) != 0
         # A user fn returning an enum hands the caller a box (a unit tag is released alike).
         5
     else
@@ -899,7 +948,7 @@ fn dr_enum_expr_fresh(m: Int, e: &Expr) -> Int ! alloc
 
 # A call to a fn still among the fresh candidates.
 fn dr_enum_call_fresh(m: Int, name: &String) -> Int ! alloc
-    map_get(m, str_own(&("efr:" + name))) == 1
+    map_get_str(m, &("efr:" + name)) == 1
 
 fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -933,13 +982,13 @@ fn dr_enum_elsifs_fresh(m: Int, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! 
 
 # Variant lookups over the whole module graph (`gv:` keys, see `variant_map_t` in fuse.sal).
 fn dr_enum_variant_has_fields(m: Int, name: &String) -> Int ! alloc
-    if map_get(m, str_own(&("gv:" + name))) == 1
+    if map_get_str(m, &("gv:" + name)) == 1
         1
     else
         0
 
 fn dr_enum_variant_unit(m: Int, name: &String) -> Int ! alloc
-    if map_get(m, str_own(&("gv:" + name))) == 2
+    if map_get_str(m, &("gv:" + name)) == 2
         1
     else
         0
@@ -1181,10 +1230,19 @@ fn owned_return_ok(vm: Int, v: &Expr, locals: &List[String], params: &List[TPara
         XMatch(scrut, arms) => owned_arms_ok(vm, &arms, 0, arms.len(), locals, params)
         _ => if owned_fresh_value(vm, v) == 1
             1
+        elsif owned_passthru_fresh(vm, v) == 1
+            1
         elsif owned_param_string_field(v, params) == 1
             1
         else
             owned_local(v, locals)
+
+# `trim_go(s.dup())` of a fn that returns its by-value parameter: the fresh argument
+# (`is_passthru_fresh` under `owned_string_return` in src/drops.rs).
+fn owned_passthru_fresh(vm: Int, e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dx_passthru_arg(vm, &name, &args, 0, args.len())
+        _ => 0
 
 # Every branch hands out an owned String (`owned_string_expr` in src/drops.rs); an `if` needs
 # its `else`.
@@ -1319,7 +1377,7 @@ fn owned_ret_str_leaf(vm: Int, e: &Expr) -> Int ! alloc
 
 fn owned_ret_str_call(vm: Int, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => map_get(vm, str_own(&("retstr:" + name))) == 1
+        XCall(name, args, targs, xp) => map_get_str(vm, &("retstr:" + name)) == 1
         _ => 0
 
 fn owned_user_call(vm: Int, e: &Expr) -> Int ! alloc
@@ -1392,7 +1450,7 @@ fn dr_arm_fresh_kind(c: &DC, a: &TArm) -> Int ! alloc
 # `try f()` on the box a user fn builds: the payload's release (`tryk:`).
 fn dr_fresh_try(c: &DC, inner: &Expr) -> Int ! alloc
     match inner
-        XCall(name, args, targs, xp) => map_get(c.variants, str_own(&("tryk:" + name)))
+        XCall(name, args, targs, xp) => map_get_str(c.variants, &("tryk:" + name))
         _ => 0
 
 fn dr_fresh_bin(op: &String, e: &Expr) -> Int ! alloc
@@ -1438,10 +1496,10 @@ fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
         3
     elsif dr_any_call_kind(c.variants, &c.ps, name) != 0
         dr_any_call_kind(c.variants, &c.ps, name)
-    elsif map_get(c.variants, str_own(&("rett:" + name))) == 1
+    elsif map_get_str(c.variants, &("rett:" + name)) == 1
         10
     else
-        map_get(c.variants, str_own(&("retk:" + name)))
+        map_get_str(c.variants, &("retk:" + name))
 
 # `x.m(..)` on a parameter `x` of type `any[P]` (or a reference to one): the release kind of the
 # result of `P.m`, which the caller owns (`any_call_kind` in src/drops.rs). An `any` local is not
@@ -1456,7 +1514,7 @@ fn dr_any_call_kind(vm: Int, ps: &List[TParam], name: &String) -> Int ! alloc
         if proto.len() == 0
             0
         else
-            map_get(vm, str_own(&("anyret:" + proto + "." + name.slice(dot + 1, name.len()))))
+            map_get_str(vm, &("anyret:" + proto + "." + name.slice(dot + 1, name.len())))
 
 fn dr_any_temp(h: &HC, a: &Expr) -> Int ! alloc
     match a
@@ -1466,7 +1524,7 @@ fn dr_any_temp(h: &HC, a: &Expr) -> Int ! alloc
 # `x.fields().len()`, `g().len()`: a container an `any` method or a user fn hands over
 # (`user_container_call` in src/drops.rs).
 fn dr_any_temp_call(h: &HC, name: &String) -> Int ! alloc
-    k = map_get(h.vm, str_own(&("retk:" + name)))
+    k = map_get_str(h.vm, &("retk:" + name))
     if dr_any_call_kind(h.vm, &h.ps, name) != 0
         1
     elsif name.eq("bytes_new") + name.eq("bytes_view") + name.eq("bytes_view_mem") > 0
@@ -1566,7 +1624,7 @@ fn dr_note_copy_payload(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
 # Records which type arguments of a user fn's result `name` holds are Copy scalars (`retsc:`).
 fn dr_note_local_type(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
     k = match e
-        XCall(callee, args, targs, xp) => map_get(c.variants, str_own(&("retsc:" + callee)))
+        XCall(callee, args, targs, xp) => map_get_str(c.variants, &("retsc:" + callee))
         _ => 0
     nm_put(&mut c.lty, name, k)
 
@@ -1609,7 +1667,7 @@ fn dr_generic_copy(c: &DC, variant: &String, i: Int, mask: Int) -> Int ! alloc
     if mask == 0
         0
     else
-        j = map_get(c.variants, str_own(&("gvf:" + variant + ":" + i.to_str())))
+        j = map_get_str(c.variants, &("gvf:" + variant + ":" + i.to_str()))
         if j == 0
             0
         else
@@ -2008,7 +2066,7 @@ fn dr_arms_bound(c: &DC, arms: &List[TArm], i: Int, n: Int, acc: String, mask: I
 # `mask` (`dr_scrut_mask`) applies to the top pattern only; a nested one stays conservative.
 fn dr_pat_bound(c: &DC, pat: &TPat, acc: String, mask: Int) -> String ! alloc
     if pat.kind == 3
-        rec = map_get(c.variants, str_own(&pat.name))
+        rec = map_get_str(c.variants, &pat.name)
         dr_pat_bound_go(c, rec, &pat.name, &pat.args, 0, pat.args.len(), acc, mask)
     else
         acc
@@ -2068,7 +2126,7 @@ fn dr_binds_whole(c: &DC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     else
         pat = list_get(arms, i).pat
         if pat.kind == 1
-            if map_get(c.variants, str_own(&pat.name)) == 0
+            if map_get_str(c.variants, &pat.name) == 0
                 1
             else
                 dr_binds_whole(c, arms, i + 1, n)
@@ -2124,13 +2182,13 @@ fn dr_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
         _h = dr_set(c, 4, dr_cell(c, 4) + 1)
     else
         _z = 0
-    ro = map_get(c.ro, str_own(name))
+    ro = map_get_str(c.ro, name)
     hflag = if hard != 0
         1
     else
         0
     # `Rows(v)` of a frame reads its columns: `v` stays the local's (SPEC «Memoria»).
-    borrow = if map_get(c.variants, str_own(&("frame:" + name))) == 1
+    borrow = if map_get_str(c.variants, &("frame:" + name)) == 1
         1
     else
         dr_borrows(name)
@@ -2345,7 +2403,7 @@ fn dx_is_fresh_variant(c: &DC, e: &Expr) -> Int ! alloc
         _ => 0
 
 fn dx_unit_variant(c: &DC, name: &String) -> Int ! alloc
-    rec = map_get(c.variants, str_own(name))
+    rec = map_get_str(c.variants, name)
     if rec == 0
         0
     elsif vec_get(rec, 0) == 2
@@ -2358,7 +2416,7 @@ fn dx_list_enum(c: &DC, targs: &String) -> Int ! alloc
     t = trim_spaces(targs.dup())
     if str_len(t) == 0
         0
-    elsif map_get(c.variants, str_own(&("enum:" + t))) != 0
+    elsif map_get_str(c.variants, &("enum:" + t)) != 0
         1
     else
         0
@@ -2842,7 +2900,7 @@ fn dx_param_desc(c: &DC, name: &String, i: Int, n: Int) -> Int ! alloc
     elsif c.ps.get(i).name.eq(name) == 0
         dx_param_desc(c, name, i + 1, n)
     else
-        map_get(c.variants, str_own(&("desc:" + ty_deref(&c.ps.get(i).ty))))
+        map_get_str(c.variants, &("desc:" + ty_deref(&c.ps.get(i).ty)))
 
 fn dx_struct_copy_call(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
     if name.eq("list_get") + name.eq("list_pop") == 0
@@ -2858,7 +2916,7 @@ fn dx_struct_copy_call(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
             if s == 0
                 0
             else
-                map_get(c.variants, str_own(&("desc:" + str_from_int(s))))
+                map_get_str(c.variants, &("desc:" + str_from_int(s)))
 
 # `list_pop` of an owned struct list: the element is a box the local releases
 # with `struct_free` under the list's element descriptor. `list_get` only borrows.
@@ -3350,18 +3408,18 @@ fn dr_branch_struct_kind(c: &DC, name: &String, ty: &String, init: &Expr) -> Int
     if nm_get(&c.soft, name) == 0 || nm_get(&c.branch_moved, name) == 0 || nm_get(&c.esc, name) != 0 || nm_get(&c.params, name) != 0 || nm_get(&c.defs, name) != 1
         0
     elsif ty.len() > 0
-        map_get(c.variants, str_own(&("dropkind:" + trim_spaces(ty.dup()))))
+        map_get_str(c.variants, &("dropkind:" + trim_spaces(ty.dup())))
     else
         dr_expr_glue_kind(c, init)
 
 fn dr_expr_glue_kind(c: &DC, init: &Expr) -> Int ! alloc
     match init
         XCall(callee, _, _, _) =>
-            ctor = map_get(c.variants, str_own(&("dropkind:" + callee)))
+            ctor = map_get_str(c.variants, &("dropkind:" + callee))
             if ctor != 0
                 ctor
             else
-                map_get(c.variants, str_own(&("dropfn:" + callee)))
+                map_get_str(c.variants, &("dropfn:" + callee))
         XIf(_, then_b, else_b, _, _) =>
             first = dr_expr_glue_kind(c, &then_b.tail)
             if first != 0
@@ -3501,7 +3559,7 @@ fn dr_seed_param_go(c: &mut DC, out: &mut List[TStmt], i: Int, n: Int) -> Int ! 
 fn dr_seed_one_param(c: &mut DC, out: &mut List[TStmt], name: &String, ty: &String) -> Int ! alloc
     ordinary = dr_param_kind(c, ty)
     k = if ordinary == 0 && nm_get(&c.soft, name) != 0 && nm_get(&c.branch_moved, name) != 0 && nm_get(&c.esc, name) == 0
-        map_get(c.variants, str_own(&("dropkind:" + trim_spaces(ty.dup()))))
+        map_get_str(c.variants, &("dropkind:" + trim_spaces(ty.dup())))
     else
         ordinary
     if k == 0
@@ -3529,7 +3587,7 @@ fn dr_param_kind(c: &DC, ty: &String) -> Int ! alloc
         open = ty_find_open(ty, 0)
         if open < 0
             # An enum parameter (`owned_param_release` in src/drops.rs): `enum_free`.
-            if map_get(c.variants, str_own(&("enum:" + trim_spaces(ty.dup())))) != 0
+            if map_get_str(c.variants, &("enum:" + trim_spaces(ty.dup()))) != 0
                 5
             else
                 0
@@ -3545,7 +3603,7 @@ fn dr_param_generic_kind(variants: Int, head: String) -> Int ! alloc
         4
     elsif head.eq("Tensor") == 1
         10
-    elsif map_get(variants, str_own(&("enum:" + head))) != 0
+    elsif map_get_str(variants, &("enum:" + head)) != 0
         5
     else
         0
@@ -3813,9 +3871,9 @@ fn dr_param_caller_keeps(ty: &String, variants: Int) -> Int ! alloc
     else
         open = ty_find_open(ty, 0)
         if open < 0
-            if map_get(variants, str_own(&("enum:" + trim_spaces(ty.dup())))) != 0
+            if map_get_str(variants, &("enum:" + trim_spaces(ty.dup()))) != 0
                 0
-            elsif map_get(variants, str_own(&("dropkind:" + trim_spaces(ty.dup())))) != 0
+            elsif map_get_str(variants, &("dropkind:" + trim_spaces(ty.dup()))) != 0
                 # A struct with glue: the callee releases it with `drop.<S>` (`takes_by_value`).
                 0
             else
@@ -4075,7 +4133,7 @@ fn dr_bind_field_base(h: &mut HC, a: &Expr, out: &mut List[TStmt]) -> Expr ! all
 
 # Bit `i` of `pref:<callee>`: parameter `i` of the user fn is a reference.
 fn dr_lends_to_user_fn(vm: Int, callee: &String, i: Int) -> Int ! alloc
-    m = map_get(vm, str_own(&("pref:" + callee)))
+    m = map_get_str(vm, &("pref:" + callee))
     if m == 0 || i > 60
         0
     else
@@ -4091,11 +4149,11 @@ fn dr_user_owned_temp(vm: Int, e: &Expr) -> Int ! alloc
 # is a struct with drop glue (`user_struct_temp` in src/drops.rs).
 fn dr_user_struct_temp(vm: Int, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => map_get(vm, str_own(&("dropfn:" + name))) + map_get(vm, str_own(&("dropkind:" + name))) != 0
+        XCall(name, args, targs, xp) => map_get_str(vm, &("dropfn:" + name)) + map_get_str(vm, &("dropkind:" + name)) != 0
         _ => 0
 
 fn dr_ret_owned(vm: Int, name: &String) -> Int ! alloc
-    map_get(vm, str_own(&("retk:" + name))) > 1
+    map_get_str(vm, &("retk:" + name)) > 1
 
 fn dr_hoist_arms(h: &mut HC, arms: &mut List[TElsif], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -4273,7 +4331,7 @@ fn dr_ty_arg0(t: &String) -> String ! alloc
 # The struct `t` when a copy of it can be released ("" otherwise).
 fn dr_struct_of(txt: &String, variants: Int) -> String ! alloc
     t = trim_type_piece(txt)
-    if map_get(variants, str_own(&("desc:" + t))) == 0
+    if map_get_str(variants, &("desc:" + t)) == 0
         ""
     else
         t
@@ -4334,7 +4392,7 @@ fn dr_is_dict_get(e: &Expr) -> Int ! alloc
 # A call of a user fn that builds the enum it returns (`retk:` kind 5, `is_fresh_enum_call`).
 fn dr_is_fresh_enum_call(vm: Int, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => map_get(vm, str_own(&("retk:" + name))) == 5
+        XCall(name, args, targs, xp) => map_get_str(vm, &("retk:" + name)) == 5
         _ => 0
 
 fn dr_hoist_call(h: &mut HC, e: &Expr, name: &String, args: &mut List[Expr], out: &mut List[TStmt]) -> Expr ! alloc
@@ -4442,10 +4500,10 @@ fn dr_elem_desc(targs: &String, variants: Int) -> String ! alloc
     t = trim_type_piece(targs)
     if str_eq(t, "String") == 1
         "s"
-    elsif map_get(variants, str_own(&("enum:" + t))) != 0
+    elsif map_get_str(variants, &("enum:" + t)) != 0
         "E"
-    elsif map_get(variants, str_own(&("desc:" + t))) != 0
-        str_from_int(map_get(variants, str_own(&("desc:" + t))))
+    elsif map_get_str(variants, &("desc:" + t)) != 0
+        str_from_int(map_get_str(variants, &("desc:" + t)))
     else
         ""
 
@@ -4455,7 +4513,7 @@ fn dr_seed_elems(lists: &NM, variants: Int, elems: &mut NM, i: Int, n: Int) -> I
     else
         name = list_get(&lists.names, i)
         sn = str_from_int(list_get(&lists.vals, i))
-        h = map_get(variants, str_own(&("desc:" + sn)))
+        h = map_get_str(variants, &("desc:" + sn))
         _p = if h == 0
             0
         else
@@ -4510,7 +4568,7 @@ fn dr_borrow_sn(e: &Expr, variants: Int, lists: &NM, sns: &NM) -> String ! alloc
             if str_len(sn) == 0
                 ""
             else
-                h = map_get(variants, str_own(&("fs:" + sn + "." + field)))
+                h = map_get_str(variants, &("fs:" + sn + "." + field))
                 if h == 0
                     ""
                 else
@@ -4526,7 +4584,7 @@ fn dr_borrow_desc(e: &Expr, variants: Int, elems: &NM, borrows: &NM, lists: &NM,
             if str_len(sn) == 0
                 ""
             else
-                h = map_get(variants, str_own(&("fd:" + sn + "." + field)))
+                h = map_get_str(variants, &("fd:" + sn + "." + field))
                 if h == 0
                     ""
                 else
@@ -4539,14 +4597,14 @@ fn dr_borrow_call(name: &String, args: &List[Expr], variants: Int, elems: &NM, b
             ""
         else
             dr_get_desc(&list_get(args, 0), elems)
-    elsif map_get(variants, str_own(&("desc:" + name))) != 0
+    elsif map_get_str(variants, &("desc:" + name)) != 0
         if dr_ctor_pure(args, 0, list_len(args), variants, elems, borrows, lists, sns, took, 0) == 1
-            str_from_int(map_get(variants, str_own(&("desc:" + name))))
+            str_from_int(map_get_str(variants, &("desc:" + name)))
         else
             ""
-    elsif map_get(variants, str_own(&("rd:" + name))) != 0
+    elsif map_get_str(variants, &("rd:" + name)) != 0
         if dr_call_shares(name, args, 0, list_len(args), variants, elems, borrows, lists, sns, took) == 1
-            str_from_int(map_get(variants, str_own(&("rd:" + name))))
+            str_from_int(map_get_str(variants, &("rd:" + name)))
         else
             ""
     else
@@ -4618,7 +4676,7 @@ fn dr_wrap_copy(e: &Expr, desc: &String) -> Expr ! alloc
     XCall("desc_copy", args, "", 0)
 
 fn dr_took_at(took: Int, callee: &String, i: Int) -> Int ! alloc
-    flags = map_get(took, str_own(callee))
+    flags = map_get_str(took, callee)
     if flags == 0
         0
     elsif i >= vec_len(flags)
@@ -4646,9 +4704,9 @@ fn dr_arg_owns(callee: &String, i: Int, variants: Int, took: Int) -> Int ! alloc
         0
     elsif dr_borrows(callee) == 1
         0
-    elsif map_get(variants, str_own(&("struct:" + callee))) != 0
+    elsif map_get_str(variants, &("struct:" + callee)) != 0
         0
-    elsif map_get(variants, str_own(callee)) != 0
+    elsif map_get_str(variants, callee) != 0
         1
     else
         dr_took_at(took, callee, i)
@@ -4765,7 +4823,7 @@ fn dr_claim_arms_in(arms: &mut List[TArm], i: Int, n: Int, own: Int, variants: I
 fn dr_ctor_arg_own(own: Int, callee: &String, args: &List[Expr], i: Int, variants: Int, elems: &NM, borrows: &NM, lists: &NM, sns: &NM, took: Int) -> Int ! alloc
     if own == 1
         1
-    elsif map_get(variants, str_own(&("struct:" + callee))) == 0
+    elsif map_get_str(variants, &("struct:" + callee)) == 0
         0
     elsif dr_ctor_pure(args, 0, list_len(args), variants, elems, borrows, lists, sns, took, 0) == 1
         0
@@ -5242,7 +5300,7 @@ fn dr_tk_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     i = 0
     while i < params.len()
         p = params.get(i)
-        if dr_ty_is_ref(&p.ty) == 0 && map_get(vm, str_own(&("enum:" + ty_base(&trim_type_piece(&p.ty))))) != 0
+        if dr_ty_is_ref(&p.ty) == 0 && map_get_str(vm, &("enum:" + ty_base(&trim_type_piece(&p.ty)))) != 0
             nm_put(&mut own, &p.name, 3 + 4 * dr_tk_args_packed(vm, &p.ty, 0, 1, 0))
         i = i + 1
     cnt = nm_new()
@@ -5307,13 +5365,13 @@ fn dr_tk_class(vm: Int, e: &Expr, mode: Int) -> Int ! alloc
         _ => 0
 
 fn dr_tk_call_class(vm: Int, name: &String, mode: Int) -> Int ! alloc
-    rec = map_get(vm, str_own(name))
+    rec = map_get_str(vm, name)
     if mode == 1
         dr_pm_call_class(vm, name)
     elsif rec != 0 && vec_get(rec, 0) == 1
         1
-    elsif map_get(vm, str_own(&("retk:" + name))) == 5
-        3 + 4 * map_get(vm, str_own(&("retak:" + name)))
+    elsif map_get_str(vm, &("retk:" + name)) == 5
+        3 + 4 * map_get_str(vm, &("retak:" + name))
     else
         0
 
@@ -5379,7 +5437,7 @@ fn dr_tk_match(vm: Int, scrut: &Expr, arms: &mut List[TArm], own: &mut NM) -> In
 # the arm owns and the scope end releases `t` with what it still owns. The binder must not be
 # bound again in the arm.
 fn dr_tk_moved_binder(vm: Int, arm: &mut TArm, t: &String, sv: Int, own: &mut NM) -> Int ! alloc
-    rec = map_get(vm, str_own(&arm.pat.name))
+    rec = map_get_str(vm, &arm.pat.name)
     if sv == 0 || arm.pat.kind != 3 || rec == 0
         0
     else
@@ -5588,7 +5646,7 @@ fn dr_tk_field(vm: Int, a: &TArm, sv: Int) -> Int ! alloc
         0 - 1
     else
         i = dr_tk_binder_index(&a.pat.args, &s, 0)
-        rec = map_get(vm, str_own(&a.pat.name))
+        rec = map_get_str(vm, &a.pat.name)
         if i < 0 || rec == 0
             0 - 1
         elsif dr_field_flag(rec, i) == 0
@@ -5601,9 +5659,9 @@ fn dr_tk_field(vm: Int, a: &TArm, sv: Int) -> Int ! alloc
                 8 * i + k
 
 fn dr_tk_field_kind(vm: Int, variant: &String, i: Int, sv: Int) -> Int ! alloc
-    j = map_get(vm, str_own(&("gvf:" + variant + ":" + i.to_str())))
+    j = map_get_str(vm, &("gvf:" + variant + ":" + i.to_str()))
     if j == 0
-        map_get(vm, str_own(&("vfk:" + variant + ":" + i.to_str())))
+        map_get_str(vm, &("vfk:" + variant + ":" + i.to_str()))
     elsif (sv / 2) % 2 == 0
         0
     else
@@ -5634,7 +5692,7 @@ fn dr_pm_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     while i < params.len()
         p = params.get(i)
         t = trim_type_piece(&p.ty)
-        if map_get(vm, str_own(&("sname:" + t))) == 1
+        if map_get_str(vm, &("sname:" + t)) == 1
             nm_put(&mut own, &p.name, str_own(&t))
         i = i + 1
     cnt = nm_new()
@@ -5650,10 +5708,10 @@ fn dr_pm_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     own
 
 fn dr_pm_call_class(vm: Int, name: &String) -> Int ! alloc
-    if map_get(vm, str_own(&("sname:" + name))) == 1
+    if map_get_str(vm, &("sname:" + name)) == 1
         str_own(name)
     else
-        map_get(vm, str_own(&("rets:" + name)))
+        map_get_str(vm, &("rets:" + name))
 
 fn dr_fresh_or_moved(c: &DC, init: &Expr) -> Int ! alloc
     k = dr_fresh_kind(c, init)
@@ -5672,7 +5730,7 @@ fn dr_to_tensor_kind(c: &DC, e: &Expr) -> Int ! alloc
         XTensor(nr, nc, data) => 10
         XTo(place, inner) => dr_to_tensor_kind(c, &inner)
         XCall(name, args, targs, xp) =>
-            if map_get(c.variants, str_own(&("rett:" + name))) == 1
+            if map_get_str(c.variants, &("rett:" + name)) == 1
                 10
             else
                 0
@@ -5690,7 +5748,7 @@ fn dr_pm_field_kind(c: &DC, base: &Expr, fld: &String) -> Int ! alloc
     if st.len() == 0
         0
     else
-        map_get(c.variants, str_own(&("fk:" + st + "." + fld)))
+        map_get_str(c.variants, &("fk:" + st + "." + fld))
 
 fn dr_pm_struct_of(c: &DC, e: &Expr) -> String ! alloc
     match e
@@ -5703,7 +5761,7 @@ fn dr_pm_nested(c: &DC, base: &Expr, fld: &String) -> String ! alloc
     if st.len() == 0
         ""
     else
-        h = map_get(c.variants, str_own(&("fst:" + st + "." + fld)))
+        h = map_get_str(c.variants, &("fst:" + st + "." + fld))
         if h == 0
             ""
         else
