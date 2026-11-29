@@ -52,9 +52,6 @@ thread_local! {
     static FRESH_ENUM_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// The fns `fresh_enum_return_fns` still holds while it reads the bodies.
     static FRESH_ENUM_SEED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// Whether a call to a fn that builds its enum builds one too (`fresh_enum_return_fns`). Off
-    /// while the compiler builds `selfhost/`, whose sources release those results by hand.
-    static ENUM_CALLS_FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// User fns that return a by-value parameter (`fn same[T](x: T) -> T`) -> the indices of
     /// those parameters. Given a fresh temporary, the result is that same fresh temporary.
     static PASSTHRU_FNS: std::cell::RefCell<HashMap<String, Vec<usize>>> = std::cell::RefCell::new(HashMap::new());
@@ -213,7 +210,7 @@ fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>) -> bool {
         // `x.clone()` (`enum_copy` by now) is a new box the caller owns (SPEC «Memoria»).
         Expr::Call { func, .. } => {
             matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields.contains(name) || name == "enum_copy"
-                || (ENUM_CALLS_FRESH.with(|c| c.get()) && FRESH_ENUM_SEED.with(|s| s.borrow().contains(name))))
+                || FRESH_ENUM_SEED.with(|s| s.borrow().contains(name)))
         }
         Expr::Ident { name, .. } => has_fields.get(name).is_none() && VARIANT_CTORS.with(|c| c.borrow().contains(name)),
         Expr::Match { arms, .. } => arms.iter().all(|a| enum_expr_fresh(&a.body, has_fields)),
@@ -4318,12 +4315,4 @@ impl BinderScan<'_> {
 /// `dict_get(..)` / `chan_recv(..)`: a fresh `Option` box.
 fn is_recv_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_get" || name == "chan_recv"))
-}
-
-/// Run `f` with calls to fresh-enum fns counted as fresh or not (see `ENUM_CALLS_FRESH`).
-pub fn with_enum_calls_fresh<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
-    let prev = ENUM_CALLS_FRESH.with(|c| c.replace(enabled));
-    let out = f();
-    ENUM_CALLS_FRESH.with(|c| c.set(prev));
-    out
 }

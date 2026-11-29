@@ -3945,7 +3945,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: Int, env_tpl: &TEnv, em: &List[
     sa_enums_push(&mut sa_enums, em, 0, em.len())
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
     stradd_fns(&tp.fns, env_tpl, &sa_enums, 0, tp.fns.len())
-    denv = drop_env_t(tp, &env_tpl.structs, em, seen, 0)
+    denv = drop_env_t(tp, &env_tpl.structs, em, seen)
     n_fns = list_len(&tp.fns)
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
@@ -4161,16 +4161,13 @@ fn min_int(a: Int, b: Int) -> Int
 # fn takes, and `fr_summary` of the module graph for the field reads.
 # `structs`/`enums` are the whole module graph's (the imported ones included), as the drops pass
 # of src/drops.rs sees them; the variants are the module's own.
-fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn], keep_old: Int) -> Int ! alloc
+fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
     denv = vec_new()
     _a = vec_push(denv, variant_map_t(tp, structs, enums, seen))
     # The enums the fns build come first: a local bound to one is an owned enum whose payload a
     # `match` moves out (`take_moved_payloads`), which `owned_fns_fix` reads.
     _rk = ret_kinds_put(vec_get(denv, 0), &tp.fns, 0, tp.fns.len())
     _rs = ret_kinds_put(vec_get(denv, 0), seen, 0, seen.len())
-    # Building `selfhost/` (`keep_old`), whose sources release by hand the enum a fn returns from
-    # another such fn, a call does not count (`with_enum_calls_fresh` in src/compile.rs).
-    map_put(vec_get(denv, 0), str_own(&"efr_nocall"), keep_old)
     enum_fresh_fix(vec_get(denv, 0), &tp.fns, seen)
     any_ret_kinds_put(vec_get(denv, 0), &tp.protocols)
     # The callees of other modules too (`value_kind` of std/reflect/reflect.sal), as `owned_return_fns`.

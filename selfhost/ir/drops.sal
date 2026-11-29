@@ -897,12 +897,9 @@ fn dr_enum_expr_fresh(m: Int, e: &Expr) -> Int ! alloc
         XBlock(b) => dr_enum_block_fresh(m, &b)
         _ => 0
 
-# A call to a fn still among the fresh candidates, unless `efr_nocall` (building `selfhost/`).
+# A call to a fn still among the fresh candidates.
 fn dr_enum_call_fresh(m: Int, name: &String) -> Int ! alloc
-    if map_get(m, str_own(&"efr_nocall")) == 1
-        0
-    else
-        map_get(m, str_own(&("efr:" + name))) == 1
+    map_get(m, str_own(&("efr:" + name))) == 1
 
 fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -3951,11 +3948,12 @@ fn dr_moved(old: &Expr, neu: &Expr) -> Int ! alloc
 
 # A changed child is written into the box that already exists. The string stays put.
 # `neu` is the result of a step of the pass, which nothing else releases: the slot owns it.
+# Stores a copy of `neu` in slot `i` of `e`: the caller's local keeps (and releases) its own.
 fn dr_set_expr(e: &Expr, i: Int, old: &Expr, neu: &Expr) -> Int ! alloc
     if dr_moved(old, neu) == 0
         0
     else
-        enum_set(e, i, neu)
+        enum_set(e, i, tc_expr(neu))
 
 fn dr_set_arg(args: &mut List[Expr], i: Int, old: &Expr, neu: Expr) -> Int ! alloc
     if dr_moved(old, &neu) == 0
@@ -4137,10 +4135,12 @@ fn dr_hoist_unary(h: &mut HC, e: &Expr, op: &String, inner: &Expr, out: &mut Lis
             enum_set(e, 1, XIdent(strdup(name)))
             dr_ret(e)
         else
-            _w = dr_set_expr(e, 1, inner, &ni)
+            # `ni` is a new node that a constructor takes on the other path: the slot takes it
+            # here too (a move in one branch only would leave it unreleased in this one).
+            _w = enum_set(e, 1, ni)
             dr_ret(e)
     else
-        _w = dr_set_expr(e, 1, inner, &ni)
+        _w = enum_set(e, 1, ni)
         dr_ret(e)
 
 fn dr_hoist_expr(h: &mut HC, e: &Expr, out: &mut List[TStmt]) -> Expr ! alloc
@@ -4168,7 +4168,8 @@ fn dr_hoist_match(h: &mut HC, e: &Expr, scrut: &Expr, arms: &mut List[TArm], out
         XIdent(strdup(name))
     else
         ns
-    _w = dr_set_expr(e, 0, scrut, &s2)
+    # `s2` is a new node (a hoisted copy or the temporary's name): the slot takes it.
+    _w = enum_set(e, 0, s2)
     dr_hoist_match_arms(h, arms, 0, arms.len())
     dr_ret(e)
 
@@ -4193,8 +4194,7 @@ fn dr_hoist_match_arms(h: &mut HC, arms: &mut List[TArm], i: Int, n: Int) -> Int
                 arm.suite = TBlock(pre, nt)
                 arm.has_suite = 1
             else
-                list_free(pre)
-                _d = dr_drop_expr(&nt)
+                _l = list_free(pre)
         dr_hoist_match_arms(h, arms, i + 1, n)
 
 # `list_get(xs, i).f` of a list whose element struct a copy can release: the copy is bound to a
@@ -4203,7 +4203,8 @@ fn dr_hoist_match_arms(h: &mut HC, arms: &mut List[TArm], i: Int, n: Int) -> Int
 fn dr_hoist_field(h: &mut HC, e: &Expr, base: &Expr, field: &String, out: &mut List[TStmt]) -> Expr ! alloc
     nb = dr_hoist_expr(h, base, out)
     if dr_elem_list_known(h, &nb) == 0
-        _s = dr_set_expr(e, 0, base, &nb)
+        # `nb` is a new node that a constructor takes on the other path: the slot takes it here.
+        _s = enum_set(e, 0, nb)
         dr_alias(e)
     else
         k = list_get(&h.k, 0) + 1
@@ -4350,8 +4351,9 @@ fn dr_hoist_bin(h: &mut HC, e: &Expr, op: &String, l: &Expr, r: &Expr, out: &mut
         dr_hoist_expr(h, r, out)
     nl = dr_owned_operand(h, op, nl0, out)
     nr = dr_owned_operand(h, op, nr0, out)
-    _a = dr_set_expr(e, 1, l, &nl)
-    _b = dr_set_expr(e, 2, r, &nr)
+    # `nl` / `nr` are new nodes (hoisted copies or a temporary's name): the slots take them.
+    _a = enum_set(e, 1, nl)
+    _b = enum_set(e, 2, nr)
     dr_ret(e)
 
 fn dr_hoist_cond_operand(h: &mut HC, r: &Expr) -> Expr ! alloc
@@ -4402,8 +4404,6 @@ fn dr_hoist_if(h: &mut HC, e: &Expr, cond: &Expr, then_b: &mut TBlock, else_b: &
     # `dr_hoist_expr` hands back a copy: the condition is only replaced when a temporary was bound.
     if list_len(out) > before
         _c = dr_set_expr(e, 0, cond, &nc)
-    else
-        _d = dr_drop_expr(&nc)
     tb = dr_hoist_block(h, then_b)
     _t = enum_set(e, 1, tb)
     if has_else == 1
