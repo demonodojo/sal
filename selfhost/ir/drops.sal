@@ -3222,8 +3222,10 @@ fn dr_arm_moved_local(arm: &TArm) -> String ! alloc
     if name.len() > 0 && dr_pat_binds_name(&arm.pat, &name) == 0
         name
     else
+        # A block with statements binds its own locals: it is the arm's scope, not a hand-out
+        # (`arm_moved_local` only takes a block whose only content is the name).
         name = dr_arm_ident(&arm.suite.tail)
-        if name.len() > 0 && arm.has_suite == 1 && dr_pat_binds_name(&arm.pat, &name) == 0
+        if name.len() > 0 && arm.has_suite == 1 && arm.suite.stmts.len() == 0 && dr_pat_binds_name(&arm.pat, &name) == 0
             name
         else
             ""

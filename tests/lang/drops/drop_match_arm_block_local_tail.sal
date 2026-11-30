@@ -1,0 +1,19 @@
+# exit: 7
+# A `match` arm whose block binds locals and ends with one of them is the scope of those locals,
+# not an arm that hands out an outer local: the `String` built in the arm is released there.
+enum Word
+    Text(String)
+    Empty
+
+fn size(w: &Word) -> Int ! alloc
+    match w
+        Text(s) =>
+            t = s + "!"
+            n = t.len()
+            n
+        _ => 0
+
+fn main() -> Int ! alloc
+    a = Text(d"abc")
+    b = Text(d"de")
+    size(&a) + size(&b) + size(&Empty)
