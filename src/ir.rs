@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1106,10 +1106,6 @@ thread_local! {
     static BOX_PLACE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Parameters typed `&mut Struct`: field assigns write through the shared box.
     static MUT_REF_PLACE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// Drop the previous field value on `p.x = v` (Rust overwrite). Off when compiling
-    /// `selfhost/`: its AST shares enum/list boxes across statements, so a deep drop of
-    /// the old field frees structure still reachable elsewhere.
-    static FIELD_OVERWRITE_DROPS: Cell<bool> = const { Cell::new(true) };
     /// Parameters `p: &mut T` of a value without a box: `p` names the cell; the value lives
     /// in `env` and every rebinding is written back (`sal_cell_set`).
     static CELL_PARAMS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -2679,16 +2675,6 @@ fn field_drop<'a>(
     }
 }
 
-/// Run `f` with field-overwrite drops enabled or disabled (see `FIELD_OVERWRITE_DROPS`).
-pub fn with_field_overwrite_drops<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
-    FIELD_OVERWRITE_DROPS.with(|c| {
-        let prev = c.replace(enabled);
-        let out = f();
-        c.set(prev);
-        out
-    })
-}
-
 /// Drop an owned SSA value of type `ty` that a field overwrite replaces (Rust: the
 /// previous value is dropped before the store).
 fn emit_owned_value_drop(
@@ -2698,9 +2684,6 @@ fn emit_owned_value_drop(
     counter: &mut u32,
     instructions: &mut Vec<IrInst>,
 ) {
-    if !FIELD_OVERWRITE_DROPS.with(|c| c.get()) {
-        return;
-    }
     let glue = Glue {
         nested: true,
         containers: true,
@@ -2744,9 +2727,6 @@ fn emit_owned_value_drop(
 /// replaces: `emit_owned_value_drop` has no glue for it, and the owner's glue would only
 /// release the new one (`nested_flat_block`, as `free_struct_strings` does at scope end).
 fn emit_flat_block_drop(ssa: &str, ty: &Type, owner_transparent: bool, strings: &StringEnv, instructions: &mut Vec<IrInst>) {
-    if !FIELD_OVERWRITE_DROPS.with(|c| c.get()) {
-        return;
-    }
     let glue = Glue { nested: true, containers: true };
     if field_drop(ty, strings, glue, 0, None, "", "").is_none() && nested_flat_block(ty, owner_transparent, glue, 0, strings) {
         instructions.push(IrInst::Call {

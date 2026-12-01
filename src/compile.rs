@@ -345,10 +345,7 @@ fn compile_single_module(
     let prev_meta = load_cached_meta(&meta_file);
 
     let is_selfhost = module_path.components().any(|c| c.as_os_str() == "selfhost");
-    // Selfhost AST shares enum/list boxes; Rust field-overwrite drops would free them twice.
-    let mut ir = crate::ir::with_field_overwrite_drops(!is_selfhost, || {
-        lower_program_with_callables_env(program, callables, strings_env.clone(), callees)
-    });
+    let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
     let box_shell = !is_selfhost;
     fuse_module_opts(&mut ir, box_shell);
     let ir_text = ir_to_text(&ir);

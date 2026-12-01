@@ -189,7 +189,6 @@ fn desugar_parallel(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
         if pl_has_block(&f.body) > 0
             cx.set(0, 0)
             nb = pl_block(&f.body, &mut cx, errs)
-            pl_free_body(&f.body)
             f.body = nb
         i = i + 1
     k = 0
@@ -201,18 +200,10 @@ fn desugar_parallel(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
             if m.has_body == 1 && pl_has_block(&m.body) > 0
                 cx.set(0, 0)
                 nb = pl_block(&m.body, &mut cx, errs)
-                pl_free_body(&m.body)
                 m.body = nb
             j = j + 1
         k = k + 1
     tp
-
-# The body a rebuilt copy replaces: overwriting a field does not release it when the compiler builds
-# the selfhost (`if_free_body` in inline_for.sal).
-fn pl_free_body(b: &TBlock) -> Int ! alloc
-    list_free(b.stmts)
-    enum_free(b.tail)
-    0
 
 fn pl_has_fns(fs: &List[TFn]) -> Int ! alloc
     found = 0

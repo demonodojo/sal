@@ -553,7 +553,6 @@ fn qx_elsifs(xs: &mut List[TElsif], i: Int, n: Int, ctx: &QualCtx, links: &List[
 fn qx_bind(a: &mut TElsif, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
     neu = qx(&a.cond, ctx, links)
     if qx_moved(&a.cond, &neu) == 1
-        qx_drop_expr(&a.cond)
         a.cond = neu
     qx_block(&mut a.body, ctx, links)
 
@@ -621,7 +620,6 @@ fn qx_arms(xs: &mut List[TArm], i: Int, n: Int, ctx: &QualCtx, links: &List[Link
         _p = qx_pat(&a.pat, ctx, links)
         neu = qx(&a.body, ctx, links)
         if qx_moved(&a.body, &neu) == 1
-            qx_drop_expr(&a.body)
             a.body = neu
         qx_block(&mut a.suite, ctx, links)
         qx_arms(xs, i + 1, n, ctx, links)
@@ -741,7 +739,6 @@ fn own_one_enum(vs: &List[TVariant], j: Int, n: Int, out: Int) -> Int ! alloc
 fn qx_stmt(st: &mut TStmt, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
     neu = qx(&st.expr, ctx, links)
     if qx_moved(&st.expr, &neu) == 1
-        qx_drop_expr(&st.expr)
         st.expr = neu
     0
 
@@ -758,15 +755,7 @@ fn qx_block(b: &mut TBlock, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
     _a = qx_stmts(&mut b.stmts, 0, n, ctx, links)
     neu = qx(&b.tail, ctx, links)
     if qx_moved(&b.tail, &neu) == 1
-        qx_drop_expr(&b.tail)
         b.tail = neu
-    0
-
-# The expression a copy replaces. Released through this reference, not on the field: a field
-# overwrite does not release the old value when the compiler builds the selfhost (as
-# `dr_drop_expr` in drops.sal).
-fn qx_drop_expr(e: &Expr) -> Int ! alloc
-    enum_free(e)
     0
 
 # A type string changes only when the handle says so. The same pointer stays otherwise.
@@ -774,14 +763,12 @@ fn qx_apply_ty(cur: &String, ctx: &QualCtx, links: &List[Link]) -> String ! allo
     if str_len(cur) == 0
         cur.dup()
     else
-        # The caller overwrites the field with the result, so the old text goes here.
+        # The caller overwrites the field with the result, which releases the old text.
         neu = qualify_type_handle(str_as_int(cur), ctx, links)
-        out = if neu == 0 || neu == str_as_int(cur)
+        if neu == 0 || neu == str_as_int(cur)
             cur.dup()
         else
             strdup(str_from_int(neu))
-        _f = free(cur)
-        out
 
 fn qx_params(ps: &mut List[TParam], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
@@ -844,7 +831,6 @@ fn qx_consts(cs: &mut List[TConst], i: Int, n: Int, ctx: &QualCtx, links: &List[
         c = list_get(&mut cs, i)
         neu = qx(&c.expr, ctx, links)
         if qx_moved(&c.expr, &neu) == 1
-            qx_drop_expr(&c.expr)
             c.expr = neu
         qx_consts(cs, i + 1, n, ctx, links)
 
@@ -985,7 +971,7 @@ fn clash_map_consts(order: &Graph, total: Int, cs: &List[TConst], i: Int, n: Int
     else
         nm = str_as_int(&list_get(cs, i).name)
         if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, nm, 1)
+            _p = map_put(clash, str_own(&list_get(cs, i).name), 1)
             clash_map_consts(order, total, cs, i + 1, n, clash)
         else
             clash_map_consts(order, total, cs, i + 1, n, clash)
@@ -996,7 +982,7 @@ fn clash_map_fns(order: &Graph, total: Int, fns: &List[TFn], i: Int, n: Int, cla
     else
         nm = str_as_int(&list_get(fns, i).name)
         if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, nm, 1)
+            _p = map_put(clash, str_own(&list_get(fns, i).name), 1)
             clash_map_fns(order, total, fns, i + 1, n, clash)
         else
             clash_map_fns(order, total, fns, i + 1, n, clash)
@@ -1007,7 +993,7 @@ fn clash_map_structs(order: &Graph, total: Int, sts: &List[TStruct], i: Int, n: 
     else
         nm = str_as_int(&list_get(sts, i).name)
         if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, nm, 1)
+            _p = map_put(clash, str_own(&list_get(sts, i).name), 1)
             clash_map_structs(order, total, sts, i + 1, n, clash)
         else
             clash_map_structs(order, total, sts, i + 1, n, clash)

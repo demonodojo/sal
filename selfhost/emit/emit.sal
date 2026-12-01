@@ -1761,11 +1761,9 @@ fn emit_c_owned(tp: &mut TProgram, user: Int, denv: Int, names: Int, fm: Int, en
         acc
     else
         f = list_get(&mut tp.fns, i).clone()
-        # As in `lower_fns`: the old body goes by hand (a field overwrite does not release it when
-        # the compiler builds the selfhost), and `f` is released whole at the end; moving `f.body`
-        # out would leave the rest of `f` behind.
+        # The overwrite releases the old body, and `f` is released whole at the end; moving
+        # `f.body` out would leave the rest of `f` behind.
         nb = drops_body(&mut f, denv)
-        free_body_parts(&f.body.stmts, &f.body.tail)
         f.body = nb
         irf = lower_fn(&f, names, fm, env, enums, denv, seen, &tp.protocols)
         piece = emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums)
@@ -1785,10 +1783,8 @@ fn emit_c_glue_go(out: &List[IrFn], user: Int, pool: &mut LitPool, i: Int, acc: 
         piece = cir_glue(&out.get(i), user, pool)
         emit_c_glue_go(out, user, pool, i + 1, (acc + piece))
 
-# `genums`: the enums of the whole module graph (empty for a single file). `keep_old` is 1 for a
-# module of the selfhost: a field overwrite there does not release the old value, as in the
-# bootstrap's build of the selfhost (`with_field_overwrite_drops` in src/compile.rs).
-fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: Int, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], keep_old: Int) -> String ! alloc
+# `genums`: the enums of the whole module graph (empty for a single file).
+fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: Int, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn]) -> String ! alloc
     pool = LitPool.new()
     enums = list_new[TEnum]()
     _e1 = enums_push(&mut enums, genums, 0, list_len(genums))
@@ -1809,7 +1805,6 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: Int, allow
     fm = map_new()
     _i = fill_fn_map(fm, names, 0, vec_len(names))
     denv = pool.drop_env
-    vec_push(denv, keep_old)
     body = emit_c_owned(tp, callables, denv, names, fm, env, &enums, seen, allow_main, linkable, &mut pool, 0, list_len(&tp.fns), "")
     body = emit_c_glue(tp, &env.structs, &enums, callables, &mut pool, 0, body)
     # The list owns its elements (clones from `enums_push`): they go with it.
@@ -1841,7 +1836,7 @@ fn emit_c_from_ast(tp: &mut TProgram) -> String ! alloc
     user = collect_fn_names_t(&tp.fns, 0, list_len(&tp.fns), vec_new())
     env = tenv_new(tp)
     empty_enums = list_new[TEnum]()
-    emit_c_from_ast_module(tp, user, vec_new(), 1, 0, &empty_enums, &mut env, &tp.fns, 0)
+    emit_c_from_ast_module(tp, user, vec_new(), 1, 0, &empty_enums, &mut env, &tp.fns)
 
 fn call_link_objs(obj_list: &String, out_path: &String) -> Int ! io, alloc
     link_objs(obj_list, out_path)
@@ -1871,8 +1866,7 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
         else
             callables = result_unwrap(&cstep)
             externs = extern_fn_arity(graph, i, callables)
-            keep_old = path_in_selfhost(&mod_path_at(graph, i))
-            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), callables, externs, allow_main, 1, genums, env, seen, keep_old)
+            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), callables, externs, allow_main, 1, genums, env, seen)
             cpath = tmp_path("m" + int_to_str(i) + ".c")
             opath = tmp_path("m" + int_to_str(i) + ".o")
             _w = write_file(cpath, ccode)
@@ -1882,13 +1876,6 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
                 prefix = obj_list_prefix(obj_list)
                 objs2 = prefix + opath
                 emit_c_compile_graph_go(graph, i + 1, n, root_key, proot, out_path, &objs2, genums, env, seen)
-
-# A path with a `selfhost` component (`module_path.components()` in src/compile.rs).
-fn path_in_selfhost(p: &String) -> Int ! alloc
-    if p.len() >= 9 && p.slice(0, 9).eq("selfhost/") == 1
-        1
-    else
-        p.contains("/selfhost/")
 
 fn emit_c_compile_graph(order: &mut Graph, root_key: &String, out_path: &String, proot: &String) -> Res ! io, alloc
     _c = ce_prepare_graph(order)

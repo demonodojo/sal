@@ -2835,9 +2835,9 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
         v = lower_expr(cx, &st.expr)
         old = cx_lookup(cx, str_own(name))
         si = tt_struct_find(&cx.env.structs, &ty_deref(&tenv_type(&cx.env, name)))
-        if si >= 0 && cx.keep_old == 0
+        if si >= 0
             _d = lower_field_drop_old(cx, &list_get(&cx.env.structs, si).fields.get(0).ty, old)
-        elsif ty_deref(&tenv_type(&cx.env, name)).eq("String") == 1 && cx.keep_old == 0
+        elsif ty_deref(&tenv_type(&cx.env, name)).eq("String") == 1
             _s = lower_field_drop_old(cx, &"String", old)
         _w = cell_write_back(cx, name, v)
         _b = cx_bind(cx, str_own(name), v)
@@ -2845,7 +2845,7 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
 
 # SPEC «Memoria»: `*r = v` with `r: &mut String` releases the text the cell held before.
 fn deref_string_drop(cx: &mut Cx, inner: &Expr, cell: Int) -> Int ! alloc
-    if cx.keep_old == 1 || ty_deref(&texpr_type(&cx.env, inner)).eq("String") == 0
+    if ty_deref(&texpr_type(&cx.env, inner)).eq("String") == 0
         0
     else
         old = fresh(cx)
@@ -3113,16 +3113,14 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
         get_args = vec_new()
         vec_push(get_args, cell)
         ir_push(cx, ir_call(old, "sal_cell_get".to_int(), get_args, 1))
-        if cx.keep_old == 0
-            lower_field_drop_old(cx, &sd.fields.get(0).ty, old)
+        lower_field_drop_old(cx, &sd.fields.get(0).ty, old)
         set_args = vec_new()
         vec_push(set_args, cell)
         vec_push(set_args, v)
         ir_push(cx, ir_call(0, "sal_cell_set".to_int(), set_args, 0))
     elsif nf == 1
         old = cx_lookup(cx, h)
-        if cx.keep_old == 0
-            lower_field_drop_old(cx, &list_get(&sd.fields, 0).ty, old)
+        lower_field_drop_old(cx, &list_get(&sd.fields, 0).ty, old)
         _w = cell_write_back(cx, name, v)
         cx_bind(cx, h, v)
     else
@@ -3133,9 +3131,8 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
         base_ssa = cx_lookup(cx, h)
         old = fresh(cx)
         _e = ir_push(cx, ir_extract(old, base_ssa, str_own(&sd.name), idx))
-        if cx.keep_old == 0
-            lower_field_drop_old(cx, &list_get(&sd.fields, idx).ty, old)
-            lower_field_drop_flat(cx, &sd.fields.get(idx).ty, old, 0)
+        lower_field_drop_old(cx, &list_get(&sd.fields, idx).ty, old)
+        lower_field_drop_flat(cx, &sd.fields.get(idx).ty, old, 0)
         # `list_get` alias: write in place. Owned locals rebuild (scalarize slots).
         if is_box_place(cx, name) == 1
             lower_field_store(cx, base_ssa, idx, v)
@@ -3296,7 +3293,7 @@ fn store_field_path(cx: &mut Cx, target: &Expr, v: Int, drop_old: Int) -> Int ! 
             else
                 inplace.push(ty_starts_ref(&sd.fields.get(idxs.get(i)).ty))
             i = i + 1
-        if drop_old == 1 && cx.keep_old == 0
+        if drop_old == 1
             leaf = structs.get(sis.get(k - 1))
             lower_field_drop_old(cx, &leaf.fields.get(idxs.get(k - 1)).ty, vals.get(k))
             one = if leaf.fields.len() == 1
@@ -3758,10 +3755,6 @@ fn lower_fn(f: &TFn, fn_names: Int, fm: Int, env_tpl: &TEnv, enums: &List[TEnum]
     cx = cx_new(fn_names, fm, env, enums, prog_fns, prog_protocols)
     cx.md = vec_get(denv, 1)
     cx.fsum = vec_get(denv, 4)
-    cx.keep_old = if vec_len(denv) > 5
-        vec_get(denv, 5)
-    else
-        0
     cx.nparams = f.params.len()
     cx.fn_self.push(f.clone())
     if block_has_return(&f.body) == 1
@@ -4758,28 +4751,13 @@ fn variant_field_flags_t(fields: &List[String], i: Int, n: Int, out: Int) -> Int
         _p = vec_push(out, dr_field_owned_t(&list_get(fields, i)))
         variant_field_flags_t(fields, i + 1, n, out)
 
-# A body nothing shares any more: its statements, its tail and its block.
-fn free_old_body(b: &TBlock) -> Int ! alloc
-    list_free(b.stmts)
-    enum_free(b.tail)
-    0
-
-# `free_old_body` for a body whose `TBlock` lives in slots (a cloned `TFn`): lending the block
-# would box it in a carrier that `free_old_body` releases and the caller releases again.
-fn free_body_parts(stmts: &List[TStmt], tail: &Expr) -> Int ! alloc
-    list_free(stmts)
-    enum_free(tail)
-    0
-
 fn lower_fns(fns: &mut List[TFn], names: Int, fm: Int, env_tpl: &TEnv, em: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol], i: Int, n: Int, out: &mut List[IrFn]) -> Int ! alloc
     if i >= n
         0
     else
         f = list_get(&mut fns, i)
-        # `drops_body` builds the new body out of copies; a field overwrite does not release the
-        # old value when the compiler builds the selfhost, so the old body is released here.
+        # `drops_body` builds the new body out of copies; the overwrite releases the old one.
         nb = drops_body(&mut f, denv)
-        free_old_body(&f.body)
         f.body = nb
         irf = lower_fn(&f, names, fm, env_tpl, em, denv, prog_fns, prog_protocols)
         _p = out.push(irf)

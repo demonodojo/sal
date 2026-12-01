@@ -3091,7 +3091,6 @@ fn dr_xform_if_arms(c: &mut DC, arms: &mut List[TElsif], i: Int, n: Int) -> Int 
             dr_xform_logic_in(c, &arm.cond)
             ()
         nb = dr_xform_block(c, &mut arm.body)
-        dr_free_block(&arm.body)
         arm.body = nb
         dr_xform_if_arms(c, arms, i + 1, n)
 
@@ -3183,19 +3182,16 @@ fn dr_xform_branch_arms(c: &mut DC, arms: &mut List[TArm], i: Int, n: Int) -> In
             _z = 0
         elsif arm.has_suite == 1
             nb = dr_xform_block(c, &mut arm.suite)
-            dr_free_block(&arm.suite)
             arm.suite = nb
         else
             pre = List.new[TStmt]()
             dr_clear_tail_moved_expr(c, &arm.body, &mut pre)
             nt = dr_xform_expr(c, &arm.body)
             if pre.len() > 0
-                dr_free_block(&arm.suite)
                 arm.suite = TBlock(pre, nt)
                 arm.has_suite = 1
             else
                 list_free(pre)
-                enum_free(arm.body)
                 arm.body = nt
         dr_xform_branch_arms(c, arms, i + 1, n)
 
@@ -4037,21 +4033,6 @@ fn dr_share_stmt(out: &mut List[TStmt], st: &TStmt) -> Int ! alloc
 fn dr_free_stmts(xs: &List[TStmt]) -> Int ! alloc
     0
 
-# An expression the pass replaced with a copy of its own. Released through this helper, not on
-# the field directly: releasing a parameter's field makes the fn take that parameter, which then
-# frees its block (`releases_param_fields`).
-fn dr_drop_expr(e: &Expr) -> Int ! alloc
-    enum_free(e)
-    0
-
-# A block the pass rebuilt out of copies (hoist, claim, xform): nothing shares it, so it is
-# released before the new one takes its place (a field overwrite does not release it when the
-# compiler builds the selfhost).
-fn dr_free_block(b: &TBlock) -> Int ! alloc
-    list_free(b.stmts)
-    enum_free(b.tail)
-    0
-
 # Taking the field marks it moved, so the struct glue leaves it alone. The list vector
 # was already released with `list_free_shell`; the expression is still in the returned block.
 fn dr_pin_list(xs: &List[TStmt]) -> Int ! alloc
@@ -4166,7 +4147,6 @@ fn dr_hoist_arms(h: &mut HC, arms: &mut List[TElsif], i: Int, n: Int) -> Int ! a
         # inside it, in a block that ends with the condition (`Hoist::expr` in src/drops.rs).
         arm.cond = dr_hoist_cond_operand(h, &arm.cond)
         nb = dr_hoist_block(h, &mut arm.body)
-        dr_free_block(&arm.body)
         arm.body = nb
         dr_hoist_arms(h, arms, i + 1, n)
 
@@ -4244,13 +4224,11 @@ fn dr_hoist_match_arms(h: &mut HC, arms: &mut List[TArm], i: Int, n: Int) -> Int
         arm = (&mut arms).get(i)
         if arm.has_suite == 1
             nb = dr_hoist_block(h, &mut arm.suite)
-            dr_free_block(&arm.suite)
             arm.suite = nb
         else
             pre = List.new[TStmt]()
             nt = dr_hoist_expr(h, &arm.body, &mut pre)
             if pre.len() > 0
-                dr_free_block(&arm.suite)
                 arm.suite = TBlock(pre, nt)
                 arm.has_suite = 1
             else
@@ -4799,10 +4777,8 @@ fn dr_claim_elsifs_in(elsifs: &mut List[TElsif], i: Int, n: Int, own: Int, varia
         a = list_get(&mut elsifs, i)
         c = dr_claim_expr(&a.cond, 0, variants, elems, borrows, lists, sns, took)
         if dr_moved(&a.cond, &c) == 1
-            dr_drop_expr(&a.cond)
             a.cond = c
         nb = dr_claim_block(&mut a.body, own, variants, elems, borrows, lists, sns, took)
-        dr_free_block(&a.body)
         a.body = nb
         dr_claim_elsifs_in(elsifs, i + 1, n, own, variants, elems, borrows, lists, sns, took)
 
@@ -4813,11 +4789,9 @@ fn dr_claim_arms_in(arms: &mut List[TArm], i: Int, n: Int, own: Int, variants: I
         a = list_get(&mut arms, i)
         b = dr_claim_expr(&a.body, own, variants, elems, borrows, lists, sns, took)
         if dr_moved(&a.body, &b) == 1
-            dr_drop_expr(&a.body)
             a.body = b
         if a.has_suite == 1
             ns = dr_claim_block(&mut a.suite, own, variants, elems, borrows, lists, sns, took)
-            dr_free_block(&a.suite)
             a.suite = ns
         dr_claim_arms_in(arms, i + 1, n, own, variants, elems, borrows, lists, sns, took)
 
@@ -5420,7 +5394,6 @@ fn dr_tk_match(vm: Int, scrut: &Expr, arms: &mut List[TArm], own: &mut NM) -> In
             args = List.new[Expr]()
             args.push(XIdent(t.dup()))
             args.push(XInt(f / 8))
-            dr_drop_expr(&arm.body)
             arm.body = XCall("enum_take".dup(), args, (f % 8).to_str(), 0)
             0
         else
@@ -5626,11 +5599,9 @@ fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: Int, own: &mut NM) -
             dr_share_stmt(&mut stmts, &arm.suite.stmts.get(j))
             j = j + 1
         nb = TBlock(stmts, tc_expr(&arm.suite.tail))
-        dr_free_block(&arm.suite)
         arm.suite = nb
     else
         nb = TBlock(stmts, tc_expr(&arm.body))
-        dr_free_block(&arm.suite)
         arm.suite = nb
         arm.has_suite = 1
     0

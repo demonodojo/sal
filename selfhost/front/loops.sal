@@ -242,16 +242,8 @@ fn lp_unit_arms(xs: &mut List[TElsif], i: Int, n: Int) -> Int ! alloc
     else
         a = (&mut xs).get(i)
         nb = lp_unit(a.body.clone())
-        lp_free_block(&a.body)
         a.body = nb
         lp_unit_arms(xs, i + 1, n)
-
-# The arm's old body, before the rewritten copy takes its place: overwriting a field does not
-# release it when the compiler builds the selfhost (`dr_free_block` in selfhost/ir/drops.sal).
-fn lp_free_block(b: &TBlock) -> Int ! alloc
-    list_free(b.stmts)
-    enum_free(b.tail)
-    0
 
 # Rewrites the arms in place. Leaves in `cx[1]` whether the last one may break; the caller ors them.
 fn lp_elsifs(xs: &mut List[TElsif], i: Int, n: Int, flag: &String, cx: &mut List[Int], errs: &mut List[String]) -> Int ! alloc
@@ -262,7 +254,6 @@ fn lp_elsifs(xs: &mut List[TElsif], i: Int, n: Int, flag: &String, cx: &mut List
         a = (&mut xs).get(i)
         lp_expr(&a.cond, cx, errs)
         nb = lp_block(&a.body, flag, cx, errs)
-        lp_free_block(&a.body)
         a.body = nb
         here = cx.get(1)
         lp_elsifs(xs, i + 1, n, flag, cx, errs)
@@ -352,18 +343,11 @@ fn lp_fns(xs: &mut List[TFn], i: Int, n: Int, errs: &mut List[String]) -> Int ! 
         old = tc_block(&f.body)
         nb = lp_block(&old, &"", &mut cx, errs)
         lp_release_shell_block(old)
-        lp_free_body(&f.body)
         f.body = nb
         lp_fns(xs, i + 1, n, errs)
 
 # The block `lp_block` rewrote: its result owns independent statement and tail copies.
 fn lp_release_shell_block(b: TBlock) -> Int ! alloc
-    list_free(b.stmts)
-    enum_free(b.tail)
-    0
-
-# The original body, which nothing shares any more.
-fn lp_free_body(b: &TBlock) -> Int ! alloc
     list_free(b.stmts)
     enum_free(b.tail)
     0
