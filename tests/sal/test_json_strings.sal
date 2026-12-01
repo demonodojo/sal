@@ -1,0 +1,112 @@
+import "std/json/parse.sal"
+import "support/assert.sal"
+
+fn string_of(src: String) -> Result[String, JsonError] ! alloc
+    r = json_parse(src, false)
+    match r
+        Ok(doc) =>
+            s = doc.nodes.get(doc.root).str.dup()
+            Ok(s)
+        Err(e) => Err(e)
+
+# Fase 2: cadenas sin escapes, escapes simples, `\u`, pares surrogados y rechazos.
+fn main() -> Int ! io, alloc
+    match string_of(d"\"hello\"")
+        Ok(s) =>
+            a = assert_str_eq(&s, &d"hello", 1)
+            if a != 0
+                return a
+        Err(e) =>
+            return 100 + e.code
+    match string_of(d"\"a\\nb\"")
+        Ok(s) =>
+            a = assert_zero(s.len() - 3, 2)
+            if a != 0
+                return a
+            b = assert_zero(s.char(1) - 10, 3)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match string_of(d"\"a\\\"b\"")
+        Ok(s) =>
+            a = assert_zero(s.len() - 3, 4)
+            if a != 0
+                return a
+            b = assert_zero(s.char(1) - 34, 5)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match string_of(d"\"\\u00e9\"")
+        Ok(s) =>
+            a = assert_zero(s.len() - 2, 6)
+            if a != 0
+                return a
+            b = assert_zero(s.char(0) - 195, 7)
+            if b != 0
+                return b
+            c = assert_zero(s.char(1) - 169, 8)
+            if c != 0
+                return c
+        Err(e) =>
+            return 100 + e.code
+    match string_of(d"\"\\ud83d\\ude00\"")
+        Ok(s) =>
+            a = assert_zero(s.len() - 4, 9)
+            if a != 0
+                return a
+            b = assert_zero(s.char(0) - 240, 10)
+            if b != 0
+                return b
+            c = assert_zero(s.char(3) - 128, 11)
+            if c != 0
+                return c
+        Err(e) =>
+            return 100 + e.code
+    match string_of(d"\"\\ud83d\"")
+        Ok(s) =>
+            return 12
+        Err(e) =>
+            a = assert_zero(e.code - J_SURROGATE(), 13)
+            if a != 0
+                return a
+    match string_of(d"\"\\ude00\"")
+        Ok(s) =>
+            return 14
+        Err(e) =>
+            a = assert_zero(e.code - J_SURROGATE(), 15)
+            if a != 0
+                return a
+    match string_of(d"\"\\x\"")
+        Ok(s) =>
+            return 16
+        Err(e) =>
+            a = assert_zero(e.code - J_ESCAPE(), 17)
+            if a != 0
+                return a
+    match string_of(d"\"a\nb\"")
+        Ok(s) =>
+            return 18
+        Err(e) =>
+            a = assert_zero(e.code - J_CONTROL(), 19)
+            if a != 0
+                return a
+    match string_of(d"\"abc")
+        Ok(s) =>
+            return 20
+        Err(e) =>
+            a = assert_zero(e.code - J_EOF(), 21)
+            if a != 0
+                return a
+    # Una clave se decodifica igual que un valor.
+    r = json_parse(d"{\"a\\nb\":1}", false)
+    match r
+        Ok(doc) =>
+            k = doc.nodes.get(2).key
+            a = assert_zero(k.len() - 3, 22)
+            if a != 0
+                return a
+            assert_zero(k.char(1) - 10, 23)
+        Err(e) =>
+            return 100 + e.code

@@ -1,0 +1,83 @@
+import "std/json/parse.sal"
+import "support/assert.sal"
+
+# Fase 2: cada error tiene su código `J_*` y su offset, y el tope de profundidad
+# es 512. El BOM solo se acepta al principio.
+fn main() -> Int ! io, alloc
+    a = assert_zero(code_of(d"") - J_EOF(), 1)
+    if a != 0
+        return a
+    b = assert_zero(code_of(d"  ") - J_EOF(), 2)
+    if b != 0
+        return b
+    c = assert_zero(code_of(d"{") - J_EOF(), 3)
+    if c != 0
+        return c
+    d = assert_zero(code_of(d"[1,]") - J_UNEXPECTED(), 4)
+    if d != 0
+        return d
+    e = assert_zero(code_of(d"{\"a\":1,}") - J_UNEXPECTED(), 5)
+    if e != 0
+        return e
+    f = assert_zero(code_of(d"{\"a\" 1}") - J_UNEXPECTED(), 6)
+    if f != 0
+        return f
+    g = assert_zero(code_of(d"{\"a\":1 \"b\":2}") - J_UNEXPECTED(), 7)
+    if g != 0
+        return g
+    h = assert_zero(code_of(d"tru") - J_UNEXPECTED(), 8)
+    if h != 0
+        return h
+    i = assert_zero(code_of(d"nul") - J_UNEXPECTED(), 9)
+    if i != 0
+        return i
+    j = assert_zero(code_of(d"[]x") - J_TRAILING(), 10)
+    if j != 0
+        return j
+    k = assert_zero(code_of(nested(513)) - J_DEPTH(), 11)
+    if k != 0
+        return k
+    l = assert_zero(code_of(nested(512)) + 1, 12)
+    if l != 0
+        return l
+    # Un error de número lleva el offset, no solo el código.
+    r = json_parse(d"{\"a\":01}", false)
+    m = match r
+        Ok(doc) => 0 - 1
+        Err(e) => e.off
+    n = assert_zero(m - 6, 13)
+    if n != 0
+        return n
+    o = assert_zero(code_of(d"{\"a\":1}{\"b\":2}") - J_TRAILING(), 14)
+    if o != 0
+        return o
+    bom = String.from_char(239) + String.from_char(187) + String.from_char(191)
+    p = assert_zero(code_of(bom + d"{}") + 1, 15)
+    if p != 0
+        return p
+    q = assert_zero(code_of(d"{\n  \"a\": }") - J_UNEXPECTED(), 16)
+    if q != 0
+        return q
+    match json_parse(d"{\n  \"a\": }", false)
+        Ok(doc) =>
+            return 17
+        Err(e) =>
+            msg = e.message(&d"{\n  \"a\": }")
+            assert_contains(&msg, &d"2:8", 18)
+
+fn code_of(src: String) -> Int ! alloc
+    match json_parse(src, false)
+        Ok(doc) => 0 - 1
+        Err(e) => e.code
+
+fn nested(n: Int) -> String ! alloc
+    s = d""
+    i = 0
+    while i < n
+        s = s + d"["
+        i = i + 1
+    i = 0
+    while i < n
+        s = s + d"]"
+        i = i + 1
+    s

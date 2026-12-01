@@ -1,0 +1,56 @@
+import "std/json/parse.sal"
+import "support/assert.sal"
+
+# Fase 2: estructura del tape tras parsear un objeto con array.
+fn main() -> Int ! io, alloc
+    r = json_parse(d"{\"a\":1,\"b\":[true,false,null]}", false)
+    match r
+        Ok(doc) =>
+            a = assert_zero(doc.root - 1, 1)
+            if a != 0
+                return a
+            b = assert_zero(doc.nodes.get(1).kind - json_kind_object(), 2)
+            if b != 0
+                return b
+            c = assert_zero(doc.nodes.get(1).count - 2, 3)
+            if c != 0
+                return c
+            d = assert_zero(doc.nodes.get(1).size - 6, 4)
+            if d != 0
+                return d
+            e = assert_str_eq(&doc.nodes.get(2).key, &d"a", 5)
+            if e != 0
+                return e
+            f = assert_zero(doc.nodes.get(2).kind - json_kind_num(), 6)
+            if f != 0
+                return f
+            g = assert_zero(doc.nodes.get(2).flags - json_flag_int(), 7)
+            if g != 0
+                return g
+            h = assert_zero(doc.nodes.get(2).val - 1, 8)
+            if h != 0
+                return h
+            i = assert_str_eq(&doc.nodes.get(3).key, &d"b", 9)
+            if i != 0
+                return i
+            j = assert_zero(doc.nodes.get(3).kind - json_kind_array(), 10)
+            if j != 0
+                return j
+            k = assert_zero(doc.nodes.get(3).count - 3, 11)
+            if k != 0
+                return k
+            l = assert_zero(doc.nodes.get(3).size - 4, 12)
+            if l != 0
+                return l
+            m = assert_zero(doc.nodes.get(4).kind - json_kind_bool(), 13)
+            if m != 0
+                return m
+            n = assert_zero(doc.nodes.get(4).val - 1, 14)
+            if n != 0
+                return n
+            o = assert_zero(doc.nodes.get(5).val, 15)
+            if o != 0
+                return o
+            assert_zero(doc.nodes.get(6).kind, 16)
+        Err(e) =>
+            assert_str_eq(&d"ok", &d"err", 17 + e.code)

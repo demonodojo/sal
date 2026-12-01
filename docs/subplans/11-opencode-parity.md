@@ -72,11 +72,12 @@ Constantes sugeridas para spawn fds (documentar en `abi.sal` si no están):
 
 Documento principal: [10-json-arena.md](10-json-arena.md).
 
+- [ ] Representación: tape plano de índices (`List[JsonNode]` solo `Int`), no `Dict` ni árbol de enums (decisión y motivos en el subplan).
 - [ ] Parse + serialize con **orden de claves estable** (paridad byte a byte con capturas OpenCode).
 - [ ] JSONC (comentarios / trailing comma) si el upstream lo usa en config.
 - [ ] Números grandes / fracciones: política `Int` vs `Float` + `f64_bits_to_str` documentada.
 - [ ] Literales Sal: evitar `"` con `{` sin escapar; tests con `char_to_str` donde haga falta.
-- [ ] Ubicación: mantener `opencode-sal/src/json_arena.sal` o promover a `std/json/` cuando estabilice.
+- [ ] Ubicación: `std/json/` (`tape`, `parse`, `emit`); `opencode-sal` consume ese módulo, no mantiene su propia copia.
 
 ### B2 — HTTP cliente + SSE
 

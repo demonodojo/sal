@@ -1,0 +1,101 @@
+# Tape plano de un documento JSON (docs/subplans/10-json-arena.md, fases 1–2).
+#
+# Un nodo por valor, en preorden y contiguo en `List[JsonNode]`. Cada nodo lleva
+# su clave y su cadena dentro (`key`, `str`), así que navegar no copia. `size`
+# son los slots del subárbol, este nodo incluido: el hermano siguiente de `j` es
+# `j + nodes.get(j).size`, y un contenedor se salta en O(1). No hay `next`.
+#
+# El nodo 0 es el centinela: un `null` con `str` y `key` vacías. La raíz real
+# empieza en 1, así que una vista ausente es `node == 0`.
+
+struct JsonNode
+    kind: Int
+    flags: Int
+    val: Int
+    count: Int
+    size: Int
+    off: Int
+    end: Int
+    str: String
+    key: String
+
+struct JsonDoc
+    src: String
+    nodes: List[JsonNode]
+    root: Int
+
+# Nodo centinela: `null`, sin cadenas, ocupando un solo slot.
+static JsonNode.none() -> JsonNode ! alloc
+    JsonNode(json_kind_null(), 0, 0, 0, 1, 0, 0, d"", d"")
+
+# Escalar ya cerrado. `str` solo se usa en `kind == 3`; `key` en todo valor que
+# sea miembro de un objeto.
+static JsonNode.scalar(kind: Int, flags: Int, val: Int, off: Int, end: Int, str: String, key: String) -> JsonNode ! alloc
+    JsonNode(kind, flags, val, 0, 1, off, end, str, key)
+
+# Contenedor abierto: `val`, `count` y `size` se parchean al cerrarlo.
+static JsonNode.open(kind: Int, off: Int, key: String) -> JsonNode ! alloc
+    JsonNode(kind, 0, 0, 0, 0, off, off, d"", key)
+
+# Documento vacío con el centinela ya en el tape. Lo usa el parser y sirve para
+# construir un documento por API; la raíz real la fija `root`.
+static JsonDoc.new(src: String) -> JsonDoc ! alloc
+    nodes = List.new[JsonNode]()
+    nodes.push(JsonNode.none())
+    JsonDoc(src, nodes, 1)
+
+# Añade un nodo y devuelve su índice.
+static JsonDoc.push(nodes: &mut List[JsonNode], node: JsonNode) -> Int ! alloc
+    nodes.push(node)
+    nodes.len() - 1
+
+# Cierra el contenedor `i` cuando el tape ya tiene todos sus hijos: parchea en
+# su sitio `val` (primer hijo), `count` (hijos directos), `size` (slots del
+# subárbol) y `end`. No asigna ni mueve cadenas: la clave del nodo se queda
+# donde está, y un contenedor nunca tiene `str`.
+static JsonDoc.close(nodes: &mut List[JsonNode], i: Int, end: Int) -> Unit
+    n = nodes.len()
+    count = json_child_count(nodes, i + 1, n)
+    node = nodes.get_mut(i)
+    node.val = i + 1
+    node.count = count
+    node.size = n - i
+    node.end = end
+
+fn json_child_count(nodes: &List[JsonNode], from: Int, end: Int) -> Int
+    i = from
+    count = 0
+    while i < end
+        count = count + 1
+        i = i + nodes.get(i).size
+    count
+
+fn json_kind_null() -> Int
+    0
+
+fn json_kind_bool() -> Int
+    1
+
+fn json_kind_num() -> Int
+    2
+
+fn json_kind_str() -> Int
+    3
+
+fn json_kind_array() -> Int
+    4
+
+fn json_kind_object() -> Int
+    5
+
+# `val` no lleva nada especial (contenedor, `null`, bool o cadena).
+fn json_flag_none() -> Int
+    0
+
+# `val` lleva un i64 exacto.
+fn json_flag_int() -> Int
+    1
+
+# Número fuera del rango de `f64` (infinito): `as_int` y `as_float` dan `J_RANGE`.
+fn json_flag_range() -> Int
+    2

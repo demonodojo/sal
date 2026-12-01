@@ -1,0 +1,135 @@
+import "std/json/parse.sal"
+import "support/assert.sal"
+
+# Fase 2: enteros exactos, desbordamiento sin saturar, texto original de los
+# números y rechazo de la gramática que `strtod` aceptaría (`+1`, `0x…`, `inf`).
+fn main() -> Int ! io, alloc
+    match json_parse(d"1", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.kind - json_kind_num(), 1)
+            if a != 0
+                return a
+            b = assert_zero(n.flags - json_flag_int(), 2)
+            if b != 0
+                return b
+            c = assert_zero(n.val - 1, 3)
+            if c != 0
+                return c
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"-0", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags - json_flag_int(), 4)
+            if a != 0
+                return a
+            b = assert_zero(n.val, 5)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"9223372036854775807", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags - json_flag_int(), 6)
+            if a != 0
+                return a
+            b = assert_zero(n.val - 9223372036854775807, 7)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"-9223372036854775808", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags - json_flag_int(), 8)
+            if a != 0
+                return a
+            b = assert_zero(n.val - (0 - 9223372036854775807 - 1), 9)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    # No cabe en i64: no se satura, se guardan los bits de f64.
+    match json_parse(d"9223372036854775808", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags & json_flag_int(), 10)
+            if a != 0
+                return a
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"123456789012345678901234567890", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_str_eq(&doc.src.slice(n.off, n.end), &d"123456789012345678901234567890", 11)
+            if a != 0
+                return a
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"1.5", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags & json_flag_int(), 12)
+            if a != 0
+                return a
+            b = assert_str_eq(&doc.src.slice(n.off, n.end), &d"1.5", 13)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"1e2", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_str_eq(&doc.src.slice(n.off, n.end), &d"1e2", 14)
+            if a != 0
+                return a
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"1e400", false)
+        Ok(doc) =>
+            n = doc.nodes.get(doc.root)
+            a = assert_zero(n.flags & json_flag_range(), 15)
+            if a != 0
+                return a
+            b = assert_str_eq(&doc.src.slice(n.off, n.end), &d"1e400", 16)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    a = reject_number(d"01", 17)
+    if a != 0
+        return a
+    b = reject_number(d"+1", 18)
+    if b != 0
+        return b
+    c = reject_number(d".5", 19)
+    if c != 0
+        return c
+    d = reject_number(d"1.", 20)
+    if d != 0
+        return d
+    e = reject_number(d"1e", 21)
+    if e != 0
+        return e
+    f = reject_number(d"1e+", 22)
+    if f != 0
+        return f
+    g = reject_number(d"-", 23)
+    if g != 0
+        return g
+    h = reject_number(d"00", 24)
+    if h != 0
+        return h
+    i = reject_number(d"-01", 25)
+    if i != 0
+        return i
+    reject_number(d"nan", 26)
+
+fn reject_number(src: String, code: Int) -> Int ! io, alloc
+    match json_parse(src, false)
+        Ok(doc) =>
+            return code
+        Err(e) =>
+            assert_zero(e.code - J_NUMBER(), code + 100)

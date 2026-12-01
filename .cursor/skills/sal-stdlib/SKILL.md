@@ -33,7 +33,7 @@ Convenciones de la ABI (SPEC, sección `syscall`): `PIPE` devuelve `(escritura <
 ## Reglas de estilo de la biblioteca
 
 - Los efectos se declaran (`! io, alloc`); una función que sólo calcula no los lleva.
-- `Dict[K, V]` sólo admite `V ∈ Int | Float | Bool`. Para JSON se usa el patrón arena (subplan `10-json-arena.md`), no un `Dict[String, String]`.
+- `Dict[K, V]` admite `K ∈ Int | String` y cualquier `V` salvo `Tensor` y funciones (SPEC «Memoria»). Pero `dict_get` copia el valor en profundidad y el orden de claves no está especificado, así que un documento JSON no se guarda en un `Dict`: se usa el tape de `std/json` (subplan `10-json-arena.md`).
 - Para procesos en programas sal usa `std/io/process.sal`. `exec_capture` es una primitiva del bootstrap del compilador y sus tests (subplan `12-exec-capture.md`).
 - Un proyecto externo ve `std/io` como `sal_modules/io/` (`import "io/io.sal"`) mediante `{ std = "io" }`; dentro del repo se importa `std/io/io.sal`. Ver [sal-paquetes](../sal-paquetes/SKILL.md).
 

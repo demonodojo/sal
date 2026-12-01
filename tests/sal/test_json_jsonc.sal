@@ -1,0 +1,43 @@
+import "std/json/parse.sal"
+import "support/assert.sal"
+
+# Fase 2: JSONC reutiliza `jsonc_skip` (# y //) y admite comas finales; el modo
+# estricto las rechaza.
+fn main() -> Int ! io, alloc
+    match json_parse(d"// comment\n{\"a\":1,}", true)
+        Ok(doc) =>
+            a = assert_zero(doc.nodes.get(1).count - 1, 1)
+            if a != 0
+                return a
+            b = assert_zero(doc.nodes.get(2).val - 1, 2)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"# comment\n[1, 2, ]", true)
+        Ok(doc) =>
+            a = assert_zero(doc.nodes.get(1).count - 2, 3)
+            if a != 0
+                return a
+            b = assert_zero(doc.nodes.get(3).val - 2, 4)
+            if b != 0
+                return b
+        Err(e) =>
+            return 100 + e.code
+    match json_parse(d"{\"a\": /* no */ 1}", true)
+        Ok(doc) =>
+            return 5
+        Err(e) =>
+            return 6
+    match json_parse(d"{\"a\":1,}", false)
+        Ok(doc) =>
+            return 7
+        Err(e) =>
+            a = assert_zero(e.code - J_UNEXPECTED(), 8)
+            if a != 0
+                return a
+    match json_parse(d"// only a comment\n", true)
+        Ok(doc) =>
+            return 9
+        Err(e) =>
+            assert_zero(e.code - J_EOF(), 10)
