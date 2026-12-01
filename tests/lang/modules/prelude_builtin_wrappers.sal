@@ -1,0 +1,13 @@
+# exit: 3
+# The prelude's wrappers (`fn str_as_int(s) str_as_int(s)`) are signatures: imported as a
+# module, a call still reaches the runtime instead of the wrapper calling itself.
+import "../../../std/prelude.sal"
+
+fn main() -> Int
+    t = "1.5"
+    bits = str_to_f64_bits(&t)
+    s = str_from_int(t.to_int())
+    if bits == 4609434218613702656
+        s.len()
+    else
+        0

@@ -522,7 +522,9 @@ fn is_user_fn(cx: &Cx, name: Int) -> Int ! alloc
     else
         1
 
-# List and dict operations always hit the runtime; prelude bodies are signatures only.
+# List and dict operations and the prelude's builtin wrappers always hit the runtime: those
+# prelude bodies are signatures only (`fn str_as_int(s)` calling `str_as_int(s)` would call
+# itself once the prelude is an imported module).
 fn is_container_op(fname: Int) -> Int ! alloc
     if str_eq(fname, "list_new") == 1
         1
@@ -539,7 +541,18 @@ fn is_container_op(fname: Int) -> Int ! alloc
     elsif str_eq(fname, "dict_get") == 1
         1
     else
-        0
+        is_prelude_wrapper(&str_from_int(fname))
+
+# A prelude fn that only forwards to the builtin of the same name.
+fn is_prelude_wrapper(name: &String) -> Int ! alloc
+    match name
+        "str_from_int" => 1
+        "str_as_int" => 1
+        "str_to_f64_bits" => 1
+        "f64_bits_to_str" => 1
+        "now_ns" => 1
+        "str_bytes" => 1
+        _ => 0
 
 fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
     if str_from_int(fname).slice(0, 5).eq("drop.") == 1

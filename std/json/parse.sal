@@ -89,6 +89,9 @@ method JsonParser.parse_value(&mut self, key: String, depth: Int) -> Result[Int,
         self.parse_literal(d"null", json_kind_null(), 0, key)
     elsif c == 45 || json_is_digit(c)
         self.parse_number(key)
+    elsif c == 43 || c == 46
+        # `+1` and `.5` are numbers `strtod` takes and RFC 8259 does not.
+        Err(JsonError(J_NUMBER(), self.i))
     else
         Err(JsonError(J_UNEXPECTED(), self.i))
 

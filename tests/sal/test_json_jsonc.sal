@@ -24,11 +24,14 @@ fn main() -> Int ! io, alloc
                 return b
         Err(e) =>
             return 100 + e.code
+    # `/* */` es opcional en el subplan 10 (§6) y no está: se rechaza como carácter inesperado.
     match json_parse(d"{\"a\": /* no */ 1}", true)
         Ok(doc) =>
             return 5
         Err(e) =>
-            return 6
+            a = assert_zero(e.code - J_UNEXPECTED(), 6)
+            if a != 0
+                return a
     match json_parse(d"{\"a\":1,}", false)
         Ok(doc) =>
             return 7

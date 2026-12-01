@@ -4320,7 +4320,9 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if fname.starts_with("drop.") {
         return fname.to_string();
     }
-    // List ops always hit the runtime; prelude bodies are signatures only.
+    // List ops and the prelude's builtin wrappers always hit the runtime: those prelude bodies
+    // are signatures only (`fn str_as_int(s) str_as_int(s)` would call itself once the prelude
+    // is an imported module).
     if fname == "list_clone" {
         return "sal_list_clone_val".into();
     }
@@ -4337,6 +4339,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
         fname,
         "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "dict_new"
             | "dict_put" | "dict_get" | "dict_has" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
+            | "str_from_int" | "str_as_int" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
         return format!("sal_{fname}");
     }

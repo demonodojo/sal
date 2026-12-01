@@ -150,7 +150,9 @@ El texto original manda y no se copia: el token es `src[off..end]`.
   `inf` de tarea no se convierte nunca en `"inf"` al serializar.
 
 `str_to_f64_bits` es `strtod`, que acepta `inf`, `nan` y `0x…`: **el token se valida con la gramática
-de RFC 8259 antes de llamarlo**. `NaN`/`Infinity` no existen en JSON: son error de parseo.
+de RFC 8259 antes de llamarlo**. `NaN`/`Infinity` no existen en JSON: son error de parseo. Un valor
+que empieza por `+` o `.` (`+1`, `.5`) es `J_NUMBER`; `nan` o `inf`, que no empiezan ningún valor,
+son `J_UNEXPECTED`.
 
 ## 3. Parser
 

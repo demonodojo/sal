@@ -1470,6 +1470,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_enum_recursive_owned.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",
     "tests/lang/drops/drop_match_arm_block_local_tail.sal",
+    "tests/lang/modules/prelude_builtin_wrappers.sal",
     // A unit variant arm over a `&Option` (`None`) tests the tag; a `while` tail has no value.
     "tests/lang/drops/drop_match_fresh_enum_call.sal",
     "tests/lang/drops/drop_match_arm_block_local.sal",

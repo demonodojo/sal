@@ -90,7 +90,8 @@ fn main() -> Int ! io, alloc
     match json_parse(d"1e400", false)
         Ok(doc) =>
             n = doc.nodes.get(doc.root)
-            a = assert_zero(n.flags & json_flag_range(), 15)
+            # Fuera del rango de f64: bit 2 (subplan 10 §3).
+            a = assert_zero((n.flags & json_flag_range()) - json_flag_range(), 15)
             if a != 0
                 return a
             b = assert_str_eq(&doc.src.slice(n.off, n.end), &d"1e400", 16)
@@ -125,7 +126,12 @@ fn main() -> Int ! io, alloc
     i = reject_number(d"-01", 25)
     if i != 0
         return i
-    reject_number(d"nan", 26)
+    # `nan` no empieza ningún valor (subplan 10 §2): carácter inesperado, no número.
+    match json_parse(d"nan", false)
+        Ok(doc) =>
+            26
+        Err(e) =>
+            assert_zero(e.code - J_UNEXPECTED(), 126)
 
 fn reject_number(src: String, code: Int) -> Int ! io, alloc
     match json_parse(src, false)
