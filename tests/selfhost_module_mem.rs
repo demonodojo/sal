@@ -111,8 +111,8 @@ fn leaf_selfhost_modules_report_known_leaks() {
         ("lexer_alloc.sal", &[]),
         ("result_alloc.sal", &[]),
         ("thash_alloc.sal", &[]),
-        ("tshape_alloc.sal", &["strdup"]),
-        ("tytext_alloc.sal", &["strdup"]),
+        ("tshape_alloc.sal", &[]),
+        ("tytext_alloc.sal", &[]),
     ];
     let mut bad = Vec::new();
     for (name, want) in known {
