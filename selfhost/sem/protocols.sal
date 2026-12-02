@@ -474,7 +474,7 @@ fn provided_builtin_methods(tp: &TProgram, target: &String, tps: &List[String], 
             provided_params(&pm.params, 0, &mut params)
             types = tps.clone()
             provided_type_params(&pm.tparams, 0, &mut types)
-            f = TFn(name, params, ProvidedCopy("", "", "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, "", 0, "", "")
+            f = TFn(name, params, ProvidedCopy("", "", "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, "", 0, "", "", "")
             out.push(f)
         provided_builtin_methods(tp, target, tps, p, args, i + 1, out)
 
@@ -527,7 +527,7 @@ fn provided_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &Lis
             if pm.is_static == 0
                 params.push(TParam("self", provided_self_type(type_name, pm.self_ref), pm.self_mode))
             provided_params(&pm.params, 0, &mut params)
-            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), pm.tparams.clone(), type_name.dup(), pm.is_static + 1, "", "")
+            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), pm.tparams.clone(), type_name.dup(), pm.is_static + 1, "", "", "")
             _c = out.push(f)
         provided_methods(tp, type_name, p, args, i + 1, out)
 
@@ -582,7 +582,7 @@ fn provided_append(fns: &mut List[TFn], extra: &List[TFn], i: Int) -> Int ! allo
         0
     else
         f = extra.get(i)
-        fns.push(TFn(f.name.dup(), f.params.clone(), tc_block(&f.body), f.ret.dup(), 0, 0, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, "", ""))
+        fns.push(TFn(f.name.dup(), f.params.clone(), tc_block(&f.body), f.ret.dup(), 0, 0, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, "", "", ""))
         provided_append(fns, extra, i + 1)
 
 fn check_structs(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc

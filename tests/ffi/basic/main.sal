@@ -1,0 +1,41 @@
+extern fn rs_add(a: Int, b: Int) -> Int
+extern fn rs_scale(x: Float, k: Float) -> Float
+extern fn rs_not(b: Bool) -> Bool
+extern fn rs_len(s: &String) -> Int
+extern fn rs_greet(name: &String) -> String ! alloc
+extern fn rs_shout(s: String) -> String ! alloc
+extern fn rs_keep(s: String) -> Unit ! io
+extern fn rs_kept_total() -> Int ! io
+extern fn rs_release() -> Unit ! io
+extern fn rs_sum(b: &Bytes) -> Int
+extern fn rs_fill(b: &mut Bytes, v: Int) -> Unit
+extern fn rs_bytes(n: Int) -> Bytes ! alloc
+extern fn rs_bytes_len(b: Bytes) -> Int
+
+fn main() -> Int ! io, alloc
+    n = rs_add(40, 2)
+    print("add " + n.to_str() + "\n")
+    x = rs_scale(1.5, 4.0)
+    print("scale " + (x * 10.0).to_int().to_str() + "\n")
+    if rs_not(false)
+        print("not true\n")
+    name = "sal" + "!"
+    k = rs_len(&name)
+    print("len " + k.to_str() + "\n")
+    print(rs_greet(&name))
+    print("\n")
+    print(rs_shout(name))
+    print("\n")
+    rs_keep("uno" + "dos")
+    rs_keep("tres" + "")
+    t = rs_kept_total()
+    print("kept " + t.to_str() + "\n")
+    rs_release()
+    b = Bytes.new(4)
+    rs_fill(&mut b, 3)
+    s1 = rs_sum(&b)
+    c = rs_bytes(4)
+    s2 = rs_sum(&c)
+    m = rs_bytes_len(c)
+    print("bytes " + s1.to_str() + " " + s2.to_str() + " " + m.to_str() + "\n")
+    0

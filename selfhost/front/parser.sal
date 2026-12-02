@@ -1911,10 +1911,63 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
         _f = p_skip_nls(pr)
         _g = p_accept(pr, TK_INDENT())
         body = parse_block_after_indent(pr)
-        TFn(name, params, body, ret, no_heap, 0, fx, tparams, "", 0, "", tyat_since(pr, start))
+        TFn(name, params, body, ret, no_heap, 0, fx, tparams, "", 0, "", tyat_since(pr, start), "")
     else
         _e = p_set_err(pr, "parse error: expected function name")
-        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "")
+        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
+
+# `extern` followed by `fn` at an item: an `extern fn` (SPEC «Enlace con Rust»). `extern` is a
+# keyword only there; anywhere else it is an identifier.
+fn at_extern_fn(pr: &Parser) -> Int ! alloc
+    t = p_peek(pr)
+    if tok_kind(pr, t) == TK_IDENT() && tok_text(pr, t).eq("extern") == 1
+        if tok_kind(pr, t + 1) == TK_FN()
+            1
+        else
+            0
+    else
+        0
+
+# `extern fn IDENT "(" param_list ")" "->" type effect_clause NEWLINE`: a signature with no body
+# and no type parameters. Mirror of `parse_extern_fn` (`src/parser.rs`).
+fn parse_extern_fn(pr: &mut Parser) -> TFn ! alloc
+    start = pr.tyat.len()
+    _x = p_advance(pr)
+    _f = p_advance(pr)
+    nt = p_peek(pr)
+    if tok_kind(pr, nt) != TK_IDENT()
+        _e = p_set_err(pr, "parse error: expected function name")
+        method_bad()
+    else
+        _n = p_advance(pr)
+        name = tok_own(pr, nt)
+        if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+            _e = p_set_err(pr, "parse error: an `extern fn` has no type parameters")
+            method_bad()
+        elsif p_accept(pr, TK_LPAREN()) == 0
+            _e = p_set_err(pr, "parse error: expected (")
+            method_bad()
+        else
+            params = parse_params(pr, List.new[TParam]())
+            _s = p_skip_nls(pr)
+            if p_accept(pr, TK_RPAREN()) == 0
+                _e = p_set_err(pr, "parse error: expected )")
+                method_bad()
+            else
+                ret = parse_fn_ret(pr)
+                fx = fx_list_new()
+                _g = parse_effects(pr, &mut fx)
+                k = tok_kind(pr, p_peek(pr))
+                if k != TK_NL() && k != TK_EOF()
+                    _e = p_set_err(pr, "parse error: an `extern fn` has no body: expected newline after its signature")
+                    method_bad()
+                else
+                    _l = p_accept(pr, TK_NL())
+                    if tok_kind(pr, p_peek(pr)) == TK_INDENT()
+                        _e = p_set_err(pr, "parse error: an `extern fn` has no body")
+                        method_bad()
+                    else
+                        TFn(name.dup(), params, empty_block(), ret, 0, 0, fx, List.new[String](), "", 0, "", tyat_since(pr, start), name)
 
 # 1 `method`, 2 `static`, 3 `init` when the next token starts such an item and an identifier follows.
 fn parse_method_kw(pr: &Parser) -> Int ! alloc
@@ -1931,7 +1984,7 @@ fn parse_method_kw(pr: &Parser) -> Int ! alloc
         0
 
 fn method_bad() -> TFn ! alloc
-    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "")
+    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
 
 # `method T.name(self, params) -> R`, `static T.name(params) -> R` and `init T(params) ! fx`: a function
 # `T__name` (`T__new` for `init`, which returns a `T`); a method takes `self: T` first.
@@ -1972,7 +2025,7 @@ fn parse_method_sig(pr: &mut Parser, mk: Int, recv: &String, name: &String, tpar
     _f = p_skip_nls(pr)
     _g = p_accept(pr, TK_INDENT())
     body = parse_block_after_indent(pr)
-    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, recv.dup(), mk, "", tyat_since(pr, start))
+    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, recv.dup(), mk, "", tyat_since(pr, start), "")
 
 fn parse_method_ret(pr: &mut Parser, mk: Int, recv: &String) -> String ! alloc
     if mk == 3
@@ -2144,7 +2197,10 @@ fn parse_attributed_item(pr: &mut Parser, it: &mut Items, bits: Int) -> Int ! al
             _s = list_push(&mut it.enums, enum_with_dep(&parse_enum(pr), &dep))
             parse_program_go(pr, it)
     elsif k == TK_IDENT()
-        if str_eq(tok_text(pr, p_peek(pr)), "impl") == 1
+        if at_extern_fn(pr) == 1
+            _e = p_set_err(pr, "parse error: an `extern fn` takes no attributes")
+            0
+        elsif str_eq(tok_text(pr, p_peek(pr)), "impl") == 1
             attr_not_here(pr)
         elsif str_eq(tok_text(pr, p_peek(pr)), "protocol") == 1
             if nh + lay + ar > 0
@@ -2174,7 +2230,7 @@ fn parse_attributed_item(pr: &mut Parser, it: &mut Items, bits: Int) -> Int ! al
 
 # The item with its attributes: `nh` is @no_heap, `dep` the "d:" message ("" when none).
 fn fn_with_attrs(f: &TFn, nh: Int, dep: &String, ar: Int) -> TFn ! alloc
-    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone())
+    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone(), f.extern_sym.clone())
 
 fn struct_with_dep(s: &TStruct, dep: &String) -> TStruct ! alloc
     TStruct(s.name.clone(), s.fields.clone(), s.layout_c, s.tparams.clone(), s.is_frame, s.protocols.clone(), dep.dup(), s.tyat.clone(), s.lifetimes.clone(), s.stays)
@@ -2220,7 +2276,13 @@ fn parse_program_go(pr: &mut Parser, it: &mut Items) -> Int ! alloc
         _s = list_push(&mut it.enums, parse_enum(pr))
         parse_program_go(pr, it)
     elsif k == TK_IDENT()
-        if str_eq(tok_text(pr, p_peek(pr)), "impl") == 1
+        if at_extern_fn(pr) == 1
+            _x = list_push(&mut it.fns, parse_extern_fn(pr))
+            if p_has_err(pr) == 0
+                parse_program_go(pr, it)
+            else
+                0
+        elsif str_eq(tok_text(pr, p_peek(pr)), "impl") == 1
             _p = list_push(&mut it.impls, parse_impl_item(pr))
             parse_program_go(pr, it)
         elsif str_eq(tok_text(pr, p_peek(pr)), "protocol") == 1

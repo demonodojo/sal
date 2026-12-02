@@ -382,7 +382,7 @@ fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &m
             if pm.is_static == 0
                 _s = list_push(&mut params, TParam("self", "any[" + p.name + "]", pm.self_mode))
             _p = provided_params(&pm.params, 0, &mut params)
-            f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), "", 0, "", "")
+            f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), "", 0, "", "", "")
             r = check_fn_effects(&f, env, used)
             if result_is_err(&r) == 1
                 result_err_str(&("E_EFFECT: " + r.err))

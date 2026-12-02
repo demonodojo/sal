@@ -459,6 +459,7 @@ fn format_fn(f: &FnDef) -> String {
         (Some(t), MethodKind::Static) => s.push_str(&format!("static {}.{}", t, f.name)),
         (Some(t), MethodKind::Init) => s.push_str(&format!("init {}", t)),
         (Some(t), MethodKind::Method) => s.push_str(&format!("method {}.{}", t, f.name)),
+        (None, _) if f.is_extern() => s.push_str(&format!("extern fn {}", f.name)),
         (None, _) => s.push_str(&format!("fn {}", f.name)),
     }
     if !f.type_params.is_empty() {
@@ -502,7 +503,9 @@ fn format_fn(f: &FnDef) -> String {
         }
     }
     s.push('\n');
-    s.push_str(&format_block(&f.body, 1));
+    if !f.is_extern() {
+        s.push_str(&format_block(&f.body, 1));
+    }
     s
 }
 
@@ -890,7 +893,7 @@ pub fn type_text(t: &Type) -> String {
     format_type(t)
 }
 
-fn format_type(t: &Type) -> String {
+pub(crate) fn format_type(t: &Type) -> String {
     match t {
         Type::Named { name, args, .. } => format_type_name(name, args),
         Type::Qualified {

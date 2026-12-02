@@ -364,7 +364,7 @@ fn sp_free_name(tp: &TProgram, cx: &MonoCtx, news: &List[TFn], name: String) -> 
 # ---- copies ----
 fn sp_instantiate(g: &TFn, name: &String, vals: &List[String]) -> TFn ! alloc
     tps = tg_type_params(&g.tparams)
-    TFn(name.dup(), sp_params(&g.params, &tps, vals), sp_block(&g.body, &tps, vals, 0, &"", &""), tg_subst(&g.ret, &tps, vals), g.no_heap, g.arena, g.fx.clone(), sp_lifetimes(&g.tparams), g.recv.dup(), g.mkind, g.deprecated.dup(), g.tyat.dup())
+    TFn(name.dup(), sp_params(&g.params, &tps, vals), sp_block(&g.body, &tps, vals, 0, &"", &""), tg_subst(&g.ret, &tps, vals), g.no_heap, g.arena, g.fx.clone(), sp_lifetimes(&g.tparams), g.recv.dup(), g.mkind, g.deprecated.dup(), g.tyat.dup(), g.extern_sym.dup())
 
 fn sp_lifetimes(tparams: &List[String]) -> List[String] ! alloc
     out = List.new[String]()
@@ -491,7 +491,7 @@ fn sp_rename_fns(xs: &List[TFn], i: Int, renames: &List[String], out: &mut List[
 # A copy of `f` with the renames of its calls applied.
 fn sp_rename_fn(f: &TFn, renames: &List[String]) -> TFn ! alloc
     body = sp_rename_body(&f.body, &f.name, renames, 0)
-    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup())
+    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
 
 fn sp_rename_body(b: &TBlock, fname: &String, renames: &List[String], k: Int) -> TBlock ! alloc
     none = List.new[String]()

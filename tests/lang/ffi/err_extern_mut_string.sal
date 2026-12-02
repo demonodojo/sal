@@ -1,0 +1,7 @@
+# error: E_TYPE
+extern fn rs_upcase(s: &mut String) -> Unit
+
+fn main() -> Int ! alloc
+    s = "a" + "b"
+    rs_upcase(&mut s)
+    s.len()

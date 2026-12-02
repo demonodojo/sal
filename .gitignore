@@ -17,3 +17,7 @@ __pycache__/
 .DS_Store
 *.swp
 *~
+
+# Cargo.lock de los crates de Rust que enlaza sal (SPEC «Enlace con Rust»)
+ffi/sal-ffi/Cargo.lock
+tests/ffi/*/rs/Cargo.lock

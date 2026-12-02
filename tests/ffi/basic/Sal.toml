@@ -1,0 +1,6 @@
+[package]
+name = "ffi-basic"
+version = "0.1.0"
+
+[rust]
+basic = { path = "rs" }

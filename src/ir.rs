@@ -15,6 +15,88 @@ pub struct IrModule {
     pub functions: Vec<IrFunction>,
     #[serde(default)]
     pub any_vtables: Vec<AnyVtableDef>,
+    /// The `extern fn`s this module can call (SPEC «Enlace con Rust»): LLVM declares each
+    /// symbol with its C types and converts the i64 operands at the call.
+    #[serde(default)]
+    pub extern_fns: Vec<IrExternFn>,
+}
+
+/// An `extern fn` as the backend sees it: `name` is the callee in `Call`, `symbol` the Rust one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IrExternFn {
+    pub name: String,
+    pub symbol: String,
+    pub params: Vec<FfiTy>,
+    pub ret: FfiTy,
+}
+
+/// The C type of an `extern fn` parameter or result. `Str`/`Bytes` are owned (moved to Rust or
+/// returned to sal); `StrRef`/`BytesRef` are borrowed for the call.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FfiTy {
+    Int,
+    Float,
+    Bool,
+    Unit,
+    Str,
+    StrRef,
+    Bytes,
+    BytesRef,
+}
+
+impl FfiTy {
+    /// The type `check_extern_fn` (infer) already admitted.
+    pub fn of(ty: &Type) -> FfiTy {
+        let bare = |t: &Type| match t {
+            Type::Named { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        match ty {
+            Type::Ref { inner, .. } if bare(inner) == "String" => FfiTy::StrRef,
+            Type::Ref { .. } => FfiTy::BytesRef,
+            t => match bare(t).as_str() {
+                "Float" => FfiTy::Float,
+                "Bool" => FfiTy::Bool,
+                "Unit" => FfiTy::Unit,
+                "String" => FfiTy::Str,
+                "Bytes" => FfiTy::Bytes,
+                _ => FfiTy::Int,
+            },
+        }
+    }
+
+    pub fn c_name(self) -> &'static str {
+        match self {
+            FfiTy::Int => "i64",
+            FfiTy::Float => "double",
+            FfiTy::Bool => "i1",
+            FfiTy::Unit => "void",
+            FfiTy::Str | FfiTy::StrRef | FfiTy::Bytes | FfiTy::BytesRef => "ptr",
+        }
+    }
+}
+
+/// The `extern fn`s of `prog` and of the module graph (`callees`), once each by name.
+fn collect_extern_fns(prog: &Program, callees: &[&FnDef]) -> Vec<IrExternFn> {
+    let mut out: Vec<IrExternFn> = Vec::new();
+    let own = prog.items.iter().filter_map(|i| match i {
+        Item::Fn(f) => Some(f),
+        _ => None,
+    });
+    for f in own.chain(callees.iter().copied()) {
+        let Some(sym) = &f.extern_sym else { continue };
+        if out.iter().any(|e| e.name == f.name) {
+            continue;
+        }
+        out.push(IrExternFn {
+            name: f.name.clone(),
+            symbol: sym.clone(),
+            params: f.params.iter().map(|p| FfiTy::of(&p.ty)).collect(),
+            ret: FfiTy::of(&f.ret),
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -652,6 +734,17 @@ pub fn lower_program_with_callables_env(
     let mut param_modes: HashMap<String, Vec<ParamMode>> = HashMap::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
+            if f.is_extern() {
+                // SPEC «Enlace con Rust»: the type says it; there is no body to look at.
+                param_modes.insert(
+                    f.name.clone(),
+                    f.params
+                        .iter()
+                        .map(|p| if matches!(p.ty, Type::Ref { .. }) { ParamMode::Borrow } else { ParamMode::Take })
+                        .collect(),
+                );
+                continue;
+            }
             // A function that releases the fields of a struct parameter owns them from
             // then on: for the callers' struct glue it takes the argument, even though
             // the parameter is only borrowed (the callee's own glue stays as it is).
@@ -694,6 +787,9 @@ pub fn lower_program_with_callables_env(
     let mut functions = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
+            if f.is_extern() {
+                continue;
+            }
             functions.push(lower_fn(f, &fn_names, &strings, &param_modes, &caller_modes));
         }
     }
@@ -712,6 +808,7 @@ pub fn lower_program_with_callables_env(
     IrModule {
         functions,
         any_vtables,
+        extern_fns: collect_extern_fns(prog, callees),
     }
 }
 
@@ -7804,6 +7901,10 @@ fn kernel_bounds(
 
 pub fn ir_to_text(m: &IrModule) -> String {
     let mut s = String::new();
+    for e in &m.extern_fns {
+        let ps: Vec<&str> = e.params.iter().map(|p| p.c_name()).collect();
+        s.push_str(&format!("extern fn {} = @{}({}) -> {}\n", e.name, e.symbol, ps.join(", "), e.ret.c_name()));
+    }
     for f in &m.functions {
         s.push_str(&format!("fn {}:\n", f.name));
         if !f.dim_params.is_empty() {

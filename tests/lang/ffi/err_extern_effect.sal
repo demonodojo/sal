@@ -1,0 +1,6 @@
+# error: E_EFFECT
+extern fn rs_log(n: Int) -> Unit ! io
+
+fn main() -> Int
+    rs_log(1)
+    0

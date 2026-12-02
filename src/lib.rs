@@ -28,6 +28,7 @@ pub mod packages;
 pub mod protocols;
 pub mod parser;
 pub mod qualify;
+pub mod rust_link;
 pub mod scalarize;
 pub mod span;
 pub mod specialize;

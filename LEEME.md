@@ -272,6 +272,25 @@ import "mi/proyecto/matematicas.sal" as mat
 
 Las dependencias se declaran en `Sal.toml` y se resuelven con `sal fetch` / `sal install` (que enlazan cada paquete en `sal_modules/`). Se admiten dependencias `path`, `git` con versión semver y releases de GitHub (`{ github = "owner/repo", version = "0.1" }`). El lockfile `Sal.lock` fija la revisión.
 
+### Enlace con Rust
+
+Una `extern fn` declara una función escrita en Rust: firma sin cuerpo. La sección `[rust]` de `Sal.toml` nombra los crates. `sal build` y `sal run` los compilan con cargo como bibliotecas estáticas y los enlazan.
+
+```sal
+extern fn rs_greet(name: &String) -> String ! alloc
+
+fn main() -> Int ! io, alloc
+    print(rs_greet(&"sal"))
+    0
+```
+
+```toml
+[rust]
+greet = { path = "rs" }
+```
+
+En Rust, la función es `#[no_mangle] pub extern "C" fn rs_greet(name: SalStr<'_>) -> SalString`, con los tipos del crate `ffi/sal-ffi`. Cruzan la frontera `Int`, `Float`, `Bool`, `String`, `Bytes`, `&String`, `&Bytes` y `&mut Bytes`. Un `String` o un `Bytes` pasado por valor se mueve a Rust, y uno devuelto se mueve a sal; los dos los reserva y los libera el runtime de sal. Los efectos son los que declara la firma. Un símbolo que ningún crate define es `E_TYPE`. El compilador autohospedado también tiene `extern fn`; compila los crates con el perfil de depuración.
+
 ### Atributos
 
 | Atributo | Delante de | Efecto |
@@ -372,6 +391,7 @@ standard fix examples/hello.sal   # reescribe el fichero in situ
 | `selfhost/` | Compilador escrito en sal (espejo de los pases del arranque) |
 | `std/` | Preludio y biblioteca estándar en sal (`std/io`, `http`, `json`, `text`, `crypto`) |
 | `standard/` | Linter de estilo, escrito en sal |
+| `ffi/sal-ffi/` | Crate de Rust con los tipos de sal para `extern fn` |
 | `corpus/`, `examples/` | Programas de paridad y ejemplos |
 | `tests/` | Tests en Rust, pruebas de conformidad (`tests/lang/`) y tests de `std` (`tests/sal/`) |
 | `editors/vscode/` | Extensión de VS Code |

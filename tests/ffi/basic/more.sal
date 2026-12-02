@@ -1,0 +1,24 @@
+import "ext/rs.sal" as rs
+
+@arena
+fn keep_in_arena(n: Int) -> Int ! io, alloc
+    s = "arena-" + n.to_str()
+    rs.rs_keep(s)
+    n
+
+fn main() -> Int ! io, alloc
+    total = rs.rs_sum(&rs.rs_bytes(3))
+    print("sum " + total.to_str() + "\n")
+    xs = List.new[String]()
+    xs.push(rs.shout_twice("a" + "b"))
+    xs.push(rs.rs_shout("c" + ""))
+    print(xs.get(0) + " " + xs.get(1) + "\n")
+    t = rs.rs_shout("q" + "")
+    t = rs.rs_shout("r" + "")
+    print(t + "\n")
+    keep_in_arena(7)
+    keep_in_arena(8)
+    k = rs.rs_kept_total()
+    print("kept " + k.to_str() + "\n")
+    rs.rs_release()
+    0

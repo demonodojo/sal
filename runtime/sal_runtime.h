@@ -206,6 +206,11 @@ void sal_dict_free(void *v);
 void sal_bytes_free(void *v);
 
 void *sal_bytes_new(int64_t len);
+/* SPEC «Enlace con Rust»: owned values for and from Rust, always on the system heap. */
+char *sal_ffi_str_new(const uint8_t *p, int64_t len);
+void *sal_ffi_bytes_new(int64_t len);
+char *sal_ffi_own_str(char *s);
+void *sal_ffi_own_bytes(void *vp);
 int64_t sal_bytes_len(void *b);
 int64_t sal_bytes_fill(void *b, int64_t off, int64_t len, int64_t byte);
 int64_t sal_bytes_fill_u32(void *b, int64_t off, int64_t count, int64_t value);

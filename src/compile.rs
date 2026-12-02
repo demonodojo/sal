@@ -140,7 +140,8 @@ fn compile_program_at(
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
         let obj = module_obj_path(opts, &key);
-        artifacts.binary = Some(link_binary_multi(&opts.project_root, &[obj], opts)?);
+        let externs = extern_decls(program.items.iter());
+        artifacts.binary = Some(link_binary_multi(&opts.project_root, &[obj], opts, &externs)?);
     }
     Ok(artifacts)
 }
@@ -248,7 +249,8 @@ fn compile_file_with_imports(
         None
     } else {
         require_device_toolchain(&opts.device)?;
-        Some(link_binary_multi(&opts.project_root, &all_objs, opts)?)
+        let externs = extern_decls(graph.order.iter().flat_map(|m| m.program.items.iter()));
+        Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
     };
 
     Ok(CompileArtifacts {
@@ -284,7 +286,8 @@ fn extern_fn_arity(
         for m in &graph.order {
             for item in &m.program.items {
                 if let Item::Fn(f) = item {
-                    if &f.name == name {
+                    // An `extern fn` is declared with its C types from the IR module instead.
+                    if &f.name == name && !f.is_extern() {
                         // Flattened: struct parameters are passed slot by slot and a struct
                         // result adds the hidden `sret` pointer.
                         let arity = match strings_env.fn_sigs.get(name) {
@@ -587,10 +590,26 @@ fn default_bin_name() -> String {
     }
 }
 
+/// The `extern fn`s among `items`, once per link symbol (SPEC «Enlace con Rust»).
+fn extern_decls<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<crate::rust_link::ExternDecl> {
+    let mut out: Vec<crate::rust_link::ExternDecl> = Vec::new();
+    for item in items {
+        if let Item::Fn(f) = item {
+            if let Some(sym) = &f.extern_sym {
+                if !out.iter().any(|e| &e.symbol == sym) {
+                    out.push(crate::rust_link::ExternDecl { symbol: sym.clone(), span: f.span });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn link_binary_multi(
     root: &Path,
     obj_paths: &[PathBuf],
     opts: &CompileOptions,
+    externs: &[crate::rust_link::ExternDecl],
 ) -> Result<PathBuf, Vec<Diagnostic>> {
     let out_dir = root.join("target").join("sal-out");
     fs::create_dir_all(&out_dir).map_err(|e| vec![internal_diag(e.to_string())])?;
@@ -663,6 +682,10 @@ fn link_binary_multi(
     rt_srcs.push(runtime.join("sal_threads.c"));
     let rt_objs = runtime_objects(&out_dir, &rt_srcs, &defs, opt_flag, &opts.toolchain.cc)?;
 
+    // SPEC «Enlace con Rust»: the `[rust]` crates, built by cargo, and their native libraries.
+    let rust = crate::rust_link::build_crates(root, opts.release)?;
+    crate::rust_link::check_symbols(&rust, externs)?;
+
     let mut link = Command::new(&opts.toolchain.cc);
     for obj in obj_paths {
         link.arg(obj);
@@ -683,7 +706,11 @@ fn link_binary_multi(
     if lto {
         link.arg("-flto");
     }
+    for lib in &rust.libs {
+        link.arg(lib);
+    }
     link.arg("-o").arg(&bin).arg(opt_flag).arg("-lm").arg("-pthread");
+    link.args(&rust.native);
     run_cmd(link)?;
     Ok(bin)
 }

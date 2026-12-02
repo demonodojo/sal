@@ -1238,6 +1238,64 @@ void sal_bytes_free(void *vp) {
     sal_xfree(b);
 }
 
+/* SPEC «Enlace con Rust». Every block that crosses to Rust with an owner comes from the system
+ * malloc, never from an @arena region: Rust may keep it after the region's pages go. */
+
+/* A new String with the `len` bytes at `p`, for Rust (`SalString::new`). */
+char *sal_ffi_str_new(const uint8_t *p, int64_t len) {
+    if (len < 0) {
+        sal_panic("sal_ffi_str_new: negative length");
+    }
+    if (len == 0) {
+        return (char *)g_sal_empty;
+    }
+    SalArena *prev = sal_arena_hold(NULL);
+    char *out = sal_str_alloc_size((size_t)len, (size_t)len + 1);
+    sal_arena_restore(prev);
+    if (len > 16) {
+        memcpy(out, p, (size_t)len);
+    } else {
+        for (int64_t i = 0; i < len; i++) {
+            out[i] = (char)p[i];
+        }
+    }
+    return out;
+}
+
+/* A new zero-filled Bytes of `len` bytes, for Rust (`SalBytes::new`). */
+void *sal_ffi_bytes_new(int64_t len) {
+    SalArena *prev = sal_arena_hold(NULL);
+    void *b = sal_bytes_new(len);
+    sal_arena_restore(prev);
+    if (len > 0) {
+        memset(((SalBytes *)b)->data, 0, (size_t)len);
+    }
+    return b;
+}
+
+/* A String moved to Rust: itself, or a system-heap copy when it lives in an @arena region
+ * (the region's copy dies with its pages, as any other free there). */
+char *sal_ffi_own_str(char *s) {
+    if (!s || !g_arena || !sal_ptr_in_any(sal_str_base(s))) {
+        return s;
+    }
+    return sal_ffi_str_new((const uint8_t *)s, sal_str_len_raw(s));
+}
+
+/* A Bytes moved to Rust: itself, or a system-heap copy (not a view) when its header or its
+ * data lives in an @arena region. */
+void *sal_ffi_own_bytes(void *vp) {
+    SalBytes *b = bytes_from_handle(vp);
+    if (!b || !g_arena || (!sal_ptr_in_any(b) && !(b->data && sal_ptr_in_any(b->data)))) {
+        return vp;
+    }
+    SalBytes *out = (SalBytes *)sal_ffi_bytes_new(b->len);
+    if (b->len > 0) {
+        memcpy(out->data, b->data, (size_t)b->len);
+    }
+    return out;
+}
+
 int64_t sal_bytes_len(void *vp) {
     SalBytes *b = bytes_from_handle(vp);
     return b ? b->len : 0;

@@ -1,0 +1,12 @@
+# error: E_BORROW
+extern fn rs_fill(b: &mut Bytes, v: Int) -> Unit
+extern fn rs_sum(b: &Bytes) -> Int
+
+fn keep(b: &Bytes, n: Int) -> Int
+    n
+
+fn main() -> Int ! alloc
+    b = Bytes.new(4)
+    r = &b
+    rs_fill(&mut b, 3)
+    keep(r, rs_sum(r))

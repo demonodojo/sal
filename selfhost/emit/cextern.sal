@@ -1,0 +1,81 @@
+# The C of an `extern fn` (SPEC «Enlace con Rust»): the Rust symbol declared with its C types,
+# and a wrapper with the `int64_t` convention of every sal fn that converts the operands and the
+# result. Mirror of `emit_extern_call` (`src/llvm.rs`): `Float` is reinterpreted, `Bool` becomes
+# `_Bool`, and a `String` or `Bytes` that moves to Rust leaves any `@arena` region first
+# (`sal_ffi_own_str` / `sal_ffi_own_bytes`).
+import "../ast/tast.sal"
+import "../ast/tshape.sal"
+import "../ast/tytext.sal"
+import cenv
+
+# The C type of a parameter or result type that `check_extern_fn` admitted.
+fn extern_c_type(ty: &String) -> String ! alloc
+    t = ts_trim(ty)
+    if t.len() > 0 && t.char(0) == 38
+        if ty_deref(&t).eq("String") == 1 && ty_is_mut_ref(&t) == 0
+            "const char *"
+        else
+            "void *"
+    else
+        match t
+            "Int" => "int64_t"
+            "Float" => "double"
+            "Bool" => "_Bool"
+            "Unit" => "void"
+            "String" => "char *"
+            _ => "void *"
+
+# The C operand for the `int64_t` argument `a` of type `ty`; a `Float` goes through `c<i>`, which
+# the wrapper declares first.
+fn extern_c_arg(ty: &String, a: &String, i: Int) -> String ! alloc
+    t = ts_trim(ty)
+    if t.len() > 0 && t.char(0) == 38
+        "(" + extern_c_type(&t) + ")(uintptr_t)" + a
+    else
+        match t
+            "Float" => "c" + i.to_str()
+            "Bool" => "(_Bool)(" + a + " != 0)"
+            "String" => "sal_ffi_own_str((char *)(uintptr_t)" + a + ")"
+            "Bytes" => "sal_ffi_own_bytes((void *)(uintptr_t)" + a + ")"
+            _ => a.dup()
+
+# The wrapper `fn_<name>` (static unless `linkable`), after the declaration of the symbol.
+fn emit_c_extern_fn(f: &TFn, linkable: Int) -> String ! alloc
+    ctys = ""
+    params = ""
+    pre = ""
+    args = ""
+    i = 0
+    while i < f.params.len()
+        ty = f.params.get(i).ty.dup()
+        a = "a" + i.to_str()
+        if i > 0
+            ctys = ctys + ", "
+            params = params + ", "
+            args = args + ", "
+        ctys = ctys + extern_c_type(&ty)
+        params = params + "int64_t " + a
+        if ts_trim(&ty).eq("Float") == 1
+            pre = pre + "  double c" + i.to_str() + ";\n  __builtin_memcpy(&c" + i.to_str() + ", &" + a + ", 8);\n"
+        args = args + extern_c_arg(&ty, &a, i)
+        i = i + 1
+    if f.params.len() == 0
+        ctys = "void"
+    rty = extern_c_type(&f.ret)
+    call = f.extern_sym + "(" + args + ")"
+    ret = ts_trim(&f.ret)
+    body = match ret
+        "Unit" => "  " + call + ";\n  return 0;\n"
+        "Int" => "  return " + call + ";\n"
+        "Float" => "  double r = " + call + ";\n  int64_t o;\n  __builtin_memcpy(&o, &r, 8);\n  return o;\n"
+        "Bool" => "  return (int64_t)" + call + ";\n"
+        _ => "  return (int64_t)(uintptr_t)" + call + ";\n"
+    decl = rty + " " + f.extern_sym + "(" + ctys + ");\n"
+    own = "char *sal_ffi_own_str(char *s);\nvoid *sal_ffi_own_bytes(void *vp);\n"
+    pref = if linkable == 1
+        "int64_t "
+    else
+        "static int64_t "
+    if params.len() == 0
+        params = "void"
+    own + decl + pref + mangled(&f.name) + "(" + params + ") {\n" + pre + body + "}\n"

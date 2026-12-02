@@ -1,0 +1,6 @@
+# error: E_TYPE
+extern fn rs_sum(xs: &List[Int]) -> Int
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    rs_sum(&xs)

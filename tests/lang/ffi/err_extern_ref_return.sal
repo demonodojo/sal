@@ -1,0 +1,6 @@
+# error: E_TYPE
+extern fn rs_first(s: &String) -> &String
+
+fn main() -> Int ! alloc
+    s = "a" + "b"
+    rs_first(&s).len()

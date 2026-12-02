@@ -25,9 +25,12 @@ import lit_pool
 import tcstate
 import cir
 import cbuiltin
+import cextern
 import "../ir/desc.sal"
 import "../ir/frc.sal"
 import "../ir/stradd.sal"
+import "../ir/extern_fns.sal"
+import "../pkg/rust_link.sal"
 
 fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &mut Graph) -> Res ! io, alloc
     g = resolve_module_graph(source_path, proot, order)
@@ -76,11 +79,12 @@ fn ce_prepare_graph(order: &mut Graph) -> Int ! alloc
 
 fn emit_ir_from_prog_with_extra(tp: &mut TProgram, extra: Int) -> String ! alloc
     ir = lower_program_with_callables(tp, extra)
-    ir_to_text(&ir)
+    none = List.new[TFn]()
+    extern_fns_text(&tp.fns, &none) + ir_to_text(&ir)
 
 fn emit_ir_from_prog_with_types(tp: &mut TProgram, extra: Int, enums: &List[TEnum], env: &TEnv, seen: &List[TFn]) -> String ! alloc
     ir = lower_program_typed(tp, extra, env, enums, seen)
-    ir_to_text(&ir)
+    extern_fns_text(&tp.fns, seen) + ir_to_text(&ir)
 
 # The typed environment of a module graph: every module's structs and fn results, as
 # `graph_types` collects them for the handle typers.
@@ -365,16 +369,59 @@ fn emit_c_parsed_file(tp: &mut TProgram, source_path: &String, out_path: &String
         kept = emit_keep_text(tp, &text)
         result_ok_str(kept)
     elsif list_len(&tp.imports) == 0
+        syms = extern_syms(&tp.fns)
+        if syms.len() > 0
+            emit_c_single_rust(tp, &syms, out_path)
+        else
+            ccode = emit_c_from_ast(tp)
+            kept = emit_keep_text(tp, &ccode)
+            cpath = tmp_path("out.c")
+            _w = write_file(cpath, kept)
+            if clang(cpath, out_path) == 0
+                result_ok_str("")
+            else
+                result_err_str(&"clang failed")
+    else
+        emit_c_from_path(source_path, out_path)
+
+# A single file with `extern fn`s: the `[rust]` crates are built and their libraries linked
+# after the object (SPEC «Enlace con Rust»).
+fn emit_c_single_rust(tp: &mut TProgram, syms: &List[String], out_path: &String) -> Res ! io, alloc
+    rl = rust_link_checked(syms)
+    if rl.err.len() > 0
+        result_err_str(&rl.err)
+    else
         ccode = emit_c_from_ast(tp)
         kept = emit_keep_text(tp, &ccode)
         cpath = tmp_path("out.c")
+        opath = tmp_path("out.o")
         _w = write_file(cpath, kept)
-        if clang(cpath, out_path) == 0
-            result_ok_str("")
+        if call_clang_obj(&cpath, &opath) != 0
+            result_err_str(&"clang_obj failed")
+        elsif call_link_objs(&(opath + rl.args), out_path) != 0
+            result_err_str(&"link failed")
         else
-            result_err_str(&"clang failed")
-    else
-        emit_c_from_path(source_path, out_path)
+            result_ok_str("")
+
+# The `[rust]` crates built, with `err` set when cargo fails or a symbol of `syms` has no
+# definition (`E_TYPE`).
+fn rust_link_checked(syms: &List[String]) -> RustLink ! io, alloc
+    proot = project_root()
+    rl = RustLink.build(&proot)
+    if rl.err.len() == 0
+        rl.err = rl.missing(syms)
+    rl
+
+# The link symbols of the `extern fn`s among `fns`, once each.
+fn extern_syms(fns: &List[TFn]) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < fns.len()
+        f = fns.get(i)
+        if f.extern_sym.len() > 0 && extern_names_have(&out, &f.extern_sym) == 0
+            out.push(f.extern_sym.dup())
+        i = i + 1
+    out
 
 fn emit_c_from_path(source_path: &String, out_path: &String) -> Res ! io, alloc
     proot = project_root()
@@ -1761,12 +1808,16 @@ fn emit_c_owned(tp: &mut TProgram, user: Int, denv: Int, names: Int, fm: Int, en
         acc
     else
         f = list_get(&mut tp.fns, i).clone()
-        # The overwrite releases the old body, and `f` is released whole at the end; moving
-        # `f.body` out would leave the rest of `f` behind.
-        nb = drops_body(&mut f, denv)
-        f.body = nb
-        irf = lower_fn(&f, names, fm, env, enums, denv, seen, &tp.protocols)
-        piece = emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums)
+        piece = if f.extern_sym.len() > 0
+            # SPEC «Enlace con Rust»: no body, only the wrapper around the Rust symbol.
+            emit_c_extern_fn(&f, linkable)
+        else
+            # The overwrite releases the old body, and `f` is released whole at the end; moving
+            # `f.body` out would leave the rest of `f` behind.
+            nb = drops_body(&mut f, denv)
+            f.body = nb
+            irf = lower_fn(&f, names, fm, env, enums, denv, seen, &tp.protocols)
+            emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums)
         emit_c_owned(tp, user, denv, names, fm, env, enums, seen, allow_main, linkable, pool, i + 1, n, (acc + piece))
 
 # The per-type glue of the module's structs, emitted after the user fns. `all` are the module
@@ -1850,9 +1901,10 @@ fn obj_list_prefix(obj_list: &String) -> String ! alloc
     else
         obj_list.dup()
 
-fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String, proot: &String, out_path: &String, obj_list: &String, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn]) -> Res ! io, alloc
+# `extra`: what the link line adds after the objects (the `[rust]` libraries).
+fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String, proot: &String, out_path: &String, obj_list: &String, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], extra: &String) -> Res ! io, alloc
     if i >= n
-        lrc = call_link_objs(obj_list, out_path)
+        lrc = call_link_objs(&(obj_list + extra), out_path)
         if lrc == 0
             result_ok_str("")
         else
@@ -1875,16 +1927,25 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
             else
                 prefix = obj_list_prefix(obj_list)
                 objs2 = prefix + opath
-                emit_c_compile_graph_go(graph, i + 1, n, root_key, proot, out_path, &objs2, genums, env, seen)
+                emit_c_compile_graph_go(graph, i + 1, n, root_key, proot, out_path, &objs2, genums, env, seen, extra)
 
 fn emit_c_compile_graph(order: &mut Graph, root_key: &String, out_path: &String, proot: &String) -> Res ! io, alloc
     _c = ce_prepare_graph(order)
     env = tenv_for_graph(order)
     genums = graph_enums_t(order)
     seen = graph_fns(order)
-    r = emit_c_compile_graph_go(order, 0, list_len(&order.mods), root_key, proot, out_path, &"", &genums, &mut env, &seen)
-    _h = list_free(genums)
-    r
+    syms = extern_syms(&seen)
+    rl = if syms.len() > 0
+        rust_link_checked(&syms)
+    else
+        RustLink("", "\n", 1, "")
+    if rl.err.len() > 0
+        _f = list_free(genums)
+        result_err_str(&rl.err)
+    else
+        r = emit_c_compile_graph_go(order, 0, list_len(&order.mods), root_key, proot, out_path, &"", &genums, &mut env, &seen, &rl.args)
+        _h = list_free(genums)
+        r
 
 fn emit_c(src: &String) -> Res ! alloc
     emit_c_from_prog_result(src)

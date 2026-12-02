@@ -127,7 +127,7 @@ method StructMono.rw_fns(&mut self, xs: &List[TFn], i: Int, out: &mut List[TFn])
             self.rw_params(&f.params, 0, &mut params)
             ret = self.rw(&f.ret)
             body = self.rw_block(&f.body)
-            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup()))
+            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
         self.rw_fns(xs, i + 1, out)
 
 method StructMono.rw_params(&mut self, xs: &List[TParam], i: Int, out: &mut List[TParam]) -> Int ! alloc

@@ -80,7 +80,7 @@ fn check_protocol_bodies(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
                 body: Block { stmts: vec![], tail: Some(Box::new(call)), span },
                 no_heap: false,
                 arena: false,
-                deprecated: None,
+                deprecated: None, extern_sym: None,
                 span,
             };
             crate::infer::register_fn(&mut env, &stub);
@@ -115,7 +115,7 @@ fn check_protocol_bodies(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
                 body,
                 no_heap: false,
                 arena: false,
-                deprecated: None,
+                deprecated: None, extern_sym: None,
                 span,
             }));
         }
@@ -300,7 +300,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     body,
                     no_heap: false,
                     arena: false,
-                    deprecated: None,
+                    deprecated: None, extern_sym: None,
                     span,
                 }));
             }
@@ -432,7 +432,7 @@ fn instantiate_builtin_provided(imp: &ImplDef, protocols: &HashMap<String, Proto
                 method_kind: MethodKind::Method,
                 type_params: type_params.iter().chain(&method.type_params).cloned().collect(),
                 params, ret: crate::specialize::subst(&method.ret, &sub), effects: method.effects.clone(),
-                body, no_heap: false, arena: false, deprecated: None, span,
+                body, no_heap: false, arena: false, deprecated: None, extern_sym: None, span,
             }));
         }
     }

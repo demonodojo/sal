@@ -1,0 +1,9 @@
+extern fn rs_shout(s: String) -> String ! alloc
+extern fn rs_bytes(n: Int) -> Bytes ! alloc
+extern fn rs_sum(b: &Bytes) -> Int
+extern fn rs_keep(s: String) -> Unit ! io
+extern fn rs_kept_total() -> Int ! io
+extern fn rs_release() -> Unit ! io
+
+fn shout_twice(s: String) -> String ! alloc
+    rs_shout(s + "-" + "x")

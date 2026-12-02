@@ -395,7 +395,7 @@ fn ce_fold_fns(fns: &mut List[TFn], i: Int, n: Int, vals: &List[CVal]) -> Int ! 
         bound = List.new[String]()
         ce_bind_params(&f.params, 0, f.params.len(), &mut bound)
         body = ce_fold_block(&f.body, vals, &mut bound)
-        fns.set(i, TFn(f.name.clone(), f.params.clone(), body, f.ret.clone(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, f.deprecated.clone(), f.tyat.clone()))
+        fns.set(i, TFn(f.name.clone(), f.params.clone(), body, f.ret.clone(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, f.deprecated.clone(), f.tyat.clone(), f.extern_sym.clone()))
         _f = list_free(bound)
         ce_fold_fns(fns, i + 1, n, vals)
 

@@ -272,6 +272,25 @@ import "my/project/math.sal" as mat
 
 Dependencies are declared in `Sal.toml` and resolved with `sal fetch` / `sal install` (which link each package into `sal_modules/`). `path` dependencies, `git` dependencies with a semver version, and GitHub releases are supported (`{ github = "owner/repo", version = "0.1" }`). The `Sal.lock` lockfile pins the revision.
 
+### Linking Rust code
+
+An `extern fn` declares a function written in Rust: a signature with no body. The `[rust]` section of `Sal.toml` names the crates; `sal build` and `sal run` build them with cargo as static libraries and link them in.
+
+```sal
+extern fn rs_greet(name: &String) -> String ! alloc
+
+fn main() -> Int ! io, alloc
+    print(rs_greet(&"sal"))
+    0
+```
+
+```toml
+[rust]
+greet = { path = "rs" }
+```
+
+On the Rust side the function is `#[no_mangle] pub extern "C" fn rs_greet(name: SalStr<'_>) -> SalString`, with the types from the `ffi/sal-ffi` crate. `Int`, `Float`, `Bool`, `String`, `Bytes`, `&String`, `&Bytes` and `&mut Bytes` cross the boundary. A `String` or `Bytes` passed by value moves to Rust, and one returned moves to sal; the sal runtime allocates and frees both. Effects are the ones the signature declares. A symbol no crate defines is `E_TYPE`. The self-hosted compiler has `extern fn` too; it builds the crates with the debug profile.
+
 ### Attributes
 
 | Attribute | Applies to | Effect |
@@ -372,6 +391,7 @@ standard fix examples/hello.sal   # rewrites the file in place
 | `selfhost/` | Compiler written in sal (mirror of the bootstrap passes) |
 | `std/` | Prelude and standard library in sal (`std/io`, `http`, `json`, `text`, `crypto`) |
 | `standard/` | Style linter, written in sal |
+| `ffi/sal-ffi/` | Rust crate with the sal types for `extern fn` |
 | `corpus/`, `examples/` | Parity programs and examples |
 | `tests/` | Rust tests, conformance tests (`tests/lang/`), and `std` tests (`tests/sal/`) |
 | `editors/vscode/` | VS Code extension |

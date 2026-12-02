@@ -156,6 +156,9 @@ struct TFn
     # Byte offsets of the identifiers written in its types, comma-separated, in the order the parser
     # read them: the parameters (`self` first), the result, then the body. Qualifiers are not listed.
     tyat: String
+    # The Rust link symbol of an `extern fn` (SPEC «Enlace con Rust»), "" for any other fn. The
+    # name is qualified like any fn's; the symbol stays as written. Its body is empty.
+    extern_sym: String
 
 struct TConst
     name: String

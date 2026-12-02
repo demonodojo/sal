@@ -378,7 +378,7 @@ fn specialize_lambdas_inner(
                 name: name.clone(), ty: ty.clone(), mode: ParamMode::Inferred, span: lambda_span,
             })).collect(),
             ret: (**lambda_ret).clone(), effects: helper_fx.clone(), body: lambda_block,
-            no_heap: false, arena: false, deprecated: None, span: lambda_span,
+            no_heap: false, arena: false, deprecated: None, extern_sym: None, span: lambda_span,
         };
 
         let mut copy = def.clone();

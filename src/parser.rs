@@ -135,6 +135,11 @@ impl Parser {
             let attrs = self.parse_attrs()?;
             let deprecated = self.deprecated.take();
             return match self.parse_item()? {
+                Item::Fn(f) if f.is_extern() => Err(Diagnostic::new(
+                    ErrorCode::EParse,
+                    "an `extern fn` takes no attributes",
+                    attrs[0].1,
+                )),
                 Item::Fn(mut f) => {
                     Self::reject_attrs(&attrs, &["no_heap", "deprecated", "arena"])?;
                     f.no_heap = attrs.iter().any(|(n, _)| n == "no_heap");
@@ -221,6 +226,12 @@ impl Parser {
         {
             self.bump();
             self.parse_init_after_kw().map(Item::Fn)
+        } else if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "extern")
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Fn))
+        {
+            self.bump();
+            self.bump();
+            self.parse_extern_fn().map(Item::Fn)
         } else if self.looks_like_const() {
             Ok(Item::Const(self.parse_const_def()?))
         } else {
@@ -763,7 +774,7 @@ impl Parser {
         }
         let span = body.span;
         Ok(FnDef {
-            deprecated: None,
+            deprecated: None, extern_sym: None,
             name,
             receiver: None,
             self_mode,
@@ -774,6 +785,73 @@ impl Parser {
             ret,
             effects,
             body,
+            no_heap: false,
+            arena: false,
+            span,
+        })
+    }
+
+    /// `extern fn IDENT "(" param_list ")" "->" type effect_clause NEWLINE` (SPEC «Enlace con
+    /// Rust»): a signature with no body and no type parameters.
+    fn parse_extern_fn(&mut self) -> Result<FnDef, Diagnostic> {
+        let span = self.peek().span;
+        let name = self.parse_ident()?;
+        if self.at(TokenKind::LBracket) {
+            return Err(Diagnostic::new(
+                ErrorCode::EParse,
+                "an `extern fn` has no type parameters",
+                self.peek().span,
+            ));
+        }
+        self.expect(TokenKind::LParen, "expected (")?;
+        self.skip_soft_layout();
+        let mut params = Vec::new();
+        if !self.at(TokenKind::RParen) {
+            loop {
+                params.push(self.parse_param()?);
+                self.skip_soft_layout();
+                if self.at(TokenKind::Comma) {
+                    self.bump();
+                    self.skip_soft_layout();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.skip_soft_layout();
+        self.expect(TokenKind::RParen, "expected )")?;
+        self.expect(TokenKind::Arrow, "expected ->")?;
+        let ret = self.parse_type()?;
+        let effects = self.parse_effects()?;
+        if self.at(TokenKind::Newline) {
+            self.bump();
+        } else if !self.at(TokenKind::Eof) {
+            return Err(Diagnostic::new(
+                ErrorCode::EParse,
+                "an `extern fn` has no body: expected newline after its signature",
+                self.peek().span,
+            ));
+        }
+        if self.at(TokenKind::Indent) {
+            return Err(Diagnostic::new(
+                ErrorCode::EParse,
+                "an `extern fn` has no body",
+                self.peek().span,
+            ));
+        }
+        Ok(FnDef {
+            deprecated: None,
+            extern_sym: Some(name.clone()),
+            name,
+            receiver: None,
+            self_mode: ParamMode::Inferred,
+            self_ref: 0,
+            method_kind: MethodKind::Method,
+            type_params: Vec::new(),
+            params,
+            ret,
+            effects,
+            body: Block { stmts: Vec::new(), tail: None, span },
             no_heap: false,
             arena: false,
             span,

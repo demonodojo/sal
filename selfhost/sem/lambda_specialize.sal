@@ -23,7 +23,7 @@ fn lambda_push_ctor_defs(out: &mut List[TFn], structs: &List[TStruct], i: Int) -
     else
         s = structs.get(i)
         if s.tparams.len() == 0 && lambda_find_fn(out, &s.name, 0) < 0
-            out.push(TFn(s.name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone), s.name.dup(), 0, 0, List.new[Int](), List.new[String](), "", 0, "", ""))
+            out.push(TFn(s.name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone), s.name.dup(), 0, 0, List.new[Int](), List.new[String](), "", 0, "", "", ""))
         lambda_push_ctor_defs(out, structs, i + 1)
 
 fn lambda_append_fns(out: &mut List[TFn], src: &List[TFn], i: Int) -> Int ! alloc
@@ -45,7 +45,7 @@ fn lambda_specialize_fns(fns: &List[TFn], defs: &List[TFn], keep_callback_defs: 
             no_names = List.new[String]()
             no_vals = List.new[Expr]()
             body = lambda_expand_block(&f.name, &f.body, defs, &no_names, &no_vals, 0, generated, errs)
-            out.push(TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup()))
+            out.push(TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
         lambda_specialize_fns(fns, defs, keep_callback_defs, i + 1, out, generated, errs)
 
 fn lambda_sweep_callback_defs(tp: &TProgram, defs: &List[TFn]) -> TProgram ! alloc
@@ -245,7 +245,7 @@ fn lambda_lift_call(owner: &String, f: &TFn, ci: Int, args: &List[Expr], targs: 
         lambda_append_params(&mut copy_params, caps, 0)
         copy_fx = lambda_merge_fx(&f.fx, &helper.fx)
         copy_ret = tg_subst(&f.ret, &tps, &vals)
-        copy_fn = TFn(spec_name.dup(), copy_params, copy_body, copy_ret, f.no_heap, f.arena, copy_fx, List.new[String](), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup())
+        copy_fn = TFn(spec_name.dup(), copy_params, copy_body, copy_ret, f.no_heap, f.arena, copy_fx, List.new[String](), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
         generated.push(copy_fn)
         call_args = lambda_args_without(args, ci)
         lambda_append_capture_args(&mut call_args, sources, caps, 0)
@@ -271,7 +271,7 @@ fn lambda_make_helper(owner: &String, name: &String, cb: &Expr, names: &List[Str
     if lambda_cb_concats(cb, &params) == 1
         fx.set(1, 1)
     ret = lambda_guess_callback_ret(cb, names, tys, defs)
-    TFn(name.dup(), params, body, ret, 0, 0, fx, List.new[String](), "", 0, "", "")
+    TFn(name.dup(), params, body, ret, 0, 0, fx, List.new[String](), "", 0, "", "", "")
 
 fn lambda_expand_cb_stmts(owner: &String, cb: &Expr, defs: &List[TFn], names: &mut List[String], vals: &mut List[Expr], generated: &mut List[TFn], errs: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
     match cb

@@ -35,6 +35,7 @@ item         → import_def
              | attr_list static_def
              | attr_list init_def
              | attr_list const_def
+             | extern_def
 attr_list    → attr_list attr
              | ε
 attr         → "@" IDENT ("(" IDENT ")" | ε)
@@ -95,6 +96,7 @@ method_params → "&" "mut" "self" "," param_list
               | param_list
 static_def   → "static" IDENT "." IDENT "(" param_list ")" "->" type effect_clause suite
 init_def     → "init" IDENT "(" param_list ")" effect_clause suite
+extern_def   → "extern" "fn" IDENT "(" param_list ")" "->" type effect_clause NEWLINE
 const_def    → IDENT (":" type | ε) "=" expr
 suite        → NEWLINE INDENT block DEDENT
 type_params  → "[" type_param_list "]"
@@ -616,6 +618,53 @@ Precedencia (de menor a mayor): `||`, `&&`, comparación, `|`, `^`, `&`, desplaz
 
 Números estables (ABI soso, ver `std/io/abi.sal`): entre otros, `PIPE` 21, `SPAWN_IO` 22, `CHDIR` 23, `GETCWD` 24, `STAT` 6, `WAIT` 11, `CLOCK_GETTIME` 72, `GETRANDOM` 78, `TCP_CONNECT` 29, `DNS_RESOLVE` 40. `PIPE` devuelve `(escritura << 32) | lectura`. `WAIT` devuelve `(pid << 8) | (código & 0xff)`. En `SpawnIo`, stdio usa `FD_INHERIT_TTY` (-1) o un fd del padre; `FD_CLOSED` (-12) deja el slot vacío.
 
+## Enlace con Rust
+
+Una `extern fn` declara una función que está escrita en Rust y que el programa enlaza. Lleva firma y no lleva cuerpo:
+
+```sal
+extern fn rs_hash(x: Int) -> Int
+extern fn rs_greet(name: &String) -> String ! alloc
+
+fn main() -> Int ! io, alloc
+    print(rs_greet(&d"sal"))
+    rs_hash(42)
+```
+
+`extern` es contextual: solo es palabra clave cuando le sigue `fn` en posición de item. La declaración no admite parámetros de tipo ni atributos (`E_PARSE`). Es un item como `fn`: se importa, se califica (`alias.rs_hash`) y se llama igual. El símbolo de enlace es el nombre escrito, sin el prefijo `modid__` de «Módulos», y en Rust se exporta con `#[no_mangle] pub extern "C" fn`. Una `extern fn` solo se llama: no puede usarse como valor (pasarla como argumento de función ni lanzarla con `Thread.spawn` o `parallel`). Usarla así es `E_TYPE`.
+
+Tipos que cruzan la frontera (ABI C de x86-64):
+
+| sal | ABI C | Rust (crate `sal-ffi`) | Propiedad |
+|-----|-------|------------------------|-----------|
+| `Int` | `int64_t` | `i64` | copia |
+| `Float` | `double` | `f64` | copia |
+| `Bool` | `_Bool` | `bool` | copia |
+| `Unit` (solo retorno) | `void` | `()` | — |
+| `String` | `char *` | `SalString` | se mueve |
+| `&String` | `const char *` | `SalStr<'_>` | préstamo durante la llamada |
+| `Bytes` | `SalBytes *` | `SalBytes` | se mueve |
+| `&Bytes` / `&mut Bytes` | `SalBytes *` | `SalBytesRef<'_>` / `SalBytesMut<'_>` | préstamo durante la llamada |
+
+Cualquier otro tipo de parámetro o de retorno es `E_TYPE`, también una referencia en el retorno. Eso incluye `List`, `Dict`, structs (también `@layout(c)`), enums, tensores, `any[P]` y funciones.
+
+La propiedad sigue el modelo de «Memoria». Un `String` o un `Bytes` pasado por valor se mueve a Rust: el llamador no lo suelta, y usarlo después es `E_MOVED`. Rust pasa a ser su dueño, y al soltarlo (`Drop` de `SalString` / `SalBytes`) llama a `sal_free` / `sal_bytes_free`. Un `String` o un `Bytes` devuelto por valor es del llamador, que lo suelta con la glue de su tipo. Un préstamo no puede guardarse en Rust más allá de la llamada.
+
+Contrato del asignador: todo bloque que cruza con dueño lo reserva el runtime de sal y lo libera el runtime de sal. Rust nunca entrega a sal memoria de su propio asignador. `SalString::new` / `SalBytes::new` reservan con `sal_ffi_str_new` / `sal_bytes_new`. Esos bloques salen siempre del `malloc` del sistema, también durante una llamada `@arena`. Un `String` o un `Bytes` que se mueve a Rust y está en una región `@arena` se copia antes al `malloc` del sistema (`sal_ffi_own_str` / `sal_ffi_own_bytes`), porque Rust puede guardarlo después de que se descarten las páginas.
+
+Efectos: los que declara la firma, como en una `fn`. El compilador confía en ellos y no puede comprobarlos. Un pánico de Rust aborta el proceso: no se desenrolla a través de la frontera.
+
+Enlace: la sección `[rust]` de `Sal.toml`, en la raíz del proyecto, nombra crates locales:
+
+```toml
+[rust]
+mi_crate = { path = "rs" }
+```
+
+`sal build` y `sal run` compilan cada crate con `cargo rustc --lib --crate-type staticlib` (`--release` si sal compila con `--release`; directorio de salida `target/sal-rust/` del proyecto) y enlazan la biblioteca estática que produce junto con las bibliotecas nativas que `rustc` declara (`--print native-static-libs`). Un fallo de `cargo` se informa con su salida. Antes de enlazar, cada `extern fn` alcanzada tiene que estar definida en alguna de esas bibliotecas. Si no lo está, es `E_TYPE` en la declaración, también cuando no hay sección `[rust]`. En este corte solo cuenta la sección `[rust]` del proyecto raíz, no la de una dependencia.
+
+Destino: `extern fn` con `--target soso` es `E_TARGET`.
+
 ## Hilos
 
 Un hilo ejecuta una `fn` con nombre en paralelo con quien lo lanza. El modelo es el de `std::thread::scope` de Rust: un hilo puede prestar valores de quien lo lanza y termina (se une) antes de que esos valores mueran. No hay hilos sueltos ni propiedad compartida (`Arc`). En destino `soso` cada construcción de esta sección es `E_TARGET`.
@@ -694,7 +743,7 @@ Little-endian: magic `SALT`, versión u16, elem u8, rank u8, dims u64[], payload
 
 `E_BORROW`: un préstamo que se solapa con una mutación o con otro préstamo exclusivo, una referencia que vive más que su referente, un lifetime elidido que no tiene origen, o sacar un valor no `Copy` de una referencia. `E_MOVED` sigue siendo usar un valor después de moverlo.
 
-`E_TARGET`: la construcción no existe en el destino de compilación (`--target`), p. ej. `syscall` fuera de `soso` y `linux`. `E_INTERNAL` es un fallo del compilador, no de un programa.
+`E_TARGET`: la construcción no existe en el destino de compilación (`--target`), p. ej. `syscall` fuera de `soso` y `linux`, o `extern fn` en `soso`. `E_INTERNAL` es un fallo del compilador, no de un programa.
 
 Avisos (no son errores y no paran la compilación): `W_DEPRECATED`, uso de un item marcado con `@deprecated`.
 

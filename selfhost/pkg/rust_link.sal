@@ -1,0 +1,149 @@
+# SPEC «Enlace con Rust»: the `[rust]` crates of the project's `Sal.toml`, built with cargo as
+# static libraries and linked into the program, and the check that every `extern fn` the
+# program reaches is defined in one of them. Mirror of `src/rust_link.rs`; the selfhost always
+# builds the debug profile (it has no `--release`).
+import "../ast/tshape.sal"
+
+struct RustLink
+    # What the link line adds: the static libraries, then the native libraries rustc names.
+    args: String
+    # The global symbols the libraries define, one per line, between newlines.
+    symbols: String
+    # 1 when `symbols` was read (with `nm` or `llvm-nm`); 0 leaves the check to the linker.
+    known: Int
+    # The cargo failure, "" when every crate built.
+    err: String
+
+# Builds each `[rust]` crate of `proot/Sal.toml` with `cargo rustc --crate-type staticlib` into
+# `proot/target/sal-rust`.
+static RustLink.build(proot: &String) -> RustLink ! io, alloc
+    crates = rust_crates(proot)
+    out = RustLink("", "\n", 1, "")
+    i = 0
+    while i + 1 < crates.len() && out.err.len() == 0
+        out.add_crate(proot, &crates.get(i), &crates.get(i + 1))
+        i = i + 2
+    out
+
+method RustLink.add_crate(&mut self, proot: &String, name: &String, dir: &String) -> Int ! io, alloc
+    manifest = dir + "/Cargo.toml"
+    if path_readable(manifest) == 0
+        self.err = "E_TYPE: [rust] " + name + ": no Cargo.toml in " + dir
+        0
+    else
+        errf = tmp_path("cargo-" + name + ".err")
+        cargo = getenv(&"CARGO")
+        if cargo.len() == 0
+            cargo = "cargo"
+        args = "rustc --manifest-path " + manifest + " --lib --crate-type staticlib --message-format=json-render-diagnostics --target-dir " + proot + "/target/sal-rust -- --print native-static-libs 2>" + errf
+        json = exec_capture(cargo, args)
+        stderr = read_file(errf)
+        lib = static_lib_of(&json)
+        if lib.len() == 0
+            self.err = "E_TYPE: [rust] " + name + ": cargo failed\n" + stderr
+            0
+        else
+            native = native_libs_of(&stderr, &lib)
+            self.args = self.args + " " + lib + " " + native
+            self.add_symbols(&lib)
+
+# The global symbols `lib` defines; when neither `nm` nor `llvm-nm` lists any, the check is off.
+method RustLink.add_symbols(&mut self, lib: &String) -> Int ! io, alloc
+    flags = "--defined-only -g --format=just-symbols " + lib + " 2>/dev/null"
+    syms = exec_capture("nm", flags)
+    if syms.len() == 0
+        syms = exec_capture("llvm-nm", flags)
+    if syms.len() == 0
+        self.known = 0
+    else
+        self.symbols = self.symbols + syms + "\n"
+    0
+
+# The `E_TYPE` of the first symbol of `syms` with no definition, "" when all have one.
+method RustLink.missing(&self, syms: &List[String]) -> String ! alloc
+    out = ""
+    i = 0
+    while i < syms.len() && out.len() == 0
+        sym = syms.get(i).dup()
+        if self.args.len() == 0
+            out = "E_TYPE: `extern fn " + sym + "` has no definition: Sal.toml has no [rust] crate"
+        elsif self.known == 1 && self.symbols.contains("\n" + sym + "\n") == 0
+            out = "E_TYPE: `extern fn " + sym + "` has no definition in the [rust] crates (export it with #[no_mangle] pub extern \"C\" fn)"
+        i = i + 1
+    out
+
+# The name and directory of each crate of `[rust]`, in pairs, as written.
+fn rust_crates(proot: &String) -> List[String] ! io, alloc
+    out = List.new[String]()
+    manifest = proot + "/Sal.toml"
+    if path_readable(manifest) == 1
+        raw = read_file(manifest)
+        inside = 0
+        at = 0
+        while at < raw.len()
+            nl = raw.index_from("\n", at)
+            stop = if nl < 0
+                raw.len()
+            else
+                nl
+            line = ts_trim(&raw.slice(at, stop))
+            if line.len() > 0 && line.char(0) == 91
+                inside = line.eq("[rust]")
+            elsif inside == 1
+                rust_crate_line(&line, proot, &mut out)
+            at = stop + 1
+    out
+
+# `name = { path = "dir" }`: pushes the name and `proot/dir`.
+fn rust_crate_line(line: &String, proot: &String, out: &mut List[String]) -> Int ! alloc
+    eq = line.index_of("=")
+    p = line.index_of("path")
+    if eq > 0 && p > eq
+        q = line.index_from("\"", p)
+        if q > 0
+            e = line.index_from("\"", q + 1)
+            if e > q
+                out.push(ts_trim(&line.slice(0, eq)))
+                out.push(proot + "/" + line.slice(q + 1, e))
+    0
+
+# The `.a` of the last `compiler-artifact` message of the build (the crate itself).
+fn static_lib_of(json: &String) -> String ! alloc
+    found = ""
+    at = 0
+    while at < json.len()
+        nl = json.index_from("\n", at)
+        stop = if nl < 0
+            json.len()
+        else
+            nl
+        line = json.slice(at, stop)
+        if line.contains("\"reason\":\"compiler-artifact\"") == 1
+            e = line.index_of(".a\"")
+            if e > 0
+                s = e
+                while s > 0 && line.char(s - 1) != 34
+                    s = s - 1
+                found = line.slice(s, e + 2)
+        at = stop + 1
+    found
+
+# The native libraries from rustc's note, kept next to the library for a build that cargo finds
+# fresh (it does not call rustc then); without either, the list of `std` on linux-gnu.
+fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
+    side = lib.slice(0, lib.len() - 2) + ".native"
+    key = "native-static-libs:"
+    k = stderr.index_of(key)
+    if k >= 0
+        nl = stderr.index_from("\n", k)
+        stop = if nl < 0
+            stderr.len()
+        else
+            nl
+        list = ts_trim(&stderr.slice(k + key.len(), stop))
+        write_file(side, list)
+        list
+    elsif path_readable(side) == 1
+        ts_trim(&read_file(side))
+    else
+        "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc"

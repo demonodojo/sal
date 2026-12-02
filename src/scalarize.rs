@@ -373,6 +373,7 @@ pub fn scalarize_module(
             .map(|f| scalarize_fn(f, structs, sigs))
             .collect(),
         any_vtables: m.any_vtables.clone(),
+        extern_fns: m.extern_fns.clone(),
     }
 }
 

@@ -407,6 +407,66 @@ fn hoist_allocas(text: &str) -> String {
 }
 
 thread_local! {
+    /// The `extern fn`s of the module being emitted (SPEC «Enlace con Rust»), by callee name.
+    static EXTERN_FNS: std::cell::RefCell<HashMap<String, crate::ir::IrExternFn>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// A call to an `extern fn`: the i64 operands become the C types of the Rust symbol, and the
+/// result comes back as an i64. An owned `String` / `Bytes` leaves any `@arena` region first.
+fn emit_extern_call(
+    e: &crate::ir::IrExternFn,
+    dest: Option<&str>,
+    args: &[String],
+    consts: &HashMap<String, i64>,
+    s: &mut String,
+    tmp: &mut u32,
+) {
+    use crate::ir::FfiTy;
+    let mut ops = Vec::new();
+    for (i, ty) in e.params.iter().enumerate() {
+        let a = i64_operand(args.get(i).map(String::as_str).unwrap_or("0"), consts);
+        *tmp += 1;
+        let t = format!("ffi{tmp}");
+        match ty {
+            FfiTy::Int | FfiTy::Unit => {
+                ops.push(format!("i64 {a}"));
+                continue;
+            }
+            FfiTy::Float => s.push_str(&format!("  %{t} = bitcast i64 {a} to double\n")),
+            FfiTy::Bool => s.push_str(&format!("  %{t} = icmp ne i64 {a}, 0\n")),
+            FfiTy::StrRef | FfiTy::BytesRef => s.push_str(&format!("  %{t} = inttoptr i64 {a} to ptr\n")),
+            FfiTy::Str | FfiTy::Bytes => {
+                let own = if *ty == FfiTy::Str { "sal_ffi_own_str" } else { "sal_ffi_own_bytes" };
+                s.push_str(&format!("  %{t}.p = inttoptr i64 {a} to ptr\n"));
+                s.push_str(&format!("  %{t} = call ptr @{own}(ptr %{t}.p)\n"));
+            }
+        }
+        let attr = if *ty == FfiTy::Bool { " zeroext" } else { "" };
+        ops.push(format!("{}{attr} %{t}", ty.c_name()));
+    }
+    let ret_attr = if e.ret == FfiTy::Bool { "zeroext " } else { "" };
+    let call = format!("call {ret_attr}{} @{}({})", e.ret.c_name(), e.symbol, ops.join(", "));
+    if e.ret == FfiTy::Unit {
+        s.push_str(&format!("  {call}\n"));
+        if let Some(d) = dest {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        }
+        return;
+    }
+    *tmp += 1;
+    let r = format!("ffr{tmp}");
+    s.push_str(&format!("  %{r} = {call}\n"));
+    let Some(d) = dest else { return };
+    match e.ret {
+        FfiTy::Float => s.push_str(&format!("  %{d} = bitcast double %{r} to i64\n")),
+        FfiTy::Bool => s.push_str(&format!("  %{d} = zext i1 %{r} to i64\n")),
+        FfiTy::Str | FfiTy::Bytes => s.push_str(&format!("  %{d} = ptrtoint ptr %{r} to i64\n")),
+        _ => s.push_str(&format!("  %{d} = add i64 %{r}, 0\n")),
+    }
+}
+
+thread_local! {
     /// Callees the emitter could not resolve during the last emission (see `take_unknown_callees`).
     static UNKNOWN_CALLEES: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
 }
@@ -683,6 +743,29 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_dict_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_any_call(i64, i64, i64, i64, i64, i64, i64)\n\n");
+
+    // SPEC «Enlace con Rust»: each Rust symbol once, with its C types.
+    EXTERN_FNS.with(|x| {
+        *x.borrow_mut() = m.extern_fns.iter().map(|e| (e.name.clone(), e.clone())).collect()
+    });
+    if !m.extern_fns.is_empty() {
+        s.push_str("declare ptr @sal_ffi_own_str(ptr)\n");
+        s.push_str("declare ptr @sal_ffi_own_bytes(ptr)\n");
+        let mut seen = HashSet::new();
+        for e in &m.extern_fns {
+            if !seen.insert(e.symbol.clone()) {
+                continue;
+            }
+            let ps: Vec<String> = e
+                .params
+                .iter()
+                .map(|p| if *p == crate::ir::FfiTy::Bool { "i1 zeroext".to_string() } else { p.c_name().to_string() })
+                .collect();
+            let ret = if e.ret == crate::ir::FfiTy::Bool { "zeroext i1" } else { e.ret.c_name() };
+            s.push_str(&format!("declare {ret} @{}({})\n", e.symbol, ps.join(", ")));
+        }
+        s.push('\n');
+    }
 
     for (name, nparams) in extern_user_fns {
         let sret = opts.fn_sigs.get(name).map_or(false, |g| g.ret.is_some());
@@ -4765,6 +4848,10 @@ fn emit_runtime_or_user_call(
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
+        }
+        other if EXTERN_FNS.with(|x| x.borrow().contains_key(other)) => {
+            let e = EXTERN_FNS.with(|x| x.borrow()[other].clone());
+            emit_extern_call(&e, dest, args, consts, s, tmp);
         }
         other if user_fns.contains_key(other) => {
             let uf = user_fns[other];

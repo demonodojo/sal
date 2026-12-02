@@ -23,7 +23,7 @@ fn assert_fmt_idempotent(src: &str) {
 #[test]
 fn module_const_parses_without_annotation() {
     let p = assert_parse("MAX = 1 + 2\nNAME: String = \"sal\"\n");
-    assert_eq!(p.schema_version, 9);
+    assert_eq!(p.schema_version, 10);
     let Item::Const(a) = &p.items[0] else { panic!("expected const") };
     assert_eq!(a.name, "MAX");
     assert!(a.ty.is_none());
@@ -31,7 +31,7 @@ fn module_const_parses_without_annotation() {
     assert_eq!(b.name, "NAME");
     assert!(matches!(&b.ty, Some(Type::Named { name, .. }) if name == "String"));
     let j = serde_json::to_string(&p).unwrap();
-    assert!(j.contains("\"schema_version\":9") || j.contains("\"schema_version\": 9"));
+    assert!(j.contains("\"schema_version\":10") || j.contains("\"schema_version\": 10"));
     let p2: sal_compiler::ast::Program = serde_json::from_str(&j).unwrap();
     assert_eq!(p, p2);
 }
@@ -58,7 +58,7 @@ fn examples_parse() {
         let src = std::fs::read_to_string(format!("examples/{name}.sal")).unwrap();
         let p = assert_parse(&src);
         assert!(!p.items.is_empty(), "{name} has no items");
-        assert_eq!(p.schema_version, 9);
+        assert_eq!(p.schema_version, 10);
     }
 }
 
@@ -331,9 +331,9 @@ fn id[T](x: T) -> T
 fn ast_json_roundtrip_with_schema() {
     let src = std::fs::read_to_string("examples/gpu_roundtrip.sal").unwrap();
     let p = assert_parse(&src);
-    assert_eq!(p.schema_version, 9);
+    assert_eq!(p.schema_version, 10);
     let j = serde_json::to_string(&p).unwrap();
-    assert!(j.contains("\"schema_version\":9") || j.contains("\"schema_version\": 9"));
+    assert!(j.contains("\"schema_version\":10") || j.contains("\"schema_version\": 10"));
     let p2: sal_compiler::ast::Program = serde_json::from_str(&j).unwrap();
     assert_eq!(p, p2);
 }
@@ -1010,4 +1010,22 @@ fn unit_literal_parses_and_formats() {
     let j = serde_json::to_string(&p).unwrap();
     let p2: sal_compiler::ast::Program = serde_json::from_str(&j).unwrap();
     assert_eq!(p, p2);
+}
+
+/// SPEC «Enlace con Rust»: `extern fn` is an `Item::Fn` with the link symbol and no body;
+/// `extern` stays an identifier elsewhere.
+#[test]
+fn extern_fn_parses_as_signature() {
+    let p = parse("extern fn rs_add(a: Int, b: &Bytes) -> Float ! io\n\nfn main() -> Int\n    extern = 1\n    extern\n").expect("parse");
+    let Item::Fn(f) = &p.items[0] else { panic!("expected fn") };
+    assert_eq!(f.name, "rs_add");
+    assert_eq!(f.extern_sym.as_deref(), Some("rs_add"));
+    assert_eq!(f.params.len(), 2);
+    assert!(f.body.stmts.is_empty() && f.body.tail.is_none());
+    assert_eq!(f.effects, vec![sal_compiler::ast::Effect::Io]);
+    let Item::Fn(m) = &p.items[1] else { panic!("expected fn") };
+    assert!(m.extern_sym.is_none());
+    let j = serde_json::to_string(&p).unwrap();
+    assert!(j.contains("\"extern_sym\":\"rs_add\""), "{j}");
+    assert_eq!(j.matches("extern_sym").count(), 1, "only the extern fn carries the field: {j}");
 }

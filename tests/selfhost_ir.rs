@@ -884,6 +884,106 @@ fn selfhost_instrumented_clean_on_imports_channel_producer() {
     instrumented_clean_on_import("tests/lang/threads/channel_producer.sal");
 }
 
+/// SPEC «Enlace con Rust»: stage1 lowers `extern fn` to the bootstrap's IR (the `extern fn … =
+/// @sym(…)` lines, the moves to Rust, the caller's `String` result), builds the `[rust]` crate of
+/// `tests/ffi/basic` with cargo and links it. The outputs are those `tests/rust_ffi.rs` fixes
+/// from the SPEC and `rs/src/lib.rs`.
+#[test]
+fn selfhost_links_rust_extern_fns() {
+    let stage1 = compile_selfhost(false);
+    let project = root().join("tests/ffi/basic");
+    for (file, want) in [
+        (
+            "main.sal",
+            "add 42\nscale 60\nnot true\nlen 4\nhola, sal!\nSAL!\nkept 10\nbytes 12 10 4\n",
+        ),
+        ("more.sal", "sum 6\nAB-X C\nR\nkept 14\n"),
+    ] {
+        let src = project.join(file);
+        let boot = Command::new(env!("CARGO_BIN_EXE_sal"))
+            .args(["emit", "ir"])
+            .arg(&src)
+            .current_dir(&project)
+            .output()
+            .expect("bootstrap emit ir");
+        assert!(boot.status.success(), "{file}: bootstrap emit ir failed");
+        let got = {
+            let mut cmd = Command::new(&stage1);
+            cmd.arg(&src)
+                .env("SAL_PROJECT_ROOT", &project)
+                .env("SAL_SELFHOST_CACHE", unique_cache_dir("ffi-ir"))
+                .current_dir(root());
+            stage1_output(cmd)
+        };
+        let boot_ir = String::from_utf8_lossy(&boot.stdout).to_string();
+        assert!(boot_ir.contains("extern fn rs_shout = @rs_shout(ptr) -> ptr"), "{file}: {boot_ir}");
+        assert_eq!(boot_ir, String::from_utf8_lossy(&got.stdout), "{file}: selfhost IR differs");
+
+        let bin = sal_out().join(format!("selfhost-ffi-{}-{file}.bin", std::process::id()));
+        let built = {
+            let mut cmd = Command::new(&stage1);
+            cmd.arg(&src)
+                .arg("-o")
+                .arg(&bin)
+                .env("SAL_PROJECT_ROOT", &project)
+                .env("SAL_SELFHOST_CACHE", unique_cache_dir("ffi-build"))
+                .current_dir(root());
+            stage1_output(cmd)
+        };
+        assert!(
+            built.status.success() && bin.is_file(),
+            "{file}: selfhost build failed: {}{}",
+            String::from_utf8_lossy(&built.stdout),
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(&bin).output().expect("run");
+        let _ = fs::remove_file(&bin);
+        assert_eq!(run.status.code(), Some(0), "{file}: {}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{file}");
+    }
+}
+
+/// The checks of an `extern fn` in the selfhost, each with the message of its rule (the
+/// conformance run only asks that these programs are rejected).
+#[test]
+fn selfhost_rejects_bad_extern_fns() {
+    let stage1 = compile_selfhost(false);
+    for (file, needle) in [
+        ("err_extern_attr.sal", "an `extern fn` takes no attributes"),
+        ("err_extern_body.sal", "an `extern fn` has no body"),
+        ("err_extern_type_params.sal", "an `extern fn` has no type parameters"),
+        ("err_extern_list_param.sal", "E_TYPE: an `extern fn` parameter is"),
+        ("err_extern_mut_string.sal", "E_TYPE: an `extern fn` parameter is"),
+        ("err_extern_unit_param.sal", "E_TYPE: an `extern fn` parameter is"),
+        ("err_extern_layout_struct.sal", "E_TYPE: an `extern fn` parameter is"),
+        ("err_extern_ref_return.sal", "E_TYPE: an `extern fn` returns"),
+        ("err_extern_spawn.sal", "is an `extern fn`, which is only called"),
+        ("err_extern_parallel.sal", "is an `extern fn`, which is only called"),
+        ("err_extern_missing_symbol.sal", "E_TYPE: `extern fn rs_nowhere` has no definition"),
+        ("err_extern_moves_string.sal", "use of moved value `s`"),
+        ("err_extern_borrow_mut_shared.sal", "E_BORROW"),
+        ("err_extern_effect.sal", "uses effect `io`"),
+    ] {
+        let out = std::env::temp_dir().join(format!("sal-ffi-err-{}-{file}", std::process::id()));
+        let res = {
+            let mut cmd = Command::new(&stage1);
+            cmd.arg(root().join("tests/lang/ffi").join(file))
+                .arg("-o")
+                .arg(&out)
+                .env("SAL_SELFHOST_CACHE", unique_cache_dir("ffi-err"))
+                .current_dir(root());
+            stage1_output(cmd)
+        };
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr)
+        );
+        assert!(!out.is_file(), "{file}: selfhost built a program it must reject");
+        assert!(text.contains(needle), "{file}: expected `{needle}`, got: {text}");
+    }
+}
+
 #[test]
 fn selfhost_clones_and_drops_enum_struct_payload() {
     let stage1 = compile_selfhost(false);
@@ -1365,6 +1465,7 @@ const PARITY_FILES: &[&str] = &[
     "selfhost/pkg/cache.sal",
     "selfhost/emit/cbuiltin.sal",
     "selfhost/emit/cenv.sal",
+    "selfhost/emit/cextern.sal",
     "selfhost/sem/checks.sal",
     "selfhost/emit/cir.sal",
     "selfhost/sem/device.sal",
@@ -1372,6 +1473,7 @@ const PARITY_FILES: &[&str] = &[
     "selfhost/ir/drops.sal",
     "selfhost/sem/effects.sal",
     "selfhost/emit/emit.sal",
+    "selfhost/ir/extern_fns.sal",
     "selfhost/ir/frc.sal",
     "selfhost/ir/fuse.sal",
     "selfhost/ir/fused.sal",
@@ -1387,6 +1489,7 @@ const PARITY_FILES: &[&str] = &[
     "selfhost/front/parser.sal",
     "selfhost/pkg/qualify.sal",
     "selfhost/pkg/result.sal",
+    "selfhost/pkg/rust_link.sal",
     "selfhost/ast/tast.sal",
     "selfhost/emit/tcstate.sal",
     "selfhost/ir/tensorops.sal",

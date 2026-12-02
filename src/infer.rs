@@ -353,6 +353,10 @@ pub fn fn_signature(f: &FnDef) -> (Vec<Type>, Type) {
 }
 
 fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
+    if f.is_extern() {
+        check_extern_fn(f, types)?;
+        return Ok(Vec::new());
+    }
     // A generic body is checked once with its type parameters erased, also where
     // the body names them (`let xs: List[T]`, `List.new[T]()`).
     let erased;
@@ -384,6 +388,53 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     };
     check_block(&f.body, &mut env, &ctx, types, &mut entries)?;
     Ok(entries)
+}
+
+/// SPEC «Enlace con Rust»: an `extern fn` has no body to check, only a signature whose types
+/// cross the C ABI (`Int`, `Float`, `Bool`, `String`, `Bytes`, `&String`, `&Bytes`, `&mut Bytes`;
+/// `Unit` as the result). Anything else is `E_TYPE`; any `extern fn` on soso is `E_TARGET`.
+fn check_extern_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<()> {
+    if types.target == crate::target::Target::Soso {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::ETarget,
+            "`extern fn` links Rust code, which the soso target does not have",
+            f.span,
+        )]);
+    }
+    fn bare(ty: &Type) -> Option<&str> {
+        match ty {
+            Type::Named { name, args, .. } if args.is_empty() => Some(name.as_str()),
+            _ => None,
+        }
+    }
+    for p in &f.params {
+        let ok = match &p.ty {
+            Type::Ref { mutable: false, inner, .. } => matches!(bare(inner), Some("String" | "Bytes")),
+            Type::Ref { mutable: true, inner, .. } => matches!(bare(inner), Some("Bytes")),
+            ty => matches!(bare(ty), Some("Int" | "Float" | "Bool" | "String" | "Bytes")),
+        };
+        if !ok {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!(
+                    "an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not {}",
+                    crate::fmt::format_type(&p.ty)
+                ),
+                p.span,
+            )]);
+        }
+    }
+    if !matches!(bare(&f.ret), Some("Int" | "Float" | "Bool" | "Unit" | "String" | "Bytes")) {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            format!(
+                "an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not {}",
+                crate::fmt::format_type(&f.ret)
+            ),
+            f.span,
+        )]);
+    }
+    Ok(())
 }
 
 /// Reject illegal tensor element types and unknown nominal types.
@@ -4217,6 +4268,11 @@ fn infer_sync_builtin(
             };
             if !types.fns.contains_key(fname) && !types.fn_defs.contains_key(fname) {
                 return err(format!("`Thread.spawn`: `{fname}` is not a fn"), func.span());
+            }
+            // SPEC «Enlace con Rust»: an `extern fn` is only called, never handed to a thread
+            // (the thread calls through the i64 convention of sal fns).
+            if types.fn_defs.get(fname).is_some_and(|f| f.is_extern()) {
+                return err(format!("`Thread.spawn`: `{fname}` is an `extern fn`, which is only called"), func.span());
             }
             if fargs.len() > 8 {
                 return err("`Thread.spawn` passes at most 8 arguments".into(), span);

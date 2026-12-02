@@ -1112,7 +1112,12 @@ fn owned_return_fns(prog: &Program, callees: &[&FnDef], variants: &Variants, def
     let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
     loop {
         OWNED_SEED.with(|s| *s.borrow_mut() = set.clone());
-        let next: HashSet<String> = fns.iter().filter(|f| set.contains(&f.name) && owned_return_body(f)).map(|f| f.name.clone()).collect();
+        // An `extern fn` has no body: its `String` result is the caller's (SPEC «Enlace con Rust»).
+        let next: HashSet<String> = fns
+            .iter()
+            .filter(|f| set.contains(&f.name) && (f.is_extern() || owned_return_body(f)))
+            .map(|f| f.name.clone())
+            .collect();
         if next == set {
             break;
         }

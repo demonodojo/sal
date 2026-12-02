@@ -1,0 +1,9 @@
+[package]
+name = "sal-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Owned and borrowed sal values for Rust code linked into a sal program (SPEC «Enlace con Rust»)"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

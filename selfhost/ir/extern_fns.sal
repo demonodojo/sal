@@ -1,0 +1,61 @@
+# The `extern fn`s of a module as the backend sees them (SPEC «Enlace con Rust»). Mirror of
+# `IrExternFn`, `FfiTy` and `collect_extern_fns` (`src/ir.rs`): an `extern fn` is not lowered;
+# the IR text lists it as `extern fn name = @symbol(types) -> type` before the functions.
+import "../ast/tast.sal"
+import "../ast/tshape.sal"
+import local_cells
+
+# The C type of a parameter or result type that `check_extern_fn` (infer) already admitted:
+# `i64`, `double`, `i1`, `void` or `ptr` (`String`, `Bytes` and the references to them).
+fn ffi_c_name(ty: &String) -> String ! alloc
+    match ts_trim(ty)
+        "Int" => "i64"
+        "Float" => "double"
+        "Bool" => "i1"
+        "Unit" => "void"
+        _ => "ptr"
+
+# The line of the IR text for `f`.
+fn extern_fn_line(f: &TFn) -> String ! alloc
+    ps = ""
+    i = 0
+    while i < f.params.len()
+        if i > 0
+            ps = ps + ", "
+        ps = ps + ffi_c_name(&f.params.get(i).ty)
+        i = i + 1
+    "extern fn " + f.name + " = @" + f.extern_sym + "(" + ps + ") -> " + ffi_c_name(&f.ret) + "\n"
+
+# The `extern fn`s of the module (`own`) and of the module graph (`seen`), once each by name,
+# in name order.
+fn extern_fns_text(own: &List[TFn], seen: &List[TFn]) -> String ! alloc
+    names = List.new[String]()
+    lines = List.new[String]()
+    extern_fns_collect(own, &mut names, &mut lines)
+    extern_fns_collect(seen, &mut names, &mut lines)
+    cell_scan_sort(&mut lines)
+    out = ""
+    i = 0
+    while i < lines.len()
+        out = out + lines.get(i)
+        i = i + 1
+    out
+
+fn extern_fns_collect(fns: &List[TFn], names: &mut List[String], lines: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < fns.len()
+        f = fns.get(i)
+        if f.extern_sym.len() > 0 && extern_names_have(names, &f.name) == 0
+            names.push(f.name.dup())
+            lines.push(extern_fn_line(&f))
+        i = i + 1
+    0
+
+fn extern_names_have(xs: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < xs.len() && found == 0
+        if xs.get(i).eq(name) == 1
+            found = 1
+        i = i + 1
+    found

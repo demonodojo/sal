@@ -1,0 +1,8 @@
+# error: E_TYPE
+extern fn rs_add(a: Int, b: Int) -> Int
+
+fn main() -> Int ! alloc
+    parallel
+        x = rs_add(1, 2)
+        y = rs_add(3, 4)
+    x + y

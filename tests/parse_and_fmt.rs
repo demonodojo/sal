@@ -216,3 +216,14 @@ fn suma(p: &Punto) -> Int
     // `inline` and `for` stay ordinary names outside `inline for`.
     parse("fn g(inline: Int) -> Int\n    for = inline\n    for\n").expect("contextual words");
 }
+
+/// SPEC «Enlace con Rust»: `extern fn` keeps its signature and has no body.
+#[test]
+fn fmt_extern_fn_idempotent() {
+    let src = "extern fn rs_greet(name: &String, n: Int) -> String ! alloc, io\n\nfn main() -> Int ! alloc, io\n    print(rs_greet(&\"x\", 1))\n    0\n";
+    let p = parse(src).expect("parse extern fn");
+    let f1 = format_program(&p);
+    assert_eq!(f1, src);
+    let f2 = format_program(&parse(&f1).expect("re-parse extern fn"));
+    assert_eq!(f1, f2);
+}

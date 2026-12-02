@@ -2878,6 +2878,59 @@ fn infer_missing_value(c: &mut IC, ret: &String) -> Int ! alloc
         ic_fail(c, &("function must return a value of type " + ty_msg(ret)))
 
 fn infer_fn(c: &mut IC, f: &TFn) -> Res ! alloc
+    if f.extern_sym.len() > 0
+        check_extern_fn(f)
+    else
+        infer_fn_body_sig(c, f)
+
+# SPEC «Enlace con Rust»: an `extern fn` has no body to check, only a signature whose types cross
+# the C ABI. Mirror of `check_extern_fn` (`src/infer.rs`); the selfhost has no soso target.
+fn check_extern_fn(f: &TFn) -> Res ! alloc
+    bad = extern_bad_param(&f.params, 0)
+    if bad >= 0
+        result_err_str(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
+    elsif extern_ret_ok(&f.ret) == 0
+        result_err_str(&("E_TYPE: an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not " + ty_msg(&f.ret)))
+    else
+        result_ok(0)
+
+# The index of the first parameter whose type does not cross, -1 when all do.
+fn extern_bad_param(ps: &List[TParam], i: Int) -> Int ! alloc
+    if i >= ps.len()
+        -1
+    elsif extern_param_ok(&ps.get(i).ty) == 0
+        i
+    else
+        extern_bad_param(ps, i + 1)
+
+fn extern_param_ok(t: &String) -> Int ! alloc
+    ty = ts_trim(t)
+    if ty.len() > 0 && ty.char(0) == 38
+        inner = ty_deref(&ty)
+        if ty_is_mut_ref(&ty) == 1
+            inner.eq("Bytes")
+        else
+            inner.eq("String") + inner.eq("Bytes")
+    else
+        match ty
+            "Int" => 1
+            "Float" => 1
+            "Bool" => 1
+            "String" => 1
+            "Bytes" => 1
+            _ => 0
+
+fn extern_ret_ok(t: &String) -> Int ! alloc
+    match ts_trim(t)
+        "Int" => 1
+        "Float" => 1
+        "Bool" => 1
+        "Unit" => 1
+        "String" => 1
+        "Bytes" => 1
+        _ => 0
+
+fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Res ! alloc
     ic_reset(c)
     c.cur.set(0, f.name.dup())
     c.typevars.set(0, infer_typevars(&f.tparams, 0, "|"))
@@ -2974,7 +3027,7 @@ fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Res ! al
             tparams = p.tparams.clone()
             provided_type_params(&pm.tparams, 0, &mut tparams)
             body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name).block(&pm.body)
-            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, "", 0, "", "")
+            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, "", 0, "", "", "")
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1
                 r
@@ -2995,7 +3048,7 @@ fn infer_protocol_stubs(c: &mut IC, p: &TProtocol, i: Int) -> Int ! alloc
             name = "__protocol_static_" + p.name + "__" + pm.name
             params = List.new[TParam]()
             provided_params(&pm.params, 0, &mut params)
-            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", ""))
+            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", "", ""))
             c.sigs.put(&name, &c.fns.len().to_str())
         infer_protocol_stubs(c, p, i + 1)
 
@@ -3142,7 +3195,10 @@ fn infer_spawn_fn(c: &mut IC, f: &String) -> Int ! alloc
         ic_fail(c, &("E_TYPE: `Thread.spawn` takes the name of a fn first: `" + f + "` is not one"))
     else
         params = (&c.fns).get(si - 1).params.clone()
-        if params.len() > 8
+        if (&c.fns).get(si - 1).extern_sym.len() > 0
+            # SPEC «Enlace con Rust»: an `extern fn` is only called, never handed to a thread.
+            ic_fail(c, &("E_TYPE: `Thread.spawn`: `" + f + "` is an `extern fn`, which is only called"))
+        elsif params.len() > 8
             ic_fail(c, &"E_TYPE: a thread takes at most 8 arguments")
         else
             infer_spawn_params(c, &params, 0)

@@ -535,7 +535,8 @@ fn owned_fns_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         0
     else
         f = fns.get(i)
-        if dr_owned_name(m, &f.name) == 1 && owned_fn_body(m, &f) == 1
+        # An `extern fn` has no body: its `String` result is the caller's (SPEC «Enlace con Rust»).
+        if dr_owned_name(m, &f.name) == 1 && (f.extern_sym.len() > 0 || owned_fn_body(m, &f) == 1)
             map_put(ok, str_own(&f.name), 1)
         owned_fns_ok(m, ok, fns, i + 1, n)
 
@@ -3845,10 +3846,21 @@ fn dr_ro_init(ro: Int, fns: &List[TFn], variants: Int, i: Int, n: Int) -> Int ! 
     else
         f = fns.get(i)
         flags = vec_new()
-        _o = dr_ro_ref_flags(flags, &f.params, variants, 0, f.params.len())
+        if f.extern_sym.len() > 0
+            # SPEC «Enlace con Rust»: a `String` or `Bytes` by value moves to Rust, which releases it.
+            _e = dr_ro_extern_flags(flags, &f.params, 0)
+        else
+            _o = dr_ro_ref_flags(flags, &f.params, variants, 0, f.params.len())
         nk = f.name.dup()
         map_put(ro, nk.to_int(), flags)
         dr_ro_init(ro, fns, variants, i + 1, n)
+
+fn dr_ro_extern_flags(flags: Int, ps: &List[TParam], i: Int) -> Int ! alloc
+    if i >= ps.len()
+        0
+    else
+        _p = vec_push(flags, dr_param_is_ref(&ps.get(i).ty))
+        dr_ro_extern_flags(flags, ps, i + 1)
 
 # A by-value parameter is owned by the fn (SPEC «Memoria»): the caller gave it up, so it is
 # never read-only. Only `&T` leaves the caller the release.

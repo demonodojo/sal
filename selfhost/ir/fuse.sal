@@ -4189,30 +4189,51 @@ fn modes_fill_t(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: 
         0
     else
         f = fns.get(i)
-        ms = vec_new()
-        owned = table.get(&f.name)
-        _k = modes_vec(ms, &owned, 0, f.params.len())
-        # The inferred modes alone (`infer_param_modes`): the field reads tell a borrowed
-        # parameter by them (`call_aliases_borrowed_arg` reads `p.mode`).
-        inferred = vec_new()
-        modes_vec(inferred, &owned, 0, f.params.len())
-        map_put(m, str_own(&("inferred:" + f.name)), inferred)
-        # A fn that releases the fields of a struct parameter, or hands out a `String` field of
-        # it, owns them from then on: it takes that parameter (`param_modes` in src/ir.rs).
-        mark_released_params(ms, &f, releases_param_names(&f))
-        mark_released_params(ms, &f, handed_param_names(&f, structs))
-        nk = f.name.dup()
-        map_put(m, nk.to_int(), ms)
-        # Callers' view (`caller_param_modes`): an inferred borrow that the fn consumes is taken.
-        # A Copy field escapes without consuming, so the caller still releases the struct.
-        caller = vec_new()
-        _c = modes_vec(caller, &owned, 0, f.params.len())
-        _r = mark_released_params(caller, &f, releases_param_names(&f))
-        mark_escaping_params(caller, &f.params, cons.get(i), 0, f.params.len())
-        _p = pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
-        ck = ("caller:" + f.name).dup()
-        map_put(m, ck.to_int(), caller)
-        modes_fill_t(m, table, cons, fns, structs, i + 1, n)
+        if f.extern_sym.len() > 0
+            # SPEC «Enlace con Rust»: the type says it, there is no body to look at (`param_modes`
+            # in src/ir.rs): a reference is borrowed, anything else is taken.
+            extern_modes_put(m, &f)
+            modes_fill_t(m, table, cons, fns, structs, i + 1, n)
+        else
+            modes_fill_one(m, table, cons, fns, structs, i, n)
+
+fn extern_modes_put(m: Int, f: &TFn) -> Int ! alloc
+    ms = vec_new()
+    callee_modes_vec(ms, &f.params, 0, f.params.len())
+    map_put(m, str_own(&f.name), ms)
+    inferred = vec_new()
+    callee_modes_vec(inferred, &f.params, 0, f.params.len())
+    map_put(m, str_own(&("inferred:" + f.name)), inferred)
+    caller = vec_new()
+    callee_modes_vec(caller, &f.params, 0, f.params.len())
+    map_put(m, str_own(&("caller:" + f.name)), caller)
+
+fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
+    f = fns.get(i)
+    ms = vec_new()
+    owned = table.get(&f.name)
+    _k = modes_vec(ms, &owned, 0, f.params.len())
+    # The inferred modes alone (`infer_param_modes`): the field reads tell a borrowed
+    # parameter by them (`call_aliases_borrowed_arg` reads `p.mode`).
+    inferred = vec_new()
+    modes_vec(inferred, &owned, 0, f.params.len())
+    map_put(m, str_own(&("inferred:" + f.name)), inferred)
+    # A fn that releases the fields of a struct parameter, or hands out a `String` field of
+    # it, owns them from then on: it takes that parameter (`param_modes` in src/ir.rs).
+    mark_released_params(ms, &f, releases_param_names(&f))
+    mark_released_params(ms, &f, handed_param_names(&f, structs))
+    nk = f.name.dup()
+    map_put(m, nk.to_int(), ms)
+    # Callers' view (`caller_param_modes`): an inferred borrow that the fn consumes is taken.
+    # A Copy field escapes without consuming, so the caller still releases the struct.
+    caller = vec_new()
+    _c = modes_vec(caller, &owned, 0, f.params.len())
+    _r = mark_released_params(caller, &f, releases_param_names(&f))
+    mark_escaping_params(caller, &f.params, cons.get(i), 0, f.params.len())
+    _p = pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
+    ck = ("caller:" + f.name).dup()
+    map_put(m, ck.to_int(), caller)
+    modes_fill_t(m, table, cons, fns, structs, i + 1, n)
 
 # The by-value struct parameters whose `String` field (through a chain of fields) the fn
 # returns or has as its tail (`params_string_field_hand_out` in src/ir.rs).
@@ -4756,9 +4777,11 @@ fn lower_fns(fns: &mut List[TFn], names: Int, fm: Int, env_tpl: &TEnv, em: &List
         0
     else
         f = list_get(&mut fns, i)
-        # `drops_body` builds the new body out of copies; the overwrite releases the old one.
-        nb = drops_body(&mut f, denv)
-        f.body = nb
-        irf = lower_fn(&f, names, fm, env_tpl, em, denv, prog_fns, prog_protocols)
-        _p = out.push(irf)
+        # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
+        if f.extern_sym.len() == 0
+            # `drops_body` builds the new body out of copies; the overwrite releases the old one.
+            nb = drops_body(&mut f, denv)
+            f.body = nb
+            irf = lower_fn(&f, names, fm, env_tpl, em, denv, prog_fns, prog_protocols)
+            _p = out.push(irf)
         lower_fns(fns, names, fm, env_tpl, em, denv, prog_fns, prog_protocols, i + 1, n, out)

@@ -1,0 +1,11 @@
+[package]
+name = "basic-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sal-ffi = { path = "../../../../ffi/sal-ffi" }

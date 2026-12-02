@@ -26,6 +26,7 @@ Las guías detalladas por área están en `.cursor/skills/`, con enlaces en `.cl
 | `selfhost/` | Compilador escrito en sal (espejo de los pases de `src/`) |
 | `std/` | Biblioteca estándar y preludio en sal (`std/prelude.sal`, `std/io`, `http`, `json`, `text`) |
 | `standard/` | Linter de estilo `standard`, escrito en sal |
+| `ffi/sal-ffi/` | Crate de Rust con los tipos de sal para las `extern fn` (SPEC «Enlace con Rust») |
 | `corpus/`, `examples/` | Programas de paridad y ejemplos |
 | `tests/` | Tests de Rust; `tests/lang/<área>/*.sal` (conformidad, un subdirectorio por área), `tests/sal/` (tests de `std`) |
 
@@ -81,6 +82,7 @@ Flags: `--release`, `--device cpu|gpu|tpu`, `--instrument`, `--sanitize` (ASan+L
 | CLI / módulos / caché / paquetes | `cargo test --test toolchain --test run_hello` |
 | Comportamiento del lenguaje | `cargo test --test lang` (+ `selfhost_meets_language_conformance` si el selfhost lo implementa) |
 | Builtins mal usados | `cargo test --test builtin_errors` |
+| `extern fn`, enlace con Rust (`src/rust_link.rs`, `ffi/`) | `cargo test --test rust_ffi` (+ `tests/lang/ffi` vía `--test lang`) |
 | Destino linux/soso | `cargo test --test soso_target --test cli_target --test std_io_linux` |
 | `std/` | `cargo run -- test` |
 | `standard/` | `cargo test --test standard -- --test-threads=1` |

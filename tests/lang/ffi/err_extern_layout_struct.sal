@@ -1,0 +1,10 @@
+# error: E_TYPE
+@layout(c)
+struct P
+    x: Int
+    y: Int
+
+extern fn rs_norm(p: P) -> Int
+
+fn main() -> Int
+    rs_norm(P(1, 2))

@@ -1,0 +1,7 @@
+# error: E_MOVED
+extern fn rs_shout(s: String) -> String ! alloc
+
+fn main() -> Int ! alloc
+    s = "a" + "b"
+    t = rs_shout(s)
+    s.len() + t.len()

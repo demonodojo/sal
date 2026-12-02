@@ -1,0 +1,5 @@
+# error: E_TYPE
+extern fn rs_nowhere(x: Int) -> Int
+
+fn main() -> Int
+    rs_nowhere(1)

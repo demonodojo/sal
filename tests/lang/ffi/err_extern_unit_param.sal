@@ -1,0 +1,5 @@
+# error: E_TYPE
+extern fn rs_unit(u: Unit) -> Int
+
+fn main() -> Int
+    0

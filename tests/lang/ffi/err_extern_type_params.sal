@@ -1,0 +1,5 @@
+# error: E_PARSE
+extern fn rs_id[T](x: T) -> T
+
+fn main() -> Int
+    rs_id(1)

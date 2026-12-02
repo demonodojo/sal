@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::span::Span;
 
-pub const AST_SCHEMA_VERSION: u32 = 9;
+pub const AST_SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Program {
@@ -120,10 +120,19 @@ pub struct FnDef {
     /// `@deprecated("…")`: the message of the `W_DEPRECATED` warning at each use.
     #[serde(default)]
     pub deprecated: Option<String>,
+    /// `extern fn` (SPEC «Enlace con Rust»): the link symbol, the name as written. The body is
+    /// empty and the fn is defined in a Rust crate; qualification may rename `name`, never this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extern_sym: Option<String>,
     pub span: Span,
 }
 
 impl FnDef {
+    /// Whether this is an `extern fn` (no body; defined in Rust).
+    pub fn is_extern(&self) -> bool {
+        self.extern_sym.is_some()
+    }
+
     /// The fn with an empty body (same span): what a type environment needs to check calls.
     /// Copying it does not copy the body, which a module graph would otherwise copy into the
     /// environment of every module that sees the fn.
@@ -142,6 +151,7 @@ impl FnDef {
             no_heap: self.no_heap,
             arena: self.arena,
             deprecated: self.deprecated.clone(),
+            extern_sym: self.extern_sym.clone(),
             span: self.span,
         }
     }
