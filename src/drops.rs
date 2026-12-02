@@ -3510,7 +3510,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
             }
         }
     }
-    // A by-value `String`/`List`/`Dict`/tensor parameter moves into the fn: the fn releases it at
+    // A by-value `String`/`List`/`Dict`/`Bytes`/tensor parameter moves into the fn: the fn releases it at
     // scope end unless it moved it. Without the moved set there is nothing to decide by.
     let mark = cx.live.len();
     // A parameter moved on some path is released behind its flag, set on entry (see `soft`).
@@ -3575,6 +3575,7 @@ fn owned_param_release(ty: &Type) -> Option<&'static str> {
         Type::Named { name, args, .. } if args.is_empty() && name == "String" => Some("free"),
         Type::Named { name, args, .. } if name == "List" && args.len() == 1 => Some("list_free"),
         Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => Some("dict_free"),
+        Type::Named { name, args, .. } if args.is_empty() && name == "Bytes" => Some("bytes_free"),
         // A generic enum (`Option[String]`, `Tree[T]` instantiated) has one representation for
         // every type argument: its box is released alike.
         Type::Named { name, .. } if is_ownable_enum(name) => Some("enum_free"),

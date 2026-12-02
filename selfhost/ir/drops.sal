@@ -3582,6 +3582,8 @@ fn dr_param_kind(c: &DC, ty: &String) -> Int ! alloc
         0
     elsif ty_is_string(ty) == 1
         1
+    elsif trim_spaces(ty.dup()).eq("Bytes") == 1
+        3
     else
         open = ty_find_open(ty, 0)
         if open < 0
@@ -3877,6 +3879,9 @@ fn dr_param_caller_keeps(ty: &String, variants: Int) -> Int ! alloc
     if dr_param_is_ref(ty) == 1
         1
     elsif ty_is_string(ty) == 1
+        0
+    elsif trim_spaces(ty.dup()).eq("Bytes") == 1
+        # The callee releases it with `bytes_free` (`dr_param_kind`).
         0
     else
         open = ty_find_open(ty, 0)

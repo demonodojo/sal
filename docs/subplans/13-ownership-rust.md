@@ -95,6 +95,7 @@ Estado de la liberación mientras `insert_drops` siga en su puesto (lo que ya si
 
 - Reasignar un local cuyas ligaduras son todas valores con dueño del mismo tipo (`String`, `List`, `Dict`, `Bytes`) suelta el valor viejo: `rebind` en `src/drops.rs`, `dr_rebind` en `selfhost/ir/drops.sal` (`__new<N>` = valor nuevo, suelta, asigna, repone `__live`).
 - Un contenedor devuelto por una función de usuario lo suelta el llamante (`user_call_kind`; `retk:<fn>` en `drop_env_t`).
+- Un `Bytes` pasado por valor se mueve al llamado, que lo suelta al final de su ámbito si no lo mueve (`owned_param_release` en `src/drops.rs`; `dr_param_kind` y `dr_param_caller_keeps` en el selfhost, que antes lo dejaban al llamante). Test: `tests/lang/drops/drop_bytes_param_moves.sal`.
 - `xs.clone()`, `d.clone()` y `b.clone()` son contenedores con dueño; `x.clone()` de un struct con `clone.<Struct>` lo suelta la cola de structs (`value_struct`; en el selfhost el tipo del local), y el de un struct describible, `struct_free` con su descriptor.
 - `List.new[S]()` con `S` un struct con glue se suelta como cualquier lista (`list_glue_arg`; `glue:<S>` en `drop_env_t`). Una lista de listas, igual.
 - El receptor de `push`/`set`/`put` no se mueve: un campo `List` al que se le hace `push` lo sigue soltando su struct.

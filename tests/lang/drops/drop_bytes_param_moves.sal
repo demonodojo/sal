@@ -1,0 +1,30 @@
+# exit: 20
+# A `Bytes` passed by value moves into the callee, which releases it at the end of its scope unless
+# it moves it on (returned, passed on, stored in a struct): the caller does not release it again
+# (SPEC «Memoria», as a `Vec<u8>` in Rust).
+struct Buf
+    data: Bytes
+
+fn consume(b: Bytes) -> Int ! alloc
+    b.len()
+
+fn pass_on(b: Bytes) -> Int ! alloc
+    consume(b) + 1
+
+fn maybe_keep(b: Bytes, k: Int) -> Bytes ! alloc
+    if k > 0
+        b
+    else
+        Bytes.new(1)
+
+fn wrap(b: Bytes) -> Buf ! alloc
+    Buf(b)
+
+fn main() -> Int ! alloc
+    a = Bytes.new(4)
+    n = consume(a)
+    m = pass_on(Bytes.new(5))
+    x = maybe_keep(Bytes.new(2), 1)
+    y = maybe_keep(Bytes.new(6), 0)
+    w = wrap(Bytes.new(7))
+    n + m + x.len() + y.len() + w.data.len()
