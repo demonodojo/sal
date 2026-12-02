@@ -11,6 +11,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  SAL_CARGO_LOCKED: "1"
 
 jobs:
   area:
@@ -34,7 +35,13 @@ jobs:
           - target
           - std
           - standard
-          - selfhost
+          - selfhost-inst-1
+          - selfhost-inst-2
+          - selfhost-inst-3
+          - selfhost-inst-4
+          - selfhost-parity
+          - selfhost-rest
+          - rest
     defaults:
       run:
         working-directory: sal
@@ -58,31 +65,13 @@ jobs:
       - name: Test area
         run: scripts/test-area.sh ${{ matrix.area }}
 
+  # Todas las áreas juntas son `cargo test --locked` (`rest` recoge lo que ninguna nombra):
+  # este job solo las espera, para tener un check único. release.yml corre la suite completa.
   gate:
     name: gate
     needs: area
+    if: always()
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sal
     steps:
-      - name: Checkout sal
-        uses: actions/checkout@v4
-        with:
-          path: sal
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Clang
-        run: sudo apt-get update && sudo apt-get install -y clang
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: sal
-
-      - name: cargo test --locked
-        env:
-          RUST_TEST_THREADS: "1"
-        run: cargo test --locked
+      - name: Todas las áreas en verde
+        run: test "${{ needs.area.result }}" = success

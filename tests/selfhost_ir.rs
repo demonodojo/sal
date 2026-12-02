@@ -817,37 +817,71 @@ fn selfhost_instrumented_releases_rewritten_fn_bodies() {
 /// lambda specialization: the prelude with lambdas (`each`, `map`) and a generic from another
 /// module. The instrumented selfhost builds them with no event: no `LEAK` of the copies those
 /// passes make, and no `DOUBLE_FREE` of a `TProgram` handed by value (`sp_run`).
-#[test]
-fn selfhost_instrumented_clean_on_imports() {
+fn instrumented_clean_on_import(rel: &str) {
     let bin = compile_selfhost(true);
-    for rel in [
-        "tests/lang/collections/list_each.sal",
-        "tests/lang/collections/list_map_strings.sal",
-        "tests/lang/generics/generic_cross_module.sal",
-        "tests/lang/generics/generic_struct_cross_module.sal",
-        "tests/lang/collections/list_prelude_map_reduce.sal",
-        "tests/lang/modules/const_import.sal",
-        "tests/lang/modules/method_module.sal",
-        "tests/lang/threads/channel_producer.sal",
-    ] {
-        let program = root().join(rel);
-        let exe = PathBuf::from(format!("/tmp/sal-inst-imports-{}", std::process::id()));
-        let out = {
-            let mut cmd = Command::new(&bin);
-            cmd.arg(&program)
-                .arg("-o")
-                .arg(&exe)
-                .env("SAL_SELFHOST_CACHE", unique_cache_dir("inst-imports"))
-                .current_dir(root());
-            stage1_output(cmd)
-        };
-        let _ = fs::remove_file(&exe);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{rel}: instrumented selfhost failed: {stderr}");
-        for ev in ["LEAK", "OOB", "USE_AFTER_FREE", "DOUBLE_FREE", "BAD_PLACE"] {
-            assert!(!stderr.contains(ev), "{rel}: instrumented stderr contains {ev}: {stderr}");
-        }
+    let program = root().join(rel);
+    let exe = PathBuf::from(format!(
+        "/tmp/sal-inst-imports-{}-{}",
+        std::process::id(),
+        program.file_stem().unwrap().to_string_lossy()
+    ));
+    let out = {
+        let mut cmd = Command::new(&bin);
+        cmd.arg(&program)
+            .arg("-o")
+            .arg(&exe)
+            .env("SAL_SELFHOST_CACHE", unique_cache_dir("inst-imports"))
+            .current_dir(root());
+        stage1_output(cmd)
+    };
+    let _ = fs::remove_file(&exe);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{rel}: instrumented selfhost failed: {stderr}");
+    for ev in ["LEAK", "OOB", "USE_AFTER_FREE", "DOUBLE_FREE", "BAD_PLACE"] {
+        assert!(!stderr.contains(ev), "{rel}: instrumented stderr contains {ev}: {stderr}");
     }
+}
+
+// One test per program: the instrumented stage1 takes minutes on each, and CI runs them in
+// separate jobs (`scripts/test-area.sh selfhost-inst-*`).
+#[test]
+fn selfhost_instrumented_clean_on_imports_list_each() {
+    instrumented_clean_on_import("tests/lang/collections/list_each.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_list_map_strings() {
+    instrumented_clean_on_import("tests/lang/collections/list_map_strings.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_generic_cross_module() {
+    instrumented_clean_on_import("tests/lang/generics/generic_cross_module.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_generic_struct_cross_module() {
+    instrumented_clean_on_import("tests/lang/generics/generic_struct_cross_module.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_list_prelude_map_reduce() {
+    instrumented_clean_on_import("tests/lang/collections/list_prelude_map_reduce.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_const_import() {
+    instrumented_clean_on_import("tests/lang/modules/const_import.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_method_module() {
+    instrumented_clean_on_import("tests/lang/modules/method_module.sal");
+}
+
+#[test]
+fn selfhost_instrumented_clean_on_imports_channel_producer() {
+    instrumented_clean_on_import("tests/lang/threads/channel_producer.sal");
 }
 
 #[test]
