@@ -77,6 +77,9 @@ pub fn build_crates(root: &Path, release: bool) -> Result<RustLink, Vec<Diagnost
             .arg("--manifest-path")
             .arg(&manifest)
             .args(["--lib", "--crate-type", "staticlib", "--message-format=json-render-diagnostics"])
+            // With color (`CARGO_TERM_COLOR=always` in CI) rustc's note ends in an escape that would
+            // reach the link line (`-lc\x1b[0m`).
+            .args(["--color", "never"])
             .arg("--target-dir")
             .arg(&target_dir);
         if release {
@@ -100,11 +103,12 @@ pub fn build_crates(root: &Path, release: bool) -> Result<RustLink, Vec<Diagnost
             .find_map(|l| l.split("native-static-libs:").nth(1))
         {
             Some(list) => {
+                let list = strip_ansi(list);
                 let _ = fs::write(&sidecar, list.trim());
                 list.split_whitespace().map(str::to_string).collect()
             }
             None => match fs::read_to_string(&sidecar) {
-                Ok(list) => list.split_whitespace().map(str::to_string).collect(),
+                Ok(list) => strip_ansi(&list).split_whitespace().map(str::to_string).collect(),
                 Err(_) => STD_NATIVE.iter().map(|s| s.to_string()).collect(),
             },
         };
@@ -200,4 +204,22 @@ pub fn check_symbols(link: &RustLink, externs: &[ExternDecl]) -> Result<(), Vec<
     } else {
         Err(missing)
     }
+}
+
+/// `s` without ANSI escapes (`ESC [ ... letter`): a sidecar written by an older build with color.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for d in chars.by_ref() {
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }

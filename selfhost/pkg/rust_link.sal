@@ -35,7 +35,7 @@ method RustLink.add_crate(&mut self, proot: &String, name: &String, dir: &String
         cargo = getenv(&"CARGO")
         if cargo.len() == 0
             cargo = "cargo"
-        args = "rustc --manifest-path " + manifest + " --lib --crate-type staticlib --message-format=json-render-diagnostics --target-dir " + proot + "/target/sal-rust -- --print native-static-libs 2>" + errf
+        args = "rustc --manifest-path " + manifest + " --lib --crate-type staticlib --message-format=json-render-diagnostics --color never --target-dir " + proot + "/target/sal-rust -- --print native-static-libs 2>" + errf
         json = exec_capture(cargo, args)
         stderr = read_file(errf)
         lib = static_lib_of(&json)
@@ -128,6 +128,32 @@ fn static_lib_of(json: &String) -> String ! alloc
         at = stop + 1
     found
 
+# `s` without ANSI escapes (`ESC [ ... letter`): rustc's note in color (`CARGO_TERM_COLOR=always`)
+# or a sidecar written by an older build would put `-lc\x1b[0m` on the link line.
+fn ansi_strip(s: &String) -> String ! alloc
+    out = ""
+    at = 0
+    i = 0
+    while i < s.len()
+        if s.char(i) == 27
+            out = out + s.slice(at, i)
+            i = i + 1
+            while i < s.len() && ansi_final(s.char(i)) == 0
+                i = i + 1
+            at = if i < s.len()
+                i + 1
+            else
+                s.len()
+        i = i + 1
+    out + s.slice(at, s.len())
+
+# 1 for the letter that ends an escape sequence.
+fn ansi_final(c: Int) -> Int
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        1
+    else
+        0
+
 # The native libraries from rustc's note, kept next to the library for a build that cargo finds
 # fresh (it does not call rustc then); without either, the list of `std` on linux-gnu.
 fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
@@ -140,10 +166,10 @@ fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
             stderr.len()
         else
             nl
-        list = ts_trim(&stderr.slice(k + key.len(), stop))
+        list = ts_trim(&ansi_strip(&stderr.slice(k + key.len(), stop)))
         write_file(side, list)
         list
     elsif path_readable(side) == 1
-        ts_trim(&read_file(side))
+        ts_trim(&ansi_strip(&read_file(side)))
     else
         "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc"
