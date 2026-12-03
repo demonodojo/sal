@@ -53,13 +53,13 @@ method MlKem.ciphertext_bytes(&self) -> Int
 
 method MlKem.keygen(&self, d: &Bytes, z: &Bytes) -> MlKemKeyPair ! alloc
     seed = Bytes.new(33)
-    kem_copy(&mut seed, 0, d, 0, 32)
+    seed.copy(0, d, 0, 32)
     seed.set_u8(32, self.k)
     g = sha3_512(&seed)
     rho = Bytes.new(32)
     sigma = Bytes.new(32)
-    kem_copy(&mut rho, 0, &g, 0, 32)
-    kem_copy(&mut sigma, 0, &g, 32, 32)
+    rho.copy(0, &g, 0, 32)
+    sigma.copy(0, &g, 32, 32)
 
     a = Bytes.new(self.k * self.k * MLKEM_POLY_BYTES)
     kem_zero(&mut a)
@@ -101,7 +101,7 @@ method MlKem.keygen(&self, d: &Bytes, z: &Bytes) -> MlKemKeyPair ! alloc
     ek = Bytes.new(self.encapsulation_key_bytes())
     kem_zero(&mut ek)
     kem_encode_vec(&mut ek, 0, &t, self.k, 12)
-    kem_copy(&mut ek, self.k * 384, &rho, 0, 32)
+    ek.copy(self.k * 384, &rho, 0, 32)
 
     dk_pke = Bytes.new(self.k * 384)
     kem_zero(&mut dk_pke)
@@ -109,11 +109,11 @@ method MlKem.keygen(&self, d: &Bytes, z: &Bytes) -> MlKemKeyPair ! alloc
 
     dk = Bytes.new(self.decapsulation_key_bytes())
     kem_zero(&mut dk)
-    kem_copy(&mut dk, 0, &dk_pke, 0, self.k * 384)
-    kem_copy(&mut dk, self.k * 384, &ek, 0, self.encapsulation_key_bytes())
+    dk.copy(0, &dk_pke, 0, self.k * 384)
+    dk.copy(self.k * 384, &ek, 0, self.encapsulation_key_bytes())
     h = sha3_256(&ek)
-    kem_copy(&mut dk, 768 * self.k + 32, &h, 0, 32)
-    kem_copy(&mut dk, 768 * self.k + 64, z, 0, 32)
+    dk.copy(768 * self.k + 32, &h, 0, 32)
+    dk.copy(768 * self.k + 64, z, 0, 32)
     MlKemKeyPair(ek, dk)
 
 method MlKem.keygen_random(&self) -> MlKemKeyPair ! io, alloc
@@ -129,13 +129,13 @@ method MlKem.encapsulate(&self, ek: &Bytes, m: &Bytes) -> MlKemEncapsulation ! a
     else
         h = sha3_256(ek)
         seed = Bytes.new(64)
-        kem_copy(&mut seed, 0, m, 0, 32)
-        kem_copy(&mut seed, 32, &h, 0, 32)
+        seed.copy(0, m, 0, 32)
+        seed.copy(32, &h, 0, 32)
         g = sha3_512(&seed)
         key = Bytes.new(32)
-        kem_copy(&mut key, 0, &g, 0, 32)
+        key.copy(0, &g, 0, 32)
         r = Bytes.new(32)
-        kem_copy(&mut r, 0, &g, 32, 32)
+        r.copy(0, &g, 32, 32)
         c = self.kem_pke_encrypt(ek, m, &r)
         MlKemEncapsulation(c, key)
 
@@ -150,13 +150,13 @@ method MlKem.decapsulate(&self, dk: &Bytes, c: &Bytes) -> Bytes ! alloc
         garbage
     else
         dk_pke = Bytes.new(self.k * 384)
-        kem_copy(&mut dk_pke, 0, dk, 0, self.k * 384)
+        dk_pke.copy(0, dk, 0, self.k * 384)
         ek = Bytes.new(self.encapsulation_key_bytes())
-        kem_copy(&mut ek, 0, dk, self.k * 384, self.encapsulation_key_bytes())
+        ek.copy(0, dk, self.k * 384, self.encapsulation_key_bytes())
         h = Bytes.new(32)
-        kem_copy(&mut h, 0, dk, 768 * self.k + 32, 32)
+        h.copy(0, dk, 768 * self.k + 32, 32)
         z = Bytes.new(32)
-        kem_copy(&mut z, 0, dk, 768 * self.k + 64, 32)
+        z.copy(0, dk, 768 * self.k + 64, 32)
         if !kem_bytes_eq(&sha3_256(&ek), &h)
             bad = Bytes.new(32)
             kem_zero(&mut bad)
@@ -164,17 +164,17 @@ method MlKem.decapsulate(&self, dk: &Bytes, c: &Bytes) -> Bytes ! alloc
 
         m_prime = self.kem_pke_decrypt(&dk_pke, c)
         seed = Bytes.new(64)
-        kem_copy(&mut seed, 0, &m_prime, 0, 32)
-        kem_copy(&mut seed, 32, &h, 0, 32)
+        seed.copy(0, &m_prime, 0, 32)
+        seed.copy(32, &h, 0, 32)
         g = sha3_512(&seed)
         k_prime = Bytes.new(32)
-        kem_copy(&mut k_prime, 0, &g, 0, 32)
+        k_prime.copy(0, &g, 0, 32)
         r_prime = Bytes.new(32)
-        kem_copy(&mut r_prime, 0, &g, 32, 32)
+        r_prime.copy(0, &g, 32, 32)
 
         zc = Bytes.new(32 + c.len())
-        kem_copy(&mut zc, 0, &z, 0, 32)
-        kem_copy(&mut zc, 32, c, 0, c.len())
+        zc.copy(0, &z, 0, 32)
+        zc.copy(32, c, 0, c.len())
         k_bar = shake256(&zc, 32)
 
         c_prime = self.kem_pke_encrypt(&ek, &m_prime, &r_prime)
@@ -188,7 +188,7 @@ method MlKem.kem_pke_encrypt(&self, ek: &Bytes, m: &Bytes, r: &Bytes) -> Bytes !
     kem_zero(&mut t)
     kem_decode_vec(&mut t, 0, ek, self.k, 12)
     rho = Bytes.new(32)
-    kem_copy(&mut rho, 0, ek, self.k * 384, 32)
+    rho.copy(0, ek, self.k * 384, 32)
 
     at = Bytes.new(self.k * self.k * MLKEM_POLY_BYTES)
     kem_zero(&mut at)
@@ -323,12 +323,6 @@ fn kem_ek_canonical(ek: &Bytes, k: Int) -> Bool ! alloc
             same = false
         i = i + 1
     same
-
-fn kem_copy(dst: &mut Bytes, doff: Int, src: &Bytes, soff: Int, n: Int) -> Unit
-    i = 0
-    while i < n
-        dst.set_u8(doff + i, src.get_u8(soff + i))
-        i = i + 1
 
 fn kem_zero(buf: &mut Bytes) -> Unit
     _z = buf.fill(0, buf.len(), 0)

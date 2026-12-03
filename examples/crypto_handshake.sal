@@ -21,14 +21,8 @@ import "std/crypto/sha3.sal"
 
 fn cat(a: &Bytes, b: &Bytes) -> Bytes ! alloc
     out = Bytes.new(a.len() + b.len())
-    i = 0
-    while i < a.len()
-        out.set_u8(i, a.get_u8(i))
-        i = i + 1
-    i = 0
-    while i < b.len()
-        out.set_u8(a.len() + i, b.get_u8(i))
-        i = i + 1
+    out.copy(0, a, 0, a.len())
+    out.copy(a.len(), b, 0, b.len())
     out
 
 fn bytes_of(s: &String) -> Bytes ! alloc

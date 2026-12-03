@@ -7,9 +7,16 @@
 # `seal_with_nonce` returns the ciphertext followed by the 16-byte tag, and an
 # empty Bytes if the key or the nonce length is wrong. `open_with_nonce`
 # authenticates before decrypting and reports `ok = false` on any mismatch; its
-# `plaintext` is empty in that case. GCM only needs the forward cipher, so the
-# S-box is computed as x^254 in GF(2^8) and there is no inverse cipher. GHASH
-# works on 128-bit blocks held in Bytes: one bit per step, no 128-bit Ints.
+# `plaintext` is empty in that case. GCM only needs the forward cipher, so there
+# is no inverse cipher.
+#
+# Speed: `new` builds the tables once per key. The cipher works on 32-bit words
+# with T-tables (FIPS 197 §5.2 folded into four 256-word tables, as in the
+# reference implementation), and GHASH uses Shoup's 4-bit table (16 multiples of
+# H plus the 16 reduction constants), 32 table steps per block instead of 128
+# bit steps. Table lookups depend on the data, as in any software AES without
+# AES instructions; a cache-timing attacker on the same machine can learn from
+# them.
 
 import "aead_sealed.sal"
 import "aead_opened.sal"
@@ -27,25 +34,35 @@ AES_ROUNDS = 14
 
 AES_KEY_WORDS = 60
 
+AES_MASK32 = 4294967295
+
+# GHASH table: 16 entries of 4 big-endian 32-bit limbs, then the 16 reduction constants.
+AES_GHASH_TABLE_BYTES = 320
+
 struct Aes256Gcm
+    # The 60 words of the key schedule, as native u32 (`get_u32(4 * i)`).
     round_keys: Bytes
-    h: Bytes
+    # Te0..Te3, 256 native u32 each.
+    te: Bytes
+    sbox: Bytes
+    # Shoup's table for H = E(K, 0^128).
+    ghash: Bytes
     ok: Bool
 
 static Aes256Gcm.new(key: &Bytes) -> Aes256Gcm ! alloc
+    sbox = aes_sbox_table()
+    te = aes_te_table(&sbox)
     if key.len() == AES_KEY_BYTES
-        rk = aes_expand(key)
-        zero = Bytes.new(AES_BLOCK_BYTES)
-        aes_zero(&mut zero)
+        rk = aes_expand(key, &sbox)
         h = Bytes.new(AES_BLOCK_BYTES)
-        aes_encrypt_block(&mut h, &rk, &zero)
-        Aes256Gcm(rk, h, true)
+        aes_encrypt_words(&mut h, &rk, &te, &sbox, 0, 0, 0, 0)
+        Aes256Gcm(rk, te, sbox, aes_ghash_table(&h), true)
     else
         rk = Bytes.new(AES_KEY_WORDS * 4)
         aes_zero(&mut rk)
-        h = Bytes.new(AES_BLOCK_BYTES)
-        aes_zero(&mut h)
-        Aes256Gcm(rk, h, false)
+        gt = Bytes.new(AES_GHASH_TABLE_BYTES)
+        aes_zero(&mut gt)
+        Aes256Gcm(rk, te, sbox, gt, false)
 
 method Aes256Gcm.seal(&self, plaintext: &Bytes, aad: &Bytes) -> AeadSealed ! io, alloc
     nonce = rand_bytes(AES_NONCE_BYTES)
@@ -55,12 +72,11 @@ method Aes256Gcm.seal_with_nonce(&self, nonce: &Bytes, plaintext: &Bytes, aad: &
     if !self.ok || nonce.len() != AES_NONCE_BYTES
         aes_empty()
     else
-        ct = Bytes.new(plaintext.len())
-        aes_ctr(&mut ct, plaintext, &self.round_keys, nonce, 2)
-        tag = aes_gcm_tag(&self.round_keys, &self.h, nonce, aad, &ct)
-        out = Bytes.new(ct.len() + AES_TAG_BYTES)
-        aes_copy(&mut out, 0, &ct, 0, ct.len())
-        aes_copy(&mut out, ct.len(), &tag, 0, AES_TAG_BYTES)
+        n = plaintext.len()
+        out = Bytes.new(n + AES_TAG_BYTES)
+        self.ctr(&mut out, plaintext, n, nonce)
+        tag = self.tag(nonce, aad, &out, n)
+        out.copy(n, &tag, 0, AES_TAG_BYTES)
         out
 
 method Aes256Gcm.open(&self, sealed: &AeadSealed, aad: &Bytes) -> AeadOpened ! alloc
@@ -71,27 +87,56 @@ method Aes256Gcm.open_with_nonce(&self, nonce: &Bytes, sealed: &Bytes, aad: &Byt
         AeadOpened(false, aes_empty())
     else
         n = sealed.len() - AES_TAG_BYTES
-        ct = Bytes.new(n)
-        aes_copy(&mut ct, 0, sealed, 0, n)
-        tag = aes_gcm_tag(&self.round_keys, &self.h, nonce, aad, &ct)
+        tag = self.tag(nonce, aad, sealed, n)
         if !aes_tag_eq(&tag, 0, sealed, n)
             AeadOpened(false, aes_empty())
         else
             pt = Bytes.new(n)
-            aes_ctr(&mut pt, &ct, &self.round_keys, nonce, 2)
+            self.ctr(&mut pt, sealed, n, nonce)
             AeadOpened(true, pt)
+
+# CTR mode from counter 2 (counter 1 masks the tag): `out[0..n] = input[0..n] ^ keystream`.
+method Aes256Gcm.ctr(&self, out: &mut Bytes, input: &Bytes, n: Int, nonce: &Bytes) -> Unit ! alloc
+    n0 = aes_get_be32(nonce, 0)
+    n1 = aes_get_be32(nonce, 4)
+    n2 = aes_get_be32(nonce, 8)
+    block = Bytes.new(AES_BLOCK_BYTES)
+    off = 0
+    c = 2
+    while off < n
+        aes_encrypt_words(&mut block, &self.round_keys, &self.te, &self.sbox, n0, n1, n2, c)
+        if n - off >= AES_BLOCK_BYTES
+            out.set_i64(off, input.get_i64(off) ^ block.get_i64(0))
+            _h = out.set_i64(off + 8, input.get_i64(off + 8) ^ block.get_i64(8))
+        else
+            i = 0
+            while off + i < n
+                out.set_u8(off + i, input.get_u8(off + i) ^ block.get_u8(i))
+                i = i + 1
+        off = off + AES_BLOCK_BYTES
+        c = (c + 1) & AES_MASK32
+
+# The tag of `ct[0..n]`: GHASH(aad, ct) masked with E(K, nonce || 1).
+method Aes256Gcm.tag(&self, nonce: &Bytes, aad: &Bytes, ct: &Bytes, n: Int) -> Bytes ! alloc
+    y = Bytes.new(AES_BLOCK_BYTES)
+    aes_zero(&mut y)
+    aes_ghash_absorb(&mut y, &self.ghash, aad, aad.len())
+    aes_ghash_absorb(&mut y, &self.ghash, ct, n)
+    lens = Bytes.new(AES_BLOCK_BYTES)
+    aes_put_be64(&mut lens, 0, aad.len() * 8)
+    aes_put_be64(&mut lens, 8, n * 8)
+    aes_ghash_absorb(&mut y, &self.ghash, &lens, AES_BLOCK_BYTES)
+    mask = Bytes.new(AES_BLOCK_BYTES)
+    aes_encrypt_words(&mut mask, &self.round_keys, &self.te, &self.sbox, aes_get_be32(nonce, 0), aes_get_be32(nonce, 4), aes_get_be32(nonce, 8), 1)
+    y.set_i64(0, y.get_i64(0) ^ mask.get_i64(0))
+    y.set_i64(8, y.get_i64(8) ^ mask.get_i64(8))
+    y
 
 fn aes_empty() -> Bytes ! alloc
     Bytes.new(0)
 
 fn aes_zero(buf: &mut Bytes) -> Unit
     _z = buf.fill(0, buf.len(), 0)
-
-fn aes_copy(dst: &mut Bytes, doff: Int, src: &Bytes, soff: Int, n: Int) -> Unit
-    i = 0
-    while i < n
-        dst.set_u8(doff + i, src.get_u8(soff + i))
-        i = i + 1
 
 fn aes_tag_eq(a: &Bytes, aoff: Int, b: &Bytes, boff: Int) -> Bool
     diff = 0
@@ -119,222 +164,196 @@ fn aes_xtime(a: Int) -> Int
         x = x ^ 27
     x
 
-fn aes_gmul(a: Int, b: Int) -> Int
-    p = 0
-    x = a & 255
-    y = b & 255
-    i = 0
-    while i < 8
-        if (y & 1) == 1
-            p = p ^ x
-        hi = x & 128
-        x = (x << 1) & 255
-        if hi != 0
-            x = x ^ 27
-        y = y >> 1
-        i = i + 1
-    p & 255
-
 fn aes_rotl8(v: Int, n: Int) -> Int
     ((v << n) | (v >> (8 - n))) & 255
 
-fn aes_sbox(x: Int) -> Int
-    v = x & 255
-    inv = 0
-    if v != 0
-        inv = 1
-        base = v
-        e = 254
-        while e > 0
-            if (e & 1) == 1
-                inv = aes_gmul(inv, base)
-            base = aes_gmul(base, base)
-            e = e >> 1
-    # inv is v^254, the multiplicative inverse; then the affine map of FIPS 197.
-    acc = inv ^ aes_rotl8(inv, 1) ^ aes_rotl8(inv, 2) ^ aes_rotl8(inv, 3) ^ aes_rotl8(inv, 4) ^ 99
-    acc & 255
+# The S-box of FIPS 197 by walking GF(2^8) with the generator 3: `p` runs over 3^k and `q` over
+# its inverse 3^-k, so `q` is the multiplicative inverse of `p`; then the affine map.
+fn aes_sbox_table() -> Bytes ! alloc
+    sb = Bytes.new(256)
+    sb.set_u8(0, 99)
+    p = 1
+    q = 1
+    going = true
+    while going
+        p = p ^ aes_xtime(p)
+        q = q ^ ((q << 1) & 255)
+        q = q ^ ((q << 2) & 255)
+        q = q ^ ((q << 4) & 255)
+        if (q & 128) != 0
+            q = q ^ 9
+        x = q ^ aes_rotl8(q, 1) ^ aes_rotl8(q, 2) ^ aes_rotl8(q, 3) ^ aes_rotl8(q, 4)
+        sb.set_u8(p, x ^ 99)
+        going = p != 1
+    sb
 
-fn aes_sub_word(t: Int) -> Int
-    (aes_sbox((t >> 24) & 255) << 24) | (aes_sbox((t >> 16) & 255) << 16) | (aes_sbox((t >> 8) & 255) << 8) | aes_sbox(t & 255)
+# Te0[x] = (2s, s, s, 3s) as a big-endian word with s = S[x]; Te1..Te3 are its byte rotations.
+fn aes_te_table(sb: &Bytes) -> Bytes ! alloc
+    te = Bytes.new(4096)
+    x = 0
+    while x < 256
+        s = sb.get_u8(x)
+        s2 = aes_xtime(s)
+        s3 = s2 ^ s
+        te.set_u32(x * 4, (s2 << 24) | (s << 16) | (s << 8) | s3)
+        te.set_u32(1024 + x * 4, (s3 << 24) | (s2 << 16) | (s << 8) | s)
+        te.set_u32(2048 + x * 4, (s << 24) | (s3 << 16) | (s2 << 8) | s)
+        te.set_u32(3072 + x * 4, (s << 24) | (s << 16) | (s3 << 8) | s2)
+        x = x + 1
+    te
 
-fn aes_expand(key: &Bytes) -> Bytes ! alloc
+fn aes_sub_word(sb: &Bytes, t: Int) -> Int
+    (sb.get_u8((t >> 24) & 255) << 24) | (sb.get_u8((t >> 16) & 255) << 16) | (sb.get_u8((t >> 8) & 255) << 8) | sb.get_u8(t & 255)
+
+fn aes_expand(key: &Bytes, sb: &Bytes) -> Bytes ! alloc
     w = Bytes.new(AES_KEY_WORDS * 4)
     i = 0
     while i < 8
-        aes_set_be32(&mut w, i * 4, aes_get_be32(key, i * 4))
+        w.set_u32(i * 4, aes_get_be32(key, i * 4))
         i = i + 1
     rcon = 1
     i = 8
     while i < AES_KEY_WORDS
-        t = aes_get_be32(&w, (i - 1) * 4)
+        t = w.get_u32((i - 1) * 4)
         if i % 8 == 0
-            t = aes_sub_word(((t << 8) | (t >> 24)) & 4294967295) ^ (rcon << 24)
+            t = aes_sub_word(sb, ((t << 8) | (t >> 24)) & AES_MASK32) ^ (rcon << 24)
             rcon = aes_xtime(rcon)
         elsif i % 8 == 4
-            t = aes_sub_word(t)
-        t = t ^ aes_get_be32(&w, (i - 8) * 4)
-        aes_set_be32(&mut w, i * 4, t)
+            t = aes_sub_word(sb, t)
+        w.set_u32(i * 4, t ^ w.get_u32((i - 8) * 4))
         i = i + 1
     w
 
-fn aes_sub_bytes(st: &mut Bytes) -> Unit
-    i = 0
-    while i < AES_BLOCK_BYTES
-        st.set_u8(i, aes_sbox(st.get_u8(i)))
-        i = i + 1
+# One block: the input is the four big-endian words `w0..w3`, the output goes to `out[0..16]`.
+fn aes_encrypt_words(out: &mut Bytes, rk: &Bytes, te: &Bytes, sb: &Bytes, w0: Int, w1: Int, w2: Int, w3: Int) -> Unit
+    s0 = w0 ^ rk.get_u32(0)
+    s1 = w1 ^ rk.get_u32(4)
+    s2 = w2 ^ rk.get_u32(8)
+    s3 = w3 ^ rk.get_u32(12)
+    k = AES_BLOCK_BYTES
+    while k < AES_ROUNDS * AES_BLOCK_BYTES
+        t0 = te.get_u32((s0 >> 24) * 4) ^ te.get_u32(1024 + ((s1 >> 16) & 255) * 4) ^ te.get_u32(2048 + ((s2 >> 8) & 255) * 4) ^ te.get_u32(3072 + (s3 & 255) * 4) ^ rk.get_u32(k)
+        t1 = te.get_u32((s1 >> 24) * 4) ^ te.get_u32(1024 + ((s2 >> 16) & 255) * 4) ^ te.get_u32(2048 + ((s3 >> 8) & 255) * 4) ^ te.get_u32(3072 + (s0 & 255) * 4) ^ rk.get_u32(k + 4)
+        t2 = te.get_u32((s2 >> 24) * 4) ^ te.get_u32(1024 + ((s3 >> 16) & 255) * 4) ^ te.get_u32(2048 + ((s0 >> 8) & 255) * 4) ^ te.get_u32(3072 + (s1 & 255) * 4) ^ rk.get_u32(k + 8)
+        t3 = te.get_u32((s3 >> 24) * 4) ^ te.get_u32(1024 + ((s0 >> 16) & 255) * 4) ^ te.get_u32(2048 + ((s1 >> 8) & 255) * 4) ^ te.get_u32(3072 + (s2 & 255) * 4) ^ rk.get_u32(k + 12)
+        s0 = t0
+        s1 = t1
+        s2 = t2
+        s3 = t3
+        k = k + AES_BLOCK_BYTES
+    # Last round: SubBytes and ShiftRows, no MixColumns.
+    k = AES_ROUNDS * AES_BLOCK_BYTES
+    aes_set_be32(out, 0, aes_last_word(sb, s0, s1, s2, s3) ^ rk.get_u32(k))
+    aes_set_be32(out, 4, aes_last_word(sb, s1, s2, s3, s0) ^ rk.get_u32(k + 4))
+    aes_set_be32(out, 8, aes_last_word(sb, s2, s3, s0, s1) ^ rk.get_u32(k + 8))
+    aes_set_be32(out, 12, aes_last_word(sb, s3, s0, s1, s2) ^ rk.get_u32(k + 12))
 
-fn aes_shift_rows(st: &mut Bytes) -> Unit ! alloc
-    src = Bytes.new(AES_BLOCK_BYTES)
-    aes_copy(&mut src, 0, st, 0, AES_BLOCK_BYTES)
-    st.set_u8(1, src.get_u8(5))
-    st.set_u8(5, src.get_u8(9))
-    st.set_u8(9, src.get_u8(13))
-    st.set_u8(13, src.get_u8(1))
-    st.set_u8(2, src.get_u8(10))
-    st.set_u8(6, src.get_u8(14))
-    st.set_u8(10, src.get_u8(2))
-    st.set_u8(14, src.get_u8(6))
-    st.set_u8(3, src.get_u8(15))
-    st.set_u8(7, src.get_u8(3))
-    st.set_u8(11, src.get_u8(7))
-    _u = st.set_u8(15, src.get_u8(11))
+fn aes_last_word(sb: &Bytes, a: Int, b: Int, c: Int, d: Int) -> Int
+    (sb.get_u8(a >> 24) << 24) | (sb.get_u8((b >> 16) & 255) << 16) | (sb.get_u8((c >> 8) & 255) << 8) | sb.get_u8(d & 255)
 
-fn aes_mix_columns(st: &mut Bytes) -> Unit
-    c = 0
-    while c < 4
-        o = c * 4
-        a0 = st.get_u8(o)
-        a1 = st.get_u8(o + 1)
-        a2 = st.get_u8(o + 2)
-        a3 = st.get_u8(o + 3)
-        t = a0 ^ a1 ^ a2 ^ a3
-        st.set_u8(o, a0 ^ t ^ aes_xtime(a0 ^ a1))
-        st.set_u8(o + 1, a1 ^ t ^ aes_xtime(a1 ^ a2))
-        st.set_u8(o + 2, a2 ^ t ^ aes_xtime(a2 ^ a3))
-        st.set_u8(o + 3, a3 ^ t ^ aes_xtime(a3 ^ a0))
-        c = c + 1
-
-fn aes_encrypt_block(out: &mut Bytes, round_keys: &Bytes, input: &Bytes) -> Unit ! alloc
-    st = Bytes.new(AES_BLOCK_BYTES)
-    i = 0
-    while i < AES_BLOCK_BYTES
-        st.set_u8(i, input.get_u8(i) ^ round_keys.get_u8(i))
-        i = i + 1
-    round = 1
-    while round < AES_ROUNDS
-        aes_sub_bytes(&mut st)
-        aes_shift_rows(&mut st)
-        aes_mix_columns(&mut st)
-        i = 0
-        while i < AES_BLOCK_BYTES
-            st.set_u8(i, st.get_u8(i) ^ round_keys.get_u8(round * AES_BLOCK_BYTES + i))
-            i = i + 1
-        round = round + 1
-    aes_sub_bytes(&mut st)
-    aes_shift_rows(&mut st)
-    i = 0
-    while i < AES_BLOCK_BYTES
-        out.set_u8(i, st.get_u8(i) ^ round_keys.get_u8(AES_ROUNDS * AES_BLOCK_BYTES + i))
-        i = i + 1
-
-fn aes_ctr(out: &mut Bytes, input: &Bytes, round_keys: &Bytes, nonce: &Bytes, counter: Int) -> Unit ! alloc
-    block = Bytes.new(AES_BLOCK_BYTES)
-    ctr = Bytes.new(AES_BLOCK_BYTES)
-    aes_copy(&mut ctr, 0, nonce, 0, AES_NONCE_BYTES)
-    off = 0
-    c = counter
-    while off < input.len()
-        ctr.set_u8(12, (c >> 24) & 255)
-        ctr.set_u8(13, (c >> 16) & 255)
-        ctr.set_u8(14, (c >> 8) & 255)
-        ctr.set_u8(15, c & 255)
-        aes_encrypt_block(&mut block, round_keys, &ctr)
-        n = input.len() - off
-        if n > AES_BLOCK_BYTES
-            n = AES_BLOCK_BYTES
-        i = 0
-        while i < n
-            out.set_u8(off + i, input.get_u8(off + i) ^ block.get_u8(i))
-            i = i + 1
-        off = off + AES_BLOCK_BYTES
-        c = (c + 1) & 4294967295
-
-fn aes_gmul128(x: &Bytes, y: &Bytes) -> Bytes ! alloc
-    z = Bytes.new(AES_BLOCK_BYTES)
-    v = Bytes.new(AES_BLOCK_BYTES)
-    aes_zero(&mut z)
-    aes_copy(&mut v, 0, y, 0, AES_BLOCK_BYTES)
-    i = 0
-    while i < 128
-        bit = (x.get_u8(i >> 3) >> (7 - (i & 7))) & 1
-        if bit == 1
-            j = 0
-            while j < AES_BLOCK_BYTES
-                z.set_u8(j, z.get_u8(j) ^ v.get_u8(j))
-                j = j + 1
-        lsb = v.get_u8(15) & 1
-        j = 15
-        while j > 0
-            v.set_u8(j, ((v.get_u8(j) >> 1) | (v.get_u8(j - 1) << 7)) & 255)
-            j = j - 1
-        v.set_u8(0, v.get_u8(0) >> 1)
+# Shoup's table for `h`: entry i (4 limbs at 16 * i) is h times the 4-bit value i in GCM's bit
+# order, and at 256 the reduction constant of each nibble shifted out.
+fn aes_ghash_table(h: &Bytes) -> Bytes ! alloc
+    tab = Bytes.new(AES_GHASH_TABLE_BYTES)
+    aes_zero(&mut tab)
+    v0 = aes_get_be32(h, 0)
+    v1 = aes_get_be32(h, 4)
+    v2 = aes_get_be32(h, 8)
+    v3 = aes_get_be32(h, 12)
+    aes_ghash_put(&mut tab, 8, v0, v1, v2, v3)
+    i = 4
+    while i > 0
+        lsb = v3 & 1
+        v3 = ((v2 << 31) | (v3 >> 1)) & AES_MASK32
+        v2 = ((v1 << 31) | (v2 >> 1)) & AES_MASK32
+        v1 = ((v0 << 31) | (v1 >> 1)) & AES_MASK32
+        v0 = v0 >> 1
         if lsb == 1
-            v.set_u8(0, v.get_u8(0) ^ 225)
-        i = i + 1
-    z
+            v0 = v0 ^ 3774873600
+        aes_ghash_put(&mut tab, i, v0, v1, v2, v3)
+        i = i >> 1
+    i = 2
+    while i <= 8
+        j = 1
+        while j < i
+            a = i * 16
+            b = j * 16
+            x0 = tab.get_u32(a) ^ tab.get_u32(b)
+            x1 = tab.get_u32(a + 4) ^ tab.get_u32(b + 4)
+            x2 = tab.get_u32(a + 8) ^ tab.get_u32(b + 8)
+            x3 = tab.get_u32(a + 12) ^ tab.get_u32(b + 12)
+            aes_ghash_put(&mut tab, i + j, x0, x1, x2, x3)
+            j = j + 1
+        i = i * 2
+    r = 0
+    while r < 16
+        red = 0
+        if (r & 8) != 0
+            red = red ^ 57600
+        if (r & 4) != 0
+            red = red ^ 28800
+        if (r & 2) != 0
+            red = red ^ 14400
+        if (r & 1) != 0
+            red = red ^ 7200
+        tab.set_u32(256 + r * 4, red << 16)
+        r = r + 1
+    tab
 
-fn aes_ghash_absorb(y: &mut Bytes, h: &Bytes, data: &Bytes) -> Unit ! alloc
+fn aes_ghash_put(tab: &mut Bytes, i: Int, v0: Int, v1: Int, v2: Int, v3: Int) -> Unit
+    tab.set_u32(i * 16, v0)
+    tab.set_u32(i * 16 + 4, v1)
+    tab.set_u32(i * 16 + 8, v2)
+    _l = tab.set_u32(i * 16 + 12, v3)
+
+# `y = (y ^ data[0..n]) * H`, one 16-byte block at a time (the last one zero-padded).
+fn aes_ghash_absorb(y: &mut Bytes, tab: &Bytes, data: &Bytes, n: Int) -> Unit
     off = 0
-    while off < data.len()
-        blk = Bytes.new(AES_BLOCK_BYTES)
-        aes_zero(&mut blk)
-        n = data.len() - off
-        if n > AES_BLOCK_BYTES
-            n = AES_BLOCK_BYTES
-        aes_copy(&mut blk, 0, data, off, n)
-        i = 0
-        while i < AES_BLOCK_BYTES
-            blk.set_u8(i, blk.get_u8(i) ^ y.get_u8(i))
-            i = i + 1
-        g = aes_gmul128(&blk, h)
-        i = 0
-        while i < AES_BLOCK_BYTES
-            y.set_u8(i, g.get_u8(i))
-            i = i + 1
+    while off < n
+        if n - off >= AES_BLOCK_BYTES
+            y.set_i64(0, y.get_i64(0) ^ data.get_i64(off))
+            _h = y.set_i64(8, y.get_i64(8) ^ data.get_i64(off + 8))
+        else
+            i = 0
+            while off + i < n
+                y.set_u8(i, y.get_u8(i) ^ data.get_u8(off + i))
+                i = i + 1
+        aes_ghash_mul(y, tab)
         off = off + AES_BLOCK_BYTES
+
+# `y = y * H` with Shoup's table: from the last byte to the first, low nibble then high nibble,
+# shift the product 4 bits (reducing what falls out) and add the multiple of H for the nibble.
+fn aes_ghash_mul(y: &mut Bytes, tab: &Bytes) -> Unit
+    z0 = 0
+    z1 = 0
+    z2 = 0
+    z3 = 0
+    i = 15
+    while i >= 0
+        b = y.get_u8(i)
+        nib = b & 15
+        j = 0
+        while j < 2
+            rem = z3 & 15
+            z3 = ((z2 << 28) | (z3 >> 4)) & AES_MASK32
+            z2 = ((z1 << 28) | (z2 >> 4)) & AES_MASK32
+            z1 = ((z0 << 28) | (z1 >> 4)) & AES_MASK32
+            z0 = (z0 >> 4) ^ tab.get_u32(256 + rem * 4)
+            e = nib * 16
+            z0 = z0 ^ tab.get_u32(e)
+            z1 = z1 ^ tab.get_u32(e + 4)
+            z2 = z2 ^ tab.get_u32(e + 8)
+            z3 = z3 ^ tab.get_u32(e + 12)
+            nib = b >> 4
+            j = j + 1
+        i = i - 1
+    aes_set_be32(y, 0, z0)
+    aes_set_be32(y, 4, z1)
+    aes_set_be32(y, 8, z2)
+    aes_set_be32(y, 12, z3)
 
 fn aes_put_be64(b: &mut Bytes, off: Int, v: Int) -> Unit
     i = 0
     while i < 8
         b.set_u8(off + i, (v >> (56 - i * 8)) & 255)
         i = i + 1
-
-fn aes_ghash(h: &Bytes, aad: &Bytes, ct: &Bytes) -> Bytes ! alloc
-    y = Bytes.new(AES_BLOCK_BYTES)
-    aes_zero(&mut y)
-    aes_ghash_absorb(&mut y, h, aad)
-    aes_ghash_absorb(&mut y, h, ct)
-    lens = Bytes.new(AES_BLOCK_BYTES)
-    aes_zero(&mut lens)
-    aes_put_be64(&mut lens, 0, aad.len() * 8)
-    aes_put_be64(&mut lens, 8, ct.len() * 8)
-    i = 0
-    while i < AES_BLOCK_BYTES
-        lens.set_u8(i, lens.get_u8(i) ^ y.get_u8(i))
-        i = i + 1
-    aes_gmul128(&lens, h)
-
-fn aes_gcm_tag(round_keys: &Bytes, h: &Bytes, nonce: &Bytes, aad: &Bytes, ct: &Bytes) -> Bytes ! alloc
-    j0 = Bytes.new(AES_BLOCK_BYTES)
-    aes_zero(&mut j0)
-    aes_copy(&mut j0, 0, nonce, 0, AES_NONCE_BYTES)
-    j0.set_u8(15, 1)
-    mask = Bytes.new(AES_BLOCK_BYTES)
-    aes_encrypt_block(&mut mask, round_keys, &j0)
-    s = aes_ghash(h, aad, ct)
-    tag = Bytes.new(AES_TAG_BYTES)
-    i = 0
-    while i < AES_TAG_BYTES
-        tag.set_u8(i, mask.get_u8(i) ^ s.get_u8(i))
-        i = i + 1
-    tag

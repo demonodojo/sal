@@ -63,16 +63,16 @@ method MlDsa.signature_bytes(&self) -> Int
 
 method MlDsa.keygen(&self, zeta: &Bytes) -> MlDsaKeyPair ! alloc
     sep = Bytes.new(34)
-    dsa_copy(&mut sep, 0, zeta, 0, 32)
+    sep.copy(0, zeta, 0, 32)
     sep.set_u8(32, self.k)
     sep.set_u8(33, self.l)
     seed = shake256(&sep, 128)
     rho = Bytes.new(32)
-    dsa_copy(&mut rho, 0, &seed, 0, 32)
+    rho.copy(0, &seed, 0, 32)
     rho_prime = Bytes.new(64)
-    dsa_copy(&mut rho_prime, 0, &seed, 32, 64)
+    rho_prime.copy(0, &seed, 32, 64)
     kk = Bytes.new(32)
-    dsa_copy(&mut kk, 0, &seed, 96, 32)
+    kk.copy(0, &seed, 96, 32)
 
     a = Bytes.new(self.k * self.l * DSA_POLY_BYTES)
     dsa_zero(&mut a)
@@ -99,7 +99,7 @@ method MlDsa.keygen(&self, zeta: &Bytes) -> MlDsaKeyPair ! alloc
 
     s1h = Bytes.new(self.l * DSA_POLY_BYTES)
     dsa_zero(&mut s1h)
-    dsa_copy(&mut s1h, 0, &s1, 0, self.l * DSA_POLY_BYTES)
+    s1h.copy(0, &s1, 0, self.l * DSA_POLY_BYTES)
     i = 0
     while i < self.l
         dsa_ntt(&mut s1h, i * DSA_N)
@@ -131,16 +131,16 @@ method MlDsa.keygen(&self, zeta: &Bytes) -> MlDsaKeyPair ! alloc
 
     pk = Bytes.new(self.public_key_bytes())
     dsa_zero(&mut pk)
-    dsa_copy(&mut pk, 0, &rho, 0, 32)
+    pk.copy(0, &rho, 0, 32)
     dsa_pack_vec(&mut pk, 32, &t1, self.k, 10, DSA_KIND_RAW, 0)
     tr = shake256(&pk, 64)
 
     sbytes = dsa_s_bytes(self.eta)
     sk = Bytes.new(self.secret_key_bytes())
     dsa_zero(&mut sk)
-    dsa_copy(&mut sk, 0, &rho, 0, 32)
-    dsa_copy(&mut sk, 32, &kk, 0, 32)
-    dsa_copy(&mut sk, 64, &tr, 0, 64)
+    sk.copy(0, &rho, 0, 32)
+    sk.copy(32, &kk, 0, 32)
+    sk.copy(64, &tr, 0, 64)
     dsa_pack_vec(&mut sk, 128, &s1, self.l, dsa_s_bits(self.eta), DSA_KIND_S, self.eta)
     dsa_pack_vec(&mut sk, 128 + sbytes * self.l, &s2, self.k, dsa_s_bits(self.eta), DSA_KIND_S, self.eta)
     dsa_pack_vec(&mut sk, 128 + sbytes * self.l + sbytes * self.k, &t0, self.k, 13, DSA_KIND_T0, 0)
@@ -165,11 +165,11 @@ method MlDsa.sign_with_rnd(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes, rnd: &By
         empty
     else
         rho = Bytes.new(32)
-        dsa_copy(&mut rho, 0, sk, 0, 32)
+        rho.copy(0, sk, 0, 32)
         kk = Bytes.new(32)
-        dsa_copy(&mut kk, 0, sk, 32, 32)
+        kk.copy(0, sk, 32, 32)
         tr = Bytes.new(64)
-        dsa_copy(&mut tr, 0, sk, 64, 64)
+        tr.copy(0, sk, 64, 64)
         s1 = Bytes.new(self.l * DSA_POLY_BYTES)
         dsa_zero(&mut s1)
         s2 = Bytes.new(self.k * DSA_POLY_BYTES)
@@ -183,13 +183,13 @@ method MlDsa.sign_with_rnd(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes, rnd: &By
 
         s1h = Bytes.new(self.l * DSA_POLY_BYTES)
         dsa_zero(&mut s1h)
-        dsa_copy(&mut s1h, 0, &s1, 0, self.l * DSA_POLY_BYTES)
+        s1h.copy(0, &s1, 0, self.l * DSA_POLY_BYTES)
         s2h = Bytes.new(self.k * DSA_POLY_BYTES)
         dsa_zero(&mut s2h)
-        dsa_copy(&mut s2h, 0, &s2, 0, self.k * DSA_POLY_BYTES)
+        s2h.copy(0, &s2, 0, self.k * DSA_POLY_BYTES)
         t0h = Bytes.new(self.k * DSA_POLY_BYTES)
         dsa_zero(&mut t0h)
-        dsa_copy(&mut t0h, 0, &t0, 0, self.k * DSA_POLY_BYTES)
+        t0h.copy(0, &t0, 0, self.k * DSA_POLY_BYTES)
         i = 0
         while i < self.l
             dsa_ntt(&mut s1h, i * DSA_N)
@@ -213,9 +213,9 @@ method MlDsa.sign_with_rnd(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes, rnd: &By
         m = dsa_format_msg(msg, ctx)
         mu = dsa_hash_mu(&tr, &m)
         rhop_in = Bytes.new(128)
-        dsa_copy(&mut rhop_in, 0, &kk, 0, 32)
-        dsa_copy(&mut rhop_in, 32, rnd, 0, 32)
-        dsa_copy(&mut rhop_in, 64, &mu, 0, 64)
+        rhop_in.copy(0, &kk, 0, 32)
+        rhop_in.copy(32, rnd, 0, 32)
+        rhop_in.copy(64, &mu, 0, 64)
         rho_prime = shake256(&rhop_in, 64)
         dsa_sign_try(&rho_prime, &mu, &a, &s1h, &s2h, &t0h, self, 0)
 
@@ -224,13 +224,13 @@ method MlDsa.verify(&self, pk: &Bytes, msg: &Bytes, sig: &Bytes, ctx: &Bytes) ->
         false
     else
         rho = Bytes.new(32)
-        dsa_copy(&mut rho, 0, pk, 0, 32)
+        rho.copy(0, pk, 0, 32)
         t1 = Bytes.new(self.k * DSA_POLY_BYTES)
         dsa_zero(&mut t1)
         dsa_unpack_vec(&mut t1, 0, pk, 32, self.k, 10, DSA_KIND_RAW, 0)
 
         c_tilde = Bytes.new(self.c_tilde_bytes)
-        dsa_copy(&mut c_tilde, 0, sig, 0, self.c_tilde_bytes)
+        c_tilde.copy(0, sig, 0, self.c_tilde_bytes)
         z = Bytes.new(self.l * DSA_POLY_BYTES)
         dsa_zero(&mut z)
         sbytes = dsa_z_bytes(self.gamma1)
@@ -263,7 +263,7 @@ method MlDsa.verify(&self, pk: &Bytes, msg: &Bytes, sig: &Bytes, ctx: &Bytes) ->
 
             t1s = Bytes.new(self.k * DSA_POLY_BYTES)
             dsa_zero(&mut t1s)
-            dsa_copy(&mut t1s, 0, &t1, 0, self.k * DSA_POLY_BYTES)
+            t1s.copy(0, &t1, 0, self.k * DSA_POLY_BYTES)
             i = 0
             while i < self.k
                 dsa_scale(&mut t1s, i * DSA_N, 8192)
@@ -272,14 +272,14 @@ method MlDsa.verify(&self, pk: &Bytes, msg: &Bytes, sig: &Bytes, ctx: &Bytes) ->
 
             zh = Bytes.new(self.l * DSA_POLY_BYTES)
             dsa_zero(&mut zh)
-            dsa_copy(&mut zh, 0, &z, 0, self.l * DSA_POLY_BYTES)
+            zh.copy(0, &z, 0, self.l * DSA_POLY_BYTES)
             i = 0
             while i < self.l
                 dsa_ntt(&mut zh, i * DSA_N)
                 i = i + 1
             ch = Bytes.new(DSA_POLY_BYTES)
             dsa_zero(&mut ch)
-            dsa_copy(&mut ch, 0, &c, 0, DSA_POLY_BYTES)
+            ch.copy(0, &c, 0, DSA_POLY_BYTES)
             dsa_ntt(&mut ch, 0)
 
             res = Bytes.new(self.k * DSA_POLY_BYTES)
@@ -305,8 +305,8 @@ method MlDsa.verify(&self, pk: &Bytes, msg: &Bytes, sig: &Bytes, ctx: &Bytes) ->
 
             wbytes = dsa_pack_w(&wprime, self.k, self.gamma2)
             check = Bytes.new(64 + wbytes.len())
-            dsa_copy(&mut check, 0, &mu, 0, 64)
-            dsa_copy(&mut check, 64, &wbytes, 0, wbytes.len())
+            check.copy(0, &mu, 0, 64)
+            check.copy(64, &wbytes, 0, wbytes.len())
             digest = shake256(&check, self.c_tilde_bytes)
             dsa_bytes_eq(&digest, &c_tilde)
 
@@ -321,7 +321,7 @@ fn dsa_sign_try(rho_prime: &Bytes, mu: &Bytes, a: &Bytes, s1h: &Bytes, s2h: &Byt
         i = i + 1
     yh = Bytes.new(p.l * DSA_POLY_BYTES)
     dsa_zero(&mut yh)
-    dsa_copy(&mut yh, 0, &y, 0, p.l * DSA_POLY_BYTES)
+    yh.copy(0, &y, 0, p.l * DSA_POLY_BYTES)
     i = 0
     while i < p.l
         dsa_ntt(&mut yh, i * DSA_N)
@@ -346,15 +346,15 @@ fn dsa_sign_try(rho_prime: &Bytes, mu: &Bytes, a: &Bytes, s1h: &Bytes, s2h: &Byt
         i = i + 1
     w1bytes = dsa_pack_w(&w1, p.k, p.gamma2)
     cin = Bytes.new(64 + w1bytes.len())
-    dsa_copy(&mut cin, 0, mu, 0, 64)
-    dsa_copy(&mut cin, 64, &w1bytes, 0, w1bytes.len())
+    cin.copy(0, mu, 0, 64)
+    cin.copy(64, &w1bytes, 0, w1bytes.len())
     c_tilde = shake256(&cin, p.c_tilde_bytes)
     c = Bytes.new(DSA_POLY_BYTES)
     dsa_zero(&mut c)
     dsa_sample_ball(&mut c, &c_tilde, p.tau)
     ch = Bytes.new(DSA_POLY_BYTES)
     dsa_zero(&mut ch)
-    dsa_copy(&mut ch, 0, &c, 0, DSA_POLY_BYTES)
+    ch.copy(0, &c, 0, DSA_POLY_BYTES)
     dsa_ntt(&mut ch, 0)
 
     z = Bytes.new(p.l * DSA_POLY_BYTES)
@@ -383,7 +383,7 @@ fn dsa_sign_try(rho_prime: &Bytes, mu: &Bytes, a: &Bytes, s1h: &Bytes, s2h: &Byt
             dsa_zero(&mut tmp)
             dsa_mul(&mut tmp, 0, s2h, i * DSA_N, &ch, 0)
             dsa_intt(&mut tmp, 0)
-            dsa_copy(&mut r, i * 4 * DSA_N, &w, i * 4 * DSA_N, DSA_POLY_BYTES)
+            r.copy(i * 4 * DSA_N, &w, i * 4 * DSA_N, DSA_POLY_BYTES)
             dsa_sub_from(&mut r, i * DSA_N, &tmp, 0)
             i = i + 1
         if !dsa_vec_low_norm_ok(&r, p.k, alpha, p.gamma2 - beta)
@@ -396,7 +396,7 @@ fn dsa_sign_try(rho_prime: &Bytes, mu: &Bytes, a: &Bytes, s1h: &Bytes, s2h: &Byt
             dsa_zero(&mut tmp)
             dsa_mul(&mut tmp, 0, t0h, i * DSA_N, &ch, 0)
             dsa_intt(&mut tmp, 0)
-            dsa_copy(&mut ct0, i * 4 * DSA_N, &tmp, 0, DSA_POLY_BYTES)
+            ct0.copy(i * 4 * DSA_N, &tmp, 0, DSA_POLY_BYTES)
             i = i + 1
         if !dsa_vec_norm_ok(&ct0, p.k, p.gamma2)
             ok = false
@@ -425,10 +425,10 @@ fn dsa_sign_try(rho_prime: &Bytes, mu: &Bytes, a: &Bytes, s1h: &Bytes, s2h: &Byt
 fn dsa_pack_sig(c_tilde: &Bytes, z: &Bytes, h: &Bytes, p: &MlDsa) -> Bytes ! alloc
     out = Bytes.new(p.signature_bytes())
     dsa_zero(&mut out)
-    dsa_copy(&mut out, 0, c_tilde, 0, p.c_tilde_bytes)
+    out.copy(0, c_tilde, 0, p.c_tilde_bytes)
     dsa_pack_vec(&mut out, p.c_tilde_bytes, z, p.l, dsa_z_bytes(p.gamma1), DSA_KIND_Z, p.gamma1)
     hpack = dsa_pack_h(h, p.k, p.omega)
-    dsa_copy(&mut out, p.c_tilde_bytes + p.l * 32 * dsa_z_bytes(p.gamma1), &hpack, 0, p.omega + p.k)
+    out.copy(p.c_tilde_bytes + p.l * 32 * dsa_z_bytes(p.gamma1), &hpack, 0, p.omega + p.k)
     out
 
 fn dsa_z_bytes(gamma1: Int) -> Int
@@ -451,12 +451,6 @@ fn dsa_s_bits(eta: Int) -> Int
 
 fn dsa_mat_off(i: Int, j: Int, cols: Int) -> Int
     (i * cols + j) * DSA_N
-
-fn dsa_copy(dst: &mut Bytes, doff: Int, src: &Bytes, soff: Int, n: Int) -> Unit
-    i = 0
-    while i < n
-        dst.set_u8(doff + i, src.get_u8(soff + i))
-        i = i + 1
 
 fn dsa_zero(buf: &mut Bytes) -> Unit
     _z = buf.fill(0, buf.len(), 0)
@@ -885,12 +879,12 @@ fn dsa_format_msg(msg: &Bytes, ctx: &Bytes) -> Bytes ! alloc
     dsa_zero(&mut out)
     out.set_u8(0, 0)
     out.set_u8(1, ctx.len())
-    dsa_copy(&mut out, 2, ctx, 0, ctx.len())
-    dsa_copy(&mut out, 2 + ctx.len(), msg, 0, msg.len())
+    out.copy(2, ctx, 0, ctx.len())
+    out.copy(2 + ctx.len(), msg, 0, msg.len())
     out
 
 fn dsa_hash_mu(tr: &Bytes, m: &Bytes) -> Bytes ! alloc
     buf = Bytes.new(64 + m.len())
-    dsa_copy(&mut buf, 0, tr, 0, 64)
-    dsa_copy(&mut buf, 64, m, 0, m.len())
+    buf.copy(0, tr, 0, 64)
+    buf.copy(64, m, 0, m.len())
     shake256(&buf, 64)

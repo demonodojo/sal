@@ -41,7 +41,7 @@ static ChaCha20Poly1305.new(key: &Bytes) -> ChaCha20Poly1305 ! alloc
     ok = false
     if key.len() == C20P_KEY_BYTES
         ok = true
-        c20p_copy(&mut k, 0, key, 0, C20P_KEY_BYTES)
+        k.copy(0, key, 0, C20P_KEY_BYTES)
     ChaCha20Poly1305(k, ok)
 
 method ChaCha20Poly1305.seal(&self, plaintext: &Bytes, aad: &Bytes) -> AeadSealed ! io, alloc
@@ -56,8 +56,8 @@ method ChaCha20Poly1305.seal_with_nonce(&self, nonce: &Bytes, plaintext: &Bytes,
         c20p_xor(&mut ct, plaintext, &self.key, nonce, 1)
         tag = c20p_aead_tag(&self.key, nonce, aad, &ct)
         out = Bytes.new(ct.len() + C20P_TAG_BYTES)
-        c20p_copy(&mut out, 0, &ct, 0, ct.len())
-        c20p_copy(&mut out, ct.len(), &tag, 0, C20P_TAG_BYTES)
+        out.copy(0, &ct, 0, ct.len())
+        out.copy(ct.len(), &tag, 0, C20P_TAG_BYTES)
         out
 
 method ChaCha20Poly1305.open(&self, sealed: &AeadSealed, aad: &Bytes) -> AeadOpened ! alloc
@@ -69,7 +69,7 @@ method ChaCha20Poly1305.open_with_nonce(&self, nonce: &Bytes, sealed: &Bytes, aa
     else
         n = sealed.len() - C20P_TAG_BYTES
         ct = Bytes.new(n)
-        c20p_copy(&mut ct, 0, sealed, 0, n)
+        ct.copy(0, sealed, 0, n)
         tag = c20p_aead_tag(&self.key, nonce, aad, &ct)
         if !c20p_tag_eq(&tag, 0, sealed, n)
             AeadOpened(false, c20p_empty())
@@ -83,12 +83,6 @@ fn c20p_empty() -> Bytes ! alloc
 
 fn c20p_zero(buf: &mut Bytes) -> Unit
     _z = buf.fill(0, buf.len(), 0)
-
-fn c20p_copy(dst: &mut Bytes, doff: Int, src: &Bytes, soff: Int, n: Int) -> Unit
-    i = 0
-    while i < n
-        dst.set_u8(doff + i, src.get_u8(soff + i))
-        i = i + 1
 
 fn c20p_state(s: &mut Bytes, key: &Bytes, counter: Int, nonce: &Bytes) -> Unit
     s.set_u32(0, 1634760805)
@@ -131,7 +125,7 @@ fn c20p_block(out: &mut Bytes, key: &Bytes, counter: Int, nonce: &Bytes) -> Unit
     st = Bytes.new(C20P_BLOCK_BYTES)
     c20p_state(&mut st, key, counter, nonce)
     ws = Bytes.new(C20P_BLOCK_BYTES)
-    c20p_copy(&mut ws, 0, &st, 0, C20P_BLOCK_BYTES)
+    ws.copy(0, &st, 0, C20P_BLOCK_BYTES)
     r = 0
     while r < 10
         c20p_qr(&mut ws, 0, 4, 8, 12)
@@ -185,7 +179,7 @@ fn c20p_aead_tag(key: &Bytes, nonce: &Bytes, aad: &Bytes, ct: &Bytes) -> Bytes !
     block = Bytes.new(C20P_BLOCK_BYTES)
     c20p_block(&mut block, key, 0, nonce)
     otk = Bytes.new(32)
-    c20p_copy(&mut otk, 0, &block, 0, 32)
+    otk.copy(0, &block, 0, 32)
 
     aad_pad = 0
     if aad.len() % 16 != 0
@@ -195,9 +189,9 @@ fn c20p_aead_tag(key: &Bytes, nonce: &Bytes, aad: &Bytes, ct: &Bytes) -> Bytes !
         ct_pad = 16 - ct.len() % 16
     mac = Bytes.new(aad.len() + aad_pad + ct.len() + ct_pad + 16)
     c20p_zero(&mut mac)
-    c20p_copy(&mut mac, 0, aad, 0, aad.len())
+    mac.copy(0, aad, 0, aad.len())
     off = aad.len() + aad_pad
-    c20p_copy(&mut mac, off, ct, 0, ct.len())
+    mac.copy(off, ct, 0, ct.len())
     off = off + ct.len() + ct_pad
     c20p_put64(&mut mac, off, aad.len())
     c20p_put64(&mut mac, off + 8, ct.len())
@@ -230,7 +224,7 @@ fn c20p_poly1305(key: &Bytes, msg: &Bytes) -> Bytes ! alloc
             n = 16
         blk = Bytes.new(17)
         c20p_zero(&mut blk)
-        c20p_copy(&mut blk, 0, msg, off, n)
+        blk.copy(0, msg, off, n)
         hibit = 16777216
         if n < 16
             blk.set_u8(n, 1)
