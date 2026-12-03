@@ -856,6 +856,11 @@ fn infer_dotted_other(c: &mut IC, q: &String, fld: &String, args: &List[Expr], t
         _a = infer_args_free(c, args, 0)
         ic_fail(c, &("type `" + q + "` has no static `" + fld + "`"))
         "Unknown"
+    elsif q.char(0) >= 97 && q.char(0) <= 122
+        # `y.len()` with no local `y`, module alias or type `y` (`unknown variable` in src/infer.rs).
+        _a = infer_args_free(c, args, 0)
+        ic_fail(c, &("unknown variable `" + q + "`"))
+        "Unknown"
     else
         _a = infer_args_free(c, args, 0)
         "Unknown"
@@ -1500,6 +1505,8 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
         _s = infer_spawn_target(c, args)
     if name.eq("int_to_str") == 1
         _i = infer_int_to_str_arg(c, tys)
+    if name.eq("list_len") == 1
+        _l = infer_for_iterable(c, args, tys)
     match name
         "list_push" => infer_stored_get(c, args, tys, 1)
         "list_set" => infer_stored_get(c, args, tys, 2)
@@ -1509,6 +1516,41 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
         t
     else
         infer_builtin_call_old(c, name, args, tys)
+
+# The iterable of a `for` (`for_loops.sal`, a `__for` local): only a `&List[T]` is walked.
+# Mirror of the `list_len` case of `src/infer.rs`.
+fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int ! alloc
+    hidden = if args.len() == 1
+        match args.get(0)
+            XIdent(n) => n.index_of("__for") == 0
+            _ => 0
+    else
+        0
+    t = infer_no_spaces(&infer_t_arg(tys, 0))
+    inner = ty_deref(&t)
+    is_list = inner.index_of("List[") == 0
+    if hidden == 0 || inner.eq("Unknown") == 1
+        0
+    elsif is_list && ty_is_mut_ref(&t) == 1
+        ic_fail(c, &"`for` does not walk a `&mut List[T]`: walk the indices with `for i in 0..xs.len()`")
+    elsif is_list && t.char(0) != 38
+        ic_fail(c, &"`for x in xs` with an owned `List` (by value) is not supported yet: write `for x in &xs`")
+    elsif is_list
+        0
+    else
+        ic_fail(c, &("`for` walks a range (`a..b`) or a `&List[T]`; found `" + t + "`"))
+
+# `t` without its spaces (`&List [Int ]` → `&List[Int]`; `&mut ` keeps its own).
+fn infer_no_spaces(t: &String) -> String ! alloc
+    out = ""
+    at = 0
+    i = 0
+    while i < t.len()
+        if t.char(i) == 32 && t.slice(0, i).eq("&mut") == 0
+            out = out + t.slice(at, i)
+            at = i + 1
+        i = i + 1
+    out + t.slice(at, t.len())
 
 # SPEC «Memoria»: `xs.get(i)` lends a non-`Copy` element (`&T`, `infer_list_get` in src/infer.rs),
 # so the list cannot store it: that takes a `.clone()`.
@@ -2546,10 +2588,14 @@ fn ty_peel_ref(t: &String) -> String ! alloc
     else
         u
 
+# The body is a block of its own (`Stmt::While` in src/infer.rs): a name it binds first, or a
+# `let` in it, ends with the body.
 fn infer_while(c: &mut IC, cond: &Expr, body: &TBlock) -> String ! alloc
     infer_cond(c, cond)
+    mark = tenv_len(&c.env)
     infer_block_flow(c, body)
     infer_tail_expr(c, body)
+    tenv_truncate(&mut c.env, mark)
     "Unit"
 
 fn infer_on(c: &mut IC, body: &TBlock) -> String ! alloc
@@ -2801,14 +2847,16 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
         0
     else
         old = tenv_type(&c.env, &st.name)
-        if ty_any_protocol(&old).len() > 0 && ty_any_protocol(&ty).len() == 0
+        if st.is_let == 0 && ty_any_protocol(&old).len() > 0 && ty_any_protocol(&ty).len() == 0
             # A local of type `any[P]` takes the new value in a box and keeps its type
             # (`Stmt::Assign` in src/infer.rs).
             _k = ty_compat_or_any_owned(c, &ty, &old)
             0
         else
             rty = infer_rebind_ty(&st.expr, &ty)
-            infer_check_rebind(c, &st.name, &rty)
+            # A `let` is a binding of its own: it shadows, it does not reassign (SPEC «Bloque»).
+            if st.is_let == 0
+                infer_check_rebind(c, &st.name, &rty)
             _b = tenv_bind(&mut c.env, &st.name, &rty)
             0
 

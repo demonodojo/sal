@@ -1,0 +1,9 @@
+# error: E_TYPE
+# `for x in xs` (moving the elements) is not part of `for` yet.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    t = 0
+    for x in xs
+        t = t + x
+    t

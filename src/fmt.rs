@@ -22,8 +22,9 @@ pub fn format_program_with_comments(p: &Program, source: &str) -> String {
 
 fn format_marked(p: &Program, item_starts: Option<&[u32]>) -> String {
     // The mode analysis runs the semantic passes, which only see a program after
-    // `inline for` is unrolled and `parallel` rewritten; such a program is written as parsed.
-    if crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) {
+    // `inline for` is unrolled and `parallel` and `for` rewritten; such a program is written as
+    // parsed.
+    if crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
         return format_program_raw(p, item_starts);
     }
     let mut annotated = infer_param_modes(p);
@@ -550,6 +551,7 @@ pub(crate) fn stmt_span(st: &Stmt) -> &Span {
         | Stmt::Return { span, .. }
         | Stmt::Break { span }
         | Stmt::InlineFor { span, .. }
+        | Stmt::For { span, .. }
         | Stmt::Parallel { span, .. }
         | Stmt::While { span, .. } => span,
         Stmt::Expr(e) => expr_span(e),
@@ -627,6 +629,20 @@ fn format_stmt(st: &Stmt, indent: usize) -> String {
         Stmt::Break { .. } => "break".to_string(),
         Stmt::InlineFor { var, ty, body, .. } => {
             let mut s = format!("inline for {var} in {ty}.fields\n");
+            s.push_str(&format_block(body, indent + 1));
+            if s.ends_with('\n') {
+                s.pop();
+            }
+            s
+        }
+        Stmt::For { var, iter, body, .. } => {
+            let it = match iter {
+                ForIter::Range { start, end } => {
+                    format!("{}..{}", format_expr(start, indent), format_expr(end, indent))
+                }
+                ForIter::Ref(e) | ForIter::Value(e) => format_expr(e, indent),
+            };
+            let mut s = format!("for {var} in {it}\n");
             s.push_str(&format_block(body, indent + 1));
             if s.ends_with('\n') {
                 s.pop();

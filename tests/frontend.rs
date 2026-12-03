@@ -23,7 +23,7 @@ fn assert_fmt_idempotent(src: &str) {
 #[test]
 fn module_const_parses_without_annotation() {
     let p = assert_parse("MAX = 1 + 2\nNAME: String = \"sal\"\n");
-    assert_eq!(p.schema_version, 10);
+    assert_eq!(p.schema_version, 11);
     let Item::Const(a) = &p.items[0] else { panic!("expected const") };
     assert_eq!(a.name, "MAX");
     assert!(a.ty.is_none());
@@ -31,7 +31,7 @@ fn module_const_parses_without_annotation() {
     assert_eq!(b.name, "NAME");
     assert!(matches!(&b.ty, Some(Type::Named { name, .. }) if name == "String"));
     let j = serde_json::to_string(&p).unwrap();
-    assert!(j.contains("\"schema_version\":10") || j.contains("\"schema_version\": 10"));
+    assert!(j.contains("\"schema_version\":11") || j.contains("\"schema_version\": 11"));
     let p2: sal_compiler::ast::Program = serde_json::from_str(&j).unwrap();
     assert_eq!(p, p2);
 }
@@ -58,7 +58,7 @@ fn examples_parse() {
         let src = std::fs::read_to_string(format!("examples/{name}.sal")).unwrap();
         let p = assert_parse(&src);
         assert!(!p.items.is_empty(), "{name} has no items");
-        assert_eq!(p.schema_version, 10);
+        assert_eq!(p.schema_version, 11);
     }
 }
 
@@ -331,9 +331,9 @@ fn id[T](x: T) -> T
 fn ast_json_roundtrip_with_schema() {
     let src = std::fs::read_to_string("examples/gpu_roundtrip.sal").unwrap();
     let p = assert_parse(&src);
-    assert_eq!(p.schema_version, 10);
+    assert_eq!(p.schema_version, 11);
     let j = serde_json::to_string(&p).unwrap();
-    assert!(j.contains("\"schema_version\":10") || j.contains("\"schema_version\": 10"));
+    assert!(j.contains("\"schema_version\":11") || j.contains("\"schema_version\": 11"));
     let p2: sal_compiler::ast::Program = serde_json::from_str(&j).unwrap();
     assert_eq!(p, p2);
 }
@@ -1028,4 +1028,37 @@ fn extern_fn_parses_as_signature() {
     let j = serde_json::to_string(&p).unwrap();
     assert!(j.contains("\"extern_sym\":\"rs_add\""), "{j}");
     assert_eq!(j.matches("extern_sym").count(), 1, "only the extern fn carries the field: {j}");
+}
+
+#[test]
+fn for_parses_ranges_refs_and_values() {
+    let src = "fn main(xs: &List[Int]) -> Int\n    for i in 0..n\n        i\n    for x in &xs\n        x\n    for y in xs\n        y\n    for = 1\n    for\n";
+    let p = parse(src).expect("parse");
+    let Item::Fn(f) = &p.items[0] else { panic!("expected fn") };
+    let fors: Vec<_> = f
+        .body
+        .stmts
+        .iter()
+        .filter_map(|st| match st {
+            Stmt::For { var, iter, .. } => Some((var.as_str(), iter)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fors.len(), 3);
+    assert!(matches!(
+        fors[0],
+        ("i", sal_compiler::ast::ForIter::Range { start: Expr::Int { value: 0, .. }, end: Expr::Ident { .. } })
+    ));
+    assert!(matches!(fors[1], ("x", sal_compiler::ast::ForIter::Ref(Expr::Unary { op: UnOp::Ref, .. }))));
+    assert!(matches!(fors[2], ("y", sal_compiler::ast::ForIter::Value(Expr::Ident { .. }))));
+    // `for` is still a name when it does not start `for IDENT in`.
+    assert!(matches!(&f.body.stmts[3], Stmt::Assign { target: Expr::Ident { name, .. }, .. } if name == "for"));
+}
+
+#[test]
+fn dotdot_ends_a_number() {
+    let toks = sal_compiler::lexer::lex("0..n 1.5").expect("lex");
+    let kinds: Vec<_> = toks.iter().map(|t| format!("{:?}", t.kind)).collect();
+    assert_eq!(&kinds[..5], ["Int(0)", "DotDot", "Ident(\"n\")", "Float(1.5)", "Eof"]);
+    assert!(parse("fn main() -> Int\n    r = 0..3\n    0\n").is_err(), "`..` outside a `for` header");
 }

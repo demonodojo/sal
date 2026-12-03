@@ -1,0 +1,14 @@
+# exit: 5
+# A `break` in a `for` over `&xs` leaves the list whole: it is released once, at its own end.
+# Lengths 2 and 3 before the break, then the list still has its 3 elements: 5 + 3 - 3.
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push(d"ab".dup())
+    xs.push(d"cde".dup())
+    xs.push(d"fghi".dup())
+    t = 0
+    for x in &xs
+        if x.len() > 3
+            break
+        t = t + x.len()
+    t + xs.len() - 3

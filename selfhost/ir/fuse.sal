@@ -2236,20 +2236,17 @@ fn restore_binds(binds: Int, snap: Int, i: Int, n: Int) -> Int ! alloc
         restore_binds(binds, snap, i + 1, n)
 
 # Bindings created inside a branch go out of scope with it.
+# The bindings made since `n0` go out of scope: each name goes back to the binding a `let`
+# shadowed (slot 8), or to none. Newest first, so nested shadows unwind in order.
 fn kill_new_binds(cx: &Cx, n0: Int) -> Int ! alloc
     binds = cx_binds(cx)
-    kill_new_binds_go(cx, binds, n0, vec_len(binds))
-
-fn kill_new_binds_go(cx: &Cx, binds: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
+    i = vec_len(binds) - 1
+    while i >= n0
         b = vec_get(binds, i)
         if cx_find(cx, bind_name(b)) == b
-            _m = map_put(cx_bind_map(cx), bind_name(b), 0)
-        else
-            _m = 0
-        kill_new_binds_go(cx, binds, i + 1, n)
+            _m = map_put(cx_bind_map(cx), bind_name(b), vec_get(b, 8))
+        i = i - 1
+    0
 
 fn str_less_go(a: Int, b: Int, i: Int, na: Int, nb: Int) -> Int ! alloc
     if i >= na
@@ -2406,9 +2403,36 @@ fn assigned_place_root(cx: &Cx, e: &Expr, names: Int) -> Int ! alloc
         XField(base, field) => assigned_field_root(cx, e, names)
         _ => 0
 
+# A name that a `let` of `b` has already bound is that binding, not the outer local: assigning it
+# afterwards (in `b` or in a block nested in it) does not carry it out (`collect_assigned_block`
+# in src/ir.rs; SPEC «Bloque»: `let` shadows until the end of its block).
 fn assigned_block(cx: &Cx, b: &TBlock, names: Int) -> Int ! alloc
-    _a = assigned_stmts(cx, &b.stmts, 0, list_len(&b.stmts), names)
-    assigned_expr(cx, &b.tail, names)
+    shadowed = vec_new()
+    i = 0
+    while i < b.stmts.len()
+        local = vec_new()
+        _a = assigned_stmts(cx, &b.stmts, i, i + 1, local)
+        assigned_merge(names, local, shadowed)
+        st = b.stmts.get(i)
+        if st.kind == 1 && st.is_let == 1
+            _s = assigned_add(shadowed, str_own(&st.name))
+        i = i + 1
+    tail = vec_new()
+    _t = assigned_expr(cx, &b.tail, tail)
+    assigned_merge(names, tail, shadowed)
+    vec_free(shadowed)
+    0
+
+# Adds to `names` the names of `local` that `shadowed` does not hold, and frees `local`.
+fn assigned_merge(names: Int, local: Int, shadowed: Int) -> Int ! alloc
+    j = 0
+    while j < vec_len(local)
+        nm = vec_get(local, j)
+        if assigned_has(shadowed, nm, 0, vec_len(shadowed)) == 0
+            _a = assigned_add(names, nm)
+        j = j + 1
+    vec_free(local)
+    0
 
 fn assigned_args(cx: &Cx, args: &List[Expr], i: Int, n: Int, names: Int) -> Int ! alloc
     if i >= n
@@ -2734,7 +2758,9 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     # src/ir.rs): the new value was computed above, so it may read the old one.
     if st.is_let == 0
         reassign_old(cx, &st.name, name, v)
-    _b = cx_bind(cx, name, v)
+        _b = cx_bind(cx, name, v)
+    else
+        _b = cx_bind_let(cx, name, v)
     h1574_2 = if v != v0
         want.clone()
     else

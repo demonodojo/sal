@@ -1,0 +1,9 @@
+# error: E_TYPE
+# A `Dict` is not walked by `for` (its keys are: `for k in &d.keys()`).
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    d.put(0, 1)
+    t = 0
+    for v in &d
+        t = t + 1
+    t

@@ -1,0 +1,10 @@
+# exit: 36
+# Changing in the body what the end read does not change the number of iterations: 3 of them,
+# and `n` ends at 6.
+fn main() -> Int
+    n = 3
+    t = 0
+    for i in 0..n
+        n = n + 1
+        t = t + 1
+    t * 10 + n

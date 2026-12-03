@@ -1,0 +1,8 @@
+# error: E_BORROW
+# `for x in &xs` lends `xs` until the loop ends: pushing to it in the body overlaps the loan.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    for x in &xs
+        xs.push(x)
+    0

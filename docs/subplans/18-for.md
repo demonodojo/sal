@@ -18,8 +18,8 @@ Objetivo: recorrer un rango de enteros o los elementos de una `List` sin escribi
 - **El índice avanza antes del cuerpo**, así un `break` (que el pase de `break` convierte en bandera) no necesita saltar el incremento, y la sentencia que sigue a un `break` tampoco.
 - **Ámbito.** Todo el desugar va dentro de un `if true`, como cada copia de `inline for`. El temporal que guarda el iterable y el índice se sueltan al acabar el bucle, no al acabar el bloque de fuera (como el temporal de la cabecera de un `for` en Rust).
 - **El iterable de `&expr` que no es un lugar** (`for k in &d.keys()`) se liga antes a un local oculto, que vive todo el bucle (Rust extiende ese temporal igual).
-- **Tipo del iterable.** El desugar no sabe tipos, así que la longitud la pide un builtin interno, `for_len(&xs)`, que solo acepta `&List[T]`. Con cualquier otro tipo, infer da `E_TYPE` con un mensaje de `for` (``for` iterates over a range or a `List`; found `Dict[String, Int]` ``) en el span del iterable, en vez del error de un `len` o un `get` generados. Así un `Dict[Int, V]` no se recorre por error con `get(i)`. `String` y `Bytes` tampoco son iterables aquí.
-- **Préstamo durante el bucle.** `for x in &xs` deja vivo un `&xs` en un local oculto que la condición lee en cada vuelta. Por eso `xs.push(v)`, `xs.set(i, v)` o mover `xs` en el cuerpo son `E_BORROW`, como en Rust. Hoy el borrow checker no lo ve (fase 0).
+- **Tipo del iterable.** El desugar no sabe tipos, así que la longitud la pide `list_len(__forN_xs)`, y `infer` reconoce el local oculto: solo acepta `&List[T]`. Con cualquier otro tipo da `E_TYPE` con un mensaje de `for` (``for` walks a range (`a..b`) or a `&List[T]`; found `&Dict[Int, Int]` ``) en la línea del iterable, en vez del error de un `len` o un `get` generados. Así un `Dict[Int, V]` no se recorre por error con `get(i)`. `String` y `Bytes` tampoco son iterables aquí.
+- **Préstamo durante el bucle.** `for x in &xs` deja vivo un `&xs` en un local oculto que la condición lee en cada vuelta. Por eso `xs.push(v)`, `xs.set(i, v)` o mover `xs` en el cuerpo son `E_BORROW`, como en Rust (fase 0).
 - **Por valor.**
   - Con `T` `Copy` (`Int`, `Float`, `Bool`, struct de stack), `x` es `xs.get(i)`.
   - Con `T` con dueño (`String`, struct con glue, enum, `List`…), `x` sale de la lista con un builtin interno, `list_take(&mut xs, i)`, que entrega el elemento y deja el hueco vacío.
@@ -70,10 +70,10 @@ Préstamo:
 
 ```text
 for x in &xs               if true
-    cuerpo                     let __forN_xs = &xs          # o: let __forN_v = expr; let __forN_xs = &__forN_v
+    cuerpo                     let __forN_xs = &xs          # &d.keys(): el temporal vive lo que el local
                      ==>       let __forN = 0
-                               while __forN < for_len(__forN_xs)
-                                   let x = __forN_xs.get(__forN)
+                               while __forN < list_len(__forN_xs)
+                                   let x = list_get(__forN_xs, __forN)
                                    __forN = __forN + 1
                                    cuerpo
 ```
@@ -84,7 +84,7 @@ Por valor:
 for x in xs                if true
     cuerpo                     let __forN_xs = xs           # mueve xs
                      ==>       let __forN = 0
-                               while __forN < for_len(&__forN_xs)
+                               while __forN < list_len(&__forN_xs)
                                    let x = list_take(&mut __forN_xs, __forN)   # T Copy: __forN_xs.get(__forN)
                                    __forN = __forN + 1
                                    cuerpo
@@ -126,9 +126,18 @@ Pasaba lo mismo con `r` leído en el cuerpo antes del `push`. Fuera de un bucle 
   - `borrow_in_loop_per_iteration_ok.sal` (`exit: 8`): un préstamo hecho en el cuerpo acaba en su vuelta, y uno cuyo último uso es anterior al bucle no entra en él.
 - **Comprobación.** Ningún `.sal` del repo cambia de resultado.
 
-### Fase 1: rango y préstamo
+### Fase 1: rango y préstamo (hecha, 2026-12-03)
 
-Lexer (`..` y números), parser, `fmt`, `desugar_for`, el builtin `for_len` en infer, la SPEC y los tests de abajo. En el selfhost, lo mismo.
+Lexer (`..` y números), parser, `fmt`, `desugar_for`, la SPEC y los tests de abajo, en los dos compiladores.
+
+- **Sin builtin `for_len`.** El desugar llama a `list_len` y `list_get` sobre el local oculto `__forN_xs`; `infer` reconoce ese local en `list_len` y da los `E_TYPE` de `for` (iterable que no es `List`, `&mut List`, `List` por valor). `for x in xs` con `xs: &List[T]` (un parámetro) vale: es la misma forma.
+- **Sombra de `let`.** El cuerpo empieza con `let x = …`, que tiene que ocultar un `x` de fuera solo dentro del cuerpo. Eso destapó dos fallos que ya existían con `let` en un `while`, arreglados aquí:
+  - arranque, `collect_assigned_block` (`src/ir.rs`): un nombre que liga un `let` anterior del mismo bloque ya no se arrastra como variable del bucle (antes `x = …` tras `let x` pisaba el `x` de fuera);
+  - selfhost: `infer` no trata un `let` como reasignación (`infer_check_rebind`); `fuse.sal` da a cada `let` un enlace propio que recuerda el que oculta y `kill_new_binds` lo devuelve al cerrar el ámbito; `assigned_block` filtra los nombres ligados por `let`; el camino C desde el AST renombra los `let` que ocultan (`selfhost/emit/shadow.sal`).
+- **Préstamos en el selfhost.** Un préstamo que vive en un bucle se ensancha hasta `we + 1` (el último evento del cuerpo incluido), como el arranque, que lo alarga hasta el final del bloque: un `push` como última sentencia del cuerpo es `E_BORROW` (`tests/lang/ownership/err_borrow_live_across_loop_last.sal`).
+- **Nombre nuevo en el cuerpo de un `while`.** Se infería sobre el entorno de fuera, así que un nombre asignado por primera vez en el cuerpo (o un `let`) seguía visible tras el bucle y el arranque daba `E_INTERNAL` en LLVM. Ahora el cuerpo es un bloque propio, como una rama de `if` (`Stmt::While` en `src/infer.rs`, `infer_while` en el selfhost): usarlo después es `E_TYPE`. En el selfhost, además, `y.len()` sin `y` daba un `sal_y.len` sin error (`infer_dotted_other`). Tests: `err_while_local_after_loop.sal`, `err_while_let_after_loop.sal`, `while_outer_assign_kept.sal`, `types/err_method_unknown_receiver.sal`.
+- **`..` suelto.** Es `E_PARSE` en los dos (el selfhost tenía una rama que convertía cualquier token inesperado en `0`).
+- **Paridad.** Los `for_*` válidos y `let_shadow_assign_in_loop.sal` dan la misma IR en las dos cadenas y están en `PARITY_FILES`.
 
 ### Fase 2: por valor
 
@@ -153,9 +162,9 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | AST | `src/ast.rs` | `Stmt::For { var, iter: ForIter::{Range(a, b), Ref(e), Value(e)}, body, span }`, `AST_SCHEMA_VERSION` 11 |
 | Parser / fmt | `src/parser.rs`, `src/fmt.rs` | la línea `for`; `..` fuera de la cabecera es `E_PARSE`; `fmt` conserva `for` |
 | Desugar | `src/for_loops.rs` (nuevo), `src/compile.rs`, `src/main.rs`, `src/modules.rs` | `desugar_for`, en los mismos sitios que `desugar_break` y antes que él |
-| Tipos | `src/infer.rs` | `for_len` (solo `&List[T]`, con el mensaje de `for`); `list_take` y su paso a `get` con `T` `Copy` |
+| Tipos | `src/infer.rs` | `list_len` de un `__forN_xs` (solo `&List[T]`, con el mensaje de `for`); fase 2: `list_take` y su paso a `get` con `T` `Copy` |
 | Préstamos | `src/borrowck.rs` | fase 0 |
-| IR / LLVM | `src/ir.rs`, `src/llvm.rs` | `for_len` baja como `len`; `list_take` como `sal_list_take` |
+| IR / LLVM | `src/ir.rs`, `src/llvm.rs` | `let` que oculta en un `while` (fase 1); fase 2: `list_take` como `sal_list_take` |
 | Runtime | `runtime/sal_runtime.c`, `runtime/sal_runtime.h` | `sal_list_take`; glue con huecos vacíos |
 
 ## Archivos (selfhost)
@@ -164,11 +173,11 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 |------|---------|-----|
 | Léxico | `selfhost/front/lexer.sal` | `..` y números |
 | AST | `selfhost/ast/tast.sal` | la sentencia `for` (un `kind` nuevo, con la variable, la forma y el cuerpo) |
-| Parser | `selfhost/front/parser.sal` | la línea `for`; `desugar_for` en la cadena de `parse_program_check`, entre `desugar_inline` y `desugar_break` |
+| Parser | `selfhost/front/parser.sal` | la línea `for`; `desugar_for_loops` en las dos cadenas (`parse_program_post` y `parse_program_deferred_post`), entre `desugar_inline` y `desugar_break` |
 | Desugar | `selfhost/front/for_loops.sal` (nuevo) | espejo de `src/for_loops.rs`, con ids de sentencia y offsets de llamada propios, como `inline_for.sal` |
-| Tipos | `selfhost/sem/infer.sal` | `for_len`, `list_take` |
-| Préstamos | `selfhost/sem/borrowck.sal` | fase 0 |
-| IR / C | `selfhost/ir/fuse.sal`, `selfhost/emit/emit.sal` | las dos llamadas nuevas |
+| Tipos | `selfhost/sem/infer.sal` | `list_len` de un `__forN_xs`; `let` no es reasignación; fase 2: `list_take` |
+| Préstamos | `selfhost/sem/borrowck.sal` | fase 0; préstamo ensanchado hasta `we + 1` |
+| IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/emit/shadow.sal` (nuevo), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`); fase 2: `list_take` |
 
 ## Tests
 

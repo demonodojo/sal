@@ -1,0 +1,9 @@
+# exit: 3
+# With `a >= b` the body never runs.
+fn main() -> Int
+    t = 3
+    for i in 5..5
+        t = t + 100
+    for i in 7..3
+        t = t + 100
+    t

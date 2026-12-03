@@ -774,6 +774,7 @@ impl Cx<'_> {
         let limit = stmt_end(st);
         match st {
             Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+            Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
             Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
             Stmt::Let { name, init, ty, span, .. } => {
                 self.bind_value(name, ty, init, *span, limit);
@@ -1239,6 +1240,7 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
 fn stmt_end(st: &Stmt) -> u32 {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Let { span, .. }
         | Stmt::Assign { span, .. }

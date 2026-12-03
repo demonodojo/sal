@@ -1,0 +1,8 @@
+# error: E_TYPE
+# A `String` is not walked by `for`.
+fn main() -> Int
+    s = "abc"
+    t = 0
+    for c in &s
+        t = t + 1
+    t

@@ -1,0 +1,20 @@
+# exit: 26
+# `return` inside a `for` leaves the function: `find` gives 2 and -1, `first_big` gives 6.
+fn find(xs: &List[Int], v: Int) -> Int
+    for i in 0..xs.len()
+        if xs.get(i) == v
+            return i
+    -1
+
+fn first_big(xs: &List[Int]) -> Int
+    for x in xs
+        if x > 5
+            return x
+    0
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(5)
+    xs.push(6)
+    xs.push(7)
+    find(&xs, 7) * 10 + find(&xs, 9) + 1 + first_big(&xs)

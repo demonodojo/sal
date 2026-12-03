@@ -1,0 +1,25 @@
+# exit: 18
+# `for x in &xs` lends each element: `Int`s (3 + 4), `String`s (lengths 2 + 3) and structs
+# (1 + 1 and 2 + 2). The lists stay usable after the loops.
+struct P
+    a: Int
+    s: String
+
+fn main() -> Int ! alloc
+    ns = List.new[Int]()
+    ns.push(3)
+    ns.push(4)
+    xs = List.new[String]()
+    xs.push(d"ab".dup())
+    xs.push(d"cde".dup())
+    ps = List.new[P]()
+    ps.push(P(1, d"x".dup()))
+    ps.push(P(2, d"yy".dup()))
+    t = 0
+    for n in &ns
+        t = t + n
+    for x in &xs
+        t = t + x.len()
+    for p in &ps
+        t = t + p.a + p.s.len()
+    t + ns.len() + xs.len() + ps.len() - 6

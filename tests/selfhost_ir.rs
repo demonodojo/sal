@@ -1621,6 +1621,18 @@ const PARITY_FILES: &[&str] = &[
     // A struct of scalar fields in a variant is owned by the enum box (`sal_enum_set_struct_flat`).
     "tests/lang/enums/enum_owns_flat_struct_payload.sal",
     "tests/lang/structs/struct_enum_payload.sal",
+    // `for` (`for_loops.rs` / `for_loops.sal`): ranges, `&xs`, a temporary iterable, `break`,
+    // `return`, and the loop variable that shadows an outer name; a `let` that shadows in a loop.
+    "tests/lang/control_flow/for_range_sum.sal",
+    "tests/lang/control_flow/for_range_bounds_once.sal",
+    "tests/lang/control_flow/for_range_end_fixed.sal",
+    "tests/lang/control_flow/for_var_shadows.sal",
+    "tests/lang/control_flow/for_nested_break.sal",
+    "tests/lang/control_flow/for_break_return.sal",
+    "tests/lang/control_flow/let_shadow_assign_in_loop.sal",
+    "tests/lang/collections/for_ref_list.sal",
+    "tests/lang/collections/for_ref_temp.sal",
+    "tests/lang/collections/for_ref_break_strings.sal",
 ];
 
 #[test]

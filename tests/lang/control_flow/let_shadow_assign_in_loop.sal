@@ -1,0 +1,14 @@
+# exit: 4
+# A `let` in a loop body shadows the outer name until the end of that body: assigning the name
+# afterwards writes the inner binding, and the outer one keeps its value after the loop.
+# 0 + 1 + 2, plus the outer `x`.
+fn main() -> Int
+    x = 1
+    t = 0
+    k = 0
+    while k < 3
+        let x = k
+        k = k + 1
+        t = t + x
+        x = 100
+    t + x

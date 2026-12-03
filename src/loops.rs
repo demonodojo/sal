@@ -153,6 +153,7 @@ fn last_span(out: &[Stmt]) -> Span {
 fn stmt_span(st: &Stmt) -> Span {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Let { span, .. }
         | Stmt::Assign { span, .. }
         | Stmt::Return { span, .. }
@@ -168,6 +169,7 @@ fn stmt_span(st: &Stmt) -> Span {
 fn stmt(st: Stmt, flag: Option<&str>, cx: &mut Cx) -> DiagResult<(Vec<Stmt>, bool, bool)> {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         // Its lines are calls (`threads.rs` rejects any other, a `break` included): nothing to
         // rewrite, and it never runs a `break` of the enclosing loop.
         st @ Stmt::Parallel { .. } => Ok((vec![st], false, false)),

@@ -190,6 +190,9 @@ fn TK_TICK() -> Int
 # `parallel` only starts a line of a block (`parse_parallel`); anywhere else it is a parse error.
 TK_PARALLEL = 62
 
+# `..` of a range: only the header of a `for` takes it (`parse_for`).
+TK_DOTDOT = 63
+
 fn is_digit(c: Int) -> Int
     if c < 48 || c > 57
         0
@@ -359,7 +362,8 @@ fn read_digits(src: &String, i: Int, n: Int) -> Int ! alloc
 
 fn read_number(src: &String, i: Int, n: Int) -> Int ! alloc
     end = read_digits(src, i, n)
-    if end < n && src.char(end) == 46
+    # A `.` followed by another is the `..` of a range (`0..n`), not part of the number.
+    if end < n && src.char(end) == 46 && (end + 1 >= n || src.char(end + 1) != 46)
         read_digits(src, end + 1, n)
     else
         end
@@ -749,6 +753,9 @@ fn lex_tok_rest5(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
         lex_go(src, end, n, out, st, 0)
     elsif c == 45
         lex_simple(src, i, n, out, st, TK_MINUS(), 1)
+    elsif c == 46 && i + 1 < n && src.char(i + 1) == 46
+        _p = tok_push(out, TK_DOTDOT, &"", 0)
+        lex_go(src, i + 2, n, out, st, 0)
     elsif c == 46
         _p = tok_push(out, TK_DOT(), &"", 0)
         lex_go(src, i + 1, n, out, st, 0)

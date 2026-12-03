@@ -1043,6 +1043,7 @@ fn releases_param_fields(f: &FnDef) -> HashSet<String> {
         for st in &b.stmts {
             match st {
                 Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+                Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
                 Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
                 Stmt::Break { .. } => {}
                 Stmt::Let { init, .. } => ex(init, out),
@@ -1596,6 +1597,7 @@ fn arena_alias_pairs(b: &Block, out: &mut Vec<(String, String)>) {
     for st in &b.stmts {
         match st {
             Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+            Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
             Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
             Stmt::Let { name, init, .. } => {
                 if let Expr::Ident { name: rhs, .. } = init {
@@ -3126,6 +3128,7 @@ fn field_reads(
             for st in &b.stmts {
                 match st {
                     Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+                    Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
                     Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
                     Stmt::Let { init, .. } => self.ex(init, true),
                     Stmt::Expr(e) => self.ex(e, false),
@@ -3211,6 +3214,7 @@ fn collect_moved_stmt(
 ) {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => {}
         Stmt::Let { init, .. } => {
@@ -3350,18 +3354,33 @@ fn merge_if_carries(
     carried
 }
 
+/// The outer locals `body` assigns. A name that a `let` of `body` has already bound is that
+/// binding, not the outer local: assigning it afterwards (in `body` or in a block nested in it)
+/// does not carry it out (SPEC «Bloque»: `let` shadows until the end of its block).
 fn collect_assigned_block(body: &Block, names: &mut HashSet<String>) {
+    let mut shadowed: HashSet<String> = HashSet::new();
+    let mut add = |local: HashSet<String>, shadowed: &HashSet<String>, names: &mut HashSet<String>| {
+        names.extend(local.into_iter().filter(|n| !shadowed.contains(n)));
+    };
     for st in &body.stmts {
-        collect_assigned_stmt(st, names);
+        let mut local = HashSet::new();
+        collect_assigned_stmt(st, &mut local);
+        add(local, &shadowed, names);
+        if let Stmt::Let { name, .. } = st {
+            shadowed.insert(name.clone());
+        }
     }
     if let Some(tail) = &body.tail {
-        collect_assigned_expr(tail, names);
+        let mut local = HashSet::new();
+        collect_assigned_expr(tail, &mut local);
+        add(local, &shadowed, names);
     }
 }
 
 fn collect_assigned_stmt(st: &Stmt, names: &mut HashSet<String>) {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => {}
         Stmt::Assign { target, value, .. } => {
@@ -3500,6 +3519,7 @@ fn lower_stmt(
     }
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => return false,
         Stmt::Let { name, ty, init, .. } => {

@@ -227,3 +227,13 @@ fn fmt_extern_fn_idempotent() {
     let f2 = format_program(&parse(&f1).expect("re-parse extern fn"));
     assert_eq!(f1, f2);
 }
+
+#[test]
+fn fmt_for_idempotent() {
+    let src = "fn main(xs: &List[Int]) -> Int\n    t = 0\n    for i in 0..xs.len()\n        t = t + i\n    for x in &xs\n        t = t + x\n    for y in xs\n        t = t + y\n    t\n";
+    let p = parse(src).expect("parse for");
+    let f1 = format_program(&p);
+    assert_eq!(f1, src);
+    let f2 = format_program(&parse(&f1).expect("re-parse for"));
+    assert_eq!(f1, f2);
+}

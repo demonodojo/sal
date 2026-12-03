@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::span::Span;
 
-pub const AST_SCHEMA_VERSION: u32 = 10;
+pub const AST_SCHEMA_VERSION: u32 = 11;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Program {
@@ -316,12 +316,33 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    /// `for var in iter` newline indent body (SPEC «Bloque», `for`). `for_loops::desugar_for`
+    /// rewrites it to a `while` before type checking, so later passes never see it. `span` goes
+    /// from `for` to the end of the iterable; `var_span` is the variable's.
+    For {
+        var: String,
+        var_span: Span,
+        iter: ForIter,
+        body: Block,
+        span: Span,
+    },
     /// `while cond` newline indent body. The condition is evaluated each iteration.
     While {
         cond: Expr,
         body: Block,
         span: Span,
     },
+}
+
+/// What a `for` walks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ForIter {
+    /// `a..b`: the `Int`s from `a` to `b - 1`.
+    Range { start: Expr, end: Expr },
+    /// `&xs`: the elements of a `List`, lent (the whole `&xs` expression).
+    Ref(Expr),
+    /// `xs`: the elements of a `List`, moved out of it.
+    Value(Expr),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -1,0 +1,5 @@
+# error: E_PARSE
+# `..` only forms a range in the header of a `for`.
+fn main() -> Int
+    r = 0..3
+    0

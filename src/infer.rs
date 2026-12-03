@@ -618,6 +618,7 @@ fn unit_type(span: Span) -> Type {
 fn stmt_span(st: &Stmt) -> Span {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { span } => *span,
         Stmt::Let { span, .. } => *span,
@@ -726,6 +727,7 @@ fn check_stmt(
 ) -> DiagResult<bool> {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => Ok(false),
         Stmt::Let { name, ty, init, .. } => {
@@ -836,9 +838,12 @@ fn check_stmt(
         Stmt::While { cond, body, .. } => {
             let cty = check_expr(cond, env, ctx, types, entries)?;
             check_condition(cond, &cty)?;
-            let _ = check_block_flow(body, env, ctx, types, entries)?;
+            // The body is a block of its own, like an `if` branch (`check_branch_block`): a name
+            // it binds first, or a `let` in it, ends with the body (SPEC «Bloque»).
+            let mut local = env.clone();
+            let _ = check_block_flow(body, &mut local, ctx, types, entries)?;
             if let Some(t) = &body.tail {
-                check_expr(t, env, ctx, types, entries)?;
+                check_expr(t, &local, ctx, types, entries)?;
             }
             Ok(false)
         }
@@ -2577,7 +2582,29 @@ fn infer_call(
         }
         "list_len" => {
             if let Some(a) = args.first() {
-                check_expr(a, env, ctx, types, entries)?;
+                let t = check_expr(a, env, ctx, types, entries)?;
+                // The iterable of a `for` (`for_loops.rs`): only a `List` is walked.
+                if matches!(a, Expr::Ident { name, .. } if name.starts_with("__for")) {
+                    let is_list = |t: &Type| matches!(t, Type::Named { name, .. } if name == "List");
+                    let msg = match &t {
+                        Type::Ref { mutable: false, inner, .. } if is_list(inner) => None,
+                        Type::Ref { mutable: true, inner, .. } if is_list(inner) => Some(
+                            "`for` does not walk a `&mut List[T]`: walk the indices with `for i in 0..xs.len()`"
+                                .to_string(),
+                        ),
+                        t if is_list(t) => Some(
+                            "`for x in xs` with an owned `List` (by value) is not supported yet: write `for x in &xs`"
+                                .to_string(),
+                        ),
+                        t => Some(format!(
+                            "`for` walks a range (`a..b`) or a `&List[T]`; found `{}`",
+                            crate::fmt::type_text(t)
+                        )),
+                    };
+                    if let Some(msg) = msg {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, msg, span)]);
+                    }
+                }
             }
             Ok(Type::Named {
                 name: "Int".into(),

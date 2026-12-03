@@ -23,6 +23,7 @@ import irtext
 import cenv
 import lit_pool
 import tcstate
+import shadow
 import cir
 import cbuiltin
 import cextern
@@ -1736,7 +1737,8 @@ fn emit_c_fn(tf: &TFn, user: Int, linkable: Int, allow_main: Int, pool: &mut Lit
 fn emit_c_fn_body(tf: &TFn, user: Int, is_main: Int, acc: String, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     _af = pool.set_arena(tf.arena)
     _ak = pool.reset_keep(&tf.params)
-    body = tf.body.clone()
+    # A `let` that shadows gets a C variable of its own (`shadow.sal`).
+    body = shadow_rename(&tf.body, &tf.params)
     names = vec_new()
     _c = collect_assigns_block(&body, names)
     skip = tparam_names(&tf.params, 0, list_len(&tf.params), vec_new())

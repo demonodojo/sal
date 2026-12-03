@@ -1,0 +1,8 @@
+# error: E_TYPE
+# `for x in &mut xs` is not part of `for`.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    for x in &mut xs
+        x
+    0

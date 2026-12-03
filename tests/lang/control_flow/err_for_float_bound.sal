@@ -1,0 +1,7 @@
+# error: E_TYPE
+# The bounds of a range are `Int`.
+fn main() -> Int
+    t = 0
+    for i in 0..2.5
+        t = t + 1
+    t

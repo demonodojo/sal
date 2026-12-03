@@ -5,6 +5,7 @@ import "../ast/tast.sal"
 import loops
 import inline_for
 import threads
+import for_loops
 import "../sem/methods.sal"
 import "../sem/protocols.sal"
 import "../sem/specialize.sal"
@@ -916,6 +917,11 @@ fn parse_primary(pr: &mut Parser) -> Expr ! alloc
         p_advance(pr)
         p_set_err(pr, "parse error: `parallel` is a line of a block, not an expression")
         XNone
+    elsif k == TK_DOTDOT
+        # A `for` header takes its `..` before it gets here (`parse_for`).
+        p_advance(pr)
+        p_set_err(pr, "parse error: `..` only forms a range in the header of a `for`")
+        XNone
     elsif k == TK_IF()
         parse_if(pr)
     elsif k == TK_WHILE()
@@ -1264,6 +1270,10 @@ fn parse_block_go(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
         parse_block_go(pr, stmts)
     elsif tok_kind(pr, p_peek(pr)) == TK_LET()
         parse_let(pr, stmts, 0)
+    elsif at_for(pr) == 1
+        stmts.push(parse_for(pr))
+        p_skip_nls(pr)
+        parse_block_go(pr, stmts)
     elsif at_inline_for(pr) == 1
         st = parse_inline_for(pr)
         stmts.push(st)
@@ -1284,6 +1294,36 @@ fn parse_block_go(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
             parse_let(pr, stmts, flags)
     else
         parse_block_expr(pr, stmts)
+
+# `for` is contextual: a loop only when a line of a block starts with `for IDENT in`.
+fn at_for(pr: &Parser) -> Int ! alloc
+    t = p_peek(pr)
+    if tok_kind(pr, t) == TK_IDENT() && tok_kind(pr, t + 1) == TK_IDENT() && tok_kind(pr, t + 2) == TK_IN() && tok_text(pr, t).eq("for") == 1
+        1
+    else
+        0
+
+# `"for" IDENT "in" for_iter suite` (mirror of `parse_for` in src/parser.rs): statement kind 7,
+# with the variable in `name`, the body in an `XBlock` in `expr` and the iterable in `target`: a
+# range `a..b` is `XBin("..", a, b)`, anything else the expression itself. `for_loops.sal`
+# rewrites it.
+fn parse_for(pr: &mut Parser) -> TStmt ! alloc
+    p_advance(pr)
+    var = tok_own(pr, p_peek(pr))
+    p_advance(pr)
+    p_advance(pr)
+    first = parse_expr(pr)
+    iter = if tok_kind(pr, p_peek(pr)) == TK_DOTDOT
+        p_advance(pr)
+        XBin("..", first, parse_expr(pr))
+    else
+        first
+    body = if p_accept(pr, TK_NL()) == 1 && p_accept(pr, TK_INDENT()) == 1
+        parse_block_after_indent(pr)
+    else
+        p_set_err(pr, "parse error: expected newline and an indented body after the `for` header")
+        empty_block()
+    TStmt(7, var, XBlock(body), "", 0, iter, 0, 0, p_next_id(pr))
 
 # `inline` and `for` are contextual: `inline for` only starts a line of a block.
 fn at_inline_for(pr: &Parser) -> Int ! alloc
@@ -2358,9 +2398,9 @@ fn parse_program_deferred_post(tp: TProgram, src: &String, errs: &mut List[Strin
     if list_len(errs) > 0
         tp
     elsif str_contains(src, "break") == 1
-        parse_program_check(desugar_spawn(desugar_break(desugar_inline(tp, src, errs), errs), src, errs), errs, ndots)
+        parse_program_check(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs, ndots)
     else
-        parse_program_check(desugar_spawn(desugar_inline(tp, src, errs), src, errs), errs, ndots)
+        parse_program_check(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs, ndots)
 
 # `inline for` and `x.[f]` unrolled (`inline_for.sal`), before `desugar_break`.
 fn desugar_inline(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgram ! alloc
@@ -2368,6 +2408,15 @@ fn desugar_inline(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgr
         tp
     elsif src.contains("inline") == 1 || src.contains(".[") == 1
         unroll_inline_for(tp, src, errs)
+    else
+        tp
+
+# `for` rewritten to a `while` (`for_loops.sal`), after `inline for` and before `desugar_break`.
+fn desugar_for_loops(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgram ! alloc
+    if errs.len() > 0
+        tp
+    elsif src.contains("for") == 1
+        desugar_for(tp, errs)
     else
         tp
 
@@ -2404,9 +2453,9 @@ fn parse_program_post(tp: TProgram, src: &String, errs: &mut List[String], flags
     if list_len(errs) > 0
         tp
     elsif str_contains(src, "break") == 1
-        parse_program_methods(desugar_spawn(desugar_break(desugar_inline(tp, src, errs), errs), src, errs), errs, ndots)
+        parse_program_methods(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs, ndots)
     else
-        parse_program_methods(desugar_spawn(desugar_inline(tp, src, errs), src, errs), errs, ndots)
+        parse_program_methods(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs, ndots)
 
 fn parse_program_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
     if list_len(errs) > 0

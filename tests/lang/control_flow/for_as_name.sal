@@ -1,0 +1,5 @@
+# exit: 4
+# `for` is contextual: only `for IDENT in` at the start of a line is a loop.
+fn main() -> Int
+    for = 3
+    for + 1

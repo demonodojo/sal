@@ -432,6 +432,8 @@ fn bind_new(name: Int, ssa: Int) -> Int ! alloc
     _f = vec_push(b, vec_new())
     _g = vec_push(b, 4)
     _h = vec_push(b, str_as_int(&"cpu"))
+    # The binding a `let` shadows (0 when none): `kill_new_binds` gives the name back to it.
+    vec_push(b, 0)
     b
 
 fn bind_place(b: Int) -> Int ! alloc
@@ -507,6 +509,15 @@ fn cx_bind(cx: &Cx, name: Int, ssa: Int) -> Int ! alloc
         0
     else
         bind_set_ssa(b, ssa)
+
+# `let name = …`: always a binding of its own (SPEC «Bloque»: `let` shadows until the end of its
+# block). It remembers the one it shadows, which the end of the scope restores.
+fn cx_bind_let(cx: &Cx, name: Int, ssa: Int) -> Int ! alloc
+    b = bind_new(name, ssa)
+    vec_set(b, 8, cx_find(cx, name))
+    vec_push(cx_binds(cx), b)
+    map_put(cx_bind_map(cx), name, b)
+    0
 
 fn fn_names_has_at(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n

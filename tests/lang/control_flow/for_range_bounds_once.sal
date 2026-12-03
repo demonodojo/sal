@@ -1,0 +1,16 @@
+# exit: 3
+# stdout: ab
+# The bounds are evaluated once, `a` first, before the first iteration.
+fn lo() -> Int ! io
+    print("a")
+    0
+
+fn hi() -> Int ! io
+    print("b")
+    3
+
+fn main() -> Int ! io
+    t = 0
+    for i in lo()..hi()
+        t = t + i
+    t

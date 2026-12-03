@@ -194,6 +194,7 @@ fn stmt(st: &mut Stmt, par: &mut Par) {
             block(body, par);
         }
         Stmt::InlineFor { body, .. } | Stmt::Parallel { body, .. } => block(body, par),
+        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
         Stmt::Return { value: None, .. } | Stmt::Break { .. } => {}
     }
 }

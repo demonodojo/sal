@@ -72,6 +72,8 @@ pub enum TokenKind {
     AmpAmp,
     PipePipe,
     FatArrow, // =>
+    /// `..` of a range; only the header of a `for` takes it (`for i in a..b`).
+    DotDot,
     Newline,
     Indent,
     Dedent,
@@ -267,6 +269,7 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 b"&&" => Some(TokenKind::AmpAmp),
                 b"||" => Some(TokenKind::PipePipe),
                 b">>" => Some(TokenKind::Shr),
+                b".." => Some(TokenKind::DotDot),
                 _ => None,
             };
             if let Some(k) = kind {
@@ -359,7 +362,11 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 TokenKind::String(s)
             }
             _ if ch.is_ascii_digit() => {
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                // A `.` followed by another is the `..` of a range (`0..n`), not part of the number.
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_digit()
+                        || (bytes[i] == b'.' && bytes.get(i + 1) != Some(&b'.')))
+                {
                     i += 1;
                     col += 1;
                 }

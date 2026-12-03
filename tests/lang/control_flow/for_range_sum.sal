@@ -1,0 +1,7 @@
+# exit: 45
+# `for i in a..b` walks a, a + 1, …, b - 1: 0 + 1 + … + 9.
+fn main() -> Int
+    t = 0
+    for i in 0..10
+        t = t + i
+    t

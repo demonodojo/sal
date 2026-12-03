@@ -233,6 +233,10 @@ fn main() {
                 print_diags(&diags, "human");
                 std::process::exit(1);
             }
+            if let Err(diags) = sal_compiler::for_loops::desugar_for(&mut prog) {
+                print_diags(&diags, "human");
+                std::process::exit(1);
+            }
             if let Err(diags) = sal_compiler::loops::desugar_break(&mut prog) {
                 print_diags(&diags, "human");
                 std::process::exit(1);

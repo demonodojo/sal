@@ -20,6 +20,16 @@ fn block(b: &mut Block) {
     for st in &mut b.stmts {
         match st {
             Stmt::InlineFor { body, .. } | Stmt::Parallel { body, .. } => block(body),
+            Stmt::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Range { start, end } => {
+                        expr(start);
+                        expr(end);
+                    }
+                    ForIter::Ref(e) | ForIter::Value(e) => expr(e),
+                }
+                block(body);
+            }
             Stmt::Break { .. } => {}
             Stmt::Let { init, .. } => expr(init),
             Stmt::Expr(e) => expr(e),

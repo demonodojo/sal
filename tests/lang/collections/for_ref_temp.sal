@@ -1,0 +1,18 @@
+# exit: 6
+# The iterable of `&expr` may be a temporary: it lives until the loop ends and is released then.
+# The keys "a" and "bb" (1 + 2), and the one `String` of `names()` (3).
+fn names() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push(d"xyz".dup())
+    xs
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    d.put("a", 1)
+    d.put("bb", 2)
+    t = 0
+    for k in &d.keys()
+        t = t + k.len()
+    for s in &names()
+        t = t + s.len()
+    t

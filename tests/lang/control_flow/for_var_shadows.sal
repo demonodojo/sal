@@ -1,0 +1,11 @@
+# exit: 7
+# The variable is a binding of its own in each iteration: it shadows the outer `x` (a `String`)
+# only in the body, and assigning it does not change the next iteration nor the outer `x`.
+# 0 + 1 + 2, plus the length of "hola".
+fn main() -> Int ! alloc
+    x = "hola"
+    t = 0
+    for x in 0..3
+        t = t + x
+        x = 100
+    t + x.len()

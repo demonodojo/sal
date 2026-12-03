@@ -1,0 +1,12 @@
+# error: E_BORROW
+# The same with the `push` as the last statement of the body: the next iteration still reads `r`
+# in the condition.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(3)
+    r = &xs
+    k = 0
+    while k < r.len()
+        k = k + 1
+        xs.push(1)
+    0

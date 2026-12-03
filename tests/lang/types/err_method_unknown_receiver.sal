@@ -1,0 +1,4 @@
+# error: E_TYPE
+# A method called on a name that nothing binds.
+fn main() -> Int
+    y.len()

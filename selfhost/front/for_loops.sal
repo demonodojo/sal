@@ -1,0 +1,199 @@
+# `for`: a loop over a range of `Int`s or over the elements of a `List` (SPEC «Bloque», `for`).
+# Mirror of `src/for_loops.rs`.
+#
+# The pass runs after `unroll_inline_for` and before `desugar_break` (a `break` in the body leaves
+# the `while` written here), and rewrites each `for` (statement kind 7: the variable in `name`, the
+# body in an `XBlock`, the iterable in `target`, a range as `XBin("..", a, b)`) with a counter
+# `__forN`, `N` per fn:
+#
+#   for i in a..b              if true
+#       body                       let __forN: Int = a
+#                                  let __forN_end: Int = b
+#                         ==>      while __forN < __forN_end
+#                                      let i = __forN
+#                                      __forN = __forN + 1
+#                                      body
+#
+#   for x in &xs               if true
+#       body                       let __forN_xs = &xs
+#                                  let __forN = 0
+#                         ==>      while __forN < list_len(__forN_xs)
+#                                      let x = list_get(__forN_xs, __forN)
+#                                      __forN = __forN + 1
+#                                      body
+#
+# `for x in xs` takes the second shape with `let __forN_xs = xs` (valid when `xs` is already a
+# `&List[T]`; `infer` rejects an owned `List` and a `&mut List[T]`). `for x in &mut xs` is an error
+# here. The nested loops of a `for` (in its iterable and its body) are numbered before it, as in
+# the bootstrap.
+#
+# `cx = [counter of the fn, failed]`; `errs` takes the first message.
+import "../ast/tast.sal"
+
+fn desugar_for(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
+    cx = List.new[Int]()
+    cx.push(0)
+    cx.push(0)
+    i = 0
+    while i < tp.fns.len()
+        f = tp.fns.get_mut(i)
+        cx.set(0, 0)
+        nb = fl_block(&f.body, &mut cx, errs)
+        f.body = nb
+        i = i + 1
+    k = 0
+    while k < tp.protocols.len()
+        p = tp.protocols.get_mut(k)
+        j = 0
+        while j < p.methods.len()
+            m = p.methods.get_mut(j)
+            if m.has_body == 1
+                cx.set(0, 0)
+                mb = fl_block(&m.body, &mut cx, errs)
+                m.body = mb
+            j = j + 1
+        k = k + 1
+    tp
+
+fn fl_fail(errs: &mut List[String], cx: &mut List[Int], msg: &String) -> Int ! alloc
+    if cx.get(1) == 0
+        cx.set(1, 1)
+        errs.push(msg.dup())
+    0
+
+fn fl_block(b: &TBlock, cx: &mut List[Int], errs: &mut List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 7
+            fl_rewrite(&st, cx, errs, &mut out)
+            ()
+        else
+            out.push(TStmt(st.kind, st.name.dup(), fl_expr(&st.expr, cx, errs), st.ty.dup(), st.is_let, fl_expr(&st.target, cx, errs), st.frozen, st.stack, st.id))
+        i = i + 1
+    TBlock(out, fl_expr(&b.tail, cx, errs))
+
+fn fl_exprs(xs: &List[Expr], cx: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        out.push(fl_expr(&xs.get(i), cx, errs))
+        i = i + 1
+    out
+
+fn fl_expr(e: &Expr, cx: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XBin(op, l, r) => XBin(op.dup(), fl_expr(&l, cx, errs), fl_expr(&r, cx, errs))
+        XCall(name, args, targs, xp) => XCall(name.dup(), fl_exprs(&args, cx, errs), targs.dup(), xp)
+        XTo(place, inner) => XTo(place.dup(), fl_expr(&inner, cx, errs))
+        XOn(place, body, kern, idx) => XOn(place.dup(), fl_block(&body, cx, errs), kern, idx)
+        XBlock(body) => XBlock(fl_block(&body, cx, errs))
+        XIf(cond, then_b, else_b, has_else, elsifs) => XIf(fl_expr(&cond, cx, errs), fl_block(&then_b, cx, errs), fl_block(&else_b, cx, errs), has_else, fl_elsifs(&elsifs, cx, errs))
+        XWhile(cond, body) => XWhile(fl_expr(&cond, cx, errs), fl_block(&body, cx, errs))
+        XField(base, field) => XField(fl_expr(&base, cx, errs), field.dup())
+        XLambda(param, body) => XLambda(param.dup(), fl_expr(&body, cx, errs))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), fl_block(&body, cx, errs))
+        XUnary(op, inner) => XUnary(op.dup(), fl_expr(&inner, cx, errs))
+        XMatch(scrut, arms) => XMatch(fl_expr(&scrut, cx, errs), fl_arms(&arms, cx, errs))
+        XTry(inner) => XTry(fl_expr(&inner, cx, errs))
+        _ => tc_expr(e)
+
+fn fl_elsifs(xs: &List[TElsif], cx: &mut List[Int], errs: &mut List[String]) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TElsif(fl_expr(&a.cond, cx, errs), fl_block(&a.body, cx, errs)))
+        i = i + 1
+    out
+
+fn fl_arms(xs: &List[TArm], cx: &mut List[Int], errs: &mut List[String]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TArm(a.pat.clone(), fl_expr(&a.body, cx, errs), fl_block(&a.suite, cx, errs), a.has_suite))
+        i = i + 1
+    out
+
+# ---- one `for` ----
+
+# Pushes the `if true` that replaces `st` (nothing after an error).
+fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
+    # The iterable and the body first: their loops take the lower numbers.
+    iter = fl_expr(&st.target, cx, errs)
+    body = fl_body(&st.expr, cx, errs)
+    k = cx.get(0) + 1
+    cx.set(0, k)
+    n = "__for" + k.to_str()
+    pre = List.new[TStmt]()
+    cond = XNone
+    first = fl_stmt(1, &st.name, XNone, &"", 1)
+    if fl_is_range(&iter) == 1
+        endn = n + "_end"
+        pre.push(fl_stmt(1, &n, fl_range_part(&iter, 0), &"Int", 1))
+        pre.push(fl_stmt(1, &endn, fl_range_part(&iter, 1), &"Int", 1))
+        cond = XBin("lt", XIdent(n.dup()), XIdent(endn.dup()))
+        first = fl_stmt(1, &st.name, XIdent(n.dup()), &"", 1)
+    elsif fl_is_ref_mut(&iter) == 1
+        return fl_fail(errs, cx, &"E_TYPE: `for x in &mut xs` is not supported: walk the indices with `for i in 0..xs.len()`")
+    else
+        xsn = n + "_xs"
+        pre.push(fl_stmt(1, &xsn, iter, &"", 1))
+        pre.push(fl_stmt(1, &n, XInt(0), &"", 1))
+        largs = List.new[Expr]()
+        largs.push(XIdent(xsn.dup()))
+        cond = XBin("lt", XIdent(n.dup()), XCall(d"list_len", largs, d"", 0))
+        gargs = List.new[Expr]()
+        gargs.push(XIdent(xsn.dup()))
+        gargs.push(XIdent(n.dup()))
+        first = fl_stmt(1, &st.name, XCall(d"list_get", gargs, d"", 0), &"", 1)
+    step = fl_stmt(1, &n, XBin("add", XIdent(n.dup()), XInt(1)), &"", 0)
+    stmts = List.new[TStmt]()
+    stmts.push(first)
+    stmts.push(step)
+    i = 0
+    while i < body.stmts.len()
+        stmts.push(tc_stmt(&body.stmts.get(i)))
+        i = i + 1
+    if fl_is_none(&body.tail) == 0
+        stmts.push(fl_stmt(0, &"", tc_expr(&body.tail), &"", 0))
+    pre.push(fl_stmt(0, &"", XWhile(cond, TBlock(stmts, XNone)), &"", 0))
+    out.push(fl_stmt(0, &"", XIf(XBool(1), TBlock(pre, XNone), TBlock(List.new[TStmt](), XNone), 0, List.new[TElsif]()), &"", 0))
+    0
+
+# The body of the `for` (an `XBlock` in `expr`), with its own loops rewritten.
+fn fl_body(e: &Expr, cx: &mut List[Int], errs: &mut List[String]) -> TBlock ! alloc
+    match e
+        XBlock(b) => fl_block(&b, cx, errs)
+        _ => TBlock(List.new[TStmt](), XNone)
+
+# A statement a pass creates (id 0): kind 0 an expression, kind 1 a `let` (`is_let` 1) or an
+# assignment.
+fn fl_stmt(kind: Int, name: &String, e: Expr, ty: &String, is_let: Int) -> TStmt ! alloc
+    TStmt(kind, name.dup(), e, ty.dup(), is_let, XNone, 0, 0, 0)
+
+fn fl_is_range(e: &Expr) -> Int ! alloc
+    match e
+        XBin(op, _, _) => op.eq("..")
+        _ => 0
+
+fn fl_range_part(e: &Expr, which: Int) -> Expr ! alloc
+    match e
+        XBin(_, l, r) =>
+            if which == 0
+                tc_expr(&l)
+            else
+                tc_expr(&r)
+        _ => XNone
+
+fn fl_is_ref_mut(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, _) => op.eq("refmut")
+        _ => 0
+
+fn fl_is_none(e: &Expr) -> Int ! alloc
+    match e
+        XNone => 1
+        _ => 0

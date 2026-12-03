@@ -15,6 +15,7 @@ pub mod interp;
 pub mod reflect;
 pub mod inline_for;
 pub mod loops;
+pub mod for_loops;
 pub mod threads;
 pub mod infer;
 pub mod methods;

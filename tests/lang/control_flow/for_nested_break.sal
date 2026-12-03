@@ -1,0 +1,14 @@
+# exit: 46
+# `break` leaves the innermost `for`: 3 outer iterations of 2 inner ones (6), then 4 of 10 (40).
+fn main() -> Int
+    t = 0
+    for i in 0..3
+        for j in 0..3
+            if j == 2
+                break
+            t = t + 1
+    for i in 0..10
+        if i == 4
+            break
+        t = t + 10
+    t

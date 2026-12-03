@@ -1126,6 +1126,43 @@ impl Parser {
             && self.tokens.get(self.pos + 1).is_some_and(|t| word(&t.kind, "for"))
     }
 
+    /// `for` is contextual: a loop only when a line of a block starts with `for IDENT in`.
+    fn at_for(&self) -> bool {
+        matches!(&self.peek().kind, TokenKind::Ident(n) if n == "for")
+            && self.tokens.get(self.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)))
+            && self.tokens.get(self.pos + 2).is_some_and(|t| t.kind == TokenKind::In)
+    }
+
+    /// `"for" IDENT "in" for_iter suite`, `for_iter` being `expr ".." expr`, `"&" expr` or
+    /// `expr`. Which iterables are valid is `desugar_for`'s to say (`E_TYPE`).
+    fn parse_for(&mut self) -> Result<Stmt, Diagnostic> {
+        let kw = self.bump().span;
+        let var_span = self.peek().span;
+        let var = self.parse_ident()?;
+        self.bump();
+        let first = self.parse_expr()?;
+        let iter = if self.at(TokenKind::DotDot) {
+            self.bump();
+            ForIter::Range { start: first, end: self.parse_expr()? }
+        } else if matches!(first, Expr::Unary { op: UnOp::Ref, .. }) {
+            ForIter::Ref(first)
+        } else {
+            ForIter::Value(first)
+        };
+        let end = match &iter {
+            ForIter::Range { end, .. } => end.span().end,
+            ForIter::Ref(e) | ForIter::Value(e) => e.span().end,
+        };
+        self.expect(TokenKind::Newline, "expected newline after the `for` header")?;
+        self.expect(TokenKind::Indent, "expected indented for body")?;
+        let body = self.parse_block_inner()?;
+        if self.at(TokenKind::Dedent) {
+            self.bump();
+        }
+        let span = Span { start: kw.start, end, line: kw.line, col: kw.col };
+        Ok(Stmt::For { var, var_span, iter, body, span })
+    }
+
     /// `"inline" "for" IDENT "in" IDENT "." "fields" suite`
     fn parse_inline_for(&mut self) -> Result<Stmt, Diagnostic> {
         let sp = self.bump().span;
@@ -1176,6 +1213,14 @@ impl Parser {
                 }
                 let sp = self.bump().span;
                 stmts.push(Stmt::Break { span: sp });
+                self.skip_newlines();
+                continue;
+            }
+            if self.at_for() {
+                if let Some(e) = pending_expr.take() {
+                    stmts.push(Stmt::Expr(e));
+                }
+                stmts.push(self.parse_for()?);
                 self.skip_newlines();
                 continue;
             }
@@ -2389,7 +2434,8 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (Le, Le)
         | (Gt, Gt)
         | (Ge, Ge)
-        | (FatArrow, FatArrow) => true,
+        | (FatArrow, FatArrow)
+        | (DotDot, DotDot) => true,
         _ => false,
     }
 }

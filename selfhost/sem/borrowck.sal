@@ -1073,10 +1073,13 @@ fn bk_widen_one(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
         end = list_get(&c.l_end, i)
         ws = list_get(&c.w_start, j)
         we = list_get(&c.w_end, j)
+        # The loan lives through the last event of the body (clock `we`), which the next
+        # iteration follows: its ranges are half open (`bk_ranges`), so it ends at `we + 1`, as the
+        # bootstrap's loan ends at the end of the body's block.
         if start < ws
             if end >= ws
                 if end <= we
-                    _s = list_set(&mut c.l_end, i, we)
+                    _s = list_set(&mut c.l_end, i, we + 1)
                     bk_widen_one(c, i, j + 1, n)
                 else
                     bk_widen_one(c, i, j + 1, n)
@@ -1354,14 +1357,16 @@ fn bk_live_after(c: &BK, k: Int, at: Int) -> Int ! alloc
             i = i + 1
         live
 
-# `u` is in a loop that began after `start` and ends after `at`, reachable from `at`.
+# `u` is in a loop that began after `start` and ends at or after `at`, reachable from `at`.
 fn bk_loop_end_after(c: &BK, u: Int, start: Int, at: Int) -> Int ! alloc
     j = 0
     found = 0
     while j < c.w_start.len() && found == 0
         ws = c.w_start.get(j)
         we = c.w_end.get(j)
-        if start < ws && u >= ws && u <= we && we > at && bk_reachable(c, at, we, start) == 1
+        # `we` is the clock of the last event of the body: a mutation there (`at == we`) still
+        # comes before the next iteration's use.
+        if start < ws && u >= ws && u <= we && we >= at && bk_reachable(c, at, we, start) == 1
             found = 1
         j = j + 1
     found

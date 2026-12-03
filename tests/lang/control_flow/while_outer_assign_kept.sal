@@ -1,0 +1,9 @@
+# exit: 6
+# A name bound before the `while` and assigned in its body keeps the last value after the loop.
+fn main() -> Int
+    k = 0
+    last = 0
+    while k < 4
+        last = k * 2
+        k = k + 1
+    last
