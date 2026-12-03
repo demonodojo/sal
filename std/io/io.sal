@@ -27,6 +27,11 @@ method Fd.close(&self) -> Int ! io
 method Fd.read_timeout(&self, buf_ptr: Int, len: Int, ms: Int) -> Int ! io
     syscall(NR_READ_TIMEOUT, self.v, buf_ptr, len, ms, 0, 0)
 
+# Cerrojo consultivo del fichero entero: `op` es LOCK_SH o LOCK_EX (+ LOCK_NB
+# para no esperar: -EAGAIN si está cogido) o LOCK_UN. 0 o -errno.
+method Fd.flock(&self, op: Int) -> Int ! io
+    syscall(NR_FLOCK, self.v, op, 0, 0, 0, 0)
+
 @deprecated("use Fd.new(fd).read(buf_ptr, len)")
 fn read_fd(fd: Int, buf_ptr: Int, len: Int) -> Int ! io
     Fd.new(fd).read(buf_ptr, len)

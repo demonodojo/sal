@@ -1,0 +1,41 @@
+# `Fd.flock`: advisory lock on the whole file (syscall FLOCK 93, same numbers on linux and soso).
+# Only what both targets agree on inside one process: take, re-take, change mode and release
+# succeed (0), an op that is not LOCK_SH, LOCK_EX or LOCK_UN is -EINVAL (22), and a closed fd
+# is -EBADF (9). Contention needs a second process (the owner is the process on soso, the
+# open file on linux), so it is checked by hand in both (docs/subplans/11-opencode-parity.md).
+import "std/io/abi.sal"
+import "std/io/io.sal"
+import "std/io/fs.sal"
+
+fn main() -> Int ! io, alloc
+    path = d"/tmp/sal-test-flock"
+    Path.new(path.clone()).write(&d"x")
+    fd = Fd.new(Path.new(path.clone()).open_read())
+    got = List.new[Int]()
+    got.push(fd.flock(LOCK_EX))
+    got.push(fd.flock(LOCK_EX + LOCK_NB))
+    got.push(fd.flock(LOCK_SH + LOCK_NB))
+    got.push(fd.flock(LOCK_UN))
+    got.push(fd.flock(LOCK_SH))
+    got.push(fd.flock(LOCK_UN))
+    got.push(fd.flock(3))
+    fd.close()
+    got.push(fd.flock(LOCK_EX + LOCK_NB))
+    buf = path_to_buf(&path)
+    unlink_path_ptr(buf.ptr(), path.len())
+    want = List.new[Int]()
+    want.push(0)
+    want.push(0)
+    want.push(0)
+    want.push(0)
+    want.push(0)
+    want.push(0)
+    want.push(-22)
+    want.push(-9)
+    first_mismatch(&got, &want)
+
+fn first_mismatch(got: &List[Int], want: &List[Int]) -> Int
+    for i in 0..got.len()
+        if got.get(i) != want.get(i)
+            return i + 1
+    0

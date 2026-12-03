@@ -22,6 +22,7 @@ Objetivo: mismo contrato syscall en **soso** (guest) y en **`sal build --target 
 | 11 | `WAIT` | códigos de salida hijos | ok `NR_WAIT` | ok `(pid<<8)\|exit` | [ ] helpers `wait_exit_code`, `wait_pid_status` en `process.sal` |
 | 22 | `SPAWN_IO` | bash, git, subprocesos | ok | **parcial** (ver nota) | [ ] `spawn_argv`, cwd, fds no heredados |
 | 6 | `STAT` | glob, mtime, tamaño, dirs | ok | ok (`SosoStat`) | [ ] `stat_size`, `stat_mtime`, `is_dir`, `mkdir_p` en `fs.sal` |
+| 93 | `FLOCK` (`LOCK_SH` 1, `LOCK_EX` 2, `LOCK_NB` 4, `LOCK_UN` 8) | cerrojo consultivo de un fichero (sesiones, bases de datos) | ok `NR_FLOCK`, `LOCK_*` | ok `flock(2)`; `EWOULDBLOCK` → `-EAGAIN` | ok `Fd.flock(op)` en `io.sal`; `tests/sal/test_flock.sal` (lo común en un proceso; la competencia entre dos procesos —uno coge `LOCK_EX`, el otro recibe `-EAGAIN` y lo obtiene al salir el primero— se comprobó a mano en linux y en una imagen de soso, 2026-12-03, porque un programa sal aún no lee su `argv` para lanzarse a sí mismo) |
 | 29 + 40 | `TCP_CONNECT`, `DNS_RESOLVE` | baseURL LAN | ok | ok | [ ] `tcp_connect_host`, parse `http://host:port` en `net.sal` |
 
 Syscalls ya alineadas (solo mantener): read/write/open/close, getdents, mkdir, unlink, rename, sleep, uptime (monotónico), read_timeout, getenv, kill.

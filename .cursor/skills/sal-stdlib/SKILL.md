@@ -14,7 +14,7 @@ Está escrita en sal y solo usa primitivas del compilador (`syscall`, `Bytes`, `
 | Directorio | Contenido |
 |------------|-----------|
 | `std/prelude.sal` | `Option`, `Result`, firmas de primitivas. Hay que importarlo (`import "std/prelude.sal"`) |
-| `std/io/` | `abi` (números de syscall), `io` (`Fd` + read/write/close), `fs` (`Path`), `cwd`, `env`, `net` (TCP/DNS), `pipe` (`Pipe`), `process` (`Wait`, spawn), `time`, `rand`, `util`. Wrappers `@deprecated` conservan borrow/take; `std/text/index_legacy.sal` conserva `str_index_*`. Tiene su propio `Sal.toml` (paquete `io`) |
+| `std/io/` | `abi` (números de syscall), `io` (`Fd` + read/write/close/flock), `fs` (`Path`), `cwd`, `env`, `net` (TCP/DNS), `pipe` (`Pipe`), `process` (`Wait`, spawn), `time`, `rand`, `util`. Wrappers `@deprecated` conservan borrow/take; `std/text/index_legacy.sal` conserva `str_index_*`. Tiene su propio `Sal.toml` (paquete `io`) |
 | `std/http/` | `client` (petición, cabeceras, cuerpo, chunked), `sse` |
 | `std/json/` | `jsonc`, `arena` (`JsonNode`), `build` |
 | `std/text/` | `strutil`, `glob`, `pattern` |
@@ -26,7 +26,7 @@ Ver [sal-fuente](../sal-fuente/SKILL.md) para el formato del código.
 
 `--target linux` (por defecto en un host Linux) o `--target soso` (kernel). `syscall(n, a0…a5) -> Int ! io` existe en los dos; en cualquiera otro es `E_TARGET`. En Linux lo resuelve el shim `runtime/soso/linux_host_syscall.c`, que implementa el **mismo contrato** que soso. Si añades una syscall: número en `std/io/abi.sal` (`nr_*()`), caso en el shim, envoltorio Sal, y un test.
 
-Convenciones de la ABI (SPEC, sección `syscall`): `PIPE` devuelve `(escritura << 32) | lectura`; `WAIT` devuelve `(pid << 8) | (código & 0xff)`; en `SpawnIo`, un fd de stdio es `FD_INHERIT_TTY` (-1), un fd del padre, o `FD_CLOSED` (-12).
+Convenciones de la ABI (SPEC, sección `syscall`): `PIPE` devuelve `(escritura << 32) | lectura`; `WAIT` devuelve `(pid << 8) | (código & 0xff)`; `FLOCK` (93) toma `LOCK_SH`/`LOCK_EX` (+ `LOCK_NB`, `-EAGAIN` si está cogido) o `LOCK_UN`; en `SpawnIo`, un fd de stdio es `FD_INHERIT_TTY` (-1), un fd del padre, o `FD_CLOSED` (-12).
 
 `sal selfhost` no está soportado con `--target soso`.
 

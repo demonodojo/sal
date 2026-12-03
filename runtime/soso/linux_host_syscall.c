@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -47,6 +48,7 @@ enum {
     SOSO_SYS_CLOCK_GETTIME = 72,
     SOSO_SYS_GETRANDOM = 78,
     SOSO_SYS_UPTIME_MS = 28,
+    SOSO_SYS_FLOCK = 93,
     SOSO_CLOCK_REALTIME = 0,
     SOSO_CLOCK_MONOTONIC = 1,
     SOSO_O_RDONLY = 0,
@@ -490,6 +492,18 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         }
         int64_t out[2] = {ts.tv_sec, ts.tv_nsec};
         memcpy((void *)(uintptr_t)a1, out, sizeof(out));
+        return 0;
+    }
+    case SOSO_SYS_FLOCK: {
+        /* LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8: mismos valores que Linux. */
+        int mode = (int)(a1 & ~(int64_t)4);
+        if (mode != LOCK_SH && mode != LOCK_EX && mode != LOCK_UN) {
+            return -EINVAL;
+        }
+        int op = mode | ((a1 & 4) ? LOCK_NB : 0);
+        if (flock((int)a0, op) != 0) {
+            return errno == EWOULDBLOCK ? -EAGAIN : neg_errno();
+        }
         return 0;
     }
     case SOSO_SYS_GETRANDOM: {
