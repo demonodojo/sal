@@ -1,0 +1,12 @@
+# error: E_BORROW
+# The condition reads `r` again on the next iteration, so the loan of `xs` is live through the
+# whole body: the `push` overlaps it (Rust: cannot borrow `xs` as mutable).
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(3)
+    r = &xs
+    k = 0
+    while k < r.len()
+        xs.push(1)
+        k = k + 1
+    0

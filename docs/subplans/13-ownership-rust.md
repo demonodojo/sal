@@ -40,7 +40,7 @@ En un campo de `struct` el lifetime es explícito. Un `'a` que no está en los p
 
 `src/borrowck.rs` (`check_borrows`), espejo `selfhost/sem/borrowck.sal`. Sustituye a `check_ownership`. Publica en el programa los puntos de drop que consume `elaborate_drops`.
 
-El control de sal es estructurado (`if`, `while`, `match`, `return`, `break` ya reescrito a bandera). No hay un CFG aparte: el punto fijo recorre el `while`.
+El control de sal es estructurado (`if`, `while`, `match`, `return`, `break` ya reescrito a bandera). No hay un CFG aparte: el punto fijo recorre el `while`. Un préstamo de antes de un `while` que se usa dentro sigue vivo hasta el final del cuerpo, porque la vuelta siguiente lo vuelve a usar. El arranque mide el bucle desde su palabra hasta el mayor offset que recorre su cuerpo (`Cx.hi`), no con el span de `Stmt::While`, que solo cubre la palabra. El selfhost lo mide con `bk_clock`. Tests: `tests/lang/ownership/err_borrow_live_across_loop*.sal`.
 
 **Movimiento.** Un lugar es `nombre` o `nombre.campo.….`. Se mueve al ligarlo, devolverlo, pasarlo por valor, guardarlo (`push`/`set`/`put`) o usarlo en un constructor. Usarlo después es `E_MOVED`. Mover un campo marca ese campo; el resto sigue usable y `p.campo = v` lo repone. Un valor vivo en el arco de vuelta de un `while` que el cuerpo mueve es `E_MOVED` (la segunda vuelta). `Copy` y `&T` compartida no se mueven. Sacar un no-`Copy` de `&T` o `&mut T` (`*r`) es `E_BORROW`.
 

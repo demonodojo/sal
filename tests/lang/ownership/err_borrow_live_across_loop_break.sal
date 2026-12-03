@@ -1,0 +1,15 @@
+# error: E_BORROW
+# The same with a `break` in the loop: the rewritten loop still spans the whole body.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(3)
+    r = &xs
+    k = 0
+    t = 0
+    while k < 3
+        t = t + r.len()
+        if t > 100
+            break
+        xs.push(1)
+        k = k + 1
+    t

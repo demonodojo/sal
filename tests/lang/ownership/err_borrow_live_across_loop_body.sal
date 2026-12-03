@@ -1,0 +1,13 @@
+# error: E_BORROW
+# `r` is read before the `push` in the body, but the next iteration reads it again after it.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(3)
+    r = &xs
+    k = 0
+    t = 0
+    while k < 3
+        t = t + r.len()
+        xs.push(1)
+        k = k + 1
+    t

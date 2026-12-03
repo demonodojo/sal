@@ -94,7 +94,11 @@ struct Cx<'a> {
     loans: Vec<Loan>,
     events: Vec<Event>,
     diags: Vec<Diagnostic>,
+    /// Each `while`, from its keyword to the end of its body (the statement's span is only the
+    /// keyword, and after `desugar_break` the body block carries that span too).
     whiles: Vec<Span>,
+    /// The highest source offset walked so far: the end of a loop is this after its body.
+    hi: u32,
     /// The branches of each `if` / `match`: control in one never reaches a sibling.
     groups: Vec<Vec<Span>>,
     /// Blocks that end in a `return` (the block, the offset of the `return`).
@@ -324,6 +328,7 @@ fn run_fn<'a>(
         events: Vec::new(),
         diags: Vec::new(),
         whiles: Vec::new(),
+        hi: 0,
         groups: Vec::new(),
         diverge: Vec::new(),
     };
@@ -477,6 +482,7 @@ impl Cx<'_> {
             if let Some(l) = self.loans.get_mut(id) {
                 l.end = l.end.max(end);
                 l.uses.push(end);
+                self.hi = self.hi.max(end);
             }
         }
     }
@@ -713,10 +719,12 @@ impl Cx<'_> {
     }
 
     fn event(&mut self, place: String, span: Span, kind: EventKind) {
+        self.hi = self.hi.max(span.end);
         self.events.push(Event { place, span, kind });
     }
 
     fn walk_block(&mut self, b: &Block, fn_tail: bool) {
+        self.hi = self.hi.max(b.span.end);
         self.push(b.span.end);
         let limit = b.span.end;
         for st in &b.stmts {
@@ -810,9 +818,12 @@ impl Cx<'_> {
             }
             Stmt::Break { .. } => {}
             Stmt::While { cond, body, span } => {
-                self.whiles.push(*span);
+                let outer = self.hi;
+                self.hi = span.end;
                 self.walk_expr(cond, Use::Read, span.end);
                 self.walk_block(body, false);
+                self.whiles.push(Span { end: self.hi, ..*span });
+                self.hi = self.hi.max(outer);
             }
         }
     }

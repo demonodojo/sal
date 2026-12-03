@@ -1,0 +1,22 @@
+# exit: 8
+# A loan made inside the body ends within its iteration: the `push` after its last use, and the
+# one in the other branch, do not overlap it. A loan whose last use is before the loop does not
+# reach into it.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(3)
+    before = &xs
+    n = before.len()
+    k = 0
+    t = 0
+    while k < 3
+        r = &xs
+        t = t + r.len()
+        xs.push(1)
+        if k == 1
+            xs.push(2)
+        else
+            q = &xs
+            t = t + q.len() - q.len()
+        k = k + 1
+    n + t
