@@ -1,0 +1,5 @@
+fn estado() -> Symbol
+    :listo
+
+fn solo_aqui() -> Symbol
+    :importado

@@ -1,0 +1,12 @@
+# exit: 111
+# xfail: subplan 19 (símbolos), fase 2: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# A `:nombre` pattern matches a Symbol scrutinee by equality; `_` takes the rest.
+fn code(s: Symbol) -> Int
+    match s
+        :rojo => 1
+        :verde => 10
+        _ => 100
+
+fn main() -> Int
+    code(:rojo) + code(:verde) + code(:azul)

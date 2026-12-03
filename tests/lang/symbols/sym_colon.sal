@@ -1,0 +1,13 @@
+# exit: 7
+# A colon glued to the name before it stays the colon of an annotation (`x:Int`, `a:Int`,
+# `let y:Int`): only a colon that follows no name, `)`, `]` or `"` starts a symbol.
+struct P
+    x:Int
+
+fn f(a:Int, b: Int) -> Int
+    a + b
+
+fn main() -> Int
+    let y:Int = 3
+    p = P(1)
+    f(p.x, y) + 3

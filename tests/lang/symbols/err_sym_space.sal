@@ -1,0 +1,5 @@
+# error: E_PARSE
+# A symbol needs its name glued to the colon: `: a` is a stray colon.
+fn main() -> Int
+    x = : a
+    0

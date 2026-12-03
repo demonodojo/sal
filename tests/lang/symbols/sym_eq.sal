@@ -1,0 +1,16 @@
+# exit: 7
+# xfail: subplan 19 (símbolos), fase 1: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# `:a == :a` (1), `:a != :b` (2) and `:a == :"a"` (4) hold; `:a == :b` (8) does not.
+fn main() -> Int
+    a = :a
+    n = 0
+    if a == :a
+        n = n + 1
+    if a != :b
+        n = n + 2
+    if a == :"a"
+        n = n + 4
+    if a == :b
+        n = n + 8
+    n

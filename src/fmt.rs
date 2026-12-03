@@ -604,12 +604,12 @@ fn format_stmt(st: &Stmt, indent: usize) -> String {
             if *stack {
                 s.push_str("@stack ");
             }
+            // `let x = e` is a new binding that shadows (SPEC «Bloque»), and `x = e` assigns:
+            // the keyword is kept even without a type.
             s.push_str(&if let Some(t) = ty {
                 format!("let {name}: {} = ", format_type(t))
-            } else if *frozen || *stack {
-                format!("let {name} = ")
             } else {
-                format!("{name} = ")
+                format!("let {name} = ")
             });
             s.push_str(&format_expr(init, indent));
             s

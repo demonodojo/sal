@@ -1,0 +1,8 @@
+# error: E_TYPE
+# xfail: subplan 19 (símbolos), fase 1: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# A Symbol is not interpolated as a String: `f"#{s}"` needs `s.to_str()`.
+fn main() -> Int ! io, alloc
+    s = :a
+    print_str(f"#{s}")
+    0

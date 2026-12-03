@@ -1,0 +1,14 @@
+# exit: 2
+# xfail: subplan 19 (símbolos), fase 2: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# A symbol literal is a constant expression: `ROJO` is `:rojo` in every function.
+ROJO = :rojo
+
+fn es_rojo(s: Symbol) -> Int
+    if s == ROJO
+        1
+    else
+        0
+
+fn main() -> Int
+    es_rojo(:rojo) + es_rojo(ROJO) + es_rojo(:verde)

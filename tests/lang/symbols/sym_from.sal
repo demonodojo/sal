@@ -1,0 +1,21 @@
+# exit: 3
+# xfail: subplan 19 (símbolos), fase 2: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# `Symbol.from` finds a symbol the program writes (`ok` → `Some(:ok)`: 1) and gives None
+# for a name no module writes as a symbol (`nadie`: 2).
+enum Option[T]
+    None
+    Some(T)
+
+fn is_ok(o: Option[Symbol]) -> Int
+    match o
+        Some(s) => s == :ok
+        None => 0
+
+fn is_none(o: Option[Symbol]) -> Int
+    match o
+        Some(s) => 0
+        None => 2
+
+fn main() -> Int ! alloc
+    is_ok(Symbol.from(&d"ok")) + is_none(Symbol.from(&d"nadie"))

@@ -1,0 +1,22 @@
+# exit: 3
+# xfail: subplan 19 (símbolos), fase 2: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# One symbol is one value in every module: `:listo` built in mods/sym_defs.sal equals the
+# literal here (1), and `Symbol.from` finds `importado`, which only the imported module
+# writes (2).
+import "mods/sym_defs.sal"
+
+enum Option[T]
+    None
+    Some(T)
+
+fn found(o: Option[Symbol]) -> Int
+    match o
+        Some(s) => s == solo_aqui()
+        None => 0
+
+fn main() -> Int ! alloc
+    listo = 0
+    if estado() == :listo
+        listo = 1
+    listo + 2 * found(Symbol.from(&d"importado"))

@@ -1,0 +1,21 @@
+# exit: 23
+# xfail: subplan 19 (símbolos), fase 2: el arranque aún lee `:nombre` como E_PARSE
+# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
+# A Dict[Symbol, String] keyed by symbols: two puts, a re-put that replaces the value, a get
+# by an equal literal and `keys` as a List[Symbol]. len("localhost") + 2 keys * 7 = 9 + 14.
+enum Option[T]
+    None
+    Some(T)
+
+fn host_len(o: Option[String]) -> Int
+    match o
+        Some(s) => s.len()
+        None => 0
+
+fn main() -> Int ! alloc
+    d = Dict.new[Symbol, String]()
+    d.put(:host, d"example")
+    d.put(:port, d"80")
+    d.put(:host, d"localhost")
+    ks = d.keys()
+    host_len(d.get(:host)) + ks.len() * 7
