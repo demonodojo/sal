@@ -1567,6 +1567,7 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "list_box_id"
             | "list_get"
             | "list_pop"
+            | "list_reverse"
             | "desc_copy"
             | "dict_get"
             | "dict_has"
@@ -2747,6 +2748,39 @@ fn own_enum_list(name: &str, released: bool, init: &mut Expr, owned: &mut HashMa
     }
 }
 
+/// A list that arrives owned keeps handing out owned elements (`list_pop`, SPEC «Memoria»): one
+/// moved from a local whose elements the pass already tracks (`v = ks`, and the hidden local of
+/// `for x in xs`), the `List[String]` that `d.keys()` / `d.values()` build (the runtime copies
+/// each `String`; other values stay the dict's), and `xs.clone()`, which copies every element:
+/// with the kind its source tracks, or `free` for a `List[String]`.
+fn note_owned_list(name: &str, init: &Expr, owned: &mut HashMap<String, &'static str>) {
+    let string_list = |span: &Span| {
+        let ty = EXPR_TYPES.with(|t| t.borrow().get(&(span.start, span.end)).cloned());
+        match ty {
+            Some(Type::Named { name, args, .. }) if name == "List" && list_string_arg(&args.iter().cloned().map(TypeArg::Type).collect::<Vec<_>>()) => Some("free"),
+            _ => None,
+        }
+    };
+    let kind = match init {
+        Expr::Ident { name: src, .. } => owned.get(src).copied(),
+        Expr::Call { func, span, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_keys" || name == "dict_values") =>
+        {
+            string_list(span)
+        }
+        Expr::Call { func, args, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_clone") => {
+            match args.first() {
+                Some(Expr::Ident { name: src, .. }) if owned.contains_key(src) => owned.get(src).copied(),
+                _ => string_list(span),
+            }
+        }
+        _ => None,
+    };
+    if let Some(k) = kind {
+        owned.insert(name.to_string(), k);
+    }
+}
+
 impl Ctx<'_> {
     /// A local bound once, moved out of this scope (to a struct constructor, a callee that
     /// takes it, or by `return`), and only ever filled with fresh values or owned parameters:
@@ -3899,6 +3933,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 }
                 let mut init = init;
                 own_enum_list(&name, matches!(cand, Some((k, _)) if k == "list_free"), &mut init, &mut cx.owned_elems);
+                note_owned_list(&name, &init, &mut cx.owned_elems);
                 if cand.is_none() && cx.moved_clean_list(&name) {
                     if let Some(o) = own_inline_string_list(&init) {
                         init = o;
@@ -3935,6 +3970,9 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 let mut value = value;
                 if let (Some((n, k, _)), Expr::Ident { .. }) = (&decl, &target) {
                     own_enum_list(n, *k == "list_free", &mut value, &mut cx.owned_elems);
+                }
+                if let Expr::Ident { name: n, .. } = &target {
+                    note_owned_list(n, &value, &mut cx.owned_elems);
                 }
                 if let (None, Expr::Ident { name: n, .. }) = (&decl, &target) {
                     if cx.moved_clean_list(n) {

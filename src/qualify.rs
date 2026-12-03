@@ -766,10 +766,16 @@ fn qualify_stmt(st: &mut Stmt, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnosti
 }
 
 /// A bare call to a fn of another module must be visible from this one: defined here or
-/// flat-imported (transitively). Otherwise it is `E_TYPE` at the call.
+/// flat-imported (transitively). Otherwise it is `E_TYPE` at the call. A builtin (`list_len`,
+/// which the `for` rewrite also writes) is always visible: the prelude's wrappers of the same
+/// name do not hide it.
 fn check_call_visible(name: &str, span: Span, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnostic>> {
     let scope = ctx.scope;
-    if scope.known.contains(name) && !scope.visible.contains(name) && !scope.bound.contains(name) {
+    if scope.known.contains(name)
+        && !scope.visible.contains(name)
+        && !scope.bound.contains(name)
+        && !crate::infer::is_runtime_builtin(name)
+    {
         return Err(vec![Diagnostic::new(
             ErrorCode::EType,
             format!("unknown function `{name}`: it is defined in a module this one does not import"),

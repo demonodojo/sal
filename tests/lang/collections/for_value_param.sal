@@ -1,0 +1,23 @@
+# exit: 11
+# A parameter `List[T]` is owned by the callee: `for x in xs` consumes it there. A parameter
+# `&List[T]` is walked by reference.
+fn longest(xs: List[String]) -> Int ! alloc
+    best = 0
+    for s in xs
+        if s.len() > best
+            best = s.len()
+    best
+
+fn total(xs: &List[String]) -> Int
+    t = 0
+    for s in xs
+        t = t + s.len()
+    t
+
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("ab")
+    xs.push("cdef")
+    t = total(&xs)
+    xs.push("g")
+    t + longest(xs) + 1

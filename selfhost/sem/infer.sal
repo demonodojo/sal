@@ -46,6 +46,9 @@ struct IC
     # Constructions of a generic struct (`Box(d"a", 2)`), recorded like `gcalls`.
     gctors: List[String]
     typevars: List[String]
+    # Each `for x in xs` still unresolved (`__forN_v`), as "fn\tlocal\ttype": `for_resolve`
+    # (`for_loops.sal`) rewrites the loop by it.
+    fors: List[String]
 
 fn ic_new(tp: &TProgram) -> IC ! alloc
     ic_build(tp, 0, 0)
@@ -75,7 +78,7 @@ fn ic_build_vals(tp: &TProgram, nres: Int, rec: Int, vals: List[CVal]) -> IC ! a
     infer_names_enums(&mut names, &mut arity, &mut vtab, &mut tnames, &tp.enums, 0, (&tp.enums).len())
     infer_type_names_structs(&mut tnames, &tp.structs, 0, (&tp.structs).len())
     imports = (&tp.imports).len()
-    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str())
+    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[String]())
 
 fn ic_cell_str() -> List[String] ! alloc
     xs = List.new[String]()
@@ -1234,7 +1237,7 @@ fn infer_t_dict_new(targs: &String) -> String ! alloc
         "Dict[String, Int]"
 
 fn infer_t_is_list(name: &String) -> Int ! alloc
-    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_set") + name.eq("list_pop") > 0
+    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_set") + name.eq("list_pop") + name.eq("list_reverse") > 0
         1
     else
         0
@@ -1298,6 +1301,9 @@ fn infer_t_list(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
 fn infer_t_list_op(c: &mut IC, name: &String, tys: &List[String], xs: &String, elem: &String) -> String ! alloc
     if name.eq("list_len") == 1
         "Int"
+    elsif name.eq("list_reverse") == 1
+        # Internal: the `for x in xs` that consumes `xs` (`for_resolve`).
+        "Unit"
     elsif name.eq("list_push") == 1
         _a = infer_t_elem_ok(c, tys, 1, elem)
         xs.dup()
@@ -1519,22 +1525,33 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
 
 # The iterable of a `for` (`for_loops.sal`, a `__for` local): only a `&List[T]` is walked.
 # Mirror of the `list_len` case of `src/infer.rs`.
-fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int ! alloc
-    hidden = if args.len() == 1
+# The local `list_len` reads, when it is its only argument ("" otherwise). A typed fn: a local
+# bound from a `match` has no type for stage1, and stage2's C would call `sal_name.len`.
+fn infer_len_arg_name(args: &List[Expr]) -> String ! alloc
+    if args.len() == 1
         match args.get(0)
-            XIdent(n) => n.index_of("__for") == 0
-            _ => 0
+            XIdent(n) => n.dup()
+            _ => ""
     else
-        0
+        ""
+
+fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int ! alloc
+    name = infer_len_arg_name(args)
+    hidden = name.index_of("__for") == 0
     t = infer_no_spaces(&infer_t_arg(tys, 0))
     inner = ty_deref(&t)
     is_list = inner.index_of("List[") == 0
-    if hidden == 0 || inner.eq("Unknown") == 1
+    if hidden && name.slice(name.len() - 2, name.len()).eq("_v") == 1
+        # `for x in xs` before `for_resolve`: its type decides the loop.
+        c.fors.push(c.cur.get(0) + "\t" + name + "\t" + t)
+        0
+    elsif hidden == 0 || inner.eq("Unknown") == 1
+        0
+    elsif name.slice(name.len() - 4, name.len()).eq("_own") == 1
+        # The list `for_resolve` moved into `__forN_own`: owned.
         0
     elsif is_list && ty_is_mut_ref(&t) == 1
         ic_fail(c, &"`for` does not walk a `&mut List[T]`: walk the indices with `for i in 0..xs.len()`")
-    elsif is_list && t.char(0) != 38
-        ic_fail(c, &"`for x in xs` with an owned `List` (by value) is not supported yet: write `for x in &xs`")
     elsif is_list
         0
     else
@@ -3120,6 +3137,9 @@ fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Res ! alloc
         checked
     else
         infer_program_go(&mut c, 0, (&tp.fns).len())
+    # A `__forN_v` here: some path did not call `for_resolve`.
+    if result_is_err(&r) == 0 && c.fors.len() > 0
+        r = result_err_str(&("E_INTERNAL: `for` by value was not resolved (" + c.fors.get(0) + ")"))
     ic_free(&c)
     r
 

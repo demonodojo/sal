@@ -114,6 +114,9 @@ struct DC
     # Struct values the fn owns (`owned_struct_locals`): name -> handle of the struct's name. A
     # field moved out of one is released by its new owner (`moved_field_kind`).
     pst: NM
+    # Locals bound to `dict_new[K, V]`: bit 1 when `K` is `String`, bit 2 when `V` is
+    # (`dr_keys_kind`).
+    sdicts: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -139,7 +142,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     _h = list_push(&mut cells, 0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst)
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -3390,6 +3393,7 @@ fn dr_discard_free(name: &String, k: Int, sd: Int) -> TStmt ! alloc
 fn dr_xform_bind(c: &mut DC, st: &mut TStmt, out: &mut List[TStmt]) -> Int ! alloc
     if dx_is_call_named(&st.expr, &"list_pop") == 1
         nm_put(&mut c.popped, &st.name, 1)
+    dr_note_owned_list(c, &st.name, &st.expr)
     ordinary = dr_bind_candidate(c, st)
     cand = if ordinary == 0
         dr_branch_struct_kind(c, &st.name, &st.ty, &st.expr)
@@ -3399,6 +3403,115 @@ fn dr_xform_bind(c: &mut DC, st: &mut TStmt, out: &mut List[TStmt]) -> Int ! all
         dr_rebind(c, st, out)
     else
         dr_xform_bind_new(c, st, cand, out)
+
+# A list that arrives owned keeps handing out owned elements (`list_pop`, SPEC «Memoria»): one
+# moved from a local whose elements the pass already tracks (`v = ks`, and the hidden local of
+# `for x in xs`), the `List[String]` that `d.keys()` / `d.values()` build (the runtime copies
+# each `String`; other values stay the dict's), and `xs.clone()`, which copies every element: with
+# the kind its source tracks, or `free` for a `List[String]` parameter. `note_owned_list` in
+# src/drops.rs. Also remembers which dicts have `String` keys or values.
+fn dr_note_owned_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
+    k = match e
+        XIdent(src) => nm_get(&c.owned_enums, &src)
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("list_clone") == 1 && args.len() == 1
+                dr_clone_kind(c, &args.get(0))
+            else
+                dr_keys_kind(c, &callee, &args)
+        _ => 0
+    d = match e
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("dict_new") == 1
+                dr_dict_str_bits(&targs)
+            else
+                0
+        _ => 0
+    if d > 0
+        nm_put(&mut c.sdicts, name, d)
+    # A struct element (kind 8) is released under the list's element descriptor (`lists`).
+    sd = match e
+        XIdent(src) => nm_get(&c.lists, &src)
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("list_clone") == 1 && args.len() == 1
+                nm_get(&c.lists, &dr_ref_root(args.get(0)))
+            else
+                0
+        _ => 0
+    if k > 0 && sd != 0
+        nm_put(&mut c.lists, name, sd)
+    if k > 0
+        nm_put(&mut c.owned_enums, name, k)
+    else
+        0
+
+# What `list_clone(xs)` hands out: the kind `xs` tracks, or 1 (`free`) for a `List[String]`
+# parameter.
+fn dr_clone_kind(c: &DC, a: &Expr) -> Int ! alloc
+    root = dr_ref_root(a)
+    k = nm_get(&c.owned_enums, &root)
+    if k == 0
+        k = dr_string_list_ty(&dr_param_ty(&c.ps, &root, 0, c.ps.len()))
+    k
+
+# 1 when the type text is `List[String]`, behind any `&` / `&mut` (the parser spaces it:
+# `&List [String ]`).
+fn dr_string_list_ty(ty: &String) -> Int ! alloc
+    t = trim_type_piece(&ty_deref(ty))
+    open = ty_find_open(&t, 0)
+    if ty_base(&t).eq("List") == 0 || open < 0 || t.char(t.len() - 1) != 93
+        0
+    else
+        dx_list_string(&t.slice(open + 1, t.len() - 1))
+
+# 1 (`free`) when `d.keys()` / `d.values()` builds a `List[String]`.
+fn dr_keys_kind(c: &DC, callee: &String, args: &List[Expr]) -> Int ! alloc
+    bit = if callee.eq("dict_keys") == 1
+        1
+    elsif callee.eq("dict_values") == 1
+        2
+    else
+        0
+    if bit == 0 || args.len() == 0
+        0
+    else
+        root = dr_ref_root(args.get(0))
+        bits = nm_get(&c.sdicts, &root)
+        if bits == 0
+            bits = dr_param_dict_bits(c, &root)
+        if (bits / bit) % 2 == 1
+            1
+        else
+            0
+
+# The `String` bits (`sdicts`) of a parameter `&Dict[K, V]` / `Dict[K, V]` named `name`.
+fn dr_param_dict_bits(c: &DC, name: &String) -> Int ! alloc
+    bits = 0
+    i = 0
+    while i < c.ps.len()
+        p = c.ps.get(i)
+        # The parser spaces the text: `&Dict [String , Int ]`.
+        ty = trim_type_piece(&ty_deref(&p.ty))
+        open = ty_find_open(&ty, 0)
+        if p.name.eq(name) == 1 && ty_base(&ty).eq("Dict") == 1 && open > 0 && ty.char(ty.len() - 1) == 93
+            bits = dr_dict_str_bits(&ty.slice(open + 1, ty.len() - 1))
+        i = i + 1
+    bits
+
+fn dr_dict_str_bits(targs: &String) -> Int ! alloc
+    at = dx_find_comma(targs, 0)
+    if at < 0
+        0
+    else
+        key = trim_spaces(targs.slice(0, at))
+        k = if key.eq("String") == 1
+            1
+        else
+            0
+        v = if dr_dict_val(targs).eq("String") == 1
+            2
+        else
+            0
+        k + v
 
 # A struct moved by a branch is released by its per-type glue on the other paths.
 # Kinds above 10 are handles of the glue symbol; the existing numbered runtime kinds stay closed.
@@ -4991,6 +5104,8 @@ fn dr_borrows(name: &String) -> Int ! alloc
     elsif str_eq(name, "desc_copy") == 1
         1
     elsif str_eq(name, "list_pop") == 1
+        1
+    elsif name.eq("list_reverse") == 1
         1
     elsif str_eq(name, "dict_get") == 1
         1

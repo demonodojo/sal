@@ -53,6 +53,9 @@ pub struct TypeEnv {
     pub current_fn: std::cell::RefCell<String>,
     /// Constructions of a generic struct (`Box(d"a", 2)`), keyed like `generic_calls`.
     pub generic_ctors: std::cell::RefCell<crate::specialize::GenericCalls>,
+    /// The iterable of each `for x in xs` still unresolved (`__forN_v`): (fn, local) → its type.
+    /// `for_loops::resolve_by_value` rewrites the loop by it.
+    pub for_iterables: std::cell::RefCell<HashMap<(String, String), Type>>,
 }
 
 impl TypeEnv {
@@ -84,6 +87,7 @@ impl Default for TypeEnv {
             generic_calls: Default::default(),
             current_fn: Default::default(),
             generic_ctors: Default::default(),
+            for_iterables: Default::default(),
         }
     }
 }
@@ -92,7 +96,9 @@ impl Default for TypeEnv {
 pub fn infer_program(prog: &Program) -> DiagResult<InferOutput> {
     let mut types = type_env_of_program(prog);
     types.consts = crate::consteval::eval_consts(prog, &HashMap::new())?;
-    infer_program_with_env(prog, &types)
+    let out = infer_program_with_env(prog, &types)?;
+    crate::for_loops::unresolved(&types)?;
+    Ok(out)
 }
 
 /// The type environment of one program on its own (no imports).
@@ -2571,11 +2577,22 @@ fn infer_call(
         }
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "list_push" => infer_list_push(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
+        // The element of a `for x in xs` not yet resolved: an owned `List` hands it out by value,
+        // as the `list_pop` that `for_loops::resolve_by_value` puts there.
+        "list_get"
+            if matches!(args.first(), Some(Expr::Ident { name, .. })
+                if name.starts_with("__for") && name.ends_with("_v")
+                    && matches!(env.get(name), Some(Type::Named { name, .. }) if name == "List")) =>
+        {
+            infer_list_pop(&args[..1], env, ctx, types, entries, span)
+        }
         "list_get" => infer_list_get(args, env, ctx, types, entries, span, false),
         "list_get_mut" => infer_list_get(args, env, ctx, types, entries, span, true),
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "list_set" => infer_list_set(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "list_pop" => infer_list_pop(args, env, ctx, types, entries, span),
+        // Internal: the `for x in xs` that consumes `xs` (`for_loops::resolve_owned`).
+        "list_reverse" => infer_list_pop(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_has" => infer_dict_has(args, env, ctx, types, entries, span),
         "dict_len" | "dict_remove" | "dict_keys" | "dict_values" => {
             infer_dict_extra(name, args, env, ctx, types, entries, span)
@@ -2583,17 +2600,24 @@ fn infer_call(
         "list_len" => {
             if let Some(a) = args.first() {
                 let t = check_expr(a, env, ctx, types, entries)?;
-                // The iterable of a `for` (`for_loops.rs`): only a `List` is walked.
-                if matches!(a, Expr::Ident { name, .. } if name.starts_with("__for")) {
+                let hidden = match a {
+                    Expr::Ident { name, .. } if name.starts_with("__for") => Some(name.as_str()),
+                    _ => None,
+                };
+                // `for x in xs` before `for_loops::resolve_by_value`: its type decides the loop.
+                if let Some(v) = hidden.filter(|n| n.ends_with("_v")) {
+                    let f = types.current_fn.borrow().clone();
+                    types.for_iterables.borrow_mut().insert((f, v.to_string()), t);
+                    return Ok(Type::Named { name: "Int".into(), args: vec![], span });
+                }
+                // The iterable of a `for` (`for_loops.rs`): only a `List` is walked; the one
+                // `resolve_by_value` moved into `__forN_own` is owned.
+                if hidden.is_some_and(|n| !n.ends_with("_own")) {
                     let is_list = |t: &Type| matches!(t, Type::Named { name, .. } if name == "List");
                     let msg = match &t {
                         Type::Ref { mutable: false, inner, .. } if is_list(inner) => None,
                         Type::Ref { mutable: true, inner, .. } if is_list(inner) => Some(
                             "`for` does not walk a `&mut List[T]`: walk the indices with `for i in 0..xs.len()`"
-                                .to_string(),
-                        ),
-                        t if is_list(t) => Some(
-                            "`for x in xs` with an owned `List` (by value) is not supported yet: write `for x in &xs`"
                                 .to_string(),
                         ),
                         t => Some(format!(
@@ -3040,7 +3064,7 @@ fn infer_call(
 
 /// A call to an undeclared name is only valid when the runtime provides
 /// `sal_<name>`; anything else is a typo or a missing import.
-fn is_runtime_builtin(name: &str) -> bool {
+pub(crate) fn is_runtime_builtin(name: &str) -> bool {
     use std::collections::HashSet;
     use std::sync::OnceLock;
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();

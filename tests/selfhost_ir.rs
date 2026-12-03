@@ -1622,7 +1622,9 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/enums/enum_owns_flat_struct_payload.sal",
     "tests/lang/structs/struct_enum_payload.sal",
     // `for` (`for_loops.rs` / `for_loops.sal`): ranges, `&xs`, a temporary iterable, `break`,
-    // `return`, and the loop variable that shadows an outer name; a `let` that shadows in a loop.
+    // `return`, and the loop variable that shadows an outer name; a `let` that shadows in a loop;
+    // by value (`for_resolve`: an owned `List` moved, reversed and popped) and the elements that a
+    // moved list or `d.keys()` hands out.
     "tests/lang/control_flow/for_range_sum.sal",
     "tests/lang/control_flow/for_range_bounds_once.sal",
     "tests/lang/control_flow/for_range_end_fixed.sal",
@@ -1633,6 +1635,15 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/collections/for_ref_list.sal",
     "tests/lang/collections/for_ref_temp.sal",
     "tests/lang/collections/for_ref_break_strings.sal",
+    "tests/lang/collections/for_value_strings.sal",
+    "tests/lang/collections/for_value_ints.sal",
+    "tests/lang/collections/for_value_break.sal",
+    "tests/lang/collections/for_value_keys.sal",
+    "tests/lang/collections/for_value_param.sal",
+    "tests/lang/collections/for_value_clone.sal",
+    "tests/lang/collections/for_value_dict_param.sal",
+    "tests/lang/drops/drop_pop_moved_list.sal",
+    "tests/lang/drops/drop_pop_dict_keys.sal",
 ];
 
 #[test]

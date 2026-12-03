@@ -1,0 +1,11 @@
+# exit: 21
+# A `List[String]` moved to another local still owns its strings: what `pop` hands out from it
+# is the local's own and is released at the end of its scope.
+fn main() -> Int ! alloc
+    ks = List.new[String]()
+    ks.push(d"a")
+    ks.push(d"bc")
+    v = ks
+    a = v.pop()
+    b = v.pop()
+    a.len() * 10 + b.len()

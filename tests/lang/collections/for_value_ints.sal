@@ -1,0 +1,20 @@
+# exit: 42
+# `Int`s and flat structs by value: each element is the loop variable's own.
+struct P
+    a: Int
+    b: Int
+
+fn main() -> Int ! alloc
+    ns = List.new[Int]()
+    ns.push(1)
+    ns.push(2)
+    ns.push(3)
+    t = 0
+    for n in ns
+        t = t * 10 + n
+    ps = List.new[P]()
+    ps.push(P(10, 1))
+    ps.push(P(20, 2))
+    for p in ps
+        t = t - p.a * p.b
+    t - 31

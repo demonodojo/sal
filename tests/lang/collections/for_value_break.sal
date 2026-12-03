@@ -1,0 +1,46 @@
+# exit: 7
+# A `break` or a `return` leaves elements in the list: they go with it (strings, a struct with
+# a `String` field and an enum with a payload).
+struct Named
+    id: Int
+    name: String
+
+enum Shape
+    Dot
+    Line(String)
+
+fn first_long(xs: List[String]) -> Int ! alloc
+    for s in xs
+        if s.len() > 1
+            return s.len()
+    0
+
+fn main() -> Int ! alloc
+    ws = List.new[String]()
+    ws.push("a")
+    ws.push("bb")
+    ws.push("ccc")
+    k = 0
+    for w in ws
+        k = k + w.len()
+        if k > 2
+            break
+    ns = List.new[Named]()
+    ns.push(Named(1, "x"))
+    ns.push(Named(2, "yy"))
+    ns.push(Named(3, "zzz"))
+    for n in ns
+        if n.id == 1
+            break
+    shapes = List.new[Shape]()
+    shapes.push(Line("u"))
+    shapes.push(Dot)
+    shapes.push(Line("vv"))
+    for sh in shapes
+        k = k + 1
+        break
+    ls = List.new[String]()
+    ls.push("p")
+    ls.push("qq")
+    ls.push("rrr")
+    k + first_long(ls) + 1

@@ -3359,7 +3359,7 @@ fn merge_if_carries(
 /// does not carry it out (SPEC «Bloque»: `let` shadows until the end of its block).
 fn collect_assigned_block(body: &Block, names: &mut HashSet<String>) {
     let mut shadowed: HashSet<String> = HashSet::new();
-    let mut add = |local: HashSet<String>, shadowed: &HashSet<String>, names: &mut HashSet<String>| {
+    let add = |local: HashSet<String>, shadowed: &HashSet<String>, names: &mut HashSet<String>| {
         names.extend(local.into_iter().filter(|n| !shadowed.contains(n)));
     };
     for st in &body.stmts {
@@ -4454,7 +4454,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     }
     if matches!(
         fname,
-        "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "dict_new"
+        "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
             | "dict_put" | "dict_get" | "dict_has" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
@@ -4601,6 +4601,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "list_set"
             | "list_pop"
             | "list_pop_drop"
+            | "list_reverse"
             | "clang"
             | "clang_obj"
             | "link_objs"

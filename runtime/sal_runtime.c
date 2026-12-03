@@ -3401,6 +3401,36 @@ int64_t sal_list_pop(void *vp) {
     return l->vec.data[--l->vec.len];
 }
 
+/* Reverses the elements in place (the `for x in xs` that consumes `xs` then takes them with
+ * `sal_list_pop`, in order): a flat struct swaps its `stride` slots, a byte list its bytes. Nothing
+ * is copied out or released, and the list keeps its owner. */
+int64_t sal_list_reverse(void *vp) {
+    SalList *l = (SalList *)vp;
+    if (!l || l->count < 2) {
+        return 0;
+    }
+    size_t n = l->count;
+    if (sal_list_bytes(l)) {
+        uint8_t *b = sal_list_b(l);
+        for (size_t i = 0, j = n - 1; i < j; i++, j--) {
+            uint8_t t = b[i];
+            b[i] = b[j];
+            b[j] = t;
+        }
+        return 0;
+    }
+    size_t w = l->flat ? (size_t)l->stride : 1;
+    int64_t *d = l->vec.data;
+    for (size_t i = 0, j = n - 1; i < j; i++, j--) {
+        for (size_t k = 0; k < w; k++) {
+            int64_t t = d[i * w + k];
+            d[i * w + k] = d[j * w + k];
+            d[j * w + k] = t;
+        }
+    }
+    return 0;
+}
+
 /* `xs.pop()` whose value a statement discards: the element is released the way `sal_list_free`
  * would release it (only by a list that owns its elements), and nothing is handed out. */
 int64_t sal_list_pop_drop(void *vp) {

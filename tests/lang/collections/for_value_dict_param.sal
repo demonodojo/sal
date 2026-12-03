@@ -1,0 +1,14 @@
+# exit: 5
+# `d.keys()` of a `&Dict[String, Int]` parameter: the list copies each key, and each key is `k`'s
+# own.
+fn key_len(d: &Dict[String, Int]) -> Int ! alloc
+    n = 0
+    for k in d.keys()
+        n = n + k.len()
+    n
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    d.put("ab", 1)
+    d.put("cde", 2)
+    key_len(&d)

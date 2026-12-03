@@ -1,0 +1,8 @@
+# exit: 2
+# `d.keys()` is a new `List[String]` with copies of the keys: a popped key is the local's own.
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    d.put("ab", 1)
+    ks = d.keys()
+    k = ks.pop()
+    k.len()

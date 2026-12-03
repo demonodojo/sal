@@ -2476,9 +2476,9 @@ fn parse_program_resolve_methods(tp: TProgram, errs: &mut List[String], ndots: I
     elsif ndots > 0
         prepared = prepare_methods(tp, ndots, errs)
         specialized = monomorphize_all(specialize_lambdas(&prepared, errs), errs)
-        methods_resolve_fresh(specialized)
+        for_resolve(methods_resolve_fresh(specialized))
     else
-        monomorphize_all(specialize_lambdas(&tp, errs), errs)
+        for_resolve(monomorphize_all(specialize_lambdas(&tp, errs), errs))
 
 fn parse_program_raw(src: &String, errs: &mut List[String], flags: &mut List[Int]) -> TProgram ! alloc
     # Bind the lexer result: `parser_new(&lex(src))` would leak the temporary `Toks`

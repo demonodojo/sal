@@ -146,6 +146,7 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
     prepare_graph_protocols(&mut graph)?;
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph)?;
+    resolve_graph_for(&mut graph)?;
     Ok(graph)
 }
 
@@ -277,6 +278,18 @@ fn monomorphize_graph_structs(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnos
     }
     let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
     crate::specialize::sweep_generic_structs(&mut progs);
+    Ok(())
+}
+
+/// `for x in xs` by the type of `xs` (`for_loops::resolve_by_value`), once each module has its
+/// final types.
+fn resolve_graph_for(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
+    for i in 0..graph.order.len() {
+        let env = type_env_for_module(&graph.order[i], graph)?;
+        let mut prog = graph.order[i].program.clone();
+        crate::for_loops::resolve_by_value(&mut prog, &env);
+        graph.order[i].program = prog;
+    }
     Ok(())
 }
 
@@ -911,7 +924,9 @@ pub fn infer_module(
 ) -> DiagResult<crate::infer::InferOutput> {
     let mut env = type_env_for_module(module, graph)?;
     env.target = target;
-    crate::infer::infer_program_with_env(&module.program, &env)
+    let out = crate::infer::infer_program_with_env(&module.program, &env)?;
+    crate::for_loops::unresolved(&env)?;
+    Ok(out)
 }
 
 /// Parameter types of every fn of the graph, by final name (the borrow checker reads them to

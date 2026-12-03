@@ -735,6 +735,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_list_set(ptr, i64, i64)\n");
     s.push_str("declare i64 @sal_list_pop(ptr)\n");
     s.push_str("declare i64 @sal_list_pop_drop(ptr)\n");
+    s.push_str("declare i64 @sal_list_reverse(ptr)\n");
     s.push_str("declare i64 @sal_any_box(i64, i64, i64)\n");
     s.push_str("declare void @sal_any_free(i64)\n");
     s.push_str("declare void @sal_any_free_shell(i64)\n");
@@ -4645,7 +4646,7 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  call ptr @sal_list_set(ptr {a}, i64 {b}, i64 {c})\n"));
             }
         }
-        "sal_list_pop" | "sal_list_pop_drop" => {
+        "sal_list_pop" | "sal_list_pop_drop" | "sal_list_reverse" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a})\n"));

@@ -1,0 +1,11 @@
+# exit: 121
+# Each `String` moves out of `xs` into `s`, and from `s` into `out`: in order, none left behind.
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("a")
+    xs.push("bb")
+    xs.push("ccc")
+    out = List.new[String]()
+    for s in xs
+        out.push(s)
+    out.get(0).len() * 100 + out.get(1).len() * 10 + out.get(2).len() - 2

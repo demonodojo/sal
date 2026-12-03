@@ -1209,6 +1209,8 @@ fn ar_mut_builtin(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "list_pop") == 1
         1
+    elsif name.eq("list_reverse") == 1
+        1
     elsif str_eq(name, "dict_put") == 1
         1
     elsif str_eq(name, "dict_remove") == 1

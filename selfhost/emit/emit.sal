@@ -56,6 +56,7 @@ fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &
                         mono
                     else
                         _m2 = methods_resolve_graph(order)
+                        for_resolve_graph(order)
                         mono
 
 fn emit_ir_from_prog(tp: &mut TProgram) -> String ! alloc

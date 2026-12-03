@@ -531,6 +531,8 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
         tt_list_elem(&texpr_type(env, &args.get(0)))
     elsif name.eq("list_pop") == 1
         tt_list_elem(&texpr_type(env, &args.get(0)))
+    elsif name.eq("list_reverse") == 1
+        "Unit"
     elsif name.eq("dict_new") == 1
         if targs.len() == 0
             ""

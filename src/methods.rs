@@ -263,7 +263,9 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
             env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
             Some(env)
         })?;
-        return crate::specialize::monomorphize_structs_program(prog);
+        crate::specialize::monomorphize_structs_program(prog)?;
+        crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
+        return Ok(());
     }
     desugar_method_defs(prog)?;
     if crate::protocols::has_protocols(prog) {
@@ -281,7 +283,9 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
         Some(env)
     })?;
-    crate::specialize::monomorphize_structs_program(prog)
+    crate::specialize::monomorphize_structs_program(prog)?;
+    crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
+    Ok(())
 }
 
 /// Call span → (`T__m`, whether it was a static call `T.m(…)`).

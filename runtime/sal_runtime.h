@@ -168,6 +168,7 @@ int64_t sal_vec_len(void *v);
 void sal_vec_free(void *v);
 void *sal_list_set(void *vp, int64_t i, int64_t x);
 int64_t sal_list_pop(void *vp);
+int64_t sal_list_reverse(void *vp);
 int64_t sal_list_pop_drop(void *vp);
 int64_t sal_dict_has(void *dp, const char *key);
 int64_t sal_dict_len(void *dp);

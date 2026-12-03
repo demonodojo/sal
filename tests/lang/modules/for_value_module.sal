@@ -1,0 +1,14 @@
+# exit: 233
+# `for` by value and by `&` in a module without the prelude, called from one that imports it: the
+# `list_len` the rewrite writes is the builtin, not the prelude's wrapper.
+import "mods/for_lists.sal"
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("ab")
+    xs.push("c")
+    k = 0
+    for w in xs.clone()
+        k = k + w.len()
+    k * 10 + count(&xs) * 100 + total(xs)

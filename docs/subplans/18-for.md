@@ -21,11 +21,11 @@ Objetivo: recorrer un rango de enteros o los elementos de una `List` sin escribi
 - **Tipo del iterable.** El desugar no sabe tipos, así que la longitud la pide `list_len(__forN_xs)`, y `infer` reconoce el local oculto: solo acepta `&List[T]`. Con cualquier otro tipo da `E_TYPE` con un mensaje de `for` (``for` walks a range (`a..b`) or a `&List[T]`; found `&Dict[Int, Int]` ``) en la línea del iterable, en vez del error de un `len` o un `get` generados. Así un `Dict[Int, V]` no se recorre por error con `get(i)`. `String` y `Bytes` tampoco son iterables aquí.
 - **Préstamo durante el bucle.** `for x in &xs` deja vivo un `&xs` en un local oculto que la condición lee en cada vuelta. Por eso `xs.push(v)`, `xs.set(i, v)` o mover `xs` en el cuerpo son `E_BORROW`, como en Rust (fase 0).
 - **Por valor.**
-  - Con `T` `Copy` (`Int`, `Float`, `Bool`, struct de stack), `x` es `xs.get(i)`.
-  - Con `T` con dueño (`String`, struct con glue, enum, `List`…), `x` sale de la lista con un builtin interno, `list_take(&mut xs, i)`, que entrega el elemento y deja el hueco vacío.
-  - La lista oculta se suelta al acabar el bucle. Su glue suelta los elementos que un `break` o un `return` dejaron sin visitar y pasa por los huecos vacíos sin soltarlos.
-  - `x` se suelta al final de cada vuelta si el cuerpo no lo movió (drops ya lo hace con un local de `let`).
-- **Nombres ocultos.** El desugar usa `__forN` (índice), `__forN_xs` (el iterable o su préstamo) y `__forN_end` (el final de un rango), con `N` por función, como `__brkN`. Un diagnóstico que nombre uno de ellos es un fallo del desugar.
+  - La lista se mueve a un local oculto, `__forN_own`, se le da la vuelta en su sitio con un builtin interno (`list_reverse`, sin reservar memoria) y cada vuelta saca un elemento con `list_pop`, que lo entrega y deja la lista sin él. Sale en el orden original. No hay huecos vacíos: la glue de lista no cambia.
+  - La lista oculta se suelta al acabar el bucle, con los elementos que un `break` o un `return` dejaron sin visitar.
+  - `x` es dueño de lo que `pop` le da y se suelta al final de cada vuelta si el cuerpo no lo movió (drops ya lo hace con un local de `let`). Con `T` `Copy` es lo mismo: `pop` copia.
+  - Antes de inferir no se sabe si `xs` es una `List` propia o un `&List[T]` (un parámetro, que se recorre prestado), así que la forma se decide después, por tipo (ver «Desugar»).
+- **Nombres ocultos.** El desugar usa `__forN` (índice), `__forN_xs` (el iterable o su préstamo), `__forN_v` (el iterable de `for x in xs` mientras no se sabe su tipo), `__forN_own` (la lista que consume) y `__forN_end` (el final de un rango), con `N` por función, como `__brkN`. Un diagnóstico que nombre uno de ellos es un fallo del desugar.
 - **`for` y `in` son contextuales.** `for` solo forma un bucle al inicio de una línea de bloque, seguido de `IDENT` y de `in`; en cualquier otro sitio sigue siendo un nombre. `in` ya es palabra clave (índices de `kernel`, `inline for`). `inline for` no cambia.
 
 ## Gramática
@@ -78,29 +78,27 @@ for x in &xs               if true
                                    cuerpo
 ```
 
-Por valor:
+`for x in xs` sale de `desugar_for` con la forma del préstamo y el local `__forN_v`. Después de monomorfizar (al final de `methods::prepare_program` en un fichero, y de `monomorphize_graph` en un grafo de módulos), `resolve_by_value` infiere el programa (`infer` apunta en `TypeEnv::for_iterables` el tipo de cada `__forN_v` que ve en `list_len`, sin error) y reescribe cada bucle por ese tipo:
 
 ```text
 for x in xs                if true
-    cuerpo                     let __forN_xs = xs           # mueve xs
-                     ==>       let __forN = 0
-                               while __forN < list_len(&__forN_xs)
-                                   let x = list_take(&mut __forN_xs, __forN)   # T Copy: __forN_xs.get(__forN)
+    cuerpo                     let __forN_own = xs              # mueve xs
+                     ==>       list_reverse(__forN_own)
+                               let __forN = 0
+                               while list_len(__forN_own) > 0
+                                   let x = list_pop(__forN_own)
                                    __forN = __forN + 1
                                    cuerpo
 ```
 
-`list_take` o `get` lo elige infer (el desugar emite `list_take`, y con `T` `Copy` infer lo reescribe como `get`), porque antes de inferir no se sabe `T`.
+Con cualquier otro tipo, `__forN_v` pasa a ser `__forN_xs` y valen los errores de la fase 1 (un `&mut List[T]`, un `Dict`…). Un `__forN_v` que llega a la inferencia final es `E_INTERNAL` (un camino que no llamó a `resolve_by_value`).
 
 Orden de pases: `parse` → `expand_interpolation` → `unroll_inline_for` → **`desugar_for`** → `desugar_break` → `desugar_spawn` → `infer_program` … El `for` va antes de `break` para que un `break` en su cuerpo salga del `while` generado. Un `for` en el cuerpo de un `inline for` se reescribe en cada copia. Un `for` en una lambda o en `on` se reescribe igual. Un `return` en su cuerpo sigue las reglas de `while`.
 
 ## Runtime
 
-- `sal_list_take(list, i)`: comprueba el índice (pánico fuera de rango, como `get`) y entrega el elemento.
-  - En una lista de punteros (`String`, enum, struct sin descriptor, `List`, `Dict`) devuelve el puntero y pone `0` en el hueco.
-  - En una lista de structs con descriptor copia los campos a una caja nueva, como `pop`, y pone a cero los del hueco.
-- Glue de lista con huecos vacíos: la de `sal_list_free` y la de cada `drop` de elemento tienen que pasar por un `0` sin tocarlo. Hay que comprobarlo para `String` (`free(NULL)` vale), enum (`sal_enum_free`), struct en caja, struct con descriptor (cada campo con dueño a cero) y lista anidada. Lo que no lo tolere se arregla en `runtime/sal_runtime.c`.
-- Hilos: `list_take` necesita `&mut` y no cambia nada para `Mutex`/`Channel`.
+- `sal_list_reverse(list)`: da la vuelta a los elementos en su sitio (punteros, `i64`, structs planos con su `stride` y `Bytes`), sin reservar. Es interno: solo lo escribe `resolve_by_value`, y los pases lo tratan como `list_pop` (presta `&mut` la lista).
+- `list_pop` ya entregaba el elemento (una caja nueva para un struct con descriptor), así que no hace falta glue con huecos vacíos.
 
 ## Fases
 
@@ -139,9 +137,16 @@ Lexer (`..` y números), parser, `fmt`, `desugar_for`, la SPEC y los tests de ab
 - **`..` suelto.** Es `E_PARSE` en los dos (el selfhost tenía una rama que convertía cualquier token inesperado en `0`).
 - **Paridad.** Los `for_*` válidos y `let_shadow_assign_in_loop.sal` dan la misma IR en las dos cadenas y están en `PARITY_FILES`.
 
-### Fase 2: por valor
+### Fase 2: por valor (hecha, 2026-12-03)
 
-`list_take` (infer, IR, LLVM, C del selfhost, runtime), la glue con huecos vacíos y los tests de memoria. Con esto `for k in d.keys()` recorre las claves de un `Dict`.
+`for x in xs` con una `List` propia, en los dos compiladores: `resolve_by_value` (`src/for_loops.rs`) y `for_resolve` (`selfhost/front/for_loops.sal`), `list_reverse` en el runtime y en cada pase. Con esto `for k in d.keys()` recorre las claves de un `Dict`.
+
+- **Por qué no `list_take`.** Dejar huecos vacíos obligaba a que toda la glue de lista los tolerara. `reverse` + `pop` usa solo lo que ya existía.
+- **Elementos de una lista que llega con dueño.** Drops no soltaba lo que `pop` saca de una lista movida desde otro local (`v = ks`), de `d.keys()` / `d.values()` (las copias de `String` del runtime) ni de `xs.clone()`. Era una fuga anterior que el `for` por valor hacía corriente. `note_owned_list` (`src/drops.rs`) y `dr_note_owned_list` (`selfhost/ir/drops.sal`) le dan a esa lista la clase de elemento de su origen, o `free` si es una `List[String]`. El selfhost no tiene tipos en drops: apunta los `dict_new[K, V]` con `String` y lee el texto del tipo de los parámetros (el parser lo escribe con espacios: `&List [String ]`).
+- **Ids de sentencia en el selfhost.** Las sentencias que crea `desugar_for` tenían id 0, y `drops.sal` asocia los movimientos al id: la lista movida no se soltaba. Ahora llevan ids propios desde 2^51 (los de `parallel` empiezan en 2^50), y el `list_reverse` de `for_resolve` usa el id de su `let` más 2^52.
+- **Préstamo que acaba justo antes del bucle (selfhost).** `bk_widen_one` alargaba también un préstamo cuyo fin exclusivo coincidía con el principio del `while` (`xs.pop()` como sentencia y luego `while`, dentro de un `if`): `E_BORROW` falso. Ahora solo alarga si hay un uso dentro, como `finish` en `src/borrowck.rs`.
+- **`list_len` en un módulo sin preludio (arranque).** El preludio define envoltorios con nombre de builtin (`fn list_len(xs: &List[Int])`), y `qualify` rechazaba la llamada desde un módulo que no lo importa: cualquier `for` sobre una lista, también el de la fase 1, en un grafo de módulos. Un builtin del runtime es siempre visible (`check_call_visible`).
+- **Tests.** `collections/for_value_strings.sal`, `for_value_ints.sal`, `for_value_break.sal`, `for_value_keys.sal`, `for_value_param.sal`, `for_value_clone.sal`, `for_value_dict_param.sal`; `control_flow/err_for_value_moved.sal` y `err_for_value_push_inside.sal` (`E_MOVED`); `drops/drop_pop_moved_list.sal` y `drop_pop_dict_keys.sal`; `modules/for_value_module.sal`. Sale `control_flow/err_for_by_value.sal`. Todos limpios con ASan en los dos; los válidos de un fichero, en `PARITY_FILES`.
 
 ### Fuera de este subplan
 
@@ -162,10 +167,13 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | AST | `src/ast.rs` | `Stmt::For { var, iter: ForIter::{Range(a, b), Ref(e), Value(e)}, body, span }`, `AST_SCHEMA_VERSION` 11 |
 | Parser / fmt | `src/parser.rs`, `src/fmt.rs` | la línea `for`; `..` fuera de la cabecera es `E_PARSE`; `fmt` conserva `for` |
 | Desugar | `src/for_loops.rs` (nuevo), `src/compile.rs`, `src/main.rs`, `src/modules.rs` | `desugar_for`, en los mismos sitios que `desugar_break` y antes que él |
-| Tipos | `src/infer.rs` | `list_len` de un `__forN_xs` (solo `&List[T]`, con el mensaje de `for`); fase 2: `list_take` y su paso a `get` con `T` `Copy` |
+| Tipos | `src/infer.rs` | `list_len` de un `__forN_xs` (solo `&List[T]`, con el mensaje de `for`); fase 2: `for_iterables`, `list_get` de un `__forN_v` propio como `pop`, `list_reverse` |
+| Por valor | `src/for_loops.rs`, `src/methods.rs`, `src/modules.rs` | fase 2: `resolve_by_value` tras monomorfizar; `unresolved` en la inferencia final |
+| Módulos | `src/qualify.rs` | fase 2: un builtin es siempre visible |
+| Drops | `src/drops.rs` | fase 2: `note_owned_list`; `list_reverse` presta |
 | Préstamos | `src/borrowck.rs` | fase 0 |
-| IR / LLVM | `src/ir.rs`, `src/llvm.rs` | `let` que oculta en un `while` (fase 1); fase 2: `list_take` como `sal_list_take` |
-| Runtime | `runtime/sal_runtime.c`, `runtime/sal_runtime.h` | `sal_list_take`; glue con huecos vacíos |
+| IR / LLVM | `src/ir.rs`, `src/llvm.rs`, `src/ownership.rs` | `let` que oculta en un `while` (fase 1); fase 2: `list_reverse` como `sal_list_reverse` |
+| Runtime | `runtime/sal_runtime.c`, `runtime/sal_runtime.h` | fase 2: `sal_list_reverse` |
 
 ## Archivos (selfhost)
 
@@ -175,9 +183,11 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | AST | `selfhost/ast/tast.sal` | la sentencia `for` (un `kind` nuevo, con la variable, la forma y el cuerpo) |
 | Parser | `selfhost/front/parser.sal` | la línea `for`; `desugar_for_loops` en las dos cadenas (`parse_program_post` y `parse_program_deferred_post`), entre `desugar_inline` y `desugar_break` |
 | Desugar | `selfhost/front/for_loops.sal` (nuevo) | espejo de `src/for_loops.rs`, con ids de sentencia y offsets de llamada propios, como `inline_for.sal` |
-| Tipos | `selfhost/sem/infer.sal` | `list_len` de un `__forN_xs`; `let` no es reasignación; fase 2: `list_take` |
-| Préstamos | `selfhost/sem/borrowck.sal` | fase 0; préstamo ensanchado hasta `we + 1` |
-| IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/emit/shadow.sal` (nuevo), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`); fase 2: `list_take` |
+| Tipos | `selfhost/sem/infer.sal` | `list_len` de un `__forN_xs`; `let` no es reasignación; fase 2: `IC.fors`, `list_reverse`, `E_INTERNAL` si queda un `__forN_v` |
+| Por valor | `selfhost/front/for_loops.sal`, `selfhost/front/parser.sal`, `selfhost/pkg/modules.sal`, `selfhost/emit/emit.sal` | fase 2: `for_resolve` al final de `parse_program_resolve_methods`; `for_resolve_graph` tras `monomorphize_graph` |
+| Préstamos | `selfhost/sem/borrowck.sal` | fase 0; préstamo ensanchado hasta `we + 1`; fase 2: solo si hay un uso dentro; `list_reverse` muta |
+| Drops | `selfhost/ir/drops.sal`, `selfhost/sem/ownership.sal`, `selfhost/ast/ttypes.sal` | fase 2: `dr_note_owned_list`, `sdicts`; `list_reverse` presta |
+| IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/emit/shadow.sal` (nuevo), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`) |
 
 ## Tests
 

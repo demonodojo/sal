@@ -22,18 +22,26 @@
 #                                      __forN = __forN + 1
 #                                      body
 #
-# `for x in xs` takes the second shape with `let __forN_xs = xs` (valid when `xs` is already a
-# `&List[T]`; `infer` rejects an owned `List` and a `&mut List[T]`). `for x in &mut xs` is an error
-# here. The nested loops of a `for` (in its iterable and its body) are numbered before it, as in
-# the bootstrap.
+# `for x in xs` takes the second shape with `let __forN_v = xs`: `infer` records the type of `xs`
+# (`IC.fors`) and `for_resolve`, once the program has its final types, moves an owned `List` into
+# `__forN_own`, reverses it (`list_reverse`) and takes each element with `list_pop`; any other type
+# only renames `__forN_v` to `__forN_xs` (see `resolve_by_value` in src/for_loops.rs). `for x in
+# &mut xs` is an error here. The nested loops of a `for` (in its iterable and its body) are
+# numbered before it, as in the bootstrap.
 #
-# `cx = [counter of the fn, failed]`; `errs` takes the first message.
+# Each new statement gets an id of its own (`drops.sal` keys moves by statement id), from 2^51 up:
+# past the parser's, the `inline for` copies' and `parallel`'s (from 2^50). The `list_reverse` of
+# `for_resolve` takes its `let`'s id plus 2^52.
+#
+# `cx = [counter of the fn, failed, next statement id]`; `errs` takes the first message.
 import "../ast/tast.sal"
+import "../sem/infer.sal"
 
 fn desugar_for(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
     cx = List.new[Int]()
     cx.push(0)
     cx.push(0)
+    cx.push(2251799813685248)
     i = 0
     while i < tp.fns.len()
         f = tp.fns.get_mut(i)
@@ -129,27 +137,31 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
     n = "__for" + k.to_str()
     pre = List.new[TStmt]()
     cond = XNone
-    first = fl_stmt(1, &st.name, XNone, &"", 1)
+    first = fl_stmt(1, &st.name, XNone, &"", 1, fl_id(cx))
     if fl_is_range(&iter) == 1
         endn = n + "_end"
-        pre.push(fl_stmt(1, &n, fl_range_part(&iter, 0), &"Int", 1))
-        pre.push(fl_stmt(1, &endn, fl_range_part(&iter, 1), &"Int", 1))
+        pre.push(fl_stmt(1, &n, fl_range_part(&iter, 0), &"Int", 1, fl_id(cx)))
+        pre.push(fl_stmt(1, &endn, fl_range_part(&iter, 1), &"Int", 1, fl_id(cx)))
         cond = XBin("lt", XIdent(n.dup()), XIdent(endn.dup()))
-        first = fl_stmt(1, &st.name, XIdent(n.dup()), &"", 1)
+        first = fl_stmt(1, &st.name, XIdent(n.dup()), &"", 1, fl_id(cx))
     elsif fl_is_ref_mut(&iter) == 1
         return fl_fail(errs, cx, &"E_TYPE: `for x in &mut xs` is not supported: walk the indices with `for i in 0..xs.len()`")
     else
-        xsn = n + "_xs"
-        pre.push(fl_stmt(1, &xsn, iter, &"", 1))
-        pre.push(fl_stmt(1, &n, XInt(0), &"", 1))
+        # `&xs` borrows; `xs` waits for its type (`for_resolve`).
+        xsn = if fl_is_ref(&iter) == 1
+            n + "_xs"
+        else
+            n + "_v"
+        pre.push(fl_stmt(1, &xsn, iter, &"", 1, fl_id(cx)))
+        pre.push(fl_stmt(1, &n, XInt(0), &"", 1, fl_id(cx)))
         largs = List.new[Expr]()
         largs.push(XIdent(xsn.dup()))
         cond = XBin("lt", XIdent(n.dup()), XCall(d"list_len", largs, d"", 0))
         gargs = List.new[Expr]()
         gargs.push(XIdent(xsn.dup()))
         gargs.push(XIdent(n.dup()))
-        first = fl_stmt(1, &st.name, XCall(d"list_get", gargs, d"", 0), &"", 1)
-    step = fl_stmt(1, &n, XBin("add", XIdent(n.dup()), XInt(1)), &"", 0)
+        first = fl_stmt(1, &st.name, XCall(d"list_get", gargs, d"", 0), &"", 1, fl_id(cx))
+    step = fl_stmt(1, &n, XBin("add", XIdent(n.dup()), XInt(1)), &"", 0, fl_id(cx))
     stmts = List.new[TStmt]()
     stmts.push(first)
     stmts.push(step)
@@ -158,9 +170,9 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
         stmts.push(tc_stmt(&body.stmts.get(i)))
         i = i + 1
     if fl_is_none(&body.tail) == 0
-        stmts.push(fl_stmt(0, &"", tc_expr(&body.tail), &"", 0))
-    pre.push(fl_stmt(0, &"", XWhile(cond, TBlock(stmts, XNone)), &"", 0))
-    out.push(fl_stmt(0, &"", XIf(XBool(1), TBlock(pre, XNone), TBlock(List.new[TStmt](), XNone), 0, List.new[TElsif]()), &"", 0))
+        stmts.push(fl_stmt(0, &"", tc_expr(&body.tail), &"", 0, fl_id(cx)))
+    pre.push(fl_stmt(0, &"", XWhile(cond, TBlock(stmts, XNone)), &"", 0, fl_id(cx)))
+    out.push(fl_stmt(0, &"", XIf(XBool(1), TBlock(pre, XNone), TBlock(List.new[TStmt](), XNone), 0, List.new[TElsif]()), &"", 0, fl_id(cx)))
     0
 
 # The body of the `for` (an `XBlock` in `expr`), with its own loops rewritten.
@@ -169,10 +181,16 @@ fn fl_body(e: &Expr, cx: &mut List[Int], errs: &mut List[String]) -> TBlock ! al
         XBlock(b) => fl_block(&b, cx, errs)
         _ => TBlock(List.new[TStmt](), XNone)
 
-# A statement a pass creates (id 0): kind 0 an expression, kind 1 a `let` (`is_let` 1) or an
+# A statement the pass creates: kind 0 an expression, kind 1 a `let` (`is_let` 1) or an
 # assignment.
-fn fl_stmt(kind: Int, name: &String, e: Expr, ty: &String, is_let: Int) -> TStmt ! alloc
-    TStmt(kind, name.dup(), e, ty.dup(), is_let, XNone, 0, 0, 0)
+fn fl_stmt(kind: Int, name: &String, e: Expr, ty: &String, is_let: Int, id: Int) -> TStmt ! alloc
+    TStmt(kind, name.dup(), e, ty.dup(), is_let, XNone, 0, 0, id)
+
+# The next statement id (`cx[2]`).
+fn fl_id(cx: &mut List[Int]) -> Int ! alloc
+    id = cx.get(2)
+    cx.set(2, id + 1)
+    id
 
 fn fl_is_range(e: &Expr) -> Int ! alloc
     match e
@@ -188,6 +206,11 @@ fn fl_range_part(e: &Expr, which: Int) -> Expr ! alloc
                 tc_expr(&r)
         _ => XNone
 
+fn fl_is_ref(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, _) => op.eq("ref")
+        _ => 0
+
 fn fl_is_ref_mut(e: &Expr) -> Int ! alloc
     match e
         XUnary(op, _) => op.eq("refmut")
@@ -197,3 +220,264 @@ fn fl_is_none(e: &Expr) -> Int ! alloc
     match e
         XNone => 1
         _ => 0
+
+# ---- `for x in xs` by the type of `xs` (`resolve_by_value` in src/for_loops.rs) ----
+
+# Rewrites each `__forN_v` of `tp` by the type `infer` recorded for it (`IC.fors`: "fn\tlocal\ttype").
+fn for_resolve(tp: TProgram) -> TProgram ! alloc
+    if fl_has_by_value(&tp) == 0
+        tp
+    else
+        c = ic_build(&tp, 0, 0)
+        infer_program_go(&mut c, 0, tp.fns.len())
+        for_resolve_with(tp, &c.fors)
+
+# The same, with the records already taken (a module of a graph: `for_resolve_graph`).
+fn for_resolve_with(tp: TProgram, fors: &List[String]) -> TProgram ! alloc
+    i = 0
+    while i < tp.fns.len()
+        f = tp.fns.get_mut(i)
+        owned = fl_fn_fors(fors, &f.name)
+        if owned.len() > 0
+            nb = fl_by_value_block(&f.body, &owned)
+            f.body = nb
+        i = i + 1
+    tp
+
+# The records of `fname`, as (local, "1" when its iterable is an owned `List`, else "0") pairs.
+fn fl_fn_fors(fors: &List[String], fname: &String) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < fors.len()
+        r = fors.get(i)
+        t1 = r.index_of("\t")
+        t2 = r.index_from("\t", t1 + 1)
+        if t1 > 0 && t2 > t1 && r.slice(0, t1).eq(fname) == 1
+            ty = infer_no_spaces(&r.slice(t2 + 1, r.len()))
+            out.push(r.slice(t1 + 1, t2))
+            if ty.index_of("List[") == 0
+                out.push("1")
+            else
+                out.push("0")
+        i = i + 1
+    out
+
+fn fl_has_by_value(tp: &TProgram) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < tp.fns.len() && found == 0
+        found = fl_block_has_v(&tp.fns.get(i).body)
+        i = i + 1
+    found
+
+fn fl_block_has_v(b: &TBlock) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < b.stmts.len() && found == 0
+        st = b.stmts.get(i)
+        if st.kind == 1 && st.is_let == 1 && fl_is_by_value_name(&st.name) == 1
+            found = 1
+        else
+            found = fl_expr_has_v(&st.expr) + fl_expr_has_v(&st.target)
+        i = i + 1
+    if found == 0
+        found = fl_expr_has_v(&b.tail)
+    found
+
+fn fl_expr_has_v(e: &Expr) -> Int ! alloc
+    match e
+        XBlock(body) => fl_block_has_v(&body)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fl_block_has_v(&then_b) + fl_block_has_v(&else_b) + fl_elsifs_has_v(&elsifs)
+        XWhile(cond, body) => fl_block_has_v(&body)
+        XOn(place, body, kern, idx) => fl_block_has_v(&body)
+        XLambdaBlock(param, body) => fl_block_has_v(&body)
+        XMatch(scrut, arms) => fl_arms_has_v(&arms)
+        _ => 0
+
+fn fl_elsifs_has_v(xs: &List[TElsif]) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        found = fl_block_has_v(&xs.get(i).body)
+        i = i + 1
+    found
+
+fn fl_arms_has_v(xs: &List[TArm]) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        found = fl_block_has_v(&xs.get(i).suite) + fl_expr_has_v(&xs.get(i).body)
+        i = i + 1
+    found
+
+# `__forN_v`.
+fn fl_is_by_value_name(n: &String) -> Int ! alloc
+    if n.index_of("__for") == 0 && n.len() > 7 && n.slice(n.len() - 2, n.len()).eq("_v") == 1
+        1
+    else
+        0
+
+# The local's entry in `owned` (pairs local, flag): "1", "0", or "" when `infer` did not reach it.
+fn fl_owned_flag(owned: &List[String], name: &String) -> String ! alloc
+    flag = ""
+    i = 0
+    while i + 1 < owned.len() && flag.len() == 0
+        if owned.get(i).eq(name) == 1
+            flag = owned.get(i + 1).dup()
+        i = i + 2
+    flag
+
+fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    # The renaming in force in the rest of this block: [var, base, new name, owned flag].
+    sub = List.new[String]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        flag = if st.kind == 1 && st.is_let == 1
+            fl_owned_flag(owned, &st.name)
+        else
+            ""
+        if flag.len() > 0
+            base = st.name.slice(0, st.name.len() - 2)
+            dest = if flag.eq("1") == 1
+                base + "_own"
+            else
+                base + "_xs"
+            out.push(TStmt(st.kind, dest.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
+            if flag.eq("1") == 1
+                rargs = List.new[Expr]()
+                rargs.push(XIdent(dest.dup()))
+                out.push(fl_stmt(0, &"", XCall(d"list_reverse", rargs, d"", 0), &"", 0, st.id + 4503599627370496))
+            sub.push(st.name.dup())
+            sub.push(base)
+            sub.push(dest)
+            sub.push(flag)
+        else
+            out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
+        i = i + 1
+    TBlock(out, fl_bv_expr(&b.tail, owned, &sub))
+
+fn fl_bv_exprs(xs: &List[Expr], owned: &List[String], sub: &List[String]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        out.push(fl_bv_expr(&xs.get(i), owned, sub))
+        i = i + 1
+    out
+
+# One node under the renamings of `sub`: by value, `__forN < list_len(v)` becomes
+# `list_len(own) > 0` and `list_get(v, __forN)` becomes `list_pop(own)`; every other `v` is renamed.
+fn fl_bv_expr(e: &Expr, owned: &List[String], sub: &List[String]) -> Expr ! alloc
+    match e
+        XIdent(name) => XIdent(fl_sub_name(sub, &name))
+        XBin(op, l, r) => fl_bv_bin(&op, &l, &r, owned, sub)
+        XCall(name, args, targs, xp) => fl_bv_call(&name, &args, &targs, xp, owned, sub)
+        XTo(place, inner) => XTo(place.dup(), fl_bv_expr(&inner, owned, sub))
+        XOn(place, body, kern, idx) => XOn(place.dup(), fl_by_value_block(&body, owned), kern, idx)
+        XBlock(body) => XBlock(fl_by_value_sub(&body, owned, sub))
+        XIf(cond, then_b, else_b, has_else, elsifs) => XIf(fl_bv_expr(&cond, owned, sub), fl_by_value_sub(&then_b, owned, sub), fl_by_value_sub(&else_b, owned, sub), has_else, fl_bv_elsifs(&elsifs, owned, sub))
+        XWhile(cond, body) => XWhile(fl_bv_expr(&cond, owned, sub), fl_by_value_sub(&body, owned, sub))
+        XField(base, field) => XField(fl_bv_expr(&base, owned, sub), field.dup())
+        XLambda(param, body) => XLambda(param.dup(), fl_bv_expr(&body, owned, sub))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), fl_by_value_sub(&body, owned, sub))
+        XUnary(op, inner) => XUnary(op.dup(), fl_bv_expr(&inner, owned, sub))
+        XMatch(scrut, arms) => XMatch(fl_bv_expr(&scrut, owned, sub), fl_bv_arms(&arms, owned, sub))
+        XTry(inner) => XTry(fl_bv_expr(&inner, owned, sub))
+        _ => tc_expr(e)
+
+# A nested block: the renamings of the enclosing blocks still apply, and its own `__forN_v` too.
+fn fl_by_value_sub(b: &TBlock, owned: &List[String], sub: &List[String]) -> TBlock ! alloc
+    if sub.len() == 0
+        fl_by_value_block(b, owned)
+    else
+        inner = fl_by_value_block(b, owned)
+        fl_rename_block(&inner, sub)
+
+fn fl_rename_block(b: &TBlock, sub: &List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, &List.new[String](), sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, &List.new[String](), sub), st.frozen, st.stack, st.id))
+        i = i + 1
+    TBlock(out, fl_bv_expr(&b.tail, &List.new[String](), sub))
+
+fn fl_bv_elsifs(xs: &List[TElsif], owned: &List[String], sub: &List[String]) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TElsif(fl_bv_expr(&a.cond, owned, sub), fl_by_value_sub(&a.body, owned, sub)))
+        i = i + 1
+    out
+
+fn fl_bv_arms(xs: &List[TArm], owned: &List[String], sub: &List[String]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TArm(a.pat.clone(), fl_bv_expr(&a.body, owned, sub), fl_by_value_sub(&a.suite, owned, sub), a.has_suite))
+        i = i + 1
+    out
+
+# The new name of `name` under `sub` (itself when none applies).
+fn fl_sub_name(sub: &List[String], name: &String) -> String ! alloc
+    dest = name.dup()
+    i = 0
+    while i + 3 < sub.len()
+        if sub.get(i).eq(name) == 1
+            dest = sub.get(i + 2).dup()
+        i = i + 4
+    dest
+
+# The entry of `sub` whose base is `base` and that is by value: its index, or -1.
+fn fl_sub_owned(sub: &List[String], var: &String, base: &String) -> Int ! alloc
+    at = 0 - 1
+    i = 0
+    while i + 3 < sub.len()
+        if sub.get(i + 3).eq("1") == 1 && sub.get(i).eq(var) == 1 && sub.get(i + 1).eq(base) == 1
+            at = i
+        i = i + 4
+    at
+
+fn fl_bv_bin(op: &String, l: &Expr, r: &Expr, owned: &List[String], sub: &List[String]) -> Expr ! alloc
+    lname = fl_ident_name(l)
+    rcall = fl_len_arg(r)
+    at = if op.eq("lt") == 1 && lname.len() > 0 && rcall.len() > 0
+        fl_sub_owned(sub, &rcall, &lname)
+    else
+        0 - 1
+    if at >= 0
+        largs = List.new[Expr]()
+        largs.push(XIdent(sub.get(at + 2).dup()))
+        XBin(d"gt", XCall(d"list_len", largs, d"", 0), XInt(0))
+    else
+        XBin(op.dup(), fl_bv_expr(l, owned, sub), fl_bv_expr(r, owned, sub))
+
+fn fl_bv_call(name: &String, args: &List[Expr], targs: &String, xp: Int, owned: &List[String], sub: &List[String]) -> Expr ! alloc
+    at = if name.eq("list_get") == 1 && args.len() == 2
+        fl_sub_owned(sub, &fl_ident_name(&args.get(0)), &fl_ident_name(&args.get(1)))
+    else
+        0 - 1
+    if at >= 0
+        pargs = List.new[Expr]()
+        pargs.push(XIdent(sub.get(at + 2).dup()))
+        XCall(d"list_pop", pargs, targs.dup(), xp)
+    else
+        XCall(name.dup(), fl_bv_exprs(args, owned, sub), targs.dup(), xp)
+
+fn fl_ident_name(e: &Expr) -> String ! alloc
+    match e
+        XIdent(n) => n.dup()
+        _ => ""
+
+# `v` of `list_len(v)`, or "".
+fn fl_len_arg(e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_len") == 1 && args.len() == 1
+                fl_ident_name(&args.get(0))
+            else
+                ""
+        _ => ""

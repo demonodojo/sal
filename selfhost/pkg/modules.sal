@@ -2,6 +2,7 @@
 import result
 import "../front/lexer.sal"
 import "../front/parser.sal"
+import "../front/for_loops.sal"
 import "../sem/methods.sal"
 import "../sem/infer.sal"
 import "../sem/specialize.sal"
@@ -858,6 +859,25 @@ fn methods_resolve_one(order: &Graph, u: &TProgram, i: Int) -> Int ! io, alloc
         _m = mr_fns(&tp.fns, 0, list_len(&tp.fns), &c.res)
         _f = ic_free_tables(&c)
         0
+
+# `for x in xs` by the type of `xs` in every module (`for_resolve`; `resolve_graph_for` in
+# src/modules.rs), once each module has its final types. The module is inferred against the union
+# of the graph, as `methods_resolve_one`.
+fn for_resolve_graph(order: &mut Graph) -> Int ! io, alloc
+    u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
+    _u = union_progs(&order.progs, 0, order.progs.len(), &mut u)
+    i = 0
+    while i < order.progs.len()
+        tp = order.progs.get(i)
+        if fl_has_by_value(&tp) == 1
+            start = fns_before(&order.progs, i, 0, 0)
+            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+            attach_local_impls(&mut view, 0)
+            c = ic_build(&view, 0, 0)
+            infer_program_go(&mut c, start, start + tp.fns.len())
+            order.progs.set(i, for_resolve_with(tp.clone(), &c.fors))
+        i = i + 1
+    0
 
 # Number of functions of the modules before `i` (their order in the union).
 fn fns_before(progs: &List[TProgram], i: Int, k: Int, acc: Int) -> Int ! alloc

@@ -759,6 +759,7 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "list_push" => 1
         "list_set" => 1
         "list_pop" => 1
+        "list_reverse" => 1
         "dict_put" => 1
         "dict_remove" => 1
         "bytes_set_u8" => 1
@@ -1076,8 +1077,10 @@ fn bk_widen_one(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
         # The loan lives through the last event of the body (clock `we`), which the next
         # iteration follows: its ranges are half open (`bk_ranges`), so it ends at `we + 1`, as the
         # bootstrap's loan ends at the end of the body's block.
+        # `end` is exclusive: a loan whose last use is just before the loop (`end == ws`) does not
+        # enter it (`finish` in src/borrowck.rs widens only a loan with a use in the body).
         if start < ws
-            if end >= ws
+            if end > ws
                 if end <= we
                     _s = list_set(&mut c.l_end, i, we + 1)
                     bk_widen_one(c, i, j + 1, n)
