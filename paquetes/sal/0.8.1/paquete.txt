@@ -1,0 +1,15 @@
+SOSOPKG v2
+nombre=sal
+version=0.8.1
+abi=1
+destino=sistema
+dep=soso-pkg >=0.3.0
+f a47ceba0dd7e789bac4fb04a2b68d6f31ad8f5133f9153605f62146c976c4b7b 6513133 bin/sal
+f cefaf8b86e555efef0ac639c58121dad971b65de5bcd8863ddcea3428173afc9 31760690 lib/sal/bin/sal-llc
+f 67abbd36ecabc511b00bf73ccc99e51bebafeec8a6eade8d757f77c3a973371d 15784 lib/sal/kernels.o
+f e07a9a5591ca05acc3af766fdfee514f2b74cd487e0de754a485eb7d1ab142fe 1805196 lib/sal/libsal-soso.a
+f 5c8830137cbab731162e1f98708fb135252433361972631aef83f3220c226c34 396 lib/sal/link.ld
+f e8d4d6a04d76c6605e907e0a858ff273065528ae6e5bfbeba4238025f2e92a58 442 lib/sal/manifest.txt
+f 5344e2423df859d3571340ec7fefacceb6c422165dde2c8a3733bd1b206ce4b1 122 lib/sal/origen.txt
+f 0e39f5ef47aa0b6728455fcbddab47eaa018b29b2f20a70bb222f82b24a09331 178752 lib/sal/runtime.o
+f eb51488c9956547ef7b8b510a73c46d0de5bffc968f1a6c9d9d42eb5b3835112 16214 lib/sal/sal_runtime.h
