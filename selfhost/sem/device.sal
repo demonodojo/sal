@@ -146,18 +146,20 @@ fn with_place(ty: &String, place: &String) -> String ! alloc
         i = dv_last_space(&s, str_len(s) - 1)
         str_slice(s, 0, i + 1) + place
 
+# A `String` or a `Symbol` (subplan 19): both live on cpu.
 fn dv_is_string(ty: &String) -> Int ! alloc
     if str_len(ty) == 0
         0
     else
-        str_eq(ty_trim_end(ty), "String")
+        t = ty_trim_end(ty)
+        t.eq("String") + t.eq("Symbol")
 
 fn reject_string_off_cpu(c: &mut DevC, ty: &String) -> Int ! alloc
     if dv_is_string(ty) == 1
         exp = dc_expected(c)
         if str_len(exp) != 0
             if places_compatible(&"cpu", &exp) == 0
-                dc_fail(c, &"String lives on cpu")
+                dc_fail(c, &(ty_trim_end(ty) + " lives on cpu"))
             else
                 0
         else
@@ -277,7 +279,7 @@ fn dv_to(c: &mut DevC, place: &String, inner: &Expr) -> String ! alloc
     _b = dc_set_expected(c, &saved)
     if dv_is_string(&ty) == 1
         if str_eq(place, "cpu") == 0
-            _f = dc_fail(c, &"String lives on cpu")
+            _f = dc_fail(c, &(ty_trim_end(&ty) + " lives on cpu"))
         else
             _f = 0
     else
@@ -377,7 +379,7 @@ fn dv_expr_go(c: &mut DevC, e: &Expr) -> String ! alloc
         XBool(v) => "Bool"
         XStr(s) => dv_string(c)
         XIdent(name) => dv_ident(c, &name)
-        XCall(name, args, targs, xp) => dv_call(c, &name, &args, &targs)
+        XCall(name, args, targs, xp) => dv_call_or_symbol(c, &name, &args, &targs)
         XOn(place, body, is_kern, has_index) => dv_on(c, &place, &body, is_kern, has_index)
         XTo(place, inner) => dv_to(c, &place, &inner)
         XBin(op, l, r) => dv_binary(c, &l, &r)
@@ -390,6 +392,14 @@ fn dv_expr_go(c: &mut DevC, e: &Expr) -> String ! alloc
         XWhile(cond, body) => dv_while(c, &cond, &body)
         XLambda(param, body) => dv_lambda(c, &param, &body)
         XMatch(scrut, arms) => dv_match(c, &scrut, &arms)
+
+# `:nombre` is `__symbol("nombre")`: a `Symbol`, which lives on cpu like a `String`.
+fn dv_call_or_symbol(c: &mut DevC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
+    if name.eq("__symbol") == 1
+        reject_string_off_cpu(c, &"Symbol")
+        "Symbol"
+    else
+        dv_call(c, name, args, targs)
 
 fn dv_string(c: &mut DevC) -> String ! alloc
     _r = reject_string_off_cpu(c, &"String")

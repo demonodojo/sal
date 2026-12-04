@@ -68,6 +68,9 @@ fn II_ANYCALL() -> Int
 fn II_ETAG() -> Int
     20
 
+# `ConstSymbol { dest, name }`: the interned address of `:name` (subplan 19).
+II_CSYM = 21
+
 # Typed IR values (flat structs so `list_get` copies an element whole). Lived in tir.sal;
 # they sit here so `ir_*` builders can return `Inst` without an import cycle with tir.
 # `kind` is an `II_*` code. Slots by kind (handle slot in brackets):
@@ -335,6 +338,9 @@ fn ir_ci(dest: Int, v: Int) -> Inst ! alloc
 fn ir_cs(dest: Int, text: Int) -> Inst ! alloc
     ir_mk(II_CS(), ir_s(dest), ir_s(text), "".dup(), "".dup(), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
+fn ir_csym(dest: Int, name: Int) -> Inst ! alloc
+    ir_mk(II_CSYM, ir_s(dest), ir_s(name), "".dup(), "".dup(), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
+
 fn ir_bin(dest: Int, op: Int, left: Int, right: Int) -> Inst ! alloc
     ir_mk(II_BIN(), ir_s(dest), ir_s(op), ir_s(left), ir_s(right), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
@@ -576,6 +582,9 @@ fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
         str_as_int(&"sal_bytes_clone_val")
     elsif str_eq(str_from_int(fname), "enum_copy") == 1
         str_as_int(&"sal_enum_copy")
+    elsif str_from_int(fname).eq("symbol_name") == 1
+        # `Symbol.to_str()`: the symbol already is its rodata `String` (subplan 19).
+        "sal_str_from_int".to_int()
     elsif is_container_op(fname) == 1
         str_own(&("sal_" + str_from_int(fname)))
     elsif is_user_fn(cx, fname) == 1

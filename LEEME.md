@@ -206,7 +206,7 @@ fn log(x: &any[Show]) -> String ! alloc
 
 ### Patrones, regex y lambdas
 
-`match` elige el primer brazo que encaja. Admite variantes de enum con payload, literales de `Int` y `String`, `_` y patrones regex `r"..."`.
+`match` elige el primer brazo que encaja. Admite variantes de enum con payload, literales de `Int` y `String`, símbolos (`:ok`), `_` y patrones regex `r"..."`.
 
 ```sal
 fn kind(line: String) -> Int
@@ -240,6 +240,8 @@ total = fold(&xs, 0) (a, x) => a + x
 | `d"texto"` | `strdup`: un `String` con dueño |
 | `f"hola #{nombre}"` | Interpolación de variables `String` |
 | `r"^x+"` | Regex POSIX ERE, solo como patrón de `match` |
+
+Un símbolo, `:ok` o `:"con espacios"`, es un nombre inmutable e internado, como los símbolos de Ruby. `Symbol` es `Copy`, no hay nada que liberar, y `==`/`!=` lo comparan en tiempo constante. Vale como clave de `Dict`, como patrón de `match` (`:ok => …`) y como constante. `s.to_str()` da su nombre sin reservar memoria. `Symbol.from(&s)` devuelve `Some` solo para un símbolo que el programa escribe: los símbolos nunca se crean en ejecución.
 
 `List[T]`, `Dict[K, V]` y `Bytes` son contenedores con dueño. `Dict.get` devuelve `Option[V]`, `List.get` presta el elemento y `pop` lo mueve al llamante. `Option` y `Result` viven en el preludio, que se importa explícitamente (`import "std/prelude.sal"`).
 

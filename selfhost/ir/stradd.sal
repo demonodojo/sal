@@ -81,6 +81,7 @@ fn sa_is_copy(t: &String) -> Int ! alloc
         "Int" => 1
         "Float" => 1
         "Bool" => 1
+        "Symbol" => 1
         _ => 0
 
 fn sa_expr(env: &mut TEnv, ens: &List[TEnum], e: &Expr) -> Int ! alloc

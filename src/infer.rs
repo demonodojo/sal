@@ -571,7 +571,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
 fn is_builtin_named_type(name: &str) -> bool {
     matches!(
         name,
-        "Int" | "Float" | "Bool" | "String" | "Bytes" | "Unit" | "List" | "Dict" | "Unknown"
+        "Int" | "Float" | "Bool" | "String" | "Bytes" | "Unit" | "List" | "Dict" | "Unknown" | "Symbol"
             | "F32" | "F16" | "BF16" | "I8" | "Thread" | "Semaphore" | "Mutex" | "Channel"
     )
 }
@@ -984,6 +984,29 @@ Expr::Int { .. } => Type::Named {
                         *span,
                     )]);
                 }
+                // `Symbol` (subplan 19): only `==` and `!=` against another `Symbol`, giving an
+                // `Int` like a comparison of `Int`s. No order, no arithmetic, no `String`.
+                _ if is_symbol_type(&lt) || is_symbol_type(&rt) => {
+                    if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            "a Symbol only compares with `==` and `!=`",
+                            *span,
+                        )]);
+                    }
+                    if !(is_symbol_type(&lt) && is_symbol_type(&rt)) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            format!(
+                                "a Symbol compares only with another Symbol, found {} and {}; use `.to_str()` for its name",
+                                type_name(&lt),
+                                type_name(&rt)
+                            ),
+                            *span,
+                        )]);
+                    }
+                    named0("Int", *span)
+                }
                 BinOp::Mod | BinOp::Band | BinOp::Bxor | BinOp::Bor | BinOp::Shl | BinOp::Shr => {
                     if !is_int_type(&lt) || !is_int_type(&rt) {
                         return Err(vec![Diagnostic::new(
@@ -1350,6 +1373,7 @@ fn resolve_field(
 enum MatchScrutKind {
     Int,
     String,
+    Symbol,
     Enum,
     Other,
 }
@@ -1363,6 +1387,8 @@ fn match_scrut_kind(ty: &Type, types: &TypeEnv) -> MatchScrutKind {
         MatchScrutKind::Int
     } else if name == "String" {
         MatchScrutKind::String
+    } else if name == "Symbol" {
+        MatchScrutKind::Symbol
     } else if types.enums.contains_key(name) {
         MatchScrutKind::Enum
     } else {
@@ -1457,6 +1483,21 @@ fn check_pattern_for_scrut(
                 *span,
             )])
         }
+        // `Symbol` (subplan 19): `:nombre`, `_` or a binding; any other literal is E_TYPE.
+        (MatchScrutKind::Symbol, Pattern::Symbol(..) | Pattern::Wild(_) | Pattern::Ident(_, _)) => Ok(()),
+        (
+            MatchScrutKind::Symbol,
+            Pattern::Int(_, span) | Pattern::Str(_, span) | Pattern::Regex(_, span) | Pattern::Variant { span, .. },
+        ) => Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "a Symbol scrutinee takes `:nombre` patterns, `_` or a name",
+            *span,
+        )]),
+        (_, Pattern::Symbol(_, span)) => Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "symbol pattern on a scrutinee that is not a Symbol",
+            *span,
+        )]),
         (MatchScrutKind::Enum, _) => Ok(()),
         (MatchScrutKind::Other, _) => Ok(()),
     }
@@ -1473,7 +1514,8 @@ fn bind_pattern(
         Pattern::Wild(_)
         | Pattern::Int(_, _)
         | Pattern::Str(_, _)
-        | Pattern::Regex(_, _) => Ok(()),
+        | Pattern::Regex(_, _)
+        | Pattern::Symbol(_, _) => Ok(()),
         Pattern::Ident(name, span) => {
             // Bare idents that name a unit variant of the scrutinee enum are
             // variant patterns (parser has no separate unit-variant form).
@@ -2074,7 +2116,7 @@ fn infer_method_call(
             if matches!(
                 tname.as_str(),
                 "List" | "Dict" | "Bytes" | "String" | "Int" | "Float" | "Bool" | "Thread" | "Semaphore" | "Mutex"
-                    | "Channel"
+                    | "Channel" | "Symbol"
             )
                 && !types.structs.contains_key(tname)
                 && !types.enums.contains_key(tname)
@@ -2361,7 +2403,15 @@ fn infer_call(
         | "write_png"
         | "gated_exec_compile" | "place_matmul_ai_sum" | "place_launches" => {
             for a in args {
-                check_expr(a, env, ctx, types, entries)?;
+                let t = check_expr(a, env, ctx, types, entries)?;
+                if name == "print" && is_symbol_type(&t) {
+                    // A Symbol is not a String: its name comes from `.to_str()` (subplan 19).
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        "print takes a String or a number, not a Symbol; use `.to_str()`",
+                        a.span(),
+                    )]);
+                }
             }
             Ok(Type::Named {
                 name: "Int".into(),
@@ -2413,6 +2463,50 @@ fn infer_call(
                 args: vec![],
                 span,
             })
+        }
+        // `:nombre` (subplan 19): the parser's call, always with one plain literal.
+        "__symbol" => {
+            match args {
+                [Expr::String { parts, .. }] if parts.is_empty() => {}
+                _ => {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        "`__symbol` is the internal form of `:nombre`; write the symbol literal",
+                        span,
+                    )]);
+                }
+            }
+            Ok(named0("Symbol", span))
+        }
+        // `Symbol.from(&s)`: the symbol named `s` if the program writes it (subplan 19).
+        "symbol_from" => {
+            let t = match args {
+                [a] => check_expr(a, env, ctx, types, entries)?,
+                _ => return Err(vec![Diagnostic::new(ErrorCode::EType, "`Symbol.from` takes one &String", span)]),
+            };
+            if !is_string_type(&t) {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("`Symbol.from` takes a &String, found {}", type_name(&t)),
+                    args[0].span(),
+                )]);
+            }
+            Ok(option_type(named0("Symbol", span), span))
+        }
+        // `s.to_str()` on a `Symbol`: its name as a rodata `String` (no allocation).
+        "symbol_name" => {
+            let t = match args {
+                [a] => check_expr(a, env, ctx, types, entries)?,
+                _ => return Err(vec![Diagnostic::new(ErrorCode::EType, "symbol_name expects one Symbol", span)]),
+            };
+            if !is_symbol_type(&t) {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("symbol_name expects Symbol, found {}", type_name(&t)),
+                    args[0].span(),
+                )]);
+            }
+            Ok(named0("String", span))
         }
         "str_from_int" => {
             if args.len() != 1 {
@@ -3094,7 +3188,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -4057,6 +4151,11 @@ fn is_numeric(t: &Type) -> bool {
     )
 }
 
+/// `Symbol` (subplan 19), behind any number of references.
+pub(crate) fn is_symbol_type(t: &Type) -> bool {
+    matches!(peel_refs(t), Type::Named { name, args, .. } if name == "Symbol" && args.is_empty())
+}
+
 fn is_bool_type(t: &Type) -> bool {
     matches!(peel_refs(t), Type::Named { name, .. } if name == "Bool")
 }
@@ -4254,7 +4353,7 @@ fn dict_kv(ty: &Type) -> Option<(Type, Type)> {
 fn is_dict_key_type(ty: &Type) -> bool {
     matches!(
         peel_refs(ty),
-        Type::Named { name, .. } if name == "Int" || name == "String"
+        Type::Named { name, .. } if name == "Int" || name == "String" || name == "Symbol"
     )
 }
 
@@ -4507,7 +4606,7 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
     fn rec(ty: &Type, types: &TypeEnv, depth: u32) -> bool {
         match ty {
             Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => {
-                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown") {
+                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown" | "Symbol") {
                     return true;
                 }
                 if !args.is_empty() || depth > 8 {
@@ -4715,7 +4814,7 @@ fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
         if !is_dict_key_type(&k) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EType,
-                "Dict[K, V]: K is Int or String; V is not a Tensor or a function",
+                "Dict[K, V]: K is Int, String or Symbol; V is not a Tensor or a function",
                 span,
             )]);
         }
@@ -4867,7 +4966,7 @@ fn infer_clone_method(
             "List" => "list_clone",
             "Dict" => "dict_clone",
             "Bytes" => "bytes_clone",
-            "Int" | "Float" | "Bool" | "Unit" => "clone_copy",
+            "Int" | "Float" | "Bool" | "Unit" | "Symbol" => "clone_copy",
             other if types.enums.contains_key(other) => "enum_copy",
             _ => "struct_clone",
         },

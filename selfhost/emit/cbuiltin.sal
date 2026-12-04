@@ -10,6 +10,11 @@ fn emit_c_builtin(fname: &String, args: &List[String], stmts: Int) -> String ! a
             a0 = arg_at(args, 0)
             "sal_str_to_f64_bits((const char *)(uintptr_t)" + a0 + ")"
         "str_from_int" => arg_at(args, 0)
+        # `Symbol.to_str()`: the symbol is the address of its rodata `String` (subplan 19).
+        "symbol_name" => arg_at(args, 0)
+        "symbol_from" =>
+            a0 = arg_at(args, 0)
+            "sal_symbol_from((const char *)(uintptr_t)" + a0 + ")"
         "map_new" => "((int64_t)(uintptr_t)sal_map_new())"
         "map_get" =>
             a0 = arg_at(args, 0)

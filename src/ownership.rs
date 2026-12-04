@@ -818,7 +818,7 @@ fn returns_owned_string(name: &str) -> bool {
 fn is_copy_type(ty: &Type) -> bool {
     match ty {
         Type::Named { name, .. } | Type::Qualified { name, .. } => {
-            matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown")
+            matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown" | "Symbol")
         }
         Type::Tensor { .. } | Type::Fn { .. } => false,
         Type::Ref { mutable, .. } => !mutable,
@@ -836,7 +836,7 @@ fn is_copy_type_ext_rec(
 ) -> bool {
     match ty {
         Type::Named { name, .. } | Type::Qualified { name, .. } => {
-            if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown") {
+            if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown" | "Symbol") {
                 return true;
             }
             if !visiting.insert(name.clone()) {
@@ -935,7 +935,7 @@ fn is_borrow_fn(name: &str) -> bool {
 
 fn bind_pattern_names(pat: &Pattern, env: &mut HashMap<String, Type>) {
     match pat {
-        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) => {}
+        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) | Pattern::Symbol(_, _) => {}
         Pattern::Ident(name, span) => {
             env.insert(name.clone(), named("Unknown", *span));
         }

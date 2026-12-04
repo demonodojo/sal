@@ -3,6 +3,7 @@ pub mod attrs;
 pub mod borrowck;
 pub mod compile;
 pub mod consteval;
+pub mod symbols;
 pub mod deprecation;
 pub mod device;
 pub mod diag;

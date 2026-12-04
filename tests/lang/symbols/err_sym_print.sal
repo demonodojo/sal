@@ -1,0 +1,5 @@
+# error: E_TYPE
+# `print` takes a String or a number: a Symbol is printed through `.to_str()` (SPEC «Tipos», `Symbol`).
+fn main() -> Int ! io
+    print(:a)
+    0

@@ -36,9 +36,23 @@ struct LitPool
     cell_fns: List[String]
     cell_flags: List[String]
     cells: List[String]
+    symbols: List[String]
 
 static LitPool.new() -> LitPool ! alloc
-    LitPool("", List.new[String](), List.new[String](), 0, 0, HT.new(256), HT.new(256), List.new[VariantSite](), 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String]())
+    LitPool("", List.new[String](), List.new[String](), 0, 0, HT.new(256), HT.new(256), List.new[VariantSite](), 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
+
+# C expression of the symbol `:name` (subplan 19), declaring its weak global on first use.
+method LitPool.symbol(&mut self, name: &String) -> String ! alloc
+    i = 0
+    seen = 0
+    while i < self.symbols.len()
+        if self.symbols.get(i).eq(name) == 1
+            seen = 1
+        i = i + 1
+    if seen == 0
+        self.symbols.push(name.dup())
+        self.globals = self.globals + sym_decl(name)
+    "((int64_t)(uintptr_t)" + sym_cname(name) + ".b)"
 
 # The functions with a parameter that takes a cell (`tt_cell_flags`), and their flags.
 method LitPool.add_cell_sigs(&mut self, structs: &List[TStruct], fns: &List[TFn]) -> Int ! alloc

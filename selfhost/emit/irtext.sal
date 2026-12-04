@@ -77,6 +77,7 @@ fn emit_inst(inst: &Inst) -> String ! alloc
         18 => emit_anybox(inst)
         19 => emit_anycall(inst)
         20 => emit_etag(inst)
+        21 => emit_csym(inst)
         _ => ""
 
 fn emit_ci(inst: &Inst) -> String ! alloc
@@ -84,6 +85,9 @@ fn emit_ci(inst: &Inst) -> String ! alloc
 
 fn emit_cs(inst: &Inst) -> String ! alloc
     "  ConstString { dest: " + ir_q() + inst.dest + ir_q() + ", value: " + ir_q() + ir_debug_escape_s(&inst.s1) + ir_q() + " }\n"
+
+fn emit_csym(inst: &Inst) -> String ! alloc
+    "  ConstSymbol { dest: " + ir_q() + inst.dest + ir_q() + ", name: " + ir_q() + ir_debug_escape_s(&inst.s1) + ir_q() + " }\n"
 
 fn emit_bin(inst: &Inst) -> String ! alloc
     "  Binary { dest: " + ir_q() + inst.dest + ir_q() + ", op: " + ir_q() + inst.s1 + ir_q() + ", left: " + ir_q() + inst.s2 + ir_q() + ", right: " + ir_q() + inst.s3 + ir_q() + " }\n"

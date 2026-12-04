@@ -160,7 +160,7 @@ fn check_expr_devices(
             if is_string_type(&ty) && !matches!(place, Place::Cpu) {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EPlace,
-                    "String lives on cpu",
+                    format!("{} lives on cpu", type_label(&ty)),
                     *span,
                 )
                 .with_hint("use `str_bytes` then `to` for device data")]);
@@ -175,6 +175,14 @@ fn check_expr_devices(
                 }
             }
             Ok(with_place(ty, place.clone(), *span))
+        }
+        // `:nombre` (subplan 19): a `Symbol`, which lives on cpu like a `String`.
+        Expr::Call { func, span, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol") =>
+        {
+            let ty = named("Symbol", *span);
+            reject_string_off_cpu(&ty, expected.as_ref(), *span)?;
+            Ok(ty)
         }
         Expr::Call {
             func,
@@ -334,8 +342,16 @@ fn check_lambda_devices(
     })
 }
 
+/// `String`, and `Symbol` (subplan 19): host values that live on cpu.
 fn is_string_type(ty: &Type) -> bool {
-    matches!(ty, Type::Named { name, .. } if name == "String")
+    matches!(ty, Type::Named { name, .. } if name == "String" || name == "Symbol")
+}
+
+fn type_label(ty: &Type) -> &str {
+    match ty {
+        Type::Named { name, .. } => name,
+        _ => "value",
+    }
 }
 
 fn reject_string_off_cpu(
@@ -350,7 +366,7 @@ fn reject_string_off_cpu(
         if !places_compatible(&Place::Cpu, exp) {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EPlace,
-                "String lives on cpu",
+                format!("{} lives on cpu", type_label(ty)),
                 span,
             )
             .with_hint("use `str_bytes` then `to` for device data")]);
@@ -398,7 +414,7 @@ fn named(name: &str, span: crate::span::Span) -> Type {
 
 fn bind_pattern_names(pat: &Pattern, env: &mut HashMap<String, Type>) {
     match pat {
-        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) => {}
+        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) | Pattern::Symbol(_, _) => {}
         Pattern::Ident(name, span) => {
             env.insert(name.clone(), named("Unknown", *span));
         }

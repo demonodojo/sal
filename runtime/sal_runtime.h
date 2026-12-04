@@ -156,6 +156,8 @@ char *sal_str_slice(const char *s, int64_t start, int64_t end);
 char *sal_int_to_str(int64_t v);
 char *sal_char_to_str(int64_t c);
 char *sal_str_from_int(int64_t x);
+char *sal_symbol_name(int64_t sym);
+int64_t sal_symbol_from(const char *s);
 int64_t sal_str_as_int(const char *s);
 int64_t sal_str_to_f64_bits(const char *s);
 char *sal_f64_bits_to_str(int64_t bits);

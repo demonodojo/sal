@@ -32,6 +32,7 @@ fn call_returns_string3(name: &String) -> Int ! alloc
         "getenv" => 1
         "ir_text" => 1
         "bytes_to_str" => 1
+        "symbol_name" => 1
         _ => 0
 
 # Builtins whose String result is a fresh heap temporary nobody else owns.

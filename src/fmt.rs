@@ -676,6 +676,9 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::Unit { .. } => "()".to_string(),
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
+        Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() => {
+            format_symbol(symbol_literal(func, args).unwrap_or_default())
+        }
         Expr::Lambda { params, body, .. } => {
             let p = if params.len() == 1 { params[0].clone() } else { format!("({})", params.join(", ")) };
             let body_s = format_expr(body, indent);
@@ -1005,6 +1008,7 @@ fn format_pattern(p: &Pattern) -> String {
         Pattern::Wild(_) => "_".to_string(),
         Pattern::Ident(n, _) => n.clone(),
         Pattern::Int(n, _) => n.to_string(),
+        Pattern::Symbol(s, _) => format_symbol(s),
         Pattern::Str(s, _) => {
             let mut out = String::from("\"");
             escape_string_text(s, &mut out);
@@ -1092,6 +1096,30 @@ fn escape_fstring_lit(text: &str, out: &mut String) {
 }
 
 /// A string literal back to source: plain `"…"` or `f"…#{name}…"`.
+/// The name of `:nombre`, which the parser reads as `__symbol("nombre")`.
+fn symbol_literal<'a>(func: &Expr, args: &'a [Expr]) -> Option<&'a str> {
+    match (func, args) {
+        (Expr::Ident { name, .. }, [Expr::String { value, parts, .. }]) if name == "__symbol" && parts.is_empty() => {
+            Some(value.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// `:nombre` when the name is an identifier, `:"texto"` otherwise.
+fn format_symbol(name: &str) -> String {
+    let ident = name
+        .bytes()
+        .enumerate()
+        .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+        && !name.is_empty();
+    if ident {
+        format!(":{name}")
+    } else {
+        format!(":{}", format_string_literal(name, &[]))
+    }
+}
+
 fn format_string_literal(value: &str, parts: &[StringPart]) -> String {
     if parts.is_empty() {
         let mut out = String::from("\"");

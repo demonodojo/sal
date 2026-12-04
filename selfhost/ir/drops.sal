@@ -344,6 +344,8 @@ fn dx_copy_elem_args(targs: &String) -> Int ! alloc
         1
     elsif dr_tm(targs, &"Bool") == 1
         1
+    elsif dr_tm(targs, &"Symbol") == 1
+        1
     elsif dr_tm(targs, &"String") == 1
         1
     elsif ty_find_open(targs, 0) < 0
@@ -375,6 +377,8 @@ fn dx_key_ok(k: &String) -> Int ! alloc
         1
     elsif dr_tm(k, &"String") == 1
         1
+    elsif dr_tm(k, &"Symbol") == 1
+        1
     else
         0
 
@@ -386,6 +390,8 @@ fn dx_val_ok(v: &String, variants: Int) -> Int ! alloc
     elsif dr_tm(v, &"Float") == 1
         1
     elsif dr_tm(v, &"Bool") == 1
+        1
+    elsif dr_tm(v, &"Symbol") == 1
         1
     else
         0
@@ -1701,7 +1707,7 @@ fn dr_dict_val(targs: &String) -> String ! alloc
     trim_spaces(targs.slice(dx_find_comma(targs, 0) + 1, targs.len()))
 
 fn dr_copy_scalar(ty: &String) -> Int ! alloc
-    ty.eq("Int") + ty.eq("Float") + ty.eq("Bool")
+    ty.eq("Int") + ty.eq("Float") + ty.eq("Bool") + ty.eq("Symbol")
 
 # The local behind `x` or `&x`, "" otherwise.
 fn dr_ref_root(e: &Expr) -> String ! alloc
@@ -5189,6 +5195,8 @@ fn dr_field_owned_t(fty: &String) -> Int ! alloc
     elsif str_eq(t, "Float") == 1
         0
     elsif str_eq(t, "Bool") == 1
+        0
+    elsif t.eq("Symbol") == 1
         0
     else
         1

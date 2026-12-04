@@ -1233,7 +1233,7 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
                 pattern_names(a, out);
             }
         }
-        Pattern::Wild(_) | Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) => {}
+        Pattern::Wild(_) | Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) | Pattern::Symbol(..) => {}
     }
 }
 
@@ -1291,7 +1291,7 @@ fn is_copy(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     fn rec(ty: &Type, structs: &HashMap<String, StructDef>, seen: &mut Vec<String>) -> bool {
         match ty {
             Type::Named { name, .. } | Type::Qualified { name, .. } => {
-                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown") {
+                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Unknown" | "Symbol") {
                     return true;
                 }
                 if seen.iter().any(|s| s == name) {

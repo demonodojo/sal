@@ -65,6 +65,8 @@ pub enum TokenKind {
     Amp,
     /// `'` of a lifetime `'a`. The name is the following `IDENT`.
     Tick,
+    /// `:nombre` or `:"texto"` (subplan 19): the symbol's name, without the colon.
+    Symbol(String),
     Pipe,
     Caret,
     Shl,
@@ -289,6 +291,38 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
         }
 
         let ch = bytes[i];
+        // `:nombre` / `:"texto"`: a colon glued to a name or a quote, that follows no name,
+        // `)`, `]` or `"` (so `x:Int` stays an annotation). SPEC «Tipos», `Symbol`.
+        if ch == b':' {
+            let next = bytes.get(i + 1).copied();
+            let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
+            let glued = next.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'"');
+            let after_name = prev.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b')' | b']' | b'"'));
+            if glued && !after_name {
+                i += 1;
+                col += 1;
+                let name = if bytes[i] == b'"' {
+                    read_quoted_string(bytes, source, &mut i, &mut col, start, start_line, start_col)?
+                } else {
+                    let from = i;
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                        i += 1;
+                        col += 1;
+                    }
+                    source[from..i].to_string()
+                };
+                tokens.push(Token {
+                    kind: TokenKind::Symbol(name),
+                    span: Span {
+                        start: start as u32,
+                        end: i as u32,
+                        line: start_line,
+                        col: start_col,
+                    },
+                });
+                continue;
+            }
+        }
         let single = match ch {
             b'!' => TokenKind::Bang,
             b',' => TokenKind::Comma,

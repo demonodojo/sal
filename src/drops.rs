@@ -1792,7 +1792,7 @@ fn list_elem_args(type_args: &[TypeArg]) -> bool {
         // A list of lists owns its inner lists: its elements carry `sal_list_free_elem`.
         [TypeArg::Type(Type::Named { name, args, .. })] if name == "List" && args.len() == 1 => true,
         [TypeArg::Type(Type::Named { name, args, .. })] => {
-            args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "String")
+            args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
         }
         _ => false,
     }
@@ -1802,14 +1802,14 @@ fn list_elem_args(type_args: &[TypeArg]) -> bool {
 fn dict_args(type_args: &[TypeArg]) -> bool {
     let key_ok = |t: &TypeArg| match t {
         TypeArg::Type(Type::Named { name, args, .. }) => {
-            args.is_empty() && matches!(name.as_str(), "Int" | "String")
+            args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")
         }
         _ => false,
     };
     let val_ok = |t: &TypeArg| match t {
         TypeArg::Type(Type::Named { name, args, .. }) if args.is_empty() => matches!(
             name.as_str(),
-            "Int" | "Float" | "Bool" | "String"
+            "Int" | "Float" | "Bool" | "String" | "Symbol"
         ) || is_ownable_enum(name) || is_ownable_struct(name),
         _ => false,
     };
@@ -2325,7 +2325,7 @@ fn propagate_payload_escapes(f: &mut Facts) {
 
 fn pattern(p: &Pattern, f: &mut Facts) {
     match p {
-        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) => {}
+        Pattern::Wild(_) | Pattern::Int(_, _) | Pattern::Str(_, _) | Pattern::Regex(_, _) | Pattern::Symbol(_, _) => {}
         Pattern::Ident(n, _) => f.bind(n),
         Pattern::Variant { args, .. } => {
             for a in args {
@@ -2973,7 +2973,7 @@ impl Ctx<'_> {
 }
 
 fn is_copy_scalar(t: &Type) -> bool {
-    matches!(t, Type::Named { name, args, .. } if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool"))
+    matches!(t, Type::Named { name, args, .. } if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"))
 }
 
 /// The expression's inferred type is `Int`, `Float`, or `Bool`. Unknown types are not Copy.
@@ -3139,7 +3139,7 @@ fn desc_of_type(t: &Type) -> Option<Borr> {
     }
     match name.as_str() {
         "String" => Some(Borr { desc: "s".into(), sn: String::new() }),
-        "Int" | "Float" | "Bool" | "Unit" => None,
+        "Int" | "Float" | "Bool" | "Unit" | "Symbol" => None,
         n if is_ownable_struct(n) => {
             let desc = STRUCT_DESC.with(|t| t.borrow().get(n).cloned())?;
             Some(Borr { desc, sn: n.to_string() })

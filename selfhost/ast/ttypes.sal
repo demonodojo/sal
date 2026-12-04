@@ -339,7 +339,7 @@ fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
 # not generic. A `&mut` to it goes in a cell (`sal_cell_new`), as `scalarize::is_cell_type`.
 fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
     t = trim_spaces(ty.dup())
-    if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1
+    if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1 || t.eq("Symbol") == 1
         1
     elsif tt_find_byte(&t, 91, 0) >= 0
         0

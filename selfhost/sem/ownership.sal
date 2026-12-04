@@ -255,6 +255,8 @@ fn own_is_copy(ty: &String) -> Int ! alloc
         1
     elsif tt_matches(ty, &"Bool") == 1
         1
+    elsif tt_matches(ty, &"Symbol") == 1
+        1
     elsif tt_matches(ty, &"Unit") == 1
         1
     elsif tt_matches(ty, &"Unknown") == 1
@@ -262,7 +264,7 @@ fn own_is_copy(ty: &String) -> Int ! alloc
     else
         0
 
-# A type is Copy when it is Int, Float, Bool, Unit or Unknown, or a struct whose fields all are.
+# A type is Copy when it is Int, Float, Bool, Symbol, Unit or Unknown, or a struct whose fields all are.
 fn own_is_copy_ext(ty: &String, structs: &List[TStruct], depth: Int) -> Int ! alloc
     if own_is_copy(ty) == 1
         1

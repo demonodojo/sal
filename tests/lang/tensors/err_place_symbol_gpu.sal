@@ -1,0 +1,6 @@
+# error: E_PLACE
+# A Symbol lives on cpu like a String (SPEC «Tipos», `Symbol`): `to gpu` of one is E_PLACE.
+fn main() -> Int ! gpu, alloc
+    s = :a
+    t = to gpu s
+    0

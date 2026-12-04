@@ -510,6 +510,8 @@ pub enum Pattern {
     Str(String, Span),
     /// POSIX ERE in `r"…"` (predicate on `String` scrutinee).
     Regex(String, Span),
+    /// `:nombre` (subplan 19): equality with that symbol, on a `Symbol` scrutinee.
+    Symbol(String, Span),
     Variant {
         #[serde(default)]
         qual: Option<String>,

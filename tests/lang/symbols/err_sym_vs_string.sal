@@ -1,6 +1,4 @@
 # error: E_TYPE
-# xfail: subplan 19 (símbolos), fase 1: el arranque aún lee `:nombre` como E_PARSE
-# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
 # A Symbol is not a String: comparing them needs `to_str()`.
 fn main() -> Int
     if :a == "a"

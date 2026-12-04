@@ -1068,6 +1068,45 @@ char *sal_str_from_int(int64_t x) {
     return (char *)(uintptr_t)x;
 }
 
+/* `s.to_str()` on a `Symbol` (subplan 19): the symbol is the address of the bytes of a rodata
+   `String` (`cap` 0), so its name is that same pointer; freeing it does nothing. */
+char *sal_symbol_name(int64_t sym) {
+    return (char *)(uintptr_t)sym;
+}
+
+/* `Symbol.from(&s)` (subplan 19). The root module emits the program's symbols, sorted by their
+   bytes, as `sal_sym_table` / `sal_sym_count`; a binary without that table (a C test, an object
+   linked by hand) sees none. Returns the prelude `Option[Symbol]`: `None` is 0 and `Some(sym)`
+   the box [2, sym], whose payload is not owned. */
+extern const char *const sal_sym_table[] __attribute__((weak));
+extern const int64_t sal_sym_count __attribute__((weak));
+
+int64_t sal_symbol_from(const char *s) {
+    int64_t n = &sal_sym_count ? sal_sym_count : 0;
+    int64_t len = s ? sal_str_len_raw(s) : 0;
+    int64_t lo = 0, hi = n;
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        const char *t = sal_sym_table[mid];
+        int64_t tl = sal_str_len_raw(t);
+        int c = memcmp(t, s, (size_t)(tl < len ? tl : len));
+        if (c == 0) {
+            c = tl < len ? -1 : (tl > len ? 1 : 0);
+        }
+        if (c == 0) {
+            int64_t some = sal_enum_new(2, 1);
+            sal_enum_set(some, 0, (int64_t)(uintptr_t)t);
+            return some;
+        }
+        if (c < 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0;
+}
+
 int64_t sal_str_as_int(const char *s) {
     return (int64_t)(uintptr_t)s;
 }

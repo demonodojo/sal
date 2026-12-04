@@ -16,6 +16,8 @@ pub enum ConstValue {
     Bool(bool),
     Float(f64),
     Str(String),
+    /// `:nombre` (subplan 19): the symbol's name.
+    Symbol(String),
 }
 
 impl ConstValue {
@@ -25,6 +27,7 @@ impl ConstValue {
             ConstValue::Bool(_) => "Bool",
             ConstValue::Float(_) => "Float",
             ConstValue::Str(_) => "String",
+            ConstValue::Symbol(_) => "Symbol",
         }
     }
 
@@ -151,6 +154,15 @@ fn eval_expr(e: &Expr, env: &HashMap<String, ConstValue>) -> Result<ConstValue, 
             Ok(ConstValue::Str(value.clone()))
         }
         Expr::Ident { name, span } => env.get(name).cloned().ok_or_else(|| not_const(*span)),
+        // `:nombre`, which the parser reads as `__symbol("nombre")`.
+        Expr::Call { func, args, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol") =>
+        {
+            match args.as_slice() {
+                [Expr::String { value, parts, .. }] if parts.is_empty() => Ok(ConstValue::Symbol(value.clone())),
+                _ => Err(not_const(e.span())),
+            }
+        }
         Expr::Unary { op, expr, span } => {
             let v = eval_expr(expr, env)?;
             match op {

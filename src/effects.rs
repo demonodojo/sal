@@ -217,7 +217,9 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     | "list_clone" | "dict_clone" | "bytes_clone" | "enum_copy" | "struct_clone"
                     // SPEC «Hilos»: the handles, the result list of a thread, a channel's queue
                     // and the `Some` box of `recv` are heap.
-                    | "thread_spawn" | "sem_new" | "chan_new" | "chan_send" | "chan_recv" | "mutex_new" => {
+                    | "thread_spawn" | "sem_new" | "chan_new" | "chan_send" | "chan_recv" | "mutex_new"
+                    // The `Some` box of `Symbol.from` (subplan 19).
+                    | "symbol_from" => {
                         used.alloc = true;
                     }
                     "syscall" => used.io = true,

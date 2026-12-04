@@ -243,6 +243,8 @@ fn ty_is_scalar(t: &String) -> Int ! alloc
         1
     elsif ty_is(t, &"Unit") == 1
         1
+    elsif ty_is(t, &"Symbol") == 1
+        1
     else
         0
 
@@ -431,6 +433,7 @@ fn infer_builtin_type(b: &String) -> Int ! alloc
         "Float" => 1
         "Bool" => 1
         "String" => 1
+        "Symbol" => 1
         "Bytes" => 1
         "Unit" => 1
         "List" => 1
@@ -939,6 +942,10 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "clone_copy"
     elsif base.eq("Bool") + fld.eq("clone") == 2
         "clone_copy"
+    elsif base.eq("Symbol") + fld.eq("clone") == 2
+        "clone_copy"
+    elsif base.eq("Symbol") + fld.eq("to_str") == 2
+        "symbol_name"
     elsif base.eq("List") + fld.eq("len") == 2
         "list_len"
     elsif base.eq("List") + fld.eq("push") == 2
@@ -1064,6 +1071,8 @@ fn mth_static(ty: &String, name: &String) -> String ! alloc
         "mutex_new"
     elsif ty.eq("Channel") + name.eq("new") == 2
         "chan_new"
+    elsif ty.eq("Symbol") + name.eq("from") == 2
+        "symbol_from"
     else
         ""
 
@@ -1208,6 +1217,13 @@ fn infer_typed_builtin(c: &mut IC, name: &String, tys: &List[String], targs: &St
         "Float"
     elsif name.eq("f64_bits_to_str") == 1
         "String"
+    elsif name.eq("__symbol") == 1
+        # `:nombre` (subplan 19).
+        "Symbol"
+    elsif name.eq("symbol_name") == 1
+        "String"
+    elsif name.eq("symbol_from") == 1
+        "Option[Symbol]"
     elsif infer_t_is_clone(name) == 1
         # The copy of `&T` is an owned `T`.
         ty_deref(&infer_t_arg(tys, 0))
@@ -1513,6 +1529,9 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
         _i = infer_int_to_str_arg(c, tys)
     if name.eq("list_len") == 1
         _l = infer_for_iterable(c, args, tys)
+    if name.eq("print") == 1 && ty_is(&ty_deref(&infer_t_arg(tys, 0)), &"Symbol") == 1
+        # A Symbol is not a String: its name comes from `.to_str()` (subplan 19).
+        ic_fail(c, &"print takes a String or a number, not a Symbol; use `.to_str()`")
     match name
         "list_push" => infer_stored_get(c, args, tys, 1)
         "list_set" => infer_stored_get(c, args, tys, 2)
@@ -2211,8 +2230,22 @@ fn infer_binary(c: &mut IC, op: &String, l: &Expr, r: &Expr) -> String ! alloc
         infer_add(c, &lt, &rt)
     elsif infer_is_bitop(op) == 1
         infer_bitop(c, &lt, &rt)
+    elsif ty_is(&ty_deref(&lt), &"Symbol") + ty_is(&ty_deref(&rt), &"Symbol") > 0
+        infer_symbol_cmp(c, op, &lt, &rt)
     else
         infer_numeric(c, &lt, &rt)
+
+# A `Symbol` (subplan 19) only compares with `==` and `!=` against another `Symbol`, giving an
+# `Int` as a comparison of `Int`s does. Mirror of the `Symbol` arm of `src/infer.rs`.
+fn infer_symbol_cmp(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
+    if op.eq("eq") + op.eq("ne") == 0
+        ic_fail(c, &"a Symbol only compares with `==` and `!=`")
+    elsif ty_is(&ty_deref(lt), &"Symbol") + ty_is(&ty_deref(rt), &"Symbol") + ty_is(lt, &"Unknown") + ty_is(rt, &"Unknown") < 2
+        # An `Unknown` side (a call into another module) is not checked here.
+        ic_fail(c, &"a Symbol compares only with another Symbol; use `.to_str()` for its name")
+    else
+        0
+    "Int"
 
 fn infer_scalar_left(c: &mut IC, op: &String, lt: &String, rt: &String) -> Int ! alloc
     if ty_is_tensor(lt) == 0 && ty_is_tensor(rt) == 1 && infer_scalar_left_unsupported(op) == 1
@@ -2686,7 +2719,7 @@ fn infer_match_arm_join(c: &mut IC, t: &String, first: &mut List[String]) -> Int
         else
             0
 
-# 0 Int, 1 String, 2 enum (name in tnames), 3 other.
+# 0 Int, 1 String, 2 enum (name in tnames), 3 other, 4 Symbol.
 # A match on `&T` classifies by `T` (the patterns are those of `T`).
 fn infer_match_scrut_class(sty: &String, c: &IC) -> Int ! alloc
     d = ty_deref(sty)
@@ -2694,6 +2727,8 @@ fn infer_match_scrut_class(sty: &String, c: &IC) -> Int ! alloc
         0
     elsif ty_is(&d, &"String") == 1
         1
+    elsif ty_is(&d, &"Symbol") == 1
+        4
     elsif ty_is_scalar(&d) == 1
         3
     elsif ty_is(&d, &"Unknown") == 1
@@ -2726,7 +2761,15 @@ fn pat_kind_bad_on_enum(k: Int) -> Int ! alloc
 fn infer_match_pat_ok(c: &mut IC, p: &TPat, sty: &String) -> Int ! alloc
     cls = infer_match_scrut_class(sty, c)
     k = p.kind
-    if cls == 0
+    if cls == 4
+        # `Symbol` (subplan 19): `:nombre` (kind 6), `_` or a binding.
+        if k == 6 || k == 0 || k == 1
+            0
+        else
+            ic_fail(c, &"a Symbol scrutinee takes `:nombre` patterns, `_` or a name")
+    elsif k == 6 && cls != 3
+        ic_fail(c, &"symbol pattern on a scrutinee that is not a Symbol")
+    elsif cls == 0
         if pat_kind_scalar_int(k) == 1
             0
         else

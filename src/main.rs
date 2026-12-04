@@ -275,6 +275,9 @@ fn main() {
                                     &[&prog],
                                     &sal_compiler::layout::collect_layout_structs(&prog),
                                 ),
+                                program_symbols: sal_compiler::symbols::program_symbols(&[&prog])
+                                    .into_iter()
+                                    .collect(),
                             },
                             &tensors
                         )

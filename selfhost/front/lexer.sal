@@ -193,6 +193,9 @@ TK_PARALLEL = 62
 # `..` of a range: only the header of a `for` takes it (`parse_for`).
 TK_DOTDOT = 63
 
+# `:nombre` / `:"texto"` (subplan 19): the token's text is the name, without the colon.
+TK_SYMBOL = 64
+
 fn is_digit(c: Int) -> Int
     if c < 48 || c > 57
         0
@@ -581,6 +584,8 @@ fn lex_tok_rest2(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
     if c == 44
         _p = tok_push(out, TK_COMMA(), &"", 0)
         lex_go(src, i + 1, n, out, st, 0)
+    elsif c == 58 && colon_starts_symbol(src, i, n) == 1
+        lex_symbol(src, i + 1, n, out, st)
     elsif c == 58
         _p = tok_push(out, TK_COLON(), &"", 0)
         lex_go(src, i + 1, n, out, st, 0)
@@ -714,6 +719,35 @@ fn f_interp_name_rest(s: &String, i: Int, n: Int) -> Int ! alloc
             f_interp_name_rest(s, i + 1, n)
         else
             0
+
+# A colon glued to a name or a quote, that follows no name, `)`, `]` or `"`, starts a symbol:
+# `x:Int` stays an annotation (as `src/lexer.rs`).
+fn colon_starts_symbol(src: &String, i: Int, n: Int) -> Int
+    if i + 1 >= n
+        0
+    else
+        nx = src.char(i + 1)
+        glued = is_ident_start(nx) == 1 || nx == 34
+        if !glued
+            0
+        elsif i == 0
+            1
+        else
+            pv = src.char(i - 1)
+            if is_ident_char(pv) == 1 || pv == 41 || pv == 93 || pv == 34
+                0
+            else
+                1
+
+# The name of `:nombre` or `:"texto"`; `j` is just after the colon.
+fn lex_symbol(src: &String, j: Int, n: Int, out: &mut Toks, st: &mut List[Int]) -> Int ! alloc
+    if src.char(j) == 34
+        lex_quoted(src, j, n, out, st, TK_SYMBOL)
+    else
+        end = read_ident(src, j, n)
+        text = src.slice(j, end)
+        tok_push(out, TK_SYMBOL, &text, 0)
+        lex_go(src, end, n, out, st, 0)
 
 fn lex_quoted(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int], kind: Int) -> Int ! alloc
     raw = ""

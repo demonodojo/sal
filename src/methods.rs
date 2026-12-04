@@ -40,6 +40,8 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Int", "clone") => "clone_copy",
         ("Float", "clone") => "clone_copy",
         ("Bool", "clone") => "clone_copy",
+        ("Symbol", "clone") => "clone_copy",
+        ("Symbol", "to_str") => "symbol_name",
         ("List", "len") => "list_len",
         ("List", "push") => "list_push",
         ("List", "get") => "list_get",
@@ -109,6 +111,7 @@ pub fn builtin_static(ty: &str, name: &str) -> Option<(&'static str, usize)> {
         ("Semaphore", "new") => ("sem_new", 0),
         ("Channel", "new") => ("chan_new", 1),
         ("Mutex", "new") => ("mutex_new", 0),
+        ("Symbol", "from") => ("symbol_from", 0),
         _ => return None,
     })
 }

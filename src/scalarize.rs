@@ -94,7 +94,7 @@ fn tensor_param_sig(name: &str, ty: &Type) -> Option<TensorParamSig> {
 pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     match ty {
         Type::Named { name, args, .. } if args.is_empty() => {
-            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String")
+            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
                 || structs.get(name).is_some_and(|sd| sd.type_params.is_empty() && crate::layout::is_transparent_struct(sd))
         }
         _ => false,
@@ -642,7 +642,7 @@ impl<'a> Pass<'a> {
 
     fn inst(&mut self, inst: &IrInst, scope: &mut Scope, out: &mut Vec<IrInst>) {
         match inst {
-            IrInst::ConstInt { .. } | IrInst::ConstFloat { .. } | IrInst::Drop { .. } => out.push(inst.clone()),
+            IrInst::ConstInt { .. } | IrInst::ConstFloat { .. } | IrInst::ConstSymbol { .. } | IrInst::Drop { .. } => out.push(inst.clone()),
             IrInst::ConstString { dest, value } => {
                 self.strs.insert(dest.clone(), value.clone());
                 out.push(inst.clone());

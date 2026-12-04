@@ -909,6 +909,12 @@ fn parse_primary(pr: &mut Parser) -> Expr ! alloc
         args = list_new[Expr]()
         _b = list_push(&mut args, XStr(tok_own(pr, t)))
         XCall("strdup", args, "", 0)
+    elsif k == TK_SYMBOL
+        # `:nombre` is the internal call `__symbol("nombre")`, as in `src/parser.rs` (subplan 19).
+        p_advance(pr)
+        args = List.new[Expr]()
+        args.push(XStr(tok_own(pr, t)))
+        XCall("__symbol", args, "", 0)
     elsif k == TK_RSTRING()
         _a = p_advance(pr)
         _e = p_set_err(pr, "parse error: regex literal is only allowed in a match pattern")
@@ -957,6 +963,11 @@ fn parse_primary(pr: &mut Parser) -> Expr ! alloc
             _x = 0
         _h = p_leave_group(pr)
         e
+    elsif k == TK_COLON()
+        # A colon that starts no symbol (`: a`) is no expression (subplan 19).
+        p_advance(pr)
+        p_set_err(pr, "parse error: expected expression, found `:`")
+        XNone
     else
         _a = p_advance(pr)
         XInt(0)
@@ -1067,6 +1078,9 @@ fn parse_pattern(pr: &mut Parser) -> TPat ! alloc
         TPat(4, 0, tok_own(pr, t), "", list_new[TPat]())
     elsif k == TK_RSTRING()
         TPat(5, 0, tok_own(pr, t), "", list_new[TPat]())
+    elsif k == TK_SYMBOL
+        # Kind 6: `:nombre`, equality with that symbol (subplan 19).
+        TPat(6, 0, tok_own(pr, t), "", List.new[TPat]())
     elsif k == TK_DSTRING()
         _e = p_set_err(pr, "parse error: expected pattern")
         TPat(0, 0, "", "", list_new[TPat]())

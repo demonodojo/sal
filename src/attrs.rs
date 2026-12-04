@@ -20,7 +20,7 @@ fn is_stack_type_rec(
                 return false;
             }
             match name.as_str() {
-                "Int" | "Float" | "Bool" | "Unit" => true,
+                "Int" | "Float" | "Bool" | "Unit" | "Symbol" => true,
                 "String" | "List" | "Dict" | "Tensor" | "any" => false,
                 _ => {
                     if !visiting.insert(name.clone()) {

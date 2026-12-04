@@ -1,7 +1,5 @@
 # exit: 0
 # stdout: hola mundo|ok
-# xfail: subplan 19 (símbolos), fase 1: el arranque aún lee `:nombre` como E_PARSE
-# selfhost-xfail: subplan 19 (símbolos), fase 3: el selfhost aún no tiene símbolos
 # `to_str` gives the name without the colon; `:"…"` keeps the spaces.
 fn main() -> Int ! io, alloc
     print_str(:"hola mundo".to_str() + "|" + :ok.to_str())

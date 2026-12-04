@@ -79,6 +79,62 @@ fn emit_ir_const_string(s: &mut String, dest: &str, g: &StrLitGlobal) {
     s.push_str(&format!("  %{dest} = ptrtoint ptr %{dest}_p to i64\n"));
 }
 
+/// The global of a symbol (subplan 19): `@sal.sym.<hex of the name>` with the layout of a
+/// `String` literal, `linkonce_odr` so the linker keeps one per program and every module reads
+/// the same address. Not `unnamed_addr`: the address is the symbol.
+fn symbol_global(name: &str) -> (String, String) {
+    let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+    (format!("@sal.sym.{hex}"), format!("{{ i64, i64, [{} x i8] }}", name.len() + 1))
+}
+
+fn emit_symbol_global(s: &mut String, name: &str) {
+    let (sym, ty) = symbol_global(name);
+    s.push_str(&format!(
+        "{sym} = linkonce_odr constant {ty} {{ i64 0, i64 {}, [{} x i8] c\"",
+        name.len(),
+        name.len() + 1
+    ));
+    for &b in name.as_bytes() {
+        if b.is_ascii_alphanumeric() || b == b' ' || b == b'_' {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("\\{b:02X}"));
+        }
+    }
+    s.push_str("\\00\" }, align 16\n");
+}
+
+fn emit_ir_const_symbol(s: &mut String, dest: &str, name: &str) {
+    let (sym, ty) = symbol_global(name);
+    s.push_str(&format!("  %{dest}_p = getelementptr inbounds {ty}, ptr {sym}, i32 0, i32 2, i32 0\n"));
+    s.push_str(&format!("  %{dest} = ptrtoint ptr %{dest}_p to i64\n"));
+}
+
+fn collect_symbols(insts: &[IrInst], out: &mut std::collections::BTreeSet<String>) {
+    for inst in insts {
+        match inst {
+            IrInst::ConstSymbol { name, .. } => {
+                out.insert(name.clone());
+            }
+            IrInst::If { then_body, else_body, .. } => {
+                collect_symbols(then_body, out);
+                collect_symbols(else_body, out);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                collect_symbols(cond_insts, out);
+                collect_symbols(body, out);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms {
+                    collect_symbols(&arm.body, out);
+                }
+                collect_symbols(default_body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn str_lit_ptr_temp(g: &StrLitGlobal, tmp: &mut u32, s: &mut String) -> String {
     *tmp += 1;
     let t = format!("slit{tmp}");
@@ -101,6 +157,9 @@ pub struct LlvmOptions {
     /// decide which struct values are passed as scalars (see `scalarize`).
     pub agg_structs: HashMap<String, StructDef>,
     pub fn_sigs: HashMap<String, crate::scalarize::FnSig>,
+    /// Every symbol of the program (subplan 19), for the table of `Symbol.from`. Only the root
+    /// module emits it (`emit_entry_main`); the runtime reads `sal_sym_table` weakly.
+    pub program_symbols: Vec<String>,
 }
 
 /// Static host tensor materialised from a `tensor[[…]]` literal (or param shape).
@@ -639,6 +698,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_char_to_str(i64)\n");
     s.push_str("declare ptr @sal_str_from_int(i64)\n");
     s.push_str("declare i64 @sal_str_as_int(ptr)\n");
+    s.push_str("declare i64 @sal_symbol_from(ptr)\n");
     s.push_str("declare i64 @sal_str_to_f64_bits(ptr)\n");
     s.push_str("declare ptr @sal_f64_bits_to_str(i64)\n");
     s.push_str("declare i64 @sal_now_ns()\n");
@@ -833,7 +893,33 @@ pub fn emit_llvm_with_externs(
     for f in &m.functions {
         walk_insts_for_strings(&f.instructions, &mut ensure_str, &mut s, &mut str_globals);
     }
-    if !str_globals.is_empty() {
+    let mut symbols = std::collections::BTreeSet::new();
+    for f in &m.functions {
+        collect_symbols(&f.instructions, &mut symbols);
+    }
+    if opts.emit_entry_main {
+        symbols.extend(opts.program_symbols.iter().cloned());
+    }
+    for name in &symbols {
+        emit_symbol_global(&mut s, name);
+    }
+    if opts.emit_entry_main {
+        // `Symbol.from` (subplan 19): the names in byte order, each the address of its bytes.
+        let entries: Vec<String> = symbols
+            .iter()
+            .map(|name| {
+                let (sym, ty) = symbol_global(name);
+                format!("ptr getelementptr inbounds ({ty}, ptr {sym}, i32 0, i32 2, i32 0)")
+            })
+            .collect();
+        s.push_str(&format!(
+            "@sal_sym_table = constant [{} x ptr] [{}]\n@sal_sym_count = constant i64 {}\n",
+            entries.len(),
+            entries.join(", "),
+            entries.len()
+        ));
+    }
+    if !str_globals.is_empty() || !symbols.is_empty() {
         s.push('\n');
     }
 
@@ -1722,6 +1808,7 @@ fn emit_host_tensor_fn(
                 s.push_str(&format!("  ; float const %{dest} = {value}\n"));
                 s.push_str(&format!("  %{dest} = add i64 0, {}\n", (*value).to_bits() as i64));
             }
+            IrInst::ConstSymbol { dest, name } => emit_ir_const_symbol(s, dest, name),
             IrInst::ConstString { dest, value } => {
                 if let Some(g) = str_globals.get(value) {
                     emit_ir_const_string(s, dest, g);
@@ -4061,6 +4148,14 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
             }
         }
+        "sal_symbol_from" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @sal_symbol_from(ptr {a})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @sal_symbol_from(ptr {a})\n"));
+            }
+        }
         "sal_str_as_int" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
@@ -5455,6 +5550,7 @@ fn emit_inst_list(
             IrInst::ConstInt { dest, value } => {
                 s.push_str(&format!("  %{dest} = add i64 0, {value}\n"));
             }
+            IrInst::ConstSymbol { dest, name } => emit_ir_const_symbol(s, dest, name),
             IrInst::ConstString { dest, value } => {
                 if let Some(g) = str_globals.get(value) {
                     emit_ir_const_string(s, dest, g);
@@ -6756,6 +6852,7 @@ fn emit_kernel_product(
                 IrInst::ConstInt { dest: d, value } => {
                     s.push_str(&format!("  %{d} = add i64 0, {value}\n"));
                 }
+                IrInst::ConstSymbol { dest: d, name } => emit_ir_const_symbol(s, d, name),
                 IrInst::ConstString { dest: d, value } => {
                     if let Some(g) = str_globals.get(value) {
                         emit_ir_const_string(s, d, g);

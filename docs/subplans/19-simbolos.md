@@ -1,6 +1,8 @@
 # Subplan: símbolos (`:nombre`)
 
-La autoridad de la superficie es [SPEC.md](../../SPEC.md). Este subplan fija la gramática nueva, el texto de la SPEC que la acompaña, la representación, los archivos, las fases y los tests. Mientras la SPEC no lleve el texto de «SPEC», `:nombre` es `E_PARSE`.
+La autoridad de la superficie es [SPEC.md](../../SPEC.md). Este subplan fija la gramática nueva, el texto de la SPEC que la acompaña, la representación, los archivos, las fases y los tests.
+
+**Estado (2026-12-04): fases 0 a 4 hechas**, en el arranque y en el selfhost. La SPEC lleva el texto («Cadenas» para `SYMBOL`, «Tipos» para `Symbol`, «Constantes», «Memoria» y el `match`).
 
 Objetivo: nombres cortos y baratos, como los símbolos de Ruby, para etiquetas, claves y estados (`:ok`, `:pendiente`, `d.put(:host, …)`).
 
@@ -35,10 +37,10 @@ Derivadas:
 - **`Dict[Symbol, V]`.** `K` admite `Int`, `String` y `Symbol`. Con `Symbol`, la clave se guarda como su entero. `d.keys()` es una `List[Symbol]`.
 - **`match`.** Un patrón `:nombre` exige un escrutado `Symbol` y coincide por igualdad. Mezclarlo con patrones de enteros, cadenas, regex o variantes es `E_TYPE`.
 - **Constantes.** `ROJO = :rojo` es una expresión constante.
-- **Interpolación y `print`.** Un `Symbol` dentro de `f"#{s}"` o pasado a `print_str` es `E_TYPE`; se escribe `s.to_str()`. No hay conversión implícita.
-- **Lugares.** Un símbolo es un valor de `cpu`, como `String`: en un tensor o en código de `gpu`/`tpu` es `E_DEVICE`.
-- **Reflexión.** Un campo `Symbol` no se describe todavía: `Reflect`/`from_dict` sobre él es `E_TYPE` hasta una fase propia.
-- **`Symbol` es un nombre de tipo nuevo.** Un `struct Symbol` de usuario choca con él (`E_TYPE`), como con `String`.
+- **Interpolación y `print`.** Un `Symbol` dentro de `f"#{s}"`, pasado a `print` o donde se espera un `String` es `E_TYPE`; se escribe `s.to_str()`. No hay conversión implícita.
+- **Lugares.** Un símbolo es un valor de `cpu`, como `String`: `to gpu` sobre él o usarlo en código de `gpu`/`tpu` es `E_PLACE`, el mismo código que da `String` (este subplan decía `E_DEVICE`; la SPEC usa `E_PLACE` para un valor que no puede vivir en ese lugar).
+- **Reflexión.** Un campo `Symbol` no se describe todavía; queda para una fase propia.
+- **`Symbol` es un nombre de tipo básico**, como `String`. Hoy un `struct String` de usuario no da error y `struct Symbol` tampoco: cerrar ese hueco es de todos los tipos básicos, no de este subplan.
 
 ## Léxico
 
@@ -107,21 +109,27 @@ El valor de un símbolo es un `i64`: la dirección de los bytes de un literal `S
 | Pase | Arranque (`src/`) | Selfhost (`selfhost/`) |
 |---|---|---|
 | Léxico | `lexer.rs`: token `Symbol(String)` con la regla del `:` | `front/lexer.sal` |
-| Parser y fmt | `parser.rs`: `Expr::Symbol`, `Pattern::Symbol`; `fmt.rs` lo escribe `:nombre` o `:"…"` | `front/parser.sal`, fmt |
+| Parser y fmt | `parser.rs`: el literal es la llamada interna `__symbol("nombre")` (como `d"…"` es `strdup`), y `Pattern::Symbol`; `fmt.rs` lo escribe `:nombre` o `:"…"` | `front/parser.sal` (`XCall("__symbol", …)`, patrón de clase 6) |
 | Tipos | `infer.rs`: tipo `Symbol`, `==`/`!=`, `to_str`, `Symbol.from`, clave de `Dict`, patrón, constante; los `E_TYPE` de «Decisiones» | `sem/infer.sal` |
 | Ownership, préstamos, drops | `Symbol` es `Copy` (`is_copy`), sin glue | `sem/ownership.sal`, `sem/borrowck.sal`, `ir/drops.sal` |
-| Lugares | `device.rs`: `E_DEVICE` fuera de `cpu` | (el selfhost no ejecuta `check_devices`) |
-| IR y LLVM | `ir.rs`: `Inst::SymbolAddr(nombre)`; `llvm.rs`: globals `linkonce_odr` y la tabla en el raíz | `emit/` (IR y C) |
-| Runtime | `sal_runtime.c`: `sal_symbol_from(const char*, len) -> i64` (0 = no está) | el mismo |
-| Módulos | `compile.rs`/`modules.rs`: reunir los símbolos del grafo para la tabla del raíz | `pkg/modules.sal` |
+| Lugares | `device.rs`: `E_PLACE` fuera de `cpu`, como `String` | `sem/device.sal` |
+| IR y LLVM | `ir.rs`: `IrInst::ConstSymbol { dest, name }`; `llvm.rs`: globals `linkonce_odr` y la tabla en el raíz | `ir/ir.sal` (`II_CSYM`), `ir/fuse.sal`, `emit/irtext.sal`; C en `emit/cenv.sal` (`sym_decl`, `sym_table`), `emit/lit_pool.sal`, `emit/emit.sal`, `emit/cir.sal` |
+| Runtime | `sal_runtime.c`: `sal_symbol_from(const char *) -> i64` (el `Option` del preludio: 0 es `None`) y `sal_symbol_name`; `to_str` baja a `sal_str_from_int` | el mismo |
+| Módulos | `symbols.rs` (`program_symbols`) reúne los símbolos del grafo; `compile.rs` se los da al raíz | `emit/emit.sal`: los acumula al emitir cada módulo y escribe la tabla en una unidad C aparte (`msyms.c`) al final |
 
 ## Fases
 
 0. **Auditoría y tests** (hecha, 2026-12-03; ver «Fase 0»).
-1. **Arranque: núcleo.** Literal, tipo, `Copy`, `==`/`!=`, `to_str`, los errores, `fmt`, y la identidad entre módulos. Entra el texto de «SPEC» de lo que esta fase implementa: mientras la SPEC no lo lleve, `:nombre` es `E_PARSE`, así que el texto va con el código y no antes.
-2. **Arranque: el resto.** `Symbol.from` con su tabla, `Dict[Symbol, V]`, `match`, constantes y `E_DEVICE`.
-3. **Selfhost.** Espejo de las fases 1 y 2, con paridad de IR en `PARITY_FILES` y los tests de conformidad sin `selfhost-xfail`.
-4. **Uso.** `standard` y `sal fmt` sobre los ficheros que lo usen, y una línea en README/LEEME.
+1. **Arranque: núcleo** (hecha). Literal, tipo, `Copy`, `==`/`!=`, `to_str`, los errores, `fmt`, y la identidad entre módulos, también con `--release` (LTO) entre dos módulos.
+2. **Arranque: el resto** (hecha). `Symbol.from` con su tabla, `Dict[Symbol, V]`, `match`, constantes y `E_PLACE`.
+3. **Selfhost** (hecha). Espejo de las fases 1 y 2: la IR coincide con la del arranque en los tests de `PARITY_FILES` (`symbols/sym_*.sal`, `collections/dict_symbol_keys.sal`), y ningún test de símbolos lleva `selfhost-xfail`. El camino C usa, por símbolo, el mismo global con `__attribute__((weak))`; la tabla va en una unidad aparte que se compila al final del grafo.
+4. **Uso** (hecha). `standard check` sobre los `.sal` tocados, `sal fmt` idempotente con símbolos, y una línea en README/LEEME.
+
+### Fases 1 a 4 (hechas, 2026-12-04)
+
+- **Árbol.** No hay `Expr::Symbol`: `:nombre` es `Expr::Call` de `__symbol` con un `STRING`, como `d"…"`. Solo lo acepta con un literal (`__symbol(x)` escrito a mano es `E_TYPE`), y los pases que ya entienden llamadas lo recorren sin cambios.
+- **`print`.** `print(:a)` es `E_TYPE` (`err_sym_print.sal`); antes del cambio el arranque lo aceptaba e imprimía la dirección.
+- **soso.** El runtime de soso enlaza `sal_runtime.c`, así que `Symbol.from` y `to_str` necesitan un SDK compilado después de este cambio (`sal_symbol_from`, `sal_symbol_name`).
 
 ### Fase 0 (hecha, 2026-12-03)
 
@@ -158,15 +166,18 @@ En `tests/lang/symbols/`, con el resultado escrito a mano según la SPEC:
 | `err_sym_interp.sal` | `f"#{s}"` con `s: Symbol` | `E_TYPE` | 1 |
 | `err_sym_match_mix.sal` | `:a` y `1` en el mismo `match` | `E_TYPE` | 2 |
 | `err_sym_space.sal` | `: a` como expresión | `E_PARSE` | ya pasa |
+| `err_sym_print.sal` | `print(:a)` sin `to_str()` | `E_TYPE` | 2 |
 
 Fuera de `tests/lang/symbols/`:
 
 - **`collections/dict_symbol_keys.sal`** (fase 2, exit 23). Una `Dict[Symbol, String]` con `put`, una segunda `put` que sustituye el valor, `get` y `keys`. Está en un área que cubre `memory_asan`, y tiene que salir limpia.
+- **`tensors/err_place_symbol_gpu.sal`** (fase 2, `E_PLACE`). `to gpu` sobre un símbolo.
 - **`modules/sym_across_modules.sal`** con `modules/mods/sym_defs.sal` (fase 2, exit 3). Un símbolo creado en un módulo es igual al mismo literal de otro, y `Symbol.from` encuentra un símbolo que solo escribe el módulo importado.
-- **soso.** `sal build --target soso` de `sym_from.sal`, y ejecutarlo en una imagen, como se hizo con `flock`.
+- **soso.** `sal build --target soso` de `sym_eq`, `sym_from`, `sym_to_str` y `sym_match`, ejecutados en una imagen con QEMU (2026-12-04, con un SDK compilado desde este árbol): dan 7, 3, `hola mundo|ok` y 111, como en linux.
 
 ## Riesgos
 
 - **La regla léxica del `:`.** Es la única ambigüedad nueva. Si la auditoría encuentra un caso válido que cambia de lectura, se ajusta la regla antes de la fase 1, y no al revés.
 - **`linkonce_odr` con LTO** (`--release`). La deduplicación tiene que conservar la identidad. Un test con `--release` entre dos módulos lo fija.
-- **Caché por módulo.** La tabla del raíz depende de los símbolos de todo el grafo. Esto ya lo cubre `import_graph_digest`, pero conviene un test que cambie un símbolo solo en un módulo importado y compruebe `Symbol.from`.
+- **Caché por módulo.** La tabla del raíz depende de los símbolos de todo el grafo. Lo cubre `import_graph_digest`, y lo fija `symbol_table_follows_imported_module_change` en `tests/toolchain.rs`: cambia un símbolo solo en el módulo importado y comprueba `Symbol.from`.
+- **LTO.** `sym_across_modules.sal` da lo mismo con `--release` (LTO completo): `linkonce_odr` conserva una sola copia por símbolo.

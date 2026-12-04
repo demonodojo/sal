@@ -136,6 +136,14 @@ fn lower_float(cx: &mut Cx, bits: Int, txt: &String) -> Int ! alloc
     _p = ir_push(cx, ir_cf(d, bits, str_own(txt)))
     d
 
+# `:nombre` is `__symbol("nombre")` (subplan 19): a `ConstSymbol`, as in `src/ir.rs`.
+fn lower_symbol(cx: &mut Cx, arg: &Expr) -> Int ! alloc
+    d = fresh(cx)
+    match arg
+        XStr(s) => ir_push(cx, ir_csym(d, str_own(&s.dup())))
+        _ => 0
+    d
+
 # The IR keeps its own copy of the text: the AST's `String` is released with its tree.
 fn lower_str_lit(cx: &mut Cx, s: &String) -> Int ! alloc
     d = fresh(cx)
@@ -588,7 +596,9 @@ fn lower_protocol_call(cx: &mut Cx, recv: &String, fld: &String, args: &List[Exp
 
 fn lower_call(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
     dot = fuse_dot(name, 0, str_len(name))
-    if dot >= 0
+    if name.eq("__symbol") == 1 && args.len() == 1
+        lower_symbol(cx, &args.get(0))
+    elsif dot >= 0
         recv = str_slice(name, 0, dot)
         fld = str_slice(name, dot + 1, str_len(name))
         rty = if dot == 0 && args.len() > 0
@@ -747,7 +757,7 @@ fn export_tag(cx: &Cx, t: &String) -> Int ! alloc
         3
     elsif b.eq("Bytes") == 1
         4
-    elsif b.len() == 0 || b.eq("Int") + b.eq("Float") + b.eq("Bool") + b.eq("Unit") > 0
+    elsif b.len() == 0 || b.eq("Int") + b.eq("Float") + b.eq("Bool") + b.eq("Unit") + b.eq("Symbol") > 0
         0
     elsif enum_named_t(&cx.enums, &b, 0, cx.enums.len()) == 1
         5
@@ -1462,7 +1472,7 @@ fn match_tail_switch(arms: &List[TArm], i: Int) -> Int ! alloc
 fn match_has_text_pat(arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif arms.get(i).pat.kind == 4 || arms.get(i).pat.kind == 5
+    elsif arms.get(i).pat.kind == 4 || arms.get(i).pat.kind == 5 || arms.get(i).pat.kind == 6
         1
     else
         match_has_text_pat(arms, i + 1, n)
@@ -1475,6 +1485,13 @@ fn match_arm_cond(cx: &mut Cx, scrut: Int, pat: &TPat) -> Int ! alloc
     elsif k == 2
         d = fresh(cx)
         _p = ir_push(cx, ir_bin(d, str_as_int(&"eq"), scrut, str_own(&pat.ival.to_str())))
+        d
+    elsif k == 6
+        # `:nombre`: equality with the interned symbol (`match_arm_cond` in src/ir.rs).
+        rhs = fresh(cx)
+        ir_push(cx, ir_csym(rhs, str_own(&pat.name)))
+        d = fresh(cx)
+        ir_push(cx, ir_bin(d, "eq".to_int(), scrut, rhs))
         d
     elsif k == 4 || k == 5
         rhs = fresh(cx)
@@ -1511,7 +1528,7 @@ fn nested_pattern_cond(cx: &mut Cx, v: Int, pat: &TPat) -> Int ! alloc
             tag_eq_cond(cx, v, switch_pattern_tag(cx, pat))
         else
             str_as_int(&"1")
-    elsif pat.kind == 2 || pat.kind == 4 || pat.kind == 5
+    elsif pat.kind == 2 || pat.kind == 4 || pat.kind == 5 || pat.kind == 6
         match_arm_cond(cx, v, pat)
     else
         str_as_int(&"1")
@@ -1541,7 +1558,7 @@ fn nested_args_cond(cx: &mut Cx, v: Int, args: &List[TPat], i: Int, cond: Int) -
 # A sub-pattern that can fail: a variant (also a unit variant written as a name), a literal or a
 # regex (`pattern_refutable` in src/ir.rs).
 fn pattern_refutable(cx: &Cx, pat: &TPat) -> Int ! alloc
-    if pat.kind == 3 || pat.kind == 2 || pat.kind == 4 || pat.kind == 5
+    if pat.kind == 3 || pat.kind == 2 || pat.kind == 4 || pat.kind == 5 || pat.kind == 6
         1
     elsif pat.kind == 1
         pattern_unit_variant(cx, &pat.name)
@@ -1605,6 +1622,8 @@ fn match_switchable(arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     elsif list_get(arms, i).pat.kind == 4
         0
     elsif list_get(arms, i).pat.kind == 5
+        0
+    elsif arms.get(i).pat.kind == 6
         0
     else
         match_switchable(arms, i + 1, n)

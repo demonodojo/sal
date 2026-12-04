@@ -206,7 +206,7 @@ fn log(x: &any[Show]) -> String ! alloc
 
 ### Patterns, regex and lambdas
 
-`match` picks the first arm that fits. It supports enum variants with payloads, `Int` and `String` literals, `_`, and regex patterns `r"..."`.
+`match` picks the first arm that fits. It supports enum variants with payloads, `Int` and `String` literals, symbols (`:ok`), `_`, and regex patterns `r"..."`.
 
 ```sal
 fn kind(line: String) -> Int
@@ -240,6 +240,8 @@ total = fold(&xs, 0) (a, x) => a + x
 | `d"text"` | `strdup`: an owned `String` |
 | `f"hello #{name}"` | Interpolation of `String` variables |
 | `r"^x+"` | POSIX ERE regex, only as a `match` pattern |
+
+A symbol, `:ok` or `:"with spaces"`, is an immutable interned name, like a Ruby symbol. `Symbol` is `Copy`, has nothing to free, and `==`/`!=` compare it in constant time. It works as a `Dict` key, a `match` pattern (`:ok => …`) and a constant. `s.to_str()` gives its name without allocating. `Symbol.from(&s)` returns `Some` only for a symbol the program writes: symbols are never created at run time.
 
 `List[T]`, `Dict[K, V]`, and `Bytes` are owned containers. `Dict.get` returns `Option[V]`, `List.get` borrows the element, and `pop` moves it to the caller. `Option` and `Result` live in the prelude, which is imported explicitly (`import "std/prelude.sal"`).
 

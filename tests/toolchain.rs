@@ -414,6 +414,36 @@ fn import_two_modules_run() {
     assert_eq!(out.status.code(), Some(42));
 }
 
+/// The root's `Symbol.from` table lists the symbols of every module (subplan 19). Changing a
+/// symbol only in the imported module leaves the root's source as it was, but its table must
+/// follow: `:beta` is found once `b.sal` writes it.
+#[test]
+fn symbol_table_follows_imported_module_change() {
+    let tmp = isolated_root();
+    let project = tmp.path().to_path_buf();
+    let b_path = project.join("b.sal");
+    let a_path = project.join("a.sal");
+    let main = "import \"./b.sal\"\n\nenum Option[T]\n    None\n    Some(T)\n\nfn main() -> Int ! alloc\n    tag()\n    match Symbol.from(&d\"beta\")\n        Some(s) => 1\n        None => 2\n";
+    fs::write(&a_path, main).expect("write a");
+    let opts = CompileOptions {
+        toolchain: Default::default(),
+        output: None,
+        release: false,
+        instrument: false,
+        device: "cpu".into(),
+        project_root: project,
+        skip_link: false,
+    };
+    let run = |body: &str| {
+        fs::write(&b_path, body).expect("write b");
+        let art = compile_file(&a_path, &opts).expect("compile import graph");
+        let bin = art.binary.expect("binary");
+        std::process::Command::new(&bin).output().expect("run").status.code()
+    };
+    assert_eq!(run("fn tag() -> Symbol\n    :alfa\n"), Some(2), "no module writes :beta yet");
+    assert_eq!(run("fn tag() -> Symbol\n    :beta\n"), Some(1), "b.sal now writes :beta");
+}
+
 static PACKAGE_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn run_git(cwd: &Path, args: &[&str]) {

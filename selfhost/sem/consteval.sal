@@ -1,5 +1,6 @@
 # Compile-time values of module constants (SPEC «Constantes»).
-# `kind`: 0 Int, 1 Bool, 2 Float, 3 String. A Bool lowers as the integer 0 or 1.
+# `kind`: 0 Int, 1 Bool, 2 Float, 3 String, 4 Symbol (its name in `text`). A Bool lowers as the
+# integer 0 or 1.
 import "../pkg/result.sal"
 import "../ast/tast.sal"
 
@@ -28,6 +29,7 @@ fn ce_ty(v: &CVal) -> String ! alloc
         1 => "Bool"
         2 => "Float"
         3 => "String"
+        4 => "Symbol"
         _ => "Int"
 
 # Own constants of `cs`, looked up in `env` (already evaluated) and appended to `out`.
@@ -176,7 +178,17 @@ fn ce_expr(e: &Expr, work: &List[CVal]) -> Ev ! alloc
         XIdent(s) => ce_ident(&s, work)
         XUnary(op, inner) => ce_unary(&op, &inner, work)
         XBin(op, l, r) => ce_bin(&op, &l, &r, work)
+        XCall(name, args, targs, xp) => ce_symbol(&name, &args)
         _ => ce_bad("not a constant expression")
+
+# `:nombre` is the call `__symbol("nombre")` (subplan 19).
+fn ce_symbol(name: &String, args: &List[Expr]) -> Ev ! alloc
+    if name.eq("__symbol") == 1 && args.len() == 1
+        match args.get(0)
+            XStr(s) => ce_ok(CVal("", 4, 0, s.dup()))
+            _ => ce_bad("not a constant expression")
+    else
+        ce_bad("not a constant expression")
 
 fn ce_ident(name: &String, work: &List[CVal]) -> Ev ! alloc
     i = ce_find(work, name)
@@ -532,4 +544,10 @@ fn ce_literal(v: &CVal) -> Expr ! alloc
         1 => XBool(v.ival)
         2 => XFloat(v.ival, v.text.dup())
         3 => XStr(v.text.dup())
+        4 => ce_symbol_expr(&v.text)
         _ => XInt(v.ival)
+
+fn ce_symbol_expr(name: &String) -> Expr ! alloc
+    args = List.new[Expr]()
+    args.push(XStr(name.dup()))
+    XCall("__symbol", args, "", 0)

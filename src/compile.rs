@@ -138,6 +138,7 @@ fn compile_program_at(
         true,
         Path::new("<input>"),
         &[],
+        &crate::symbols::program_symbols(&[program]),
     )?;
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
@@ -197,6 +198,7 @@ fn compile_file_with_imports(
     let mut digest_cache = crate::incremental::DigestCache::default();
     let graph_progs: Vec<&Program> = graph.order.iter().map(|x| &x.program).collect();
     let graph_strings = StringEnv::from_module_graph(&graph_progs);
+    let graph_symbols = crate::symbols::program_symbols(&graph_progs);
 
     for m in &graph.order {
         let infer_m = infer_module(m, &graph, opts.toolchain.target)?;
@@ -232,6 +234,7 @@ fn compile_file_with_imports(
             is_root,
             &m.path,
             &callees,
+            &graph_symbols,
         )?;
         all_cache_hit &= artifacts.cache_hit;
         if is_root {
@@ -328,6 +331,7 @@ fn compile_single_module(
     emit_entry_main: bool,
     module_path: &Path,
     callees: &[&FnDef],
+    program_symbols: &std::collections::BTreeSet<String>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     if opts.toolchain.target == crate::target::Target::Soso {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
@@ -371,6 +375,11 @@ fn compile_single_module(
                 struct_defs: crate::layout::collect_struct_defs(program),
                 agg_structs: (*strings_env.structs).clone(),
                 fn_sigs: (*strings_env.fn_sigs).clone(),
+                program_symbols: if emit_entry_main {
+                    program_symbols.iter().cloned().collect()
+                } else {
+                    Vec::new()
+                },
             },
             &tensors,
             externs,

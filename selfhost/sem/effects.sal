@@ -164,6 +164,9 @@ fn fx_call_is_alloc(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "bytes_to_str") == 1
         1
+    elsif name.eq("symbol_from") == 1
+        # `Symbol.from` boxes its `Some` (subplan 19).
+        1
     elsif str_eq(name, "bytes_view") == 1
         1
     elsif str_eq(name, "bytes_view_mem") == 1

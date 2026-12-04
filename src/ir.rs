@@ -134,6 +134,10 @@ pub struct IrFunction {
 pub enum IrInst {
     ConstInt { dest: String, value: i64 },
     ConstString { dest: String, value: String },
+    /// `:nombre` (subplan 19): the address of the bytes of the rodata `String` named
+    /// `sal.sym.<hex of nombre>`, one per program (`linkonce_odr`), so the same symbol is the
+    /// same value in every module.
+    ConstSymbol { dest: String, name: String },
     Binary {
         dest: String,
         op: String,
@@ -1682,7 +1686,7 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     };
     let _ = args;
     match name {
-        "Int" | "Float" | "Bool" | "Unit" => None,
+        "Int" | "Float" | "Bool" | "Unit" | "Symbol" => None,
         "String" => Some((1, String::new())),
         "List" => Some((2, String::new())),
         "Dict" => Some((3, String::new())),
@@ -2704,7 +2708,7 @@ fn field_drop<'a>(
     });
     let flat = |t: &crate::ast::Type| {
         matches!(t, crate::ast::Type::Named { name, args, .. }
-            if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool"))
+            if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"))
     };
     let crate::ast::Type::Named { name, args, .. } = ty else {
         return None;
@@ -2745,7 +2749,7 @@ fn field_drop<'a>(
             if glue.containers
                 && flat(v)
                 && matches!(k, crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && matches!(name.as_str(), "Int" | "String")) =>
+                    if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")) =>
         {
             Some(FieldDrop::Call("sal_dict_free"))
         }
@@ -2755,7 +2759,7 @@ fn field_drop<'a>(
                 && vn == "String"
                
                 && matches!(k, crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && matches!(name.as_str(), "Int" | "String")) =>
+                    if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")) =>
         {
             Some(FieldDrop::Call("sal_dict_free"))
         }
@@ -4327,7 +4331,7 @@ fn field_desc(
         return None;
     }
     Some(match name.as_str() {
-        "Int" | "Float" | "Bool" => "i".into(),
+        "Int" | "Float" | "Bool" | "Symbol" => "i".into(),
         "String" => "s".into(),
         _ if enums.get(name).is_some_and(|e| e.type_params.is_empty()) => "E".into(),
         _ => return struct_desc_at(name, structs, enums, depth),
@@ -4451,6 +4455,10 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     }
     if fname == "enum_copy" {
         return "sal_enum_copy".into();
+    }
+    // `s.to_str()` on a `Symbol` is the symbol itself read as a `String` (subplan 19).
+    if fname == "symbol_name" {
+        return "sal_str_from_int".into();
     }
     if matches!(
         fname,
@@ -4763,6 +4771,12 @@ fn lower_expr_inner(
                             value,
                         });
                     }
+                    crate::consteval::ConstValue::Symbol(name) => {
+                        instructions.push(IrInst::ConstSymbol {
+                            dest: dest.clone(),
+                            name,
+                        });
+                    }
                 }
                 return dest;
             }
@@ -4962,6 +4976,20 @@ fn lower_expr_inner(
                 op: op_s.into(),
                 left: inner,
                 right: "0".into(),
+            });
+            dest
+        }
+        // `:nombre` (subplan 19): the address of the symbol's global, an `i64` like an `Int`.
+        Expr::Call { func, args, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")
+                && matches!(args.as_slice(), [Expr::String { .. }]) =>
+        {
+            let Expr::String { value, .. } = &args[0] else { unreachable!() };
+            *counter += 1;
+            let dest = format!("t{counter}");
+            instructions.push(IrInst::ConstSymbol {
+                dest: dest.clone(),
+                name: value.clone(),
             });
             dest
         }
@@ -7049,7 +7077,8 @@ fn bind_one_match_payload(
         Pattern::Wild(_)
         | Pattern::Int(_, _)
         | Pattern::Str(_, _)
-        | Pattern::Regex(_, _) => {}
+        | Pattern::Regex(_, _)
+        | Pattern::Symbol(_, _) => {}
     }
 }
 
@@ -7080,6 +7109,24 @@ fn match_arm_cond(
                 op: "eq".into(),
                 left: scrut.to_string(),
                 right: format!("{v}"),
+            });
+            (dest, env)
+        }
+        // `:nombre` (subplan 19): the symbol is its global's address, so it is an `eq` of `i64`s.
+        Pattern::Symbol(name, _) => {
+            *counter += 1;
+            let rhs = format!("t{counter}");
+            instructions.push(IrInst::ConstSymbol {
+                dest: rhs.clone(),
+                name: name.clone(),
+            });
+            *counter += 1;
+            let dest = format!("t{counter}");
+            instructions.push(IrInst::Binary {
+                dest: dest.clone(),
+                op: "eq".into(),
+                left: scrut.to_string(),
+                right: rhs,
             });
             (dest, env)
         }
@@ -7153,7 +7200,7 @@ fn match_arm_cond(
 /// a regex. `Some(Line(n))` has one; `Some(x)` and `Some(_)` do not.
 fn pattern_refutable(pat: &Pattern, strings: &StringEnv) -> bool {
     match pat {
-        Pattern::Variant { .. } | Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) => true,
+        Pattern::Variant { .. } | Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) | Pattern::Symbol(..) => true,
         Pattern::Ident(name, _) => unit_variant(name, strings).is_some(),
         Pattern::Wild(_) => false,
     }
@@ -7225,7 +7272,7 @@ fn nested_pattern_cond(
             Some((edef, vdef)) => tag_eq(v, enum_variant_tag(edef, vdef), counter, instructions),
             None => "1".into(),
         },
-        Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) => {
+        Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) | Pattern::Symbol(..) => {
             let (c, _) = match_arm_cond(v, pat, None, counter, instructions, strings);
             c
         }

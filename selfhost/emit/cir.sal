@@ -27,6 +27,8 @@ fn cc_new(pool: &LitPool, user: Int, is_main: Int) -> Int ! alloc
     vec_push(c, pool.nid)
     # 13: `,lhs=place,` for each matmul of an `on` region that does not run on the host.
     vec_push(c, "".to_int())
+    # 14: the names of the symbols (`ConstSymbol`) this function uses, declared at commit.
+    vec_push(c, vec_new())
     c
 
 fn cc_line(cc: Int, s: &String) -> Int ! alloc
@@ -81,6 +83,11 @@ fn cir_lit_find(lits: Int, s: &String, i: Int, n: Int) -> Int ! alloc
 
 # Declares the literals of `cc` in the pool and frees their copies.
 fn cir_commit_lits(cc: Int, pool: &mut LitPool) -> Int ! alloc
+    syms = vec_get(cc, 14)
+    i = 0
+    while i < vec_len(syms)
+        pool.symbol(&str_from_int(vec_get(syms, i)))
+        i = i + 1
     lits = vec_get(cc, 0)
     cir_commit_lits_go(lits, pool, 0, vec_len(lits))
 
@@ -685,6 +692,10 @@ fn cir_inst(cc: Int, inst: &Inst) -> Int ! alloc
     elsif k == II_CS()
         _m = map_put(vec_get(cc, 5), dest, 1)
         cir_set(cc, dest, &cir_lit(cc, &inst.s1))
+    elsif k == II_CSYM
+        # `:nombre` (subplan 19): the bytes of its weak global, declared by `cir_commit_lits`.
+        vec_push(vec_get(cc, 14), inst.s1.dup().to_int())
+        cir_set(cc, dest, &("((int64_t)(uintptr_t)" + sym_cname(&inst.s1) + ".b)"))
     elsif k == II_CF()
         _m = map_put(vec_get(cc, 4), dest, inst.s1.dup().to_int())
         cir_set(cc, dest, &("(int64_t)" + inst.n1.to_str() + "LL"))

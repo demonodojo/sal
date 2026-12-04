@@ -1881,6 +1881,24 @@ impl Parser {
                 let sp = self.bump().span;
                 fstring_literal_expr(s, sp)
             }
+            // `:nombre` is the internal call `__symbol("nombre")` (subplan 19), as `d"…"` is
+            // `strdup("…")`: later passes see a call, and `infer` gives it type `Symbol`.
+            TokenKind::Symbol(s) => {
+                let sp = self.bump().span;
+                Ok(Expr::Call {
+                    func: Box::new(Expr::Ident {
+                        name: "__symbol".into(),
+                        span: sp,
+                    }),
+                    type_args: Vec::new(),
+                    args: vec![Expr::String {
+                        value: s,
+                        parts: Vec::new(),
+                        span: sp,
+                    }],
+                    span: sp,
+                })
+            }
             TokenKind::DupString(s) => {
                 let sp = self.bump().span;
                 let arg = plain_string_literal_expr(s, sp)?;
@@ -2214,6 +2232,10 @@ impl Parser {
             TokenKind::RegexString(s) => {
                 let sp = self.bump().span;
                 Ok(Pattern::Regex(s, sp))
+            }
+            TokenKind::Symbol(s) => {
+                let sp = self.bump().span;
+                Ok(Pattern::Symbol(s, sp))
             }
             TokenKind::DupString(_) | TokenKind::FString(_) => Err(Diagnostic::new(
                 ErrorCode::EParse,

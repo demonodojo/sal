@@ -348,7 +348,7 @@ fn lambda_callback_ret_check(owner: &String, f: &TFn, ci: Int, args: &List[Expr]
     0
 
 fn lambda_known_scalar(t: &String) -> Int ! alloc
-    t.eq("Unit") + t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("String") > 0
+    t.eq("Unit") + t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("String") + t.eq("Symbol") > 0
 
 # `types` with the type parameters bound so far replaced; the unbound ones stay.
 fn lambda_subst_bound(types: &List[String], tps: &List[String], vals: &List[String]) -> List[String] ! alloc
@@ -847,7 +847,7 @@ fn lambda_local_type_stmts(stmts: &List[TStmt], i: Int, names: &List[String], ty
             lambda_local_type_stmts(stmts, i + 1, names, tys, target, defs)
 
 fn lambda_capture_copy_type(ty: &String) -> Int ! alloc
-    if ty.eq("Int") == 1 || ty.eq("Float") == 1 || ty.eq("Bool") == 1 || ty.eq("Unit") == 1 || ty.slice(0, 1).eq("&") == 1
+    if ty.eq("Int") == 1 || ty.eq("Float") == 1 || ty.eq("Bool") == 1 || ty.eq("Unit") == 1 || ty.eq("Symbol") == 1 || ty.slice(0, 1).eq("&") == 1
         1
     else
         0
