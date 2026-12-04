@@ -2785,7 +2785,7 @@ fn infer_call(
             }
             Ok(bytes_type(span))
         }
-        "bytes_len" | "bytes_ptr" => {
+        "bytes_len" | "bytes_ptr" | "bytes_leak" => {
             if args.len() != 1 {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EType,

@@ -67,6 +67,7 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Bytes", "fill") => "bytes_fill",
         ("Bytes", "copy") => "bytes_copy",
         ("Bytes", "ptr") => "bytes_ptr",
+        ("Bytes", "leak") => "bytes_leak",
         ("Bytes", "to_str") => "bytes_to_str",
         ("Bytes", "write_str") => "str_bytes_copy",
         ("Int", "to_str") => "int_to_str",

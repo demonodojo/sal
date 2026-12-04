@@ -1607,6 +1607,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_match_binder_string_concat.sal",
     "tests/lang/drops/drop_match_binder_moved.sal",
     "tests/lang/drops/drop_bytes_ptr_keeps_owner.sal",
+    "tests/lang/drops/drop_bytes_leak_gives_up_buffer.sal",
     "tests/lang/drops/drop_bytes_temp_reader.sal",
     "tests/lang/drops/drop_struct_temp_lent_self.sal",
     "tests/lang/drops/drop_elsif_cond_temporaries.sal",

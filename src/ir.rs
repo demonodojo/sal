@@ -4600,6 +4600,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "bytes_view"
             | "bytes_view_mem"
             | "bytes_ptr"
+            | "bytes_leak"
             | "syscall"
             | "list_new"
             | "list_new_owned"

@@ -996,6 +996,8 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "bytes_copy"
     elsif base.eq("Bytes") + fld.eq("ptr") == 2
         "bytes_ptr"
+    elsif base.eq("Bytes") + fld.eq("leak") == 2
+        "bytes_leak"
     elsif base.eq("Bytes") + fld.eq("to_str") == 2
         "bytes_to_str"
     elsif base.eq("Bytes") + fld.eq("write_str") == 2

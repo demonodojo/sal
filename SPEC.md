@@ -421,7 +421,7 @@ Los tipos básicos tienen métodos que son el builtin con el receptor como prime
 | `String` | `len` (`str_len`), `eq`, `contains`, `slice`, `char`, `hash`, `concat`, `skip`, `dup` (`strdup`), `to_int` (`str_as_int`), `index_of` (`str_index_of`), `index_from` (`str_index_from`) (`str_*`) |
 | `List[T]` | `len`, `push`, `get`, `set`, `pop` (`list_*`) |
 | `Dict[K, V]` | `get`, `put`, `has`, `len`, `remove`, `keys`, `values` (`dict_*`) |
-| `Bytes` | `len`, `get_u8`, `get_u16`, `get_u32`, `get_i64`, `set_u8`, `set_u16`, `set_u32`, `set_i64`, `fill`, `copy`, `ptr` (`bytes_ptr`), `to_str` (`bytes_to_str`), `write_str` (`str_bytes_copy`) (`bytes_*`) |
+| `Bytes` | `len`, `get_u8`, `get_u16`, `get_u32`, `get_i64`, `set_u8`, `set_u16`, `set_u32`, `set_i64`, `fill`, `copy`, `ptr` (`bytes_ptr`), `leak` (`bytes_leak`), `to_str` (`bytes_to_str`), `write_str` (`str_bytes_copy`) (`bytes_*`) |
 | `Int` | `to_str` (`int_to_str`), `to_float` (`int_to_float`) |
 | `Float` | `to_int` (`float_to_int`), `to_str` (`f64_bits_to_str`), y las funciones matemáticas `sqrt`, `abs`, `floor`, `ceil`, `sin`, `cos`, `exp`, `log`, `pow` (`float_*`) |
 | `Thread[R]` | `join` (`thread_join`) |
@@ -590,6 +590,7 @@ Estas operaciones trabajan con direcciones y quedan fuera de las garantías de p
 | `str_share(s)`, `list_push_share` | Un segundo nombre para el mismo bloque |
 | `select_str(c, a, b)` | Devuelve uno y suelta el otro, aunque alguien lo siga nombrando |
 | `bytes_ptr(b)`, `bytes_view_mem(p, n)` | La dirección de un búfer como `Int`, y una vista escribible sobre cualquier dirección |
+| `bytes_leak(b)`, `b.leak()` | Consume `b` y devuelve la dirección de su búfer, que ya no suelta nadie: un bloque que el programa gestiona a mano. `b.ptr()` sobre un temporal (`Bytes.new(n).ptr()`) no sirve para eso, porque el temporal se suelta al acabar la sentencia |
 | `vec_*`, `map_*` | Contenedores de asas `Int` sin glue |
 | `syscall` | Llamada al sistema con argumentos `Int` |
 
@@ -615,7 +616,7 @@ Bloque alineado a 16: `[cap: i64][len: i64][bytes…][0]`. El valor `String` es 
 Bloque `{ data: ptr, len: i64 }` en heap. El valor `Bytes` es un puntero al bloque (asa `Int` en IR). Primitivas:
 
 - `bytes_new(n) -> Bytes ! alloc`
-- `bytes_len`, `bytes_ptr`
+- `bytes_len`, `bytes_ptr`, `bytes_leak`
 - `bytes_get_u8/u16/u32/i64`, `bytes_set_u8/u16/u32/i64` — solo `Int`; desbordamiento en LLVM llama `sal_panic`
 - `bytes_fill`, `bytes_fill_u32`, `bytes_copy`, `str_bytes_copy`
 - `bytes_to_str -> String ! alloc`, `bytes_view -> Bytes ! alloc`, `bytes_view_mem -> Bytes ! alloc`

@@ -1,0 +1,22 @@
+# exit: 42
+# `b.leak()` gives up the buffer: it returns its address, `b` is consumed and nobody releases
+# the buffer any more (SPEC «Frontera de asas»). Also on a temporary: `Bytes.new(n).leak()` is
+# not dropped after the statement, unlike `Bytes.new(n).ptr()`.
+fn main() -> Int ! alloc
+    p = Bytes.new(16).leak()
+    b = Bytes.new(16)
+    q = b.leak()
+    # Same size: had the leaked buffers been released, these would take their place.
+    x = Bytes.new(16)
+    y = Bytes.new(16)
+    x.fill(0, 16, 255)
+    y.fill(0, 16, 255)
+    if p == x.ptr() || p == y.ptr() || q == x.ptr() || q == y.ptr() || p == q
+        return 1
+    vp = Bytes.view_mem(p, 16)
+    vq = Bytes.view_mem(q, 16)
+    vp.set_u8(0, 40)
+    vq.set_u8(0, 2)
+    if x.get_u8(0) != 255 || y.get_u8(0) != 255
+        return 2
+    vp.get_u8(0) + vq.get_u8(0)

@@ -755,6 +755,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_bytes_view(ptr, i64, i64)\n");
     s.push_str("declare ptr @sal_bytes_view_mem(i64, i64)\n");
     s.push_str("declare i64 @sal_bytes_ptr(ptr)\n");
+    s.push_str("declare i64 @sal_bytes_leak(ptr)\n");
     s.push_str("declare ptr @sal_list_new()\n");
     s.push_str("declare ptr @sal_list_new_desc(ptr)\n");
     s.push_str("declare ptr @sal_list_push(ptr, i64)\n");
@@ -4562,6 +4563,14 @@ fn emit_runtime_or_user_call(
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @sal_bytes_ptr(ptr {a})\n"));
+            }
+        }
+        // Frees the header even when the address is discarded (`b.leak()` as a statement).
+        "sal_bytes_leak" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            match dest {
+                Some(d) => s.push_str(&format!("  %{d} = call i64 @sal_bytes_leak(ptr {a})\n")),
+                None => s.push_str(&format!("  call i64 @sal_bytes_leak(ptr {a})\n")),
             }
         }
         "sal_bytes_fill" => {

@@ -1348,6 +1348,19 @@ int64_t sal_bytes_ptr(void *vp) {
     return (int64_t)(uintptr_t)b->data;
 }
 
+/* `b.leak()`: consumes `b` and returns the address of its buffer, which nobody releases
+ * any more (SPEC «Frontera de asas»). Only the header is freed; on a view the buffer was
+ * never `b`'s anyway. */
+int64_t sal_bytes_leak(void *vp) {
+    SalBytes *b = bytes_from_handle(vp);
+    if (!b) {
+        return 0;
+    }
+    int64_t p = (int64_t)(uintptr_t)b->data;
+    sal_xfree(b);
+    return p;
+}
+
 void sal_bytes_check(int64_t idx, int64_t width, int64_t len) {
     if (idx < 0 || width < 0 || idx > len - width) {
         sal_panic("bytes: out of bounds");
