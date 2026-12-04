@@ -30,7 +30,7 @@ usage() {
                selfhost_ir: corpus en stage1/stage2 y PARITY_FILES (serie)
   selfhost-rest
                selfhost_ir: el resto de sus tests (serie)
-  rest         tests/*.rs que no son de ningún área, y los unitarios de src/ (serie)
+  rest         tests/*.rs que no son de ningún área, los unitarios de src/ (serie) y los doctests
 EOF
 }
 
@@ -113,6 +113,8 @@ case "$1" in
     rest)
         mapfile -t tests < <(rest_tests)
         cargo_test --lib --bins "${tests[@]}" -- --test-threads=1
+        # `cargo test` también corre los doctests; --doc no se mezcla con otros targets.
+        cargo_test --doc
         ;;
     *)
         echo "área desconocida: $1" >&2
