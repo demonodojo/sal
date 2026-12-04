@@ -1,0 +1,26 @@
+# exit: 0
+# Two temporary structs that own a String, built in a `while` that returns from inside: each
+# is dropped once (issue #8, `Path.new(path.dup())` in a retry loop).
+struct Name
+    text: String
+
+static Name.new(text: String) -> Name
+    Name(text)
+
+method Name.size(&self) -> Int
+    self.text.len()
+
+fn probe(path: &String) -> Int ! alloc
+    attempts = 0
+    while attempts < 1
+        result = Name.new(path.dup()).size()
+        if result == 3
+            return 0
+        if Name.new(path.dup()).size() == 0
+            return result
+        attempts = attempts + 1
+    7
+
+fn main() -> Int ! alloc
+    path = d"abc"
+    probe(&path)
