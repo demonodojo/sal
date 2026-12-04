@@ -83,10 +83,14 @@ jobs:
           git push origin HEAD:main
           git push origin "v$VERSION"
 
-  release:
-    name: release
+  # Push del tag: comprobar la versión (rápido), correr las áreas de ci.yml en paralelo
+  # y solo entonces compilar y publicar.
+  verify:
+    name: verify
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     defaults:
       run:
         working-directory: sal
@@ -95,18 +99,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: sal
-          fetch-depth: 0
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Clang
-        run: sudo apt-get update && sudo apt-get install -y clang
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: sal
 
       - name: Resolve and verify version
         id: ver
@@ -124,10 +116,35 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: cargo test --locked
-        env:
-          RUST_TEST_THREADS: "1"
-        run: cargo test --locked
+  # La suite completa: las áreas de scripts/test-area.sh, cada una en su job.
+  test:
+    name: test
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: release
+    needs: [verify, test]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sal
+    steps:
+      - name: Checkout sal
+        uses: actions/checkout@v4
+        with:
+          path: sal
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sal
 
       - name: cargo build --release
         run: cargo build --locked --release --bin sal --bin standard
@@ -135,7 +152,7 @@ jobs:
       - name: Stage binaries
         run: |
           set -euo pipefail
-          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION="${{ needs.verify.outputs.version }}"
           mkdir -p /tmp/sal-release
           cp target/release/sal "/tmp/sal-release/sal-${VERSION}-linux-x86_64"
           cp target/release/standard "/tmp/sal-release/standard-${VERSION}-linux-x86_64"
@@ -143,7 +160,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           gh release create "v${VERSION}" \

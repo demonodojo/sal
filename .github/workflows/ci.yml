@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # release.yml lo llama como puerta del tag: las mismas áreas en paralelo.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -66,7 +68,8 @@ jobs:
         run: scripts/test-area.sh ${{ matrix.area }}
 
   # Todas las áreas juntas son `cargo test --locked` (`rest` recoge lo que ninguna nombra):
-  # este job solo las espera, para tener un check único. release.yml corre la suite completa.
+  # este job solo las espera, para tener un check único. release.yml llama a este workflow
+  # como puerta del tag.
   gate:
     name: gate
     needs: area

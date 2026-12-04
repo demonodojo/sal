@@ -99,8 +99,8 @@ Una tarea no está hecha hasta que pasa el test del pase y cubre lo añadido. `c
 
 ## CI y Release
 
-- **CI** (`.github/workflows/ci.yml`): en `pull_request` y `push` a `main`, jobs por área en paralelo (`scripts/test-area.sh`, con `--locked`; `selfhost_ir` repartido en `selfhost-*` y `rest` para los tests que ningún área nombra) y un job `gate` que solo exige que todas pasen. La suite completa en serie corre en el release. No clona otros repos: el runtime `soso` está vendorizado en `runtime/soso/` y el formato `.som` se lee en `src/som_export.rs`.
-- **Release** (`.github/workflows/release.yml`): al pushear un tag `vX.Y.Z`, o con Actions → Release (`workflow_dispatch`, input `version` = `X.Y.Z`): el dispatch hace bump + commit + tag; el push del tag corre tests, build `--release` y `gh release create` con `sal`/`standard` linux-x86_64. No hay `cargo publish`. Detalle en `.claude/skills/sal-release/SKILL.md`. No toques `std/io/Sal.toml` ni el repo `opencode-sal`.
+- **CI** (`.github/workflows/ci.yml`): en `pull_request` y `push` a `main`, jobs por área en paralelo (`scripts/test-area.sh`, con `--locked`; `selfhost_ir` repartido en `selfhost-*` y `rest` para los tests que ningún área nombra) y un job `gate` que solo exige que todas pasen. El release llama a este mismo workflow (`workflow_call`) como puerta del tag. No clona otros repos: el runtime `soso` está vendorizado en `runtime/soso/` y el formato `.som` se lee en `src/som_export.rs`.
+- **Release** (`.github/workflows/release.yml`): al pushear un tag `vX.Y.Z`, o con Actions → Release (`workflow_dispatch`, input `version` = `X.Y.Z`): el dispatch hace bump + commit + tag; el push del tag verifica la versión, corre las áreas de `ci.yml` en paralelo y, si pasan todas, build `--release` y `gh release create` con `sal`/`standard` linux-x86_64. No hay `cargo publish`. Detalle en `.claude/skills/sal-release/SKILL.md`. No toques `std/io/Sal.toml` ni el repo `opencode-sal`.
 
 ## Git
 

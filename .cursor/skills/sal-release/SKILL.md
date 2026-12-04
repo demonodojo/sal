@@ -14,9 +14,9 @@ No hagas `cargo publish`: este paquete no sale a crates.io.
 
 ## CI
 
-- **Tests:** [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) en `pull_request` y `push` a `main`: jobs por área en paralelo (`scripts/test-area.sh`, con `--locked`; `selfhost_ir` repartido en `selfhost-*` y `rest` para los tests que ningún área nombra) y un job `gate` que solo exige que todas pasen. La suite completa en serie corre en el release. No clona repos hermanos.
+- **Tests:** [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) en `pull_request` y `push` a `main`: jobs por área en paralelo (`scripts/test-area.sh`, con `--locked`; `selfhost_ir` repartido en `selfhost-*` y `rest` para los tests que ningún área nombra) y un job `gate` que solo exige que todas pasen. El release llama a este mismo workflow (`workflow_call`) como puerta del tag. No clona repos hermanos.
 - **Release:** [`.github/workflows/release.yml`](../../../.github/workflows/release.yml):
-  - Push de tag `vX.Y.Z` → tests, `cargo build --locked --release --bin sal --bin standard`, `gh release create` con `sal-X.Y.Z-linux-x86_64` y `standard-X.Y.Z-linux-x86_64`.
+  - Push de tag `vX.Y.Z` → job `verify` (tag = `Cargo.toml`), job `test` (llama a `ci.yml`: las áreas en paralelo y `gate`) y, si pasa, job `release`: `cargo build --locked --release --bin sal --bin standard`, `gh release create` con `sal-X.Y.Z-linux-x86_64` y `standard-X.Y.Z-linux-x86_64`.
   - `workflow_dispatch` (Actions → Release, input `version` = `X.Y.Z`) → bump de `Cargo.toml`/`Cargo.lock`, commit `Release sal X.Y.Z`, tag anotado, push a `main` y del tag; el push del tag dispara el job de release anterior. Si `main` tiene branch protection que bloquea a `github-actions[bot]`, hay que permitir ese actor o usar un PAT en el checkout del job `prepare`.
 
 Si el usuario pide publicar vía CI, preferir el `workflow_dispatch` (o el tag tras un bump local) en lugar de `gh release create` a mano.
@@ -67,7 +67,7 @@ target/release/sal --version    # sal X.Y.Z
 cargo test --locked
 ```
 
-`cargo test --locked` es la puerta del tag. Si falla, no etiquetes: el arreglo sigue [sal-verificar](../sal-verificar/SKILL.md). En CI el job de release vuelve a correr `RUST_TEST_THREADS=1 cargo test --locked` antes de crear la release.
+`cargo test --locked` es la puerta del tag. Si falla, no etiquetes: el arreglo sigue [sal-verificar](../sal-verificar/SKILL.md). En Actions la release vuelve a correr la suite, repartida en las áreas de `ci.yml` en paralelo, antes de crear la release.
 
 ### 4. Commit
 
