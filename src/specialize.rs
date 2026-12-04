@@ -483,7 +483,7 @@ fn is_copy_capture(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     match ty {
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => {
             if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Unit" | "Symbol") { return true }
-            structs.get(name).is_some_and(|s| s.fields.iter().all(|f| is_copy_capture(&f.ty, structs))) && args.is_empty()
+            structs.get(name).is_some_and(|s| !s.has_drop() && s.fields.iter().all(|f| is_copy_capture(&f.ty, structs))) && args.is_empty()
         }
         Type::Ref { mutable, .. } => !mutable,
         Type::Tensor { .. } | Type::Fn { .. } => false,

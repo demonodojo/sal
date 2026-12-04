@@ -1,0 +1,10 @@
+# error: E_TYPE
+# `drop` takes `&mut self`: `&self` does not match (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&self) -> Unit
+    ()
+
+fn main() -> Int
+    0

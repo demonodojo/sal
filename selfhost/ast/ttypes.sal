@@ -330,6 +330,18 @@ fn tt_struct_find_go(structs: &List[TStruct], name: &String, i: Int, n: Int) -> 
     else
         tt_struct_find_go(structs, name, i + 1, n)
 
+# Whether the struct claims `Drop` (SPEC «`Drop`»).
+fn tt_struct_has_drop(st: &TStruct) -> Int ! alloc
+    tt_claims_drop(&st.protocols, 0)
+
+fn tt_claims_drop(ps: &List[String], i: Int) -> Int ! alloc
+    if i >= ps.len()
+        0
+    elsif ps.get(i).eq("Drop") == 1
+        1
+    else
+        tt_claims_drop(ps, i + 1)
+
 # Index of the struct `name` spells, or -1.
 fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
     t = tt_strip_lifetimes(name)

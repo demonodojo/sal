@@ -206,6 +206,7 @@ int64_t sal_dict_clone_glue(int64_t raw);
 int64_t sal_any_call(int64_t box, int64_t slot, int64_t argc, int64_t a0, int64_t a1, int64_t a2,
                      int64_t a3);
 void sal_dict_free(void *v);
+void sal_dict_set_drop(void *d, void (*glue)(int64_t));
 void sal_bytes_free(void *v);
 
 void *sal_bytes_new(int64_t len);

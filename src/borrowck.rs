@@ -917,6 +917,21 @@ impl Cx<'_> {
                             *span,
                         ));
                     }
+                    // Rust E0509: `drop` would run on a value with a field moved out (subplan 20, D5).
+                    let base_drop = self.ty_of(base).is_some_and(|t| {
+                        let mut t = &t;
+                        while let Type::Ref { inner, .. } = t {
+                            t = inner;
+                        }
+                        matches!(t, Type::Named { name, .. } if self.structs.get(name).is_some_and(|d| d.has_drop()))
+                    });
+                    if moves && known_owned && base_drop && !self.publish_moves {
+                        self.diags.push(Diagnostic::new(
+                            ErrorCode::EMoved,
+                            format!("cannot move `{place}` out of a value with `Drop`"),
+                            *span,
+                        ));
+                    }
                     let kind = if moves { EventKind::Move } else { EventKind::Read };
                     self.event(place, *span, kind);
                 } else {
@@ -1298,8 +1313,9 @@ fn is_copy(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
                     return false;
                 }
                 seen.push(name.clone());
+                // A struct with `Drop` is never `Copy` (subplan 20, D2).
                 let ok = structs.get(name).is_some_and(|def| {
-                    def.fields.iter().all(|f| rec(&f.ty, structs, seen))
+                    !def.has_drop() && def.fields.iter().all(|f| rec(&f.ty, structs, seen))
                 });
                 seen.pop();
                 ok

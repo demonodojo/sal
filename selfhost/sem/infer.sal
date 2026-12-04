@@ -745,7 +745,15 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
     bi = clone_builtin_for(c, base, fld, mth_builtin(base, fld))
     mangled = base + "__" + fld
     si = ic_get(&c.sigs, &mangled)
-    if bi.len() > 0
+    sdrop = tt_struct_find(&c.env.structs, base)
+    if fld.eq("drop") == 1 && sdrop >= 0 && tt_struct_has_drop(&(&c.env.structs).get(sdrop)) == 1
+        # SPEC «`Drop`»: the release runs `drop`; by hand it would run twice.
+        _f = ic_fail(c, &"`drop` runs when the value is released: call `drop(x)` to release it early")
+        "Unknown"
+    elsif fld.eq("clone") == 1 && ty_holds_drop(&c.env.structs, &c.enums, &ty_deref(rty), 0) == 1
+        _f = ic_fail(c, &("`" + base + "` has `Drop`: it has no `clone`"))
+        "Unknown"
+    elsif bi.len() > 0
         infer_recv_call(c, rty, &bi, args, id, kind)
     elsif si == 0
         _f = ic_fail(c, &("type `" + base + "` has no method `" + fld + "`"))
@@ -1616,6 +1624,8 @@ fn infer_is_copy(c: &IC, t: &String, depth: Int) -> Int ! alloc
     else
         si = tt_struct_find(&c.env.structs, &tt)
         if si < 0
+            0
+        elsif tt_struct_has_drop(&(&c.env.structs).get(si)) == 1
             0
         else
             infer_fields_copy(c, &(&c.env.structs).get(si).fields, 0, depth)

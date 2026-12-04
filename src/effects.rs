@@ -93,11 +93,21 @@ pub fn expr_uses_alloc(e: &Expr, env: &StringEnv) -> bool {
 }
 
 fn check_fn_effects(f: &FnDef, env: &StringEnv, callees: &CalleeEffects) -> DiagResult<()> {
+    // `drop(x)`: the caller holds `x`, so it already needs the effects of releasing it (D6).
+    if f.name.starts_with(crate::protocols::DROP_FN) {
+        return Ok(());
+    }
     let mut used = EffectsUsed::default();
     used.callees = callees.clone();
     let mut strings = env.clone();
     scan_block(&f.body, &mut used, &mut strings);
-    for need in used.into_list() {
+    let mut needs = used.into_list();
+    for e in held_drop_effects(f, env, callees) {
+        if !needs.contains(&e) {
+            needs.push(e);
+        }
+    }
+    for need in needs {
         if !f.effects.contains(&need) {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EEffect,
@@ -112,6 +122,58 @@ fn check_fn_effects(f: &FnDef, env: &StringEnv, callees: &CalleeEffects) -> Diag
         }
     }
     Ok(())
+}
+
+/// Subplan 20, D6: a function that holds an owned value of a struct with `Drop` (it builds it,
+/// receives it by value, binds it or gets it from a call) needs the effects of that `drop`,
+/// since releasing it may happen on any of its exits. Every typed expression of the body
+/// counts, except references.
+fn held_drop_effects(f: &FnDef, env: &StringEnv, callees: &CalleeEffects) -> Vec<Effect> {
+    let mut names: Vec<String> = Vec::new();
+    for p in &f.params {
+        drop_structs_in(&p.ty, env, &mut names, &mut Vec::new());
+    }
+    let (lo, hi) = (f.span.start, f.span.end);
+    for ((a, b), ty) in env.types.iter() {
+        if *a >= lo && *b <= hi {
+            drop_structs_in(ty, env, &mut names, &mut Vec::new());
+        }
+    }
+    let mut out = Vec::new();
+    for n in names {
+        for e in callees.get(&format!("{n}__drop")).into_iter().flatten() {
+            if !out.contains(e) {
+                out.push(e.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The structs with `Drop` an owned value of `ty` holds (itself, fields, elements, payloads).
+fn drop_structs_in(ty: &Type, env: &StringEnv, out: &mut Vec<String>, seen: &mut Vec<String>) {
+    let (Type::Named { name, args, .. } | Type::Qualified { name, args, .. }) = ty else { return };
+    for a in args {
+        drop_structs_in(a, env, out, seen);
+    }
+    if seen.contains(name) {
+        return;
+    }
+    seen.push(name.clone());
+    if let Some(d) = env.structs.get(name) {
+        if d.has_drop() && !out.contains(name) {
+            out.push(name.clone());
+        }
+        for f in &d.fields {
+            drop_structs_in(&f.ty, env, out, seen);
+        }
+    } else if let Some(d) = env.enums.get(name) {
+        for v in &d.variants {
+            for t in &v.fields {
+                drop_structs_in(t, env, out, seen);
+            }
+        }
+    }
 }
 
 #[derive(Default)]

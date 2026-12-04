@@ -6,6 +6,7 @@ import "../pkg/result.sal"
 import effects
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
+import "../ast/tytext.sal"
 
 # End of the first word of a type text (`Int ` -> 3).
 fn at_word_end(text: &String, i: Int, n: Int) -> Int ! alloc
@@ -58,6 +59,9 @@ fn at_is_stack(structs: &List[TStruct], raw: &String, depth: Int) -> Int ! alloc
     else
         si = at_find_struct(structs, &text, 0, structs.len())
         if si < 0
+            0
+        elsif tt_struct_has_drop(&structs.get(si)) == 1
+            # Releasing it runs user code: not a stack type (SPEC «`Drop`»).
             0
         else
             fields = structs.get(si).fields
@@ -125,9 +129,22 @@ fn at_expr_lets(structs: &List[TStruct], e: &Expr, mode: Int) -> Res ! alloc
 # 1 when the binding `st` declares a heap type that `mode` forbids.
 fn at_stmt_bad(structs: &List[TStruct], st: &TStmt, mode: Int) -> Int ! alloc
     if st.kind == 1 && st.is_let == 1 && (mode == 0 || st.stack == 1)
-        at_ty_heap(structs, &st.ty)
+        if st.ty.len() == 0
+            # Unwritten: the type a constructor gives (`@stack let f = File(3)`).
+            at_ty_heap(structs, &at_ctor_type(structs, &st.expr))
+        else
+            at_ty_heap(structs, &st.ty)
     else
         0
+
+fn at_ctor_type(structs: &List[TStruct], e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if at_find_struct(structs, &name, 0, structs.len()) >= 0
+                name.dup()
+            else
+                ""
+        _ => ""
 
 fn at_stmt_lets(structs: &List[TStruct], stmts: &List[TStmt], i: Int, n: Int, mode: Int) -> Res ! alloc
     if i >= n
@@ -290,9 +307,63 @@ fn at_arena_head(structs: &List[TStruct], f: &TFn) -> Res ! alloc
             # What a thread gets has to outlive the pages of the region (SPEC «Hilos»).
             result_err_str(&"E_TYPE: @arena function cannot start a thread")
         else
-            at_keep_params(f, 0, list_len(&f.params))
+            at_arena_drop_params(structs, f, 0)
     else
         at_keep_params(f, 0, list_len(&f.params))
+
+# What an `@arena` fn stores in a `&mut List`/`&mut Dict` parameter is copied out of its pages: a
+# copy of a value with `Drop` would release it twice (SPEC «Funciones `@arena`»).
+fn at_arena_drop_params(structs: &List[TStruct], f: &TFn, i: Int) -> Res ! alloc
+    if i >= f.params.len()
+        at_keep_params(f, 0, list_len(&f.params))
+    else
+        ty = f.params.get(i).ty
+        inner = ty_deref(&ty)
+        if ty_is_mut_ref(&ty) == 1 && at_is_list_or_dict(&inner) == 1 && at_args_drop(structs, &inner) == 1
+            result_err_str(&"E_TYPE: @arena function cannot store values with `Drop` in a parameter")
+        else
+            at_arena_drop_params(structs, f, i + 1)
+
+# Whether a type argument of `ty` names a struct with `Drop` (one level, as the bootstrap's
+# `holds_drop` on a struct's fields).
+fn at_args_drop(structs: &List[TStruct], ty: &String) -> Int ! alloc
+    open = at_find_byte(ty, 91, 0)
+    if open < 0
+        0
+    else
+        at_names_drop(structs, ty, open + 1)
+
+fn at_names_drop(structs: &List[TStruct], ty: &String, i: Int) -> Int ! alloc
+    if i >= ty.len()
+        0
+    else
+        j = at_ident_end(ty, i)
+        if j > i
+            si = at_find_struct(structs, &ty.slice(i, j), 0, structs.len())
+            if si >= 0 && tt_struct_has_drop(&structs.get(si)) == 1
+                1
+            else
+                at_names_drop(structs, ty, j)
+        else
+            at_names_drop(structs, ty, i + 1)
+
+fn at_ident_end(s: &String, i: Int) -> Int ! alloc
+    if i >= s.len()
+        i
+    else
+        c = s.char(i)
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+            at_ident_end(s, i + 1)
+        else
+            i
+
+fn at_find_byte(s: &String, b: Int, i: Int) -> Int ! alloc
+    if i >= s.len()
+        0 - 1
+    elsif s.char(i) == b
+        i
+    else
+        at_find_byte(s, b, i + 1)
 
 fn at_check_fn(structs: &List[TStruct], f: &TFn, env: &mut TEnv) -> Res ! alloc
     r0 = at_arena_head(structs, f)

@@ -245,6 +245,7 @@ fn main() {
                 print_diags(&diags, "human");
                 std::process::exit(1);
             }
+            sal_compiler::protocols::desugar_drop_calls(&mut prog);
             if let Err(diags) = sal_compiler::methods::prepare_program(&mut prog) {
                 print_diags(&diags, "human");
                 std::process::exit(1);

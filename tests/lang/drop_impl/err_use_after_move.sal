@@ -1,0 +1,13 @@
+# error: E_MOVED
+# A struct with `Drop` is not `Copy`, even if its fields are: binding it moves it (SPEC
+# «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int
+    f = File(3)
+    g = f
+    f.fd

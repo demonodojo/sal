@@ -1,0 +1,12 @@
+# error: E_TYPE
+# A copy of a value with `Drop` would release the resource twice (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int ! alloc
+    f = File(3)
+    g = f.clone()
+    0

@@ -5,6 +5,7 @@ import "../ast/tast.sal"
 import loops
 import inline_for
 import threads
+import drop_call
 import for_loops
 import "../sem/methods.sal"
 import "../sem/protocols.sal"
@@ -2442,9 +2443,37 @@ fn desugar_spawn(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgra
     if errs.len() > 0
         tp
     elsif src.contains("Thread.spawn") == 1 || src.contains("parallel") == 1
-        desugar_thread_spawn(tp, errs)
+        desugar_drop(desugar_thread_spawn(tp, errs), src, errs)
     else
+        desugar_drop(tp, src, errs)
+
+# `drop(x)` → `__sal_drop(x)` (`drop_call.sal`), and the module gets the generic fn.
+fn desugar_drop(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgram ! alloc
+    if errs.len() > 0 || src.contains("drop(") == 0
         tp
+    elsif drop_calls_rewrite(&tp) == 0
+        tp
+    else
+        tp.fns.push(parse_drop_fn(src.len(), errs))
+        tp
+
+# Its offsets start past the module's, so they do not meet its own in the span-keyed tables (as
+# `shift_spans` in the bootstrap).
+fn parse_drop_fn(skip: Int, errs: &mut List[String]) -> TFn ! alloc
+    flags = List.new[Int]()
+    flags.push(0)
+    snippet = pd_newlines(skip + 1) + "fn __sal_drop[T](x: T) -> Unit\n    ()\n"
+    tp = parse_program_raw(&snippet, errs, &mut flags)
+    tp.fns.get(0).clone()
+
+fn pd_newlines(n: Int) -> String ! alloc
+    if n <= 0
+        "".dup()
+    elsif n % 2 == 0
+        half = pd_newlines(n / 2)
+        half + half
+    else
+        pd_newlines(n - 1) + "\n"
 
 fn parse_program_check(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
     if list_len(errs) > 0
@@ -2454,7 +2483,13 @@ fn parse_program_check(tp: TProgram, errs: &mut List[String], ndots: Int) -> TPr
         tp
 
 fn protocol_impl_count(tp: &TProgram) -> Int ! alloc
-    protocol_impl_structs(&tp.structs, 0, list_len(&tp.structs), 0)
+    protocol_impl_structs(&tp.structs, 0, list_len(&tp.structs), 0) + protocol_impl_enums(&tp.enums, 0)
+
+fn protocol_impl_enums(es: &List[TEnum], i: Int) -> Int ! alloc
+    if i >= es.len()
+        0
+    else
+        es.get(i).protocols.len() + protocol_impl_enums(es, i + 1)
 
 fn protocol_impl_structs(sts: &List[TStruct], i: Int, n: Int, acc: Int) -> Int ! alloc
     if i >= n

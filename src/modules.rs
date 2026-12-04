@@ -348,6 +348,7 @@ fn load_module_recursive(
     crate::for_loops::desugar_for(&mut program)?;
     crate::loops::desugar_break(&mut program)?;
     crate::threads::desugar_thread_spawn(&mut program)?;
+    crate::protocols::desugar_drop_calls(&mut program);
     let has_methods = crate::methods::has_methods(&program);
     crate::methods::desugar_method_defs(&mut program)?;
 

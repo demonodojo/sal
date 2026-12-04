@@ -1,0 +1,8 @@
+# error: E_TYPE
+# In this cut only a struct claims `Drop` (SPEC «`Drop`»).
+enum E impl Drop
+    A
+    B
+
+fn main() -> Int
+    0

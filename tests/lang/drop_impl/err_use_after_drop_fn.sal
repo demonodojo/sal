@@ -1,0 +1,12 @@
+# error: E_MOVED
+# `drop(x)` moves `x` (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int
+    f = File(3)
+    drop(f)
+    f.fd

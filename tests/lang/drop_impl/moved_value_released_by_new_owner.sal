@@ -1,0 +1,31 @@
+# exit: 0
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: [x]1[y]2|[k]
+# A value moved into a fn is released by that fn, once; a value moved on one branch only is
+# released where it was not moved (SPEC «`Drop`», «Liberación de locales»).
+struct Tag impl Drop
+    name: String
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.name + "]")
+    ()
+
+fn take(t: Tag) -> Int ! io, alloc
+    t.name.len()
+
+fn maybe(c: Bool, name: String) -> Int ! io, alloc
+    t = Tag(name)
+    if c
+        take(t)
+    0
+
+fn main() -> Int ! io, alloc
+    x = Tag(d"x")
+    take(x)
+    print(d"1")
+    maybe(true, d"y")
+    print(d"2")
+    k = Tag(d"k")
+    keep = k
+    print(d"|")
+    0

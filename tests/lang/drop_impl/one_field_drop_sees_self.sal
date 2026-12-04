@@ -1,0 +1,16 @@
+# exit: 7
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: closing 3
+# A one-field struct with `Drop` is its field's value; its `drop` still reads `self` (SPEC
+# «`Drop`»).
+struct Fd impl Drop
+    n: Int
+
+method Fd.drop(&mut self) -> Unit ! io, alloc
+    s = self.n.to_str()
+    print(f"closing #{s}")
+    ()
+
+fn main() -> Int ! io, alloc
+    f = Fd(3)
+    f.n + 4

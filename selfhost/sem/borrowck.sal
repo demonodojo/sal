@@ -597,12 +597,23 @@ fn bk_visit_field(c: &mut BK, e: &Expr, base: &Expr, mode: Int, pos: Int) -> Int
             # SPEC «Memoria»: a non-`Copy` value does not move out of a reference.
             if ty.len() > 0 && tt_matches(&ty, &"Unknown") == 0 && own_ty_is_ref(&ty) == 0 && bk_behind_ref(c, base) == 1
                 _f = bk_fail(c, &("E_BORROW: cannot move `" + bk_place(e) + "` out of a reference: use `.clone()`"))
+            elsif ty.len() > 0 && tt_matches(&ty, &"Unknown") == 0 && own_ty_is_ref(&ty) == 0 && bk_base_has_drop(c, base) == 1
+                # SPEC «`Drop`»: `drop` needs the whole value.
+                _f = bk_fail(c, &("E_MOVED: cannot move `" + bk_place(e) + "` out of a value with `Drop`"))
             _m = bk_move(c, &bk_place(e), pos)
             bk_visit(c, base, bk_child(mode))
         else
             bk_visit(c, base, bk_child(mode))
     else
         bk_visit(c, base, bk_child(mode))
+
+# The type of `base` (references peeled) is a struct with `Drop`.
+fn bk_base_has_drop(c: &BK, base: &Expr) -> Int ! alloc
+    si = tt_struct_find(&c.env.structs, &ty_deref(&texpr_type(&c.env, base)))
+    if si < 0
+        0
+    else
+        tt_struct_has_drop(&(&c.env.structs).get(si))
 
 # `e` is reached through a reference (`r.f` with `r: &T`, or deeper): `behind_ref` in Rust.
 fn bk_behind_ref(c: &BK, e: &Expr) -> Int ! alloc

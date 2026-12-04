@@ -44,6 +44,10 @@ fn ub_offense_at(src: &String, lex: &Lex, n: Int, i: Int) -> Int ! alloc
         p = ub_rhs_lparen(lex, n, i + 2)
         if p < 0
             0
+        elsif ub_drop_ctor(src, lex, n, i + 2) == 1
+            # `g = Guard(…)` of a struct with `Drop` lives until the end of the scope: as a
+            # statement it would be released at once (SPEC «`Drop`»).
+            0
         else
             ub_call_stmt_unused(src, lex, n, i, p)
 
@@ -169,3 +173,33 @@ fn ub_reads_fstr(src: &String, lex: &Lex, lo: Int, hi: Int, skip: Int, name: &St
         1
     else
         ub_reads(src, lex, lo + 1, hi, skip, name)
+
+# Whether the token at `j` names a struct this file declares with `Drop`: `struct T impl …,
+# Drop` or the item `impl T Drop`.
+fn ub_drop_ctor(src: &String, lex: &Lex, n: Int, j: Int) -> Int ! alloc
+    name = lex.text(src, j)
+    ub_drop_decl(src, lex, n, 0, &name)
+
+fn ub_drop_decl(src: &String, lex: &Lex, n: Int, k: Int, name: &String) -> Int ! alloc
+    if k + 2 >= n
+        0
+    elsif lex.kind(k) == TK_IDENT && lex.kind(k + 1) == TK_IDENT && lex.text(src, k + 1).eq(name) == 1
+        w = lex.text(src, k)
+        if w.eq("struct") == 1 && ub_header_has_drop(src, lex, n, k + 2) == 1
+            1
+        elsif w.eq("impl") == 1 && ub_header_has_drop(src, lex, n, k + 2) == 1
+            1
+        else
+            ub_drop_decl(src, lex, n, k + 1, name)
+    else
+        ub_drop_decl(src, lex, n, k + 1, name)
+
+fn ub_header_has_drop(src: &String, lex: &Lex, n: Int, k: Int) -> Int ! alloc
+    if k >= n
+        0
+    elsif lex.kind(k) == TK_NL
+        0
+    elsif lex.kind(k) == TK_IDENT && lex.text(src, k).eq("Drop") == 1
+        1
+    else
+        ub_header_has_drop(src, lex, n, k + 1)

@@ -381,6 +381,18 @@ fn standard_unusedbinding_skip_is_clean() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A binding of a struct declared `impl Drop` keeps the value until the end of the scope: it is
+/// not an unused binding (written as a statement, it would be released at once).
+#[test]
+fn standard_unusedbinding_skips_drop_guard() {
+    let path = root()
+        .join("standard/fixtures/unusedbinding_drop_in.sal")
+        .to_string_lossy()
+        .into_owned();
+    let out = run_standard(&["check", &path]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[test]
 fn standard_fix_matchif_int() {
     let input = read_fixture("matchif_int_in.sal");

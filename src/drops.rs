@@ -26,6 +26,11 @@ type ReadOnly = HashMap<String, Vec<bool>>;
 thread_local! {
     /// Structs with drop glue (`drop.<S>`), set by the lowering before `insert_drops`.
     static GLUE_STRUCTS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// Structs with `Drop` (subplan 20): their locals are released here, with the other locals
+    /// of the scope and in the same reverse order, since their `drop` is observable.
+    static DROP_STRUCTS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// Structs that have `Drop` or hold one in a field: a `Dict` of them releases its values.
+    static DROP_HOLDERS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Type of each expression by span (from the inference, `StringEnv::types`).
     static EXPR_TYPES: std::cell::RefCell<HashMap<(u32, u32), Type>> = std::cell::RefCell::new(HashMap::new());
     /// The descriptor of each ownable struct (`ir::struct_desc`), for copies released at scope end.
@@ -1810,7 +1815,9 @@ fn dict_args(type_args: &[TypeArg]) -> bool {
         TypeArg::Type(Type::Named { name, args, .. }) if args.is_empty() => matches!(
             name.as_str(),
             "Int" | "Float" | "Bool" | "String" | "Symbol"
-        ) || is_ownable_enum(name) || is_ownable_struct(name),
+        ) || is_ownable_enum(name) || is_ownable_struct(name)
+            // Its values carry glue (`sal_dict_set_drop`, subplan 20).
+            || DROP_HOLDERS.with(|g| g.borrow().contains(name)),
         _ => false,
     };
     matches!(type_args, [k, v] if key_ok(k) && val_ok(v))
@@ -2895,8 +2902,11 @@ impl Ctx<'_> {
         if owned && self.facts.tainted.contains(name) && self.facts.moved.is_none() {
             return None;
         }
+        // An annotation that names the type of the value released here (`let o: Option[P]`,
+        // `let xs: List[T]`) does not change who owns it; any other one (a reference, an
+        // `any[P]`) keeps the value out of this release.
         if let Some(t) = ty {
-            if kind != "free" || !crate::string_expr::is_string_type(t) {
+            if !annotation_matches_release(t, kind) {
                 return None;
             }
         }
@@ -2954,6 +2964,15 @@ impl Ctx<'_> {
         let t = ty.clone().or_else(|| EXPR_TYPES.with(|m| m.borrow().get(&(sp.start, sp.end)).cloned()))?;
         let kind = struct_glue_release(&t)?;
         let moved = self.facts.moved.as_ref().is_some_and(|m| m.contains(name));
+        if is_drop_struct(&t) {
+            // Moved on every path: the new owner releases it. Otherwise it is released here,
+            // behind its flag when some path moves it.
+            let ok = (!moved || self.facts.soft.contains(name))
+                && !self.facts.escaped.contains(name)
+                && !self.params.contains(name)
+                && self.binds_once(name);
+            return ok.then_some((kind, true));
+        }
         // Every move is keyed (none `escaped`): each clears the flag, so the release behind it
         // never runs on a path that moved the value.
         let ok = moved
@@ -2969,6 +2988,22 @@ impl Ctx<'_> {
     fn binds_once(&self, name: &str) -> bool {
         let refs = self.ref_then_owned.get(name).copied().unwrap_or(0);
         self.facts.bindings.get(name).copied() == Some(1 + refs)
+    }
+}
+
+/// Whether a `let` annotated `t` holds the kind of value `kind` releases. Besides a `String`,
+/// only a type that holds a `Drop` (subplan 20) for now: the selfhost keeps the others out.
+fn annotation_matches_release(t: &Type, kind: &str) -> bool {
+    if kind != "free" && !type_holds_drop(t) {
+        return false;
+    }
+    match (t, kind) {
+        (_, "free") => crate::string_expr::is_string_type(t),
+        (Type::Named { name, .. }, "list_free") => name == "List",
+        (Type::Named { name, .. }, "dict_free") => name == "Dict",
+        (Type::Named { name, args, .. }, "bytes_free") => name == "Bytes" && args.is_empty(),
+        (Type::Named { name, .. }, "enum_free") => is_ownable_enum(name),
+        _ => false,
     }
 }
 
@@ -3354,8 +3389,9 @@ fn claim_expr(e: Expr, own: bool, borrows: &mut HashMap<String, Borr>, variants:
             expr: Box::new(claim_expr(*expr, true, borrows, variants)),
             span,
         },
-        Expr::Try { expr, span } => Expr::Try {
+        Expr::Try { expr, on_err, span } => Expr::Try {
             expr: Box::new(claim_expr(*expr, true, borrows, variants)),
+            on_err,
             span,
         },
         Expr::TensorLit { rows, span } => Expr::TensorLit {
@@ -3596,6 +3632,26 @@ pub fn set_glue_structs(names: HashSet<String>) {
     GLUE_STRUCTS.with(|g| *g.borrow_mut() = names);
 }
 
+pub fn set_drop_structs(names: HashSet<String>, holders: HashSet<String>) {
+    DROP_STRUCTS.with(|g| *g.borrow_mut() = names);
+    DROP_HOLDERS.with(|g| *g.borrow_mut() = holders);
+}
+
+/// Whether `ty` holds a struct with `Drop`: itself, or as a type argument (`Option[F]`).
+fn type_holds_drop(ty: &Type) -> bool {
+    match ty {
+        Type::Named { name, args, .. } => {
+            DROP_HOLDERS.with(|g| g.borrow().contains(name)) || args.iter().any(type_holds_drop)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `ty` is a struct with `Drop` (subplan 20).
+pub fn is_drop_struct(ty: &Type) -> bool {
+    matches!(ty, Type::Named { name, args, .. } if args.is_empty() && DROP_STRUCTS.with(|g| g.borrow().contains(name)))
+}
+
 /// `drop.<S>` for a struct with glue: a value moved on some paths only is released behind its
 /// flag on the others (SPEC «Memoria»: Rust's drop flags). The struct tail of the lowering
 /// releases the ones never moved.
@@ -3760,6 +3816,53 @@ fn note_popped(name: &str, init: &Expr, cx: &mut Ctx) {
 }
 
 /// Clears the flag of every flagged live local the statement at `key` moved.
+/// What a failing `try` in the statement `key` releases before it returns: what a `return` there
+/// would, except the locals that statement moves (the call may already own them).
+fn try_releases(cx: &Ctx, key: (u32, u32), span: Span) -> Vec<Stmt> {
+    // For now only in a program with `Drop`, where a skipped release is observable; the selfhost
+    // lowers the others without it (subplan 20).
+    if DROP_STRUCTS.with(|g| g.borrow().is_empty()) {
+        return Vec::new();
+    }
+    let moved = cx.facts.sites.get(&key);
+    cx.live
+        .iter()
+        .rev()
+        .filter(|(n, _, _)| !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) && !moved.is_some_and(|m| m.contains(n)))
+        .map(|(n, k, fl)| release(n, k, *fl, shell_box(cx, n), span))
+        .collect()
+}
+
+/// Gives each `try` of `e` that runs as part of this statement (not inside a nested block, whose
+/// statements get their own) the releases of its failing path.
+fn fill_try(e: &mut Expr, rel: &[Stmt]) {
+    if rel.is_empty() {
+        return;
+    }
+    match e {
+        Expr::Try { expr, on_err, .. } => {
+            fill_try(expr, rel);
+            if on_err.is_empty() {
+                *on_err = rel.to_vec();
+            }
+        }
+        Expr::Call { func, args, .. } => {
+            fill_try(func, rel);
+            for a in args {
+                fill_try(a, rel);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            fill_try(left, rel);
+            fill_try(right, rel);
+        }
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Field { base: expr, .. } => fill_try(expr, rel),
+        Expr::Match { scrutinee, .. } => fill_try(scrutinee, rel),
+        Expr::If { cond, .. } => fill_try(cond, rel),
+        _ => {}
+    }
+}
+
 fn clear_moved(cx: &mut Ctx, key: (u32, u32), span: Span, out: &mut Vec<Stmt>) {
     if let Some(names) = cx.facts.sites.get(&key) {
         for n in names {
@@ -3939,7 +4042,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                         init = o;
                     }
                 }
-                let init = xform_expr(init, cx);
+                let mut init = xform_expr(init, cx);
+                fill_try(&mut init, &try_releases(cx, stmt_key(span), span));
                 stmts.push(Stmt::Let { name: name.clone(), ty, init, frozen, stack, span });
                 clear_moved(cx, stmt_key(span), span, &mut stmts);
                 drop_escaped_from_live(cx);
@@ -3981,7 +4085,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                         }
                     }
                 }
-                let value = xform_expr(value, cx);
+                let mut value = xform_expr(value, cx);
+                fill_try(&mut value, &try_releases(cx, stmt_key(span), span));
                 stmts.push(Stmt::Assign { target, value, span });
                 clear_moved(cx, stmt_key(span), span, &mut stmts);
                 drop_escaped_from_live(cx);
@@ -4003,11 +4108,16 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     Some(k) => {
                         cx.tmp += 1;
                         let t = format!("__dis{}", cx.tmp);
-                        let init = xform_expr(e, cx);
+                        let mut init = xform_expr(e, cx);
+                        fill_try(&mut init, &try_releases(cx, stmt_key(span), span));
                         stmts.push(Stmt::Let { name: t.clone(), ty: None, init, frozen: false, stack: false, span });
                         stmts.push(release(&t, k, false, false, span));
                     }
-                    None => stmts.push(Stmt::Expr(xform_expr(pop_drop(e), cx))),
+                    None => {
+                        let mut e = xform_expr(pop_drop(e), cx);
+                        fill_try(&mut e, &try_releases(cx, stmt_key(span), span));
+                        stmts.push(Stmt::Expr(e));
+                    }
                 }
                 clear_moved(cx, stmt_key(span), span, &mut stmts);
                 drop_escaped_from_live(cx);
@@ -4021,7 +4131,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     stmts.push(Stmt::Return { value, span });
                 } else {
                     let value = match value {
-                        Some(v) => {
+                        Some(mut v) => {
+                            fill_try(&mut v, &try_releases(cx, stmt_key(span), span));
                             cx.tmp += 1;
                             let t = format!("__ret{}", cx.tmp);
                             stmts.push(Stmt::Let {
@@ -4054,7 +4165,13 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
             clear_moved(cx, stmt_key(t.span()), t.span(), &mut stmts);
         }
     }
-    let mut tail = b.tail.map(|t| Box::new(xform_expr(*t, cx)));
+    let mut tail = b.tail.map(|t| {
+        let key = stmt_key(t.span());
+        let sp = t.span();
+        let mut t = xform_expr(*t, cx);
+        fill_try(&mut t, &try_releases(cx, key, sp));
+        Box::new(t)
+    });
     if !diverged {
         let own: Vec<(String, &'static str, bool)> = cx.live[mark..].to_vec();
         if !own.is_empty() {

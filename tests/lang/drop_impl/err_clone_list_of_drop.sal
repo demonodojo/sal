@@ -1,0 +1,14 @@
+# error: E_TYPE
+# Cloning a container copies its elements: with `Drop` they would be released twice (SPEC
+# «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int ! alloc
+    xs = List.new[File]()
+    xs.push(File(3))
+    ys = xs.clone()
+    0

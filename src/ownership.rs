@@ -842,10 +842,13 @@ fn is_copy_type_ext_rec(
             if !visiting.insert(name.clone()) {
                 return false;
             }
+            // A struct with `Drop` is never `Copy` (subplan 20, D2).
             let ok = structs.get(name).is_some_and(|def| {
-                def.fields
-                    .iter()
-                    .all(|f| is_copy_type_ext_rec(&f.ty, structs, visiting))
+                !def.has_drop()
+                    && def
+                        .fields
+                        .iter()
+                        .all(|f| is_copy_type_ext_rec(&f.ty, structs, visiting))
             });
             visiting.remove(name);
             ok

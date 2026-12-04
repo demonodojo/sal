@@ -730,6 +730,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_vec_free(ptr)\n");
     s.push_str("declare void @sal_list_free(ptr)\n");
     s.push_str("declare void @sal_list_set_drop(ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_set_drop(ptr, ptr)\n");
     s.push_str("declare void @sal_list_set_clone(ptr, ptr)\n");
     s.push_str("declare void @sal_list_free_elem(i64)\n");
     s.push_str("declare void @sal_list_free_shell(ptr)\n");
@@ -4400,6 +4401,15 @@ fn emit_runtime_or_user_call(
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let glue = args.get(1).cloned().unwrap_or_default();
             s.push_str(&format!("  call void @sal_list_set_clone(ptr {a}, ptr @{})\n", llsym(&glue)));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_dict_set_drop" => {
+            // As `sal_list_set_drop`: the second argument names the values' `drop.<Struct>`.
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let glue = args.get(1).cloned().unwrap_or_default();
+            s.push_str(&format!("  call void @sal_dict_set_drop(ptr {a}, ptr @{})\n", llsym(&glue)));
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }

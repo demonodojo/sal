@@ -438,6 +438,10 @@ pub enum Expr {
     },
     Try {
         expr: Box<Expr>,
+        /// What the failing path releases before it returns, as a `return` there would: filled
+        /// by the drops pass (SPEC «Liberación de locales»).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_err: Vec<Stmt>,
         span: Span,
     },
 }
@@ -547,6 +551,17 @@ pub struct StructDef {
     pub deprecated: Option<String>,
     pub span: Span,
 }
+
+impl StructDef {
+    /// `impl Drop` (SPEC «Memoria», subplan 20): releasing a value of this struct first runs
+    /// its `method T.drop(&mut self)`.
+    pub fn has_drop(&self) -> bool {
+        self.protocols.iter().any(|c| c.name == DROP_PROTOCOL)
+    }
+}
+
+/// The compiler's `Drop` protocol: not an item, so a type claims it without importing anything.
+pub const DROP_PROTOCOL: &str = "Drop";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructField {

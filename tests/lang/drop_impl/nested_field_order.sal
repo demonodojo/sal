@@ -1,0 +1,28 @@
+# exit: 0
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: <o>[in][p]
+# A value's `drop` runs before its fields are released, in declaration order; a struct without
+# `Drop` that holds one releases it with its fields (SPEC «`Drop`»).
+struct Tag impl Drop
+    name: String
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.name + "]")
+    ()
+
+struct Outer impl Drop
+    inner: Tag
+    label: String
+
+method Outer.drop(&mut self) -> Unit ! io, alloc
+    print("<" + self.label + ">")
+    ()
+
+struct Plain
+    t: Tag
+    n: Int
+
+fn main() -> Int ! io, alloc
+    p = Plain(Tag(d"p"), 1)
+    o = Outer(Tag(d"in"), d"o")
+    p.n - 1

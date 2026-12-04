@@ -1,0 +1,10 @@
+# error: E_EFFECT
+# `drop` cannot declare `gpu` or `tpu` (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit ! gpu
+    ()
+
+fn main() -> Int
+    0

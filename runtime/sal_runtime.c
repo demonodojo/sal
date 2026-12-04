@@ -3609,6 +3609,8 @@ typedef struct {
     uint8_t *ctrl;
     size_t nslots;
     size_t fill;
+    /* Value glue (subplan 20): set by sal_dict_set_drop for values whose struct has `Drop`. */
+    void (*val_drop)(int64_t);
 } SalDict;
 
 /* String keys (key_kind 3) are borrowed from the caller and copied on insertion. Int keys
@@ -3734,9 +3736,20 @@ void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     d->ctrl = NULL;
     d->nslots = 0;
     d->fill = 0;
+    d->val_drop = NULL;
     sal_dict_resize(d, 16);
     return d;
 }
+
+/* The dict owns its values and releases each one with `glue` (the `drop.<Tipo>` of V). */
+void sal_dict_set_drop(void *dp, void (*glue)(int64_t)) {
+    SalDict *d = (SalDict *)dp;
+    if (d) {
+        d->val_drop = glue;
+    }
+}
+
+static void dict_val_release_in(const SalDict *d, int64_t val);
 
 static void dict_val_release(int32_t val_kind, int64_t val) {
     if (val_kind == 3) {
@@ -3753,6 +3766,14 @@ static void dict_val_release(int32_t val_kind, int64_t val) {
     }
 }
 
+static void dict_val_release_in(const SalDict *d, int64_t val) {
+    if (d->val_drop) {
+        d->val_drop(val);
+        return;
+    }
+    dict_val_release(d->val_kind, val);
+}
+
 /* Frees a dict with its String keys (its own copies) and owned values. */
 void sal_dict_free(void *dp) {
     SalDict *d = (SalDict *)dp;
@@ -3762,7 +3783,7 @@ void sal_dict_free(void *dp) {
     int str = sal_dict_str_keys(d);
     for (size_t i = 0; i < d->nslots; i++) {
         if (d->ctrl[i]) {
-            dict_val_release(d->val_kind, d->slots[i].val);
+            dict_val_release_in(d, d->slots[i].val);
             if (str) {
                 sal_free((void *)(uintptr_t)d->slots[i].key);
             }
@@ -3788,7 +3809,7 @@ void *sal_dict_put(void *dp, const char *key, int64_t val) {
     size_t i = sal_dict_find(d, k, h, &found);
     if (found) {
         /* The key was there: the dict keeps its own key and releases the old value. */
-        dict_val_release(d->val_kind, d->slots[i].val);
+        dict_val_release_in(d, d->slots[i].val);
         d->slots[i].val = val;
         return d;
     }
@@ -4071,7 +4092,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
         return 0;
     }
     size_t i = (size_t)at;
-    dict_val_release(d->val_kind, d->slots[i].val);
+    dict_val_release_in(d, d->slots[i].val);
     if (sal_dict_str_keys(d)) {
         sal_free((void *)(uintptr_t)d->slots[i].key);
     }

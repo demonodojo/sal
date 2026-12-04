@@ -1,0 +1,17 @@
+# error: E_TYPE
+# What an `@arena` fn stores in a `&mut List` parameter is copied out of its pages: a copy of a
+# value with `Drop` would release twice (SPEC «Funciones `@arena`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+@arena
+fn fill(xs: &mut List[File]) -> Int ! alloc
+    xs.push(File(1))
+    0
+
+fn main() -> Int ! alloc
+    xs = List.new[File]()
+    fill(&mut xs)

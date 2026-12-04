@@ -1,0 +1,14 @@
+# error: E_MOVED
+# Moving a field out of a value with `Drop` would leave `drop` a value half moved (SPEC
+# «`Drop`»).
+struct Conn impl Drop
+    fd: Int
+    name: String
+
+method Conn.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int ! alloc
+    c = Conn(3, d"db")
+    n = c.name
+    n.len()

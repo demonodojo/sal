@@ -1,0 +1,7 @@
+# error: E_TYPE
+# `Drop` is the compiler's protocol: a module cannot declare it (SPEC «`Drop`»).
+protocol Drop
+    method drop(&mut self) -> Unit
+
+fn main() -> Int
+    0

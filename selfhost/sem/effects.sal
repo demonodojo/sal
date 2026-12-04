@@ -206,9 +206,49 @@ fn fx_scan_elsifs(arms: &List[TElsif], i: Int, n: Int, used: &mut Fx, env: &mut 
         _b = fx_scan_block(&arm.body, used, env)
         fx_scan_elsifs(arms, i + 1, n, used, env)
 
-fn fx_scan_call(name: &String, args: &List[Expr], used: &mut Fx, env: &mut TEnv) -> Int ! alloc
+fn fx_scan_call(name: &String, args: &List[Expr], targs: &String, used: &mut Fx, env: &mut TEnv) -> Int ! alloc
     _a = fx_call(name, used)
+    fx_held_drop(&tt_call_type(env, name, args, targs), used, env)
     fx_scan_args(args, 0, list_len(args), used, env)
+
+# A fn that holds a value with `Drop` (built, returned by a call, or a parameter) needs the effects
+# of its `drop` (SPEC «`Drop`»). A reference holds nothing.
+fn fx_held_drop(ty: &String, used: &mut Fx, env: &TEnv) -> Int ! alloc
+    t = trim_spaces(ty.dup())
+    if t.len() == 0 || t.slice(0, 1).eq("&") == 1
+        0
+    else
+        fx_held_drop_names(&t, 0, used, env)
+
+fn fx_held_drop_names(t: &String, i: Int, used: &mut Fx, env: &TEnv) -> Int ! alloc
+    if i >= t.len()
+        0
+    else
+        j = fx_ident_end(t, i)
+        if j > i
+            si = tt_struct_find(&env.structs, &t.slice(i, j))
+            if si >= 0 && tt_struct_has_drop(&(&env.structs).get(si)) == 1
+                fx_call_user(&(t.slice(i, j) + "__drop"), used)
+            fx_held_drop_names(t, j, used, env)
+        else
+            fx_held_drop_names(t, i + 1, used, env)
+
+fn fx_ident_end(s: &String, i: Int) -> Int ! alloc
+    if i >= s.len()
+        i
+    else
+        c = s.char(i)
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+            fx_ident_end(s, i + 1)
+        else
+            i
+
+fn fx_held_drop_params(params: &List[TParam], i: Int, used: &mut Fx, env: &TEnv) -> Int ! alloc
+    if i >= params.len()
+        0
+    else
+        fx_held_drop(&params.get(i).ty, used, env)
+        fx_held_drop_params(params, i + 1, used, env)
 
 fn fx_scan_binary(op: &String, l: &Expr, r: &Expr, used: &mut Fx, env: &mut TEnv) -> Int ! alloc
     _a = fx_scan_expr(l, used, env)
@@ -238,7 +278,7 @@ fn fx_scan_to(place: &String, inner: &Expr, used: &mut Fx, env: &mut TEnv) -> In
 
 fn fx_scan_expr(e: &Expr, used: &mut Fx, env: &mut TEnv) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => fx_scan_call(&name, &args, used, env)
+        XCall(name, args, targs, xp) => fx_scan_call(&name, &args, &targs, used, env)
         XTo(place, inner) => fx_scan_to(&place, &inner, used, env)
         XOn(place, body, is_kern, has_index) => fx_scan_on(&place, &body, used, env)
         XBin(op, l, r) => fx_scan_binary(&op, &l, &r, used, env)
@@ -328,8 +368,13 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
     _z0 = fx_reset(used, 0)
     _s = fx_seed_params(&f.params, 0, list_len(&f.params), env)
     _b = fx_scan_block(&f.body, used, env)
+    fx_held_drop_params(&f.params, 0, used, env)
     _r = tenv_truncate(env, 0)
-    miss = fx_first_missing(used, &f.fx, 0)
+    miss = if f.name.slice(0, 10).eq("__sal_drop") == 1
+        # `drop(x)` (SPEC «`Drop`»): the caller already holds `x`, with its effects.
+        0 - 1
+    else
+        fx_first_missing(used, &f.fx, 0)
     stack_bad = fx_used(used, 5)
     if stack_bad == 1
         result_err_str(&"@stack let cannot hold a heap value")

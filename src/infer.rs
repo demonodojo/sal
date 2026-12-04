@@ -1283,7 +1283,7 @@ Expr::Int { .. } => Type::Named {
                 unit_type(*span)
             }
         }
-        Expr::Try { expr, span } => {
+        Expr::Try { expr, span, .. } => {
             let t = check_expr(expr, env, ctx, types, entries)?;
             match &t {
                 Type::Named { name, args, .. } if types.enums.contains_key(name) => {
@@ -2148,6 +2148,21 @@ fn infer_method_call(
     // inferred in linear time.
     if field == "clone" {
         return infer_clone_method(&bty, base, env, ctx, types, entries, span);
+    }
+    if field == "drop" {
+        let mut t = &bty;
+        while let Type::Ref { inner, .. } = t {
+            t = inner;
+        }
+        if matches!(t, Type::Named { name, .. } if types.structs.get(name).is_some_and(|d| d.has_drop())) {
+            // The glue runs it when the value is released; a second run would release twice
+            // (subplan 20, D4). `drop(x)` releases early.
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                "`drop` runs when the value is released: call `drop(x)` to release it early",
+                span,
+            )]);
+        }
     }
     if let Type::Named { name, .. } = &bty {
         if let Some(builtin) = crate::methods::builtin_method(name, field) {
@@ -4601,6 +4616,35 @@ fn captured_move_error(actual: &Type, expected: &Type, expr: &Expr, types: &Type
         && !elem_is_copy(expected, types)
 }
 
+/// Whether a value of this type holds a struct with `Drop`: itself, a field, an element of a
+/// `List`/`Dict`, or a payload (subplan 20).
+pub fn type_has_drop(ty: &Type, types: &TypeEnv) -> bool {
+    fn rec(ty: &Type, types: &TypeEnv, seen: &mut Vec<String>) -> bool {
+        match ty {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => {
+                if args.iter().any(|a| rec(a, types, seen)) {
+                    return true;
+                }
+                if seen.iter().any(|s| s == name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                let found = if let Some(def) = types.structs.get(name) {
+                    def.has_drop() || def.fields.iter().any(|f| rec(&f.ty, types, seen))
+                } else if let Some(def) = types.enums.get(name).or_else(|| types.opaque_enums.get(name)) {
+                    def.variants.iter().any(|v| v.fields.iter().any(|f| rec(f, types, seen)))
+                } else {
+                    false
+                };
+                seen.pop();
+                found
+            }
+            Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
+        }
+    }
+    rec(ty, types, &mut Vec::new())
+}
+
 /// Whether a list element of this type is copied out by `get` (it owns no heap).
 fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
     fn rec(ty: &Type, types: &TypeEnv, depth: u32) -> bool {
@@ -4613,7 +4657,7 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
                     return false;
                 }
                 match types.structs.get(name) {
-                    Some(def) => def.fields.iter().all(|f| rec(&f.ty, types, depth + 1)),
+                    Some(def) => !def.has_drop() && def.fields.iter().all(|f| rec(&f.ty, types, depth + 1)),
                     // A bare type parameter: the instance decides, so nothing is lent here.
                     None => !types.enums.contains_key(name) && !types.opaque_enums.contains_key(name)
                         && !matches!(name.as_str(), "String" | "List" | "Dict" | "Bytes"),
@@ -4959,6 +5003,10 @@ fn infer_clone_method(
     }
     if matches!(ty, Type::Ref { .. } | Type::Fn { .. }) {
         return err("cannot clone a reference".into());
+    }
+    if type_has_drop(ty, types) {
+        // A deep copy would duplicate what `drop` releases (subplan 20, D7).
+        return err(format!("`{}` has `Drop`: it has no `clone`", type_name(ty)));
     }
     let builtin = match ty {
         Type::Named { name, .. } | Type::Qualified { name, .. } => match name.as_str() {

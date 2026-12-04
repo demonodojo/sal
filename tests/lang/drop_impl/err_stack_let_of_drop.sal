@@ -1,0 +1,12 @@
+# error: E_TYPE
+# A struct with `Drop` is not a stack type: releasing it runs user code (SPEC «Atributos»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int
+    @stack
+    let f = File(3)
+    f.fd

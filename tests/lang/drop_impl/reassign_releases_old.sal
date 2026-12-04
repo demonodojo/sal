@@ -1,0 +1,19 @@
+# exit: 0
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: [1]-[2]-[3]
+# Reassigning a local releases its old value after the new one is built (SPEC «Liberación
+# de locales»).
+struct Tag impl Drop
+    name: String
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.name + "]")
+    ()
+
+fn main() -> Int ! io, alloc
+    t = Tag(d"1")
+    t = Tag(d"2")
+    print(d"-")
+    t = Tag(d"3")
+    print(d"-")
+    0

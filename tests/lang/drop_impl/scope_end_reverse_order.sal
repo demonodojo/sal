@@ -1,0 +1,17 @@
+# exit: 0
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: [c][b][a]
+# Locals with `Drop` are released at the end of their scope in reverse order of declaration,
+# each one once (SPEC «`Drop`»).
+struct Tag impl Drop
+    name: String
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.name + "]")
+    ()
+
+fn main() -> Int ! io, alloc
+    a = Tag(d"a")
+    b = Tag(d"b")
+    c = Tag(d"c")
+    0

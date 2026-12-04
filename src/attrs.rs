@@ -26,10 +26,14 @@ fn is_stack_type_rec(
                     if !visiting.insert(name.clone()) {
                         return false;
                     }
+                    // Releasing a struct with `Drop` runs user code: it is not a stack type
+                    // (subplan 20, D2).
                     let ok = structs.get(name).is_some_and(|def| {
-                        def.fields
-                            .iter()
-                            .all(|f| is_stack_type_rec(&f.ty, structs, visiting))
+                        !def.has_drop()
+                            && def
+                                .fields
+                                .iter()
+                                .all(|f| is_stack_type_rec(&f.ty, structs, visiting))
                     });
                     visiting.remove(name);
                     ok
@@ -92,7 +96,11 @@ fn check_block_stack_lets(
     for st in &b.stmts {
         match st {
             Stmt::Let { name, ty, init, stack: true, span, .. } => {
-                let heap_ty = ty.as_ref().is_some_and(|t| type_uses_heap(t, structs));
+                // The written type, or the one infer gave the value (SPEC «Atributos»: the type
+                // is a stack type, which a struct with `Drop` is not).
+                let sp = init.span();
+                let inferred = env.types.get(&(sp.start, sp.end));
+                let heap_ty = ty.as_ref().or(inferred).is_some_and(|t| type_uses_heap(t, structs));
                 if heap_ty || expr_uses_alloc(init, env) {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
@@ -126,6 +134,20 @@ pub fn check_arena_fns(prog: &Program) -> DiagResult<()> {
                 f.span,
             )]);
         }
+        // What an @arena fn stores in a `&mut List`/`&mut Dict` parameter is deep-copied out
+        // of its pages: a copy of a value with `Drop` would release twice (subplan 20, D9).
+        if f.arena {
+            if let Some(p) = f.params.iter().find(|p| matches!(&p.ty, Type::Ref { mutable: true, inner, .. }
+                if matches!(inner.as_ref(), Type::Named { name, args, .. }
+                    if matches!(name.as_str(), "List" | "Dict") && args.iter().any(|a| holds_drop(a, &structs, &mut Vec::new())))))
+            {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    "@arena function cannot store values with `Drop` in a parameter",
+                    p.span,
+                )]);
+            }
+        }
         // SPEC «Hilos»: what a thread receives must outlive the arena's pages.
         if f.arena {
             if let Some(at) = spawn_span(&f.body) {
@@ -134,6 +156,21 @@ pub fn check_arena_fns(prog: &Program) -> DiagResult<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `ty` holds a struct with `Drop` (itself, a field or a container element).
+fn holds_drop(ty: &Type, structs: &HashMap<String, StructDef>, seen: &mut Vec<String>) -> bool {
+    let (Type::Named { name, args, .. } | Type::Qualified { name, args, .. }) = ty else { return false };
+    if args.iter().any(|a| holds_drop(a, structs, seen)) {
+        return true;
+    }
+    if seen.contains(name) {
+        return false;
+    }
+    seen.push(name.clone());
+    let found = structs.get(name).is_some_and(|d| d.has_drop() || d.fields.iter().any(|f| holds_drop(&f.ty, structs, seen)));
+    seen.pop();
+    found
 }
 
 /// The span of a `Thread.spawn` (already `thread_spawn(…)`) in `b`, if any.

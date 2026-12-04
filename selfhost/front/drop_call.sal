@@ -1,0 +1,85 @@
+# `drop(x)` (SPEC «`Drop`»): mirror of `desugar_drop_calls` in src/protocols.rs.
+#
+# A call `drop(x)` with one argument becomes `__sal_drop(x)`, a generic `fn __sal_drop[T](x: T) ->
+# Unit` that the parser adds to the module (`parse_drop_fn`): it moves `x`, and the scope end of its
+# body releases it. A module with its own top-level `fn drop` keeps it.
+import "../ast/tast.sal"
+
+fn drop_calls_rewrite(tp: &TProgram) -> Int ! alloc
+    if dc_own_drop(&tp.fns, 0) == 1
+        0
+    else
+        dc_fns(&tp.fns, 0)
+
+fn dc_own_drop(xs: &List[TFn], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    elsif xs.get(i).recv.len() == 0 && (xs.get(i).name.eq("drop") == 1 || xs.get(i).name.eq("__sal_drop") == 1)
+        1
+    else
+        dc_own_drop(xs, i + 1)
+
+fn dc_fns(xs: &List[TFn], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        dc_block(&xs.get(i).body) + dc_fns(xs, i + 1)
+
+fn dc_block(b: &TBlock) -> Int ! alloc
+    dc_stmts(&b.stmts, 0) + dc_expr(&b.tail)
+
+fn dc_stmts(xs: &List[TStmt], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        st = xs.get(i)
+        dc_expr(&st.expr) + dc_expr(&st.target) + dc_stmts(xs, i + 1)
+
+fn dc_elsifs(xs: &List[TElsif], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        a = xs.get(i)
+        dc_expr(&a.cond) + dc_block(&a.body) + dc_elsifs(xs, i + 1)
+
+fn dc_arms(xs: &List[TArm], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        a = xs.get(i)
+        n = if a.has_suite == 1
+            dc_block(&a.suite)
+        else
+            0
+        n + dc_expr(&a.body) + dc_arms(xs, i + 1)
+
+fn dc_args(xs: &List[Expr], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        dc_expr(&xs.get(i)) + dc_args(xs, i + 1)
+
+# The number of calls rewritten under `e`.
+fn dc_expr(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+
+            n = dc_args(&args, 0)
+            if name.eq("drop") == 1 && args.len() == 1
+                enum_set(e, 0, "__sal_drop".dup())
+                n + 1
+            else
+                n
+        XBin(_, l, r) => dc_expr(&l) + dc_expr(&r)
+        XTo(_, inner) => dc_expr(&inner)
+        XOn(_, body, _, _) => dc_block(&body)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dc_expr(&cond) + dc_block(&then_b) + dc_block(&else_b) + dc_elsifs(&elsifs, 0)
+        XWhile(cond, body) => dc_expr(&cond) + dc_block(&body)
+        XField(base, _) => dc_expr(&base)
+        XLambda(_, body) => dc_expr(&body)
+        XLambdaBlock(_, body) => dc_block(&body)
+        XUnary(_, inner) => dc_expr(&inner)
+        XTry(inner) => dc_expr(&inner)
+        XBlock(body) => dc_block(&body)
+        XMatch(scrut, arms) => dc_expr(&scrut) + dc_arms(&arms, 0)
+        _ => 0

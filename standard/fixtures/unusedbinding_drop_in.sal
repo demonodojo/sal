@@ -1,0 +1,10 @@
+struct Guard impl Drop
+    n: Int
+
+method Guard.drop(&mut self) -> Unit ! io
+    print(self.n)
+    ()
+
+fn main() -> Int ! io
+    g = Guard(1)
+    0

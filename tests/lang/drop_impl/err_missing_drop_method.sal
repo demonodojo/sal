@@ -1,0 +1,7 @@
+# error: E_TYPE
+# `impl Drop` needs `method T.drop(&mut self) -> Unit` (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+fn main() -> Int
+    0

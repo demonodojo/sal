@@ -1391,6 +1391,7 @@ impl Parser {
             let span = Span::merge(sp, expr.span());
             return Ok(Expr::Try {
                 expr: Box::new(expr),
+                on_err: Vec::new(),
                 span,
             });
         }

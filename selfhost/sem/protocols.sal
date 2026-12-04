@@ -236,7 +236,11 @@ fn check_claims(tp: &TProgram, type_name: &String, claims: &List[String], i: Int
         claim = claims.get(i)
         name = ty_base(&claim)
         pi = proto_find(&tp.protocols, &name, 0, (&tp.protocols).len())
-        if pi < 0
+        if claim.eq("Drop") == 1
+            # The compiler's protocol (SPEC «`Drop`»): no declaration to look up.
+            check_drop_claim(tp, type_name, errs)
+            check_claims(tp, type_name, claims, i + 1, n, errs)
+        elsif pi < 0
             _e = errs.push("E_TYPE: `" + claim + "` is not a protocol")
             0
         else
@@ -278,6 +282,8 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
         proto_subst_params(src, tparams, args, i + 1, out)
 
 fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
+    if proto_find(&tp.protocols, &"Drop", 0, (&tp.protocols).len()) >= 0
+        _e = errs.push("E_TYPE: `Drop` is the compiler's protocol: it cannot be declared")
     check_structs(tp, 0, (&tp.structs).len(), errs)
     check_enums(tp, 0, (&tp.enums).len(), errs)
     check_builtin_impls(tp, 0, errs)
@@ -616,3 +622,90 @@ fn vtable_methods_go(type_name: &String, methods: &List[TProtocolMethod], i: Int
         if m.tparams.len() == 0
             out.push(type_name + "__" + m.name)
         vtable_methods_go(type_name, methods, i + 1, n, out)
+
+# `impl Drop` (SPEC «`Drop`»): a struct whose `method T.drop(&mut self) -> Unit` runs neither on
+# `gpu` nor on `tpu`.
+fn check_drop_claim(tp: &TProgram, type_name: &String, errs: &mut List[String]) -> Int ! alloc
+    mangled = type_name + "__drop"
+    fi = fn_sig_index(&tp.fns, &mangled, 0, (&tp.fns).len())
+    if drop_struct_named(&tp.structs, type_name, 0) == 0
+        _e = errs.push("E_TYPE: `impl Drop` needs a struct; `" + type_name + "` is not one")
+        0
+    elsif fi < 0
+        _e = errs.push("E_TYPE: type `" + type_name + "` missing method `drop` required by protocol `Drop`")
+        0
+    else
+        f = (&tp.fns).get(fi)
+        if drop_sig_ok(&f, type_name) == 0
+            _e = errs.push("E_TYPE: `" + type_name + ".drop` must be `method " + type_name + ".drop(&mut self) -> Unit`")
+            0
+        elsif (&f.fx).get(3) + (&f.fx).get(4) > 0
+            _e = errs.push("E_EFFECT: `" + type_name + ".drop` cannot declare `gpu` or `tpu`")
+            0
+        else
+            0
+
+fn drop_sig_ok(f: &TFn, type_name: &String) -> Int ! alloc
+    if f.mkind >= 2 || (&f.params).len() != 1
+        0
+    elsif types_equal_text(&(&f.params).get(0).ty, &provided_self_type(type_name, 2)) == 0
+        0
+    elsif types_equal_text(&f.ret, &"Unit") == 0
+        0
+    else
+        1
+
+fn drop_struct_named(structs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
+    if i >= structs.len()
+        0
+    elsif structs.get(i).name.eq(name) == 1
+        1
+    else
+        drop_struct_named(structs, name, i + 1)
+
+# Whether a value of `ty` holds a struct with `Drop`: itself, a field, a variant field or a type
+# argument (`List[File]`), as `infer::type_has_drop`. A reference holds nothing.
+fn ty_holds_drop(structs: &List[TStruct], enums: &List[TEnum], ty: &String, depth: Int) -> Int ! alloc
+    t = trim_spaces(ty.dup())
+    if depth > 8 || t.len() == 0 || t.slice(0, 1).eq("&") == 1
+        0
+    elsif ty_list_holds_drop(structs, enums, &tg_args(&t), 0, depth) == 1
+        1
+    else
+        base = ty_base(&t)
+        si = tt_struct_find(structs, &base)
+        ei = enum_find(enums, &base, 0, enums.len())
+        if si >= 0
+            st = structs.get(si)
+            if tt_struct_has_drop(&st) == 1
+                1
+            else
+                ty_fields_hold_drop(structs, enums, &st.fields, 0, depth + 1)
+        elsif ei >= 0
+            ty_variants_hold_drop(structs, enums, &enums.get(ei).variants, 0, depth + 1)
+        else
+            0
+
+fn ty_list_holds_drop(structs: &List[TStruct], enums: &List[TEnum], ts: &List[String], i: Int, depth: Int) -> Int ! alloc
+    if i >= ts.len()
+        0
+    elsif ty_holds_drop(structs, enums, &ts.get(i), depth + 1) == 1
+        1
+    else
+        ty_list_holds_drop(structs, enums, ts, i + 1, depth)
+
+fn ty_fields_hold_drop(structs: &List[TStruct], enums: &List[TEnum], fs: &List[TField], i: Int, depth: Int) -> Int ! alloc
+    if i >= fs.len()
+        0
+    elsif ty_holds_drop(structs, enums, &fs.get(i).ty, depth) == 1
+        1
+    else
+        ty_fields_hold_drop(structs, enums, fs, i + 1, depth)
+
+fn ty_variants_hold_drop(structs: &List[TStruct], enums: &List[TEnum], vs: &List[TVariant], i: Int, depth: Int) -> Int ! alloc
+    if i >= vs.len()
+        0
+    elsif ty_list_holds_drop(structs, enums, &vs.get(i).fields, 0, depth) == 1
+        1
+    else
+        ty_variants_hold_drop(structs, enums, vs, i + 1, depth)

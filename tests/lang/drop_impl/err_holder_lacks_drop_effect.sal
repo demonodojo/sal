@@ -1,0 +1,16 @@
+# error: E_EFFECT
+# A fn that holds a value with `Drop` needs the effects of its `drop`, even if it returns the
+# value (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit ! io
+    print("closed")
+    ()
+
+fn open(n: Int) -> File
+    File(n)
+
+fn main() -> Int ! io
+    f = open(3)
+    f.fd

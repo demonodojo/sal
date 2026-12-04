@@ -573,6 +573,17 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
     }
 }
 
+/// Whether struct `name` has `Drop` or holds one in a field (subplan 20).
+fn struct_holds_drop(name: &str, strings: &StringEnv) -> bool {
+    fn rec(name: &str, strings: &StringEnv, depth: u32) -> bool {
+        let Some(d) = strings.structs.get(name) else { return false };
+        d.has_drop()
+            || (depth < 8
+                && d.fields.iter().any(|f| matches!(&f.ty, Type::Named { name, .. } if rec(name, strings, depth + 1))))
+    }
+    rec(name, strings, 0)
+}
+
 /// A struct of two or more fields is a block on the heap (a list element is that block). A
 /// one-field struct is its field's value, with no block.
 fn struct_is_boxed(name: &str, strings: &StringEnv) -> bool {
@@ -680,8 +691,9 @@ fn struct_glue_body(name: &str, strings: &StringEnv) -> Option<Vec<IrInst>> {
         nested: true,
         containers: true,
     };
+    let base = emit_user_drop("v", sd, &mut counter, &mut ins);
     free_struct_strings(
-        "v",
+        &base,
         sd,
         strings,
         glue,
@@ -700,7 +712,7 @@ fn struct_glue_body(name: &str, strings: &StringEnv) -> Option<Vec<IrInst>> {
         ins.push(IrInst::Call {
             dest: None,
             func: "sal_struct_free_box".into(),
-            args: vec!["v".into()],
+            args: vec![base],
         });
     }
     ins.push(IrInst::ConstInt {
@@ -722,6 +734,10 @@ pub fn lower_program_with_callables_env(
     let moded = crate::ownership::infer_param_modes(prog);
     crate::drops::set_glue_structs(
         strings.structs.keys().filter(|n| struct_glue_has(n, &strings)).cloned().collect(),
+    );
+    crate::drops::set_drop_structs(
+        strings.structs.values().filter(|d| d.has_drop()).map(|d| d.name.clone()).collect(),
+        strings.structs.keys().filter(|n| struct_holds_drop(n, &strings)).cloned().collect(),
     );
     let dropped = crate::drops::insert_drops(
         &moded,
@@ -2657,6 +2673,7 @@ fn emit_struct_string_drops(
             containers: true,
         };
         let skip = reads.strings_moved.get(&name);
+        let base = emit_user_drop(&base, sdef, counter, instructions);
         free_struct_strings(
             &base,
             sdef,
@@ -2772,6 +2789,10 @@ fn field_drop<'a>(
         {
             Some(FieldDrop::Call("sal_dict_free"))
         }
+        // A nested struct with `Drop` goes through its glue, which runs its `drop` first.
+        (_, []) if strings.structs.get(name).is_some_and(|d| d.has_drop() && d.type_params.is_empty()) => {
+            Some(FieldDrop::Call(Box::leak(format!("drop.{name}").into_boxed_str())))
+        }
         (_, []) if glue.nested && depth < 8 => strings
             .structs
             .get(name)
@@ -2847,6 +2868,32 @@ fn emit_flat_block_drop(ssa: &str, ty: &Type, owner_transparent: bool, strings: 
             args: vec![ssa.to_string()],
         });
     }
+}
+
+/// `T__drop(&mut self)` of a struct with `Drop`, before its fields are released (subplan 20,
+/// D3). A multi-field value is its block, which the method receives; a one-field value goes
+/// through a cell, and what the method leaves there is what the field releases see. Returns the
+/// value to release the fields of (`base` itself without `Drop`).
+fn emit_user_drop(base: &str, sdef: &crate::ast::StructDef, counter: &mut u32, instructions: &mut Vec<IrInst>) -> String {
+    if !sdef.has_drop() {
+        return base.to_string();
+    }
+    let func = format!("{}__drop", sdef.name);
+    if !is_transparent_struct(sdef) {
+        *counter += 1;
+        instructions.push(IrInst::Call { dest: Some(format!("t{counter}")), func, args: vec![base.to_string()] });
+        return base.to_string();
+    }
+    *counter += 1;
+    let cell = format!("t{counter}");
+    instructions.push(IrInst::Call { dest: Some(cell.clone()), func: "sal_cell_new".into(), args: vec![base.to_string()] });
+    *counter += 1;
+    instructions.push(IrInst::Call { dest: Some(format!("t{counter}")), func, args: vec![cell.clone()] });
+    *counter += 1;
+    let after = format!("t{counter}");
+    instructions.push(IrInst::Call { dest: Some(after.clone()), func: "sal_cell_get".into(), args: vec![cell.clone()] });
+    instructions.push(IrInst::Call { dest: None, func: "sal_cell_free".into(), args: vec![cell] });
+    after
 }
 
 /// Frees the heap fields of the struct value `base` (of type `sdef`) and, when
@@ -4315,8 +4362,9 @@ fn struct_desc_at(
         return None;
     }
     let sd = structs.get(name)?;
-    // One-field structs are transparent (the value is the field), so they have no box.
-    if !sd.type_params.is_empty() || sd.fields.len() < 2 {
+    // One-field structs are transparent (the value is the field), so they have no box. A struct
+    // with `Drop` has none either: the runtime cannot run its `drop` (subplan 20, D8).
+    if !sd.type_params.is_empty() || sd.fields.len() < 2 || sd.has_drop() {
         return None;
     }
     let mut out = String::from("S(");
@@ -5376,6 +5424,17 @@ fn lower_expr_inner(
                     func: format!("sal_{fname}"),
                     args: call_args,
                 });
+                // A value struct that holds a `Drop` has no descriptor: the dict releases each
+                // value with its glue, on `put` over a key and when it goes (subplan 20, D8).
+                if let Some(TypeArg::Type(Type::Named { name, args, .. })) = type_args.get(1) {
+                    if args.is_empty() && struct_holds_drop(name, strings) {
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_dict_set_drop".into(),
+                            args: vec![dest.clone(), struct_elem_glue_name(name, strings)],
+                        });
+                    }
+                }
                 return dest;
             }
             if fname == "clone_copy" && arg_names.len() == 1 {
@@ -6178,7 +6237,7 @@ fn lower_expr_inner(
             });
             dest
         }
-        Expr::Try { expr: inner, .. } => {
+        Expr::Try { expr: inner, on_err, .. } => {
             let v = lower_expr_simple(inner, instructions, env, counter, tensors, fn_names, host_literals, strings);
             // Failing variant (`Err` / `None`) of the operand's enum.
             let fail_tag = match strings.expr_type(inner) {
@@ -6200,11 +6259,18 @@ fn lower_expr_inner(
             *counter += 1;
             let cond = format!("t{counter}");
             instructions.push(IrInst::Binary { dest: cond.clone(), op: "eq".into(), left: low, right: tagc });
+            // The failing path releases what a `return` here would (the drops pass gave the list).
+            let mut then_body = Vec::new();
+            let mut err_env = env.clone();
+            for st in on_err {
+                lower_stmt(st, &mut then_body, &mut err_env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+            }
+            then_body.push(IrInst::Return { value: v.clone() });
             *counter += 1;
             let join = format!("t{counter}");
             instructions.push(IrInst::If {
                 cond,
-                then_body: vec![IrInst::Return { value: v.clone() }],
+                then_body,
                 else_body: Vec::new(),
                 then_val: v.clone(),
                 else_val: v.clone(),
@@ -6350,9 +6416,16 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
     if !generic {
         return Some(declared.clone());
     }
-    let Expr::Ident { span, .. } = a else { return Some(declared.clone()) };
+    // The payload's own type fills `T`: a local (`Some(p)`), or a constructor (`Some(F(3))`) of a
+    // struct that holds a `Drop`, whose box must run it (subplan 20). Other constructors keep
+    // the declared `T` for now (the selfhost lowers them alike).
+    let span = a.span();
     match strings.types.get(&(span.start, span.end)) {
-        Some(t @ Type::Named { .. }) => Some(t.clone()),
+        Some(t @ Type::Named { name, .. })
+            if matches!(a, Expr::Ident { .. }) || struct_holds_drop(name, strings) =>
+        {
+            Some(t.clone())
+        }
         _ => Some(declared.clone()),
     }
 }
@@ -6412,7 +6485,9 @@ fn enum_struct_flat_fields(ty: &Type, strings: &StringEnv) -> Option<usize> {
 
 fn enum_struct_glue_type<'a>(ty: &'a Type, strings: &StringEnv) -> Option<&'a str> {
     let Type::Named { name, args, .. } = ty else { return None };
-    (args.is_empty() && struct_is_boxed(name, strings) && struct_enum_glue(name, strings))
+    // A one-field struct with `Drop` is its field's value, but the box still runs its `drop`.
+    let drop = strings.structs.get(name).is_some_and(|d| d.has_drop());
+    (args.is_empty() && (struct_is_boxed(name, strings) || drop) && struct_enum_glue(name, strings))
         .then_some(name.as_str())
 }
 

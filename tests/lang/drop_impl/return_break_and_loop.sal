@@ -1,0 +1,36 @@
+# exit: 0
+# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
+# stdout: [w0][r][w1][l0][l1]|
+# `drop` runs at the end of each pass of a `while`, before a `return` leaves the fn and when
+# `break` leaves the loop (SPEC «`Drop`»).
+struct Tag impl Drop
+    name: String
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.name + "]")
+    ()
+
+fn early() -> Int ! io, alloc
+    i = 0
+    while i < 5
+        t = Tag("w" + i.to_str())
+        if i == 1
+            r = Tag(d"r")
+            return i
+        i = i + 1
+    0
+
+fn leaves() -> Int ! io, alloc
+    i = 0
+    while i < 5
+        t = Tag("l" + i.to_str())
+        if i == 1
+            break
+        i = i + 1
+    i
+
+fn main() -> Int ! io, alloc
+    early()
+    leaves()
+    print(d"|")
+    0

@@ -53,6 +53,7 @@ pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArti
     crate::for_loops::desugar_for(&mut program)?;
     crate::loops::desugar_break(&mut program)?;
     crate::threads::desugar_thread_spawn(&mut program)?;
+    crate::protocols::desugar_drop_calls(&mut program);
     crate::methods::prepare_program(&mut program)?;
     compile_program(&program, opts)
 }
@@ -72,6 +73,7 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
     crate::for_loops::desugar_for(&mut program)?;
     crate::loops::desugar_break(&mut program)?;
     crate::threads::desugar_thread_spawn(&mut program)?;
+    crate::protocols::desugar_drop_calls(&mut program);
     compile_program_at(&program, opts, Some(path))
 }
 

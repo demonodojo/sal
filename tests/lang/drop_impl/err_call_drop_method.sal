@@ -1,0 +1,12 @@
+# error: E_TYPE
+# `x.drop()` by hand would run `drop` twice; `drop(x)` releases early (SPEC «`Drop`»).
+struct File impl Drop
+    fd: Int
+
+method File.drop(&mut self) -> Unit
+    ()
+
+fn main() -> Int
+    f = File(3)
+    f.drop()
+    0

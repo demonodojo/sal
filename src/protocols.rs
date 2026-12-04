@@ -17,10 +17,59 @@ pub fn has_protocols(prog: &Program) -> bool {
     })
 }
 
+/// The compiler's `drop(x)` (subplan 20, D4): a generic fn that takes `x` by value and returns,
+/// so `x` moves into it and its release runs there, as `std::mem::drop`.
+pub const DROP_FN: &str = "__sal_drop";
+
+/// Rewrites each call `drop(x)` to `__sal_drop(x)` and adds that fn, unless the module defines
+/// its own `drop`. Runs right after parsing, before methods and generics.
+pub fn desugar_drop_calls(prog: &mut Program) {
+    if prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.receiver.is_none() && (f.name == "drop" || f.name == DROP_FN))) {
+        return;
+    }
+    let mut used = false;
+    for item in &mut prog.items {
+        if let Item::Fn(f) = item {
+            crate::specialize::walk_block(
+                &mut f.body,
+                &mut |e| {
+                    if let Expr::Call { func, args, .. } = e {
+                        if let (Expr::Ident { name, .. }, 1) = (func.as_mut(), args.len()) {
+                            if name == "drop" {
+                                *name = DROP_FN.into();
+                                used = true;
+                            }
+                        }
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+    }
+    if !used {
+        return;
+    }
+    let src = format!("fn {DROP_FN}[T](x: T) -> Unit\n    ()\n");
+    let Ok(parsed) = crate::parser::parse(&src) else { return };
+    for item in parsed.items {
+        if let Item::Fn(mut f) = item {
+            // Its spans must not meet the module's in the span-keyed type tables.
+            crate::specialize::shift_spans(&mut f, 1u64 << 31);
+            prog.items.push(Item::Fn(f));
+        }
+    }
+}
+
 /// After `desugar_method_defs`, verify every `impl P` against existing `method T.m`.
 pub fn check_program_protocols(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
     check_protocol_bodies(prog, types)?;
     let protocols = &types.protocols;
+    if let Some(p) = prog.items.iter().find_map(|i| match i {
+        Item::Protocol(p) if p.name == DROP_PROTOCOL => Some(p),
+        _ => None,
+    }) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "`Drop` is the compiler's protocol: it cannot be declared", p.span)]);
+    }
     for item in &prog.items {
         match item {
             Item::Struct(s) => check_type_protocols(&s.name, &s.protocols, &s.type_params, s.span, types, &protocols)?,
@@ -475,6 +524,10 @@ fn check_type_protocols(
                 claim.span,
             )]);
         }
+        if claim.name == DROP_PROTOCOL {
+            check_drop_impl(type_name, claim, types)?;
+            continue;
+        }
         let Some(pdef) = protocols.get(&claim.name) else {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EType,
@@ -532,6 +585,38 @@ fn check_type_protocols(
         }
     }
     let _ = type_span;
+    Ok(())
+}
+
+/// `impl Drop` (subplan 20, D1): a struct (not an enum) with `method T.drop(&mut self) -> Unit`.
+/// Its effects are free here, but not `gpu`/`tpu` (D6): whoever holds the value needs them.
+fn check_drop_impl(type_name: &str, claim: &ProtocolClaim, types: &TypeEnv) -> DiagResult<()> {
+    let err = |code: ErrorCode, msg: String| Err(vec![Diagnostic::new(code, msg, claim.span)]);
+    if !claim.args.is_empty() {
+        return err(ErrorCode::EType, "protocol `Drop` takes no type arguments".into());
+    }
+    if !types.structs.contains_key(type_name) {
+        return err(ErrorCode::EType, format!("`impl Drop` needs a struct; `{type_name}` is not one"));
+    }
+    let mangled = format!("{type_name}__drop");
+    let Some((params, ret)) = types.fns.get(&mangled) else {
+        return err(ErrorCode::EType, format!("type `{type_name}` missing method `drop` required by protocol `Drop`"));
+    };
+    let self_ok = types.fn_defs.get(&mangled).is_some_and(|f| f.self_ref == 2)
+        && params.len() == 1
+        && matches!(&params[0], Type::Ref { mutable: true, inner, .. }
+            if matches!(inner.as_ref(), Type::Named { name, args, .. } if name == type_name && args.is_empty()));
+    if types.statics.contains(&mangled) || !self_ok {
+        return err(ErrorCode::EType, format!("`{type_name}.drop` must be `method {type_name}.drop(&mut self) -> Unit`"));
+    }
+    if !matches!(ret, Type::Named { name, args, .. } if name == "Unit" && args.is_empty()) {
+        return err(ErrorCode::EType, format!("`{type_name}.drop` must return `Unit`"));
+    }
+    if let Some(f) = types.fn_defs.get(&mangled) {
+        if f.effects.iter().any(|e| matches!(e, Effect::Gpu | Effect::Tpu)) {
+            return err(ErrorCode::EEffect, format!("`{type_name}.drop` cannot declare `gpu` or `tpu`"));
+        }
+    }
     Ok(())
 }
 

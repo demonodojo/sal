@@ -274,6 +274,9 @@ fn own_is_copy_ext(ty: &String, structs: &List[TStruct], depth: Int) -> Int ! al
         si = tt_struct_find(structs, &ty_base_name(ty))
         if si < 0
             0
+        elsif tt_struct_has_drop(&structs.get(si)) == 1
+            # A struct with `Drop` is never `Copy` (SPEC «`Drop`»).
+            0
         else
             fields = list_get(structs, si).fields
             own_fields_copy(&fields, 0, list_len(&fields), structs, depth + 1)
