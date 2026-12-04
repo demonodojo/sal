@@ -1,0 +1,24 @@
+# exit: 1
+# A `return` inside a `while` leaves the loop and the fn: the loop's struct local, lent
+# with `&r`, is released once on each path, never twice (SPEC «Liberación de locales» / Rust).
+struct R
+    n: Int
+    s: String
+
+static R.make(i: Int) -> R ! alloc
+    R(i, "v" + i.to_str())
+
+fn fails(r: &R) -> Int
+    r.n
+
+fn run() -> Int ! alloc
+    i = 0
+    while i < 4
+        r = R.make(i)
+        if fails(&r) > 2
+            return 1
+        i = i + 1
+    0
+
+fn main() -> Int ! alloc
+    run()
