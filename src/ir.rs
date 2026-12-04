@@ -1941,6 +1941,7 @@ fn lower_fn(
         param_modes,
         caller_modes,
         &HashSet::new(),
+        &HashSet::new(),
     );
     if let Some(r) = ret {
         instructions.push(r);
@@ -2505,8 +2506,15 @@ fn return_struct_drops(
                 })
                 .collect()
         });
+    // De dentro hacia fuera: un `while` anidado libera sus locales al volver, así que el ámbito
+    // exterior no los vuelve a soltar (sería un doble free). Se saltan, aunque eso deje una fuga
+    // rara, en vez de liberar dos veces (SPEC «Memoria»).
+    let mut released: HashSet<String> = HashSet::new();
     for (synth, outer, param_modes, caller_modes) in scopes {
-        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, &outer);
+        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, &outer, &released);
+        for name in fn_struct_bindings(&synth, strings).into_keys() {
+            released.insert(name);
+        }
     }
 }
 
@@ -2542,7 +2550,7 @@ fn reassign_struct_drop(
         return;
     };
     let env: HashMap<String, String> = [(name.to_string(), old.to_string())].into_iter().collect();
-    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &caller_modes, &HashSet::new());
+    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &caller_modes, &HashSet::new(), &HashSet::new());
 }
 
 /// Releases the struct locals declared in `block` when the block ends. Its moves are those of
@@ -2568,7 +2576,7 @@ fn block_struct_drops(
     let Some((synth, param_modes, caller_modes)) = scoped else {
         return;
     };
-    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, outer);
+    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, outer, &HashSet::new());
 }
 
 /// `outer`: names bound before the scope `f.body` (empty for a fn body). A struct local of the
@@ -2583,6 +2591,7 @@ fn emit_struct_string_drops(
     param_modes: &HashMap<String, Vec<ParamMode>>,
     caller_modes: &HashMap<String, Vec<ParamMode>>,
     outer: &HashSet<String>,
+    released: &HashSet<String>,
 ) {
     let moved = moved_bindings(f, caller_modes);
     let alias = list_alias_locals(f, strings);
@@ -2604,7 +2613,7 @@ fn emit_struct_string_drops(
     let mut names: Vec<String> = fn_structs.keys().cloned().collect();
     names.sort();
     for name in names {
-        if moved.contains(&name) || alias.contains(&name) {
+        if moved.contains(&name) || alias.contains(&name) || released.contains(&name) {
             continue;
         }
         if outer.contains(&name) && !lets.contains(&name) {
@@ -5728,7 +5737,14 @@ fn lower_expr_inner(
                 }
                 return dest;
             }
-            let func_name = runtime_call_name(&fname, fn_names);
+            let mut func_name = runtime_call_name(&fname, fn_names);
+            // `print` of an integer: the backend only sees an SSA name and, unless it is a
+            // constant, took it for a string pointer (`print(x)`, `print(-1)`, `print(f())`
+            // segfaulted in `sal_print_str`). The type is known here, so pick the runtime
+            // entry now.
+            if func_name == "sal_print" && args.len() == 1 && print_arg_is_int(&args[0], strings) {
+                func_name = "sal_print_i64".into();
+            }
             let cells = cell_call_args(&fname, args, env);
             let places = place_call_args(&fname, args, env, strings);
             let mut arg_names = arg_names;
@@ -6603,6 +6619,18 @@ fn field_root_ident(e: &Expr) -> Option<&str> {
         Expr::Field { base, .. } => field_root_ident(base),
         Expr::Ident { name, .. } => Some(name),
         _ => None,
+    }
+}
+
+/// Whether `print`'s argument is an integer (`Int`, `Bool`, `I8`), so it must go to
+/// `sal_print_i64` rather than `sal_print_str`.
+fn print_arg_is_int(arg: &Expr, strings: &StringEnv) -> bool {
+    if matches!(arg, Expr::Int { .. }) {
+        return true;
+    }
+    match strings.expr_type(arg).map(peel_ref_ty) {
+        Some(Type::Named { name, args, .. }) => args.is_empty() && matches!(name.as_str(), "Int" | "Bool" | "I8"),
+        _ => false,
     }
 }
 

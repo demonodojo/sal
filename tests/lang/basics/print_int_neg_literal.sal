@@ -1,0 +1,6 @@
+# exit: 0
+# stdout: -123
+# `print(-123)`: a negated literal is an Int, not a String.
+fn main() -> Int ! io
+    print(-123)
+    0

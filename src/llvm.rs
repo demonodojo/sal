@@ -3726,6 +3726,15 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
+        // `print` of a value the front end typed as an integer (see `print_arg_is_int`).
+        "sal_print_i64" => {
+            let v = args.first().map(|a| i64_operand(a, consts)).unwrap_or_else(|| "0".into());
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @sal_print_i64(i64 {v})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @sal_print_i64(i64 {v})\n"));
+            }
+        }
         "sal_print_str" => {
             let p = args.first().map(|a| ptr_arg(a, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {

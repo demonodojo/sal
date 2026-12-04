@@ -1,0 +1,8 @@
+# exit: 0
+# stdout: -5
+# `print` of an Int held in a variable prints the number: the backend used to take any
+# non-constant argument for a String and crash in `sal_print_str`.
+fn main() -> Int ! io
+    a = 0 - 5
+    print(a)
+    0

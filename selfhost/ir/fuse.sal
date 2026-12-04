@@ -1008,6 +1008,8 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         if is_user_fn(cx, fname) == 1
             _b = maybe_box_user_args(cx, name, args, arg_names, shells)
         rname = runtime_name(cx, fname)
+        if str_eq(name, "print") == 1 && args.len() == 1 && print_arg_is_int(cx, &args.get(0)) == 1
+            rname = str_as_int(&"sal_print_i64")
         shared_cells_call(cx, name, args, arg_names)
         places = place_args_new(cx, name, args, arg_names)
         cells = cell_args_new(cx, name, args, arg_names)
@@ -1017,6 +1019,16 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         place_args_back(cx, args, &places)
         _r = register_ret_tensor(cx, d, name)
         d
+
+# `print` of anything but a String calls `sal_print_i64` here, where the type is known: the C
+# backend only sees an SSA name and took any non-constant for a String (`print(x)`, `print(-1)`,
+# `print(f())` crashed in `sal_print_str`), as the bootstrap's backend did. Same rule as
+# `emit_c_print`: these types leave numbers untyped (`texpr_type` gives "" for `-5`), Strings not.
+fn print_arg_is_int(cx: &Cx, e: &Expr) -> Int ! alloc
+    if tt_is_string(&ty_deref(&texpr_type(&cx.env, e))) == 1
+        0
+    else
+        1
 
 # `x.clone()` of a struct: `sal_desc_copy` with the descriptor of its type (the glue of the copy
 # follows the fields; a struct without a descriptor is copied by its `i` shape).

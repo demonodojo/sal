@@ -1,0 +1,9 @@
+# exit: 0
+# stdout: 1234
+# `print` of an Int returned by a call prints the number.
+fn mil(x: Int) -> Int
+    1000 + x
+
+fn main() -> Int ! io
+    print(mil(234))
+    0
