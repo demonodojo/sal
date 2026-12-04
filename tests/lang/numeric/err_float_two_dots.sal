@@ -1,0 +1,5 @@
+# error: E_PARSE
+# A literal has one dot at most: `1.2` and then `.3`, which is not a member name.
+fn main() -> Int
+    x = 1.2.3
+    0

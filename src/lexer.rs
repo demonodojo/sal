@@ -323,6 +323,11 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 continue;
             }
         }
+        // `.35`: a dot glued to a digit is a `FLOAT` when it does not follow a name, a digit, `)`,
+        // `]` or `"` (there it is a member access, as in `x.f` or `1.2.3`). SPEC «Números».
+        let dot_num = ch == b'.'
+            && bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit())
+            && !(i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b')' | b']' | b'"')));
         let single = match ch {
             b'!' => TokenKind::Bang,
             b',' => TokenKind::Comma,
@@ -348,7 +353,7 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 TokenKind::RBracket
             }
             b'?' => TokenKind::Question,
-            b'.' => TokenKind::Dot,
+            b'.' if !dot_num => TokenKind::Dot,
             b'=' => TokenKind::Eq,
             b'+' => TokenKind::Plus,
             b'-' => TokenKind::Minus,
@@ -395,12 +400,17 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 )?;
                 TokenKind::String(s)
             }
-            _ if ch.is_ascii_digit() => {
-                // A `.` followed by another is the `..` of a range (`0..n`), not part of the number.
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_digit()
-                        || (bytes[i] == b'.' && bytes.get(i + 1) != Some(&b'.')))
-                {
+            _ if ch.is_ascii_digit() || dot_num => {
+                // One `.` at most: a second one is a member access (`1.5.to_str()`, and `1.2.3` is
+                // `E_PARSE`), and a `.` followed by another is the `..` of a range (`0..n`).
+                let mut seen_dot = false;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b == b'.' && !seen_dot && bytes.get(i + 1) != Some(&b'.') {
+                        seen_dot = true;
+                    } else if !b.is_ascii_digit() {
+                        break;
+                    }
                     i += 1;
                     col += 1;
                 }

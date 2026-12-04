@@ -6,6 +6,8 @@ Los prefijos (`try`, `-`, `!`, `to`, `&`, `&mut`, `*`) y la lambda son recursivo
 
 El lexer parte el fuente en terminales e inserta `NEWLINE`, `INDENT` y `DEDENT`. La sangría son espacios; un tabulador es `E_PARSE`. Una línea en blanco o con solo un comentario no abre ni cierra un bloque, tenga la sangría que tenga, y no añade `NEWLINE`. Entre líneas el parser acepta uno o más `NEWLINE`. Los comentarios `#` desaparecen en el lexer y no tienen producción.
 
+`INT` es una secuencia de dígitos decimales (`35`). `FLOAT` lleva un punto: dígitos, `.` y dígitos opcionales (`0.35`, `35.`), o `.` seguido de dígitos (`.35` es `0.35`). No hay exponente (`1e3` es `1` seguido de `e3`). Un literal lleva un punto como mucho: el siguiente es un acceso a miembro, así que `1.5.to_str()` llama al método de `1.5` y `1.2.3` es `E_PARSE` (tras `.` va un nombre). Un `.` pegado a un dígito empieza un `FLOAT` solo si el carácter anterior no es de identificador ni `)`, `]` o `"`: `y.3` es un acceso a miembro (`E_PARSE`) y `x * .5`, `f(.5)` y `-.5` son números. `..` es siempre el de un rango (`0..5`). El `-` de `-.5` es el operador prefijo.
+
 Mientras haya un `(` o un `[` sin cerrar, un salto de línea emite `NEWLINE` y no inserta `INDENT` ni `DEDENT`. En ese tramo el parser ignora `NEWLINE` antes de un operador, un operando, una coma o el cierre. La expresión sigue siendo una: `1 - 2 - 3` partido dentro de paréntesis es el mismo árbol que en una línea. Fuera de `(…)` y `[…]`, el salto de línea sigue terminando la sentencia.
 
 ## Superficie

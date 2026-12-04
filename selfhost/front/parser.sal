@@ -650,6 +650,8 @@ fn parse_postfix_go(pr: &mut Parser, e: Expr) -> Expr ! alloc
                     p_set_err(pr, "parse error: expected ] after the inline for variable")
                 parse_postfix_go(pr, XField(e, "[" + v + "]"))
         else
+            # `1.2.3`, `x.3`: a dot needs a name after it.
+            p_set_err(pr, "parse error: expected identifier")
             e
     elsif tok_kind(pr, p_peek(pr)) == TK_LPAREN() && parse_lambda_group_ahead(pr) == 0
         nm = call_name_from_expr(&e)

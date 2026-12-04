@@ -381,7 +381,7 @@ fn slice_has_dot(src: &String, i: Int, end: Int) -> Int ! alloc
 
 fn push_number_tok(out: &mut Toks, src: &String, i: Int, end: Int, neg: Int) -> Int ! alloc
     if slice_has_dot(src, i, end) == 1
-        txt = src.slice(i, end)
+        txt = float_text(src, i, end)
         if neg == 1
             ntxt = "-" + txt
             free(txt)
@@ -400,6 +400,18 @@ fn push_number_tok(out: &mut Toks, src: &String, i: Int, end: Int, neg: Int) -> 
         else
             _p = tok_push(out, TK_INT(), &"", ival)
     0
+
+# The text of a FLOAT as the bootstrap writes it in the IR: `.5` is `0.5` and `35.` is `35.0`.
+fn float_text(src: &String, i: Int, end: Int) -> String ! alloc
+    lead = if src.char(i) == 46
+        "0"
+    else
+        ""
+    tail = if src.char(end - 1) == 46
+        "0"
+    else
+        ""
+    lead + src.slice(i, end) + tail
 
 fn parse_int_digits(src: &String, i: Int, end: Int, acc: Int) -> Int ! alloc
     if i >= end
@@ -722,6 +734,22 @@ fn f_interp_name_rest(s: &String, i: Int, n: Int) -> Int ! alloc
 
 # A colon glued to a name or a quote, that follows no name, `)`, `]` or `"`, starts a symbol:
 # `x:Int` stays an annotation (as `src/lexer.rs`).
+# `.35`: a dot glued to a digit is a `FLOAT` when it does not follow a name, a digit, `)`, `]` or
+# `"` (there it is a member access, as in `x.f` or `1.2.3`). SPEC «Números».
+fn dot_starts_number(src: &String, i: Int, n: Int) -> Int
+    if i + 1 >= n
+        0
+    elsif is_digit(src.char(i + 1)) == 0
+        0
+    elsif i == 0
+        1
+    else
+        pv = src.char(i - 1)
+        if is_ident_char(pv) == 1 || pv == 41 || pv == 93 || pv == 34
+            0
+        else
+            1
+
 fn colon_starts_symbol(src: &String, i: Int, n: Int) -> Int
     if i + 1 >= n
         0
@@ -790,6 +818,10 @@ fn lex_tok_rest5(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
     elsif c == 46 && i + 1 < n && src.char(i + 1) == 46
         _p = tok_push(out, TK_DOTDOT, &"", 0)
         lex_go(src, i + 2, n, out, st, 0)
+    elsif c == 46 && dot_starts_number(src, i, n) == 1
+        end = read_digits(src, i + 1, n)
+        push_number_tok(out, src, i, end, 0)
+        lex_go(src, end, n, out, st, 0)
     elsif c == 46
         _p = tok_push(out, TK_DOT(), &"", 0)
         lex_go(src, i + 1, n, out, st, 0)

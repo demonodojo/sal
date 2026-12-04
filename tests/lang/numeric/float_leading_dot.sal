@@ -1,0 +1,11 @@
+# exit: 78
+# .5 + .25 = 0.75; -.5 * .5 = -0.25; half(.5) = 0.25 -> 0.75 * 100 = 75.
+# 1.5.to_str() is "1.5" (one dot per literal; the second is a method call): 75 + 3.
+fn half(x: Float) -> Float
+    x * .5
+
+fn main() -> Int
+    a = .5 + .25
+    b = -.5 * .5
+    c = half(.5)
+    ((a + b + c) * 100.0).to_int() + 1.5.to_str().len()

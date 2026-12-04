@@ -1,0 +1,6 @@
+# error: E_PARSE
+# After a name, `.3` is a member access, not a FLOAT, and a member needs a name.
+fn main() -> Int
+    y = 1.5
+    x = y.3
+    0

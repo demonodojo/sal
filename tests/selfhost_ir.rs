@@ -1542,6 +1542,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/symbols/sym_from.sal",
     "tests/lang/symbols/sym_match.sal",
     "tests/lang/symbols/sym_to_str.sal",
+    "tests/lang/numeric/float_leading_dot.sal",
     "tests/lang/drops/drop_dict_get_int_payload_let.sal",
     "tests/lang/drops/drop_dict_get_int_payload_tail.sal",
     "tests/lang/ownership/match_arm_without_binding_keeps_value_ok.sal",
