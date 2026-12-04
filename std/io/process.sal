@@ -45,11 +45,11 @@ fn spawn_io_argv(path: &String, argv_count: Int, argv_tab: &Bytes, stdin: Int, s
     opts.set_i64(SPAWNIO_OFF_LOG_FD, log_fd)
     opts.set_i64(SPAWNIO_OFF_CWD_PTR, 0)
     opts.set_i64(SPAWNIO_OFF_CWD_LEN, 0)
-    cl = cwd.len()
-    if cl > 0
-        cbuf = spawn_string_buf(cwd)
-        opts.set_i64(SPAWNIO_OFF_CWD_PTR, cbuf.ptr())
-        opts.set_i64(SPAWNIO_OFF_CWD_LEN, cl)
+    # `cbuf` tiene que vivir hasta el `syscall`: el hijo lee ese búfer después del fork.
+    # Con `cwd` vacío la longitud es 0 y el shim no lo mira.
+    cbuf = spawn_string_buf(cwd)
+    opts.set_i64(SPAWNIO_OFF_CWD_PTR, cbuf.ptr())
+    opts.set_i64(SPAWNIO_OFF_CWD_LEN, cwd.len())
     syscall(NR_SPAWN_IO, opts.ptr(), 0, 0, 0, 0, 0)
 
 fn spawn_io_full(path: &String, stdin: Int, stdout: Int, stderr: Int, log_fd: Int) -> Int ! io, alloc
