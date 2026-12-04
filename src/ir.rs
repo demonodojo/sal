@@ -2287,8 +2287,9 @@ fn scan_struct_box_shell(
                         copies.remove(v);
                         shell.remove(v);
                     }
-                } else if func.starts_with("drop.") {
-                    // The glue releases the fields and the box (`p = xs.pop()` at scope end).
+                } else if func.starts_with("drop.") || func == "sal_struct_free" {
+                    // The glue releases the fields and the box (`p = xs.pop()` at scope end), and
+                    // so does `sal_struct_free` through the descriptor (`c = s.clone()`).
                     if let Some(v) = args.first() {
                         copies.remove(v);
                         shell.remove(v);

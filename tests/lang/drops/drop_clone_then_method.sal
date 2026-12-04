@@ -1,0 +1,20 @@
+# exit: 1
+# `c = s.clone()` and then a method on `c`: the copy is released once, with its fields and its
+# box (`sal_struct_free`), and not again by the box pass (`sal_struct_free_box`), which was a
+# double free (found while looking into issue #9).
+struct Sess
+    name: String
+    state: Symbol
+
+method Sess.is_active(&self) -> Bool
+    match self.state
+        :active => true
+        _ => false
+
+fn main() -> Int ! alloc
+    s = Sess(d"x", :active)
+    c = s.clone()
+    if c.is_active()
+        1
+    else
+        0
