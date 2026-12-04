@@ -1139,3 +1139,29 @@ fn push_as_branch_tail_of_if_statement_keeps_list_live() {
     assert_eq!(run.status.code(), Some(6), "{stderr}");
     assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
 }
+
+// Un `return` dentro de un `while` sale por dos ámbitos (el del bucle y el de la fn). El struct
+// local del bucle se libera una vez en cada camino; antes se liberaba otra vez al volver, porque
+// el cuerpo de la fn también lo veía, y el binario abortaba con doble free.
+#[test]
+fn return_inside_while_releases_struct_local_once() {
+    let src = "struct R\n    n: Int\n    s: String\n\nfn make(i: Int) -> R ! alloc\n    R(i, \"v\" + int_to_str(i))\n\nfn fails(r: &R) -> Int\n    r.n\n\nfn run() -> Int ! alloc\n    i = 0\n    while i < 4\n        r = make(i)\n        if fails(&r) > 2\n            return 1\n        i = i + 1\n    0\n\nfn main() -> Int ! alloc\n    run()\n";
+    let ir = ir_of("while_return_drop", src);
+    assert_eq!(ir.matches("func: \"drop.R\"").count(), 2, "una liberación por camino:\n{ir}");
+    let dir = std::env::temp_dir().join(format!("sal-while-return-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("while_return.sal");
+    std::fs::write(&path, src).unwrap();
+    let bin = dir.join("while_return_instr");
+    let build = Command::new(env!("CARGO_BIN_EXE_sal"))
+        .args(["build", "--instrument", "-o"])
+        .arg(&bin)
+        .arg(&path)
+        .output()
+        .expect("sal build");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(&bin).output().expect("run");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
+}
