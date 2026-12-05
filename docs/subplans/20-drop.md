@@ -2,7 +2,7 @@
 
 La autoridad de la superficie es [SPEC.md](../../SPEC.md). Este subplan fija la gramática, el texto de la SPEC, la bajada, los archivos, las fases y los tests.
 
-**Estado (2026-12-05): fases 0 a 3 hechas: el arranque y el selfhost comprueban y bajan `Drop` con la misma IR (`tests/lang/drop_impl/` sin marcas). Fase 4 (`std`) pendiente.** El usuario aceptó las recomendaciones de D1, D4, D5 y D11 (2026-12-04). El resto se deriva de ellas o del modelo de Rust (AGENTS.md, regla 7).
+**Estado (2026-12-05): hecho. El arranque y el selfhost comprueban y bajan `Drop` con la misma IR (`tests/lang/drop_impl/` sin marcas), y `std/io` tiene `OwnedFd` (fase 4).** El usuario aceptó las recomendaciones de D1, D4, D5 y D11 (2026-12-04). El resto se deriva de ellas o del modelo de Rust (AGENTS.md, regla 7).
 
 ## Problema
 
@@ -197,3 +197,11 @@ La IR es la del arranque en todos los programas de `tests/lang/drop_impl/` (`sal
 - `ir/desc.sal`: un campo con `Drop` se suelta con `drop.<T>` (`drop_field_fn`), y la glue `clone.<S>` lo copia tal cual (nunca se llama: `clone` es `E_TYPE`).
 - `ir/drops.sal`: `dr_branch_struct_kind` suelta los locales con `Drop` (`dr_drop_impl_kind`), también el que da `xs.pop()` de una lista de ellos (`delem`). Un `Dict` de valores con `Drop` es del local (`dx_val_ok`), y un `let` anotado se suelta si su tipo contiene un `Drop` (`dr_ann_matches`). Un `try` lleva sus liberaciones como `__try_rel(inner, { … })` (`dr_try_rel`, `dr_fill_try`), que `lower_try` deshace.
 - `emit/cir.sal`: `sal_dict_set_drop` pasa la glue como puntero a función, como `sal_list_set_drop`.
+
+## `OwnedFd` (fase 4)
+
+`std/io/owned_fd.sal`: `struct OwnedFd impl Drop` con `new`, `as_fd(&self) -> Fd` e `into_raw(self) -> Int`. `drop` cierra el descriptor si no es negativo; `into_raw` lo pone a -1 antes de soltar `self`, como `mem::forget` en Rust. `new` e `into_raw` declaran `io` por D6 (tienen el valor). Test: `tests/sal/test_owned_fd.sal` (fin de ámbito, `drop(f)` e `into_raw`, con `flock` dando -EBADF en un descriptor cerrado).
+
+Al escribirlo apareció un hueco de los dos compiladores: un parámetro `&T` cuyo cuerpo devuelve un campo (`self.n`) contaba como escape, y el que llamaba daba el valor por movido y no corría su `drop`. Ahora un `&T` de un struct con `Drop` sigue siendo de lectura (`ref_to_drop_struct`, `dr_ref_to_drop`); test `tests/lang/drop_impl/borrow_method_keeps_owner.sal`. Fuera de `Drop` la regla sigue como estaba.
+
+Dos rarezas anteriores, fuera de este subplan: una sentencia `if` seguida de una línea que empieza por `(` se lee como una llamada (`E_TYPE: only direct calls supported`), y `sal fmt` quita `self` de `method T.f(self)`.

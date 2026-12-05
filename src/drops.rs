@@ -1472,7 +1472,9 @@ fn read_only_params(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> 
             let took = cons.get_mut(&f.name).unwrap();
             let kept = kept_map.get_mut(&f.name).unwrap();
             for (i, &(escapes, consumed, keeps)) in seen.iter().enumerate() {
-                if flags[i] && escapes {
+                // A `&T` of a struct with `Drop` never takes the value: what it hands out (a
+                // field read, `self.n`) does not move it from the caller, who runs its `drop`.
+                if flags[i] && escapes && !ref_to_drop_struct(&f.params[i].ty) {
                     flags[i] = false;
                     changed = true;
                 }
@@ -3647,6 +3649,11 @@ fn type_holds_drop(ty: &Type) -> bool {
         }
         _ => false,
     }
+}
+
+/// `&T` or `&mut T` with `T` a struct with `Drop`.
+fn ref_to_drop_struct(ty: &Type) -> bool {
+    matches!(ty, Type::Ref { inner, .. } if is_drop_struct(inner))
 }
 
 /// Whether `ty` is a struct with `Drop` (subplan 20).

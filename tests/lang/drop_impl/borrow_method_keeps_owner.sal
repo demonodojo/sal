@@ -1,0 +1,18 @@
+# exit: 0
+# stdout: [3]
+# A method that takes `&self` lends the value: what it hands out (a field read) does not move it,
+# and the owner still runs `drop` at the end of its scope (SPEC «`Drop`»).
+struct Tag impl Drop
+    n: Int
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.n.to_str() + "]")
+    ()
+
+method Tag.peek(&self) -> Int
+    self.n
+
+fn main() -> Int ! io, alloc
+    t = Tag(3)
+    k = t.peek()
+    k - 3

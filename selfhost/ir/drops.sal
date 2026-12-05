@@ -4240,7 +4240,9 @@ fn dr_ro_params(c: &DC, flags: Int, params: &List[TParam], i: Int, n: Int) -> In
         0
     else
         ch = if vec_get(flags, i) == 1
-            if dr_escapes(c, &list_get(params, i).name) == 1
+            # A `&T` of a struct with `Drop` never takes the value: its `drop` stays the caller's
+            # (`ref_to_drop_struct` in src/drops.rs).
+            if dr_escapes(c, &list_get(params, i).name) == 1 && dr_ref_to_drop(c, &list_get(params, i).ty) == 0
                 _s = vec_set(flags, i, 0)
                 1
             else
@@ -4252,6 +4254,14 @@ fn dr_ro_params(c: &DC, flags: Int, params: &List[TParam], i: Int, n: Int) -> In
             1
         else
             rest
+
+fn dr_ref_to_drop(c: &DC, ty: &String) -> Int ! alloc
+    if dr_ty_is_ref(ty) == 0
+        0
+    elsif map_get_str(c.variants, &("dropimpl:drop." + ty_deref(ty))) == 0
+        0
+    else
+        1
 
 # Sets a consumed flag the first time the parameter is in `c.took`. Returns 1 when one changed.
 fn dr_cons_params(c: &DC, flags: Int, params: &List[TParam], i: Int, n: Int) -> Int ! alloc

@@ -580,6 +580,7 @@ method File.drop(&mut self) -> Unit ! io
 - `x.clone()` de un tipo que tiene o contiene `Drop` (también una `List` o un `Dict` de ellos) es `E_TYPE`: la copia soltaría dos veces el recurso. Quien necesite copiar escribe su método.
 - Efectos: `drop` declara los suyos; `gpu` o `tpu` son `E_EFFECT`. Una función que tiene un valor con dueño de un tipo con `Drop` (lo construye, lo recibe por valor, lo liga o lo recibe de una llamada) necesita los efectos de su `drop`, aunque después lo devuelva o lo mueva; si no los declara, `E_EFFECT`.
 - Un pánico aborta el proceso sin ejecutar ningún `drop`: el sistema operativo cierra los descriptores y suelta los cerrojos.
+- La biblioteca estándar da `OwnedFd` (`std/io/owned_fd.sal`), un descriptor con dueño que se cierra al soltarse, como el de Rust: `OwnedFd.new(fd)`, `f.as_fd()` presta el `Fd` crudo (que sigue siendo `Copy` y nadie cierra por su cuenta) y `f.into_raw()` lo cede sin cerrarlo.
 
 ### Liberación de locales
 

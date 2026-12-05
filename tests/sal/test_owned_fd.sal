@@ -1,0 +1,42 @@
+# `OwnedFd` (SPEC «`Drop`»): the descriptor is closed when its owner is released, at the end of
+# its scope or with `drop(f)`, and stays open after `into_raw`. A closed descriptor answers
+# `flock` with -EBADF (9).
+import "std/io/abi.sal"
+import "std/io/io.sal"
+import "std/io/fs.sal"
+import "std/io/owned_fd.sal"
+
+fn main() -> Int ! io, alloc
+    path = d"/tmp/sal-test-owned-fd"
+    Path.new(path.clone()).write(&d"x")
+    got = List.new[Int]()
+    raw = open_scoped(&path)
+    got.push(Fd.new(raw).flock(LOCK_UN))
+    f = OwnedFd.new(Path.new(path.clone()).open_read())
+    early = f.as_fd()
+    got.push(early.flock(LOCK_UN))
+    drop(f)
+    got.push(early.flock(LOCK_UN))
+    g = OwnedFd.new(Path.new(path.clone()).open_read())
+    kept = g.into_raw()
+    got.push(Fd.new(kept).flock(LOCK_UN))
+    Fd.new(kept).close()
+    buf = path_to_buf(&path)
+    unlink_path_ptr(buf.ptr(), path.len())
+    want = List.new[Int]()
+    want.push(-9)
+    want.push(0)
+    want.push(-9)
+    want.push(0)
+    first_mismatch(&got, &want)
+
+# Opens the file in a scope of its own and gives back the raw number, already closed.
+fn open_scoped(path: &String) -> Int ! io, alloc
+    f = OwnedFd.new(Path.new(path.clone()).open_read())
+    f.as_fd().v
+
+fn first_mismatch(got: &List[Int], want: &List[Int]) -> Int
+    for i in 0..got.len()
+        if got.get(i) != want.get(i)
+            return i + 1
+    0

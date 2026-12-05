@@ -1,0 +1,27 @@
+# A descriptor with an owner: closed when the value is released (SPEC «`Drop`»), as Rust's
+# `OwnedFd`. `Fd` stays the raw descriptor, `Copy`, that nobody closes on their own.
+import "io.sal"
+
+struct OwnedFd impl Drop
+    v: Int
+
+static OwnedFd.new(v: Int) -> OwnedFd ! io
+    OwnedFd(v)
+
+# A negative descriptor (a failed `open`, or one given up by `into_raw`) is not closed.
+method OwnedFd.drop(&mut self) -> Unit ! io
+    if self.v >= 0
+        Fd.new(self.v).close()
+        ()
+    else
+        ()
+
+# The raw descriptor, lent: it stays this value's to close.
+method OwnedFd.as_fd(&self) -> Fd
+    Fd.new(self.v)
+
+# Gives the descriptor up: the caller closes it, and the release of `self` does not.
+method OwnedFd.into_raw(self) -> Int ! io
+    v = self.v
+    self.v = 0 - 1
+    v
