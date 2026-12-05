@@ -1,5 +1,4 @@
 # exit: 0
-# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
 # stdout: [1]-[2]-[3]
 # Reassigning a local releases its old value after the new one is built (SPEC «Liberación
 # de locales»).

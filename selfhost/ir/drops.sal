@@ -117,6 +117,9 @@ struct DC
     # Locals bound to `dict_new[K, V]`: bit 1 when `K` is `String`, bit 2 when `V` is
     # (`dr_keys_kind`).
     sdicts: NM
+    # Lists of a struct with `Drop` (`list_new[S]()`): name -> the glue kind of `S`, which a
+    # `pop` of it hands out (subplan 20).
+    delem: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -142,7 +145,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     _h = list_push(&mut cells, 0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -384,6 +387,9 @@ fn dx_key_ok(k: &String) -> Int ! alloc
 
 fn dx_val_ok(v: &String, variants: Int) -> Int ! alloc
     if dx_val_owned(v, variants) == 1
+        1
+    elsif map_get_str(variants, &("dropholder:" + trim_spaces(v.dup()))) != 0
+        # Its values carry glue (`sal_dict_set_drop`, subplan 20).
         1
     elsif dr_tm(v, &"Int") == 1
         1
@@ -2863,14 +2869,55 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
     if kind == 0
         0
     elsif str_len(ty) != 0
-        if kind != 1
-            0
-        elsif ty_is_string(ty) == 0
+        if dr_ann_matches(c, ty, kind) == 0
             0
         else
             dr_candidate_go(c, name, kind)
     else
         dr_candidate_go(c, name, kind)
+
+# Whether a `let` annotated `ty` holds the kind of value `kind` releases: a `String`, or, for now,
+# a type that holds a `Drop` (`annotation_matches_release` in src/drops.rs).
+fn dr_ann_matches(c: &DC, ty: &String, kind: Int) -> Int ! alloc
+    base = ty_base(&trim_spaces(ty.dup()))
+    if kind == 1
+        ty_is_string(ty)
+    elsif dr_ty_holds_drop(c, ty, 0) == 0
+        0
+    elsif kind == 2 || kind == 6
+        base.eq("List")
+    elsif kind == 4 || kind == 7
+        base.eq("Dict")
+    elsif kind == 3
+        base.eq("Bytes")
+    elsif kind == 5
+        1
+    else
+        0
+
+# Whether an identifier of the type text names a struct that has or holds a `Drop`.
+fn dr_ty_holds_drop(c: &DC, ty: &String, i: Int) -> Int ! alloc
+    if i >= ty.len()
+        0
+    else
+        j = dr_ident_end(ty, i)
+        if j > i
+            if map_get_str(c.variants, &("dropholder:" + ty.slice(i, j))) != 0
+                1
+            else
+                dr_ty_holds_drop(c, ty, j)
+        else
+            dr_ty_holds_drop(c, ty, i + 1)
+
+fn dr_ident_end(s: &String, i: Int) -> Int ! alloc
+    if i >= s.len()
+        i
+    else
+        b = s.char(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+            dr_ident_end(s, i + 1)
+        else
+            i
 
 # SPEC «Memoria»: a value stored in a container was moved into it, so the container owns it.
 # The taint of a non-fresh store only held while a store could alias (`facts.moved` in src/drops.rs).
@@ -3292,12 +3339,85 @@ fn dr_xform_stmts(c: &mut DC, stmts: &mut List[TStmt], i: Int, n: Int, out: &mut
         # The list keeps its own statement: mutating the copy would free the `Expr` the
         # element still points at. Take an owned copy before `st.expr = ne`.
         st = tc_stmt(&list_get(&mut stmts, i))
+        rel = dr_try_rel(c, st.id)
+        before = out.len()
         if st.kind == 2
-            _r = dr_xform_return(c, &st, out)
+            dr_xform_return(c, &st, out)
+            dr_fill_try_out(out, before, &rel)
             1
         else
-            _s = dr_xform_stmt(c, &mut st, out)
+            dr_xform_stmt(c, &mut st, out)
+            dr_fill_try_out(out, before, &rel)
             dr_xform_stmts(c, stmts, i + 1, n, out)
+
+# What a failing `try` in the statement `st` releases before it returns: what a `return` there
+# would, less the locals the statement moves (`try_releases` in src/drops.rs). Only in a program
+# with `Drop`, as the bootstrap.
+fn dr_try_rel(c: &DC, st: Int) -> List[TStmt] ! alloc
+    out = List.new[TStmt]()
+    if map_get_str(c.variants, &"hasdrop:") != 0
+        i = c.live.len() - 1
+        while i >= 0
+            name = c.live.get(i)
+            if nm_get(&c.esc, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
+                out.push(dr_release_stmt(c, &name))
+            i = i - 1
+    out
+
+fn dr_moved_at(c: &DC, st: Int, name: &String, i: Int) -> Int ! alloc
+    if i >= c.site_ids.len()
+        0
+    elsif c.site_ids.get(i) == st && c.site_names.get(i).eq(name) == 1
+        1
+    else
+        dr_moved_at(c, st, name, i + 1)
+
+fn dr_fill_try_out(out: &mut List[TStmt], i: Int, rel: &List[TStmt]) -> Int ! alloc
+    if rel.len() == 0 || i >= out.len()
+        0
+    else
+        dr_fill_try(&out.get(i).expr, rel)
+        dr_fill_try_out(out, i + 1, rel)
+
+# Gives each `try` of `e` that runs as part of the statement (not inside a nested block) the
+# releases of its failing path, as `__try_rel(inner, { releases })` (`fill_try` in src/drops.rs).
+fn dr_fill_try(e: &Expr, rel: &List[TStmt]) -> Int ! alloc
+    match e
+        XTry(inner) =>
+            dr_fill_try(&inner, rel)
+            if dx_is_call_named(&inner, &"__try_rel") == 0
+                dr_wrap_try(e, &inner, rel)
+            0
+        XCall(_, args, _, _) => dr_fill_try_list(&args, rel, 0)
+        XBin(_, l, r) =>
+            dr_fill_try(&l, rel)
+            dr_fill_try(&r, rel)
+        XUnary(_, inner) => dr_fill_try(&inner, rel)
+        XTo(_, inner) => dr_fill_try(&inner, rel)
+        XField(base, _) => dr_fill_try(&base, rel)
+        XMatch(scrut, _) => dr_fill_try(&scrut, rel)
+        XIf(cond, _, _, _, _) => dr_fill_try(&cond, rel)
+        _ => 0
+
+# `try inner` becomes `try __try_rel(inner, { rel })`, as `th_rewrite` rewrites a spawn.
+fn dr_wrap_try(e: &Expr, inner: &Expr, rel: &List[TStmt]) -> Int ! alloc
+    body = List.new[TStmt]()
+    tc_stmts(rel, 0, rel.len(), &mut body)
+    args = List.new[Expr]()
+    args.push(tc_expr(inner))
+    args.push(XBlock(TBlock(body, XNone)))
+    call = XCall("__try_rel".dup(), args, "".dup(), 0)
+    enum_set(e, 0, call)
+    # Mentioning `call` marks it escaped: the node now owns it (`th_rewrite`).
+    call
+    0
+
+fn dr_fill_try_list(xs: &List[Expr], rel: &List[TStmt], i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        dr_fill_try(&xs.get(i), rel)
+        dr_fill_try_list(xs, rel, i + 1)
 
 fn dr_xform_stmt(c: &mut DC, st: &mut TStmt, out: &mut List[TStmt]) -> Int ! alloc
     if st.kind == 1
@@ -3434,6 +3554,15 @@ fn dr_note_owned_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         _ => 0
     if d > 0
         nm_put(&mut c.sdicts, name, d)
+    de = match e
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("list_new") == 1
+                dr_drop_impl_kind(c, &targs, &XNone)
+            else
+                0
+        _ => 0
+    if de != 0
+        nm_put(&mut c.delem, name, de)
     # A struct element (kind 8) is released under the list's element descriptor (`lists`).
     sd = match e
         XIdent(src) => nm_get(&c.lists, &src)
@@ -3522,13 +3651,35 @@ fn dr_dict_str_bits(targs: &String) -> Int ! alloc
 # A struct moved by a branch is released by its per-type glue on the other paths.
 # Kinds above 10 are handles of the glue symbol; the existing numbered runtime kinds stay closed.
 fn dr_branch_struct_kind(c: &DC, name: &String, ty: &String, init: &Expr) -> Int ! alloc
+    dk = dr_drop_impl_kind(c, ty, init)
     # Every move is keyed (none escapes): each clears the flag (`struct_glue_candidate`).
-    if nm_get(&c.soft, name) == 0 || nm_get(&c.branch_moved, name) == 0 || nm_get(&c.esc, name) != 0 || nm_get(&c.params, name) != 0 || nm_get(&c.defs, name) != 1
+    if dk != 0
+        # A struct with `Drop` (subplan 20): released here unless every path moves it.
+        if nm_get(&c.esc, name) != 0 || nm_get(&c.params, name) != 0 || nm_get(&c.defs, name) != 1
+            0
+        else
+            dk
+    elsif nm_get(&c.soft, name) == 0 || nm_get(&c.branch_moved, name) == 0 || nm_get(&c.esc, name) != 0 || nm_get(&c.params, name) != 0 || nm_get(&c.defs, name) != 1
         0
     elsif ty.len() > 0
         map_get_str(c.variants, &("dropkind:" + trim_spaces(ty.dup())))
     else
         dr_expr_glue_kind(c, init)
+
+# The glue kind of a struct with `Drop` that the binding holds, or 0.
+fn dr_drop_impl_kind(c: &DC, ty: &String, init: &Expr) -> Int ! alloc
+    k = if ty.len() > 0
+        map_get_str(c.variants, &("dropkind:" + trim_spaces(ty.dup())))
+    elsif dx_is_call_named(init, &"list_pop") == 1
+        nm_get(&c.delem, &dr_ref_root(&dx_call_arg0(init)))
+    else
+        dr_expr_glue_kind(c, init)
+    if k == 0
+        0
+    elsif map_get_str(c.variants, &("dropimpl:" + str_from_int(k))) == 0
+        0
+    else
+        k
 
 fn dr_expr_glue_kind(c: &DC, init: &Expr) -> Int ! alloc
     match init
@@ -3645,8 +3796,10 @@ fn dr_xform_block(c: &mut DC, b: &mut TBlock) -> TBlock ! alloc
         _f = dr_free_stmts(&b.stmts)
         TBlock(out, tail)
     else
+        trel = dr_try_rel(c, dr_tail_key(&b.tail))
         _m = dr_clear_tail_moved(c, b, &mut out)
         tail = dr_xform_expr(c, &b.tail)
+        dr_fill_try(&tail, &trel)
         _f = dr_free_stmts(&b.stmts)
         if list_len(&c.live) > mark
             t2 = dr_finish_block(c, &mut out, tail, mark)
@@ -5879,3 +6032,13 @@ fn dr_pm_nested(c: &DC, base: &Expr, fld: &String) -> String ! alloc
             ""
         else
             str_from_int(h)
+
+# The first argument of a call, `XNone` otherwise.
+fn dx_call_arg0(e: &Expr) -> Expr ! alloc
+    match e
+        XCall(_, args, _, _) =>
+            if args.len() > 0
+                tc_expr(&args.get(0))
+            else
+                XNone
+        _ => XNone

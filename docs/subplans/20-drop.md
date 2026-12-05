@@ -2,7 +2,7 @@
 
 La autoridad de la superficie es [SPEC.md](../../SPEC.md). Este subplan fija la gramática, el texto de la SPEC, la bajada, los archivos, las fases y los tests.
 
-**Estado (2026-12-04): fases 0, 1 y 2 hechas en el arranque. Fase 3: las comprobaciones están en el selfhost (los `err_*` de `tests/lang/drop_impl/` pasan sin marca); falta la bajada, y los tests de ejecución llevan `# selfhost-xfail:` hasta entonces. Fase 4 (`std`) pendiente.** El usuario aceptó las recomendaciones de D1, D4, D5 y D11 (2026-12-04). El resto se deriva de ellas o del modelo de Rust (AGENTS.md, regla 7).
+**Estado (2026-12-05): fases 0 a 3 hechas: el arranque y el selfhost comprueban y bajan `Drop` con la misma IR (`tests/lang/drop_impl/` sin marcas). Fase 4 (`std`) pendiente.** El usuario aceptó las recomendaciones de D1, D4, D5 y D11 (2026-12-04). El resto se deriva de ellas o del modelo de Rust (AGENTS.md, regla 7).
 
 ## Problema
 
@@ -162,7 +162,7 @@ Cada fase pasa los tests de su pase (tabla de AGENTS.md), `memory_asan` desde la
 
 - `drop.<T>` llama primero a `T__drop`: un struct de varios campos le pasa su bloque; uno de un campo, una celda (`sal_cell_new`/`get`/`free`), y suelta los campos con lo que el método dejó (`emit_user_drop` en `src/ir.rs`). Un struct con `Drop` siempre tiene glue, aunque sus campos sean `Copy`.
 - Un struct con `Drop` no tiene descriptor (`struct_desc`): la lista lo guarda en un bloque por elemento con `drop.elem.<T>`. Un campo struct con `Drop` se suelta con su glue (`field_drop`), no en línea.
-- Los locales de un struct con `Drop` los suelta el pase de drops (`struct_glue_candidate`, `DROP_STRUCTS`), junto con los demás locales y en el mismo orden inverso; la cola de structs de `src/ir.rs` ya no los ve porque el pase los marca como movidos.
+- Los locales de un struct con `Drop` los suelta el pase de drops (`struct_glue_candidate`, `DROP_STRUCTS`), junto con los demás locales y en el mismo orden inverso; la cola de structs de `src/ir.rs` ya no los ve porque el pase los marca como movidos. Llevan bandera solo si alguna sentencia los mueve (`soft`), como las de Rust.
 - `Dict[K, V]` con `V` que contiene un `Drop`: `sal_dict_set_drop` guarda la glue del valor en el runtime (`val_drop`), que la usa en `put` sobre una clave y al soltar el `Dict`; el local lo posee (`dict_args`).
 - La caja de un enum (`Some(F(3))`) toma el tipo del payload de la expresión cuando contiene un `Drop`, y registra la glue aunque el struct sea de un campo (`enum_struct_glue_type`).
 - `let o: Option[F] = …` anotado se suelta cuando el tipo contiene un `Drop` (`annotation_matches_release`).
@@ -189,4 +189,11 @@ Con tipos sin `Drop` siguen como estaban, porque el selfhost los baja igual y ca
 - `effects.sal`: `fx_held_drop` suma los efectos de `T__drop` por los parámetros y por el tipo de cada llamada; `__sal_drop` no se comprueba.
 - `front/drop_call.sal`: `drop(x)` → `__sal_drop(x)`; `parse_drop_fn` añade la genérica con sus posiciones tras las del módulo.
 
-Falta la bajada (`ir/drops.sal`, `ir/fuse.sal`, `ir/frc.sal`, `ir/desc.sal`, `emit/emit.sal` y `sal_dict_set_drop` en el emisor C), con la IR igual a la del arranque (`sal parity --selfhost`).
+## Bajada en el selfhost (fase 3, segunda parte)
+
+La IR es la del arranque en todos los programas de `tests/lang/drop_impl/` (`sal parity --selfhost`).
+
+- `ir/fuse.sal`: `glue_user_drop` pone la llamada a `T__drop` (con celda si el struct es de un campo) al principio de `drop.<T>`. La tabla de drops recibe `dropimpl:drop.<T>`, `dropholder:<S>` (tiene o contiene un `Drop`) y `hasdrop:`. `dict_new` de un valor así emite `sal_dict_set_drop`. La caja de un enum toma el tipo de un constructor que contiene un `Drop` (`payload_field_text`) y registra la glue aunque el struct sea de un campo (`field_struct_glue`). `lower_try` baja las liberaciones del fallo.
+- `ir/desc.sal`: un campo con `Drop` se suelta con `drop.<T>` (`drop_field_fn`), y la glue `clone.<S>` lo copia tal cual (nunca se llama: `clone` es `E_TYPE`).
+- `ir/drops.sal`: `dr_branch_struct_kind` suelta los locales con `Drop` (`dr_drop_impl_kind`), también el que da `xs.pop()` de una lista de ellos (`delem`). Un `Dict` de valores con `Drop` es del local (`dx_val_ok`), y un `let` anotado se suelta si su tipo contiene un `Drop` (`dr_ann_matches`). Un `try` lleva sus liberaciones como `__try_rel(inner, { … })` (`dr_try_rel`, `dr_fill_try`), que `lower_try` deshace.
+- `emit/cir.sal`: `sal_dict_set_drop` pasa la glue como puntero a función, como `sal_list_set_drop`.

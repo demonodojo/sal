@@ -1,5 +1,4 @@
 # exit: 0
-# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
 # stdout: [w0][r][w1][l0][l1]|
 # `drop` runs at the end of each pass of a `while`, before a `return` leaves the fn and when
 # `break` leaves the loop (SPEC «`Drop`»).

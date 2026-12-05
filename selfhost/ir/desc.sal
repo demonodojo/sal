@@ -180,8 +180,12 @@ fn field_class_text(enums: &List[TEnum], ty: &String) -> Int ! alloc
 fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: Int, depth: Int, tainted: Int) -> String ! alloc
     t = trim_type_piece(ty)
     base = ty_base(&t)
+    si = tt_struct_find(structs, &t)
     if t.eq("String") == 1
         "sal_free"
+    elsif si >= 0 && tt_struct_has_drop(&structs.get(si)) == 1
+        # A field with `Drop` runs it through its own glue (`field_drop` in src/ir.rs).
+        "drop." + t
     elsif base.eq("any") == 1
         # The box owns its value: `sal_any_free` releases both (`field_drop` in src/ir.rs).
         "sal_any_free"

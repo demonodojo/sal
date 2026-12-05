@@ -284,7 +284,8 @@ fn sal_tn_len_text(input: &String) -> String ! alloc
 # names a glue function, not a value. It goes as a function pointer of the type the runtime
 # takes, and the symbol is declared before use (its definition comes later in the file).
 fn cir_is_list_glue_call(fname: &String) -> Int ! alloc
-    if str_eq(fname, "sal_list_set_drop") + str_eq(fname, "sal_list_set_clone") > 0
+    # `sal_dict_set_drop(d, drop.T)` too: the value glue of a dict (subplan 20).
+    if str_eq(fname, "sal_list_set_drop") + str_eq(fname, "sal_list_set_clone") + fname.eq("sal_dict_set_drop") > 0
         1
     else
         0

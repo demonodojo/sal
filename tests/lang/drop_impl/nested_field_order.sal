@@ -1,5 +1,4 @@
 # exit: 0
-# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
 # stdout: <o>[in][p]
 # A value's `drop` runs before its fields are released, in declaration order; a struct without
 # `Drop` that holds one releases it with its fields (SPEC «`Drop`»).

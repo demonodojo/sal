@@ -1,5 +1,4 @@
 # exit: 0
-# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
 # stdout: [a]|[b]
 # `drop(x)` moves `x` and releases it there, before the end of the scope (SPEC «`Drop`»).
 struct Tag impl Drop

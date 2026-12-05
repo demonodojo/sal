@@ -2966,12 +2966,14 @@ impl Ctx<'_> {
         let moved = self.facts.moved.as_ref().is_some_and(|m| m.contains(name));
         if is_drop_struct(&t) {
             // Moved on every path: the new owner releases it. Otherwise it is released here,
-            // behind its flag when some path moves it.
-            let ok = (!moved || self.facts.soft.contains(name))
+            // behind its flag only when some statement moves it (Rust's drop flags): each such
+            // move is keyed (`soft`) and clears the flag.
+            let soft = self.facts.soft.contains(name);
+            let ok = (!moved || soft)
                 && !self.facts.escaped.contains(name)
                 && !self.params.contains(name)
                 && self.binds_once(name);
-            return ok.then_some((kind, true));
+            return ok.then_some((kind, soft));
         }
         // Every move is keyed (none `escaped`): each clears the flag, so the release behind it
         // never runs on a path that moved the value.

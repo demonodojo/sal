@@ -1,5 +1,4 @@
 # exit: 0
-# selfhost-xfail: subplan 20 (Drop), fase 3: el selfhost aún no tiene `Drop`
 # stdout: [l0][d0]|[o][p][d1][l1]
 # A `List`, a `Dict` and an `Option` release the values with `Drop` they hold: `set` and a
 # `put` over a key release the old one, `pop` hands one to its new owner (SPEC «`Drop`»).

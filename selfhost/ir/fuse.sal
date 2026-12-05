@@ -858,9 +858,12 @@ fn lower_lambda_call(cx: &mut Cx, li: Int, arg: Int) -> Int ! alloc
 
 # `try e`: when `e` is the failing variant (`Err` / `None`) of its enum the function returns it,
 # otherwise the value is the payload (`Expr::Try` in src/ir.rs).
-fn lower_try(cx: &mut Cx, inner: &Expr) -> Int ! alloc
-    v = lower_expr(cx, inner)
-    tag = try_fail_tag(cx, &texpr_type(&cx.env, inner))
+fn lower_try(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    # `__try_rel(inner, { releases })`: the drops pass gave the failing path its releases.
+    rel = try_rel_block(e)
+    inner = try_rel_inner(e)
+    v = lower_expr(cx, &inner)
+    tag = try_fail_tag(cx, &texpr_type(&cx.env, &inner))
     if tag < 0
         v
     else
@@ -870,16 +873,38 @@ fn lower_try(cx: &mut Cx, inner: &Expr) -> Int ! alloc
         _b = ir_push(cx, ir_ci(tagc, tag))
         cond = fresh(cx)
         _c = ir_push(cx, ir_bin(cond, str_as_int(&"eq"), low, tagc))
+        cx_begin_body(cx)
+        lower_stmts(cx, &rel.stmts, 0, rel.stmts.len())
+        then_body = cx_end_body(cx)
         join = fresh(cx)
-        then_body = List.new[Inst]()
         _d = then_body.push(ir_ret(v))
         _p = ir_push(cx, ir_if(join, cond, then_body, List.new[Inst](), v, v, List.new[Inst]()))
         payload = fresh(cx)
         _q = ir_push(cx, ir_efield(payload, v, 0))
         # A call's box is a temporary: the payload moves out and the shell is released.
-        if try_of_call(inner) == 1
+        if try_of_call(&inner) == 1
             ir_push(cx, ir_call_named(v, "sal_enum_free_shell".to_int()))
         payload
+
+fn try_rel_inner(e: &Expr) -> Expr ! alloc
+    match e
+        XCall(name, args, _, _) =>
+            if name.eq("__try_rel") == 1
+                tc_expr(&args.get(0))
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn try_rel_block(e: &Expr) -> TBlock ! alloc
+    match e
+        XCall(name, args, _, _) =>
+            if name.eq("__try_rel") == 1
+                match args.get(1)
+                    XBlock(b) => tc_block(&b)
+                    _ => TBlock(List.new[TStmt](), XNone)
+            else
+                TBlock(List.new[TStmt](), XNone)
+        _ => TBlock(List.new[TStmt](), XNone)
 
 fn try_of_call(e: &Expr) -> Int
     match e
@@ -1000,7 +1025,9 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
     elsif str_eq(name, "list_new_owned") == 1
         lower_list_new(cx, targs, d, 1)
     elsif str_eq(name, "dict_new") == 1
-        lower_container_new(cx, name, targs, d, 2)
+        r = lower_container_new(cx, name, targs, d, 2)
+        dict_set_drop_call(cx, targs, d)
+        r
     elsif str_eq(name, "struct_clone") == 1
         lower_struct_clone(cx, args, arg_names, d)
     else
@@ -1099,7 +1126,8 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
         fld = list_get(&sd.fields, i)
         fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0, 0)
         raw = drop_field_ssa(cx, str_as_int(&"v"), sd, i)
-        if str_len(fnm) == 0
+        if str_len(fnm) == 0 || fnm.slice(0, 5).eq("drop.") == 1
+            # A field with `Drop` has no copy (`clone` of its holder is `E_TYPE`, SPEC «`Drop`»).
             _p = vec_push(out, raw)
         elsif str_eq(fnm, "struct") == 1
             _p = vec_push(out, clone_nested(cx, &fld.ty, raw))
@@ -1295,7 +1323,11 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
     if en < 0
         return d""
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
-    if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0 || dx_is_ident(a) == 0
+    if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0
+        ft
+    elsif dx_is_ident(a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
+        # Besides a local, only a constructor of a struct that holds a `Drop` fills it, whose box
+        # must run it (subplan 20).
         ft
     else
         at0 = trim_spaces(texpr_type(&cx.env, a))
@@ -1338,7 +1370,8 @@ fn field_struct_glue(cx: &Cx, ty: &String) -> String ! alloc
     si = struct_index_named(&cx.env.structs, ty, 0)
     if si < 0
         ""
-    elsif struct_is_boxed_t(&cx.env.structs.get(si)) == 0 || struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
+    elsif (struct_is_boxed_t(&cx.env.structs.get(si)) == 0 && tt_struct_has_drop(&cx.env.structs.get(si)) == 0) || struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
+        # A one-field struct with `Drop` is its field's value, but the box still runs its `drop`.
         ""
     else
         ty.clone()
@@ -4085,7 +4118,8 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
     fr = fr_new(&env, enums, map_new(), &params0, map_new())
     cx = cx_new(0, map_new(), env, enums, &fns0, &prots0)
-    _d = drop_fields(&mut cx, str_as_int(&"v"), sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
+    base = glue_user_drop(&mut cx, sd)
+    _d = drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
     insts = cx_end_body(&mut cx)
     if insts.len() == 0
         # Both branches take `insts`: a value moved on one path only is not released on the other.
@@ -4101,6 +4135,31 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
         _r = insts.push(ir_ci(str_as_int(&"r"), 0))
         _t = insts.push(ir_ret(str_as_int(&"r")))
         IrFn("drop." + sd.name, List.new[String](), insts, List.new[Region](), List.new[Lit]())
+
+# A struct with `Drop` runs `T__drop` first (`emit_user_drop` in src/ir.rs): a block takes the box,
+# a one-field struct a cell, whose value after the call is what the fields release. Gives the base
+# the fields are released from.
+fn glue_user_drop(cx: &mut Cx, sd: &TStruct) -> Int ! alloc
+    if tt_struct_has_drop(sd) == 0
+        "v".to_int()
+    elsif struct_is_boxed_t(sd) == 1
+        r = fresh(cx)
+        ir_push(cx, ir_call(r, str_own(&(sd.name + "__drop")), glue_args1("v".to_int()), 1))
+        "v".to_int()
+    else
+        cell = fresh(cx)
+        ir_push(cx, ir_call(cell, "sal_cell_new".to_int(), glue_args1("v".to_int()), 1))
+        r = fresh(cx)
+        ir_push(cx, ir_call(r, str_own(&(sd.name + "__drop")), glue_args1(cell), 1))
+        back = fresh(cx)
+        ir_push(cx, ir_call(back, "sal_cell_get".to_int(), glue_args1(cell), 1))
+        ir_push(cx, ir_call(0, "sal_cell_free".to_int(), glue_args1(cell), 0))
+        back
+
+fn glue_args1(a: Int) -> Int ! alloc
+    args = vec_new()
+    vec_push(args, a)
+    args
 
 # `drop.<Struct>` frees something. The glue is bound to a local, so its body goes at the end.
 fn struct_frees_t(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) -> Int ! alloc
@@ -4168,6 +4227,30 @@ fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String)
         _a = vec_push(args, d)
         _b = vec_push(args, str_own(&("clone." + t)))
         ir_push(cx, ir_call(0, str_as_int(&"sal_list_set_clone"), args, 0))
+
+# `dict_new[K, V]()` with `V` a struct that holds a `Drop`: the dict releases each value with its
+# glue, on `put` over a key and when it goes (`sal_dict_set_drop`, subplan 20, D8).
+fn dict_set_drop_call(cx: &mut Cx, targs: &String, d: Int) -> Int ! alloc
+    at = find_char(targs, 44, 0, targs.len())
+    v = if at < 0
+        ""
+    else
+        trim_type_piece(&targs.slice(at + 1, targs.len()))
+    structs = cx_structs(cx)
+    i = struct_index_named(&structs, &v, 0)
+    if i < 0 || find_char(&v, 91, 0, v.len()) >= 0
+        0
+    elsif ty_holds_drop(&structs, &cx.enums, &v, 0) == 0
+        0
+    else
+        glue = if struct_is_boxed_t(&structs.get(i)) == 1
+            "drop.elem." + v
+        else
+            "drop." + v
+        args = vec_new()
+        vec_push(args, d)
+        vec_push(args, str_own(&glue))
+        ir_push(cx, ir_call(0, "sal_dict_set_drop".to_int(), args, 0))
 
 fn list_set_drop_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
     args = vec_new()
@@ -4724,6 +4807,14 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
             map_put(m, str_own(&("frame:" + sd.name)), 1)
         if struct_frees_t(&sd, sts, enums) == 1
             map_put(m, str_own(&("dropkind:" + sd.name)), str_own(&("drop." + sd.name)))
+        if ty_holds_drop(sts, enums, &sd.name, 0) == 1
+            # `dropholder:<S>`: a dict of it owns its values (`DROP_HOLDERS`, `dict_args`).
+            map_put(m, str_own(&("dropholder:" + sd.name)), 1)
+        if tt_struct_has_drop(&sd) == 1
+            # `dropimpl:drop.<S>`: its locals are released by the drops pass (`DROP_STRUCTS`);
+            # `hasdrop:`, the module has one (a failing `try` releases, `try_releases`).
+            map_put(m, str_own(&("dropimpl:drop." + sd.name)), 1)
+            map_put(m, str_own(&"hasdrop:"), 1)
         if str_len(desc_struct_text(sts, enums, &sd.name, 0)) > 0
             flags = vec_new()
             _f = field_classes_t(flags, enums, &sd.fields, 0, list_len(&sd.fields))
