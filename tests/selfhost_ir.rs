@@ -1545,6 +1545,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/numeric/float_leading_dot.sal",
     "tests/lang/drops/drop_dict_get_int_payload_let.sal",
     "tests/lang/drops/drop_dict_get_int_payload_tail.sal",
+    "tests/lang/drops/drop_enum_bytes_payload.sal",
     "tests/lang/ownership/match_arm_without_binding_keeps_value_ok.sal",
     "tests/lang/ownership/mut_ref_local_parameter.sal",
     "tests/lang/ownership/mut_ref_local_parameter_reborrow.sal",
