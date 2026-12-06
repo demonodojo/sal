@@ -1,0 +1,28 @@
+# exit: 10
+# La caja del enum libera un payload `Bytes` con la glue de su tipo, como `Some(b)` en
+# Rust (SPEC «Memoria»): no quedan ni el bloque ni la cabecera, el brazo que se lleva el
+# valor por valor no deja un campo por soltar, y el clon es una caja nueva con su propio
+# bloque que suelta quien lo recibe.
+enum Payload
+    Values(List[String])
+    Raw(Bytes)
+
+fn wrap(n: Int) -> Payload ! alloc
+    Raw(Bytes.new(n))
+
+fn copy_of(p: &Payload) -> Payload ! alloc
+    p.clone()
+
+fn size(p: &Payload) -> Int
+    match p
+        Raw(x) => x.len()
+        Values(xs) => xs.len()
+
+fn main() -> Int ! alloc
+    p = wrap(4)
+    owned = wrap(2)
+    n = match owned
+        Raw(x) => x.len()
+        Values(xs) => xs.len()
+    c = copy_of(&p)
+    size(&p) + n + size(&c)

@@ -2375,11 +2375,13 @@ char *sal_ir_text(void *modp) {
 }
 
 static void *sal_list_clone(void *vp);
+static void *sal_bytes_clone(void *vp);
 
 /* Enum values: a unit variant is its tag (< 4096); a variant with fields is the
  * address of a box [tag|kinds<<8, n, field0, field1, ...]. `kinds` says which
- * fields the box owns (2 bits each: 1 a String, 2 an enum, 3 a List or struct).
- * The two arrays after the fields hold optional struct drop and clone functions. */
+ * fields the box owns (2 bits each: 1 a String, 2 an enum, 3 a List or struct grown
+ * from a descriptor, or a value released and copied with the glue slot below).
+ * The two arrays after the fields hold optional drop and clone glue functions. */
 int64_t sal_enum_new(int64_t tag, int64_t n) {
     int64_t *b = (int64_t *)sal_xmalloc((size_t)(3 * n + 2) * sizeof(int64_t), "enum_new");
     b[0] = tag;
@@ -2999,6 +3001,17 @@ int64_t sal_dict_drop_glue(int64_t raw) {
 
 int64_t sal_dict_clone_glue(int64_t raw) {
     return sal_dict_clone_val(raw);
+}
+
+/* Glue of a `Bytes` payload field of an enum (`Raw(b)`): the box owns the bytes,
+ * so it frees the block (not a view) and copies it like `b.clone()`. */
+int64_t sal_bytes_drop_glue(int64_t raw) {
+    sal_bytes_free((void *)(intptr_t)raw);
+    return 0;
+}
+
+int64_t sal_bytes_clone_glue(int64_t raw) {
+    return (int64_t)(uintptr_t)sal_bytes_clone((void *)(intptr_t)raw);
 }
 
 typedef int64_t (*SalAnyMethod0)(int64_t);

@@ -219,6 +219,20 @@ fn standard_else_multi_not_auto_fixed() {
 }
 
 #[test]
+fn standard_else_tail_not_auto_fixed() {
+    let input = read_fixture("else_tail_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, input);
+    let path = root()
+        .join("standard/fixtures/else_tail_in.sal")
+        .to_string_lossy()
+        .into_owned();
+    let check = run_standard(&["check", &path]);
+    assert_eq!(check.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&check.stderr));
+}
+
+#[test]
 fn standard_check_clean_on_method_chain() {
     let path = root()
         .join("standard/fixtures/method_chain_skip_in.sal")

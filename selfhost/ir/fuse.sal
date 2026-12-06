@@ -20,8 +20,8 @@ fn lower_args(cx: &mut Cx, args: &List[Expr], i: Int, n: Int, out: Int) -> Int !
     if i >= n
         out
     else
-        v = lower_expr(cx, &list_get(args, i))
-        _p = vec_push(out, v)
+        v = lower_expr(cx, &args.get(i))
+        vec_push(out, v)
         lower_args(cx, args, i + 1, n, out)
 
 # The call that builds a string `+` chain of `n` leaves (SPEC «Expresiones»): a new String with
@@ -74,7 +74,7 @@ fn lower_str_add(cx: &mut Cx, left: &Expr, right: &Expr) -> Int ! alloc
         vec_get(ssas, 0)
     else
         d = fresh(cx)
-        ir_push(cx, ir_call(d, str_as_int(&str_chain_name(into_acc, leaves.len())), ssas, 1))
+        ir_push(cx, ir_call(d, (&str_chain_name(into_acc, leaves.len())).to_int(), ssas, 1))
         free_chain_temps(cx, &leaves, ssas, into_acc, 0, leaves.len())
         d
 
@@ -100,7 +100,7 @@ fn free_chain_temps(cx: &mut Cx, leaves: &List[Expr], ssas: Int, into_acc: Int, 
         if fresh_leaf == 1
             fargs = vec_new()
             vec_push(fargs, vec_get(ssas, i))
-            ir_push(cx, ir_call(0, str_as_int(&"sal_free"), fargs, 0))
+            ir_push(cx, ir_call(0, (&"sal_free").to_int(), fargs, 0))
         free_chain_temps(cx, leaves, ssas, into_acc, i + 1, n)
 
 fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
@@ -128,12 +128,12 @@ fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
 
 fn lower_const(cx: &mut Cx, v: Int) -> Int ! alloc
     d = fresh(cx)
-    _p = push_const_int(cx, d, v)
+    push_const_int(cx, d, v)
     d
 
 fn lower_float(cx: &mut Cx, bits: Int, txt: &String) -> Int ! alloc
     d = fresh(cx)
-    _p = ir_push(cx, ir_cf(d, bits, str_own(txt)))
+    ir_push(cx, ir_cf(d, bits, str_own(txt)))
     d
 
 # `:nombre` is `__symbol("nombre")` (subplan 19): a `ConstSymbol`, as in `src/ir.rs`.
@@ -148,13 +148,13 @@ fn lower_symbol(cx: &mut Cx, arg: &Expr) -> Int ! alloc
 fn lower_str_lit(cx: &mut Cx, s: &String) -> Int ! alloc
     d = fresh(cx)
     text = s.dup()
-    _p = ir_push(cx, ir_cs(d, str_own(&text)))
+    ir_push(cx, ir_cs(d, str_own(&text)))
     d
 
 fn lower_tensor_lit(cx: &mut Cx, data: &List[String]) -> Int ! alloc
     d = fresh(cx)
     parts = List.new[String]()
-    _l1 = strs_list(data, 0, list_len(data), &mut parts)
+    strs_list(data, 0, data.len(), &mut parts)
     lits = cx_literals(cx)
     lits.push(Lit(ir_s(d), parts))
     d
@@ -163,7 +163,7 @@ fn strs_list(xs: &List[String], i: Int, n: Int, out: &mut List[String]) -> Int !
     if i >= n
         0
     else
-        out.push(list_get(xs, i).dup())
+        out.push(xs.get(i).dup())
         strs_list(xs, i + 1, n, out)
 
 # `a && b` is `if a then (b != 0) else false`; `a || b` is `if a then true else (b != 0)`. The
@@ -176,9 +176,9 @@ fn fu_alias(e: &Expr) -> Expr ! alloc
 fn short_circuit(op: &String, left: &Expr, right: &Expr) -> Expr ! alloc
     truth = XBin("ne", fu_alias(right), XInt(0))
     if str_eq(op, "and") == 1
-        XIf(fu_alias(left), TBlock(list_new[TStmt](), truth), TBlock(list_new[TStmt](), XBool(0)), 1, list_new[TElsif]())
+        XIf(fu_alias(left), TBlock(List.new[TStmt](), truth), TBlock(List.new[TStmt](), XBool(0)), 1, List.new[TElsif]())
     else
-        XIf(fu_alias(left), TBlock(list_new[TStmt](), XBool(1)), TBlock(list_new[TStmt](), truth), 1, list_new[TElsif]())
+        XIf(fu_alias(left), TBlock(List.new[TStmt](), XBool(1)), TBlock(List.new[TStmt](), truth), 1, List.new[TElsif]())
 
 fn lower_binary(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> Int ! alloc
     if str_eq(op, "and") + str_eq(op, "or") > 0
@@ -198,7 +198,7 @@ fn lower_binary_plain(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> In
     if try_lower_tensor_bin(cx, op, left, right, l, r, d) == 1
         d
     else
-        _p = ir_push(cx, ir_bin(d, tbinary_ir_op(&cx.env, op, left, right), l, r))
+        ir_push(cx, ir_bin(d, tbinary_ir_op(&cx.env, op, left, right), l, r))
         d
 
 # IR name of a binary op: `fadd` for Float operands, `add` otherwise.
@@ -231,21 +231,21 @@ fn lower_unary_op(cx: &mut Cx, op: &String, operand: &Expr, inner: Int) -> Int !
         lower_tensor_neg(cx, operand, inner, d)
     else
         uop = unary_ir_op(&cx.env, op, operand)
-        _p = ir_push(cx, ir_bin(d, uop, inner, str_as_int(&"0")))
+        ir_push(cx, ir_bin(d, uop, inner, (&"0").to_int()))
         d
 
 # `-t` on a tensor is a `TensorUnary` over the operand's own length and place.
 fn lower_tensor_neg(cx: &mut Cx, operand: &Expr, inner: Int, d: Int) -> Int ! alloc
     b = tensor_operand_bind(cx, operand, inner)
     len = tensor_len_operand(cx, b, inner)
-    _p = ir_push(cx, ir_tun(d, str_as_int(&"neg"), bind_elem(b), bind_place(b), inner, len))
+    ir_push(cx, ir_tun(d, (&"neg").to_int(), bind_elem(b), bind_place(b), inner, len))
     register_tensor_ssa(cx, d, b)
     d
 
 fn unary_ir_op(env: &TEnv, op: &String, operand: &Expr) -> Int ! alloc
     if str_eq(op, "neg") == 1
         if tt_is_float(&texpr_type(env, operand)) == 1
-            str_as_int(&"fneg")
+            (&"fneg").to_int()
         else
             str_own(op)
     else
@@ -255,7 +255,7 @@ fn unary_ir_op(env: &TEnv, op: &String, operand: &Expr) -> Int ! alloc
 fn tt_field_index(fields: &List[TField], field: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif str_eq(list_get(fields, i).name, field) == 1
+    elsif str_eq(fields.get(i).name, field) == 1
         i
     else
         tt_field_index(fields, field, i + 1, n)
@@ -272,29 +272,29 @@ fn lower_field(cx: &mut Cx, base: &Expr, field: &String) -> Int ! alloc
     if si < 0
         b
     else
-        lower_field_of(cx, b, &list_get(&cx.env.structs, si), field)
+        lower_field_of(cx, b, &(&cx.env.structs).get(si), field)
 
 fn lower_field_of(cx: &mut Cx, base: Int, sd: &TStruct, field: &String) -> Int ! alloc
-    nf = list_len(&sd.fields)
+    nf = (&sd.fields).len()
     if nf == 1
         base
     else
         idx = tt_field_index(&sd.fields, field, 0, nf)
         d = fresh(cx)
-        _p = ir_push(cx, ir_extract(d, base, str_own(&sd.name), idx))
+        ir_push(cx, ir_extract(d, base, str_own(&sd.name), idx))
         d
 
 # `S(a, b)`: a single field is the field itself (newtype); more become an Aggregate.
 fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! alloc
     owned_args = ctor_own_args(args, 0, List.new[Expr]())
-    arg_names = lower_args(cx, &owned_args, 0, list_len(&owned_args), vec_new())
+    arg_names = lower_args(cx, &owned_args, 0, (&owned_args).len(), vec_new())
     box_struct_fields(cx, fname, &owned_args, arg_names, 0)
     shared_cells_ctor(cx, fname, args, arg_names)
     d = fresh(cx)
     if vec_len(arg_names) == 1
         vec_get(arg_names, 0)
     else
-        _p = ir_push(cx, ir_agg(d, str_own(fname), arg_names))
+        ir_push(cx, ir_agg(d, str_own(fname), arg_names))
         d
 
 # A field declared `any[P]` takes its value in a box, as a payload does.
@@ -326,11 +326,8 @@ fn ctor_own_arg(a: &Expr) -> Expr ! alloc
         _ => tc_expr(a)
 
 fn ctor_own_call(a: &Expr, fname: &String, targs: &String) -> Expr ! alloc
-    if fname.eq("list_new") == 1
-        if str_eq(trim_spaces(targs.dup()), "String") == 1
-            ctor_rename_owned(a)
-        else
-            tc_expr(a)
+    if fname.eq("list_new") == 1 && str_eq(trim_spaces(targs.dup()), "String") == 1
+        ctor_rename_owned(a)
     else
         tc_expr(a)
 
@@ -350,15 +347,15 @@ fn register_to_tensor(cx: &mut Cx, d: Int, src: Int, place: Int) -> Int ! alloc
 fn lower_to(cx: &mut Cx, place: &String, inner: &Expr) -> Int ! alloc
     src = lower_expr(cx, inner)
     d = fresh(cx)
-    _p = ir_push(cx, ir_place(d, src, str_own(place)))
-    _t = register_to_tensor(cx, d, src, str_own(place))
+    ir_push(cx, ir_place(d, src, str_own(place)))
+    register_to_tensor(cx, d, src, str_own(place))
     dropn = drop_name_for(inner)
-    _q = ir_push(cx, ir_drop(dropn))
+    ir_push(cx, ir_drop(dropn))
     d
 
 fn collect_on_ops(body: &TBlock, cx: &Cx) -> List[FOp] ! alloc
     ops = List.new[FOp]()
-    _t = collect_on_tail(&body.tail, cx, &mut ops)
+    collect_on_tail(&body.tail, cx, &mut ops)
     ops
 
 # A binary tail is a column expression: its operators fuse in evaluation order.
@@ -398,7 +395,7 @@ fn lower_on(cx: &mut Cx, place: &String, body: &TBlock) -> Int ! alloc
     has_col = ops_has_kind(ops, FO_COLUMN(), 0, vec_len(ops))
     fused = fused_flag(has_ep, has_mm, has_col, vec_len(ops))
     reg = region_new(str_own(place), ops, fused)
-    _e = estimate_peak(reg, cx)
+    estimate_peak(reg, cx)
     if has_col == 0
         if has_mm == 0
             _r = cx_regions(cx).push(ti_region(reg))
@@ -450,13 +447,13 @@ fn lower_on_matmul(cx: &mut Cx, ops: Int, i: Int, n: Int) -> Int ! alloc
             nn = axis_len(cx, vec_get(op, 2), 0)
             d = fresh(cx)
             args = vec_new()
-            _a = vec_push(args, vec_get(op, 1))
-            _b = vec_push(args, vec_get(op, 2))
-            _c = vec_push(args, m)
+            vec_push(args, vec_get(op, 1))
+            vec_push(args, vec_get(op, 2))
+            vec_push(args, m)
             _d = vec_push(args, k)
-            _e = vec_push(args, nn)
-            fnm = str_as_int(&"sal_matmul_f32")
-            _p = ir_push(cx, ir_call(d, fnm, args, 1))
+            vec_push(args, nn)
+            fnm = (&"sal_matmul_f32").to_int()
+            ir_push(cx, ir_call(d, fnm, args, 1))
             # The region's value is a tensor, as `matmul` outside `on` (bootstrap `ir.rs`).
             lb = find_tensor(cx, vec_get(op, 1))
             rb = find_tensor(cx, vec_get(op, 2))
@@ -469,7 +466,7 @@ fn is_struct_ctor_call(cx: &Cx, fname: &String, args: &List[Expr]) -> Int ! allo
     si = tt_struct_find(&cx.env.structs, fname)
     if si < 0
         0
-    elsif list_len(&list_get(&cx.env.structs, si).fields) == list_len(args)
+    elsif (&(&cx.env.structs).get(si).fields).len() == args.len()
         1
     else
         0
@@ -477,39 +474,39 @@ fn is_struct_ctor_call(cx: &Cx, fname: &String, args: &List[Expr]) -> Int ! allo
 fn fuse_dot(t: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0 - 1
-    elsif str_char(t, i) == 46
+    elsif t.char(i) == 46
         i
     else
         fuse_dot(t, i + 1, n)
 
 fn cx_fn_index(cx: &Cx, name: &String) -> Int ! alloc
-    cx_fn_index_go(&cx.fns, name, 0, list_len(&cx.fns))
+    cx_fn_index_go(&cx.fns, name, 0, (&cx.fns).len())
 
 fn cx_fn_index_go(fns: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0 - 1
-    elsif str_eq(list_get(fns, i).name, name) == 1
+    elsif str_eq(fns.get(i).name, name) == 1
         i
     else
         cx_fn_index_go(fns, name, i + 1, n)
 
 fn maybe_box_any(cx: &mut Cx, pt: &String, arg: &Expr, payload: Int) -> Int ! alloc
     proto = ty_any_protocol(&ty_deref(pt))
-    if str_len(proto) == 0
+    if proto.len() == 0
         payload
     else
         at = texpr_type(&cx.env, arg)
         tname = ty_nominal(&ty_deref(&at))
-        if str_len(tname) == 0
+        if tname.len() == 0
             payload
         elsif type_claims_ctx(&cx.env.structs, &cx.enums, &tname, &proto) == 0
             payload
         else
-            pi = proto_find(&cx.protocols, &proto, 0, list_len(&cx.protocols))
+            pi = proto_find(&cx.protocols, &proto, 0, (&cx.protocols).len())
             if pi < 0
                 payload
             else
-                p = list_get(&cx.protocols, pi)
+                p = (&cx.protocols).get(pi)
                 vtab = str_own(&proto_vtable_global(&tname, &proto))
                 slot = proto_drop_slot(&p)
                 boxd = fresh(cx)
@@ -529,15 +526,15 @@ fn maybe_box_user_args(cx: &mut Cx, name: &String, args: &List[Expr], arg_names:
 fn maybe_box_user_go(cx: &mut Cx, params: &List[TParam], args: &List[Expr], arg_names: Int, shells: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif i >= list_len(params)
+    elsif i >= params.len()
         0
     else
-        pt = list_get(params, i).ty
+        pt = params.get(i).ty
         old = vec_get(arg_names, i)
-        neu = maybe_box_any(cx, &pt, &list_get(args, i), old)
+        neu = maybe_box_any(cx, &pt, &args.get(i), old)
         if neu != old
             vec_set(arg_names, i, neu)
-            if texpr_type(&cx.env, &list_get(args, i)).slice(0, 1).eq("&") == 1
+            if texpr_type(&cx.env, &args.get(i)).slice(0, 1).eq("&") == 1
                 _h = vec_push(shells, neu)
         maybe_box_user_go(cx, params, args, arg_names, shells, i + 1, n)
 
@@ -568,11 +565,11 @@ fn fn_ret_type(cx: &Cx) -> String ! alloc
 
 fn lower_protocol_call(cx: &mut Cx, recv: &String, fld: &String, args: &List[Expr], proto: &String) -> Int ! alloc
     d = fresh(cx)
-    pi = proto_find(&cx.protocols, proto, 0, list_len(&cx.protocols))
+    pi = proto_find(&cx.protocols, proto, 0, (&cx.protocols).len())
     if pi < 0
         d
     else
-        p = list_get(&cx.protocols, pi)
+        p = (&cx.protocols).get(pi)
         slot = proto_dynamic_slot(&p.methods, fld, 0, 0)
         if slot < 0
             d
@@ -595,19 +592,19 @@ fn lower_protocol_call(cx: &mut Cx, recv: &String, fld: &String, args: &List[Exp
             d
 
 fn lower_call(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
-    dot = fuse_dot(name, 0, str_len(name))
+    dot = fuse_dot(name, 0, name.len())
     if name.eq("__symbol") == 1 && args.len() == 1
         lower_symbol(cx, &args.get(0))
     elsif dot >= 0
-        recv = str_slice(name, 0, dot)
-        fld = str_slice(name, dot + 1, str_len(name))
+        recv = name.slice(0, dot)
+        fld = name.slice(dot + 1, name.len())
         rty = if dot == 0 && args.len() > 0
             # `.m` on an expression (`h.item.n()`): the receiver is the first argument.
             trim_spaces(texpr_type(&cx.env, &args.get(0)))
         else
             trim_spaces(tenv_type(&cx.env, &recv))
         proto = ty_any_protocol(&ty_deref(&rty))
-        if str_len(proto) > 0
+        if proto.len() > 0
             lower_protocol_call(cx, &recv, &fld, args, &proto)
         elsif is_struct_ctor_call(cx, name, args) == 1
             lower_struct_ctor(cx, name, args)
@@ -630,10 +627,10 @@ fn lower_list_new(cx: &mut Cx, txt: &String, d: Int, owned: Int) -> Int ! alloc
         1
     else
         owned
-    _a = ir_push(cx, ir_cs(dsc, str_own(&desc_type_text(&cx.env.structs, &cx.enums, txt, effective_owned))))
+    ir_push(cx, ir_cs(dsc, str_own(&desc_type_text(&cx.env.structs, &cx.enums, txt, effective_owned))))
     argv = vec_new()
-    _b = vec_push(argv, dsc)
-    _p = ir_push(cx, ir_call(d, str_as_int(&"sal_list_new_desc"), argv, 1))
+    vec_push(argv, dsc)
+    ir_push(cx, ir_call(d, (&"sal_list_new_desc").to_int(), argv, 1))
     if owned == 0
         _s = lower_list_new_drop(cx, txt, d)
     else
@@ -643,24 +640,24 @@ fn lower_list_new(cx: &mut Cx, txt: &String, d: Int, owned: Int) -> Int ! alloc
 
 # `dict_new[K, V]()` passes both runtime kinds (Int 0, Float 1, Bool 2, String 3).
 fn lower_container_new(cx: &mut Cx, name: &String, txt: &String, d: Int, nkinds: Int) -> Int ! alloc
-    comma = find_char(txt, 44, 0, str_len(txt))
+    comma = find_char(txt, 44, 0, txt.len())
     k1 = 0
     k2 = 0
     if comma < 0
-        k1 = scalar_kind_text(txt, 0, str_len(txt))
+        k1 = scalar_kind_text(txt, 0, txt.len())
     else
         k1 = scalar_kind_text(txt, 0, comma)
-        k2 = scalar_kind_text(txt, comma + 1, str_len(txt))
+        k2 = scalar_kind_text(txt, comma + 1, txt.len())
         if str_eq(name, "dict_new") == 1
-            k2 = dict_val_kind_text(&cx.env.structs, &cx.enums, txt, comma + 1, str_len(txt))
+            k2 = dict_val_kind_text(&cx.env.structs, &cx.enums, txt, comma + 1, txt.len())
     argv = vec_new()
     k1d = fresh(cx)
-    _a = push_const_int(cx, k1d, k1)
-    _b = vec_push(argv, k1d)
+    push_const_int(cx, k1d, k1)
+    vec_push(argv, k1d)
     k2d = fresh(cx)
-    _c = push_const_int(cx, k2d, k2)
-    _e = vec_push(argv, k2d)
-    _p = ir_push(cx, ir_call(d, str_own(&("sal_" + name)), argv, 1))
+    push_const_int(cx, k2d, k2)
+    vec_push(argv, k2d)
+    ir_push(cx, ir_call(d, str_own(&("sal_" + name)), argv, 1))
     d
 
 fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
@@ -677,12 +674,12 @@ fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &Str
 
 fn lower_call_runtime_args(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
     out = vec_new()
-    arg_names = lower_args(cx, args, 0, list_len(args), out)
+    arg_names = lower_args(cx, args, 0, args.len(), out)
     export_keep_args(cx, name, args, arg_names)
     src = map_lambda_source(cx, name, args, arg_names)
     li = Lam.find(&cx.lams, name)
     if src != 0
-        lower_map_lambda(cx, src, vec_get(arg_names, 0), &list_get(args, 1))
+        lower_map_lambda(cx, src, vec_get(arg_names, 0), &args.get(1))
     elsif li >= 0 && vec_len(arg_names) > 0
         lower_lambda_call(cx, li, vec_get(arg_names, 0))
     else
@@ -851,9 +848,9 @@ fn lower_lambda_call(cx: &mut Cx, li: Int, arg: Int) -> Int ! alloc
     param = str_own(&lam.param)
     prev = cx_find(cx, param)
     b = bind_new(param, arg)
-    _m = map_put(cx_bind_map(cx), param, b)
+    map_put(cx_bind_map(cx), param, b)
     r = lower_expr(cx, &lam.body)
-    _u = map_put(cx_bind_map(cx), param, prev)
+    map_put(cx_bind_map(cx), param, prev)
     r
 
 # `try e`: when `e` is the failing variant (`Err` / `None`) of its enum the function returns it,
@@ -868,19 +865,19 @@ fn lower_try(cx: &mut Cx, e: &Expr) -> Int ! alloc
         v
     else
         low = fresh(cx)
-        _a = ir_push(cx, ir_etag(low, v))
+        ir_push(cx, ir_etag(low, v))
         tagc = fresh(cx)
-        _b = ir_push(cx, ir_ci(tagc, tag))
+        ir_push(cx, ir_ci(tagc, tag))
         cond = fresh(cx)
-        _c = ir_push(cx, ir_bin(cond, str_as_int(&"eq"), low, tagc))
+        ir_push(cx, ir_bin(cond, (&"eq").to_int(), low, tagc))
         cx_begin_body(cx)
         lower_stmts(cx, &rel.stmts, 0, rel.stmts.len())
         then_body = cx_end_body(cx)
         join = fresh(cx)
-        _d = then_body.push(ir_ret(v))
-        _p = ir_push(cx, ir_if(join, cond, then_body, List.new[Inst](), v, v, List.new[Inst]()))
+        then_body.push(ir_ret(v))
+        ir_push(cx, ir_if(join, cond, then_body, List.new[Inst](), v, v, List.new[Inst]()))
         payload = fresh(cx)
-        _q = ir_push(cx, ir_efield(payload, v, 0))
+        ir_push(cx, ir_efield(payload, v, 0))
         # A call's box is a temporary: the payload moves out and the shell is released.
         if try_of_call(&inner) == 1
             ir_push(cx, ir_call_named(v, "sal_enum_free_shell".to_int()))
@@ -947,9 +944,9 @@ fn expr_is_lambda(e: &Expr) -> Int ! alloc
 fn map_lambda_source(cx: &Cx, fname: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
     if str_eq(fname, "map") == 0
         0
-    elsif list_len(args) != 2
+    elsif args.len() != 2
         0
-    elsif expr_is_lambda(&list_get(args, 1)) == 0
+    elsif expr_is_lambda(&args.get(1)) == 0
         0
     else
         find_tensor(cx, vec_get(arg_names, 0))
@@ -965,23 +962,23 @@ fn lower_map_lambda_go(cx: &mut Cx, src: Int, arg: Int, param_name: &String, bod
     param = str_own(param_name)
     prev = cx_find(cx, param)
     b = bind_new(param, arg)
-    _t = bind_set_tensor(b, 1)
-    _e = bind_set_elem(b, bind_elem(src))
-    _p = bind_set_place(b, bind_place(src))
-    _n = bind_set_ndims(b, bind_ndims(src))
-    _g = register_tensor_ssa_go(b, bind_dims(src), bind_concrete(src), 0, bind_ndims(src))
-    _m = map_put(cx_bind_map(cx), param, b)
+    bind_set_tensor(b, 1)
+    bind_set_elem(b, bind_elem(src))
+    bind_set_place(b, bind_place(src))
+    bind_set_ndims(b, bind_ndims(src))
+    register_tensor_ssa_go(b, bind_dims(src), bind_concrete(src), 0, bind_ndims(src))
+    map_put(cx_bind_map(cx), param, b)
     r = lower_expr(cx, body)
-    _u = map_put(cx_bind_map(cx), param, prev)
+    map_put(cx_bind_map(cx), param, prev)
     r
 
 # `load("path")` with a literal path becomes `sal_load("path", cpu)`; 0 when the first
 # argument is not a string literal.
 fn lower_load_literal(cx: &mut Cx, d: Int, args: &List[Expr]) -> Int ! alloc
-    if list_len(args) == 0
+    if args.len() == 0
         0
     else
-        load_literal_of(cx, d, &list_get(args, 0))
+        load_literal_of(cx, d, &args.get(0))
 
 fn load_literal_of(cx: &mut Cx, d: Int, a0: &Expr) -> Int ! alloc
     match a0
@@ -994,14 +991,14 @@ fn load_literal_emit(cx: &mut Cx, d: Int, s: &String) -> Int ! alloc
     qe = "\""
     q3 = q2 + qe
     argv = vec_new()
-    _a = vec_push(argv, str_own(&q3))
-    _pl = vec_push(argv, str_as_int(&"cpu"))
-    fnm = str_as_int(&"sal_load")
+    vec_push(argv, str_own(&q3))
+    vec_push(argv, (&"cpu").to_int())
+    fnm = (&"sal_load").to_int()
     _p = ir_push(cx, ir_call(d, fnm, argv, 1))
     1
 
 fn lower_call_runtime_go(cx: &mut Cx, name: &String, targs: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
-    if str_eq(name, "matmul") == 1 && list_len(args) >= 2
+    if str_eq(name, "matmul") == 1 && args.len() >= 2
         lower_matmul_op(cx, arg_names)
     else
         lower_call_runtime_rest(cx, name, targs, args, arg_names)
@@ -1036,13 +1033,13 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
             _b = maybe_box_user_args(cx, name, args, arg_names, shells)
         rname = runtime_name(cx, fname)
         if str_eq(name, "print") == 1 && args.len() == 1 && print_arg_is_int(cx, &args.get(0)) == 1
-            rname = str_as_int(&"sal_print_i64")
+            rname = (&"sal_print_i64").to_int()
         shared_cells_call(cx, name, args, arg_names)
         places = place_args_new(cx, name, args, arg_names)
         cells = cell_args_new(cx, name, args, arg_names)
         _p = ir_push(cx, ir_call(d, rname, arg_names, 1))
         free_any_shells(cx, shells, 0)
-        _cb = cell_args_back(cx, &cells)
+        cell_args_back(cx, &cells)
         place_args_back(cx, args, &places)
         _r = register_ret_tensor(cx, d, name)
         d
@@ -1060,7 +1057,7 @@ fn print_arg_is_int(cx: &Cx, e: &Expr) -> Int ! alloc
 # `x.clone()` of a struct: `sal_desc_copy` with the descriptor of its type (the glue of the copy
 # follows the fields; a struct without a descriptor is copied by its `i` shape).
 fn lower_struct_clone(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) -> Int ! alloc
-    tname = ty_deref(&texpr_type(&cx.env, &list_get(args, 0)))
+    tname = ty_deref(&texpr_type(&cx.env, &args.get(0)))
     argv = vec_new()
     if struct_clone_glue_t(&cx.env.structs, &cx.enums, &tname) == 1
         # A struct with a `List`/`Dict` field has no descriptor: its glue copies it.
@@ -1069,10 +1066,10 @@ fn lower_struct_clone(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) ->
     else
         desc = desc_struct_or_i(&cx.env.structs, &cx.enums, &tname)
         ds = fresh(cx)
-        _c = ir_push(cx, ir_cs(ds, str_own(&desc)))
-        _a = vec_push(argv, ds)
+        ir_push(cx, ir_cs(ds, str_own(&desc)))
+        vec_push(argv, ds)
         _b = vec_push(argv, vec_get(arg_names, 0))
-        _p = ir_push(cx, ir_call(d, str_as_int(&"sal_desc_copy"), argv, 1))
+        _p = ir_push(cx, ir_call(d, (&"sal_desc_copy").to_int(), argv, 1))
     d
 
 # Whether `x.clone()` of the struct `name` goes through `clone.<name>` (`struct_clone_glue` in
@@ -1097,7 +1094,7 @@ fn struct_clone_glue_t(structs: &List[TStruct], enums: &List[TEnum], name: &Stri
         0
     elsif struct_frees_t(&structs.get(i), structs, enums) == 0
         0
-    elsif str_len(desc_struct_text(structs, enums, name, 0)) > 0
+    elsif desc_struct_text(structs, enums, name, 0).len() > 0
         0
     else
         1
@@ -1110,23 +1107,23 @@ fn struct_clone_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) -
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
     cx = cx_new(0, map_new(), env, enums, &fns0, &prots0)
     fields = vec_new()
-    _c = clone_fields(&mut cx, sd, 0, sd.fields.len(), fields)
+    clone_fields(&mut cx, sd, 0, sd.fields.len(), fields)
     insts = cx_end_body(&mut cx)
     if sd.fields.len() == 1
         _t = insts.push(ir_ret(vec_get(fields, 0)))
     else
-        _g = insts.push(ir_agg(str_as_int(&"r"), str_own(&sd.name), fields))
-        _t = insts.push(ir_ret(str_as_int(&"r")))
+        insts.push(ir_agg((&"r").to_int(), str_own(&sd.name), fields))
+        _t = insts.push(ir_ret((&"r").to_int()))
     IrFn("clone." + sd.name, List.new[String](), insts, List.new[Region](), List.new[Lit]())
 
 fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        fld = list_get(&sd.fields, i)
+        fld = (&sd.fields).get(i)
         fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0, 0)
-        raw = drop_field_ssa(cx, str_as_int(&"v"), sd, i)
-        if str_len(fnm) == 0 || fnm.slice(0, 5).eq("drop.") == 1
+        raw = drop_field_ssa(cx, (&"v").to_int(), sd, i)
+        if fnm.len() == 0 || fnm.slice(0, 5).eq("drop.") == 1
             # A field with `Drop` has no copy (`clone` of its holder is `E_TYPE`, SPEC «`Drop`»).
             _p = vec_push(out, raw)
         elsif str_eq(fnm, "struct") == 1
@@ -1134,8 +1131,8 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
         else
             d = fresh(cx)
             argv = vec_new()
-            _a = vec_push(argv, raw)
-            _c = ir_push(cx, ir_call(d, str_own(&clone_fn_of(&fnm)), argv, 1))
+            vec_push(argv, raw)
+            ir_push(cx, ir_call(d, str_own(&clone_fn_of(&fnm)), argv, 1))
             _p = vec_push(out, d)
         clone_fields(cx, sd, i + 1, n, out)
 
@@ -1162,10 +1159,10 @@ fn clone_nested(cx: &mut Cx, fty: &String, raw: Int) -> Int ! alloc
     argv = vec_new()
     if str_len(desc) > 0
         ds = fresh(cx)
-        _c = ir_push(cx, ir_cs(ds, str_own(&desc)))
-        _a = vec_push(argv, ds)
+        ir_push(cx, ir_cs(ds, str_own(&desc)))
+        vec_push(argv, ds)
         _b = vec_push(argv, raw)
-        _p = ir_push(cx, ir_call(d, str_as_int(&"sal_desc_copy"), argv, 1))
+        _p = ir_push(cx, ir_call(d, (&"sal_desc_copy").to_int(), argv, 1))
     else
         _b = vec_push(argv, raw)
         _p = ir_push(cx, ir_call(d, str_own(&("clone." + t)), argv, 1))
@@ -1176,18 +1173,18 @@ fn register_ret_tensor(cx: &Cx, d: Int, name: &String) -> Int ! alloc
     if is_user_fn(cx, str_own(name)) == 0
         0
     else
-        r = tt_index_of(&cx.env.fn_names, name, 0, list_len(&cx.env.fn_names))
+        r = tt_index_of(&cx.env.fn_names, name, 0, (&cx.env.fn_names).len())
         if r < 0
             0
         else
-            register_ret_text(cx, d, &list_get(&cx.env.fn_rets, r))
+            register_ret_text(cx, d, &(&cx.env.fn_rets).get(r))
 
 fn register_ret_text(cx: &Cx, d: Int, ret: &String) -> Int ! alloc
     if str_contains_tensor(ret) == 0
         0
     else
         b = bind_new(d, d)
-        _t = parse_tensor_type(ret, b)
+        parse_tensor_type(ret, b)
         vec_push(cx_binds(cx), b)
 
 # Handle of the struct type `ty` names, or 0.
@@ -1218,24 +1215,24 @@ fn where_frame_lit(frame_ty: Int) -> Int ! alloc
     str_own(&(q2 + qe))
 
 fn lower_where_call(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) -> Int ! alloc
-    if list_len(args) < 2
+    if args.len() < 2
         _p = push_const_int(cx, d, 0)
         d
     else
-        frame_ty = frame_name_for_where(cx, &list_get(args, 0))
+        frame_ty = frame_name_for_where(cx, &args.get(0))
         if frame_ty == 0
             _p = push_const_int(cx, d, 0)
             d
         else
             frame_ssa = vec_get(arg_names, 0)
             mask_ssa = vec_get(arg_names, 1)
-            len_ssa = tensor_row_len_for_expr(cx, &list_get(args, 1), mask_ssa)
+            len_ssa = tensor_row_len_for_expr(cx, &args.get(1), mask_ssa)
             argv = vec_new()
-            _a = vec_push(argv, frame_ssa)
-            _b = vec_push(argv, mask_ssa)
-            _c = vec_push(argv, len_ssa)
+            vec_push(argv, frame_ssa)
+            vec_push(argv, mask_ssa)
+            vec_push(argv, len_ssa)
             _d = vec_push(argv, where_frame_lit(frame_ty))
-            fnm = str_as_int(&"sal_where")
+            fnm = (&"sal_where").to_int()
             _p = ir_push(cx, ir_call(d, fnm, argv, 1))
             d
 
@@ -1257,18 +1254,18 @@ fn lower_ident(cx: &mut Cx, name: Int) -> Int ! alloc
             name
         elsif vec_get(rec, 2) == 0
             d = fresh(cx)
-            _p = ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), vec_new(), 0))
+            ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), vec_new(), 0))
             d
         else
             name
 
 fn lower_variant_ctor(cx: &mut Cx, fname: Int, args: &List[Expr]) -> Int ! alloc
     rec = variant_rec(cx, fname)
-    arg_names = lower_args(cx, args, 0, list_len(args), vec_new())
+    arg_names = lower_args(cx, args, 0, args.len(), vec_new())
     box_payloads(cx, &str_from_int(fname), args, arg_names, 0)
     d = fresh(cx)
-    mask = enum_owned_mask(cx, &str_from_int(fname), args, 0, list_len(args), 1, 0)
-    _p = ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), arg_names, mask))
+    mask = enum_owned_mask(cx, &str_from_int(fname), args, 0, args.len(), 1, 0)
+    ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), arg_names, mask))
     enum_set_struct_glues(cx, &str_from_int(fname), args, d, 0, args.len())
     d
 
@@ -1294,10 +1291,10 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
     elsif i >= 28
         acc
     else
-        a = list_get(args, i)
+        a = args.get(i)
         ty = payload_field_text(cx, vname, i, &a)
         base = ty_base(&ty)
-        kind = if base.eq("List") + base.eq("Dict") > 0 || field_struct_glue(cx, &ty).len() > 0
+        kind = if base.eq("List") + base.eq("Dict") + base.eq("Bytes") > 0 || field_struct_glue(cx, &ty).len() > 0
             3
         elsif ty_any_protocol(&ty).len() > 0
             3
@@ -1402,6 +1399,9 @@ fn enum_set_struct_glues(cx: &mut Cx, vname: &String, args: &List[Expr], dest: I
         elsif ty_any_protocol(&fty).len() > 0
             # The enum releases an `any` payload with `sal_any_free` (its box and value).
             enum_set_glue(cx, dest, i, "sal_any_drop_glue".to_int(), "sal_any_clone_glue".to_int())
+        elsif ty_base(&fty).eq("Bytes") == 1
+            # A `Bytes` payload is the box's to release and to copy (`Raw(b)`).
+            enum_set_glue(cx, dest, i, "sal_bytes_drop_glue".to_int(), "sal_bytes_clone_glue".to_int())
         elsif ty.len() > 0
             enum_set_glue(cx, dest, i, str_own(&("drop." + ty)), str_own(&("clone." + ty)))
         elsif words > 0
@@ -1432,7 +1432,7 @@ fn nested_variant_kind(cx: &Cx, a: &Expr) -> Int ! alloc
         _ => 0
 
 fn nested_call_kind(cx: &Cx, name: &String, inner: &List[Expr]) -> Int ! alloc
-    if list_len(inner) == 0
+    if inner.len() == 0
         0
     elsif variant_rec(cx, str_own(name)) != 0
         2
@@ -1444,15 +1444,15 @@ fn lower_match(cx: &mut Cx, scrut_e: &Expr, arms: &List[TArm]) -> Int ! alloc
     scrut = lower_expr(cx, scrut_e)
     mark = tenv_len(&cx.env)
     h851_0 = texpr_type(&cx.env, scrut_e)
-    _ty = tenv_bind(&mut cx.env, &"match:ty", &h851_0)
+    tenv_bind(&mut cx.env, &"match:ty", &h851_0)
     r = lower_match_arms(cx, scrut, arms)
-    _tr = tenv_truncate(&mut cx.env, mark)
+    tenv_truncate(&mut cx.env, mark)
     r
 
 fn lower_match_arms(cx: &mut Cx, scrut: Int, arms: &List[TArm]) -> Int ! alloc
-    if list_len(arms) == 0
+    if arms.len() == 0
         fresh(cx)
-    elsif match_switchable(arms, 0, list_len(arms)) == 0
+    elsif match_switchable(arms, 0, arms.len()) == 0
         lower_match_chain(cx, scrut, arms, 0)
     elsif match_has_nested_tests(cx, arms, 0) == 1
         lower_match_chain(cx, scrut, arms, 0)
@@ -1471,7 +1471,7 @@ fn lower_match_chain(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int) -> Int 
     n0 = vec_len(binds)
     base_snap = snap_binds(binds, 0, n0, vec_new())
     slen = tenv_len(&cx.env)
-    _a = cx_begin_body(cx)
+    cx_begin_body(cx)
     bind_variant_payloads(cx, scrut, &tenv_type(&cx.env, &"match:ty"), &pat.name, &pat.args, 0, pat.args.len(), pat.kind)
     if pat.kind == 1
         _bd = cx_bind(cx, str_own(&pat.name), scrut)
@@ -1483,27 +1483,27 @@ fn lower_match_chain(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int) -> Int 
         lower_expr(cx, &arm.body)
     then_body = cx_end_body(cx)
     then_snap = snap_binds(binds, 0, n0, vec_new())
-    _k1 = kill_new_binds(cx, n0)
-    _r1 = restore_binds(binds, base_snap, 0, n0)
-    _rs = tenv_truncate(&mut cx.env, slen)
-    _b = cx_begin_body(cx)
+    kill_new_binds(cx, n0)
+    restore_binds(binds, base_snap, 0, n0)
+    tenv_truncate(&mut cx.env, slen)
+    cx_begin_body(cx)
     else_val = if i + 1 >= arms.len()
-        str_as_int(&"0")
+        (&"0").to_int()
     elsif match_tail_switch(arms, i + 1) == 1 && arms_assign_outer(cx, arms, i + 1) == 0 && match_has_nested_tests(cx, arms, i + 1) == 0
         lower_match_switch(cx, scrut, arms, i + 1)
     else
         lower_match_chain(cx, scrut, arms, i + 1)
     else_body = cx_end_body(cx)
     else_snap = snap_binds(binds, 0, n0, vec_new())
-    _k2 = kill_new_binds(cx, n0)
-    _r2 = restore_binds(binds, base_snap, 0, n0)
-    _rs2 = tenv_truncate(&mut cx.env, slen)
+    kill_new_binds(cx, n0)
+    restore_binds(binds, base_snap, 0, n0)
+    tenv_truncate(&mut cx.env, slen)
     # The carried names come before the `If`'s own (`lower_match_chain` in src/ir.rs).
     order = sorted_live_binds(cx, n0)
     carried = List.new[Inst]()
-    _mc = merge_if_carries(cx, order, 0, base_snap, then_snap, else_snap, &mut carried)
+    merge_if_carries(cx, order, 0, base_snap, then_snap, else_snap, &mut carried)
     d = fresh(cx)
-    _p = ir_push(cx, ir_if(d, cond, then_body, else_body, then_val, else_val, carried))
+    ir_push(cx, ir_if(d, cond, then_body, else_body, then_val, else_val, carried))
     d
 
 # Whether the arms from `i` lower as a `Switch` (a catch-all tail after integer patterns); a
@@ -1529,7 +1529,7 @@ fn match_arm_cond(cx: &mut Cx, scrut: Int, pat: &TPat) -> Int ! alloc
         nested_pattern_cond(cx, scrut, pat)
     elsif k == 2
         d = fresh(cx)
-        _p = ir_push(cx, ir_bin(d, str_as_int(&"eq"), scrut, str_own(&pat.ival.to_str())))
+        _p = ir_push(cx, ir_bin(d, (&"eq").to_int(), scrut, str_own(&pat.ival.to_str())))
         d
     elsif k == 6
         # `:nombre`: equality with the interned symbol (`match_arm_cond` in src/ir.rs).
@@ -1540,11 +1540,11 @@ fn match_arm_cond(cx: &mut Cx, scrut: Int, pat: &TPat) -> Int ! alloc
         d
     elsif k == 4 || k == 5
         rhs = fresh(cx)
-        _c = ir_push(cx, ir_cs(rhs, str_own(&pat.name)))
+        ir_push(cx, ir_cs(rhs, str_own(&pat.name)))
         d = fresh(cx)
         args = vec_new()
-        _a1 = vec_push(args, scrut)
-        _a2 = vec_push(args, rhs)
+        vec_push(args, scrut)
+        vec_push(args, rhs)
         fname = if k == 4
             "sal_str_eq"
         else
@@ -1572,17 +1572,17 @@ fn nested_pattern_cond(cx: &mut Cx, v: Int, pat: &TPat) -> Int ! alloc
         if pattern_unit_variant(cx, &pat.name) == 1
             tag_eq_cond(cx, v, switch_pattern_tag(cx, pat))
         else
-            str_as_int(&"1")
+            (&"1").to_int()
     elsif pat.kind == 2 || pat.kind == 4 || pat.kind == 5 || pat.kind == 6
         match_arm_cond(cx, v, pat)
     else
-        str_as_int(&"1")
+        (&"1").to_int()
 
 fn tag_eq_cond(cx: &mut Cx, v: Int, tag: Int) -> Int ! alloc
     low = fresh(cx)
     ir_push(cx, ir_etag(low, v))
     d = fresh(cx)
-    ir_push(cx, ir_bin(d, str_as_int(&"eq"), low, str_own(&tag.to_str())))
+    ir_push(cx, ir_bin(d, (&"eq").to_int(), low, str_own(&tag.to_str())))
     d
 
 fn nested_args_cond(cx: &mut Cx, v: Int, args: &List[TPat], i: Int, cond: Int) -> Int ! alloc
@@ -1662,11 +1662,11 @@ fn match_unit_variant_of(vs: &List[TVariant], name: &String, i: Int) -> Int ! al
 fn match_switchable(arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
         1
-    elsif list_get(arms, i).pat.kind == 2
+    elsif arms.get(i).pat.kind == 2
         0
-    elsif list_get(arms, i).pat.kind == 4
+    elsif arms.get(i).pat.kind == 4
         0
-    elsif list_get(arms, i).pat.kind == 5
+    elsif arms.get(i).pat.kind == 5
         0
     elsif arms.get(i).pat.kind == 6
         0
@@ -1680,38 +1680,38 @@ fn lower_match_switch(cx: &mut Cx, scrut: Int, arms: &List[TArm], start: Int) ->
     slen = tenv_len(&cx.env)
     sw = List.new[Inst]()
     dflt = List.new[List[Inst]]()
-    _a = dflt.push(List.new[Inst]())
+    dflt.push(List.new[Inst]())
     dv = List.new[Int]()
-    _b = dv.push(str_as_int(&"0"))
-    _c = lower_switch_arms(cx, scrut, arms, start, list_len(arms), n0, base_snap, slen, &mut sw, &mut dflt, &mut dv)
+    dv.push((&"0").to_int())
+    lower_switch_arms(cx, scrut, arms, start, arms.len(), n0, base_snap, slen, &mut sw, &mut dflt, &mut dv)
     d = fresh(cx)
-    _p = ir_push(cx, ir_switch(d, scrut, sw, dflt.pop(), dv.get(0)))
+    ir_push(cx, ir_switch(d, scrut, sw, dflt.pop(), dv.get(0)))
     d
 
 fn lower_switch_arms(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int, n: Int, n0: Int, snap: Int, slen: Int, sw: &mut List[Inst], dflt: &mut List[List[Inst]], dv: &mut List[Int]) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
+        arm = arms.get(i)
         pat = arm.pat.clone()
         k = pat.kind
         _i = cx_begin_body(cx)
         tag = switch_pattern_tag(cx, &pat)
-        _p = bind_variant_payloads(cx, scrut, &tenv_type(&cx.env, &"match:ty"), &pat.name, &pat.args, 0, list_len(&pat.args), k)
+        bind_variant_payloads(cx, scrut, &tenv_type(&cx.env, &"match:ty"), &pat.name, &pat.args, 0, (&pat.args).len(), k)
         val = if arm.has_suite == 1
             lower_block_value(cx, &arm.suite)
         else
             lower_expr(cx, &arm.body)
         body = cx_end_body(cx)
         _k = kill_new_binds(cx, n0)
-        _r = restore_binds(cx_binds(cx), snap, 0, n0)
-        _s = tenv_truncate(&mut cx.env, slen)
+        restore_binds(cx_binds(cx), snap, 0, n0)
+        tenv_truncate(&mut cx.env, slen)
         if k == 0
-            _x = dflt.set(0, body)
-            _y = dv.set(0, val)
+            dflt.set(0, body)
+            dv.set(0, val)
             lower_switch_arms(cx, scrut, arms, i + 1, n, n0, snap, slen, sw, dflt, dv)
         else
-            _t4 = sw.push(ir_arm(tag, body, val))
+            sw.push(ir_arm(tag, body, val))
             lower_switch_arms(cx, scrut, arms, i + 1, n, n0, snap, slen, sw, dflt, dv)
 
 # Low tag byte of the variant a pattern names; a bare binding or `_` is 0.
@@ -1752,13 +1752,13 @@ fn bind_variant_payloads(cx: &mut Cx, scrut: Int, sty: &String, vname: &String, 
     elsif i >= n
         0
     else
-        a = list_get(args, i)
+        a = args.get(i)
         if a.kind == 1
             d = fresh(cx)
             _p = ir_push(cx, ir_efield(d, scrut, i))
-            _b = cx_bind(cx, str_own(&a.name), d)
+            cx_bind(cx, str_own(&a.name), d)
             h1061_1 = fuse_variant_field_type_in(cx, sty, vname, i)
-            _t = tenv_bind(&mut cx.env, &a.name, &h1061_1)
+            tenv_bind(&mut cx.env, &a.name, &h1061_1)
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
         elsif a.kind == 3
             # A nested variant binds from the field it names (`bind_one_match_payload` in src/ir.rs).
@@ -1829,27 +1829,27 @@ fn lower_if(cx: &mut Cx, cond: &Expr, then_b: &TBlock, else_b0: &TBlock, elsifs:
     n0 = vec_len(binds)
     base_snap = snap_binds(binds, 0, n0, vec_new())
     slen = tenv_len(&cx.env)
-    _a = cx_begin_body(cx)
+    cx_begin_body(cx)
     then_val = lower_if_branch(cx, then_b)
     then_body = cx_end_body(cx)
     then_snap = snap_binds(binds, 0, n0, vec_new())
-    _k1 = kill_new_binds(cx, n0)
-    _r1 = restore_binds(binds, base_snap, 0, n0)
-    _rs = tenv_truncate(&mut cx.env, slen)
-    _b = cx_begin_body(cx)
+    kill_new_binds(cx, n0)
+    restore_binds(binds, base_snap, 0, n0)
+    tenv_truncate(&mut cx.env, slen)
+    cx_begin_body(cx)
     else_b = elsifs_else_block(else_b0, elsifs)
     else_val = lower_if_branch(cx, &else_b)
     keep_block(&else_b)
     else_body = cx_end_body(cx)
     else_snap = snap_binds(binds, 0, n0, vec_new())
-    _k2 = kill_new_binds(cx, n0)
-    _r2 = restore_binds(binds, base_snap, 0, n0)
-    _rs2 = tenv_truncate(&mut cx.env, slen)
+    kill_new_binds(cx, n0)
+    restore_binds(binds, base_snap, 0, n0)
+    tenv_truncate(&mut cx.env, slen)
     d = fresh(cx)
     order = sorted_live_binds(cx, n0)
     carried = List.new[Inst]()
-    _mc = merge_if_carries(cx, order, 0, base_snap, then_snap, else_snap, &mut carried)
-    _p = ir_push(cx, ir_if(d, c, then_body, else_body, then_val, else_val, carried))
+    merge_if_carries(cx, order, 0, base_snap, then_snap, else_snap, &mut carried)
+    ir_push(cx, ir_if(d, c, then_body, else_body, then_val, else_val, carried))
     d
 
 # ---- struct bindings of a scope (`fn_struct_bindings`, `value_struct` in src/ir.rs) ----
@@ -2051,7 +2051,7 @@ fn lower_if_branch(cx: &mut Cx, b: &TBlock) -> Int ! alloc
     else
         lower_value_tail(cx, &b.tail)
     if tracked == 1
-        _i = cx.open_idx.pop()
+        cx.open_idx.pop()
         _l = cx.open_len.pop()
     if stopped == 0
         scope_struct_drops(cx, b, slen, tenv_len(&cx.env), slen)
@@ -2108,9 +2108,9 @@ fn scope_struct_drops(cx: &mut Cx, b: &TBlock, lo: Int, hi: Int, outer: Int) -> 
         0
     else
         moved = vec_new()
-        _m = mv_block(b, moved, cx.md)
+        mv_block(b, moved, cx.md)
         fr = fr_new(&cx.env, &cx.enums, cx.md, &no_params, cx.fsum)
-        _r = fr_blk(&fr, b)
+        fr_blk(&fr, b)
         drop_locals(cx, &fr, names, moved, 0, vec_len(names))
 
 # The candidates that are struct bindings of the scope (`vs`, by their bound value) and, when
@@ -2208,9 +2208,9 @@ fn reassign_in_scope(cx: &mut Cx, b: &TBlock, params: &List[TParam], modes: Int,
         0
     else
         moved = vec_new()
-        _m = mv_block(b, moved, cx.md)
+        mv_block(b, moved, cx.md)
         fr = fr_new(&cx.env, &cx.enums, cx.md, frps, cx.fsum)
-        _r = fr_blk(&fr, b)
+        fr_blk(&fr, b)
         names = vec_new()
         vec_push(names, name)
         drop_locals(cx, &fr, names, moved, 0, 1)
@@ -2289,14 +2289,14 @@ fn snap_binds(binds: Int, i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         out
     else
-        _p = vec_push(out, bind_ssa(vec_get(binds, i)))
+        vec_push(out, bind_ssa(vec_get(binds, i)))
         snap_binds(binds, i + 1, n, out)
 
 fn restore_binds(binds: Int, snap: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _s = bind_set_ssa(vec_get(binds, i), vec_get(snap, i))
+        bind_set_ssa(vec_get(binds, i), vec_get(snap, i))
         restore_binds(binds, snap, i + 1, n)
 
 # Bindings created inside a branch go out of scope with it.
@@ -2320,15 +2320,15 @@ fn str_less_go(a: Int, b: Int, i: Int, na: Int, nb: Int) -> Int ! alloc
             0
     elsif i >= nb
         0
-    elsif str_char(a, i) < str_char(b, i)
+    elsif str_from_int(a).char(i) < str_from_int(b).char(i)
         1
-    elsif str_char(a, i) > str_char(b, i)
+    elsif str_from_int(a).char(i) > str_from_int(b).char(i)
         0
     else
         str_less_go(a, b, i + 1, na, nb)
 
 fn str_less(a: Int, b: Int) -> Int ! alloc
-    str_less_go(a, b, 0, str_len(a), str_len(b))
+    str_less_go(a, b, 0, str_from_int(a).len(), str_from_int(b).len())
 
 # Indices of the live bindings among the first n0, ordered by name.
 fn sorted_live_binds(cx: &Cx, n0: Int) -> Int ! alloc
@@ -2347,7 +2347,7 @@ fn sorted_live_binds_go(cx: &Cx, binds: Int, i: Int, n: Int, out: Int) -> Int ! 
 
 # Insert index `idx` into `out` keeping names ascending.
 fn sorted_insert(binds: Int, out: Int, idx: Int, at: Int) -> Int ! alloc
-    _p = vec_push(out, idx)
+    vec_push(out, idx)
     sorted_bubble(binds, out, at)
 
 fn sorted_bubble(binds: Int, out: Int, j: Int) -> Int ! alloc
@@ -2357,8 +2357,8 @@ fn sorted_bubble(binds: Int, out: Int, j: Int) -> Int ! alloc
         a = vec_get(out, j - 1)
         b = vec_get(out, j)
         if str_less(bind_name(vec_get(binds, b)), bind_name(vec_get(binds, a))) == 1
-            _x = vec_set(out, j - 1, b)
-            _y = vec_set(out, j, a)
+            vec_set(out, j - 1, b)
+            vec_set(out, j, a)
             sorted_bubble(binds, out, j - 1)
         else
             0
@@ -2372,11 +2372,8 @@ fn merge_if_carries(cx: &mut Cx, order: Int, k: Int, base: Int, ts: Int, es: Int
         base_v = vec_get(base, i)
         t = vec_get(ts, i)
         e = vec_get(es, i)
-        if str_eq(t, base_v) == 1
-            if str_eq(e, base_v) == 1
-                _s = 0
-            else
-                _s = carry_one(cx, b, t, e, out)
+        if str_eq(t, base_v) == 1 && str_eq(e, base_v) == 1
+            _s = 0
         else
             _s = carry_one(cx, b, t, e, out)
         merge_if_carries(cx, order, k + 1, base, ts, es, out)
@@ -2386,7 +2383,7 @@ fn carry_one(cx: &mut Cx, b: Int, t: Int, e: Int, out: &mut List[Inst]) -> Int !
         bind_set_ssa(b, t)
     else
         dest = fresh(cx)
-        _s = bind_set_ssa(b, dest)
+        bind_set_ssa(b, dest)
         _p = out.push(ir_carry(dest, t, e))
         0
 
@@ -2397,7 +2394,7 @@ fn assigned_stmts(cx: &Cx, stmts: &List[TStmt], i: Int, n: Int, names: Int) -> I
     if i >= n
         0
     else
-        st = list_get(stmts, i)
+        st = stmts.get(i)
         if st.kind == 1
             if st.is_let == 0
                 _a = assigned_add(names, str_own(&st.name))
@@ -2407,7 +2404,7 @@ fn assigned_stmts(cx: &Cx, stmts: &List[TStmt], i: Int, n: Int, names: Int) -> I
             _a = assigned_target(cx, &st.target, names)
         else
             _a = 0
-        _b = assigned_expr(cx, &st.expr, names)
+        assigned_expr(cx, &st.expr, names)
         assigned_stmts(cx, stmts, i + 1, n, names)
 
 # `*p = v` rebinds `p`; `p.x = v` / `p.a.b = v` rebinds the root local to the rebuilt struct
@@ -2475,14 +2472,14 @@ fn assigned_block(cx: &Cx, b: &TBlock, names: Int) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
         local = vec_new()
-        _a = assigned_stmts(cx, &b.stmts, i, i + 1, local)
+        assigned_stmts(cx, &b.stmts, i, i + 1, local)
         assigned_merge(names, local, shadowed)
         st = b.stmts.get(i)
         if st.kind == 1 && st.is_let == 1
             _s = assigned_add(shadowed, str_own(&st.name))
         i = i + 1
     tail = vec_new()
-    _t = assigned_expr(cx, &b.tail, tail)
+    assigned_expr(cx, &b.tail, tail)
     assigned_merge(names, tail, shadowed)
     vec_free(shadowed)
     0
@@ -2502,30 +2499,30 @@ fn assigned_args(cx: &Cx, args: &List[Expr], i: Int, n: Int, names: Int) -> Int 
     if i >= n
         0
     else
-        _a = assigned_expr(cx, &list_get(args, i), names)
+        assigned_expr(cx, &args.get(i), names)
         assigned_args(cx, args, i + 1, n, names)
 
 fn assigned_arms(cx: &Cx, arms: &List[TElsif], i: Int, n: Int, names: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
-        _a = assigned_expr(cx, &arm.cond, names)
-        _b = assigned_block(cx, &arm.body, names)
+        arm = arms.get(i)
+        assigned_expr(cx, &arm.cond, names)
+        assigned_block(cx, &arm.body, names)
         assigned_arms(cx, arms, i + 1, n, names)
 
 fn assigned_if(cx: &Cx, cond: &Expr, then_b: &TBlock, else_b: &TBlock, arms: &List[TElsif], names: Int) -> Int ! alloc
-    _a = assigned_expr(cx, cond, names)
-    _b = assigned_block(cx, then_b, names)
-    _c = assigned_arms(cx, arms, 0, list_len(arms), names)
+    assigned_expr(cx, cond, names)
+    assigned_block(cx, then_b, names)
+    assigned_arms(cx, arms, 0, arms.len(), names)
     assigned_block(cx, else_b, names)
 
 fn assigned_while(cx: &Cx, cond: &Expr, body: &TBlock, names: Int) -> Int ! alloc
-    _a = assigned_expr(cx, cond, names)
+    assigned_expr(cx, cond, names)
     assigned_block(cx, body, names)
 
 fn assigned_bin(cx: &Cx, l: &Expr, r: &Expr, names: Int) -> Int ! alloc
-    _a = assigned_expr(cx, l, names)
+    assigned_expr(cx, l, names)
     assigned_expr(cx, r, names)
 
 fn assigned_expr(cx: &Cx, e: &Expr, names: Int) -> Int ! alloc
@@ -2535,23 +2532,23 @@ fn assigned_expr(cx: &Cx, e: &Expr, names: Int) -> Int ! alloc
         XOn(place, body, is_kern, has_index) => assigned_block(cx, &body, names)
         XWhile(cond, body) => assigned_while(cx, &cond, &body, names)
         XCall(name, args, targs, xp) =>
-            _a = assigned_args(cx, &args, 0, list_len(&args), names)
+            assigned_args(cx, &args, 0, (&args).len(), names)
             assigned_cell_args(cx, &name, &args, names)
         XBin(op, l, r) => assigned_bin(cx, &l, &r, names)
         XUnary(op, inner) => assigned_expr(cx, &inner, names)
         XTo(place, inner) => assigned_expr(cx, &inner, names)
         XTry(inner) => assigned_expr(cx, &inner, names)
         XMatch(sc, arms) =>
-            _m = assigned_expr(cx, &sc, names)
-            assigned_match_arms(cx, &arms, 0, list_len(&arms), names)
+            assigned_expr(cx, &sc, names)
+            assigned_match_arms(cx, &arms, 0, (&arms).len(), names)
         _ => 0
 
 fn assigned_match_arms(cx: &Cx, arms: &List[TArm], i: Int, n: Int, names: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
-        _a = assigned_expr(cx, &arm.body, names)
+        arm = arms.get(i)
+        assigned_expr(cx, &arm.body, names)
         _b = if arm.has_suite == 1
             assigned_block(cx, &arm.suite, names)
         else
@@ -2561,7 +2558,7 @@ fn assigned_match_arms(cx: &Cx, arms: &List[TArm], i: Int, n: Int, names: Int) -
 # `arms_assign_outer` of src/ir.rs: some arm from `start` assigns a name the scope already binds.
 fn arms_assign_outer(cx: &Cx, arms: &List[TArm], start: Int) -> Int ! alloc
     names = vec_new()
-    _a = assigned_match_arms(cx, arms, start, list_len(arms), names)
+    assigned_match_arms(cx, arms, start, arms.len(), names)
     assigned_any_bound(cx, names, 0, vec_len(names))
 
 fn assigned_any_bound(cx: &Cx, names: Int, i: Int, n: Int) -> Int ! alloc
@@ -2579,7 +2576,7 @@ fn while_carried_names(cx: &Cx, assigned: Int, i: Int, n: Int, out: Int) -> Int 
     else
         nm = vec_get(assigned, i)
         if cx_find(cx, nm) != 0
-            _p = vec_push(out, nm)
+            vec_push(out, nm)
             _s = names_bubble(out, vec_len(out) - 1)
         else
             _s = 0
@@ -2590,8 +2587,8 @@ fn names_bubble(out: Int, j: Int) -> Int ! alloc
         0
     elsif str_less(vec_get(out, j), vec_get(out, j - 1)) == 1
         a = vec_get(out, j - 1)
-        _x = vec_set(out, j - 1, vec_get(out, j))
-        _y = vec_set(out, j, a)
+        vec_set(out, j - 1, vec_get(out, j))
+        vec_set(out, j, a)
         names_bubble(out, j - 1)
     else
         0
@@ -2604,12 +2601,12 @@ fn while_specs(cx: &mut Cx, names: Int, i: Int, n: Int, out: Int) -> Int ! alloc
         nm = vec_get(names, i)
         b = cx_find(cx, nm)
         spec = vec_new()
-        _a = vec_push(spec, nm)
+        vec_push(spec, nm)
         _b = vec_push(spec, bind_ssa(b))
         dest = fresh(cx)
-        _c = vec_push(spec, dest)
-        _d = bind_set_ssa(b, dest)
-        _e = vec_push(out, spec)
+        vec_push(spec, dest)
+        bind_set_ssa(b, dest)
+        vec_push(out, spec)
         while_specs(cx, names, i + 1, n, out)
 
 fn while_carries(cx: &Cx, specs: Int, i: Int, n: Int, out: &mut List[Inst]) -> Int ! alloc
@@ -2625,28 +2622,28 @@ fn while_carries(cx: &Cx, specs: Int, i: Int, n: Int, out: &mut List[Inst]) -> I
             updated = incoming
         else
             updated = updated
-        _s = bind_set_ssa(b, dest)
-        _p = out.push(ir_carry(dest, incoming, updated))
+        bind_set_ssa(b, dest)
+        out.push(ir_carry(dest, incoming, updated))
         while_carries(cx, specs, i + 1, n, out)
 
 fn lower_while(cx: &mut Cx, cond: &Expr, body: &TBlock) -> Int ! alloc
     assigned = vec_new()
-    _a = assigned_block(cx, body, assigned)
+    assigned_block(cx, body, assigned)
     names = while_carried_names(cx, assigned, 0, vec_len(assigned), vec_new())
     specs = while_specs(cx, names, 0, vec_len(names), vec_new())
     binds = cx_binds(cx)
     n0 = vec_len(binds)
     slen = tenv_len(&cx.env)
-    _b = cx_begin_body(cx)
+    cx_begin_body(cx)
     c = lower_expr(cx, cond)
     cond_insts = cx_end_body(cx)
     _c = cx_begin_body(cx)
     lower_loop_body(cx, body, slen)
     body_insts = cx_end_body(cx)
-    _k = kill_new_binds(cx, n0)
-    _rs = tenv_truncate(&mut cx.env, slen)
+    kill_new_binds(cx, n0)
+    tenv_truncate(&mut cx.env, slen)
     carried = List.new[Inst]()
-    _wc = while_carries(cx, specs, 0, vec_len(specs), &mut carried)
+    while_carries(cx, specs, 0, vec_len(specs), &mut carried)
     _p = ir_push(cx, ir_while(cond_insts, c, body_insts, carried))
     0
 
@@ -2673,7 +2670,7 @@ fn lower_loop_body(cx: &mut Cx, b: &TBlock, slen: Int) -> Int ! alloc
 
 # Statements and tail for effect only: no placeholder value when there is no tail.
 fn lower_block_effects(cx: &mut Cx, b: &TBlock) -> Int ! alloc
-    stopped = lower_stmts(cx, &b.stmts, 0, list_len(&b.stmts))
+    stopped = lower_stmts(cx, &b.stmts, 0, (&b.stmts).len())
     if stopped == 1
         0
     else
@@ -2685,7 +2682,7 @@ fn lower_effect_tail(cx: &mut Cx, tail: &Expr) -> Int ! alloc
         _ => lower_expr(cx, tail)
 
 fn lower_block_value(cx: &mut Cx, b: &TBlock) -> Int ! alloc
-    stopped = lower_stmts(cx, &b.stmts, 0, list_len(&b.stmts))
+    stopped = lower_stmts(cx, &b.stmts, 0, (&b.stmts).len())
     if stopped == 1
         d = fresh(cx)
         d
@@ -2710,7 +2707,7 @@ fn bind_load_tensor(cx: &Cx, name: Int, call: &Expr) -> Int ! alloc
         _ => 0
 
 fn bind_load_go(cx: &Cx, name: Int, fname: &String, targs: &String) -> Int ! alloc
-    if str_len(targs) == 0
+    if targs.len() == 0
         0
     elsif str_eq(fname, "load") == 0
         0
@@ -2749,18 +2746,18 @@ fn inherit_tensor(cx: &Cx, name: Int, v: Int) -> Int ! alloc
         elsif bind_is_tensor(src) == 0
             0
         else
-            _a = bind_set_tensor(bb, 1)
-            _b = bind_set_elem(bb, bind_elem(src))
-            _c = bind_set_ndims(bb, bind_ndims(src))
-            _d = bind_set_place(bb, bind_place(src))
-            _e = copy_dims(bind_dims(src), bind_dims(bb), 0, vec_len(bind_dims(src)))
+            bind_set_tensor(bb, 1)
+            bind_set_elem(bb, bind_elem(src))
+            bind_set_ndims(bb, bind_ndims(src))
+            bind_set_place(bb, bind_place(src))
+            copy_dims(bind_dims(src), bind_dims(bb), 0, vec_len(bind_dims(src)))
             copy_dims(bind_concrete(src), bind_concrete(bb), 0, vec_len(bind_concrete(src)))
 
 fn copy_dims(src: Int, dst: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _p = vec_push(dst, vec_get(src, i))
+        vec_push(dst, vec_get(src, i))
         copy_dims(src, dst, i + 1, n)
 
 # `x = [[..]]` binds a 2-D tensor with the literal's extents.
@@ -2769,13 +2766,13 @@ fn bind_tensor_lit(cx: &Cx, name: Int, nr: Int, nc: Int) -> Int ! alloc
     if bb == 0
         0
     else
-        _t = bind_set_tensor(bb, 1)
-        _n = bind_set_ndims(bb, 2)
+        bind_set_tensor(bb, 1)
+        bind_set_ndims(bb, 2)
         dims = bind_dims(bb)
         conc = bind_concrete(bb)
-        _p = vec_push(dims, nr)
-        _q = vec_push(dims, nc)
-        _r = vec_push(conc, nr)
+        vec_push(dims, nr)
+        vec_push(dims, nc)
+        vec_push(conc, nr)
         vec_push(conc, nc)
 
 fn lower_assign_shape(cx: &Cx, name: Int, st: &TStmt) -> Int ! alloc
@@ -2784,7 +2781,7 @@ fn lower_assign_shape(cx: &Cx, name: Int, st: &TStmt) -> Int ! alloc
         _ => lower_assign_declared(cx, name, st)
 
 fn lower_assign_declared(cx: &Cx, name: Int, st: &TStmt) -> Int ! alloc
-    if str_len(st.ty) != 0
+    if st.ty.len() != 0
         bind_declared_tensor(cx, name, &st.ty)
     else
         bind_load_tensor(cx, name, &st.expr)
@@ -2805,7 +2802,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         _sa = cx_set_acc(cx, name)
     else
         _sa = cx_set_acc(cx, 0)
-    _lm = note_lambda(cx, &st.name, &st.expr)
+    note_lambda(cx, &st.name, &st.expr)
     param_cell = local_cell_param(cx, &st.expr)
     v0 = if param_cell.len() > 0
         param_cell.to_int()
@@ -2817,7 +2814,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     else
         st.ty.clone()
     v = box_into(cx, &want, &st.expr, v0)
-    _za = cx_set_acc(cx, 0)
+    cx_set_acc(cx, 0)
     # Rebinding a struct local releases its previous value first (`reassign_struct_drop` in
     # src/ir.rs): the new value was computed above, so it may read the old one.
     if st.is_let == 0
@@ -2829,7 +2826,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         want.clone()
     else
         texpr_type(&cx.env, &st.expr)
-    _ns = tenv_bind(&mut cx.env, &st.name, &h1574_2)
+    tenv_bind(&mut cx.env, &st.name, &h1574_2)
     vty = variant_enum_type(cx, &st.expr)
     tenv_bind(&mut cx.env, &("vty:" + st.name), &vty)
     marker = if param_cell.len() > 0 || is_local_cell_ref(cx, &st.expr) == 1 || local_cell_ref_expr(cx, &st.expr) == 1
@@ -2838,7 +2835,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         ""
     tenv_bind(&mut cx.env, &("refcell:" + st.name), &marker)
     local_cell_set(cx, &st.name, v)
-    _bx = mark_box_place(cx, &st.name, &st.expr)
+    mark_box_place(cx, &st.name, &st.expr)
     lower_assign_shape(cx, name, st)
 
 # `f = x => body`: later calls of `f` inline the body.
@@ -2926,11 +2923,11 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
         old = cx_lookup(cx, str_own(name))
         si = tt_struct_find(&cx.env.structs, &ty_deref(&tenv_type(&cx.env, name)))
         if si >= 0
-            _d = lower_field_drop_old(cx, &list_get(&cx.env.structs, si).fields.get(0).ty, old)
+            _d = lower_field_drop_old(cx, &(&cx.env.structs).get(si).fields.get(0).ty, old)
         elsif ty_deref(&tenv_type(&cx.env, name)).eq("String") == 1
             _s = lower_field_drop_old(cx, &"String", old)
-        _w = cell_write_back(cx, name, v)
-        _b = cx_bind(cx, str_own(name), v)
+        cell_write_back(cx, name, v)
+        cx_bind(cx, str_own(name), v)
         v
 
 # SPEC «Memoria»: `*r = v` with `r: &mut String` releases the text the cell held before.
@@ -3125,9 +3122,9 @@ fn cell_write_back(cx: &mut Cx, name: &String, v: Int) -> Int ! alloc
         local_cell_set(cx, name, v)
     else
         argv = vec_new()
-        _a = vec_push(argv, str_own(name))
-        _b = vec_push(argv, v)
-        ir_push(cx, ir_call(0, str_as_int(&"sal_cell_set"), argv, 0))
+        vec_push(argv, str_own(name))
+        vec_push(argv, v)
+        ir_push(cx, ir_call(0, (&"sal_cell_set").to_int(), argv, 0))
 
 # The value of `*p` for each cell parameter is read once at entry.
 fn lower_cell_params(cx: &mut Cx, params: &List[TParam]) -> Int ! alloc
@@ -3137,9 +3134,9 @@ fn lower_cell_params(cx: &mut Cx, params: &List[TParam]) -> Int ! alloc
         if tt_is_cell_param(&cx.env.structs, &pm.ty) == 1
             v = fresh(cx)
             argv = vec_new()
-            _a = vec_push(argv, str_own(&pm.name))
-            _p = ir_push(cx, ir_call(v, str_as_int(&"sal_cell_get"), argv, 1))
-            _b = cx_bind(cx, str_own(&pm.name), v)
+            vec_push(argv, str_own(&pm.name))
+            ir_push(cx, ir_call(v, (&"sal_cell_get").to_int(), argv, 1))
+            cx_bind(cx, str_own(&pm.name), v)
             cx.cells.push(pm.name.dup())
         i = i + 1
     0
@@ -3155,9 +3152,9 @@ fn cell_args_new(cx: &mut Cx, fname: &String, args: &List[Expr], arg_names: Int)
             if x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0 && local_cell(cx, &x) == 0
                 c = fresh(cx)
                 argv = vec_new()
-                _a = vec_push(argv, vec_get(arg_names, i))
-                _p = ir_push(cx, ir_call(c, str_as_int(&"sal_cell_new"), argv, 1))
-                _s = vec_set(arg_names, i, c)
+                vec_push(argv, vec_get(arg_names, i))
+                ir_push(cx, ir_call(c, (&"sal_cell_new").to_int(), argv, 1))
+                vec_set(arg_names, i, c)
                 out.push(str_from_int(c))
                 out.push(x)
         i = i + 1
@@ -3171,13 +3168,13 @@ fn cell_args_back(cx: &mut Cx, cells: &List[String]) -> Int ! alloc
         x = cells.get(i + 1)
         v = fresh(cx)
         argv = vec_new()
-        _a = vec_push(argv, c)
-        _p = ir_push(cx, ir_call(v, str_as_int(&"sal_cell_get"), argv, 1))
+        vec_push(argv, c)
+        ir_push(cx, ir_call(v, (&"sal_cell_get").to_int(), argv, 1))
         argf = vec_new()
-        _b = vec_push(argf, c)
-        _q = ir_push(cx, ir_call(0, str_as_int(&"sal_cell_free"), argf, 0))
-        _w = cell_write_back(cx, &x, v)
-        _d = cx_bind(cx, str_own(&x), v)
+        vec_push(argf, c)
+        ir_push(cx, ir_call(0, (&"sal_cell_free").to_int(), argf, 0))
+        cell_write_back(cx, &x, v)
+        cx_bind(cx, str_own(&x), v)
         i = i + 2
     0
 
@@ -3191,10 +3188,10 @@ fn lower_field_assign_named(cx: &mut Cx, st: &TStmt, name: &String, field: &Stri
     if si < 0
         lower_expr(cx, &st.expr)
     else
-        lower_field_assign_struct(cx, st, name, &list_get(&cx.env.structs, si), field)
+        lower_field_assign_struct(cx, st, name, &(&cx.env.structs).get(si), field)
 
 fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruct, field: &String) -> Int ! alloc
-    nf = list_len(&sd.fields)
+    nf = (&sd.fields).len()
     h = str_own(name)
     v = lower_expr(cx, &st.expr)
     if nf == 1 && is_cell_ref_name(cx, name) == 1
@@ -3210,8 +3207,8 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
         ir_push(cx, ir_call(0, "sal_cell_set".to_int(), set_args, 0))
     elsif nf == 1
         old = cx_lookup(cx, h)
-        lower_field_drop_old(cx, &list_get(&sd.fields, 0).ty, old)
-        _w = cell_write_back(cx, name, v)
+        lower_field_drop_old(cx, &(&sd.fields).get(0).ty, old)
+        cell_write_back(cx, name, v)
         cx_bind(cx, h, v)
     else
         idx = tt_field_index(&sd.fields, field, 0, nf)
@@ -3220,8 +3217,8 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
             v = local_cell_get(cx, v)
         base_ssa = cx_lookup(cx, h)
         old = fresh(cx)
-        _e = ir_push(cx, ir_extract(old, base_ssa, str_own(&sd.name), idx))
-        lower_field_drop_old(cx, &list_get(&sd.fields, idx).ty, old)
+        ir_push(cx, ir_extract(old, base_ssa, str_own(&sd.name), idx))
+        lower_field_drop_old(cx, &(&sd.fields).get(idx).ty, old)
         lower_field_drop_flat(cx, &sd.fields.get(idx).ty, old, 0)
         # `list_get` alias: write in place. Owned locals rebuild (scalarize slots).
         if is_box_place(cx, name) == 1
@@ -3229,7 +3226,7 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
         else
             fields = lower_field_rebuild(cx, sd, base_ssa, v, idx, 0, nf, vec_new())
             d = fresh(cx)
-            _p = ir_push(cx, ir_agg(d, str_own(&sd.name), fields))
+            ir_push(cx, ir_agg(d, str_own(&sd.name), fields))
             cx_bind(cx, h, d)
 
 fn lower_field_rebuild(cx: &mut Cx, sd: &TStruct, base_ssa: Int, v: Int, idx: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
@@ -3240,20 +3237,20 @@ fn lower_field_rebuild(cx: &mut Cx, sd: &TStruct, base_ssa: Int, v: Int, idx: In
         lower_field_rebuild(cx, sd, base_ssa, v, idx, i + 1, n, acc)
     else
         d = fresh(cx)
-        _p = ir_push(cx, ir_extract(d, base_ssa, str_own(&sd.name), i))
+        ir_push(cx, ir_extract(d, base_ssa, str_own(&sd.name), i))
         _a = vec_push(acc, d)
         lower_field_rebuild(cx, sd, base_ssa, v, idx, i + 1, n, acc)
 
 fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
     fn_name = drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0, 0)
-    if str_len(&fn_name) == 0
+    if (&fn_name).len() == 0
         0
     elsif str_eq(&fn_name, "struct") == 1
         drop_glue_call(cx, &trim_type_piece(ty), ssa)
     else
         args = vec_new()
-        _a = vec_push(args, ssa)
-        ir_push(cx, ir_call(0, str_as_int(&fn_name), args, 0))
+        vec_push(args, ssa)
+        ir_push(cx, ir_call(0, (&fn_name).to_int(), args, 0))
 
 # The block of a nested multi-field struct without heap fields that an overwrite replaces: it
 # has no glue, so `lower_field_drop_old` leaves it (`emit_flat_block_drop` in src/ir.rs).
@@ -3269,12 +3266,12 @@ fn lower_field_drop_flat(cx: &mut Cx, ty: &String, ssa: Int, owner_one: Int) -> 
 
 fn lower_field_store(cx: &mut Cx, base_ssa: Int, idx: Int, v: Int) -> Int ! alloc
     ix = fresh(cx)
-    _c = push_const_int(cx, ix, idx)
+    push_const_int(cx, ix, idx)
     args = vec_new()
-    _a = vec_push(args, base_ssa)
-    _b = vec_push(args, ix)
-    _d = vec_push(args, v)
-    ir_push(cx, ir_call(0, str_as_int(&"sal_struct_set"), args, 0))
+    vec_push(args, base_ssa)
+    vec_push(args, ix)
+    vec_push(args, v)
+    ir_push(cx, ir_call(0, (&"sal_struct_set").to_int(), args, 0))
 
 # `a.b.c = v` (two or more fields; `lower_nested_field_assign` in src/ir.rs): the value is
 # computed first, then `store_field_path` writes it. 1 when it lowered the statement.
@@ -3546,25 +3543,25 @@ fn lower_return_value(cx: &mut Cx, st: &TStmt) -> Int ! alloc
 
 fn lower_return_unit(cx: &mut Cx) -> Int ! alloc
     d = fresh(cx)
-    _p = push_const_int(cx, d, 0)
+    push_const_int(cx, d, 0)
     d
 
 fn lower_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        st = list_get(stmts, i)
+        st = stmts.get(i)
         if st.kind == 1
-            _x = lower_stmt_assign(cx, &st)
+            lower_stmt_assign(cx, &st)
             lower_stmts(cx, stmts, i + 1, n)
         elsif st.kind == 2
             _c = lower_stmt_return(cx, &st)
             1
         elsif st.kind == 3
-            _f = lower_stmt_field_assign(cx, &st)
+            lower_stmt_field_assign(cx, &st)
             lower_stmts(cx, stmts, i + 1, n)
         else
-            _v = lower_expr(cx, &st.expr)
+            lower_expr(cx, &st.expr)
             lower_stmts(cx, stmts, i + 1, n)
 
 # ---- struct drops ----
@@ -3579,7 +3576,7 @@ fn mv_stmts(stmts: &List[TStmt], i: Int, n: Int, names: Int, md: Int) -> Int ! a
     if i >= n
         0
     else
-        st = list_get(stmts, i)
+        st = stmts.get(i)
         k = st.kind
         if k == 1
             _a = mv_add(names, &st.expr)
@@ -3589,11 +3586,11 @@ fn mv_stmts(stmts: &List[TStmt], i: Int, n: Int, names: Int, md: Int) -> Int ! a
             _a = mv_add(names, &st.expr)
         else
             _a = 0
-        _b = mv_expr(&st.expr, names, md)
+        mv_expr(&st.expr, names, md)
         mv_stmts(stmts, i + 1, n, names, md)
 
 fn mv_block(b: &TBlock, names: Int, md: Int) -> Int ! alloc
-    _a = mv_stmts(&b.stmts, 0, list_len(&b.stmts), names, md)
+    mv_stmts(&b.stmts, 0, (&b.stmts).len(), names, md)
     _b = mv_add(names, &b.tail)
     mv_expr(&b.tail, names, md)
 
@@ -3601,7 +3598,7 @@ fn mv_args(args: &List[Expr], i: Int, n: Int, names: Int, md: Int) -> Int ! allo
     if i >= n
         0
     else
-        _a = mv_expr(&list_get(args, i), names, md)
+        mv_expr(&args.get(i), names, md)
         mv_args(args, i + 1, n, names, md)
 
 # Arguments passed to a `take` parameter of a user fn are moved into the callee.
@@ -3611,8 +3608,9 @@ fn mv_take_args(params: Int, args: &List[Expr], i: Int, n: Int, names: Int) -> I
     elsif i >= vec_len(params)
         0
     else
+        # The scan goes on after a `take` parameter too: later arguments may be taken.
         if vec_get(params, i) == 2
-            _a = mv_add(names, &list_get(args, i))
+            _a = mv_add(names, &args.get(i))
         else
             _a = 0
         mv_take_args(params, args, i + 1, n, names)
@@ -3622,23 +3620,23 @@ fn mv_all_args(args: &List[Expr], i: Int, n: Int, names: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _a = mv_add(names, &list_get(args, i))
+        mv_add(names, &args.get(i))
         mv_all_args(args, i + 1, n, names)
 
 fn mv_arms(arms: &List[TElsif], i: Int, n: Int, names: Int, md: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
-        _a = mv_expr(&arm.cond, names, md)
-        _b = mv_block(&arm.body, names, md)
+        arm = arms.get(i)
+        mv_expr(&arm.cond, names, md)
+        mv_block(&arm.body, names, md)
         mv_arms(arms, i + 1, n, names, md)
 
 fn mv_match_arms(arms: &List[TArm], i: Int, n: Int, names: Int, md: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
+        arm = arms.get(i)
         if arm.has_suite == 1
             _a = mv_block(&arm.suite, names, md)
         else
@@ -3649,11 +3647,11 @@ fn mv_call(name: &String, args: &List[Expr], names: Int, md: Int) -> Int ! alloc
     ck = ("caller:" + name).dup()
     params = map_get(md, ck.to_int())
     if params != 0
-        _t = mv_take_args(params, args, 0, list_len(args), names)
+        _t = mv_take_args(params, args, 0, args.len(), names)
     elsif mv_is_clone(name) == 0
         # `x.clone()` reads `x` through `&self` (`collect_moved_expr` in src/ir.rs).
-        _t = mv_all_args(args, 0, list_len(args), names)
-    mv_args(args, 0, list_len(args), names, md)
+        _t = mv_all_args(args, 0, args.len(), names)
+    mv_args(args, 0, args.len(), names, md)
 
 fn mv_is_clone(name: &String) -> Int
     match name
@@ -3667,21 +3665,21 @@ fn mv_is_clone(name: &String) -> Int
         _ => 0
 
 fn mv_pair(l: &Expr, r: &Expr, names: Int, md: Int) -> Int ! alloc
-    _a = mv_expr(l, names, md)
+    mv_expr(l, names, md)
     mv_expr(r, names, md)
 
 fn mv_while(cond: &Expr, body: &TBlock, names: Int, md: Int) -> Int ! alloc
-    _a = mv_expr(cond, names, md)
+    mv_expr(cond, names, md)
     mv_block(body, names, md)
 
 fn mv_match(scrut: &Expr, arms: &List[TArm], names: Int, md: Int) -> Int ! alloc
-    _a = mv_expr(scrut, names, md)
-    mv_match_arms(arms, 0, list_len(arms), names, md)
+    mv_expr(scrut, names, md)
+    mv_match_arms(arms, 0, arms.len(), names, md)
 
 fn mv_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, arms: &List[TElsif], names: Int, md: Int) -> Int ! alloc
-    _a = mv_expr(cond, names, md)
-    _b = mv_block(then_b, names, md)
-    _c = mv_arms(arms, 0, list_len(arms), names, md)
+    mv_expr(cond, names, md)
+    mv_block(then_b, names, md)
+    mv_arms(arms, 0, arms.len(), names, md)
     mv_block(else_b, names, md)
 
 fn mv_expr(e: &Expr, names: Int, md: Int) -> Int ! alloc
@@ -3705,7 +3703,7 @@ fn mv_expr(e: &Expr, names: Int, md: Int) -> Int ! alloc
 fn param_not_taken(params: &List[TParam], modes: Int, name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif str_eq(list_get(params, i).name, name) == 1
+    elsif str_eq(params.get(i).name, name) == 1
         if vec_get(modes, i) == 2
             0
         else
@@ -3721,16 +3719,10 @@ fn drop_candidates_env(env: &TEnv, params: &List[TParam], modes: Int, i: Int, n:
     if i >= n
         out
     else
-        nm = list_get(&env.names, i)
-        if param_not_taken(params, modes, &nm, 0, list_len(params)) == 0
-            if assigned_has(out, str_own(&nm), 0, vec_len(out)) == 0
-                if tt_struct_find(&env.structs, &trim_spaces(ty_deref(&tenv_type(env, &nm)))) >= 0
-                    _p = vec_push(out, str_own(&nm))
-                    _s = names_bubble(out, vec_len(out) - 1)
-                else
-                    _s = 0
-            else
-                _s = 0
+        nm = (&env.names).get(i)
+        if param_not_taken(params, modes, &nm, 0, params.len()) == 0 && assigned_has(out, str_own(&nm), 0, vec_len(out)) == 0 && tt_struct_find(&env.structs, &trim_spaces(ty_deref(&tenv_type(env, &nm)))) >= 0
+            vec_push(out, str_own(&nm))
+            _s = names_bubble(out, vec_len(out) - 1)
         else
             _s = 0
         drop_candidates_env(env, params, modes, i + 1, n, out)
@@ -3740,7 +3732,7 @@ fn drop_locals(cx: &mut Cx, fr: &FRC, names: Int, moved: Int, i: Int, n: Int) ->
         0
     else
         nm = vec_get(names, i)
-        _a = drop_local_one(cx, fr, moved, nm)
+        drop_local_one(cx, fr, moved, nm)
         drop_locals(cx, fr, names, moved, i + 1, n)
 
 # Releases the fields of the struct local `nm` when it is not moved and not an alias of a list element.
@@ -3753,7 +3745,7 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
         b = cx_find(cx, nm)
         if b != 0
             si = tt_struct_find(&cx.env.structs, &trim_spaces(ty_deref(&tenv_type(&cx.env, &str_from_int(nm)))))
-            sd = list_get(&cx_structs(cx), si)
+            sd = (&cx_structs(cx)).get(si)
             base = bind_ssa(b)
             cell = local_cell(cx, &str_from_int(nm))
             if cell != 0
@@ -3780,7 +3772,7 @@ fn drop_local_clean(fr: &FRC, nm: Int) -> Int ! alloc
 
 fn drop_glue_call(cx: &mut Cx, sname: &String, base: Int) -> Int ! alloc
     args = vec_new()
-    _a = vec_push(args, base)
+    vec_push(args, base)
     ir_push(cx, ir_call(0, str_own(&("drop." + sname)), args, 0))
 
 fn fn_modes_of(md: Int, name: &String) -> Int ! alloc
@@ -3814,11 +3806,11 @@ fn params_inferred_go(ps: &List[TParam], ms: Int, i: Int, n: Int, out: &mut List
 
 fn emit_struct_drops(cx: &mut Cx, f: &TFn, body: &TBlock, md: Int) -> Int ! alloc
     moved = vec_new()
-    _m = mv_block(body, moved, md)
+    mv_block(body, moved, md)
     name = f.name.dup()
     ps = params_inferred(md, f)
     fr = fr_new(&cx.env, &cx.enums, md, &ps, cx.fsum)
-    _r = fr_blk(&fr, body)
+    fr_blk(&fr, body)
     all = drop_candidates(cx, &f.params, fn_modes_of(md, &name), 0, tenv_len(&cx.env), vec_new())
     vs = vs_bindings(cx, &f.params, body)
     names = scope_owned_names(cx, body, &vs, all, 0, vec_len(all), 0, vec_new())
@@ -3841,7 +3833,7 @@ fn lower_fn_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! all
 # so the caller can `tp_free_block` after the C for this function is emitted.
 fn lower_fn(f: &TFn, fn_names: Int, fm: Int, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol]) -> IrFn ! alloc
     env = tenv_clone(env_tpl)
-    _t = tenv_truncate(&mut env, 0)
+    tenv_truncate(&mut env, 0)
     cx = cx_new(fn_names, fm, env, enums, prog_fns, prog_protocols)
     cx.md = vec_get(denv, 1)
     cx.fsum = vec_get(denv, 4)
@@ -3850,12 +3842,12 @@ fn lower_fn(f: &TFn, fn_names: Int, fm: Int, env_tpl: &TEnv, enums: &List[TEnum]
     if block_has_return(&f.body) == 1
         cx.fn_scope.push(tc_block(&f.body))
     if f.arena == 1
-        _en = ir_push(&mut cx, ir_call(0, str_as_int(&"sal_arena_enter"), vec_new(), 0))
+        _en = ir_push(&mut cx, ir_call(0, (&"sal_arena_enter").to_int(), vec_new(), 0))
     else
         _en = 0
     local_cells_init(&mut cx, f, prog_fns)
-    _a = lower_params(&mut cx, &f.params, 0, list_len(&f.params))
-    _cp = lower_cell_params(&mut cx, &f.params)
+    lower_params(&mut cx, &f.params, 0, (&f.params).len())
+    lower_cell_params(&mut cx, &f.params)
     stopped = lower_fn_stmts(&mut cx, &f.body.stmts, 0, f.body.stmts.len())
     ret = if stopped == 0 - 1
         tv = lower_fn_tail(&mut cx, &f.body.tail)
@@ -3866,10 +3858,10 @@ fn lower_fn(f: &TFn, fn_names: Int, fm: Int, env_tpl: &TEnv, enums: &List[TEnum]
     else
         stopped
     name = f.name.dup()
-    _dr = emit_struct_drops(&mut cx, f, &f.body, vec_get(denv, 1))
+    emit_struct_drops(&mut cx, f, &f.body, vec_get(denv, 1))
     local_cells_free(&mut cx)
     if f.arena == 1
-        _lv = ir_push(&mut cx, ir_call(0, str_as_int(&"sal_arena_leave"), vec_new(), 0))
+        _lv = ir_push(&mut cx, ir_call(0, (&"sal_arena_leave").to_int(), vec_new(), 0))
     else
         _lv = 0
     if ret != 0 - 1
@@ -3918,9 +3910,9 @@ fn scalar_left_tensor_bin(cx: &mut Cx, op: &String, tensor_ssa: Int, scalar_ssa:
         elem = bind_elem(b)
         place = bind_place(b)
         neg = fresh(cx)
-        _p = ir_push(cx, ir_tun(neg, str_as_int(&"neg"), elem, place, tensor_ssa, len))
+        ir_push(cx, ir_tun(neg, (&"neg").to_int(), elem, place, tensor_ssa, len))
         register_tensor_ssa(cx, neg, b)
-        _q = ir_push(cx, ir_tbin(d, str_as_int(&"add"), elem, place, neg, scalar_ssa, len, 1))
+        ir_push(cx, ir_tbin(d, (&"add").to_int(), elem, place, neg, scalar_ssa, len, 1))
         register_tensor_ssa(cx, d, b)
         1
     elsif str_eq(op, "lt") == 1
@@ -3945,7 +3937,7 @@ fn tensor_len_axis0(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
         tensor_len_ssa_name(tensor_ssa)
     else
         d = fresh(cx)
-        _p = push_const_int(cx, d, vec_get(conc, 0))
+        push_const_int(cx, d, vec_get(conc, 0))
         d
 
 fn tensor_len_operand(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
@@ -3956,7 +3948,7 @@ fn tensor_len_operand(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
         prod = conc_product_go(conc, 0, vec_len(conc), 1)
         if prod > 0
             d = fresh(cx)
-            _p = push_const_int(cx, d, prod)
+            push_const_int(cx, d, prod)
             d
         else
             # A `?` axis no literal resolves: the runtime reads the length of the buffer
@@ -4005,7 +3997,7 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
             scalar = 1
         place = bind_place(b)
         elem = bind_elem(b)
-        _p = ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other_ssa, len, scalar))
+        ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other_ssa, len, scalar))
         src = b
         register_tensor_ssa(cx, d, src)
         1
@@ -4019,22 +4011,22 @@ fn lower_program_with_callables(tp: &mut TProgram, extra: Int) -> List[IrFn] ! a
 # `seen` is every function of the module graph. The struct glue reads it to tell when a call
 # returns one of its parameters (`returns_param_map`); a callee may live in another module.
 fn lower_program_typed(tp: &mut TProgram, extra: Int, env_tpl: &TEnv, em: &List[TEnum], seen: &List[TFn]) -> List[IrFn] ! alloc
-    names = collect_fn_names_t(&tp.fns, 0, list_len(&tp.fns), vec_new())
+    names = collect_fn_names_t(&tp.fns, 0, (&tp.fns).len(), vec_new())
     names = merge_callable_names(extra, names)
     fm = map_new()
-    _i = fill_fn_map(fm, names, 0, vec_len(names))
+    fill_fn_map(fm, names, 0, vec_len(names))
     out = List.new[IrFn]()
     sa_enums = List.new[TEnum]()
     sa_enums_push(&mut sa_enums, em, 0, em.len())
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
     stradd_fns(&tp.fns, env_tpl, &sa_enums, 0, tp.fns.len())
     denv = drop_env_t(tp, &env_tpl.structs, em, seen)
-    n_fns = list_len(&tp.fns)
+    n_fns = (&tp.fns).len()
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
     h2112_3 = seen.clone()
     lower_fns(&mut tp.fns, names, fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
-    _g = struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
+    struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
     out
 
 # Per-type glue (`struct_glue_fns` in src/ir.rs): one `drop.<Struct>` per non-generic struct of
@@ -4068,7 +4060,7 @@ fn struct_glue_emit(structs: &List[TStruct], all: &List[TStruct], enums: &List[T
         idx = struct_glue_rank(structs, cand, p, 0, n)
         body = struct_glue_fn(&structs.get(idx), all, enums)
         if body.name.len() != 0
-            _f = out.push(body)
+            out.push(body)
             if struct_is_boxed_t(&structs.get(idx)) == 1
                 _e = out.push(struct_elem_glue_fn(&structs.get(idx).name))
             else
@@ -4119,21 +4111,22 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     fr = fr_new(&env, enums, map_new(), &params0, map_new())
     cx = cx_new(0, map_new(), env, enums, &fns0, &prots0)
     base = glue_user_drop(&mut cx, sd)
-    _d = drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
+    drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
     insts = cx_end_body(&mut cx)
     if insts.len() == 0
         # Both branches take `insts`: a value moved on one path only is not released on the other.
         list_free(insts)
         ir_fn_empty()
     else
+        # The tail runs for both nested branches: the boxed glue frees the block first.
         if struct_is_boxed_t(sd) == 1
             args_b = vec_new()
-            _fb = vec_push(args_b, str_as_int(&"v"))
-            _sb = insts.push(ir_call(0, str_as_int(&"sal_struct_free_box"), args_b, 0))
+            vec_push(args_b, (&"v").to_int())
+            insts.push(ir_call(0, (&"sal_struct_free_box").to_int(), args_b, 0))
         else
             _nb = 0
-        _r = insts.push(ir_ci(str_as_int(&"r"), 0))
-        _t = insts.push(ir_ret(str_as_int(&"r")))
+        insts.push(ir_ci((&"r").to_int(), 0))
+        insts.push(ir_ret((&"r").to_int()))
         IrFn("drop." + sd.name, List.new[String](), insts, List.new[Region](), List.new[Lit]())
 
 # A struct with `Drop` runs `T__drop` first (`emit_user_drop` in src/ir.rs): a block takes the box,
@@ -4178,17 +4171,17 @@ fn struct_is_boxed_t(sd: &TStruct) -> Int
 fn struct_elem_glue_fn(name: &String) -> IrFn ! alloc
     insts = List.new[Inst]()
     args = vec_new()
-    _a = vec_push(args, str_as_int(&"v"))
-    _b = insts.push(ir_call(0, str_own(&("drop." + name)), args, 0))
-    _r = insts.push(ir_ci(str_as_int(&"r"), 0))
-    _t = insts.push(ir_ret(str_as_int(&"r")))
+    vec_push(args, (&"v").to_int())
+    insts.push(ir_call(0, str_own(&("drop." + name)), args, 0))
+    insts.push(ir_ci((&"r").to_int(), 0))
+    insts.push(ir_ret((&"r").to_int()))
     IrFn("drop.elem." + name, List.new[String](), insts, List.new[Region](), List.new[Lit]())
 
 # `list_new[T]()` with `T` a list or a struct with glue: `sal_list_set_drop` (`set_drop` in
 # `list_new` in src/ir.rs). `T` = `List[..]` releases each element with `sal_list_free_elem`;
 # `T` a struct releases each element with `drop.<T>` (or `drop.elem.<T>` when boxed).
 fn lower_list_new_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
-    if find_char(txt, 91, 0, str_len(txt)) >= 0
+    if find_char(txt, 91, 0, txt.len()) >= 0
         if ty_base(txt).eq("List") == 1
             list_set_drop_call(cx, d, &"sal_list_free_elem")
         else
@@ -4206,17 +4199,16 @@ fn lower_list_struct_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
         i = struct_index_named(&structs, &t, 0)
         if i < 0
             0
+        elsif structs.get(i).tparams.len() != 0
+            0
+        elsif struct_frees_t(&structs.get(i), &structs, &cx.enums) == 0
+            0
+        elsif struct_is_boxed_t(&structs.get(i)) == 1
+            _sd = list_set_drop_call(cx, d, &("drop.elem." + t))
+            list_set_clone_call(cx, &structs, d, &t)
         else
-            if structs.get(i).tparams.len() != 0
-                0
-            elsif struct_frees_t(&structs.get(i), &structs, &cx.enums) == 0
-                0
-            elsif struct_is_boxed_t(&structs.get(i)) == 1
-                _sd = list_set_drop_call(cx, d, &("drop.elem." + t))
-                list_set_clone_call(cx, &structs, d, &t)
-            else
-                _sd = list_set_drop_call(cx, d, &("drop." + t))
-                list_set_clone_call(cx, &structs, d, &t)
+            _sd = list_set_drop_call(cx, d, &("drop." + t))
+            list_set_clone_call(cx, &structs, d, &t)
 
 # `xs.clone()` copies each element with the glue of its type (`sal_list_set_clone`).
 fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String) -> Int ! alloc
@@ -4224,9 +4216,9 @@ fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String)
         0
     else
         args = vec_new()
-        _a = vec_push(args, d)
-        _b = vec_push(args, str_own(&("clone." + t)))
-        ir_push(cx, ir_call(0, str_as_int(&"sal_list_set_clone"), args, 0))
+        vec_push(args, d)
+        vec_push(args, str_own(&("clone." + t)))
+        ir_push(cx, ir_call(0, (&"sal_list_set_clone").to_int(), args, 0))
 
 # `dict_new[K, V]()` with `V` a struct that holds a `Drop`: the dict releases each value with its
 # glue, on `put` over a key and when it goes (`sal_dict_set_drop`, subplan 20, D8).
@@ -4254,9 +4246,9 @@ fn dict_set_drop_call(cx: &mut Cx, targs: &String, d: Int) -> Int ! alloc
 
 fn list_set_drop_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
     args = vec_new()
-    _a = vec_push(args, d)
-    _b = vec_push(args, str_own(fname))
-    ir_push(cx, ir_call(0, str_as_int(&"sal_list_set_drop"), args, 0))
+    vec_push(args, d)
+    vec_push(args, str_own(fname))
+    ir_push(cx, ir_call(0, (&"sal_list_set_drop").to_int(), args, 0))
 
 fn struct_index_named(structs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
     if i >= structs.len()
@@ -4296,11 +4288,11 @@ fn min_int(a: Int, b: Int) -> Int
 # of src/drops.rs sees them; the variants are the module's own.
 fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
     denv = vec_new()
-    _a = vec_push(denv, variant_map_t(tp, structs, enums, seen))
+    vec_push(denv, variant_map_t(tp, structs, enums, seen))
     # The enums the fns build come first: a local bound to one is an owned enum whose payload a
     # `match` moves out (`take_moved_payloads`), which `owned_fns_fix` reads.
-    _rk = ret_kinds_put(vec_get(denv, 0), &tp.fns, 0, tp.fns.len())
-    _rs = ret_kinds_put(vec_get(denv, 0), seen, 0, seen.len())
+    ret_kinds_put(vec_get(denv, 0), &tp.fns, 0, tp.fns.len())
+    ret_kinds_put(vec_get(denv, 0), seen, 0, seen.len())
     enum_fresh_fix(vec_get(denv, 0), &tp.fns, seen)
     any_ret_kinds_put(vec_get(denv, 0), &tp.protocols)
     # The callees of other modules too (`value_kind` of std/reflect/reflect.sal), as `owned_return_fns`.
@@ -4313,15 +4305,15 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     ro = dr_read_only_t(tp, vec_get(denv, 0), &cons, seen)
     modes = map_new()
     table = own_mode_table(tp)
-    _m = modes_fill_t(modes, &table, &cons, &tp.fns, structs, 0, tp.fns.len())
+    modes_fill_t(modes, &table, &cons, &tp.fns, structs, 0, tp.fns.len())
     callee_modes_put(modes, seen, 0, seen.len())
-    _h = table.free()
-    _b = vec_push(denv, modes)
-    _c = vec_push(denv, ro)
+    table.free()
+    vec_push(denv, modes)
+    vec_push(denv, ro)
     took = map_new()
-    _t = dr_took_map(took, &tp.fns, &cons, 0, tp.fns.len())
-    _k = vec_push(denv, took)
-    _s = vec_push(denv, fr_summary(seen))
+    dr_took_map(took, &tp.fns, &cons, 0, tp.fns.len())
+    vec_push(denv, took)
+    vec_push(denv, fr_summary(seen))
     denv
 
 fn modes_fill_t(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
@@ -4352,7 +4344,7 @@ fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs
     f = fns.get(i)
     ms = vec_new()
     owned = table.get(&f.name)
-    _k = modes_vec(ms, &owned, 0, f.params.len())
+    modes_vec(ms, &owned, 0, f.params.len())
     # The inferred modes alone (`infer_param_modes`): the field reads tell a borrowed
     # parameter by them (`call_aliases_borrowed_arg` reads `p.mode`).
     inferred = vec_new()
@@ -4367,10 +4359,10 @@ fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs
     # Callers' view (`caller_param_modes`): an inferred borrow that the fn consumes is taken.
     # A Copy field escapes without consuming, so the caller still releases the struct.
     caller = vec_new()
-    _c = modes_vec(caller, &owned, 0, f.params.len())
-    _r = mark_released_params(caller, &f, releases_param_names(&f))
+    modes_vec(caller, &owned, 0, f.params.len())
+    mark_released_params(caller, &f, releases_param_names(&f))
     mark_escaping_params(caller, &f.params, cons.get(i), 0, f.params.len())
-    _p = pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
+    pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
     ck = ("caller:" + f.name).dup()
     map_put(m, ck.to_int(), caller)
     modes_fill_t(m, table, cons, fns, structs, i + 1, n)
@@ -4477,13 +4469,13 @@ fn callee_modes_vec(out: Int, ps: &List[TParam], i: Int, n: Int) -> Int ! alloc
 
 # Sets to take (2) the modes of the parameters named in `names`.
 fn mark_released_params(modes: Int, f: &TFn, names: Int) -> Int ! alloc
-    mark_released_go(modes, &f.params, 0, list_len(&f.params), names)
+    mark_released_go(modes, &f.params, 0, (&f.params).len(), names)
 
 fn mark_released_go(modes: Int, params: &List[TParam], i: Int, n: Int, names: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _s = if assigned_has(names, str_own(&list_get(params, i).name), 0, vec_len(names)) == 1
+        _s = if assigned_has(names, str_own(&params.get(i).name), 0, vec_len(names)) == 1
             vec_set(modes, i, 2)
         else
             0
@@ -4534,20 +4526,20 @@ fn escaping_borrow(mode: Int, declared: Int, consumed: Int) -> Int
 # `free(p.name)`, ...): `releases_param_fields` in src/ir.rs.
 fn releases_param_names(f: &TFn) -> Int ! alloc
     out = vec_new()
-    _b = rel_block(&f.body, out)
+    rel_block(&f.body, out)
     out
 
 fn rel_block(b: &TBlock, out: Int) -> Int ! alloc
-    _s = rel_stmts(&b.stmts, 0, list_len(&b.stmts), out)
+    rel_stmts(&b.stmts, 0, (&b.stmts).len(), out)
     rel_expr(&b.tail, out)
 
 fn rel_stmts(stmts: &List[TStmt], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        st = list_get(stmts, i)
-        _a = rel_expr(&st.expr, out)
-        _b = rel_expr(&st.target, out)
+        st = stmts.get(i)
+        rel_expr(&st.expr, out)
+        rel_expr(&st.target, out)
         rel_stmts(stmts, i + 1, n, out)
 
 fn rel_releasing(name: &String) -> Int ! alloc
@@ -4588,8 +4580,8 @@ fn rel_args(args: &List[Expr], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        root = rel_root(&list_get(args, i))
-        _a = if str_len(root) == 0
+        root = rel_root(&args.get(i))
+        _a = if root.len() == 0
             0
         else
             vec_push(out, str_own(&root))
@@ -4613,50 +4605,50 @@ fn rel_expr(e: &Expr, out: Int) -> Int ! alloc
 
 fn rel_call(name: &String, args: &List[Expr], out: Int) -> Int ! alloc
     _a = if rel_releasing(name) == 1
-        rel_args(args, 0, list_len(args), out)
+        rel_args(args, 0, args.len(), out)
     else
         0
-    rel_all(args, 0, list_len(args), out)
+    rel_all(args, 0, args.len(), out)
 
 fn rel_all(args: &List[Expr], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _a = rel_expr(&list_get(args, i), out)
+        rel_expr(&args.get(i), out)
         rel_all(args, i + 1, n, out)
 
 fn rel_pair(l: &Expr, r: &Expr, out: Int) -> Int ! alloc
-    _a = rel_expr(l, out)
+    rel_expr(l, out)
     rel_expr(r, out)
 
 fn rel_while(cond: &Expr, body: &TBlock, out: Int) -> Int ! alloc
-    _a = rel_expr(cond, out)
+    rel_expr(cond, out)
     rel_block(body, out)
 
 fn rel_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: Int) -> Int ! alloc
-    _a = rel_expr(cond, out)
-    _b = rel_block(then_b, out)
-    _c = rel_elsifs(elsifs, 0, list_len(elsifs), out)
+    rel_expr(cond, out)
+    rel_block(then_b, out)
+    rel_elsifs(elsifs, 0, elsifs.len(), out)
     rel_block(else_b, out)
 
 fn rel_elsifs(elsifs: &List[TElsif], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(elsifs, i)
-        _a = rel_expr(&arm.cond, out)
-        _b = rel_block(&arm.body, out)
+        arm = elsifs.get(i)
+        rel_expr(&arm.cond, out)
+        rel_block(&arm.body, out)
         rel_elsifs(elsifs, i + 1, n, out)
 
 fn rel_match(scrut: &Expr, arms: &List[TArm], out: Int) -> Int ! alloc
-    _a = rel_expr(scrut, out)
-    rel_arms(arms, 0, list_len(arms), out)
+    rel_expr(scrut, out)
+    rel_arms(arms, 0, arms.len(), out)
 
 fn rel_arms(arms: &List[TArm], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        arm = list_get(arms, i)
+        arm = arms.get(i)
         if arm.has_suite == 1
             _a = rel_block(&arm.suite, out)
         else
@@ -4667,7 +4659,7 @@ fn modes_vec(out: Int, text: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _p = vec_push(out, own_mode_at(text, i))
+        vec_push(out, own_mode_at(text, i))
         modes_vec(out, text, i + 1, n)
 
 # Variant name -> [1 when it has fields or 2 when unit, per-field "may own heap" flags].
@@ -4676,11 +4668,11 @@ fn variant_map_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], se
     # Every enum of the module graph, then the module's own: `None` of the prelude's `Option`
     # is a variant pattern, not a binding of the whole scrutinee (`insert_drops` in src/drops.rs).
     variant_map_enums_t(m, enums, 0, enums.len())
-    _a = variant_map_enums_t(m, &tp.enums, 0, list_len(&tp.enums))
-    _k = enum_keys_t(m, enums, 0, list_len(enums))
-    _g = graph_variant_keys_t(m, enums, 0, list_len(enums))
-    _b = flat_map_structs_t(m, structs, enums, 0, list_len(structs))
-    _r = ret_desc_keys(m, seen, 0, list_len(seen))
+    variant_map_enums_t(m, &tp.enums, 0, (&tp.enums).len())
+    enum_keys_t(m, enums, 0, enums.len())
+    graph_variant_keys_t(m, enums, 0, enums.len())
+    flat_map_structs_t(m, structs, enums, 0, structs.len())
+    ret_desc_keys(m, seen, 0, seen.len())
     m
 
 # `rd:fname` is the descriptor of a function whose result is an ownable struct.
@@ -4688,14 +4680,14 @@ fn ret_desc_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        f = list_get(fns, i)
+        f = fns.get(i)
         drop = map_get_str(m, &("dropkind:" + trim_spaces(f.ret.clone())))
         map_put(m, str_own(&("dropfn:" + f.name)), drop)
         h = map_get_str(m, &("desc:" + trim_spaces(f.ret.clone())))
         if h == 0
             ret_desc_keys(m, fns, i + 1, n)
         else
-            _p = map_put(m, str_own(&("rd:" + f.name)), h)
+            map_put(m, str_own(&("rd:" + f.name)), h)
             ret_desc_keys(m, fns, i + 1, n)
 
 # `gv:<variant>` is 1 for a variant with fields and 2 for a unit one, for every enum of the
@@ -4706,7 +4698,7 @@ fn graph_variant_keys_t(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! al
         0
     else
         ed = enums.get(i)
-        _a = graph_variant_keys_go(m, &ed.variants, 0, ed.variants.len())
+        graph_variant_keys_go(m, &ed.variants, 0, ed.variants.len())
         graph_variant_tparams(m, &ed.variants, &ed.tparams, 0)
         graph_variant_field_kinds(m, enums, &ed.variants, &ed.tparams, 0)
         graph_variant_keys_t(m, enums, i + 1, n)
@@ -4791,7 +4783,7 @@ fn enum_keys_t(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _p = map_put(m, str_own(&("enum:" + list_get(enums, i).name)), 1)
+        map_put(m, str_own(&("enum:" + enums.get(i).name)), 1)
         enum_keys_t(m, enums, i + 1, n)
 
 # Structs a list can own (see `desc_struct_text`) go in the same table under `struct:Name`, with
@@ -4800,7 +4792,7 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
     if i >= n
         0
     else
-        sd = list_get(sts, i)
+        sd = sts.get(i)
         struct_field_kinds(m, sts, enums, &sd)
         if fm_is_frame(&sd) == 1
             # `frame:<F>`: its constructor reads its columns (SPEC «Memoria», `is_frame_ctor`).
@@ -4815,16 +4807,16 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
             # `hasdrop:`, the module has one (a failing `try` releases, `try_releases`).
             map_put(m, str_own(&("dropimpl:drop." + sd.name)), 1)
             map_put(m, str_own(&"hasdrop:"), 1)
-        if str_len(desc_struct_text(sts, enums, &sd.name, 0)) > 0
+        if desc_struct_text(sts, enums, &sd.name, 0).len() > 0
             flags = vec_new()
-            _f = field_classes_t(flags, enums, &sd.fields, 0, list_len(&sd.fields))
-            _p = map_put(m, str_own(&("struct:" + sd.name)), flags)
-            _d = map_put(m, str_own(&("desc:" + sd.name)), str_own(&desc_struct_text(sts, enums, &sd.name, 0)))
-            _fd = field_desc_keys(m, sts, enums, &sd.name, &sd.fields, 0, list_len(&sd.fields))
+            field_classes_t(flags, enums, &sd.fields, 0, (&sd.fields).len())
+            map_put(m, str_own(&("struct:" + sd.name)), flags)
+            map_put(m, str_own(&("desc:" + sd.name)), str_own(&desc_struct_text(sts, enums, &sd.name, 0)))
+            field_desc_keys(m, sts, enums, &sd.name, &sd.fields, 0, (&sd.fields).len())
             flat_map_structs_t(m, sts, enums, i + 1, n)
         else
             # `glue:Name`: a struct without a descriptor, whose list elements its glue releases.
-            _g = map_put(m, str_own(&("glue:" + sd.name)), 1)
+            map_put(m, str_own(&("glue:" + sd.name)), 1)
             flat_map_structs_t(m, sts, enums, i + 1, n)
 
 # A `frame`, or a struct with a `Tensor` field (`FRAMES` in src/drops.rs).
@@ -4864,19 +4856,19 @@ fn field_desc_keys(m: Int, structs: &List[TStruct], enums: &List[TEnum], sname: 
     if i >= n
         0
     else
-        f = list_get(fields, i)
+        f = fields.get(i)
         d = desc_field_text(structs, enums, &f.ty, 0)
-        _k = field_desc_one(m, structs, enums, sname, &f, &d)
+        field_desc_one(m, structs, enums, sname, &f, &d)
         field_desc_keys(m, structs, enums, sname, fields, i + 1, n)
 
 fn field_desc_one(m: Int, structs: &List[TStruct], enums: &List[TEnum], sname: &String, f: &TField, d: &String) -> Int ! alloc
     if str_eq(d, "i") + str_eq(d, "?") + str_eq(d, "") > 0
         0
     else
-        _p = map_put(m, str_own(&("fd:" + sname + "." + f.name)), str_own(d))
+        map_put(m, str_own(&("fd:" + sname + "." + f.name)), str_own(d))
         ty = trim_type_piece(&f.ty)
         sd = desc_struct_text(structs, enums, &ty, 0)
-        if str_len(sd) > 0
+        if sd.len() > 0
             map_put(m, str_own(&("fs:" + sname + "." + f.name)), str_own(&ty))
         else
             0
@@ -4885,46 +4877,46 @@ fn field_classes_t(out: Int, enums: &List[TEnum], fields: &List[TField], i: Int,
     if i >= n
         0
     else
-        _p = vec_push(out, field_class_text(enums, &list_get(fields, i).ty))
+        vec_push(out, field_class_text(enums, &fields.get(i).ty))
         field_classes_t(out, enums, fields, i + 1, n)
 
 fn variant_map_enums_t(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        ed = list_get(enums, i)
-        _k = map_put(m, str_own(&("enum:" + ed.name)), 1)
-        _a = variant_map_go_t(m, &ed.variants, 0, list_len(&ed.variants))
+        ed = enums.get(i)
+        map_put(m, str_own(&("enum:" + ed.name)), 1)
+        variant_map_go_t(m, &ed.variants, 0, (&ed.variants).len())
         variant_map_enums_t(m, enums, i + 1, n)
 
 fn variant_map_go_t(m: Int, vs: &List[TVariant], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        v = list_get(vs, i)
+        v = vs.get(i)
         rec = vec_new()
-        if list_len(&v.fields) == 0
+        if (&v.fields).len() == 0
             _k = vec_push(rec, 2)
         else
             _k = vec_push(rec, 1)
         flags = vec_new()
-        _f = variant_field_flags_t(&v.fields, 0, list_len(&v.fields), flags)
-        _g = vec_push(rec, flags)
-        _p = map_put(m, str_own(&strdup(v.name)), rec)
+        variant_field_flags_t(&v.fields, 0, (&v.fields).len(), flags)
+        vec_push(rec, flags)
+        map_put(m, str_own(&v.name.dup()), rec)
         variant_map_go_t(m, vs, i + 1, n)
 
 fn variant_field_flags_t(fields: &List[String], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _p = vec_push(out, dr_field_owned_t(&list_get(fields, i)))
+        vec_push(out, dr_field_owned_t(&fields.get(i)))
         variant_field_flags_t(fields, i + 1, n, out)
 
 fn lower_fns(fns: &mut List[TFn], names: Int, fm: Int, env_tpl: &TEnv, em: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol], i: Int, n: Int, out: &mut List[IrFn]) -> Int ! alloc
     if i >= n
         0
     else
-        f = list_get(&mut fns, i)
+        f = (&mut fns).get(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
         if f.extern_sym.len() == 0
             # `drops_body` builds the new body out of copies; the overwrite releases the old one.

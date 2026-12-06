@@ -1,7 +1,6 @@
 fn main() -> Int ! alloc
     # keep
     str_len(s)
-    str_eq(s, "a)b")
     str_contains(s, "h")
     str_slice(s, 0, 2)
     str_char(s, 0)

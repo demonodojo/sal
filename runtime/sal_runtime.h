@@ -203,6 +203,8 @@ int64_t sal_any_clone_glue(int64_t raw);
 int64_t sal_dict_clone_val(int64_t v);
 int64_t sal_dict_drop_glue(int64_t raw);
 int64_t sal_dict_clone_glue(int64_t raw);
+int64_t sal_bytes_drop_glue(int64_t raw);
+int64_t sal_bytes_clone_glue(int64_t raw);
 int64_t sal_any_call(int64_t box, int64_t slot, int64_t argc, int64_t a0, int64_t a1, int64_t a2,
                      int64_t a3);
 void sal_dict_free(void *v);

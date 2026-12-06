@@ -282,6 +282,18 @@ fn struct_enum_field_is_freed_with_glue() {
 }
 
 #[test]
+fn enum_bytes_field_is_freed_with_glue() {
+    let ir = ir_of(
+        "enum_bytes_glue",
+        "enum Payload\n    Values(List[String])\n    Raw(Bytes)\n\nfn wrap(n: Int) -> Payload ! alloc\n    Raw(Bytes.new(n))\n\nfn f() -> Int ! alloc\n    p = wrap(4)\n    match p\n        Raw(b) => b.len()\n        Values(xs) => xs.len()\n",
+    );
+    // The box owns the `Bytes` field: its release and its clone go through the glue slot.
+    assert!(ir.contains("func: \"sal_enum_set_struct_glue\""), "{ir}");
+    assert!(ir.contains("sal_bytes_drop_glue"), "{ir}");
+    assert!(ir.contains("sal_bytes_clone_glue"), "{ir}");
+}
+
+#[test]
 fn dict_get_some_string_is_freed() {
     let ir = ir_of(
         "dict_get_free",

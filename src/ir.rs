@@ -5530,6 +5530,16 @@ fn lower_expr_inner(
                             func: "sal_enum_set_struct_glue".into(),
                             args: vec![dest.clone(), index, "sal_dict_drop_glue".into(), "sal_dict_clone_glue".into()],
                         });
+                    } else if matches!(field, Type::Named { name, args, .. } if name == "Bytes" && args.is_empty()) {
+                        // A `Bytes` payload is the box's to release and to copy (`Raw(b)`).
+                        *counter += 1;
+                        let index = format!("t{counter}");
+                        instructions.push(IrInst::ConstInt { dest: index.clone(), value: i as i64 });
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_enum_set_struct_glue".into(),
+                            args: vec![dest.clone(), index, "sal_bytes_drop_glue".into(), "sal_bytes_clone_glue".into()],
+                        });
                     } else if matches!(field, Type::Named { name, .. } if name == "any") {
                         *counter += 1;
                         let index = format!("t{counter}");
@@ -6400,7 +6410,8 @@ fn lower_expr_inner(
 }
 
 /// Fields of a variant constructor that the new box owns: fresh strings, moved
-/// `String` locals, and enum, list or supported struct values moved into fields of those types.
+/// `String` locals, and enum, list, `Dict`, `Bytes` or supported struct values moved
+/// into fields of those types.
 ///
 /// An `Ident` whose field type is `String` is treated as moved ownership: without
 /// the kinds bit, `sal_enum_copy` shares the pointer and any later free of an
@@ -6445,7 +6456,7 @@ fn enum_owned_mask(
             Some(crate::ast::Type::Named { name, args: ta, .. })
                 if name == "String" && ta.is_empty()
         );
-        let kind = if matches!(field_ty, Some(crate::ast::Type::Named { name, .. }) if name == "List" || name == "Dict" || name == "any")
+        let kind = if matches!(field_ty, Some(crate::ast::Type::Named { name, .. }) if name == "List" || name == "Dict" || name == "any" || name == "Bytes")
             || field_ty.is_some_and(|ty| enum_struct_glue_type(ty, strings).is_some())
             || field_ty.is_some_and(|ty| enum_struct_flat_fields(ty, strings).is_some())
         {

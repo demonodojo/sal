@@ -805,6 +805,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_any_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_dict_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_dict_clone_glue(i64)\n");
+    s.push_str("declare i64 @sal_bytes_drop_glue(i64)\n");
+    s.push_str("declare i64 @sal_bytes_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_any_call(i64, i64, i64, i64, i64, i64, i64)\n\n");
 
     // SPEC «Enlace con Rust»: each Rust symbol once, with its C types.

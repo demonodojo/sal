@@ -337,23 +337,8 @@ fn mi_str_pat(cond: &String, scrut: &String) -> String ! alloc
     if sn == 0
         d""
     elsif eq_slice(&c, 0, 7, &d"str_eq(") == 1
-        close = rfind_char(&c, 41, n - 1)
-        if close < 0
-            d""
-        else
-            inner = c.slice(7, close)
-            comma = find_char(&inner, 44, 0, inner.len())
-            if comma < 0
-                d""
-            else
-                a = mi_trim(&inner.slice(0, comma))
-                b = mi_trim(&inner.slice(comma + 1, inner.len()))
-                if a.eq(scrut) == 1
-                    mi_match_str_pat(&b)
-                elsif b.eq(scrut) == 1
-                    mi_match_str_pat(&a)
-                else
-                    d""
+        # `str_eq` compares `Int` handles too and a `match` needs a `String` scrutinee.
+        d""
     elsif eq_slice(&c, 0, sn, scrut) != 1
         d""
     elsif eq_slice(&c, sn, sn + 4, &d".eq(") != 1
@@ -382,28 +367,8 @@ fn mi_str_scrut(cond: &String) -> String ! alloc
     c = strip_eq_one(cond)
     n = c.len()
     if eq_slice(&c, 0, 7, &d"str_eq(") == 1
-        close = rfind_char(&c, 41, n - 1)
-        if close < 0
-            d""
-        else
-            inner = c.slice(7, close)
-            comma = find_char(&inner, 44, 0, inner.len())
-            if comma < 0
-                d""
-            else
-                a = mi_trim(&inner.slice(0, comma))
-                b = mi_trim(&inner.slice(comma + 1, inner.len()))
-                bn = b.len()
-                bi = read_int(&b, 0, bn)
-                if bi == bn
-                    a
-                else
-                    an = a.len()
-                    ai = read_int(&a, 0, an)
-                    if ai == an
-                        b
-                    else
-                        a
+        # `str_eq` compares `Int` handles too and a `match` needs a `String` scrutinee.
+        d""
     else
         end = read_scrut(&c, 0, n)
         if end == n

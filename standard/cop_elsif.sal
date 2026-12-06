@@ -58,6 +58,17 @@ fn consume_if(lex: &Lex, n: Int, if_i: Int) -> Int ! alloc
     else
         j3
 
+# The else body goes on after the inner `if`: its trailing statements share the inner
+# `if`'s indent, so turning it into `elsif` would move them into the new `else` branch.
+fn else_ends_after_if(lex: &Lex, n: Int, if_end: Int) -> Int ! alloc
+    j = skip_nl(lex, n, if_end)
+    if j >= n
+        1
+    elsif lex.kind(j) == TK_DEDENT
+        1
+    else
+        0
+
 fn only_nl_between(lex: &Lex, n: Int, a: Int, b: Int) -> Int ! alloc
     if a >= b
         1
@@ -190,6 +201,8 @@ fn cop_elsif_go(src: &String, lex: &Lex, offs: &mut List[Off], i: Int, n: Int) -
                 ok_gap = only_nl_between(lex, n, j + 1, j2)
                 if ok_gap == 1
                     if_end = consume_if(lex, n, j2)
+                    if else_ends_after_if(lex, n, if_end) == 0
+                        return cop_elsif_go(src, lex, offs, i + 1, n)
                     else_start = lex.start(i)
                     if_start = lex.start(j2)
                     patch_start = find_line_start(src, else_start - 1)

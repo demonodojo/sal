@@ -1,7 +1,11 @@
+import desc
+
 fn list_len(xs: Int) -> Int
     xs
 
 fn main() -> Int
+    str_eq(s, "a)b")
+    str_eq(handle, "a)b")
     m.str_len(s)
     m . list_push(xs, 1)
     list_new()
@@ -13,4 +17,5 @@ fn main() -> Int
     bytes_fill_u32(b, 0, 1, 2)
     str_from_int(n)
     s.len()
+    str_len(desc)
     0

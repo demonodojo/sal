@@ -1,7 +1,6 @@
 fn main() -> Int ! alloc
     # keep
     s.len()
-    s.eq("a)b")
     s.contains("h")
     s.slice(0, 2)
     s.char(0)
