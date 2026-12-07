@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1160,6 +1161,67 @@ fn incremental_ir_cache_hit_on_second_emit() {
     assert!(any_miss, "changed source must create a miss meta");
 }
 
+/// The cache key names the compiler binary (mtime and size): rebuilding stage1 in place must not
+/// reuse IR emitted by the previous binary.
+#[test]
+fn ir_cache_is_invalidated_when_the_compiler_binary_changes() {
+    let stage1 = compile_selfhost(false);
+    let prog = write_temp_sal("fn main() -> Int\n    17\n");
+    let cache = unique_cache_dir("bin-change");
+    let bin = std::env::temp_dir().join(format!("sal-stage1-copy-{}", std::process::id()));
+    fs::copy(&stage1, &bin).expect("copy stage1");
+
+    let emit = |bin: &Path| {
+        let mut cmd = Command::new(bin);
+        cmd.arg(&prog)
+            .env("SAL_SELFHOST_CACHE", &cache)
+            .current_dir(root());
+        let out = stage1_output(cmd);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf8 ir")
+    };
+    let metas = |count: usize| -> Vec<String> {
+        let m: Vec<String> = fs::read_dir(&cache)
+            .expect("cache dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("meta"))
+            .map(|p| fs::read_to_string(p).expect("meta"))
+            .collect();
+        assert_eq!(m.len(), count, "meta files: {m:?}");
+        m
+    };
+
+    let ir = emit(&bin);
+    assert!(metas(1)[0].contains("hit=0"), "first emit must miss");
+    assert_eq!(emit(&bin), ir, "cached IR must match");
+    assert!(metas(1)[0].contains("hit=1"), "same binary must hit");
+
+    // Same path, new binary: one appended byte changes its size (and its mtime).
+    let mut added = OpenOptions::new().append(true).open(&bin).expect("open copy");
+    added.write_all(b"\0").expect("append byte");
+    drop(added);
+
+    assert_eq!(emit(&bin), ir, "rebuilt binary must emit the same IR");
+    let m = metas(2);
+    assert!(
+        m.iter().any(|s| s.contains("hit=0")),
+        "rebuilt binary must miss: {m:?}"
+    );
+    assert_eq!(emit(&bin), ir);
+    assert!(
+        metas(2).iter().all(|s| s.contains("hit=1")),
+        "rebuilt binary must then hit"
+    );
+
+    let _ = fs::remove_file(&bin);
+}
+
 /// Stage2 runs the selfhost C backend (`emit_c_*`). A regression there once
 /// lowered `StrPath.raw + "/" + key` with a bogus left operand, wrote cache
 /// paths under `/`, and segfaulted in `write_file`. This test ensures stage2
@@ -1607,6 +1669,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/control_flow/and_right_operand_after_guard.sal",
     "tests/lang/drops/drop_match_binder_string_concat.sal",
     "tests/lang/drops/drop_match_binder_moved.sal",
+    "tests/lang/drops/drop_match_binder_moved_tail.sal",
     "tests/lang/drops/drop_bytes_ptr_keeps_owner.sal",
     "tests/lang/drops/drop_bytes_leak_gives_up_buffer.sal",
     "tests/lang/drops/drop_bytes_temp_reader.sal",
@@ -1632,6 +1695,10 @@ const PARITY_FILES: &[&str] = &[
     // A struct of scalar fields in a variant is owned by the enum box (`sal_enum_set_struct_flat`).
     "tests/lang/enums/enum_owns_flat_struct_payload.sal",
     "tests/lang/structs/struct_enum_payload.sal",
+    // A struct held by a `List`.
+    "tests/lang/structs/struct_in_list.sal",
+    // `XField(XIdent(name), field)` binds a nested field like the bootstrap.
+    "tests/lang/control_flow/nested_variant_pattern.sal",
     // `for` (`for_loops.rs` / `for_loops.sal`): ranges, `&xs`, a temporary iterable, `break`,
     // `return`, and the loop variable that shadows an outer name; a `let` that shadows in a loop;
     // by value (`for_resolve`: an owned `List` moved, reversed and popped) and the elements that a
@@ -1655,6 +1722,41 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/collections/for_value_dict_param.sal",
     "tests/lang/drops/drop_pop_moved_list.sal",
     "tests/lang/drops/drop_pop_dict_keys.sal",
+    // Scalar `match` (`lower_match_chain` in src/ir.rs, `lower_match_*` in fuse.sal) and enums
+    // with `match`: the same `Switch`/`EnumMake` text.
+    "tests/lang/control_flow/match_int.sal",
+    "tests/lang/control_flow/match_int_field.sal",
+    "tests/lang/control_flow/match_string.sal",
+    "tests/lang/control_flow/match_regex.sal",
+    "tests/lang/control_flow/match_arm_block.sal",
+    "tests/lang/control_flow/match_arm_return.sal",
+    "tests/lang/control_flow/match_arm_early_return.sal",
+    "tests/lang/control_flow/match_nested_refutable_falls_through.sal",
+    "tests/lang/control_flow/match_nested_same_outer.sal",
+    "tests/lang/enums/enum_nullary.sal",
+    "tests/lang/enums/enum_three_variants.sal",
+    "tests/lang/enums/enum_multi_field.sal",
+    "tests/lang/enums/enum_wildcard.sal",
+    "tests/lang/enums/enum_match.sal",
+    "tests/lang/enums/enum_recursive.sal",
+    "tests/lang/enums/enum_pass_return.sal",
+    "tests/lang/enums/enum_qualified_nullary.sal",
+    "tests/lang/enums/enum_box_id.sal",
+    "tests/lang/enums/enum_owns.sal",
+    "tests/lang/enums/enum_list_moved.sal",
+    "tests/lang/enums/match_ref_unit.sal",
+    "tests/lang/enums/generic_enum_param_drop.sal",
+    "tests/lang/enums/variant_chain_payload_guard.sal",
+    // Lambdas (inlined at each call) and `try`/`Result`/`Option` in the IR.
+    "tests/lang/functions/lambda.sal",
+    "tests/lang/functions/lambda_captures.sal",
+    "tests/lang/functions/lambda_twice.sal",
+    "tests/lang/functions/trailing_lambda_suite.sal",
+    "tests/lang/try/try.sal",
+    "tests/lang/try/try_option.sal",
+    "tests/lang/try/try_string_payload.sal",
+    "tests/lang/try/try_propagates_err.sal",
+    "tests/lang/drop_impl/try_failure_releases.sal",
 ];
 
 #[test]
@@ -1679,6 +1781,52 @@ fn selfhost_phase_one_lambda_ir_matches_bootstrap() {
         let file = root().join(rel);
         assert_eq!(bootstrap_cli_ir(&file), run_emit_ir(&stage1, &file), "{rel}");
     }
+}
+
+/// A tensor diagnostic names the same `E_*` code as the bootstrap (`# error:` in the header),
+/// so `sal`'s output can be grepped the same way whichever compiler produced it.
+#[test]
+fn selfhost_tensor_diagnostics_carry_the_bootstrap_code() {
+    let stage1 = compile_selfhost(false);
+    let dir = root().join("tests/lang/tensors");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .expect("tests/lang/tensors")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "sal")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("err_"))
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no tensor error tests");
+    let mut failures = Vec::new();
+    for path in files {
+        let src = std::fs::read_to_string(&path).expect("read");
+        let want = src
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .find_map(|l| l.trim_start_matches('#').trim().strip_prefix("error:"))
+            .map(|v| v.trim().to_string())
+            .expect("error header");
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let out = {
+            let mut cmd = Command::new(&stage1);
+            cmd.arg(&path);
+            cmd.args(["-o", "/tmp/sal-tensor-diag.out"]);
+            cmd.env("SAL_SELFHOST_CACHE", unique_cache_dir("tensor-diag"));
+            cmd.current_dir(root());
+            stage1_output(cmd)
+        };
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            failures.push(format!("{name}: selfhost compiled a program that must be rejected"));
+        } else if !stderr.contains(&want) {
+            failures.push(format!("{name}: expected `{want}`, got: {stderr}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]

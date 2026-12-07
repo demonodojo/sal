@@ -1797,12 +1797,12 @@ fn infer_transpose_call(c: &mut IC, tys: &List[String]) -> String ! alloc
 fn infer_argmax(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() >= 1
         if infer_known_scalar(&tys.get(0)) == 1
-            _f = ic_fail(c, &"argmax expects a tensor")
+            _f = ic_fail(c, &"E_TYPE: argmax expects a tensor")
             "Int"
         else
             "Int"
     else
-        _f = ic_fail(c, &"argmax expects a tensor")
+        _f = ic_fail(c, &"E_TYPE: argmax expects a tensor")
         "Int"
 
 fn infer_unary_tensor(tys: &List[String]) -> String ! alloc
@@ -1849,10 +1849,10 @@ fn infer_same_place(a: &String, b: &String) -> Int ! alloc
 
 fn infer_attention(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() != 4
-        _f = ic_fail(c, &"attention expects q, k, v, causal")
+        _f = ic_fail(c, &"E_TYPE: attention expects q, k, v, causal")
         "Unknown"
     elsif infer_known_scalar(&tys.get(0)) + infer_known_scalar(&tys.get(1)) + infer_known_scalar(&tys.get(2)) > 0
-        _f = ic_fail(c, &"attention q, k, v must be tensors")
+        _f = ic_fail(c, &"E_SHAPE: attention q, k, v must be tensors")
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) + ty_is_tensor(&tys.get(1)) + ty_is_tensor(&tys.get(2)) == 3
         _f = infer_attention_tensors(c, &tys.get(0), &tys.get(1), &tys.get(2))
@@ -1862,22 +1862,22 @@ fn infer_attention(c: &mut IC, tys: &List[String]) -> String ! alloc
 
 fn infer_attention_tensors(c: &mut IC, q: &String, k: &String, v: &String) -> Int ! alloc
     if infer_same_elem(q, k) + infer_same_elem(k, v) + infer_same_place(q, k) + infer_same_place(q, v) < 4
-        ic_fail(c, &"attention q/k/v element and place must match")
+        ic_fail(c, &"E_TENSOR_ELEM: attention q/k/v element and place must match")
     elsif infer_rank(q) != 3
-        ic_fail(c, &"attention expects rank-3 q, k, v")
+        ic_fail(c, &"E_SHAPE: attention expects rank-3 q, k, v")
     elsif infer_rank(k) != 3
-        ic_fail(c, &"attention expects rank-3 q, k, v")
+        ic_fail(c, &"E_SHAPE: attention expects rank-3 q, k, v")
     elsif infer_rank(v) != 3
-        ic_fail(c, &"attention expects rank-3 q, k, v")
+        ic_fail(c, &"E_SHAPE: attention expects rank-3 q, k, v")
     else
         0
 
 fn infer_qmatmul(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() != 4
-        _f = ic_fail(c, &"qmatmul expects a, w, scale, group")
+        _f = ic_fail(c, &"E_TYPE: qmatmul expects a, w, scale, group")
         "Unknown"
     elsif infer_known_scalar(&tys.get(0)) + infer_known_scalar(&tys.get(1)) > 0
-        _f = ic_fail(c, &"qmatmul operands must be tensors")
+        _f = ic_fail(c, &"E_SHAPE: qmatmul operands must be tensors")
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) + ty_is_tensor(&tys.get(1)) == 2
         _f = infer_qmatmul_tensors(c, &tys.get(0), &tys.get(1))
@@ -1887,15 +1887,15 @@ fn infer_qmatmul(c: &mut IC, tys: &List[String]) -> String ! alloc
 
 fn infer_qmatmul_tensors(c: &mut IC, a: &String, w: &String) -> Int ! alloc
     if infer_elem(w).eq("I8") == 0
-        ic_fail(c, &"qmatmul weight must be I8")
+        ic_fail(c, &"E_TENSOR_ELEM: qmatmul weight must be I8")
     elsif infer_elem(a).eq("I8") == 1
-        ic_fail(c, &"qmatmul activation must be F16, BF16, or F32")
+        ic_fail(c, &"E_TENSOR_ELEM: qmatmul activation must be F16, BF16, or F32")
     elsif infer_same_place(a, w) == 0
-        ic_fail(c, &"qmatmul tensors must share place")
+        ic_fail(c, &"E_PLACE: qmatmul tensors must share place")
     elsif infer_rank(a) < 2
-        ic_fail(c, &"qmatmul requires rank >= 2")
+        ic_fail(c, &"E_SHAPE: qmatmul requires rank >= 2")
     elsif infer_rank(w) < 2
-        ic_fail(c, &"qmatmul requires rank >= 2")
+        ic_fail(c, &"E_SHAPE: qmatmul requires rank >= 2")
     else
         0
 
@@ -1912,10 +1912,10 @@ fn lit_int(e: &Expr) -> Int ! alloc
 
 fn infer_reduce(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! alloc
     if tys.len() < 1
-        _f = ic_fail(c, &"reduce expects a tensor")
+        _f = ic_fail(c, &"E_TYPE: reduce expects a tensor")
         "Unknown"
     elsif infer_known_scalar(&tys.get(0)) == 1
-        _f = ic_fail(c, &"reduce expects a tensor")
+        _f = ic_fail(c, &"E_TYPE: reduce expects a tensor")
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) == 1
         _f = infer_reduce_axis(c, args, &tys.get(0))
@@ -1933,9 +1933,9 @@ fn infer_reduce_axis(c: &mut IC, args: &List[Expr], t: &String) -> Int ! alloc
             0
         elsif lit_is_int(&a) == 1
             if lit_int(&a) >= infer_rank(t)
-                ic_fail(c, &"reduce axis out of range")
+                ic_fail(c, &"E_SHAPE: reduce axis out of range")
             elsif lit_int(&a) < 0
-                ic_fail(c, &"reduce axis out of range")
+                ic_fail(c, &"E_SHAPE: reduce axis out of range")
             else
                 0
         else
@@ -1953,10 +1953,10 @@ fn infer_dims_equal(pa: &List[String], pb: &List[String], i: Int) -> Int ! alloc
 
 fn infer_rms_norm(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() != 2
-        _f = ic_fail(c, &"rms_norm expects tensor and weight")
+        _f = ic_fail(c, &"E_TYPE: rms_norm expects tensor and weight")
         "Unknown"
     elsif infer_known_scalar(&tys.get(0)) + infer_known_scalar(&tys.get(1)) > 0
-        _f = ic_fail(c, &"rms_norm operands must be tensors")
+        _f = ic_fail(c, &"E_SHAPE: rms_norm operands must be tensors")
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) + ty_is_tensor(&tys.get(1)) == 2
         a = tys.get(0)
@@ -1976,21 +1976,21 @@ fn infer_rms_shapes(c: &mut IC, a: &String, w: &String) -> Int ! alloc
 
 fn infer_rms_check(c: &mut IC, a: &String, w: &String, pa: &List[String], pw: &List[String]) -> Int ! alloc
     if pa.len() != pw.len()
-        ic_fail(c, &"rms_norm weight shape must match input")
+        ic_fail(c, &"E_SHAPE: rms_norm weight shape must match input")
     elsif infer_dims_equal(pa, pw, 0) == 0
-        ic_fail(c, &"rms_norm weight shape must match input")
+        ic_fail(c, &"E_SHAPE: rms_norm weight shape must match input")
     elsif infer_same_place(a, w) == 0
-        ic_fail(c, &"rms_norm weight shape must match input")
+        ic_fail(c, &"E_SHAPE: rms_norm weight shape must match input")
     else
         0
 
 fn infer_tensor_append(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() != 2
-        _f = ic_fail(c, &"tensor_append expects cache and row")
+        _f = ic_fail(c, &"E_TYPE: tensor_append expects cache and row")
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) + ty_is_tensor(&tys.get(1)) == 2
         if infer_same_elem(&tys.get(0), &tys.get(1)) + infer_same_place(&tys.get(0), &tys.get(1)) < 2
-            _f = ic_fail(c, &"tensor_append row element/place mismatch")
+            _f = ic_fail(c, &"E_TENSOR_ELEM: tensor_append row element/place mismatch")
             "Unknown"
         else
             "Unknown"
@@ -2038,7 +2038,7 @@ fn infer_tensor_op_ok(op: &String) -> Int ! alloc
 # Checks `a op b` when at least one side is a tensor; returns the base tensor type.
 fn infer_tensor_binary(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
     if infer_tensor_op_ok(op) == 0
-        _f = ic_fail(c, &"this operator is not defined on tensors")
+        _f = ic_fail(c, &"E_TYPE: this operator is not defined on tensors")
     elsif ty_is_tensor(lt) + ty_is_tensor(rt) == 2
         _f = infer_tensor_pair(c, lt, rt)
     else
@@ -2050,9 +2050,9 @@ fn infer_tensor_binary(c: &mut IC, op: &String, lt: &String, rt: &String) -> Str
 
 fn infer_tensor_pair(c: &mut IC, lt: &String, rt: &String) -> Int ! alloc
     if infer_same_elem(lt, rt) == 0
-        ic_fail(c, &"tensor operands must share element type")
+        ic_fail(c, &"E_TENSOR_ELEM: tensor operands must share element type")
     elsif infer_same_place(lt, rt) == 0
-        ic_fail(c, &"tensor operands must share place")
+        ic_fail(c, &"E_PLACE: tensor operands must share place")
     else
         pl = ts_split(lt)
         pr = ts_split(rt)
@@ -2060,7 +2060,7 @@ fn infer_tensor_pair(c: &mut IC, lt: &String, rt: &String) -> Int ! alloc
         list_free(pl)
         list_free(pr)
         if ok == 0
-            ic_fail(c, &"tensor shapes are not broadcast-compatible")
+            ic_fail(c, &"E_SHAPE: tensor shapes are not broadcast-compatible")
         else
             0
 
@@ -2074,7 +2074,7 @@ fn infer_is_unary_tensor(n: &String) -> Int ! alloc
 fn infer_transpose(c: &mut IC, t: &String) -> String ! alloc
     if ty_is_tensor(t) == 0
         if infer_known_scalar(t) == 1
-            _f = ic_fail(c, &"transpose expects a tensor")
+            _f = ic_fail(c, &"E_TYPE: transpose expects a tensor")
             "Unknown"
         else
             "Unknown"
@@ -2086,7 +2086,7 @@ fn infer_transpose(c: &mut IC, t: &String) -> String ! alloc
 
 fn infer_transpose_parts(c: &mut IC, t: &String, p: &List[String]) -> String ! alloc
     if p.len() < 3
-        ic_fail(c, &"transpose requires rank >= 2")
+        ic_fail(c, &"E_SHAPE: transpose requires rank >= 2")
         "Unknown"
     else
         n = p.len()
@@ -2119,7 +2119,7 @@ fn infer_reshape(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! 
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) == 0
         if infer_known_scalar(&tys.get(0)) == 1
-            _f = ic_fail(c, &"reshape expects a tensor")
+            _f = ic_fail(c, &"E_TYPE: reshape expects a tensor")
             "Unknown"
         else
             "Unknown"
@@ -2133,7 +2133,7 @@ fn infer_reshape(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! 
 
 fn infer_reshape_to(c: &mut IC, t: &String, p: &List[String], dims: &String) -> String ! alloc
     if dims.len() == 0
-        _f = ic_fail(c, &"reshape dimensions must be integer literals")
+        _f = ic_fail(c, &"E_TYPE: reshape dimensions must be integer literals")
         "Unknown"
     else
         full = dims + "] on " + ts_place(t)
@@ -2142,7 +2142,7 @@ fn infer_reshape_to(c: &mut IC, t: &String, p: &List[String], dims: &String) -> 
         nv = infer_volume(&fp, 1, (&fp).len(), 1)
         list_free(fp)
         if old >= 0 && nv != old
-            _f = ic_fail(c, &"reshape volume mismatch")
+            _f = ic_fail(c, &"E_SHAPE: reshape volume mismatch")
             full
         else
             full
@@ -2152,7 +2152,7 @@ fn infer_softmax(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! 
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) == 0
         if infer_known_scalar(&tys.get(0)) == 1
-            _f = ic_fail(c, &"softmax expects a tensor")
+            _f = ic_fail(c, &"E_TYPE: softmax expects a tensor")
             "Unknown"
         else
             "Unknown"
@@ -2171,9 +2171,9 @@ fn infer_softmax_axis(c: &mut IC, args: &List[Expr], t: &String) -> Int ! alloc
             0
         elsif lit_is_int(&a) == 1
             if lit_int(&a) < 0
-                ic_fail(c, &"softmax axis out of range")
+                ic_fail(c, &"E_SHAPE: softmax axis out of range")
             elsif lit_int(&a) >= n - 1
-                ic_fail(c, &"softmax axis out of range")
+                ic_fail(c, &"E_SHAPE: softmax axis out of range")
             else
                 0
         else
@@ -2184,7 +2184,7 @@ fn infer_softmax_axis(c: &mut IC, args: &List[Expr], t: &String) -> Int ! alloc
 fn infer_matmul(c: &mut IC, ta: &String, tb: &String) -> String ! alloc
     if ty_is_tensor(ta) == 0
         if infer_known_scalar(ta) == 1
-            _f = ic_fail(c, &"matmul left must be tensor")
+            _f = ic_fail(c, &"E_SHAPE: matmul left must be tensor")
             "Unknown"
         else
             "Unknown"
@@ -2208,19 +2208,19 @@ fn infer_matmul_parts(c: &mut IC, ta: &String, pa: &List[String], pb: &List[Stri
     elsif pb.len() < 2
         "Unknown"
     elsif pa.get(0).eq(pb.get(0)) == 0
-        ic_fail(c, &"matmul element mismatch")
+        ic_fail(c, &"E_SHAPE: matmul element mismatch")
         "Unknown"
     elsif pa.len() < 3
-        _g = ic_fail(c, &"matmul requires rank >= 2")
+        _g = ic_fail(c, &"E_SHAPE: matmul requires rank >= 2")
         "Unknown"
     elsif pb.len() < 3
-        _g = ic_fail(c, &"matmul requires rank >= 2")
+        _g = ic_fail(c, &"E_SHAPE: matmul requires rank >= 2")
         "Unknown"
     else
         k1 = pa.get(pa.len() - 1)
         k2 = pb.get(pb.len() - 2)
         if ts_static(&k1) + ts_static(&k2) == 2 && k1.eq(k2) == 0
-            ic_fail(c, &("inner dimensions " + k1 + " and " + k2 + " do not match"))
+            ic_fail(c, &("E_SHAPE: inner dimensions " + k1 + " and " + k2 + " do not match"))
             "Unknown"
         else
             infer_matmul_type(pa, pb, ta)
@@ -2261,7 +2261,7 @@ fn infer_symbol_cmp(c: &mut IC, op: &String, lt: &String, rt: &String) -> String
 
 fn infer_scalar_left(c: &mut IC, op: &String, lt: &String, rt: &String) -> Int ! alloc
     if ty_is_tensor(lt) == 0 && ty_is_tensor(rt) == 1 && infer_scalar_left_unsupported(op) == 1
-        ic_fail(c, &"a scalar on the left of / % << >> with a tensor is not supported; put the tensor on the left")
+        ic_fail(c, &"E_TYPE: a scalar on the left of / % << >> with a tensor is not supported; put the tensor on the left")
     else
         0
 
@@ -3093,7 +3093,7 @@ fn infer_check_not_tensor(c: &mut IC, t: &String) -> Int ! alloc
     elsif infer_elem(t).eq("I8") == 1
         0
     else
-        ic_fail(c, &"! on a tensor expects Tensor[I8, …]")
+        ic_fail(c, &"E_TYPE: ! on a tensor expects Tensor[I8, …]")
 
 # `Tensor[Float, 2] on cpu`: the element must be F32, F16, BF16 or I8.
 fn infer_check_elem(c: &mut IC, t: &String) -> Int ! alloc
@@ -3108,7 +3108,7 @@ fn infer_check_elem(c: &mut IC, t: &String) -> Int ! alloc
             "F16" => 0
             "BF16" => 0
             "I8" => 0
-            _ => ic_fail(c, &("`" + e + "` is not a tensor element type"))
+            _ => ic_fail(c, &("E_TENSOR_ELEM: `" + e + "` is not a tensor element type"))
 
 fn infer_program_go(c: &mut IC, i: Int, n: Int) -> Res ! alloc
     if i >= n

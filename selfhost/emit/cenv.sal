@@ -1,5 +1,6 @@
 # C emission shared by the AST path and the IR path: mangling, literals, headers.
 import "../ast/tast.sal"
+import "../pkg/module_externs.sal"
 
 fn arg_at(args: &List[String], i: Int) -> String ! alloc
     if i < args.len()
@@ -120,6 +121,15 @@ fn names_has(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
     else
         names_has(names, name, i + 1, n)
 
+fn names_has_list(names: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < names.len() && found == 0
+        if names.get(i).eq(name) == 1
+            found = 1
+        i = i + 1
+    found
+
 fn cmap_op(op: &String) -> String ! alloc
     match op
         "add" => "+"
@@ -208,24 +218,21 @@ fn emit_extern_params(n: Int, i: Int, acc: String) -> String ! alloc
         acc4 = acc3 + int_to_str(i)
         emit_extern_params(n, i + 1, acc4)
 
-fn emit_extern_decl(pair: Int) -> String ! alloc
-    name = vec_get(pair, 0)
-    nparams = vec_get(pair, 1)
-    m = mangled(&str_from_int(name))
-    acc = "extern int64_t " + m + "("
+fn emit_extern_decl(name: &String, nparams: Int) -> String ! alloc
+    acc = "extern int64_t " + mangled(name) + "("
     if nparams == 0
         acc = acc + "void"
     else
         acc = emit_extern_params(nparams, 0, acc)
     acc + ");\n"
 
-fn emit_extern_decls(externs: Int, i: Int, n: Int, acc: String) -> String ! alloc
-    if i >= n
-        acc
-    else
-        piece = emit_extern_decl(vec_get(externs, i))
-        acc = acc + piece
-        emit_extern_decls(externs, i + 1, n, acc)
+fn emit_extern_decls(externs: &ModuleExterns, acc: String) -> String ! alloc
+    out = acc
+    i = 0
+    while i < externs.len()
+        out = out + emit_extern_decl(&externs.names.get(i), externs.arities.get(i))
+        i = i + 1
+    out
 
 fn emit_c_fn_header(f: &TFn, linkable: Int, allow_main: Int) -> String ! alloc
     if allow_main == 0
@@ -253,12 +260,20 @@ fn tparam_names(params: &List[TParam], i: Int, n: Int, out: Int) -> Int ! alloc
         _p = vec_push(out, str_as_int(&list_get(params, i).name))
         tparam_names(params, i + 1, n, out)
 
-fn append_stmt_strings(acc: String, stmts: Int, i: Int, n: Int) -> String ! alloc
+fn tparam_names_list(params: &List[TParam]) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < params.len()
+        out.push(params.get(i).name.clone())
+        i = i + 1
+    out
+
+fn append_stmt_strings_list(acc: String, stmts: &List[String], i: Int, n: Int) -> String ! alloc
     if i >= n
         acc
     else
-        acc = acc + str_from_int(vec_get(stmts, i))
-        append_stmt_strings(acc, stmts, i + 1, n)
+        acc = acc + stmts.get(i).clone()
+        append_stmt_strings_list(acc, stmts, i + 1, n)
 
 # ---- symbols (subplan 19; mirror of `symbol_global` and the table of `src/llvm.rs`) ----
 

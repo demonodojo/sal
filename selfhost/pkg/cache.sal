@@ -1,9 +1,20 @@
 import str_path
+import "std/io/fs.sal"
+
+# Identity of the running compiler: the mtime and size of its own binary. Rebuilding stage1 in
+# place changes at least one of them, so IR cached by the previous binary is not reused. A binary
+# reached through `PATH` may not resolve from the cwd; the stat then fails and the stamp stays
+# constant, as before.
+fn compiler_stamp() -> String ! io, alloc
+    bin = Path.new(argv(0))
+    mtime = bin.mtime()
+    size = bin.size()
+    mtime.to_str() + ":" + size.to_str()
 
 fn source_hash(src: &String) -> String ! io, alloc
     h = src.hash(5381)
-    self = argv(0)
-    h = self.hash(h)
+    stamp = compiler_stamp()
+    h = stamp.hash(h)
     if h < 0
         h = 0 - h
     else

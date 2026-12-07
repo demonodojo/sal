@@ -3,7 +3,7 @@ import cenv
 import cir
 import "../ir/tensorops.sal"
 
-fn emit_c_builtin(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "str_as_int" => arg_at(args, 0)
         "str_to_f64_bits" =>
@@ -33,7 +33,7 @@ fn emit_c_builtin(fname: &String, args: &List[String], stmts: Int) -> String ! a
             "((int64_t)(uintptr_t)sal_lex_src((const char *)(uintptr_t)" + a0 + "))"
         _ => emit_c_builtin_skip(fname, args, stmts)
 
-fn emit_c_builtin_skip(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin_skip(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "str_skip" =>
             a = arg_at(args, 0)
@@ -47,7 +47,7 @@ fn emit_c_builtin_skip(fname: &String, args: &List[String], stmts: Int) -> Strin
             "sal_str_hash((const char*)(uintptr_t)" + a + "," + b + ")"
         _ => emit_c_builtin_rest(fname, args, stmts)
 
-fn emit_c_builtin_rest(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin_rest(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "vec_new" => "((int64_t)(uintptr_t)sal_vec_new())"
         "argv" =>
@@ -70,7 +70,7 @@ fn emit_c_builtin_rest(fname: &String, args: &List[String], stmts: Int) -> Strin
             "((int64_t)(uintptr_t)sal_char_to_str(" + a0 + "))"
         _ => emit_c_builtin2(fname, args, stmts)
 
-fn emit_c_builtin2(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin2(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "str_concat_n" =>
             "((int64_t)(uintptr_t)sal_str_concat_n(" + args.len().to_str() + ",(const char*[]){" + c_str_parts(args, 0, "") + "}))"
@@ -98,7 +98,7 @@ fn emit_c_builtin2(fname: &String, args: &List[String], stmts: Int) -> String ! 
         "free" =>
             a0 = arg_at(args, 0)
             line = "  sal_free((void*)(uintptr_t)" + a0 + ");\n"
-            vec_push(stmts, line.to_int())
+            stmts.push(line)
             "0"
         "clang" =>
             a = arg_at(args, 0)
@@ -123,7 +123,7 @@ fn emit_c_builtin2(fname: &String, args: &List[String], stmts: Int) -> String ! 
             "sal_regex_valid((const char*)(uintptr_t)" + a + ")"
         _ => emit_c_builtin3(fname, args, stmts)
 
-fn emit_c_builtin3(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin3(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "gated_print_str" =>
             a = arg_at(args, 0)
@@ -155,7 +155,7 @@ fn emit_c_builtin3(fname: &String, args: &List[String], stmts: Int) -> String ! 
             "sal_str_len((const char*)(uintptr_t)" + a + ")"
         _ => emit_c_builtin4(fname, args, stmts)
 
-fn emit_c_builtin4(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin4(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "str_char" =>
             a = arg_at(args, 0)
@@ -179,32 +179,32 @@ fn emit_c_builtin4(fname: &String, args: &List[String], stmts: Int) -> String ! 
             "sal_vec_len((void*)(uintptr_t)" + a + ")"
         _ => emit_c_builtin5(fname, args, stmts)
 
-fn emit_c_builtin5(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_builtin5(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "vec_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_vec_free((void*)(uintptr_t)" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "list_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_list_free((void*)(uintptr_t)" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "enum_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_enum_free(" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "enum_free_shell" =>
             a0 = arg_at(args, 0)
             line = "  sal_enum_free_shell(" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "list_free_shell" =>
             a0 = arg_at(args, 0)
             line = "  sal_list_free_shell((void*)(uintptr_t)" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "enum_set" => "sal_enum_set(" + arg_at(args, 0) + ", " + arg_at(args, 1) + ", " + arg_at(args, 2) + ")"
         "str_share" => "((int64_t)(uintptr_t)sal_str_share((const char*)(uintptr_t)" + arg_at(args, 0) + "))"
@@ -217,17 +217,17 @@ fn emit_c_builtin5(fname: &String, args: &List[String], stmts: Int) -> String ! 
         "dict_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_dict_free((void*)(uintptr_t)" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "bytes_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_bytes_free((void*)(uintptr_t)" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "tensor_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_tensor_free(" + a0 + ");\n"
-            _p = vec_push(stmts, line)
+            _p = stmts.push(line)
             "0"
         "not" =>
             a0 = arg_at(args, 0)
@@ -273,7 +273,7 @@ fn emit_c_builtin5(fname: &String, args: &List[String], stmts: Int) -> String ! 
 # Any other builtin is the runtime function `sal_<name>`. Values are all
 # int64 (pointers included), which matches the x86-64 calling convention, so a
 # block-scope unprototyped declaration is enough.
-fn emit_c_runtime_call(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_runtime_call(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     if cir_is_stub(&("sal_" + fname).slice(0, 4 + fname.len())) == 1
         "0"
     elsif fname.eq("syscall") == 1
@@ -297,8 +297,8 @@ fn emit_c_runtime_call(fname: &String, args: &List[String], stmts: Int) -> Strin
     else
         emit_c_plain_runtime_call(fname, args, stmts)
 
-fn emit_c_syscall(args: &List[String], stmts: Int) -> String ! alloc
-    vec_push(stmts, "  extern int64_t sal_os_syscall();\n".to_int())
+fn emit_c_syscall(args: &List[String], stmts: &mut List[String]) -> String ! alloc
+    stmts.push("  extern int64_t sal_os_syscall();\n")
     padded = args.clone()
     pad_args(&mut padded, 7)
     acc = "sal_os_syscall("
@@ -318,9 +318,9 @@ fn emit_c_runtime_name(fname: &String) -> String ! alloc
     else
         "sal_" + fname
 
-fn emit_c_plain_runtime_call(fname: &String, args: &List[String], stmts: Int) -> String ! alloc
+fn emit_c_plain_runtime_call(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     rname = emit_c_runtime_name(fname)
-    vec_push(stmts, ("  extern int64_t " + rname + "();\n").to_int())
+    stmts.push("  extern int64_t " + rname + "();\n")
     acc = "((int64_t)" + rname + "("
     acc = join_commas(args, 0, args.len(), acc)
     acc + "))"

@@ -219,7 +219,7 @@ Sin regresión.
 | `cargo test --test selfhost_ir -- --test-threads=1` | 21 pasan, 1 ignorado; los mismos 3 fallos que en el baseline: `drop_ro_params` (dos tests) y `LEAK enum_new` |
 | Paridad fichero a fichero de `PARITY_FILES` y `corpus_files()`, con caché vacía (`sal parity`) | `HEAD`: 46 difieren. Este cambio: 45, ninguna nueva; `std/text/strutil.sal` pasa a coincidir. `corpus/string_plus.sal` y `corpus/string_concat_n.sal` coinciden |
 
-Una caché vieja del selfhost (`SAL_SELFHOST_CACHE` por defecto) da diferencias falsas (`std/io/fs.sal`): la caché no se invalida cuando cambia el compilador.
+Una caché vieja del selfhost (`SAL_SELFHOST_CACHE` por defecto) daba diferencias falsas (`std/io/fs.sal`): entonces la caché no se invalidaba cuando cambiaba el compilador; hoy la clave incluye el sello del binario (subplan 07).
 
 ## Riesgos y pendientes
 

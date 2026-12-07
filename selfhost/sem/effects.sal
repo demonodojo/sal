@@ -382,7 +382,7 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
         result_ok(0)
     else
         nm = fx_effect_name(miss)
-        result_err_str(&("function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
+        result_err_str(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
 
 fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
     if i >= n

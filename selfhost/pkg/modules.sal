@@ -1,5 +1,6 @@
 # Import graph: resolve, load, and check module names.
 import result
+import module_externs
 import "../front/lexer.sal"
 import "../front/parser.sal"
 import "../front/for_loops.sal"
@@ -714,26 +715,16 @@ fn graph_fn_arity_any(order: &Graph, name: &String, i: Int, n: Int) -> Int ! all
         else
             k
 
-fn extern_fn_arity(order: &Graph, mi: Int, callables: Int) -> Int ! alloc
-    extern_fn_arity_go(callables, 0, vec_len(callables), mi, order, vec_new())
-
-fn extern_fn_arity_go(callables: Int, i: Int, n: Int, mi: Int, order: &Graph, out: Int) -> Int ! alloc
-    if i >= n
-        out
-    else
-        nm = vec_get(callables, i)
-        if graph_fn_arity(order, mi, &str_from_int(nm)) >= 0
-            extern_fn_arity_go(callables, i + 1, n, mi, order, out)
-        else
-            k = graph_fn_arity_any(order, &str_from_int(nm), 0, list_len(&order.mods))
-            if k < 0
-                extern_fn_arity_go(callables, i + 1, n, mi, order, out)
-            else
-                pair = vec_new()
-                _a = vec_push(pair, nm)
-                _b = vec_push(pair, k)
-                _p = vec_push(out, pair)
-                extern_fn_arity_go(callables, i + 1, n, mi, order, out)
+fn extern_fn_arity(order: &Graph, mi: Int, callables: Int) -> ModuleExterns ! alloc
+    out = ModuleExterns.new()
+    i = 0
+    while i < vec_len(callables)
+        if graph_fn_arity(order, mi, &str_from_int(vec_get(callables, i))) < 0
+            k = graph_fn_arity_any(order, &str_from_int(vec_get(callables, i)), 0, list_len(&order.mods))
+            if k >= 0
+                out.add(&str_from_int(vec_get(callables, i)), k)
+        i = i + 1
+    out
 
 fn check_all_modules(order: &Graph, proot: &String) -> Res ! io, alloc
     check_all_modules_order(order, 0, list_len(&order.mods), proot)

@@ -6,38 +6,39 @@ import lit_pool
 import "../ir/tensorops.sal"
 import "../pkg/qualify.sal"
 
+
+struct Cc
+    lits: List[String]
+    user: Int
+    locals: Int
+    consts: Int
+    floats: Int
+    strs: Int
+    lines: List[String]
+    q: Int
+    u: Int
+    uid: Int
+    is_main: Int
+    fills: Int
+    nid0: Int
+    places: String
+    syms: List[String]
+
 # ---- IR -> C (functions that touch tensors) ----
 # Context: [literals, user, locals, consts, floats, strs, lines, unused, unused, uid, is_main,
 # fills, first literal id]. `literals` are the string literals this function asked for, in order;
 # `cir_commit_lits` declares them in the pool once the function is done.
-fn cc_new(pool: &LitPool, user: Int, is_main: Int) -> Int ! alloc
-    c = vec_new()
-    vec_push(c, vec_new())
-    vec_push(c, user)
-    _c = vec_push(c, vec_new())
-    vec_push(c, map_new())
-    vec_push(c, map_new())
-    vec_push(c, map_new())
-    vec_push(c, vec_new())
-    vec_push(c, 0)
-    vec_push(c, 0)
-    vec_push(c, 0)
-    vec_push(c, is_main)
-    vec_push(c, map_new())
-    vec_push(c, pool.nid)
-    # 13: `,lhs=place,` for each matmul of an `on` region that does not run on the host.
-    vec_push(c, "".to_int())
-    # 14: the names of the symbols (`ConstSymbol`) this function uses, declared at commit.
-    vec_push(c, vec_new())
-    c
+fn cc_new(pool: &LitPool, user: Int, is_main: Int) -> Cc ! alloc
+    Cc(List.new[String](), user, vec_new(), map_new(), map_new(), map_new(), List.new[String](), 0, 0, 0, is_main, map_new(), pool.nid, "", List.new[String]())
 
-fn cc_line(cc: Int, s: &String) -> Int ! alloc
+fn cc_line(cc: &mut Cc, s: &String) -> Int ! alloc
     kept = s.dup()
-    vec_push(vec_get(cc, 6), str_as_int(&kept))
+    cc.lines.push(kept)
+    0
 
-fn cc_uid(cc: Int) -> Int ! alloc
-    n = vec_get(cc, 9) + 1
-    vec_set(cc, 9, n)
+fn cc_uid(cc: &mut Cc) -> Int ! alloc
+    n = cc.uid + 1
+    cc.uid = n
     n
 
 fn cir_is_num(s: &String) -> Int ! alloc
@@ -61,78 +62,76 @@ fn cir_is_num(s: &String) -> Int ! alloc
 # C expression of the literal `s` in this function. The name is the pool's next free
 # `sal_lit_N` after the ones this function already asked for, so `cir_commit_lits` declares
 # it under that same name.
-fn cir_lit(cc: Int, s: &String) -> String ! alloc
-    lits = vec_get(cc, 0)
-    idx = cir_lit_find(lits, s, 0, vec_len(lits))
+fn cir_lit(cc: &mut Cc, s: &String) -> String ! alloc
+    idx = cir_lit_find(&cc.lits, s, 0, cc.lits.len())
     if idx >= 0
-        lit_ref(&cir_lit_sym(cc, idx))
+        lit_ref(&cir_lit_sym(&mut cc, idx))
     else
-        vec_push(lits, str_as_int(&s.dup()))
-        lit_ref(&cir_lit_sym(cc, vec_len(lits) - 1))
+        cc.lits.push(s.dup())
+        _n = cc.lits.len() - 1
+        lit_ref(&cir_lit_sym(&mut cc, _n))
 
-fn cir_lit_sym(cc: Int, idx: Int) -> String ! alloc
-    "sal_lit_" + (vec_get(cc, 12) + idx + 1).to_str()
+fn cir_lit_sym(cc: &mut Cc, idx: Int) -> String ! alloc
+    "sal_lit_" + (cc.nid0 + idx + 1).to_str()
 
-fn cir_lit_find(lits: Int, s: &String, i: Int, n: Int) -> Int ! alloc
+fn cir_lit_find(lits: &List[String], s: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0 - 1
-    elsif str_eq(vec_get(lits, i), str_as_int(s)) == 1
+    elsif lits.get(i).eq(s) == 1
         i
     else
         cir_lit_find(lits, s, i + 1, n)
 
 # Declares the literals of `cc` in the pool and frees their copies.
-fn cir_commit_lits(cc: Int, pool: &mut LitPool) -> Int ! alloc
-    syms = vec_get(cc, 14)
+fn cir_commit_lits(cc: &mut Cc, pool: &mut LitPool) -> Int ! alloc
     i = 0
-    while i < vec_len(syms)
-        pool.symbol(&str_from_int(vec_get(syms, i)))
+    while i < cc.syms.len()
+        pool.symbol(&cc.syms.get(i))
         i = i + 1
-    lits = vec_get(cc, 0)
-    cir_commit_lits_go(lits, pool, 0, vec_len(lits))
+    cir_commit_lits_go(&cc.lits, pool, 0, cc.lits.len())
 
-fn cir_commit_lits_go(lits: Int, pool: &mut LitPool, i: Int, n: Int) -> Int ! alloc
+fn cir_commit_lits_go(lits: &List[String], pool: &mut LitPool, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        s = str_from_int(vec_get(lits, i))
+        s = lits.get(i).clone()
         pool.declare(&s)
         if s.len() > 0
             _f = free(s)
         cir_commit_lits_go(lits, pool, i + 1, n)
 
 # An IR operand as a C int64 expression.
-fn cir_op(cc: Int, a: Int) -> String ! alloc
+fn cir_op(cc: &mut Cc, a: Int) -> String ! alloc
     s = str_from_int(a)
     if s.len() == 0
         "0"
     elsif s.char(0) == 34
         inner = s.slice(1, s.len() - 1)
-        cir_lit(cc, &inner)
+        cir_lit(&mut cc, &inner)
     elsif cir_is_num(&s) == 1
         s + "LL"
-    elsif names_has(vec_get(cc, 2), a, 0, vec_len(vec_get(cc, 2))) == 1
+    elsif names_has(cc.locals, a, 0, vec_len(cc.locals)) == 1
         s.dup()
     else
         "0"
 
-fn cir_ops(cc: Int, args: Int, i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
+fn cir_ops(cc: &mut Cc, args: Int, i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
-        out.push(cir_op(cc, vec_get(args, i)))
-        cir_ops(cc, args, i + 1, n, out)
+        out.push(cir_op(&mut cc, vec_get(args, i)))
+        cir_ops(&mut cc, args, i + 1, n, out)
 
 # Static value of an operand when it is a literal or a known constant.
-fn cir_const(cc: Int, a: Int) -> Int ! alloc
+fn cir_const(cc: &mut Cc, a: Int) -> Int ! alloc
     s = str_from_int(a)
     if cir_is_num(&s) == 1
         ts_dim(&s)
     else
-        map_get(vec_get(cc, 3), a)
+        map_get(cc.consts, a)
 
-fn cir_decl(cc: Int, name: &String) -> Int ! alloc
-    cc_line(cc, &("  extern int64_t R_" + cir_cname(name) + "() __asm__(\"" + name + "\");\n"))
+fn cir_decl(cc: &mut Cc, name: &String) -> Int ! alloc
+    cc_line(&mut cc, &("  extern int64_t R_" + cir_cname(name) + "() __asm__(\"" + name + "\");\n"))
 
 # A C identifier for a symbol name (`drop.Parser` -> `drop_Parser`).
 fn cir_cname(name: &String) -> String ! alloc
@@ -140,8 +139,8 @@ fn cir_cname(name: &String) -> String ! alloc
 
 # Calls the runtime function `name` (symbol aliased to R_<name> so it never
 # clashes with the prototypes in the prelude).
-fn cir_rt(cc: Int, name: &String, ops: &List[String]) -> String ! alloc
-    cir_decl(cc, name)
+fn cir_rt(cc: &mut Cc, name: &String, ops: &List[String]) -> String ! alloc
+    cir_decl(&mut cc, name)
     acc = "R_" + cir_cname(name) + "("
     # A string chain passes its parts as a count and an array (`sal_str_concat_n(n, parts)`,
     # `sal_str_append_n(acc, n, parts)`); the IR lists them as plain arguments.
@@ -165,8 +164,8 @@ fn cir_str_casts(ops: &List[String], i: Int, acc: String) -> String ! alloc
             ", "
         cir_str_casts(ops, i + 1, acc + sep + "(const char*)(uintptr_t)" + ops.get(i).clone())
 
-fn cir_set(cc: Int, dest: Int, rhs: &String) -> Int ! alloc
-    cc_line(cc, &("  " + str_from_int(dest) + " = " + rhs + ";\n"))
+fn cir_set(cc: &mut Cc, dest: Int, rhs: &String) -> Int ! alloc
+    cc_line(&mut cc, &("  " + str_from_int(dest) + " = " + rhs + ";\n"))
 
 # Tensor buffers: a 16-byte header holds the element count before the data.
 fn cir_tn_alloc(n: &String) -> String ! alloc
@@ -186,27 +185,28 @@ fn ih_vec(xs: &List[String], i: Int, n: Int, out: Int) -> Int ! alloc
         vec_push(out, ih(&xs.get(i)))
         ih_vec(xs, i + 1, n, out)
 
-fn cir_call(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     dest = ih(&inst.dest)
     fname = inst.s1.clone()
     args = ih_vec(&inst.strs, 0, inst.strs.len(), vec_new())
     ops = List.new[String]()
-    cir_ops(cc, args, 0, vec_len(args), &mut ops)
+    cir_ops(&mut cc, args, 0, vec_len(args), &mut ops)
     if inst.n1 == 0
         if fname.eq("sal_enum_set_struct_glue") == 1
-            cir_enum_struct_glue_call(cc, &fname, args)
+            cir_enum_struct_glue_call(&mut cc, &fname, args)
         elsif cir_is_list_glue_call(&fname) == 1
-            cir_list_glue_call(cc, &fname, args)
+            cir_list_glue_call(&mut cc, &fname, args)
         else
-            cir_call_free(cc, &fname, &ops)
+            cir_call_free(&mut cc, &fname, &ops)
     elsif cir_shaped_call(&fname, inst.n2) == 1
-        cir_shaped(cc, &inst.dest, &fname, &ops, inst.n2)
+        cir_shaped(&mut cc, &inst.dest, &fname, &ops, inst.n2)
     elsif fname.eq("sal_thread_spawn") == 1 && ops.len() > 1
         # The second operand names the fn the thread runs (SPEC «Hilos»): its address.
         ops.set(1, "(int64_t)(uintptr_t)&" + mangled(&str_from_int(vec_get(args, 1))))
-        cir_set(cc, dest, &cir_rt(cc, &fname, &ops))
+        _r = cir_rt(&mut cc, &fname, &ops)
+        cir_set(&mut cc, dest, &_r)
     else
-        cir_call_dest(cc, dest, &fname, args, &ops)
+        cir_call_dest(&mut cc, dest, &fname, args, &ops)
 
 # Calls that carry a tensor shape (`ir_call_shaped`): the shape handle is non-zero.
 fn cir_shaped_call(fname: &String, shape: Int) -> Int ! alloc
@@ -221,39 +221,40 @@ fn cir_shaped_call(fname: &String, shape: Int) -> Int ! alloc
     else
         0
 
-fn cir_shaped(cc: Int, dest: &String, fname: &String, ops: &List[String], shape: Int) -> Int ! alloc
+fn cir_shaped(cc: &mut Cc, dest: &String, fname: &String, ops: &List[String], shape: Int) -> Int ! alloc
     match fname
-        "sal_softmax_axis_f32" => cir_softmax_axis(cc, dest, ops, shape)
-        "sal_relu" => cir_relu(cc, dest, ops, shape)
-        _ => cir_reduce(cc, dest, ops, shape)
+        "sal_softmax_axis_f32" => cir_softmax_axis(&mut cc, dest, ops, shape)
+        "sal_relu" => cir_relu(&mut cc, dest, ops, shape)
+        _ => cir_reduce(&mut cc, dest, ops, shape)
 
 # `relu` of a buffer: its length is in the buffer's header, also when a `?` axis leaves the
 # shape unknown at compile time (the bootstrap reads it from the runtime the same way).
-fn cir_relu(cc: Int, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
+fn cir_relu(cc: &mut Cc, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
     input = cir_arg(ops, 0)
     n = "sal_tn_len(" + input + ")"
-    cc_line(cc, &("  " + dest + " = " + cir_tn_alloc(&n) + ";\n"))
+    cc_line(&mut cc, &("  " + dest + " = " + cir_tn_alloc(&n) + ";\n"))
     vv = cir_vec3(dest, &input, &n)
-    _b = cc_line(cc, &("  " + cir_call_expr(cc, &"sal_relu_f32", &vv) + ";\n"))
+    _r = cir_call_expr(&mut cc, &"sal_relu_f32", &vv)
+    _b = cc_line(&mut cc, &("  " + _r + ";\n"))
     0
 
 # `softmax` over the last axis of a matrix, in place: the kernel takes (rows, row length). Unknown
 # shapes are one row of the whole buffer (the bootstrap leaves them to the length of the input).
-fn cir_softmax_axis(cc: Int, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
+fn cir_softmax_axis(cc: &mut Cc, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
     input = cir_arg(ops, 0)
     rows = vec_get(shape, 0)
     cols = vec_get(shape, 1)
-    cc_line(cc, &"  extern void sal_softmax_axis_f32(float *, int64_t, int64_t);\n")
+    cc_line(&mut cc, &"  extern void sal_softmax_axis_f32(float *, int64_t, int64_t);\n")
     if rows < 0
-        _y = cc_line(cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", 1, sal_tn_len(" + input + "));\n"))
+        _y = cc_line(&mut cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", 1, sal_tn_len(" + input + "));\n"))
     else
-        _y = cc_line(cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", " + int_to_str(rows) + ", " + int_to_str(cols) + ");\n"))
-    cir_set(cc, dest.to_int(), &input)
+        _y = cc_line(&mut cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", " + int_to_str(rows) + ", " + int_to_str(cols) + ");\n"))
+    cir_set(&mut cc, dest.to_int(), &input)
 
 # `reduce` of a matrix along an axis (`(outer, axis_len, inner)` as the bootstrap computes it);
 # the result is a fresh buffer of `outer * inner` floats. A shape or axis that does not fit is taken as
 # the whole buffer (one row).
-fn cir_reduce(cc: Int, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
+fn cir_reduce(cc: &mut Cc, dest: &String, ops: &List[String], shape: Int) -> Int ! alloc
     input = cir_arg(ops, 0)
     rows = vec_get(shape, 0)
     cols = vec_get(shape, 1)
@@ -273,9 +274,9 @@ fn cir_reduce(cc: Int, dest: &String, ops: &List[String], shape: Int) -> Int ! a
         alen = int_to_str(cols)
     else
         _z = 0
-    cc_line(cc, &"  extern void sal_reduce_strided_f32(const float *, float *, int64_t, int64_t, int64_t);\n")
-    cc_line(cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(" + int_to_str(outer * inner) + ");\n"))
-    cc_line(cc, &("  sal_reduce_strided_f32((const float *)(uintptr_t)" + input + ", (float *)(uintptr_t)" + dest + ", " + int_to_str(outer) + ", " + alen + ", " + int_to_str(inner) + ");\n"))
+    cc_line(&mut cc, &"  extern void sal_reduce_strided_f32(const float *, float *, int64_t, int64_t, int64_t);\n")
+    cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(" + int_to_str(outer * inner) + ");\n"))
+    cc_line(&mut cc, &("  sal_reduce_strided_f32((const float *)(uintptr_t)" + input + ", (float *)(uintptr_t)" + dest + ", " + int_to_str(outer) + ", " + alen + ", " + int_to_str(inner) + ");\n"))
 
 fn sal_tn_len_text(input: &String) -> String ! alloc
     "sal_tn_len(" + input + ")"
@@ -290,136 +291,150 @@ fn cir_is_list_glue_call(fname: &String) -> Int ! alloc
     else
         0
 
-fn cir_list_glue_call(cc: Int, fname: &String, args: Int) -> Int ! alloc
+fn cir_list_glue_call(cc: &mut Cc, fname: &String, args: Int) -> Int ! alloc
     ops = List.new[String]()
-    ops.push(cir_op(cc, vec_get(args, 0)))
+    ops.push(cir_op(&mut cc, vec_get(args, 0)))
     cast = if str_eq(fname, "sal_list_set_clone") == 1
         "(int64_t (*)(int64_t))"
     else
         "(void (*)(int64_t))"
-    ops.push(cast + cir_glue_symbol(cc, &str_from_int(vec_get(args, 1))))
-    cc_line(cc, &("  " + cir_rt(cc, fname, &ops) + ";\n"))
+    ops.push(cast + cir_glue_symbol(&mut cc, &str_from_int(vec_get(args, 1))))
+    _r = cir_rt(&mut cc, fname, &ops)
+    cc_line(&mut cc, &("  " + _r + ";\n"))
 
-fn cir_enum_struct_glue_call(cc: Int, fname: &String, args: Int) -> Int ! alloc
+fn cir_enum_struct_glue_call(cc: &mut Cc, fname: &String, args: Int) -> Int ! alloc
     ops = List.new[String]()
-    ops.push(cir_op(cc, vec_get(args, 0)))
-    ops.push(cir_op(cc, vec_get(args, 1)))
-    ops.push("(int64_t (*)(int64_t))" + cir_glue_symbol(cc, &str_from_int(vec_get(args, 2))))
-    ops.push("(int64_t (*)(int64_t))" + cir_glue_symbol(cc, &str_from_int(vec_get(args, 3))))
-    cc_line(cc, &("  " + cir_rt(cc, fname, &ops) + ";\n"))
+    ops.push(cir_op(&mut cc, vec_get(args, 0)))
+    ops.push(cir_op(&mut cc, vec_get(args, 1)))
+    ops.push("(int64_t (*)(int64_t))" + cir_glue_symbol(&mut cc, &str_from_int(vec_get(args, 2))))
+    ops.push("(int64_t (*)(int64_t))" + cir_glue_symbol(&mut cc, &str_from_int(vec_get(args, 3))))
+    _r = cir_rt(&mut cc, fname, &ops)
+    cc_line(&mut cc, &("  " + _r + ";\n"))
 
 # A glue symbol (`drop.<T>`, `drop.elem.<T>`, `clone.<T>`, `sal_list_free_elem`) as C: declared
 # with its asm label, so the reference resolves to the definition emitted later.
-fn cir_glue_symbol(cc: Int, name: &String) -> String ! alloc
-    cir_decl(cc, name)
+fn cir_glue_symbol(cc: &mut Cc, name: &String) -> String ! alloc
+    cir_decl(&mut cc, name)
     "R_" + cir_cname(name)
 
-fn cir_call_free(cc: Int, fname: &String, ops: &List[String]) -> Int ! alloc
-    cc_line(cc, &("  " + cir_call_expr(cc, fname, ops) + ";\n"))
+fn cir_call_free(cc: &mut Cc, fname: &String, ops: &List[String]) -> Int ! alloc
+    _r = cir_call_expr(&mut cc, fname, ops)
+    cc_line(&mut cc, &("  " + _r + ";\n"))
 
-fn cir_call_expr(cc: Int, fname: &String, ops: &List[String]) -> String ! alloc
-    if names_has(vec_get(cc, 1), fname.to_int(), 0, vec_len(vec_get(cc, 1))) == 1
+fn cir_call_expr(cc: &mut Cc, fname: &String, ops: &List[String]) -> String ! alloc
+    if names_has(cc.user, fname.to_int(), 0, vec_len(cc.user)) == 1
         acc = mangled(fname) + "("
         join_commas(ops, 0, ops.len(), acc) + ")"
     else
-        cir_rt(cc, fname, ops)
+        cir_rt(&mut cc, fname, ops)
 
 fn cir_arg(ops: &List[String], i: Int) -> String ! alloc
     arg_at(ops, i)
 
-fn cir_call_dest(cc: Int, dest: Int, fname: &String, args: Int, ops: &List[String]) -> Int ! alloc
+fn cir_call_dest(cc: &mut Cc, dest: Int, fname: &String, args: Int, ops: &List[String]) -> Int ! alloc
     str_from_int(dest)
-    if names_has(vec_get(cc, 1), fname.to_int(), 0, vec_len(vec_get(cc, 1))) == 1
-        cir_set(cc, dest, &cir_call_expr(cc, fname, ops))
-        _b = map_put(vec_get(cc, 5), dest, 0)
+    if names_has(cc.user, fname.to_int(), 0, vec_len(cc.user)) == 1
+        _r = cir_call_expr(&mut cc, fname, ops)
+        cir_set(&mut cc, dest, &_r)
+        _b = map_put(cc.strs, dest, 0)
         0
     elsif fname.eq("sal_matmul_f32") == 1
-        cir_matmul(cc, dest, ops)
+        cir_matmul(&mut cc, dest, ops)
     elsif fname.eq("sal_rope") == 1
         argv = List.new[String]()
         argv.push(cir_arg(ops, 0))
         argv.push(cir_arg(ops, 1))
         argv.push(cir_arg(ops, 2))
         argv.push(cir_arg(ops, 3))
-        _b = cc_line(cc, &("  " + cir_rt(cc, &"sal_rope_f32", &argv) + ";\n"))
-        cir_set(cc, dest, &cir_arg(ops, 0))
+        _r = cir_rt(&mut cc, &"sal_rope_f32", &argv)
+        _b = cc_line(&mut cc, &("  " + _r + ";\n"))
+        cir_set(&mut cc, dest, &cir_arg(ops, 0))
     else
-        cir_call_dest2(cc, dest, fname, args, ops)
+        cir_call_dest2(&mut cc, dest, fname, args, ops)
 
-fn cir_call_dest2(cc: Int, dest: Int, fname: &String, args: Int, ops: &List[String]) -> Int ! alloc
+fn cir_call_dest2(cc: &mut Cc, dest: Int, fname: &String, args: Int, ops: &List[String]) -> Int ! alloc
     d = str_from_int(dest)
     if fname.eq("sal_silu") == 1
         n = "sal_tn_len(" + cir_arg(ops, 0) + ")"
-        _a = cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
+        _a = cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
         vv = cir_vec3(&d, &cir_arg(ops, 0), &n)
-        _b = cc_line(cc, &("  " + cir_call_expr(cc, &"sal_silu_f32", &vv) + ";\n"))
+        _r = cir_call_expr(&mut cc, &"sal_silu_f32", &vv)
+        _b = cc_line(&mut cc, &("  " + _r + ";\n"))
         0
     elsif fname.eq("sal_relu") == 1
         n = "sal_tn_len(" + cir_arg(ops, 0) + ")"
-        _a = cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
+        _a = cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
         vv = cir_vec3(&d, &cir_arg(ops, 0), &n)
-        _b = cc_line(cc, &("  " + cir_call_expr(cc, &"sal_relu_f32", &vv) + ";\n"))
+        _r = cir_call_expr(&mut cc, &"sal_relu_f32", &vv)
+        _b = cc_line(&mut cc, &("  " + _r + ";\n"))
         0
     elsif fname.eq("sal_rms_norm") == 1
         # The epsilon is the bootstrap's literal (1e-5), passed as a double.
         n = "sal_tn_len(" + cir_arg(ops, 0) + ")"
-        _a = cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
-        _b = cc_line(cc, &"  extern void sal_rms_norm_f32(float *, const float *, const float *, int64_t, double);\n")
-        _c = cc_line(cc, &("  sal_rms_norm_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + cir_arg(ops, 0) + ", (const float *)(uintptr_t)" + cir_arg(ops, 1) + ", " + n + ", 1e-5);\n"))
+        _a = cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
+        _b = cc_line(&mut cc, &"  extern void sal_rms_norm_f32(float *, const float *, const float *, int64_t, double);\n")
+        _c = cc_line(&mut cc, &("  sal_rms_norm_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + cir_arg(ops, 0) + ", (const float *)(uintptr_t)" + cir_arg(ops, 1) + ", " + n + ", 1e-5);\n"))
         0
     elsif fname.eq("sal_transpose_f32") == 1
         n = "(" + cir_arg(ops, 1) + " * " + cir_arg(ops, 2) + ")"
-        _a = cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
+        _a = cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
         v4 = cir_vec3(&d, &cir_arg(ops, 0), &cir_arg(ops, 1))
         v4.push(cir_arg(ops, 2))
-        _b = cc_line(cc, &("  " + cir_call_expr(cc, &"sal_transpose_f32", &v4) + ";\n"))
+        _r = cir_call_expr(&mut cc, &"sal_transpose_f32", &v4)
+        _b = cc_line(&mut cc, &("  " + _r + ";\n"))
         0
     elsif fname.eq("sal_softmax") == 1
         n = "sal_tn_len(" + cir_arg(ops, 0) + ")"
         vv = cir_vec2(&cir_arg(ops, 0), &n)
-        _a = cc_line(cc, &("  " + cir_call_expr(cc, &"sal_softmax_f32", &vv) + ";\n"))
-        cir_set(cc, dest, &cir_arg(ops, 0))
+        _r = cir_call_expr(&mut cc, &"sal_softmax_f32", &vv)
+        _a = cc_line(&mut cc, &("  " + _r + ";\n"))
+        cir_set(&mut cc, dest, &cir_arg(ops, 0))
     elsif fname.eq("sal_argmax") == 1
         vv = cir_vec2(&cir_arg(ops, 0), &cir_arg(ops, 1))
-        cir_set(cc, dest, &cir_call_expr(cc, &"sal_argmax_axis_f32", &vv))
+        _r = cir_call_expr(&mut cc, &"sal_argmax_axis_f32", &vv)
+        cir_set(&mut cc, dest, &_r)
     elsif fname.eq("sal_tensor_elems") == 1
         # A tensor of the C path keeps its element count in its header.
-        cir_set(cc, dest, &sal_tn_len_text(&cir_arg(ops, 0)))
+        cir_set(&mut cc, dest, &sal_tn_len_text(&cir_arg(ops, 0)))
     elsif fname.eq("sal_attention_f32") == 1
-        cir_attention(cc, dest, ops)
+        cir_attention(&mut cc, dest, ops)
     elsif fname.eq("sal_load") == 1
         vv = cir_vec2(&cir_arg(ops, 0), &"(int64_t)&__n")
-        _a = cc_line(cc, &("  { int64_t __n = 0; int64_t __b = " + cir_rt(cc, &"sal_load_f32_checked", &vv) + "; " + d + " = (int64_t)(uintptr_t)sal_tn_from(__b, __n); }\n"))
+        _r = cir_rt(&mut cc, &"sal_load_f32_checked", &vv)
+        _a = cc_line(&mut cc, &("  { int64_t __n = 0; int64_t __b = " + _r + "; " + d + " = (int64_t)(uintptr_t)sal_tn_from(__b, __n); }\n"))
         0
     elsif cir_is_stub(fname) == 1
-        cir_set(cc, dest, &"0")
+        cir_set(&mut cc, dest, &"0")
     elsif fname.eq("sal_tensor_free") == 1
         # A tensor handle points past the 16-byte header `sal_tn_alloc` puts before the data.
         h = cir_arg(ops, 0)
-        cir_set(cc, dest, &("(" + h + " ? " + cir_rtc(cc, &"sal_tensor_free", &("(" + h + ") - 16")) + " : 0)"))
+        _r = cir_rtc(&mut cc, &"sal_tensor_free", &("(" + h + ") - 16"))
+        cir_set(&mut cc, dest, &("(" + h + " ? " + _r + " : 0)"))
     elsif fname.eq("sal_print") == 1
-        cir_print(cc, dest, args, ops)
+        cir_print(&mut cc, dest, args, ops)
     elsif fname.eq("sal_syscall") == 1
         vv = cir_pad7(ops)
-        cir_set(cc, dest, &cir_rt(cc, &"sal_os_syscall", &vv))
+        _r = cir_rt(&mut cc, &"sal_os_syscall", &vv)
+        cir_set(&mut cc, dest, &_r)
     elsif fname.eq("sal_bytes_get_u8") == 1
-        cir_set(cc, dest, &emit_c_bytes_get(ops, 1))
+        cir_set(&mut cc, dest, &emit_c_bytes_get(ops, 1))
     elsif fname.eq("sal_bytes_get_u16") == 1
-        cir_set(cc, dest, &emit_c_bytes_get(ops, 2))
+        cir_set(&mut cc, dest, &emit_c_bytes_get(ops, 2))
     elsif fname.eq("sal_bytes_get_u32") == 1
-        cir_set(cc, dest, &emit_c_bytes_get(ops, 4))
+        cir_set(&mut cc, dest, &emit_c_bytes_get(ops, 4))
     elsif fname.eq("sal_bytes_get_i64") == 1
-        cir_set(cc, dest, &emit_c_bytes_get(ops, 8))
+        cir_set(&mut cc, dest, &emit_c_bytes_get(ops, 8))
     elsif fname.eq("sal_bytes_set_u8") == 1
-        cir_set(cc, dest, &emit_c_bytes_set(ops, 1))
+        cir_set(&mut cc, dest, &emit_c_bytes_set(ops, 1))
     elsif fname.eq("sal_bytes_set_u16") == 1
-        cir_set(cc, dest, &emit_c_bytes_set(ops, 2))
+        cir_set(&mut cc, dest, &emit_c_bytes_set(ops, 2))
     elsif fname.eq("sal_bytes_set_u32") == 1
-        cir_set(cc, dest, &emit_c_bytes_set(ops, 4))
+        cir_set(&mut cc, dest, &emit_c_bytes_set(ops, 4))
     elsif fname.eq("sal_bytes_set_i64") == 1
-        cir_set(cc, dest, &emit_c_bytes_set(ops, 8))
+        cir_set(&mut cc, dest, &emit_c_bytes_set(ops, 8))
     else
-        cir_set(cc, dest, &("(int64_t)" + cir_rt(cc, fname, ops)))
+        _r = cir_rt(&mut cc, fname, ops)
+        cir_set(&mut cc, dest, &("(int64_t)" + _r))
 
 fn cir_vec2(a: &String, b: &String) -> List[String] ! alloc
     v = List.new[String]()
@@ -439,24 +454,26 @@ fn cir_pad7(ops: &List[String]) -> List[String] ! alloc
 
 # `print` as the bootstrap's backend: a literal or a known integer constant prints the integer,
 # any other value is a String.
-fn cir_print(cc: Int, dest: Int, args: Int, ops: &List[String]) -> Int ! alloc
+fn cir_print(cc: &mut Cc, dest: Int, args: Int, ops: &List[String]) -> Int ! alloc
     if vec_len(args) > 0
         a = vec_get(args, 0)
         s = str_from_int(a)
-        if cir_is_num(&s) == 1 || map_get(vec_get(cc, 11), a) == 1
-            cir_set(cc, dest, &("(int64_t)" + cir_rt(cc, &"sal_print_i64", ops)))
+        if cir_is_num(&s) == 1 || map_get(cc.fills, a) == 1
+            _r = cir_rt(&mut cc, &"sal_print_i64", ops)
+            cir_set(&mut cc, dest, &("(int64_t)" + _r))
         else
-            cir_set(cc, dest, &("(int64_t)" + cir_rt(cc, &"sal_print_str", ops)))
+            _r = cir_rt(&mut cc, &"sal_print_str", ops)
+            cir_set(&mut cc, dest, &("(int64_t)" + _r))
     else
-        cir_set(cc, dest, &"0")
+        cir_set(&mut cc, dest, &"0")
 
-fn cir_matmul(cc: Int, dest: Int, ops: &List[String]) -> Int ! alloc
+fn cir_matmul(cc: &mut Cc, dest: Int, ops: &List[String]) -> Int ! alloc
     d = str_from_int(dest)
     m = cir_arg(ops, 2)
     k = cir_arg(ops, 3)
     n = cir_arg(ops, 4)
-    cir_enter_place(cc, &cir_arg(ops, 0))
-    cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&("(" + m + ") * (" + n + ")")) + ";\n"))
+    cir_enter_place(&mut cc, &cir_arg(ops, 0))
+    cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&("(" + m + ") * (" + n + ")")) + ";\n"))
     argv = List.new[String]()
     argv.push(cir_arg(ops, 0))
     argv.push(cir_arg(ops, 1))
@@ -464,19 +481,20 @@ fn cir_matmul(cc: Int, dest: Int, ops: &List[String]) -> Int ! alloc
     argv.push(m)
     argv.push(k)
     argv.push(n)
-    cc_line(cc, &("  " + cir_rt(cc, &"sal_matmul_f32", &argv) + ";\n"))
+    _r = cir_rt(&mut cc, &"sal_matmul_f32", &argv)
+    cc_line(&mut cc, &("  " + _r + ";\n"))
 
 # A matmul in an `on gpu` / `on tpu` region is a launch there (`sal_on_enter`, as the bootstrap
 # counts it); in a generic `on p` the place is the one its left operand records.
-fn cir_enter_place(cc: Int, lhs: &String) -> Int ! alloc
-    rp = cir_matmul_place(&str_from_int(vec_get(cc, 13)), lhs)
+fn cir_enter_place(cc: &mut Cc, lhs: &String) -> Int ! alloc
+    rp = cir_matmul_place(&cc.places, lhs)
     code = cir_place_code(&rp)
     if rp.len() == 0
         0
     elsif code > 0
-        cc_line(cc, &("  sal_on_enter(" + code.to_str() + ");\n"))
+        cc_line(&mut cc, &("  sal_on_enter(" + code.to_str() + ");\n"))
     else
-        cc_line(cc, &("  { int64_t __pl = (" + lhs + ") ? ((int64_t *)(uintptr_t)(" + lhs + "))[-1] : 0; if (__pl > 0) sal_on_enter(__pl); }\n"))
+        cc_line(&mut cc, &("  { int64_t __pl = (" + lhs + ") ? ((int64_t *)(uintptr_t)(" + lhs + "))[-1] : 0; if (__pl > 0) sal_on_enter(__pl); }\n"))
 
 # 1 gpu, 2 tpu, 0 any other place (the host, or a generic one only the runtime knows).
 fn cir_place_code(p: &String) -> Int ! alloc
@@ -521,7 +539,7 @@ fn cir_find_text(s: &String, key: &String, i: Int) -> Int ! alloc
 
 # The `?` extents of the tensor parameters (`x_d0`): the buffer's length over the product of its
 # other extents (the bootstrap reads the size of the block with `sal_place_size`).
-fn cir_dim_params(cc: Int, f: &TFn, dps: &List[String]) -> Int ! alloc
+fn cir_dim_params(cc: &mut Cc, f: &TFn, dps: &List[String]) -> Int ! alloc
     i = 0
     while i < dps.len()
         dp = dps.get(i).clone()
@@ -531,8 +549,8 @@ fn cir_dim_params(cc: Int, f: &TFn, dps: &List[String]) -> Int ! alloc
             axis = cir_parse_int(&dp.slice(cut + 2, dp.len()))
             div = cir_other_extents(&cir_param_ty(&f.params, &pname), axis)
             kept = dp.dup()
-            cir_add_local(cc, kept.to_int())
-            cc_line(cc, &("  " + dp + " = (" + pname + " ? sal_tn_len(" + pname + ") : 0) / " + div.to_str() + ";\n"))
+            cir_add_local(&mut cc, kept.to_int())
+            cc_line(&mut cc, &("  " + dp + " = (" + pname + " ? sal_tn_len(" + pname + ") : 0) / " + div.to_str() + ";\n"))
         i = i + 1
     0
 
@@ -589,10 +607,10 @@ fn cir_find_char(s: &String, c: Int, i: Int) -> Int ! alloc
     else
         cir_find_char(s, c, i + 1)
 
-fn cir_attention(cc: Int, dest: Int, ops: &List[String]) -> Int ! alloc
+fn cir_attention(cc: &mut Cc, dest: Int, ops: &List[String]) -> Int ! alloc
     d = str_from_int(dest)
     n = "(" + cir_arg(ops, 3) + ") * (" + cir_arg(ops, 4) + ") * (" + cir_arg(ops, 6) + ")"
-    cc_line(cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
+    cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
     argv = List.new[String]()
     argv.push(d.clone())
     argv.push(cir_arg(ops, 0))
@@ -604,25 +622,26 @@ fn cir_attention(cc: Int, dest: Int, ops: &List[String]) -> Int ! alloc
     argv.push(cir_arg(ops, 6))
     argv.push(cir_arg(ops, 7))
     guard = "(" + cir_arg(ops, 0) + ") && (" + cir_arg(ops, 1) + ") && (" + cir_arg(ops, 2) + ")"
-    cc_line(cc, &("  if (" + guard + ") " + cir_rt(cc, &"sal_attention_f32", &argv) + ";\n"))
+    _r = cir_rt(&mut cc, &"sal_attention_f32", &argv)
+    cc_line(&mut cc, &("  if (" + guard + ") " + _r + ";\n"))
 
-fn cir_tbin(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_tbin(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     dest = ih(&inst.dest)
     op = inst.s1.clone()
     d = inst.dest.clone()
-    len = cir_op(cc, ih(&inst.s5))
-    left = cir_op(cc, ih(&inst.s3))
-    right = cir_op(cc, ih(&inst.s4))
+    len = cir_op(&mut cc, ih(&inst.s5))
+    left = cir_op(&mut cc, ih(&inst.s3))
+    right = cir_op(&mut cc, ih(&inst.s4))
     scalar = inst.n2
     sval = "0"
     rarg = right
     if scalar == 1
-        sval = cir_float_text(cc, ih(&inst.s4))
+        sval = cir_float_text(&mut cc, ih(&inst.s4))
         rarg = "0"
     code = cir_tbin_code(&op)
     is_cmp = cir_tbin_is_cmp(&op)
     elem_sz = select_str(is_cmp, "1", "4")
-    cc_line(cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc_bytes(" + len + ", " + elem_sz + ");\n"))
+    cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc_bytes(" + len + ", " + elem_sz + ");\n"))
     argv = List.new[String]()
     argv.push(int_to_str(code))
     argv.push(d.dup())
@@ -632,29 +651,30 @@ fn cir_tbin(cc: Int, inst: &Inst) -> Int ! alloc
     argv.push(int_to_str(scalar))
     argv.push(sval)
     fn_name = select_str(is_cmp, "sal_tensor_cmp_f32", "sal_tensor_bin_f32")
-    cc_line(cc, &("  " + cir_rt_dbl(cc, &fn_name, &argv) + ";\n"))
+    _t = cir_rt_dbl(&mut cc, &fn_name, &argv)
+    cc_line(&mut cc, &("  " + _t + ";\n"))
 
 # The scalar operand is a double; it goes through a typed prototype.
-fn cir_rt_dbl(cc: Int, name: &String, ops: &List[String]) -> String ! alloc
-    cc_line(cc, &("  extern void R_" + cir_cname(name) + "(int, void *, void *, void *, int64_t, int, double) __asm__(\"" + name + "\");\n"))
+fn cir_rt_dbl(cc: &mut Cc, name: &String, ops: &List[String]) -> String ! alloc
+    cc_line(&mut cc, &("  extern void R_" + cir_cname(name) + "(int, void *, void *, void *, int64_t, int, double) __asm__(\"" + name + "\");\n"))
     "R_" + cir_cname(name) + "((int)" + arg_at(ops, 0) + ", (void *)(uintptr_t)" + arg_at(ops, 1) + ", (void *)(uintptr_t)" + arg_at(ops, 2) + ", (void *)(uintptr_t)" + arg_at(ops, 3) + ", " + arg_at(ops, 4) + ", " + arg_at(ops, 5) + ", " + arg_at(ops, 6) + ")"
 
-fn cir_float_text(cc: Int, a: Int) -> String ! alloc
-    t = map_get(vec_get(cc, 4), a)
+fn cir_float_text(cc: &mut Cc, a: Int) -> String ! alloc
+    t = map_get(cc.floats, a)
     if t != 0
         str_from_int(t)
     else
-        c = map_get(vec_get(cc, 3), a)
+        c = map_get(cc.consts, a)
         int_to_str(c)
 
 # `neg` over a tensor: the runtime kernel writes a fresh buffer of `len` floats.
-fn cir_tun(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_tun(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     d = inst.dest.clone()
-    input = cir_op(cc, ih(&inst.s3))
-    len = cir_op(cc, ih(&inst.s5))
-    cc_line(cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc(" + len + ");\n"))
-    cc_line(cc, &"  extern void sal_tensor_neg_f32(float *, const float *, int64_t);\n")
-    cc_line(cc, &("  sal_tensor_neg_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + input + ", " + len + ");\n"))
+    input = cir_op(&mut cc, ih(&inst.s3))
+    len = cir_op(&mut cc, ih(&inst.s5))
+    cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc(" + len + ");\n"))
+    cc_line(&mut cc, &"  extern void sal_tensor_neg_f32(float *, const float *, int64_t);\n")
+    cc_line(&mut cc, &("  sal_tensor_neg_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + input + ", " + len + ");\n"))
 
 fn cir_tbin_code(op: &String) -> Int ! alloc
     match op
@@ -676,137 +696,148 @@ fn cir_tbin_is_cmp(op: &String) -> Int ! alloc
     else
         0
 
-fn cir_insts(cc: Int, insts: &List[Inst], i: Int, n: Int) -> Int ! alloc
+fn cir_insts(cc: &mut Cc, insts: &List[Inst], i: Int, n: Int) -> Int ! alloc
     idx = i
     while idx < n
-        cir_inst(cc, &insts.get(idx))
+        cir_inst(&mut cc, &insts.get(idx))
         idx = idx + 1
     0
 
-fn cir_inst(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_inst(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     k = inst.kind
     dest = ih(&inst.dest)
     if k == II_CI()
-        _m = map_put(vec_get(cc, 3), dest, inst.n1)
-        _k = map_put(vec_get(cc, 11), dest, 1)
-        cir_set(cc, dest, &inst.n1.to_str())
+        _m = map_put(cc.consts, dest, inst.n1)
+        _k = map_put(cc.fills, dest, 1)
+        cir_set(&mut cc, dest, &inst.n1.to_str())
     elsif k == II_CS()
-        _m = map_put(vec_get(cc, 5), dest, 1)
-        cir_set(cc, dest, &cir_lit(cc, &inst.s1))
+        _m = map_put(cc.strs, dest, 1)
+        _t = cir_lit(&mut cc, &inst.s1)
+        cir_set(&mut cc, dest, &_t)
     elsif k == II_CSYM
         # `:nombre` (subplan 19): the bytes of its weak global, declared by `cir_commit_lits`.
-        vec_push(vec_get(cc, 14), inst.s1.dup().to_int())
-        cir_set(cc, dest, &("((int64_t)(uintptr_t)" + sym_cname(&inst.s1) + ".b)"))
+        cc.syms.push(inst.s1.dup())
+        cir_set(&mut cc, dest, &("((int64_t)(uintptr_t)" + sym_cname(&inst.s1) + ".b)"))
     elsif k == II_CF()
-        _m = map_put(vec_get(cc, 4), dest, inst.s1.dup().to_int())
-        cir_set(cc, dest, &("(int64_t)" + inst.n1.to_str() + "LL"))
+        _m = map_put(cc.floats, dest, inst.s1.dup().to_int())
+        cir_set(&mut cc, dest, &("(int64_t)" + inst.n1.to_str() + "LL"))
     elsif k == II_BIN()
-        cir_binary(cc, dest, &inst.s1, &cir_op(cc, ih(&inst.s2)), &cir_op(cc, ih(&inst.s3)))
+        _a = cir_op(&mut cc, ih(&inst.s2))
+        _b = cir_op(&mut cc, ih(&inst.s3))
+        cir_binary(&mut cc, dest, &inst.s1, &_a, &_b)
     elsif k == II_CALL()
-        cir_call(cc, inst)
+        cir_call(&mut cc, inst)
     elsif k == II_TBIN()
-        cir_tbin(cc, inst)
+        cir_tbin(&mut cc, inst)
     elsif k == II_TUN()
-        cir_tun(cc, inst)
+        cir_tun(&mut cc, inst)
     elsif k == II_REBIND()
-        cir_set(cc, dest, &cir_op(cc, ih(&inst.s1)))
+        _t = cir_op(&mut cc, ih(&inst.s1))
+        cir_set(&mut cc, dest, &_t)
     elsif k == II_PLACE()
         # The copy records its place in the free word of the header (`[-1]`): a generic `on p`
         # reads it to know where it runs.
-        copy = "(int64_t)(uintptr_t)sal_tn_copy(" + cir_op(cc, ih(&inst.s1)) + ")"
+        copy = "(int64_t)(uintptr_t)sal_tn_copy(" + cir_op(&mut cc, ih(&inst.s1)) + ")"
         pl = cir_place_code(&inst.s2).to_str()
-        cir_set(cc, dest, &("({ int64_t __t = " + copy + "; if (__t) ((int64_t *)(uintptr_t)__t)[-1] = " + pl + "; __t; })"))
+        cir_set(&mut cc, dest, &("({ int64_t __t = " + copy + "; if (__t) ((int64_t *)(uintptr_t)__t)[-1] = " + pl + "; __t; })"))
     elsif k == II_DROP()
         0
     elsif k == II_RET()
-        cir_ret(cc, ih(&inst.s1))
+        cir_ret(&mut cc, ih(&inst.s1))
     elsif k == II_IF()
-        cir_if(cc, inst)
+        cir_if(&mut cc, inst)
     elsif k == II_WHILE()
-        cir_while(cc, inst)
+        cir_while(&mut cc, inst)
     elsif k == II_AGG()
-        cir_agg(cc, inst)
+        cir_agg(&mut cc, inst)
     elsif k == II_EXTRACT()
-        cir_set(cc, dest, &("((int64_t *)(uintptr_t)(" + cir_op(cc, ih(&inst.s1)) + "))[" + inst.n1.to_str() + "]"))
+        _t = cir_op(&mut cc, ih(&inst.s1))
+        cir_set(&mut cc, dest, &("((int64_t *)(uintptr_t)(" + _t + "))[" + inst.n1.to_str() + "]"))
     elsif k == II_EMAKE()
-        cir_emake(cc, dest, inst)
+        cir_emake(&mut cc, dest, inst)
     elsif k == II_EFIELD()
-        cir_set(cc, dest, &cir_rtc(cc, &"sal_enum_field", &(cir_op(cc, ih(&inst.s1)) + ", " + inst.n1.to_str())))
+        _t = cir_op(&mut cc, ih(&inst.s1))
+        _r = cir_rtc(&mut cc, &"sal_enum_field", &(_t + ", " + inst.n1.to_str()))
+        cir_set(&mut cc, dest, &_r)
     elsif k == II_ETAG()
-        cir_set(cc, dest, &cir_rtc(cc, &"sal_enum_tag", &cir_op(cc, ih(&inst.s1))))
+        _t = cir_op(&mut cc, ih(&inst.s1))
+        _r = cir_rtc(&mut cc, &"sal_enum_tag", &_t)
+        cir_set(&mut cc, dest, &_r)
     elsif k == II_SWITCH()
-        cir_switch(cc, dest, inst)
+        cir_switch(&mut cc, dest, inst)
     elsif k == II_ANYBOX()
-        cir_anybox(cc, dest, inst)
+        cir_anybox(&mut cc, dest, inst)
     elsif k == II_ANYCALL()
-        cir_anycall(cc, dest, inst)
+        cir_anycall(&mut cc, dest, inst)
     else
         0
 
-fn cir_anybox(cc: Int, dest: Int, inst: &Inst) -> Int ! alloc
+fn cir_anybox(cc: &mut Cc, dest: Int, inst: &Inst) -> Int ! alloc
     vt = "(int64_t)(uintptr_t)" + inst.s1
-    pl = cir_op(cc, ih(&inst.s2))
+    pl = cir_op(&mut cc, ih(&inst.s2))
     expr = "sal_any_box(" + vt + ", " + inst.n1.to_str() + ", " + pl + ")"
-    cir_set(cc, dest, &expr)
+    cir_set(&mut cc, dest, &expr)
 
-fn cir_anycall(cc: Int, dest: Int, inst: &Inst) -> Int ! alloc
-    recv = cir_op(cc, ih(&inst.s1))
+fn cir_anycall(cc: &mut Cc, dest: Int, inst: &Inst) -> Int ! alloc
+    recv = cir_op(&mut cc, ih(&inst.s1))
     argc = inst.strs.len()
     args = ih_vec(&inst.strs, 0, argc, vec_new())
     ops = List.new[String]()
-    cir_ops(cc, args, 0, vec_len(args), &mut ops)
+    cir_ops(&mut cc, args, 0, vec_len(args), &mut ops)
     a0 = cir_arg(&ops, 0)
     a1 = cir_arg(&ops, 1)
     a2 = cir_arg(&ops, 2)
     a3 = cir_arg(&ops, 3)
     expr = "sal_any_call(" + recv + ", " + inst.n1.to_str() + ", " + argc.to_str() + ", " + a0 + ", " + a1 + ", " + a2 + ", " + a3 + ")"
     if dest == 0
-        cc_line(cc, &("  " + expr + ";\n"))
+        cc_line(&mut cc, &("  " + expr + ";\n"))
     else
-        cir_set(cc, dest, &expr)
+        cir_set(&mut cc, dest, &expr)
 
-fn cir_agg(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_agg(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     fields = ih_vec(&inst.strs, 0, inst.strs.len(), vec_new())
     ops = List.new[String]()
-    cir_ops(cc, fields, 0, vec_len(fields), &mut ops)
-    cir_set(cc, ih(&inst.dest), &emit_c_struct_ctor(&ops))
+    cir_ops(&mut cc, fields, 0, vec_len(fields), &mut ops)
+    cir_set(&mut cc, ih(&inst.dest), &emit_c_struct_ctor(&ops))
 
-fn cir_ret(cc: Int, v: Int) -> Int ! alloc
-    val = cir_op(cc, v)
-    if vec_get(cc, 10) == 1
-        cc_line(cc, &("  return (int)(" + val + ");\n"))
+fn cir_ret(cc: &mut Cc, v: Int) -> Int ! alloc
+    val = cir_op(&mut cc, v)
+    if cc.is_main == 1
+        cc_line(&mut cc, &("  return (int)(" + val + ");\n"))
     else
-        cc_line(cc, &("  return " + val + ";\n"))
+        cc_line(&mut cc, &("  return " + val + ";\n"))
 
-fn cir_if(cc: Int, inst: &Inst) -> Int ! alloc
+fn cir_if(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     dest = ih(&inst.dest)
-    cc_line(cc, &("  if (" + cir_op(cc, ih(&inst.s1)) + ") {\n"))
-    cir_insts(cc, &inst.b1, 0, inst.b1.len())
-    cir_if_assign(cc, dest, ih(&inst.s2))
-    cir_carry_assign(cc, &inst.rows, 0, 1)
-    cc_line(cc, &"  } else {\n")
-    cir_insts(cc, &inst.b2, 0, inst.b2.len())
-    cir_if_assign(cc, dest, ih(&inst.s3))
-    cir_carry_assign(cc, &inst.rows, 0, 2)
-    cc_line(cc, &"  }\n")
+    _t = cir_op(&mut cc, ih(&inst.s1))
+    cc_line(&mut cc, &("  if (" + _t + ") {\n"))
+    cir_insts(&mut cc, &inst.b1, 0, inst.b1.len())
+    cir_if_assign(&mut cc, dest, ih(&inst.s2))
+    cir_carry_assign(&mut cc, &inst.rows, 0, 1)
+    cc_line(&mut cc, &"  } else {\n")
+    cir_insts(&mut cc, &inst.b2, 0, inst.b2.len())
+    cir_if_assign(&mut cc, dest, ih(&inst.s3))
+    cir_carry_assign(&mut cc, &inst.rows, 0, 2)
+    cc_line(&mut cc, &"  }\n")
 
-fn cir_if_assign(cc: Int, dest: Int, val: Int) -> Int ! alloc
+fn cir_if_assign(cc: &mut Cc, dest: Int, val: Int) -> Int ! alloc
     if dest == 0
         0
     elsif val == 0
         0
     else
-        cir_set(cc, dest, &cir_op(cc, val))
+        _t = cir_op(&mut cc, val)
+        cir_set(&mut cc, dest, &_t)
 
 # Carried values: `which` selects the then (1) or else (2) source slot. The rows are one
 # parallel copy, like the phis of src/llvm.rs: a row may read the dest of another
 # (`d = c` / `c = e0` in a loop), so every source is read before any dest is written.
-fn cir_carry_assign(cc: Int, carried: &List[Inst], i: Int, which: Int) -> Int ! alloc
+fn cir_carry_assign(cc: &mut Cc, carried: &List[Inst], i: Int, which: Int) -> Int ! alloc
     n = carried.len()
     if n - i < 2
-        cir_carry_rows(cc, carried, i, which)
+        cir_carry_rows(&mut cc, carried, i, which)
     else
-        cc_line(cc, &"  {\n")
+        cc_line(&mut cc, &"  {\n")
         idx = i
         while idx < n
             c = carried.get(idx)
@@ -814,54 +845,58 @@ fn cir_carry_assign(cc: Int, carried: &List[Inst], i: Int, which: Int) -> Int ! 
                 ih(&c.s1)
             else
                 ih(&c.s2)
-            cc_line(cc, &("  int64_t pc" + idx.to_str() + " = " + cir_op(cc, src) + ";\n"))
+            _t = cir_op(&mut cc, src)
+            cc_line(&mut cc, &("  int64_t pc" + idx.to_str() + " = " + _t + ";\n"))
             idx = idx + 1
         idx = i
         while idx < n
             c = carried.get(idx)
-            cir_set(cc, ih(&c.dest), &("pc" + idx.to_str()))
+            cir_set(&mut cc, ih(&c.dest), &("pc" + idx.to_str()))
             idx = idx + 1
-        cc_line(cc, &"  }\n")
+        cc_line(&mut cc, &"  }\n")
 
-fn cir_carry_rows(cc: Int, carried: &List[Inst], i: Int, which: Int) -> Int ! alloc
+fn cir_carry_rows(cc: &mut Cc, carried: &List[Inst], i: Int, which: Int) -> Int ! alloc
     idx = i
     n = carried.len()
     while idx < n
         c = carried.get(idx)
         if which == 1
-            cir_set(cc, ih(&c.dest), &cir_op(cc, ih(&c.s1)))
+            _t = cir_op(&mut cc, ih(&c.s1))
+            cir_set(&mut cc, ih(&c.dest), &_t)
         else
-            cir_set(cc, ih(&c.dest), &cir_op(cc, ih(&c.s2)))
+            _t = cir_op(&mut cc, ih(&c.s2))
+            cir_set(&mut cc, ih(&c.dest), &_t)
         idx = idx + 1
     0
 
-fn cir_while(cc: Int, inst: &Inst) -> Int ! alloc
-    cir_carry_assign(cc, &inst.rows, 0, 1)
-    cc_line(cc, &"  while (1) {\n")
-    cir_insts(cc, &inst.b1, 0, inst.b1.len())
-    cc_line(cc, &("  if (!(" + cir_op(cc, ih(&inst.s1)) + ")) break;\n"))
-    cir_insts(cc, &inst.b2, 0, inst.b2.len())
-    cir_carry_assign(cc, &inst.rows, 0, 2)
-    cc_line(cc, &"  }\n")
+fn cir_while(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    cir_carry_assign(&mut cc, &inst.rows, 0, 1)
+    cc_line(&mut cc, &"  while (1) {\n")
+    cir_insts(&mut cc, &inst.b1, 0, inst.b1.len())
+    _t = cir_op(&mut cc, ih(&inst.s1))
+    cc_line(&mut cc, &("  if (!(" + _t + ")) break;\n"))
+    cir_insts(&mut cc, &inst.b2, 0, inst.b2.len())
+    cir_carry_assign(&mut cc, &inst.rows, 0, 2)
+    cc_line(&mut cc, &"  }\n")
 
 # ---- locals ----
-fn cir_add_local(cc: Int, name: Int) -> Int ! alloc
+fn cir_add_local(cc: &mut Cc, name: Int) -> Int ! alloc
     if name == 0
         0
-    elsif names_has(vec_get(cc, 2), name, 0, vec_len(vec_get(cc, 2))) == 1
+    elsif names_has(cc.locals, name, 0, vec_len(cc.locals)) == 1
         0
     else
-        vec_push(vec_get(cc, 2), name)
+        vec_push(cc.locals, name)
 
 # A call to the runtime function `name` with the already rendered argument text.
-fn cir_rtc(cc: Int, name: &String, args: &String) -> String ! alloc
-    cir_decl(cc, name)
+fn cir_rtc(cc: &mut Cc, name: &String, args: &String) -> String ! alloc
+    cir_decl(&mut cc, name)
     "(int64_t)R_" + cir_cname(name) + "(" + args + ")"
 
 # `EnumMake`: a payload-less first variant is 0, any other payload-less one its index + 1; a
 # variant with a payload is a block `[tag, fields…]` (`sal_enum_new`), the tag carrying the owned
 # mask in its high bits.
-fn cir_emake(cc: Int, dest: Int, inst: &Inst) -> Int ! alloc
+fn cir_emake(cc: &mut Cc, dest: Int, inst: &Inst) -> Int ! alloc
     n = inst.strs.len()
     base = if n == 0 && inst.n1 == 0
         0
@@ -869,90 +904,93 @@ fn cir_emake(cc: Int, dest: Int, inst: &Inst) -> Int ! alloc
         inst.n1 + 1
     tag = base + inst.n2 * 256
     if n == 0
-        cir_set(cc, dest, &tag.to_str())
+        cir_set(&mut cc, dest, &tag.to_str())
     else
-        cir_set(cc, dest, &cir_rtc(cc, &"sal_enum_new", &(tag.to_str() + ", " + n.to_str())))
-        cir_emake_fields(cc, dest, inst, 0, n)
+        _r = cir_rtc(&mut cc, &"sal_enum_new", &(tag.to_str() + ", " + n.to_str()))
+        cir_set(&mut cc, dest, &_r)
+        cir_emake_fields(&mut cc, dest, inst, 0, n)
 
-fn cir_emake_fields(cc: Int, dest: Int, inst: &Inst, i: Int, n: Int) -> Int ! alloc
+fn cir_emake_fields(cc: &mut Cc, dest: Int, inst: &Inst, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        args = str_from_int(dest) + ", " + i.to_str() + ", " + cir_op(cc, ih(&inst.strs.get(i)))
-        cc_line(cc, &("  " + cir_rtc(cc, &"sal_enum_set", &args) + ";\n"))
-        cir_emake_fields(cc, dest, inst, i + 1, n)
+        args = str_from_int(dest) + ", " + i.to_str() + ", " + cir_op(&mut cc, ih(&inst.strs.get(i)))
+        _r = cir_rtc(&mut cc, &"sal_enum_set", &args)
+        cc_line(&mut cc, &("  " + _r + ";\n"))
+        cir_emake_fields(&mut cc, dest, inst, i + 1, n)
 
 # `Switch`: the arms are `case <tag>:` blocks over `sal_enum_tag(scrut)`; the default is the
 # `_` arm. Each branch leaves its value in `dest`.
-fn cir_switch(cc: Int, dest: Int, inst: &Inst) -> Int ! alloc
-    tagc = cir_rtc(cc, &"sal_enum_tag", &cir_op(cc, ih(&inst.s1)))
-    cc_line(cc, &("  switch (" + tagc + ") {\n"))
-    cir_switch_arms(cc, dest, &inst.rows, 0, inst.rows.len())
-    cc_line(cc, &"  default: {\n")
-    cir_insts(cc, &inst.b1, 0, inst.b1.len())
-    cir_if_assign(cc, dest, ih(&inst.s2))
-    cc_line(cc, &"  break;\n  }\n  }\n")
+fn cir_switch(cc: &mut Cc, dest: Int, inst: &Inst) -> Int ! alloc
+    _t = cir_op(&mut cc, ih(&inst.s1))
+    tagc = cir_rtc(&mut cc, &"sal_enum_tag", &_t)
+    cc_line(&mut cc, &("  switch (" + tagc + ") {\n"))
+    cir_switch_arms(&mut cc, dest, &inst.rows, 0, inst.rows.len())
+    cc_line(&mut cc, &"  default: {\n")
+    cir_insts(&mut cc, &inst.b1, 0, inst.b1.len())
+    cir_if_assign(&mut cc, dest, ih(&inst.s2))
+    cc_line(&mut cc, &"  break;\n  }\n  }\n")
 
-fn cir_switch_arms(cc: Int, dest: Int, arms: &List[Inst], i: Int, n: Int) -> Int ! alloc
+fn cir_switch_arms(cc: &mut Cc, dest: Int, arms: &List[Inst], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         arm = arms.get(i)
-        cc_line(cc, &("  case " + arm.n1.to_str() + ": {\n"))
-        cir_insts(cc, &arm.b1, 0, arm.b1.len())
-        cir_if_assign(cc, dest, ih(&arm.s1))
-        cc_line(cc, &"  break;\n  }\n")
-        cir_switch_arms(cc, dest, arms, i + 1, n)
+        cc_line(&mut cc, &("  case " + arm.n1.to_str() + ": {\n"))
+        cir_insts(&mut cc, &arm.b1, 0, arm.b1.len())
+        cir_if_assign(&mut cc, dest, ih(&arm.s1))
+        cc_line(&mut cc, &"  break;\n  }\n")
+        cir_switch_arms(&mut cc, dest, arms, i + 1, n)
 
-fn cir_collect(cc: Int, insts: &List[Inst]) -> Int ! alloc
+fn cir_collect(cc: &mut Cc, insts: &List[Inst]) -> Int ! alloc
     idx = 0
     n = insts.len()
     while idx < n
         inst = insts.get(idx)
         k = inst.kind
         if k == II_IF()
-            cir_add_local(cc, ih(&inst.dest))
-            cir_collect(cc, &inst.b1)
-            cir_collect(cc, &inst.b2)
-            _d = cir_collect_carried(cc, &inst.rows)
+            cir_add_local(&mut cc, ih(&inst.dest))
+            cir_collect(&mut cc, &inst.b1)
+            cir_collect(&mut cc, &inst.b2)
+            _d = cir_collect_carried(&mut cc, &inst.rows)
         elsif k == II_WHILE()
-            cir_collect(cc, &inst.b1)
-            cir_collect(cc, &inst.b2)
-            _g = cir_collect_carried(cc, &inst.rows)
+            cir_collect(&mut cc, &inst.b1)
+            cir_collect(&mut cc, &inst.b2)
+            _g = cir_collect_carried(&mut cc, &inst.rows)
         elsif k == II_SWITCH()
-            cir_add_local(cc, ih(&inst.dest))
-            cir_collect(cc, &inst.b1)
-            cir_collect_arms(cc, &inst.rows, 0, inst.rows.len())
+            cir_add_local(&mut cc, ih(&inst.dest))
+            cir_collect(&mut cc, &inst.b1)
+            cir_collect_arms(&mut cc, &inst.rows, 0, inst.rows.len())
         elsif k == II_RET()
             _h = 0
         elsif k == II_DROP()
             _h = 0
         elsif k == II_CALL()
             if inst.n1 == 1
-                _i = cir_add_local(cc, ih(&inst.dest))
+                _i = cir_add_local(&mut cc, ih(&inst.dest))
         else
-            _j = cir_add_local(cc, ih(&inst.dest))
+            _j = cir_add_local(&mut cc, ih(&inst.dest))
         idx = idx + 1
     0
 
-fn cir_collect_arms(cc: Int, arms: &List[Inst], i: Int, n: Int) -> Int ! alloc
+fn cir_collect_arms(cc: &mut Cc, arms: &List[Inst], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _c = cir_collect(cc, &arms.get(i).b1)
-        cir_collect_arms(cc, arms, i + 1, n)
+        cir_collect(&mut cc, &arms.get(i).b1)
+        cir_collect_arms(&mut cc, arms, i + 1, n)
 
-fn cir_collect_carried(cc: Int, carried: &List[Inst]) -> Int ! alloc
+fn cir_collect_carried(cc: &mut Cc, carried: &List[Inst]) -> Int ! alloc
     idx = 0
     n = carried.len()
     while idx < n
         c = carried.get(idx)
-        cir_add_local(cc, ih(&c.dest))
+        cir_add_local(&mut cc, ih(&c.dest))
         idx = idx + 1
     0
 
-fn cir_decl_locals(cc: Int, params: Int, acc: String) -> String ! alloc
-    names = vec_get(cc, 2)
+fn cir_decl_locals(cc: &mut Cc, params: Int, acc: String) -> String ! alloc
+    names = cc.locals
     idx = 0
     n = vec_len(names)
     out = acc
@@ -972,18 +1010,18 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: 
         pnames = tparam_names(&f.params, 0, f.params.len(), vec_new())
         is_main = select_main(f, allow_main)
         cc = cc_new(pool, user, is_main)
-        cir_seed_params(cc, pnames, 0, vec_len(pnames))
+        cir_seed_params(&mut cc, pnames, 0, vec_len(pnames))
         rp = cir_region_places(&irf.regions)
-        vec_set(cc, 13, rp.to_int())
-        cir_dim_params(cc, f, &irf.dps)
-        cir_collect(cc, &irf.insts)
-        cir_collect_lits(cc, &irf.lits)
-        cir_literals(cc, &irf.lits, 0, irf.lits.len())
-        cir_insts(cc, &irf.insts, 0, irf.insts.len())
-        acc = cir_decl_locals(cc, pnames, header)
-        lines = vec_get(cc, 6)
-        acc = append_stmt_strings(acc, lines, 0, vec_len(lines))
-        cir_commit_lits(cc, pool)
+        cc.places = rp
+        cir_dim_params(&mut cc, f, &irf.dps)
+        cir_collect(&mut cc, &irf.insts)
+        cir_collect_lits(&mut cc, &irf.lits)
+        cir_literals(&mut cc, &irf.lits, 0, irf.lits.len())
+        cir_insts(&mut cc, &irf.insts, 0, irf.insts.len())
+        acc = cir_decl_locals(&mut cc, pnames, header)
+        nlines = cc.lines.len()
+        acc = append_stmt_strings_list(acc, &cc.lines, 0, nlines)
+        cir_commit_lits(&mut cc, pool)
         acc + "  return 0;\n}\n\n"
 
 # A glue function (`drop.<Struct>`, `drop.elem.<Struct>`) as C: one `v` parameter, symbol
@@ -991,19 +1029,19 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: 
 fn cir_glue(irf: &IrFn, user: Int, pool: &mut LitPool) -> String ! alloc
     c = "G_" + cir_cname(&irf.name)
     pnames = vec_new()
-    _p = vec_push(pnames, str_as_int(&"v"))
+    _p = vec_push(pnames, "v".to_int())
     cc = cc_new(pool, user, 0)
-    cir_seed_params(cc, pnames, 0, 1)
-    cir_collect(cc, &irf.insts)
-    cir_collect_lits(cc, &irf.lits)
-    cir_literals(cc, &irf.lits, 0, irf.lits.len())
-    cir_insts(cc, &irf.insts, 0, irf.insts.len())
+    cir_seed_params(&mut cc, pnames, 0, 1)
+    cir_collect(&mut cc, &irf.insts)
+    cir_collect_lits(&mut cc, &irf.lits)
+    cir_literals(&mut cc, &irf.lits, 0, irf.lits.len())
+    cir_insts(&mut cc, &irf.insts, 0, irf.insts.len())
     proto = "int64_t " + c + "(int64_t v) __asm__(\"" + irf.name + "\");\n"
     header = proto + "int64_t " + c + "(int64_t v) {\n"
-    acc = cir_decl_locals(cc, pnames, header)
-    lines = vec_get(cc, 6)
-    acc = append_stmt_strings(acc, lines, 0, vec_len(lines))
-    cir_commit_lits(cc, pool)
+    acc = cir_decl_locals(&mut cc, pnames, header)
+    nlines = cc.lines.len()
+    acc = append_stmt_strings_list(acc, &cc.lines, 0, nlines)
+    cir_commit_lits(&mut cc, pool)
     acc + "  return 0;\n}\n\n"
 
 fn select_main(f: &TFn, allow_main: Int) -> Int ! alloc
@@ -1012,10 +1050,10 @@ fn select_main(f: &TFn, allow_main: Int) -> Int ! alloc
     else
         0
 
-fn cir_seed_params(cc: Int, pnames: Int, i: Int, n: Int) -> Int ! alloc
+fn cir_seed_params(cc: &mut Cc, pnames: Int, i: Int, n: Int) -> Int ! alloc
     idx = i
     while idx < n
-        cir_add_local(cc, vec_get(pnames, idx))
+        cir_add_local(&mut cc, vec_get(pnames, idx))
         idx = idx + 1
     0
 
@@ -1088,30 +1126,30 @@ fn cir_tensor_call(f: &String) -> Int ! alloc
         "sal_attention_f32" => 1
         _ => 0
 
-fn cir_collect_lits(cc: Int, lits: &List[Lit]) -> Int ! alloc
+fn cir_collect_lits(cc: &mut Cc, lits: &List[Lit]) -> Int ! alloc
     idx = 0
     n = lits.len()
     while idx < n
         l = lits.get(idx)
-        cir_add_local(cc, ih(&l.name))
+        cir_add_local(&mut cc, ih(&l.name))
         idx = idx + 1
     0
 
 # Literal tensors are allocated up front, in source order.
-fn cir_literals(cc: Int, lits: &List[Lit], i: Int, n: Int) -> Int ! alloc
+fn cir_literals(cc: &mut Cc, lits: &List[Lit], i: Int, n: Int) -> Int ! alloc
     idx = i
     while idx < n
         lit = lits.get(idx)
         acc = "  " + lit.name + " = (int64_t)(uintptr_t)sal_tn_alloc(" + lit.data.len().to_str() + ");\n"
-        cc_line(cc, &acc)
-        cir_lit_cells(cc, &lit.name, &lit.data, 0, lit.data.len())
+        cc_line(&mut cc, &acc)
+        cir_lit_cells(&mut cc, &lit.name, &lit.data, 0, lit.data.len())
         idx = idx + 1
     0
 
-fn cir_lit_cells(cc: Int, name: &String, data: &List[String], i: Int, n: Int) -> Int ! alloc
+fn cir_lit_cells(cc: &mut Cc, name: &String, data: &List[String], i: Int, n: Int) -> Int ! alloc
     idx = i
     while idx < n
-        cc_line(cc, &("  ((float *)(uintptr_t)" + name + ")[" + idx.to_str() + "] = " + data.get(idx) + "f;\n"))
+        cc_line(&mut cc, &("  ((float *)(uintptr_t)" + name + ")[" + idx.to_str() + "] = " + data.get(idx) + "f;\n"))
         idx = idx + 1
     0
 
@@ -1125,12 +1163,13 @@ fn cir_is_stub(f: &String) -> Int ! alloc
         _ => 0
 
 # Integer ops are C operators; `f`-prefixed ops (Float) go through `sal_fop`.
-fn cir_binary(cc: Int, dest: Int, op: &String, l: &String, r: &String) -> Int ! alloc
+fn cir_binary(cc: &mut Cc, dest: Int, op: &String, l: &String, r: &String) -> Int ! alloc
     if op.eq("neg") == 1
-        cir_set(cc, dest, &("(0 - " + l + ")"))
+        cir_set(&mut cc, dest, &("(0 - " + l + ")"))
     elsif op.eq("not") == 1
-        cir_set(cc, dest, &cir_rtc(cc, &"sal_not", l))
+        _r = cir_rtc(&mut cc, &"sal_not", l)
+        cir_set(&mut cc, dest, &_r)
     elsif op.char(0) == 102
-        cir_set(cc, dest, &("sal_fop(" + float_op_code(&op.slice(1, op.len())).to_str() + ", " + l + ", " + r + ")"))
+        cir_set(&mut cc, dest, &("sal_fop(" + float_op_code(&op.slice(1, op.len())).to_str() + ", " + l + ", " + r + ")"))
     else
-        cir_set(cc, dest, &("(" + l + " " + cmap_op(op) + " " + r + ")"))
+        cir_set(&mut cc, dest, &("(" + l + " " + cmap_op(op) + " " + r + ")"))

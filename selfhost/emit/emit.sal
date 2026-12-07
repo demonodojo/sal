@@ -542,41 +542,38 @@ fn emit_vtables_impls(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], i
         else
             emit_vtables_impls(tp, all, enums, i + 1, acc)
 
-fn collect_assigns_block(b: &TBlock, names: Int) -> Int ! alloc
+fn collect_assigns_block(b: &TBlock, names: &mut List[String]) -> Int ! alloc
     _a = collect_assigns_stmts(&b.stmts, 0, list_len(&b.stmts), names)
     collect_assigns_expr(&b.tail, names)
 
-fn collect_assigns_stmts(stmts: &List[TStmt], i: Int, n: Int, names: Int) -> Int ! alloc
+fn collect_assigns_stmts(stmts: &List[TStmt], i: Int, n: Int, names: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
         st = list_get(stmts, i)
         if st.kind == 1
-            nm = str_as_int(&st.name)
-            if names_has(names, nm, 0, vec_len(names)) == 0
-                _p = vec_push(names, nm)
-            else
-                _p = 0
+            if names_has_list(names, &st.name) == 0
+                names.push(st.name.clone())
         else
             _p = 0
         _c = collect_assigns_expr(&st.expr, names)
         collect_assigns_stmts(stmts, i + 1, n, names)
 
-fn collect_assigns_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, arms: &List[TElsif], names: Int) -> Int ! alloc
+fn collect_assigns_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, arms: &List[TElsif], names: &mut List[String]) -> Int ! alloc
     _a = collect_assigns_expr(cond, names)
     _b = collect_assigns_block(then_b, names)
     _c = collect_assigns_arms(arms, 0, list_len(arms), names)
     collect_assigns_block(else_b, names)
 
-fn collect_assigns_while(cond: &Expr, body: &TBlock, names: Int) -> Int ! alloc
+fn collect_assigns_while(cond: &Expr, body: &TBlock, names: &mut List[String]) -> Int ! alloc
     _a = collect_assigns_expr(cond, names)
     collect_assigns_block(body, names)
 
-fn collect_assigns_bin(l: &Expr, r: &Expr, names: Int) -> Int ! alloc
+fn collect_assigns_bin(l: &Expr, r: &Expr, names: &mut List[String]) -> Int ! alloc
     _a = collect_assigns_expr(l, names)
     collect_assigns_expr(r, names)
 
-fn collect_assigns_match_arms(arms: &List[TArm], i: Int, n: Int, names: Int) -> Int ! alloc
+fn collect_assigns_match_arms(arms: &List[TArm], i: Int, n: Int, names: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -588,7 +585,7 @@ fn collect_assigns_match_arms(arms: &List[TArm], i: Int, n: Int, names: Int) -> 
             0
         collect_assigns_match_arms(arms, i + 1, n, names)
 
-fn collect_assigns_expr(e: &Expr, names: Int) -> Int ! alloc
+fn collect_assigns_expr(e: &Expr, names: &mut List[String]) -> Int ! alloc
     match e
         XBlock(body) => collect_assigns_block(&body, names)
         XIf(cond, then_b, else_b, has_else, elsifs) => collect_assigns_if(&cond, &then_b, &else_b, &elsifs, names)
@@ -606,7 +603,7 @@ fn collect_assigns_expr(e: &Expr, names: Int) -> Int ! alloc
         XField(base, _field) => collect_assigns_expr(&base, names)
         _ => 0
 
-fn collect_assigns_arms(arms: &List[TElsif], i: Int, n: Int, names: Int) -> Int ! alloc
+fn collect_assigns_arms(arms: &List[TElsif], i: Int, n: Int, names: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -615,23 +612,14 @@ fn collect_assigns_arms(arms: &List[TElsif], i: Int, n: Int, names: Int) -> Int 
         _b = collect_assigns_block(&arm.body, names)
         collect_assigns_arms(arms, i + 1, n, names)
 
-fn collect_assigns_args(args: &List[Expr], i: Int, n: Int, names: Int) -> Int ! alloc
+fn collect_assigns_args(args: &List[Expr], i: Int, n: Int, names: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
         _a = collect_assigns_expr(&list_get(args, i), names)
         collect_assigns_args(args, i + 1, n, names)
 
-fn emit_decl_names(names: Int, i: Int, n: Int, acc: String) -> String ! alloc
-    if i >= n
-        acc
-    else
-        acc = acc + "  int64_t "
-        acc = acc + str_from_int(vec_get(names, i))
-        acc = acc + " = 0;\n"
-        emit_decl_names(names, i + 1, n, acc)
-
-fn emit_c_expr(e: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_expr(e: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     match e
         XNone => "0"
         XInt(v) => int_to_str(v) + "LL"
@@ -652,7 +640,7 @@ fn emit_c_expr(e: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
         XUnary(op, inner) => emit_c_unary(&op, &inner, user, stmts, tc)
         _ => "0"
 
-fn emit_c_unary(op: &String, operand: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_unary(op: &String, operand: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     inner = emit_c_expr(operand, user, stmts, tc)
     if str_eq(op, "neg") == 1
         if tt_is_float(&texpr_type(&tc.env, operand)) == 1
@@ -680,7 +668,7 @@ fn c_str_chain_fname(into_acc: Int, n: Int) -> String ! alloc
 # A string `+` chain (SPEC «Expresiones»): each leaf goes to a temporary, left to right (C does
 # not order the arguments of a call), then one call builds the result and the owned temporaries
 # among the leaves are released.
-fn emit_c_str_add(left: &Expr, right: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_str_add(left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     acc = tc_acc(tc)
     tc_set_acc(tc, 0)
     leaves = tchain_leaves(&tc.env, left, right)
@@ -692,21 +680,21 @@ fn emit_c_str_add(left: &Expr, right: &Expr, user: Int, stmts: Int, tc: &mut Tc)
     else
         call = emit_c_builtin2(&c_str_chain_fname(into_acc, leaves.len()), &args, stmts)
         dt = tmp_fresh(tc)
-        vec_push(stmts, str_as_int(&("  int64_t " + dt + " = " + call + ";\n")))
+        stmts.push("  int64_t " + dt + " = " + call + ";\n")
         emit_c_free_chain_temps(&leaves, &args, into_acc, 0, leaves.len(), stmts, tc)
         dt
 
-fn emit_c_chain_leaves(leaves: &List[Expr], i: Int, n: Int, user: Int, stmts: Int, tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
+fn emit_c_chain_leaves(leaves: &List[Expr], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
         v = emit_c_expr(&leaves.get(i), user, stmts, tc)
         t = tmp_fresh(tc)
-        vec_push(stmts, str_as_int(&("  int64_t " + t + " = " + v + ";\n")))
+        stmts.push("  int64_t " + t + " = " + v + ";\n")
         out.push(t)
         emit_c_chain_leaves(leaves, i + 1, n, user, stmts, tc, out)
 
-fn emit_c_free_chain_temps(leaves: &List[Expr], args: &List[String], into_acc: Int, i: Int, n: Int, stmts: Int, tc: &Tc) -> Int ! alloc
+fn emit_c_free_chain_temps(leaves: &List[Expr], args: &List[String], into_acc: Int, i: Int, n: Int, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
     if i >= n
         0
     else
@@ -718,10 +706,10 @@ fn emit_c_free_chain_temps(leaves: &List[Expr], args: &List[String], into_acc: I
         else
             tadd_right_is_fresh_temp(&tc.env, &leaves.get(i))
         if fresh_leaf == 1
-            vec_push(stmts, str_as_int(&("  sal_free((void*)(uintptr_t)" + args.get(i).clone() + ");\n")))
+            stmts.push("  sal_free((void*)(uintptr_t)" + args.get(i).clone() + ");\n")
         emit_c_free_chain_temps(leaves, args, into_acc, i + 1, n, stmts, tc)
 
-fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     if str_eq(op, "and") + str_eq(op, "or") > 0
         emit_c_logic(op, l, r, user, stmts, tc)
     elsif tt_op_is_add(op) == 1
@@ -734,34 +722,27 @@ fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: Int, stmts: Int, tc: &mu
 
 # `&&` and `||` in C. If the right operand emits no statements, the C operator is enough. Otherwise
 # its statements go inside a branch that only the needed case runs, and the result is a temporary.
-fn emit_c_logic(op: &String, left: &Expr, right: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_logic(op: &String, left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     l = emit_c_expr(left, user, stmts, tc)
-    sub = vec_new()
-    r = emit_c_expr(right, user, sub, tc)
+    sub = List.new[String]()
+    r = emit_c_expr(right, user, &mut sub, tc)
     cop = " || "
     if str_eq(op, "and") == 1
         cop = " && "
-    if vec_len(sub) == 0
+    if sub.len() == 0
         "(" + l + cop + r + ")"
     else
         t = tmp_fresh(tc)
-        _a = vec_push(stmts, str_as_int(&("  int64_t " + t + " = " + l + ";\n")))
+        _a = stmts.push("  int64_t " + t + " = " + l + ";\n")
         if str_eq(op, "and") == 1
-            _b = vec_push(stmts, str_as_int(&("  if (" + t + ") {\n")))
+            _b = stmts.push("  if (" + t + ") {\n")
         else
-            _b = vec_push(stmts, str_as_int(&("  if (!" + t + ") {\n")))
-        _c = emit_c_move_stmts(sub, 0, vec_len(sub), stmts)
-        _d = vec_push(stmts, str_as_int(&("    " + t + " = (" + r + ") != 0;\n  }\n")))
+            _b = stmts.push("  if (!" + t + ") {\n")
+        _c = append_stmts(stmts, &sub)
+        _d = stmts.push("    " + t + " = (" + r + ") != 0;\n  }\n")
         t
 
-fn emit_c_move_stmts(sub: Int, i: Int, n: Int, stmts: Int) -> Int ! alloc
-    if i < n
-        _a = vec_push(stmts, vec_get(sub, i))
-        emit_c_move_stmts(sub, i + 1, n, stmts)
-    else
-        0
-
-fn emit_c_binary_num(op: &String, left: &Expr, right: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_binary_num(op: &String, left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     l = emit_c_expr(left, user, stmts, tc)
     r = emit_c_expr(right, user, stmts, tc)
     if tt_is_float(&texpr_type(&tc.env, left)) + tt_is_float(&texpr_type(&tc.env, right)) > 0
@@ -783,7 +764,7 @@ fn emit_c_ident(name: &String, tc: &Tc) -> String ! alloc
     else
         name.dup()
 
-fn emit_c_args(args: &List[Expr], i: Int, n: Int, user: Int, stmts: Int, tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
+fn emit_c_args(args: &List[Expr], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -874,14 +855,14 @@ fn where_frame_call(frame_e: &Expr, callee: &String, env: &TEnv) -> String ! all
     else
         emit_c_where_struct(&texpr_type(env, frame_e), env)
 
-fn emit_c_where(args_e: &List[Expr], user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_where(args_e: &List[Expr], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     frame_ty = emit_c_where_frame_ty(args_e, &tc.env)
     if str_len(frame_ty) == 0
         "0"
     else
         emit_c_where_body(&list_get(args_e, 0), &list_get(args_e, 1), &frame_ty, user, stmts, tc)
 
-fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     frame_v = emit_c_expr(frame_e, user, stmts, tc)
     mask_v = emit_c_expr(mask_e, user, stmts, tc)
     len_v = type_row_len_from_text(&c_row_len_spine(mask_e, &tc.env))
@@ -889,14 +870,14 @@ fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: Int
     nfields = list_len(&sd.fields)
     cnt = tmp_fresh(tc)
     line = "  int64_t " + cnt + " = sal_mask_select_count((const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _p = vec_push(stmts, str_as_int(&line))
+    _p = stmts.push(line)
     fv = str_as_int(&frame_v)
     mv = str_as_int(&mask_v)
     lv = str_as_int(&len_v)
     cv = str_as_int(&cnt)
     emit_c_where_fields(&sd.fields, 0, nfields, fv, mv, lv, cv, stmts, tc, &"0")
 
-fn emit_c_where_fields(fields: &List[TField], i: Int, n: Int, frame_v: Int, mask_v: Int, len_v: Int, cnt: Int, stmts: Int, tc: &mut Tc, last_out: &String) -> String ! alloc
+fn emit_c_where_fields(fields: &List[TField], i: Int, n: Int, frame_v: Int, mask_v: Int, len_v: Int, cnt: Int, stmts: &mut List[String], tc: &mut Tc, last_out: &String) -> String ! alloc
     if i >= n
         if str_eq(last_out, "0") == 1
             "0"
@@ -922,36 +903,36 @@ fn emit_c_where_fields(fields: &List[TField], i: Int, n: Int, frame_v: Int, mask
             _e = 0
         emit_c_where_fields(fields, i + 1, n, frame_v, mask_v, len_v, cnt, stmts, tc, &out)
 
-fn emit_c_where_f32(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_where_f32(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     heap = tmp_fresh(tc)
     bline = "  int64_t " + heap + "_bytes = " + cnt + " * 4;\n"
-    _a = vec_push(stmts, str_as_int(&bline))
+    _a = stmts.push(bline)
     mline = "  void *" + heap + " = sal_place_malloc(" + heap + "_bytes, 0);\n"
-    _b = vec_push(stmts, str_as_int(&mline))
+    _b = stmts.push(mline)
     sline = "  sal_tensor_select_f32((float *)(uintptr_t)" + heap + ", (const float *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _c = vec_push(stmts, str_as_int(&sline))
+    _c = stmts.push(sline)
     oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = vec_push(stmts, str_as_int(&oline))
+    _d = stmts.push(oline)
     0
 
-fn emit_c_where_i8(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_where_i8(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     heap = tmp_fresh(tc)
     bline = "  int64_t " + heap + "_bytes = " + cnt + ";\n"
-    _a = vec_push(stmts, str_as_int(&bline))
+    _a = stmts.push(bline)
     mline = "  void *" + heap + " = sal_place_malloc(" + heap + "_bytes, 0);\n"
-    _b = vec_push(stmts, str_as_int(&mline))
+    _b = stmts.push(mline)
     sline = "  sal_tensor_select_i8((int8_t *)(uintptr_t)" + heap + ", (const int8_t *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _c = vec_push(stmts, str_as_int(&sline))
+    _c = stmts.push(sline)
     oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = vec_push(stmts, str_as_int(&oline))
+    _d = stmts.push(oline)
     0
 
-fn emit_c_where_list(out: &String, col: &String, mask_v: &String, len_v: &String, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_where_list(out: &String, col: &String, mask_v: &String, len_v: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     heap = tmp_fresh(tc)
     mline = "  void *" + heap + " = sal_list_select((void *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _b = vec_push(stmts, str_as_int(&mline))
+    _b = stmts.push(mline)
     oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = vec_push(stmts, str_as_int(&oline))
+    _d = stmts.push(oline)
     0
 
 fn emit_c_ty_head(ty: &String, head: &String) -> Int ! alloc
@@ -996,7 +977,7 @@ fn emit_c_keep_alias(tc: &mut Tc, name: &String, expr: &Expr) -> Int ! alloc
                 0
         _ => 0
 
-fn emit_c_export_one(args_e: &List[Expr], arg_parts: &mut List[String], idx: Int, owner: &String, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_export_one(args_e: &List[Expr], arg_parts: &mut List[String], idx: Int, owner: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if idx >= list_len(args_e)
         0
     elsif idx >= arg_parts.len()
@@ -1009,11 +990,11 @@ fn emit_c_export_one(args_e: &List[Expr], arg_parts: &mut List[String], idx: Int
             raw = arg_parts.get(idx).clone()
             tname = tmp_fresh(tc)
             line = "  int64_t " + tname + " = sal_arena_export((void *)(uintptr_t)(" + owner + "), " + raw + ", " + int_to_str(tag) + ", 0);\n"
-            _p = vec_push(stmts, str_as_int(&line))
+            _p = stmts.push(line)
             arg_parts.set(idx, tname)
             0
 
-fn emit_c_keep_export(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String], stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_keep_export(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if list_len(args_e) == 0
         0
     elsif str_eq(fname, "dict_put") + str_eq(fname, "list_push") + str_eq(fname, "list_set") == 0
@@ -1034,7 +1015,7 @@ fn emit_c_keep_export(fname: &String, args_e: &List[Expr], arg_parts: &mut List[
                         emit_c_export_one(args_e, arg_parts, 2, &owner, stmts, tc)
             _ => 0
 
-fn emit_c_call(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_call(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     if fname.eq("thread_spawn") == 1
         # The inner call is not run here: its arguments go to the new thread.
         emit_c_thread_spawn(args_e, user, stmts, tc)
@@ -1050,14 +1031,14 @@ fn emit_c_symbol(arg: &Expr, tc: &mut Tc) -> String ! alloc
         _ => "0"
 
 
-fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     hname = str_as_int(fname)
     arg_parts = List.new[String]()
     emit_c_args(args_e, 0, list_len(args_e), user, stmts, tc, &mut arg_parts)
     _kx = emit_c_keep_export(fname, args_e, &mut arg_parts, stmts, tc)
     if fname.slice(0, 5).eq("drop.") == 1
         symbol = "R_" + cir_cname(fname)
-        vec_push(stmts, str_own(&("  extern int64_t " + symbol + "(int64_t) __asm__(\"" + fname + "\");\n")))
+        stmts.push("  extern int64_t " + symbol + "(int64_t) __asm__(\"" + fname + "\");\n")
         symbol + "(" + arg_parts.get(0) + ")"
     elsif names_has(user, hname, 0, vec_len(user)) == 1
         m = mangled(fname)
@@ -1100,7 +1081,7 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int
 
 # `thread_spawn(f(a…))`: the runtime gets an owned `List[R]` for the result (released with the
 # glue of `R`), the address of `f` and its arguments, padded to 8.
-fn emit_c_thread_spawn(args_e: &List[Expr], user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_thread_spawn(args_e: &List[Expr], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     match args_e.get(0)
         XCall(f, inner, _, _) =>
             parts = List.new[String]()
@@ -1110,14 +1091,14 @@ fn emit_c_thread_spawn(args_e: &List[Expr], user: Int, stmts: Int, tc: &mut Tc) 
             n = parts.len()
             while parts.len() < 8
                 parts.push("(int64_t)0")
-            vec_push(stmts, "  extern int64_t sal_thread_spawn();\n".to_int())
+            stmts.push("  extern int64_t sal_thread_spawn();\n")
             acc = "sal_thread_spawn(" + result + ", (int64_t)(uintptr_t)&" + mangled(&f) + ", (int64_t)" + n.to_str() + ", "
             join_commas(&parts, 0, parts.len(), acc) + ")"
         _ => "0"
 
 # `mutex_new(v)`: a `T` without a block of its own lives in a cell, any other in a one-element
 # owned `List[T]`; a cell `T` that owns a block (a `String`) too, and its slot is the cell.
-fn emit_c_mutex_new(arg: &Expr, v: &String, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_mutex_new(arg: &Expr, v: &String, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     t = ty_deref(&texpr_type(&tc.env, arg))
     cell = t.len() == 0 || tt_is_cell(&tc.env.structs, &t) == 1
     if cell && tt_cell_needs_drop(&tc.env.structs, &t) == 0
@@ -1125,15 +1106,15 @@ fn emit_c_mutex_new(arg: &Expr, v: &String, stmts: Int, tc: &mut Tc) -> String !
     else
         l = tmp_fresh(tc)
         line = "  int64_t " + l + " = " + emit_c_list_new(&t, 1, tc) + ";\n  extern int64_t sal_list_push();\n  sal_list_push(" + l + ", " + v + ");\n"
-        vec_push(stmts, line.to_int())
+        stmts.push(line)
         ctor = if cell
             "sal_mutex_new_slot"
         else
             "sal_mutex_new"
         emit_c_runtime1(&ctor, &l, stmts)
 
-fn emit_c_runtime1(rname: &String, a: &String, stmts: Int) -> String ! alloc
-    vec_push(stmts, ("  extern int64_t " + rname + "();\n").to_int())
+fn emit_c_runtime1(rname: &String, a: &String, stmts: &mut List[String]) -> String ! alloc
+    stmts.push("  extern int64_t " + rname + "();\n")
     "((int64_t)" + rname + "(" + a + "))"
 
 # `v = m.enter()` with a `T` that lives in a cell: `v` reads the value and writes it back to the
@@ -1171,25 +1152,25 @@ fn emit_c_dict_new(targs: &String) -> String ! alloc
     "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
 
 # Inline a lambda call: the parameter is a fresh C local in its own block.
-fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     tname = tmp_fresh(tc)
-    _a = vec_push(stmts, str_as_int(&("  int64_t " + tname + " = 0;\n")))
+    _a = stmts.push("  int64_t " + tname + " = 0;\n")
     arg = arg_at(arg_parts, 0)
-    _b = vec_push(stmts, str_as_int(&("  { int64_t " + list_get(&tc.lam_params, idx) + " = " + arg + ";\n")))
+    _b = stmts.push("  { int64_t " + list_get(&tc.lam_params, idx) + " = " + arg + ";\n")
     slen = tenv_len(&tc.env)
-    body_stmts = vec_new()
-    val = emit_c_expr(&list_get(&tc.lam_bodies, idx), user, body_stmts, tc)
+    body_stmts = List.new[String]()
+    val = emit_c_expr(&list_get(&tc.lam_bodies, idx), user, &mut body_stmts, tc)
     _r = tenv_truncate(&mut tc.env, slen)
-    _c = append_stmts(stmts, body_stmts)
-    _d = vec_push(stmts, str_as_int(&("  " + tname + " = " + val + "; }\n")))
+    _c = append_stmts(stmts, &body_stmts)
+    _d = stmts.push("  " + tname + " = " + val + "; }\n")
     tname
 
 # `try x`: return the operand unchanged when it is the failing variant
 # (`Err` / `None`), else continue with its payload.
-fn emit_c_try(operand: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_try(operand: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     inner = emit_c_expr(operand, user, stmts, tc)
     tname = tmp_fresh(tc)
-    _a = vec_push(stmts, str_as_int(&("  int64_t " + tname + " = " + inner + ";\n")))
+    _a = stmts.push("  int64_t " + tname + " = " + inner + ";\n")
     err = variant_code(tc, &"Err")
     none = variant_code(tc, &"None")
     code = if err != 0
@@ -1197,7 +1178,7 @@ fn emit_c_try(operand: &Expr, user: Int, stmts: Int, tc: &mut Tc) -> String ! al
     else
         none
     if code != 0
-        _b = vec_push(stmts, str_as_int(&("  if (sal_enum_tag(" + tname + ") == " + int_to_str(variant_tag(code)) + "LL) return " + tname + ";\n")))
+        _b = stmts.push("  if (sal_enum_tag(" + tname + ") == " + int_to_str(variant_tag(code)) + "LL) return " + tname + ";\n")
         "sal_enum_field(" + tname + ", 0)"
     else
         tname
@@ -1259,11 +1240,11 @@ fn emit_c_tensor_cells(data: &List[String], i: Int, n: Int, acc: String) -> Stri
         acc = acc + "__t[" + int_to_str(i) + "] = " + list_get(data, i) + "f; "
         emit_c_tensor_cells(data, i + 1, n, acc)
 
-fn emit_c_load(arg_parts: &List[String], stmts: Int) -> String ! alloc
-    vec_push(stmts, "  extern int64_t sal_load_f32_checked();\n".to_int())
+fn emit_c_load(arg_parts: &List[String], stmts: &mut List[String]) -> String ! alloc
+    stmts.push("  extern int64_t sal_load_f32_checked();\n")
     "({ int64_t __n = 0; (int64_t)(uintptr_t)sal_load_f32_checked((const char *)(uintptr_t)(" + arg_at(arg_parts, 0) + "), &__n); })"
 
-fn emit_c_matmul(args_e: &List[Expr], arg_parts: &List[String], stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_matmul(args_e: &List[Expr], arg_parts: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     ta = texpr_type(&tc.env, &list_get(args_e, 0))
     tb = texpr_type(&tc.env, &list_get(args_e, 1))
     pa = ts_split(&ta)
@@ -1274,7 +1255,7 @@ fn emit_c_matmul(args_e: &List[Expr], arg_parts: &List[String], stmts: Int, tc: 
     out
 
 # The C of `a @ b` from the split shapes `pa` and `pb` (`ts_split`); "0" when one is not rank >= 2.
-fn emit_c_matmul_parts(arg_parts: &List[String], stmts: Int, tc: &mut Tc, pa: &List[String], pb: &List[String]) -> String ! alloc
+fn emit_c_matmul_parts(arg_parts: &List[String], stmts: &mut List[String], tc: &mut Tc, pa: &List[String], pb: &List[String]) -> String ! alloc
     if pa.len() < 3
         "0"
     elsif pb.len() < 3
@@ -1286,9 +1267,9 @@ fn emit_c_matmul_parts(arg_parts: &List[String], stmts: Int, tc: &mut Tc, pa: &L
         tc_n = list_get(&tc.ctr, 0) + 1
         _u = list_set(tc.ctr, 0, tc_n)
         out = "__mm" + int_to_str(tc_n)
-        _e = vec_push(stmts, str_as_int(&"  extern void sal_matmul_f32();\n"))
-        _p = vec_push(stmts, str_as_int(&("  float *" + out + " = (float *)sal_place_malloc(" + int_to_str(m * n * 4) + ", 0);\n")))
-        _q = vec_push(stmts, str_as_int(&("  sal_matmul_f32((const float *)(uintptr_t)" + arg_at(arg_parts, 0) + ", (const float *)(uintptr_t)" + arg_at(arg_parts, 1) + ", " + out + ", " + int_to_str(m) + ", " + int_to_str(k) + ", " + int_to_str(n) + ");\n")))
+        _e = stmts.push("  extern void sal_matmul_f32();\n")
+        _p = stmts.push("  float *" + out + " = (float *)sal_place_malloc(" + int_to_str(m * n * 4) + ", 0);\n")
+        _q = stmts.push("  sal_matmul_f32((const float *)(uintptr_t)" + arg_at(arg_parts, 0) + ", (const float *)(uintptr_t)" + arg_at(arg_parts, 1) + ", " + out + ", " + int_to_str(m) + ", " + int_to_str(k) + ", " + int_to_str(n) + ");\n")
         "((int64_t)(uintptr_t)" + out + ")"
 
 # `print` of a String prints its text, of anything else the integer.
@@ -1303,7 +1284,7 @@ fn emit_c_print(args_e: &List[Expr], arg_parts: &List[String], tc: &Tc) -> Strin
         "sal_print_i64(0)"
 
 # C lvalue/rvalue for `base.field`, or just the base for a one-field struct.
-fn emit_c_field(base_e: &Expr, field: &String, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_field(base_e: &Expr, field: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     base = emit_c_expr(base_e, user, stmts, tc)
     si = tt_struct_find(&tc.env.structs, &ty_deref(&texpr_type(&tc.env, base_e)))
     if si < 0
@@ -1318,93 +1299,94 @@ fn emit_c_field(base_e: &Expr, field: &String, user: Int, stmts: Int, tc: &mut T
 
 # `p.x = v` writes the slot of the block that already exists (`emit_c_field`).
 # The arguments are read so the call keeps borrowing them.
-fn emit_c_field_copy(target: &Expr, user: Int, stmts: Int, tc: &Tc) -> Int ! alloc
+fn emit_c_field_copy(target: &Expr, user: Int, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
     match target
         XField(b, field) =>
             _ty = texpr_type(&tc.env, &b)
-            _u = user + stmts + str_len(field)
+            _u = user + stmts.len() + str_len(field)
             0
         _ => 0
 
-fn emit_c_while(cond: &Expr, body: &TBlock, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
-    cond_stmts = vec_new()
-    c = emit_c_expr(cond, user, cond_stmts, tc)
-    _q = vec_push(stmts, str_as_int(&"  while (1) {\n"))
-    _a = append_stmts(stmts, cond_stmts)
+fn emit_c_while(cond: &Expr, body: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+    cond_stmts = List.new[String]()
+    c = emit_c_expr(cond, user, &mut cond_stmts, tc)
+    _q = stmts.push("  while (1) {\n")
+    _a = append_stmts(stmts, &cond_stmts)
     line = "    if (!(" + c + ")) break;\n"
-    _b = vec_push(stmts, str_as_int(&line))
-    body_stmts = vec_new()
-    _tv = emit_c_block(body, user, body_stmts, tc)
-    _c = append_stmts(stmts, body_stmts)
-    _d = vec_push(stmts, str_as_int(&"  }\n"))
+    _b = stmts.push(line)
+    body_stmts = List.new[String]()
+    _tv = emit_c_block(body, user, &mut body_stmts, tc)
+    _c = append_stmts(stmts, &body_stmts)
+    _d = stmts.push("  }\n")
     "0"
 
-fn emit_c_inline_block(body: &TBlock, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_inline_block(body: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     result = tmp_fresh(tc)
-    vec_push(stmts, str_own(&("  int64_t " + result + ";\n  {\n")))
+    stmts.push("  int64_t " + result + ";\n  {\n")
     mark = tenv_len(&tc.env)
     value = emit_c_block(body, user, stmts, tc)
-    vec_push(stmts, str_own(&("    " + result + " = " + value + ";\n  }\n")))
+    stmts.push("    " + result + " = " + value + ";\n  }\n")
     tenv_truncate(&mut tc.env, mark)
     result
-fn emit_c_if(cond: &Expr, then_b: &TBlock, else_in: &TBlock, elsifs: &List[TElsif], user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_if(cond: &Expr, then_b: &TBlock, else_in: &TBlock, elsifs: &List[TElsif], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     c = emit_c_expr(cond, user, stmts, tc)
     tname = tmp_fresh(tc)
     line = "  int64_t " + tname + ";\n"
-    _p = vec_push(stmts, str_as_int(&line))
+    _p = stmts.push(line)
     line2 = "  if (" + c + ") {\n"
-    _q = vec_push(stmts, str_as_int(&line2))
+    _q = stmts.push(line2)
     slen = tenv_len(&tc.env)
-    then_stmts = vec_new()
-    then_val = emit_c_block(then_b, user, then_stmts, tc)
+    then_stmts = List.new[String]()
+    then_val = emit_c_block(then_b, user, &mut then_stmts, tc)
     _rs = tenv_truncate(&mut tc.env, slen)
-    _a = append_stmts(stmts, then_stmts)
+    _a = append_stmts(stmts, &then_stmts)
     line3 = "    " + tname + " = " + then_val + ";\n"
-    _r = vec_push(stmts, str_as_int(&line3))
-    _s = vec_push(stmts, str_as_int(&"  } else {\n"))
-    else_stmts = vec_new()
+    _r = stmts.push(line3)
+    _s = stmts.push("  } else {\n")
+    else_stmts = List.new[String]()
     else_b = elsifs_else_block(else_in, elsifs)
-    else_val = emit_c_block(&else_b, user, else_stmts, tc)
+    else_val = emit_c_block(&else_b, user, &mut else_stmts, tc)
     _rs2 = tenv_truncate(&mut tc.env, slen)
-    _b = append_stmts(stmts, else_stmts)
+    _b = append_stmts(stmts, &else_stmts)
     line4 = "    " + tname + " = " + else_val + ";\n"
-    _t = vec_push(stmts, str_as_int(&line4))
-    _u = vec_push(stmts, str_as_int(&"  }\n"))
+    _t = stmts.push(line4)
+    _u = stmts.push("  }\n")
     tname
 
 # `match` over Int: integer literals, `_` and a binding name. Variant patterns
 # never match (enums are not lowered by the selfhost yet).
-fn emit_c_match(scrut_e: &Expr, arms: &List[TArm], user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_match(scrut_e: &Expr, arms: &List[TArm], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     scrut = emit_c_expr(scrut_e, user, stmts, tc)
     sname = tmp_fresh(tc)
     tname = tmp_fresh(tc)
-    _a = vec_push(stmts, str_as_int(&("  int64_t " + sname + " = " + scrut + ";\n")))
-    _b = vec_push(stmts, str_as_int(&("  int64_t " + tname + " = 0;\n")))
+    _a = stmts.push("  int64_t " + sname + " = " + scrut + ";\n")
+    _b = stmts.push("  int64_t " + tname + " = 0;\n")
     sty = texpr_type(&tc.env, scrut_e)
     opens = emit_c_match_arms(arms, 0, list_len(arms), &sname, &sty, &tname, user, stmts, tc)
     _c = emit_c_match_close(stmts, opens)
     tname
 
-fn emit_c_match_close(stmts: Int, n: Int) -> Int ! alloc
+fn emit_c_match_close(stmts: &mut List[String], n: Int) -> Int ! alloc
     if n <= 0
         0
     else
-        _p = vec_push(stmts, str_as_int(&"  }\n"))
+        _p = stmts.push("  }\n")
         emit_c_match_close(stmts, n - 1)
 
 # Emits the arm body into the then-block; returns the C name of nothing.
-fn emit_c_arm_body(arm: &TArm, tname: &String, user: Int, stmts: Int, tc: &mut Tc, slen: Int) -> Int ! alloc
-    body_stmts = vec_new()
+fn emit_c_arm_body(arm: &TArm, tname: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, slen: Int) -> Int ! alloc
+    body_stmts = List.new[String]()
     val = if arm.has_suite == 1
-        emit_c_block(&arm.suite, user, body_stmts, tc)
+        emit_c_block(&arm.suite, user, &mut body_stmts, tc)
     else
-        emit_c_expr(&arm.body, user, body_stmts, tc)
+        emit_c_expr(&arm.body, user, &mut body_stmts, tc)
     _r = tenv_truncate(&mut tc.env, slen)
-    _m = append_stmts(stmts, body_stmts)
-    vec_push(stmts, str_as_int(&("    " + tname + " = " + val + ";\n")))
+    _m = append_stmts(stmts, &body_stmts)
+    stmts.push("    " + tname + " = " + val + ";\n")
+    0
 
 # Returns the number of `else {` blocks still open.
-fn emit_c_match_arms(arms: &List[TArm], i: Int, n: Int, sname: &String, sty: &String, tname: &String, user: Int, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_match_arms(arms: &List[TArm], i: Int, n: Int, sname: &String, sty: &String, tname: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if i >= n
         0
     else
@@ -1412,45 +1394,45 @@ fn emit_c_match_arms(arms: &List[TArm], i: Int, n: Int, sname: &String, sty: &St
         kind = arm.pat.kind
         slen = tenv_len(&tc.env)
         if kind == 2
-            _h = vec_push(stmts, str_as_int(&("  if (" + sname + " == " + int_to_str(arm.pat.ival) + "LL) {\n")))
+            _h = stmts.push("  if (" + sname + " == " + int_to_str(arm.pat.ival) + "LL) {\n")
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  } else {\n"))
+            _e = stmts.push("  } else {\n")
             1 + emit_c_match_arms(arms, i + 1, n, sname, sty, tname, user, stmts, tc)
         elsif kind == 4
             plit = tc.pool.ensure(&arm.pat.name)
             cond = "sal_str_eq((const char*)(uintptr_t)" + sname + ", (const char*)(uintptr_t)" + plit + ") == 1LL"
-            _h = vec_push(stmts, str_as_int(&("  if (" + cond + ") {\n")))
+            _h = stmts.push("  if (" + cond + ") {\n")
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  } else {\n"))
+            _e = stmts.push("  } else {\n")
             1 + emit_c_match_arms(arms, i + 1, n, sname, sty, tname, user, stmts, tc)
         elsif kind == 5
             plit = tc.pool.ensure(&arm.pat.name)
             cond = "sal_regex_match((const char*)(uintptr_t)" + sname + ", (const char*)(uintptr_t)" + plit + ") == 1LL"
-            _h = vec_push(stmts, str_as_int(&("  if (" + cond + ") {\n")))
+            _h = stmts.push("  if (" + cond + ") {\n")
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  } else {\n"))
+            _e = stmts.push("  } else {\n")
             1 + emit_c_match_arms(arms, i + 1, n, sname, sty, tname, user, stmts, tc)
         elsif kind == 3
             cond = pat_test_c(tc, &arm.pat, sname)
-            _h = vec_push(stmts, str_as_int(&("  if (" + cond + ") {\n")))
+            _h = stmts.push("  if (" + cond + ") {\n")
             _pb = emit_c_variant_binds(&arm.pat.args, 0, sname, stmts, tc, &arm.pat.name, sty)
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  } else {\n"))
+            _e = stmts.push("  } else {\n")
             1 + emit_c_match_arms(arms, i + 1, n, sname, sty, tname, user, stmts, tc)
         elsif ident_pat_is_variant(&arm.pat, tc) == 1
             code = variant_code(tc, &arm.pat.name)
-            _h = vec_push(stmts, str_as_int(&("  if (sal_enum_tag(" + sname + ") == " + int_to_str(variant_tag(code)) + "LL) {\n")))
+            _h = stmts.push("  if (sal_enum_tag(" + sname + ") == " + int_to_str(variant_tag(code)) + "LL) {\n")
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  } else {\n"))
+            _e = stmts.push("  } else {\n")
             1 + emit_c_match_arms(arms, i + 1, n, sname, sty, tname, user, stmts, tc)
         else
-            _h = vec_push(stmts, str_as_int(&"  {\n"))
+            _h = stmts.push("  {\n")
             if kind == 1
-                _bind = vec_push(stmts, str_as_int(&("  int64_t " + arm.pat.name + " = " + sname + ";\n")))
+                _bind = stmts.push("  int64_t " + arm.pat.name + " = " + sname + ";\n")
             else
                 _bind = 0
             _x = emit_c_arm_body(&arm, tname, user, stmts, tc, slen)
-            _e = vec_push(stmts, str_as_int(&"  }\n"))
+            _e = stmts.push("  }\n")
             0
 
 fn ident_pat_is_variant(pat: &TPat, tc: &Tc) -> Int ! alloc
@@ -1492,20 +1474,20 @@ fn type_param_index(params: &List[String], name: &String, i: Int) -> Int ! alloc
     else
         type_param_index(params, name, i + 1)
 
-fn emit_c_variant_binds(args: &List[TPat], i: Int, sname: &String, stmts: Int, tc: &mut Tc, vname: &String, sty: &String) -> Int ! alloc
+fn emit_c_variant_binds(args: &List[TPat], i: Int, sname: &String, stmts: &mut List[String], tc: &mut Tc, vname: &String, sty: &String) -> Int ! alloc
     if i >= list_len(args)
         0
     else
         sub = list_get(args, i)
         if sub.kind == 1 && ident_pat_is_variant(&sub, tc) == 0
-            _b = vec_push(stmts, str_as_int(&("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")))
+            _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             h1275_0 = variant_field_type(tc, vname, i, sty)
             _t = tenv_bind(&mut tc.env, &sub.name, &h1275_0)
             emit_c_variant_binds(args, i + 1, sname, stmts, tc, vname, sty)
         elsif sub.kind == 3
             # A nested variant binds from the payload field it names (`XField(XIdent(name), f)`).
             inner = tmp_fresh(tc)
-            _b = vec_push(stmts, str_as_int(&("    int64_t " + inner + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")))
+            _b = stmts.push("    int64_t " + inner + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             fty = variant_field_type(tc, vname, i, sty)
             _n = emit_c_variant_binds(&sub.args, 0, &inner, stmts, tc, &sub.name, &fty)
             emit_c_variant_binds(args, i + 1, sname, stmts, tc, vname, sty)
@@ -1554,17 +1536,14 @@ fn pat_test_args(tc: &mut Tc, args: &List[TPat], i: Int, v: &String, acc: String
         else
             pat_test_args(tc, args, i + 1, v, acc)
 
-fn append_stmts(dst: Int, src: Int) -> Int ! alloc
-    append_stmts_go(dst, src, 0, vec_len(src))
+fn append_stmts(dst: &mut List[String], src: &List[String]) -> Int ! alloc
+    i = 0
+    while i < src.len()
+        dst.push(src.get(i).clone())
+        i = i + 1
+    0
 
-fn append_stmts_go(dst: Int, src: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _p = vec_push(dst, vec_get(src, i))
-        append_stmts_go(dst, src, i + 1, n)
-
-fn emit_c_block(b: &TBlock, user: Int, stmts: Int, tc: &mut Tc) -> String ! alloc
+fn emit_c_block(b: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     stopped = emit_c_stmts(&b.stmts, 0, list_len(&b.stmts), user, stmts, tc)
     if stopped == 1
         "0"
@@ -1584,7 +1563,7 @@ fn emit_c_lambda_reg(tc: &mut Tc, name: &String, value: &Expr) -> Int ! alloc
         XLambda(param, body) => tc_lam_push(tc, name, &param, &body)
         _ => 0
 
-fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: Int, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if i >= n
         0
     else
@@ -1605,7 +1584,7 @@ fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: Int, stmts: Int, tc: &m
                 "  int64_t " + st.name + "__cell = " + val + ";\n  " + st.name + " = sal_cell_get(" + st.name + "__cell);\n"
             else
                 "  " + st.name + " = " + val + ";\n"
-            _p = vec_push(stmts, str_as_int(&line))
+            _p = stmts.push(line)
             emit_c_stmts(sts, i + 1, n, user, stmts, tc)
         elsif st.kind == 2
             val0 = emit_c_expr(&st.expr, user, stmts, tc)
@@ -1614,20 +1593,20 @@ fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: Int, stmts: Int, tc: &m
             else
                 ""
             line = leave + "  return " + val0 + ";\n"
-            _p = vec_push(stmts, str_as_int(&line))
+            _p = stmts.push(line)
             1
         elsif st.kind == 3
             _cp = emit_c_field_copy(&st.target, user, stmts, tc)
             lhs = emit_c_expr(&st.target, user, stmts, tc)
             val3 = emit_c_expr(&st.expr, user, stmts, tc)
             line = "  " + lhs + " = " + val3 + ";\n"
-            _p = vec_push(stmts, str_as_int(&line))
+            _p = stmts.push(line)
             _wb = cell_write_back_c(&st.target, stmts, tc)
             emit_c_stmts(sts, i + 1, n, user, stmts, tc)
         else
             val1 = emit_c_expr(&st.expr, user, stmts, tc)
             line = "  " + val1 + ";\n"
-            _p = vec_push(stmts, str_as_int(&line))
+            _p = stmts.push(line)
             emit_c_stmts(sts, i + 1, n, user, stmts, tc)
 
 # ---- cells: `p: &mut T` of a value without a box (`tt_is_cell`) ----
@@ -1663,7 +1642,7 @@ fn names_contain(names: &List[String], name: &String) -> Int ! alloc
     hit
 
 # `*p = v`, or `p.x = v` of a one-field struct: a cell parameter writes the new value back.
-fn cell_write_back_c(target: &Expr, stmts: Int, tc: &Tc) -> Int ! alloc
+fn cell_write_back_c(target: &Expr, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
     match target
         XUnary(op, inner) => cell_set_c(&cell_target_name(&inner), stmts, tc)
         XField(base, field) => cell_set_c(&cell_target_name(&base), stmts, tc)
@@ -1674,14 +1653,15 @@ fn cell_target_name(e: &Expr) -> String ! alloc
         XIdent(name) => name.dup()
         _ => ""
 
-fn cell_set_c(name: &String, stmts: Int, tc: &Tc) -> Int ! alloc
+fn cell_set_c(name: &String, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
     if name.len() == 0 || tc.pool.is_cell(name) == 0
         0
     else
-        vec_push(stmts, str_own(&("  sal_cell_set(" + name + "__cell, " + name + ");\n")))
+        stmts.push("  sal_cell_set(" + name + "__cell, " + name + ");\n")
+        0
 
 # Each argument for a cell parameter of `fname` goes in a new cell; returns [cell, local] pairs.
-fn cell_args_c(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String], stmts: Int, tc: &mut Tc) -> List[String] ! alloc
+fn cell_args_c(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String], stmts: &mut List[String], tc: &mut Tc) -> List[String] ! alloc
     out = List.new[String]()
     flags = tc.pool.cell_flags_of(fname)
     i = 0
@@ -1690,7 +1670,7 @@ fn cell_args_c(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String]
             x = cell_arg_name(&args_e.get(i))
             if x.len() > 0 && tenv_type(&tc.env, &x).len() > 0
                 c = tmp_fresh(tc)
-                _p = vec_push(stmts, str_own(&("  int64_t " + c + " = sal_cell_new(" + arg_parts.get(i) + ");\n")))
+                _p = stmts.push("  int64_t " + c + " = sal_cell_new(" + arg_parts.get(i) + ");\n")
                 arg_parts.set(i, c.dup())
                 out.push(c)
                 out.push(x)
@@ -1698,17 +1678,17 @@ fn cell_args_c(fname: &String, args_e: &List[Expr], arg_parts: &mut List[String]
     out
 
 # The call runs as a statement; each cell is read back into its local and released.
-fn cell_call_c(call: String, cells: &List[String], stmts: Int, tc: &mut Tc) -> String ! alloc
+fn cell_call_c(call: String, cells: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     if cells.len() == 0
         call
     else
         r = tmp_fresh(tc)
-        _p = vec_push(stmts, str_own(&("  int64_t " + r + " = " + call + ";\n")))
+        _p = stmts.push("  int64_t " + r + " = " + call + ";\n")
         i = 0
         while i + 1 < cells.len()
             c = cells.get(i)
             x = cells.get(i + 1)
-            _g = vec_push(stmts, str_own(&("  " + x + " = sal_cell_get(" + c + ");\n  sal_cell_free(" + c + ");\n")))
+            _g = stmts.push("  " + x + " = sal_cell_get(" + c + ");\n  sal_cell_free(" + c + ");\n")
             _s = cell_set_c(&x, stmts, tc)
             i = i + 2
         r
@@ -1719,18 +1699,14 @@ fn emit_c_fn_footer(is_main: Int, val: &String) -> String ! alloc
     else
         "  return " + val + ";\n}\n\n"
 
-fn emit_decl_names_filtered(names: Int, i: Int, n: Int, skip: Int, acc: String) -> String ! alloc
-    if i >= n
-        acc
-    else
-        nm = vec_get(names, i)
-        if names_has(skip, nm, 0, vec_len(skip)) == 1
-            emit_decl_names_filtered(names, i + 1, n, skip, acc)
-        else
-            acc = acc + "  int64_t "
-            acc = acc + str_from_int(nm)
-            acc = acc + " = 0;\n"
-            emit_decl_names_filtered(names, i + 1, n, skip, acc)
+fn emit_decl_names_filtered(names: &List[String], skip: &List[String], acc: String) -> String ! alloc
+    out = acc
+    i = 0
+    while i < names.len()
+        if names_has_list(skip, &names.get(i)) == 0
+            out = out + "  int64_t " + names.get(i).clone() + " = 0;\n"
+        i = i + 1
+    out
 
 fn emit_c_fn(tf: &TFn, user: Int, linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     is_main = str_eq(tf.name, "main")
@@ -1749,20 +1725,20 @@ fn emit_c_fn_body(tf: &TFn, user: Int, is_main: Int, acc: String, pool: &mut Lit
     _ak = pool.reset_keep(&tf.params)
     # A `let` that shadows gets a C variable of its own (`shadow.sal`).
     body = shadow_rename(&tf.body, &tf.params)
-    names = vec_new()
-    _c = collect_assigns_block(&body, names)
-    skip = tparam_names(&tf.params, 0, list_len(&tf.params), vec_new())
-    acc = emit_decl_names_filtered(names, 0, vec_len(names), skip, acc)
+    names = List.new[String]()
+    _c = collect_assigns_block(&body, &mut names)
+    skip = tparam_names_list(&tf.params)
+    acc = emit_decl_names_filtered(&names, &skip, acc)
     if tf.arena == 1
         acc = acc + "  sal_arena_enter();\n"
     else
         acc = acc
     acc = acc + cell_prologue_c(&pool.cells)
-    stmts = vec_new()
+    stmts = List.new[String]()
     tc = tc_new(pool, env, enums)
     _sp = seed_string_params(&tf.params, 0, list_len(&tf.params), &mut tc.env)
-    val = emit_c_block(&body, user, stmts, &mut tc)
-    acc = append_stmt_strings(acc, stmts, 0, vec_len(stmts))
+    val = emit_c_block(&body, user, &mut stmts, &mut tc)
+    acc = append_stmt_strings_list(acc, &stmts, 0, stmts.len())
     if tf.arena == 1
         acc = acc + "  sal_arena_leave();\n"
     else
@@ -1847,7 +1823,7 @@ fn emit_c_glue_go(out: &List[IrFn], user: Int, pool: &mut LitPool, i: Int, acc: 
         emit_c_glue_go(out, user, pool, i + 1, (acc + piece))
 
 # `genums`: the enums of the whole module graph (empty for a single file).
-fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: Int, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], syms: &mut List[String]) -> String ! alloc
+fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: &ModuleExterns, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], syms: &mut List[String]) -> String ! alloc
     pool = LitPool.new()
     enums = list_new[TEnum]()
     _e1 = enums_push(&mut enums, genums, 0, list_len(genums))
@@ -1859,7 +1835,7 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: Int, allow
     _cz = pool.add_cell_sigs(&env.structs, seen)
     acc = runtime_decls()
     acc = acc + "#include <stdint.h>\n"
-    acc = emit_extern_decls(externs, 0, vec_len(externs), acc)
+    acc = emit_extern_decls(externs, acc)
     acc = emit_forward_decls(&tp.fns, 0, list_len(&tp.fns), acc, allow_main, linkable)
     acc = acc + "\n"
     acc = emit_any_vtables_module(tp, &env.structs, &enums, acc)
@@ -1907,7 +1883,8 @@ fn emit_c_from_ast(tp: &mut TProgram) -> String ! alloc
     env = tenv_new(tp)
     empty_enums = list_new[TEnum]()
     syms = List.new[String]()
-    emit_c_from_ast_module(tp, user, vec_new(), 1, 0, &empty_enums, &mut env, &tp.fns, &mut syms)
+    externs = ModuleExterns.new()
+    emit_c_from_ast_module(tp, user, &externs, 1, 0, &empty_enums, &mut env, &tp.fns, &mut syms)
 
 fn call_link_objs(obj_list: &String, out_path: &String) -> Int ! io, alloc
     link_objs(obj_list, out_path)
@@ -1946,7 +1923,7 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
         else
             callables = result_unwrap(&cstep)
             externs = extern_fn_arity(graph, i, callables)
-            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), callables, externs, allow_main, 1, genums, env, seen, syms)
+            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), callables, &externs, allow_main, 1, genums, env, seen, syms)
             cpath = tmp_path("m" + int_to_str(i) + ".c")
             opath = tmp_path("m" + int_to_str(i) + ".o")
             _w = write_file(cpath, ccode)
@@ -1980,7 +1957,7 @@ fn emit_c(src: &String) -> Res ! alloc
     emit_c_from_prog_result(src)
 
 # Struct scope-end field releases (espejo de `emit_struct_drops` en fuse.sal).
-fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: Int, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     md = vec_get(denv, 1)
     fr = fr_new(&tc.env, &tc.enums, md, &tf.params, vec_get(denv, 4))
     _w = fr_blk(&fr, body)
@@ -1990,7 +1967,7 @@ fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: Int, stmt
     _c = drop_candidates_env(&tc.env, &tf.params, fn_modes_of(md, &tf.name), 0, tenv_len(&tc.env), cands)
     emit_c_drop_struct_locals(cands, moved, &fr, user, stmts, tc, 0, vec_len(cands))
 
-fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: Int, stmts: Int, tc: &mut Tc, i: Int, n: Int) -> Int ! alloc
+fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: Int, stmts: &mut List[String], tc: &mut Tc, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -2006,7 +1983,7 @@ fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: Int, stmts:
                     _f = emit_c_drop_fields(&local, &sd, &sd.fields, 0, list_len(&sd.fields), g, fr, &local, &"", user, stmts, tc, 0)
         emit_c_drop_struct_locals(cands, moved, fr, user, stmts, tc, i + 1, n)
 
-fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: Int, n: Int, g: Int, fr: &FRC, root: &String, path_p: &String, user: Int, stmts: Int, tc: &mut Tc, depth: Int) -> Int ! alloc
+fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: Int, n: Int, g: Int, fr: &FRC, root: &String, path_p: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -2035,12 +2012,13 @@ fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: In
             _p = emit_c_drop_call(local, &fld.name, &fnm, user, stmts, tc)
         emit_c_drop_fields(local, sd, fields, i + 1, n, g, fr, root, path_p, user, stmts, tc, depth)
 
-fn emit_c_drop_call(local: &String, field: &String, fnm: &String, user: Int, stmts: Int, tc: &mut Tc) -> Int ! alloc
+fn emit_c_drop_call(local: &String, field: &String, fnm: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     base = XIdent(strdup(local))
     slot = emit_c_field(&base, field, user, stmts, tc)
-    vec_push(stmts, str_as_int(&("  " + fnm + "((void*)(uintptr_t)" + slot + ");\n")))
+    stmts.push("  " + fnm + "((void*)(uintptr_t)" + slot + ");\n")
+    0
 
-fn emit_c_drop_nested(local: &String, fld: &TField, sd: &TStruct, idx: Int, g: Int, fr: &FRC, root: &String, path: &String, user: Int, stmts: Int, tc: &mut Tc, depth: Int) -> Int ! alloc
+fn emit_c_drop_nested(local: &String, fld: &TField, sd: &TStruct, idx: Int, g: Int, fr: &FRC, root: &String, path: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
     inner = list_get(&tc.env.structs, tt_struct_find(&tc.env.structs, &trim_type_piece(&fld.ty))).clone()
     base = XIdent(strdup(local))
     slot = emit_c_field(&base, &fld.name, user, stmts, tc)

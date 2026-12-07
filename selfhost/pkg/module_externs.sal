@@ -1,0 +1,16 @@
+# The functions a module calls that another module of the graph defines, with their arity:
+# the C unit of the module declares them `extern`.
+struct ModuleExterns
+    names: List[String]
+    arities: List[Int]
+
+static ModuleExterns.new() -> ModuleExterns ! alloc
+    ModuleExterns(List.new[String](), List.new[Int]())
+
+method ModuleExterns.add(&mut self, name: &String, arity: Int) -> Int ! alloc
+    self.names.push(name.dup())
+    self.arities.push(arity)
+    0
+
+method ModuleExterns.len(&self) -> Int
+    self.names.len()

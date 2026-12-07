@@ -159,7 +159,7 @@ fn reject_string_off_cpu(c: &mut DevC, ty: &String) -> Int ! alloc
         exp = dc_expected(c)
         if str_len(exp) != 0
             if places_compatible(&"cpu", &exp) == 0
-                dc_fail(c, &(ty_trim_end(ty) + " lives on cpu"))
+                dc_fail(c, &("E_PLACE: " + ty_trim_end(ty) + " lives on cpu"))
             else
                 0
         else
@@ -197,7 +197,7 @@ fn dv_matmul_places(c: &mut DevC, tys: &List[String]) -> Int ! alloc
     if str_len(pa) != 0
         if str_len(pb) != 0
             if places_compatible(&pa, &pb) == 0
-                dc_fail(c, &"matmul tensors must share place")
+                dc_fail(c, &"E_PLACE: matmul tensors must share place")
             else
                 0
         else
@@ -279,7 +279,7 @@ fn dv_to(c: &mut DevC, place: &String, inner: &Expr) -> String ! alloc
     _b = dc_set_expected(c, &saved)
     if dv_is_string(&ty) == 1
         if str_eq(place, "cpu") == 0
-            _f = dc_fail(c, &(ty_trim_end(&ty) + " lives on cpu"))
+            _f = dc_fail(c, &("E_PLACE: " + ty_trim_end(&ty) + " lives on cpu"))
         else
             _f = 0
     else
@@ -334,7 +334,7 @@ fn dv_tensor(c: &mut DevC) -> String ! alloc
     exp = dc_expected(c)
     if str_len(exp) != 0
         if places_compatible(&"cpu", &exp) == 0
-            _f = dc_fail(c, &"tensor literal lives on cpu")
+            _f = dc_fail(c, &"E_PLACE: tensor literal lives on cpu")
         else
             _f = 0
     else

@@ -1284,7 +1284,8 @@ fn box_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names: Int, 
 # Two bits per field (first 28): 1 a fresh value or a local moved into a `String` field, 2 an
 # enum value moved into an enum field, 3 a list, dict or supported struct moved into its field
 # (`enum_owned_mask` in src/ir.rs). A field of a type parameter takes the type of the local
-# that fills it (`payload_field_type`).
+# that fills it (`payload_field_type`). A variant with no fields (`Some(Dot)`) is an enum value
+# too: its constructor names the enum, so the box owns it even though nothing is released.
 fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, scale: Int, acc: Int) -> Int ! alloc
     if i >= n
         acc
@@ -1305,6 +1306,8 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
         elsif dx_is_ident(&a) == 1 && ty.eq("String") == 1
             1
         elsif enum_named_t(&cx.enums, &base, 0, cx.enums.len()) == 1
+            2
+        elsif unit_variant_enum(cx, &a).len() > 0
             2
         else
             nested_variant_kind(cx, &a)
@@ -1338,6 +1341,21 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
             ft
         else
             at
+
+# The enum built by a unit variant written as a value (`Some(Dot)`), else "": its payload is an
+# owned enum in src/ir.rs too, where `payload_field_type` reads the argument's inferred type.
+fn unit_variant_enum(cx: &Cx, e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => unit_variant_enum_of(cx, &name)
+        _ => d""
+
+fn unit_variant_enum_of(cx: &Cx, name: &String) -> String ! alloc
+    ni = name.to_int()
+    # A local of that name shadows the variant (`lower_ident` reads it first).
+    if local_cell(cx, name) != 0 || cx_find(cx, ni) != 0
+        ""
+    else
+        variant_enum_named(cx, name)
 
 # The enum built by a variant constructor of a non-generic enum, else "": the type the lowering
 # keeps for `v = VInt(n)`, which the inferred types of src/ir.rs give `payload_field_type`.
