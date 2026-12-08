@@ -4,7 +4,7 @@ use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use sal_compiler::compile::compile_file;
 use sal_compiler::CompileOptions;
@@ -20,17 +20,89 @@ fn sal_out() -> PathBuf {
 /// `compile_file` links to a shared `target/sal-out/a.out` when `output` is unset.
 static LINK_LOCK: Mutex<()> = Mutex::new(());
 
-/// Stage1 compiling `selfhost/main.sal` / `emit.sal` peaks near 5 GB RSS. Without this
-/// lock, `cargo test` on many threads runs several of those at once and OOMs Cursor.
-static STAGE1_LOCK: Mutex<()> = Mutex::new(());
+/// A selfhost run over the compiler's own sources (stage2 from `selfhost/main.sal`, the IR of
+/// `selfhost/emit/emit.sal`) peaks near 2 GB RSS; one over a small program takes a few MB. The
+/// small runs share this lock, so `--test-threads=N` runs N of them at once; a big one takes it
+/// alone, so two of those never overlap (nor with the small ones).
+static STAGE1_LOCK: RwLock<()> = RwLock::new(());
+
+/// Workers a test that walks many files uses (`par_map`): `SAL_TEST_INNER_JOBS`, or a quarter of
+/// the cores. With `--test-threads=N` up to N such tests run at once.
+fn inner_jobs() -> usize {
+    std::env::var("SAL_TEST_INNER_JOBS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() / 4))
+        .max(1)
+}
+
+/// `f` over every item, `inner_jobs()` at a time; the results come back in the items' order.
+/// Each worker thread is named `<test>#<k>`, so `shared_cache_dir` gives it a cache of its own.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let jobs = inner_jobs().min(items.len()).max(1);
+    let test = std::thread::current().name().unwrap_or("test").to_string();
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for k in 0..jobs {
+            let (next, slots, f) = (&next, &slots, &f);
+            std::thread::Builder::new()
+                .name(format!("{test}#{k}"))
+                .stack_size(64 << 20)
+                .spawn_scoped(scope, move || loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    let r = f(&items[i]);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                })
+                .expect("spawn worker");
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every item ran"))
+        .collect()
+}
+
+/// Whether a selfhost run reads the compiler's own sources: an argument under `selfhost/`.
+fn stage1_run_is_big(cmd: &std::process::Command) -> bool {
+    cmd.get_args().any(|a| {
+        let a = a.to_string_lossy();
+        a.starts_with("selfhost/") || a.contains("/selfhost/")
+    })
+}
+
+/// Runs `cmd`. A test that has just written the binary it runs (a copy of stage1) can see
+/// `ETXTBSY`: another thread forked while the copy's write descriptor was open, and the child
+/// holds it until its `exec`. That clears in an instant, so the run is retried.
+fn output_retrying_busy(cmd: &mut std::process::Command) -> std::process::Output {
+    let mut tries = 0;
+    loop {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r.expect("run stage1"),
+        }
+    }
+}
 
 fn stage1_output(mut cmd: std::process::Command) -> std::process::Output {
     std::thread::Builder::new()
         .name("sal-stage1".into())
         .stack_size(256 << 20)
         .spawn(move || {
-            let _guard = STAGE1_LOCK.lock().expect("stage1 lock");
-            cmd.output().expect("run stage1")
+            if stage1_run_is_big(&cmd) {
+                let _guard = STAGE1_LOCK.write().unwrap_or_else(|e| e.into_inner());
+                output_retrying_busy(&mut cmd)
+            } else {
+                let _guard = STAGE1_LOCK.read().unwrap_or_else(|e| e.into_inner());
+                output_retrying_busy(&mut cmd)
+            }
         })
         .expect("spawn stage1")
         .join()
@@ -303,8 +375,9 @@ fn write_temp_sal(body: &str) -> PathBuf {
     path
 }
 
-/// One cache directory per tag and process. A unique stamp per call used to leave
-/// thousands of dirs on tmpfs (RAM); reuse keeps the footprint flat.
+/// One cache directory per tag, test and process. A unique stamp per call used to leave
+/// thousands of dirs on tmpfs (RAM); reuse keeps the footprint flat. The test's name (libtest
+/// names each test's thread after it) keeps tests that run at once out of each other's cache.
 fn shared_cache_dir(tag: &str) -> PathBuf {
     static RUN_ID: OnceLock<u64> = OnceLock::new();
     let run_id = RUN_ID.get_or_init(|| {
@@ -313,11 +386,12 @@ fn shared_cache_dir(tag: &str) -> PathBuf {
             .expect("system clock")
             .as_secs()
     });
-    let tag_hash = tag.bytes().fold(0u16, |h, b| {
-        h.wrapping_mul(31).wrapping_add(u16::from(b))
-    }) & 0x0fff;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tag.hash(&mut hasher);
+    std::thread::current().name().unwrap_or("").hash(&mut hasher);
+    let tag_hash = hasher.finish();
     let dir = PathBuf::from(format!(
-        "/tmp/s{:03x}-{:x}-{:x}",
+        "/tmp/s{:016x}-{:x}-{:x}",
         tag_hash,
         std::process::id(),
         run_id
@@ -1832,10 +1906,11 @@ fn selfhost_tensor_diagnostics_carry_the_bootstrap_code() {
 #[test]
 fn selfhost_ir_matches_bootstrap_on_parity_files() {
     let stage1 = compile_selfhost(false);
-    for rel in PARITY_FILES {
+    let irs = par_map(PARITY_FILES, |rel| {
         let file = root().join(rel);
-        let boot = bootstrap_cli_ir(&file);
-        let got = run_emit_ir(&stage1, &file);
+        (bootstrap_cli_ir(&file), run_emit_ir(&stage1, &file))
+    });
+    for (rel, (boot, got)) in PARITY_FILES.iter().zip(irs) {
         assert_eq!(boot, got, "selfhost IR differs from bootstrap for {rel}");
     }
 }
@@ -2169,9 +2244,10 @@ fn selfhost_meets_language_conformance() {
     let mut files = Vec::new();
     collect(&dir, &mut files);
     files.sort();
-    let mut failures = Vec::new();
-    for path in files {
-        let src = std::fs::read_to_string(&path).expect("read");
+    let indexed: Vec<(usize, PathBuf)> = files.into_iter().enumerate().collect();
+    let failures: Vec<String> = par_map(&indexed, |(idx, path)| {
+        let mut failures = Vec::new();
+        let src = std::fs::read_to_string(path).expect("read");
         let header: Vec<&str> = src.lines().take_while(|l| l.starts_with('#')).collect();
         let field = |key: &str| -> Option<String> {
             header.iter().find_map(|l| {
@@ -2182,14 +2258,15 @@ fn selfhost_meets_language_conformance() {
             })
         };
         if field("xfail:").is_some() || field("selfhost-xfail:").is_some() {
-            continue;
+            return failures;
         }
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let out = std::env::temp_dir().join(format!("sal-lang-{}-{}", std::process::id(), name));
+        // Two areas can hold files of the same name: the position keeps their binaries apart.
+        let out = std::env::temp_dir().join(format!("sal-lang-{}-{idx}-{}", std::process::id(), name));
         let _ = std::fs::remove_file(&out);
         let built = {
             let mut cmd = Command::new(&stage1);
-            cmd.arg(&path);
+            cmd.arg(path);
             cmd.arg("-o");
             cmd.arg(&out);
             cmd.env("SAL_SELFHOST_CACHE", unique_cache_dir("lang"));
@@ -2202,14 +2279,15 @@ fn selfhost_meets_language_conformance() {
                     "{name}: selfhost compiled a program that must be rejected"
                 ));
             }
-            continue;
+            let _ = std::fs::remove_file(&out);
+            return failures;
         }
         if !built.status.success() || !out.is_file() {
             failures.push(format!(
                 "{name}: selfhost failed to build:\n{}",
                 String::from_utf8_lossy(&built.stderr)
             ));
-            continue;
+            return failures;
         }
         let run = Command::new(&out).output().expect("run");
         let _ = std::fs::remove_file(&out);
@@ -2227,7 +2305,11 @@ fn selfhost_meets_language_conformance() {
                 failures.push(format!("{name}: stdout {got:?}, expected {text:?}"));
             }
         }
-    }
+        failures
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -2266,33 +2348,32 @@ fn selfhost_matches_bootstrap_on_every_repo_program() {
     files.sort();
     let dir = std::env::temp_dir().join(format!("sal-repopar-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut compared = 0;
-    let mut failures = Vec::new();
-    for src in files {
+    // Per program: whether both binaries ran and were compared, and the failure if any.
+    let results: Vec<(bool, Option<String>)> = par_map(&files, |src| {
         let rel = src.strip_prefix(root()).unwrap().display().to_string();
         let stem = rel.replace(['/', '.'], "_");
         if stem.contains("tiny_prefill")
             || stem.contains("tiny_decode")
             || rel.contains("/support/")
         {
-            continue;
+            return (false, None);
         }
         let boot_bin = dir.join(format!("{stem}.boot"));
         let self_bin = dir.join(format!("{stem}.self"));
         let b = Command::new(env!("CARGO_BIN_EXE_sal"))
             .arg("build")
-            .arg(&src)
+            .arg(src)
             .arg("-o")
             .arg(&boot_bin)
             .current_dir(root())
             .output()
             .expect("bootstrap build");
         if !b.status.success() {
-            continue;
+            return (false, None);
         }
         let s = {
             let mut cmd = Command::new(&stage1);
-            cmd.arg(&src);
+            cmd.arg(src);
             cmd.arg("-o");
             cmd.arg(&self_bin);
             cmd.env("SAL_SELFHOST_CACHE", unique_cache_dir("repopar"));
@@ -2300,14 +2381,14 @@ fn selfhost_matches_bootstrap_on_every_repo_program() {
             stage1_output(cmd)
         };
         if !s.status.success() {
-            failures.push(format!(
+            let _ = std::fs::remove_file(&boot_bin);
+            return (false, Some(format!(
                 "{rel}: selfhost build failed: {}",
                 String::from_utf8_lossy(&s.stderr)
                     .lines()
                     .next()
                     .unwrap_or("")
-            ));
-            continue;
+            )));
         }
         let run = |bin: &Path| {
             Command::new("timeout")
@@ -2319,17 +2400,19 @@ fn selfhost_matches_bootstrap_on_every_repo_program() {
         };
         let rb = run(&boot_bin);
         let rs = run(&self_bin);
-        compared += 1;
+        let _ = std::fs::remove_file(&boot_bin);
+        let _ = std::fs::remove_file(&self_bin);
         if rb.status.code() != rs.status.code() || rb.stdout != rs.stdout {
-            failures.push(format!(
+            return (true, Some(format!(
                 "{rel}: boot={:?} self={:?}",
                 rb.status.code(),
                 rs.status.code()
-            ));
+            )));
         }
-        let _ = std::fs::remove_file(&boot_bin);
-        let _ = std::fs::remove_file(&self_bin);
-    }
+        (true, None)
+    });
+    let compared = results.iter().filter(|(c, _)| *c).count();
+    let failures: Vec<String> = results.into_iter().filter_map(|(_, f)| f).collect();
     assert!(compared >= 40, "only {compared} programs compared");
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

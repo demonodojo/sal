@@ -171,7 +171,7 @@ Abierto: en el que llama, un tensor con eje `?` (un `load[...?...]`, `to cpu f(.
 |---------|---------|
 | `src/drops.rs`, `src/ir.rs`, `src/fuse.rs`, `tests/drops.rs` | `cargo test --test drops` |
 | `tests/lang/drops/` (p. ej. `drop_list_struct_box_pass_fn.sal`, `drop_struct_list_field.sal`) | `cargo test --test lang` (`# exit:` = retorno de `main`, no “OK = 0”; ver [sal-conformidad](../sal-conformidad/SKILL.md)) |
-| Selfhost drops/fuse/emit | `cargo run -- parity <fichero>`; `cargo test --test selfhost_ir -- --test-threads=1` (paridad IR puede diferir en programas con caja si solo el arranque aplica el pase IR) |
+| Selfhost drops/fuse/emit | `cargo run -- parity <fichero>`; `cargo test --test selfhost_ir -- --test-threads=16` (paridad IR puede diferir en programas con caja si solo el arranque aplica el pase IR) |
 | Fugas, doble free, uso tras liberar (oráculo independiente) | `cargo test --test memory_asan -- --test-threads=1`; ver [sal-memoria-asan](../sal-memoria-asan/SKILL.md) |
 | Runtime | `tests/instrument_sal.rs` (lectura sin `struct_copy`; la copia que escapa sin `LEAK` ni `DOUBLE_FREE`) + `tests/drops.rs` |
 

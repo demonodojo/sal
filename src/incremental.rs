@@ -199,7 +199,29 @@ pub fn store_cached_meta(path: &Path, meta: &CacheMeta) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, serde_json::to_string_pretty(meta).unwrap_or_default())
+    write_atomic(path, serde_json::to_string_pretty(meta).unwrap_or_default().as_bytes())
+}
+
+/// A scratch name next to `path`, unique to this process and call: two compilations of the
+/// same module at once (two `sal build`, two tests) write the same cache entry, and each
+/// writes its own scratch file before `rename` puts it in place.
+pub fn scratch_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp-{}-{n}", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Writes `bytes` to `path` so that a reader sees the old file, no file, or the whole new one;
+/// never a half-written one (`rename` within a directory is atomic).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = scratch_path(path);
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 pub fn is_cache_hit(path: &Path, key: &str) -> bool {

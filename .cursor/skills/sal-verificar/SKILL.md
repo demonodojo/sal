@@ -38,7 +38,7 @@ Comprobar el pase tocado, no la suite entera por costumbre. El binario de desarr
 | `standard/` o cops de estilo (`Style/MatchIf`, `TK_RSTRING`, …) | `cargo test --test standard matchif -- --test-threads=1` (suite completa: `cargo test --test standard -- --test-threads=1`; el harness borra `target/sal-out` al compilar `standard/main.sal`) |
 | `selfhost/`, preludio o `corpus/` | `cargo test --test selfhost_ir` y la skill [sal-autohospedaje](../sal-autohospedaje/SKILL.md) |
 
-Atajo: `scripts/test-area.sh <área>` ejecuta la fila correspondiente de esta tabla (`frontend`, `semantics`, `drops`, `ir`, `kernels`, `llvm`, `instrument`, `memory`, `toolchain`, `lang`, `builtins`, `target`, `std`, `standard`, `selfhost`); sin argumento lista las áreas. Las áreas `memory`, `standard` y `selfhost` van en serie (`--test-threads=1`).
+Atajo: `scripts/test-area.sh <área>` ejecuta la fila correspondiente de esta tabla (`frontend`, `semantics`, `drops`, `ir`, `kernels`, `llvm`, `instrument`, `memory`, `toolchain`, `lang`, `builtins`, `target`, `std`, `standard`, `selfhost`); sin argumento lista las áreas. Las áreas `memory` y `standard` van en serie (`--test-threads=1`); `selfhost` corre con 16 hilos (`SAL_SELFHOST_THREADS`).
 
 Si el test nuevo afirma un diagnóstico, el código tiene que ser el de la lista cerrada (`E_PARSE`, `E_TYPE`, `E_MOVED`, `E_BORROW`, `E_EFFECT`, `E_PLACE`, `E_SHAPE`, `E_TENSOR_ELEM`, `E_DEVICE`, `E_DEVICE_MISSING`, `E_OOM`; `E_TARGET` solo para destino).
 

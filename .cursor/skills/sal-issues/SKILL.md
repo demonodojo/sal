@@ -109,7 +109,7 @@ cargo test --test memory_asan -- --test-threads=1   # solo si se tocó memoria
 cargo test --test lang                   # solo si se tocó comportamiento del lenguaje
 ```
 
-Criterio de hecho: el test nuevo pasa, la salida del programa mínimo coincide con lo que el issue espera, y no rompe la suite del área. `standard` y `selfhost` van en serie (`-- --test-threads=1`).
+Criterio de hecho: el test nuevo pasa, la salida del programa mínimo coincide con lo que el issue espera, y no rompe la suite del área. `standard` va en serie (`-- --test-threads=1`); `selfhost_ir`, con `-- --test-threads=16`.
 
 Si no consigues el verde, **no abras el PR**: deja la rama, comenta en el issue qué falla y qué falta, mantén `working` y explica el bloqueo al usuario.
 
@@ -156,6 +156,6 @@ El cierre manual deja el issue cerrado antes del merge (es lo pedido). `Closes #
 | El test pasa sin el arreglo | El test no reproduce el issue; reescríbelo o replantea el análisis |
 | El issue pide algo que la SPEC no contempla | No lo implementes: comenta la divergencia y para |
 | `xfail` que ahora pasa | Quita la marca en el mismo cambio o `cargo test --test lang` falla |
-| `cargo test` en paralelo falla en `selfhost_ir`/`bins`/`standard` | Es interferencia conocida: `-- --test-threads=1` |
+| `cargo test` en paralelo falla en `bins`/`standard` | Es interferencia conocida: `-- --test-threads=1` (`selfhost_ir` ya admite `--test-threads=16`) |
 | PR sin `Closes #N` | El issue queda sin vínculo; edítalo (`gh pr edit <PR> --body-file …`) |
 | Se cerró el issue sin PR verde | Reabre (`gh issue reopen <N>`), quita `done`, deja `working` y explica el bloqueo |

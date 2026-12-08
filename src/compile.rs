@@ -399,7 +399,7 @@ fn compile_single_module(
         if let Some(parent) = ll_path.parent() {
             fs::create_dir_all(parent).map_err(|e| vec![internal_diag(e.to_string())])?;
         }
-        fs::write(&ll_path, &llvm).map_err(|e| vec![internal_diag(e.to_string())])?;
+        crate::incremental::write_atomic(&ll_path, llvm.as_bytes()).map_err(|e| vec![internal_diag(e.to_string())])?;
         let writes = prev_meta.as_ref().map(|m| m.llvm_writes + 1).unwrap_or(1);
         (llvm, writes)
     };
@@ -444,13 +444,16 @@ fn compile_obj_from_ll(
     if opts.toolchain.target == crate::target::Target::Soso {
         clang.args(["--target=x86_64-unknown-none-elf", "-ffreestanding", "-fno-stack-protector", "-mno-red-zone", "-fno-pic"]);
     }
+    // clang writes a scratch object that `rename` puts in place: another build of the same
+    // module at once never reads or links a half-written one.
+    let tmp_obj = crate::incremental::scratch_path(obj_path);
     clang
         .arg("-x")
         .arg("ir")
         .arg(ll_path)
         .arg("-c")
         .arg("-o")
-        .arg(obj_path);
+        .arg(&tmp_obj);
     clang.arg(opt_flag);
     if lto_enabled(opts) {
         clang.arg("-flto");
@@ -459,7 +462,17 @@ fn compile_obj_from_ll(
         clang.arg("-g");
     }
     clang.args(sanitize_flags());
-    run_cmd(clang)
+    let out = run_cmd(clang);
+    match out {
+        Ok(()) => fs::rename(&tmp_obj, obj_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_obj);
+            vec![internal_diag(e.to_string())]
+        }),
+        Err(d) => {
+            let _ = fs::remove_file(&tmp_obj);
+            Err(d)
+        }
+    }
 }
 
 /// `sal build --sanitize` (or `SAL_SANITIZE=1`): compile and link with ASan + UBSan (LSan comes

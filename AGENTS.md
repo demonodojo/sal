@@ -86,13 +86,13 @@ Flags: `--release`, `--device cpu|gpu|tpu`, `--instrument`, `--sanitize` (ASan+L
 | Destino linux/soso | `cargo test --test soso_target --test cli_target --test std_io_linux` |
 | `std/` | `cargo run -- test` |
 | `standard/` | `cargo test --test standard -- --test-threads=1` |
-| `selfhost/`, preludio, `corpus/` | `cargo test --test selfhost_ir -- --test-threads=1` |
+| `selfhost/`, preludio, `corpus/` | `cargo test --test selfhost_ir -- --test-threads=16` |
 
 Una tarea no está hecha hasta que pasa el test del pase y cubre lo añadido. `cargo test --locked` completo es la puerta de un release.
 
 ## Trampas de entorno
 
-- `cargo test` en paralelo hace fallar ~11 tests de `tests/selfhost_ir.rs` por interferencia: córrelos con `-- --test-threads=1` (igual `tests/bins.rs` y `tests/standard.rs`).
+- `tests/selfhost_ir.rs` corre en paralelo (`-- --test-threads=16`, unos 30 minutos, marcados por los cuatro tests instrumentados largos): cada test tiene su caché y las ejecuciones de stage1 sobre `selfhost/` se turnan solas. `tests/bins.rs` y `tests/standard.rs` siguen en serie (`-- --test-threads=1`).
 - `target/` pesa varios GB y los tests de selfhost dejan temporales; la cuota de disco se llena. Antes de borrar nada en `target/` o `/tmp`, avisa al usuario.
 - Sin `--instrument` el binario no lleva sondas, tampoco con `--release`.
 - Huecos de liberación cerrados y pendientes: `.cursor/skills/sal-memoria/SKILL.md`; cómo medirlos con ASan/LSan (`sal --sanitize`, `tests/memory_asan.rs`, `# asan-xfail:`): `.cursor/skills/sal-memoria-asan/SKILL.md`.

@@ -23,13 +23,13 @@ usage() {
   target       destino linux/soso
   std          std/                    cargo run --bin sal -- test
   standard     linter standard         (serie)
-  selfhost     selfhost / preludio / corpus  (serie; en CI va repartido en los selfhost-*)
+  selfhost     selfhost / preludio / corpus  (16 hilos; en CI va repartido en los selfhost-*)
   selfhost-inst-1 … selfhost-inst-4
-               selfhost_ir: el stage1 instrumentado sobre programas con imports (serie)
+               selfhost_ir: el stage1 instrumentado sobre programas con imports
   selfhost-parity
-               selfhost_ir: corpus en stage1/stage2 y PARITY_FILES (serie)
+               selfhost_ir: corpus en stage1/stage2 y PARITY_FILES
   selfhost-rest
-               selfhost_ir: el resto de sus tests (serie)
+               selfhost_ir: el resto de sus tests
   rest         tests/*.rs que no son de ningún área, los unitarios de src/ (serie) y los doctests
 EOF
 }
@@ -59,8 +59,10 @@ INST_4=("${INST}channel_producer" "${INST}generic_cross_module"
     "${INST}generic_struct_cross_module" "${INST}const_import" "${INST}method_module")
 PARITY=(corpus_ir_matches_bootstrap_stage1_stage2 selfhost_ir_matches_bootstrap_on_parity_files)
 
+# Los tests de selfhost_ir pueden correr a la vez (cada uno con su caché; las ejecuciones
+# grandes de stage1 se turnan dentro del proceso). SAL_SELFHOST_THREADS cambia el número.
 selfhost_ir() {
-    cargo_test --test selfhost_ir -- --test-threads=1 "$@"
+    cargo_test --test selfhost_ir -- --test-threads="${SAL_SELFHOST_THREADS:-16}" "$@"
 }
 
 # Los tests/*.rs que ningún área de este fichero nombra con --test.
