@@ -5,6 +5,7 @@ import "../ast/tast.sal"
 import "../ast/ttypes.sal"
 import lam
 import "../ast/thash.sal"
+import bind
 
 fn II_CI() -> Int
     0
@@ -136,9 +137,12 @@ struct IrFn
 # being lowered). `dim_params` (the dynamic dimensions of tensor parameters), `regions` (the fused
 # regions) and `literals` (the tensor literals) are one-slot lists too, so `lower_fn` takes them
 # with `pop` and `cx` is still released whole: moving a field out would leave the rest of `cx`
-# unreleased (`tests/lang/ownership/partial_move_ok.sal`, asan-xfail). `binds`, `bind_map`,
-# `variants` are still handle vecs/maps. `fn_map` is the set of callable fn names (every
-# name maps to "1"), built once per module and borrowed by each function's context.
+# unreleased (`tests/lang/ownership/partial_move_ok.sal`, asan-xfail). `binds` are the local
+# bindings (`bind.sal`), named by id: `i + 1` for `binds[i]`, 0 for none. `pseudo` holds the
+# bindings of a lambda parameter, which only the name map reaches (ids `-1`, `-2`, …), so the
+# scans over `binds` do not see them. `bind_map` maps a name to its binding id. `variants` is
+# still a handle map. `fn_map` is the set of callable fn names (every name maps to "1"), built
+# once per module and borrowed by each function's context.
 # `env` is the typed local environment (`ttypes.sal`), shared by every function of a program.
 # The struct locals of an `if` branch are released when the branch ends (`block_struct_drops` in
 # src/ir.rs); a `return` inside branches releases those of every open branch and of the fn body
@@ -151,10 +155,11 @@ struct Cx['a]
     ctr: List[Int]
     bodies: List[List[Inst]]
     acc: List[Int]
-    binds: Int
+    binds: List[Bind]
+    pseudo: List[Bind]
     dim_params: List[List[String]]
     regions: List[List[Region]]
-    bind_map: Int
+    bind_map: HT
     fn_map: &'a HT
     literals: List[List[Lit]]
     variants: Int
@@ -195,7 +200,7 @@ fn cx_new['a](fm: &'a HT, env: TEnv, enums: &List[TEnum], fns: &List[TFn], proto
     regions.push(List.new[Region]())
     lits = List.new[List[Lit]]()
     lits.push(List.new[Lit]())
-    Cx(ctr, bodies, acc, vec_new(), dps, regions, map_new(), fm, lits, vm, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
+    Cx(ctr, bodies, acc, List.new[Bind](), List.new[Bind](), dps, regions, HT.new(16), fm, lits, vm, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
 
 # Variant name -> `[enum name, variant index, field count, tag]`; the first definition wins.
 fn cx_variants(cx: &Cx) -> Int ! alloc
@@ -255,9 +260,6 @@ fn fn_map_of(names: &List[String]) -> HT ! alloc
         i = i + 1
     m
 
-fn cx_bind_map(cx: &Cx) -> Int ! alloc
-    cx.bind_map
-
 fn cx_counter(cx: &Cx) -> Int ! alloc
     list_get(&cx.ctr, 0)
 
@@ -287,9 +289,6 @@ fn cx_begin_body(cx: &mut Cx) -> Int ! alloc
 # Ends the nested body and moves its instructions to the caller.
 fn cx_end_body(cx: &mut Cx) -> List[Inst] ! alloc
     cx.bodies.pop()
-
-fn cx_binds(cx: &Cx) -> Int ! alloc
-    cx.binds
 
 fn fresh(cx: &mut Cx) -> Int ! alloc
     n = cx_counter(cx) + 1
@@ -425,101 +424,166 @@ fn ir_push(cx: &mut Cx, inst: Inst) -> Int ! alloc
     _p = body.push(inst)
     0
 
-fn bind_new(name: Int, ssa: Int) -> Int ! alloc
-    b = vec_new()
-    _a = vec_push(b, name)
-    _b = vec_push(b, ssa)
-    _c = vec_push(b, 0)
-    _d = vec_push(b, 0)
-    _e = vec_push(b, vec_new())
-    _f = vec_push(b, vec_new())
-    _g = vec_push(b, 4)
-    _h = vec_push(b, str_as_int(&"cpu"))
-    # The binding a `let` shadows (0 when none): `kill_new_binds` gives the name back to it.
-    vec_push(b, 0)
-    b
-
-fn bind_place(b: Int) -> Int ! alloc
-    vec_get(b, 7)
-
-fn bind_set_place(b: Int, v: Int) -> Int ! alloc
-    _s = vec_set(b, 7, v)
-    0
-
-fn bind_name(b: Int) -> Int ! alloc
-    vec_get(b, 0)
-
-fn bind_ssa(b: Int) -> Int ! alloc
-    vec_get(b, 1)
-
-fn bind_set_ssa(b: Int, s: Int) -> Int ! alloc
-    _s = vec_set(b, 1, s)
-    0
-
-fn bind_is_tensor(b: Int) -> Int ! alloc
-    vec_get(b, 2)
-
-fn bind_set_tensor(b: Int, v: Int) -> Int ! alloc
-    _s = vec_set(b, 2, v)
-    0
-
-fn bind_ndims(b: Int) -> Int ! alloc
-    vec_get(b, 3)
-
-fn bind_set_ndims(b: Int, v: Int) -> Int ! alloc
-    _s = vec_set(b, 3, v)
-    0
-
-fn bind_dims(b: Int) -> Int ! alloc
-    vec_get(b, 4)
-
-fn bind_concrete(b: Int) -> Int ! alloc
-    vec_get(b, 5)
-
-fn bind_elem(b: Int) -> Int ! alloc
-    vec_get(b, 6)
-
-fn bind_set_elem(b: Int, v: Int) -> Int ! alloc
-    _s = vec_set(b, 6, v)
-    0
-
-fn cx_find_at(binds: Int, name: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
+# The binding `b` names (`binds` for a positive id, `pseudo` for a negative one).
+fn bind_at(cx: &Cx, b: Int) -> &Bind ! alloc
+    if b > 0
+        cx.binds.get(b - 1)
     else
-        b = vec_get(binds, i)
-        if str_eq(bind_name(b), name) == 1
-            b
-        else
-            cx_find_at(binds, name, i + 1, n)
+        cx.pseudo.get(0 - b - 1)
 
+fn bind_mut(cx: &mut Cx, b: Int) -> &mut Bind ! alloc
+    if b > 0
+        cx.binds.get_mut(b - 1)
+    else
+        cx.pseudo.get_mut(0 - b - 1)
+
+# Number of bindings in `binds`: the bound of every scan, and the mark a scope ends at.
+fn cx_nbinds(cx: &Cx) -> Int ! alloc
+    cx.binds.len()
+
+# Appends `bd` to `binds` and gives its id.
+fn cx_push_bind(cx: &mut Cx, bd: Bind) -> Int ! alloc
+    cx.binds.push(bd)
+    cx.binds.len()
+
+# A new binding of `name` to `ssa` in `binds`, outside the name map; gives its id.
+fn cx_new_bind(cx: &mut Cx, name: Int, ssa: Int) -> Int ! alloc
+    cx_push_bind(cx, Bind.new(name, ssa))
+
+# A binding only the name map reaches (a lambda parameter); its id is negative.
+fn cx_new_pseudo(cx: &mut Cx, name: Int, ssa: Int) -> Int ! alloc
+    cx.pseudo.push(Bind.new(name, ssa))
+    0 - cx.pseudo.len()
+
+fn bind_place(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).place
+
+fn bind_set_place(cx: &mut Cx, b: Int, v: Int) -> Int ! alloc
+    bind_mut(cx, b).set_place(v)
+
+fn bind_name(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).name
+
+fn bind_ssa(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).ssa
+
+fn bind_set_ssa(cx: &mut Cx, b: Int, s: Int) -> Int ! alloc
+    bind_mut(cx, b).set_ssa(s)
+
+fn bind_is_tensor(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).tensor
+
+fn bind_set_tensor(cx: &mut Cx, b: Int, v: Int) -> Int ! alloc
+    bind_mut(cx, b).set_tensor(v)
+
+fn bind_ndims(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).ndims
+
+fn bind_set_ndims(cx: &mut Cx, b: Int, v: Int) -> Int ! alloc
+    bind_mut(cx, b).set_ndims(v)
+
+fn bind_elem(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).elem
+
+fn bind_shadow(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).shadow
+
+# Declared extent `i` of `b` (-1 for `?`, a symbol, or past the end).
+fn bind_dim(cx: &Cx, b: Int, i: Int) -> Int ! alloc
+    bind_at(cx, b).dim(i)
+
+# Concrete extent `i` of `b` (-1 when unknown or past the end).
+fn bind_conc(cx: &Cx, b: Int, i: Int) -> Int ! alloc
+    bind_at(cx, b).conc_at(i)
+
+fn bind_dims_len(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).dims.len()
+
+fn bind_conc_len(cx: &Cx, b: Int) -> Int ! alloc
+    bind_at(cx, b).conc.len()
+
+# The declared extents of `b` as a new vec (the shape vecs of `tensorops.sal`).
+fn bind_dims_vec(cx: &Cx, b: Int) -> Int ! alloc
+    out = vec_new()
+    i = 0
+    while i < bind_dims_len(cx, b)
+        vec_push(out, bind_dim(cx, b, i))
+        i = i + 1
+    out
+
+# The concrete extents of `b` as a new vec.
+fn bind_conc_vec(cx: &Cx, b: Int) -> Int ! alloc
+    out = vec_new()
+    i = 0
+    while i < bind_conc_len(cx, b)
+        vec_push(out, bind_conc(cx, b, i))
+        i = i + 1
+    out
+
+fn bind_set_elem(cx: &mut Cx, b: Int, v: Int) -> Int ! alloc
+    bind_mut(cx, b).set_elem(v)
+
+# Appends a declared extent only.
+fn bind_push_d(cx: &mut Cx, b: Int, d: Int) -> Int ! alloc
+    bind_mut(cx, b).dims.push(d)
+    0
+
+# Appends a concrete extent only.
+fn bind_push_c(cx: &mut Cx, b: Int, c: Int) -> Int ! alloc
+    bind_mut(cx, b).conc.push(c)
+    0
+
+# Appends one dimension: declared extent `d`, concrete `c`.
+fn bind_push_dim(cx: &mut Cx, b: Int, d: Int, c: Int) -> Int ! alloc
+    bind_mut(cx, b).push_dim(d, c)
+
+# `dst` takes the tensor shape of `src`.
+fn bind_copy_shape(cx: &mut Cx, dst: Int, src: Int) -> Int ! alloc
+    s = bind_at(cx, src).clone()
+    bind_mut(cx, dst).copy_shape(&s)
+
+# The binding id of `name` (0 when none).
 fn cx_find(cx: &Cx, name: Int) -> Int ! alloc
-    map_get(cx_bind_map(cx), name)
+    k = str_from_int(name).dup()
+    v = cx.bind_map.get(&k)
+    id_of_text(&v)
+
+fn bm_put(cx: &mut Cx, name: Int, b: Int) -> Int ! alloc
+    k = str_from_int(name).dup()
+    cx.bind_map.put(&k, &b.to_str())
+
+# A binding id written by `bm_put` (`""` reads 0).
+fn id_of_text(s: &String) -> Int ! alloc
+    if s.len() == 0
+        0
+    elsif s.char(0) == 45
+        0 - parse_int_digits(s, 1, s.len(), 0)
+    else
+        parse_int_digits(s, 0, s.len(), 0)
 
 fn cx_lookup(cx: &Cx, name: Int) -> Int ! alloc
     b = cx_find(cx, name)
     if b == 0
         name
     else
-        bind_ssa(b)
+        bind_ssa(cx, b)
 
-fn cx_bind(cx: &Cx, name: Int, ssa: Int) -> Int ! alloc
+fn cx_bind(cx: &mut Cx, name: Int, ssa: Int) -> Int ! alloc
     b = cx_find(cx, name)
     if b == 0
-        b = bind_new(name, ssa)
-        _p = vec_push(cx_binds(cx), b)
-        _q = map_put(cx_bind_map(cx), name, b)
+        b = cx_push_bind(cx, Bind.new(name, ssa))
+        _q = bm_put(cx, name, b)
         0
     else
-        bind_set_ssa(b, ssa)
+        bind_set_ssa(cx, b, ssa)
 
 # `let name = …`: always a binding of its own (SPEC «Bloque»: `let` shadows until the end of its
 # block). It remembers the one it shadows, which the end of the scope restores.
-fn cx_bind_let(cx: &Cx, name: Int, ssa: Int) -> Int ! alloc
-    b = bind_new(name, ssa)
-    vec_set(b, 8, cx_find(cx, name))
-    vec_push(cx_binds(cx), b)
-    map_put(cx_bind_map(cx), name, b)
+fn cx_bind_let(cx: &mut Cx, name: Int, ssa: Int) -> Int ! alloc
+    bd = Bind.new(name, ssa)
+    bd.shadow = cx_find(cx, name)
+    b = cx_push_bind(cx, bd)
+    bm_put(cx, name, b)
     0
 
 fn is_user_fn(cx: &Cx, name: &String) -> Int ! alloc
@@ -598,26 +662,30 @@ fn str_contains_tensor(ty: &String) -> Int ! alloc
     r = str_contains(ty, "Tensor")
     r
 
-fn parse_tensor_type(ty: &String, b: Int) -> Int ! alloc
-    _a = bind_set_tensor(b, 0)
-    _b = bind_set_ndims(b, 0)
-    _c = bind_set_elem(b, 4)
+fn parse_tensor_type(ty: &String, b: &mut Bind) -> Int ! alloc
+    b.tensor = 0
+    b.ndims = 0
+    b.elem = 4
     if str_contains_tensor(ty) == 0
         0
     else
-        _d = bind_set_tensor(b, 1)
-        _pl = parse_tensor_place(ty, b)
+        b.tensor = 1
+        b.place = tensor_ty_place(ty)
         parse_tensor_dims(ty, b, 0, 0)
 
-fn parse_tensor_place(ty: &String, b: Int) -> Int ! alloc
+# The binding `b` takes the tensor shape that the type text `ty` declares.
+fn bind_parse_type(cx: &mut Cx, b: Int, ty: &String) -> Int ! alloc
+    parse_tensor_type(ty, bind_mut(cx, b))
+
+fn tensor_ty_place(ty: &String) -> Int ! alloc
     if tensor_ty_on_place(ty, &"p") == 1
-        bind_set_place(b, str_as_int(&"p"))
+        str_as_int(&"p")
     elsif tensor_ty_on_place(ty, &"gpu") == 1
-        bind_set_place(b, str_as_int(&"gpu"))
+        str_as_int(&"gpu")
     elsif tensor_ty_on_place(ty, &"tpu") == 1
-        bind_set_place(b, str_as_int(&"tpu"))
+        str_as_int(&"tpu")
     else
-        bind_set_place(b, str_as_int(&"cpu"))
+        str_as_int(&"cpu")
 
 fn tensor_ty_on_place(ty: &String, place: &String) -> Int ! alloc
     mid = "on "
@@ -639,7 +707,7 @@ fn clamp_rb(rb: Int, n: Int) -> Int ! alloc
     else
         rb
 
-fn parse_tensor_dims(ty: &String, b: Int, i: Int, first: Int) -> Int ! alloc
+fn parse_tensor_dims(ty: &String, b: &mut Bind, i: Int, first: Int) -> Int ! alloc
     n = str_len(ty)
     lb = find_char(ty, 91, 0, n)
     if lb < 0
@@ -674,7 +742,7 @@ fn read_tok_end(s: &String, i: Int, n: Int) -> Int ! alloc
         else
             read_tok_end(s, i + 1, n)
 
-fn parse_dim_tokens(s: &String, b: Int, i: Int, n: Int, first: Int) -> Int ! alloc
+fn parse_dim_tokens(s: &String, b: &mut Bind, i: Int, n: Int, first: Int) -> Int ! alloc
     i2 = skip_spaces(s, i, n)
     if i2 >= n
         0
@@ -683,37 +751,25 @@ fn parse_dim_tokens(s: &String, b: Int, i: Int, n: Int, first: Int) -> Int ! all
         tok = str_slice(s, i2, j)
         if first == 1
             if str_eq(tok, "F16") == 1
-                _e = bind_set_elem(b, 2)
+                b.elem = 2
             elsif str_eq(tok, "BF16") == 1
-                _e = bind_set_elem(b, 2)
+                b.elem = 2
             elsif str_eq(tok, "I8") == 1
-                _e = bind_set_elem(b, 1)
-            else
-                _e = 0
+                b.elem = 1
             free(tok)
             parse_dim_tokens(s, b, j, n, 0)
         else
-            nd = bind_ndims(b)
+            nd = b.ndims
             if nd >= 4
                 free(tok)
                 0
             else
-                dims = bind_dims(b)
-                conc = bind_concrete(b)
-                if str_eq(tok, "QDYN") == 1
-                    _p = vec_push(dims, 0 - 1)
-                    _q = vec_push(conc, 0 - 1)
-                elsif str_eq(tok, "?") == 1
-                    _p = vec_push(dims, 0 - 1)
-                    _q = vec_push(conc, 0 - 1)
-                elsif is_digit(str_char(tok, 0)) == 1
-                    v = parse_int_digits(&tok, 0, str_len(tok), 0)
-                    _p = vec_push(dims, v)
-                    _q = vec_push(conc, v)
+                v = if is_digit(str_char(tok, 0)) == 1
+                    parse_int_digits(&tok, 0, str_len(tok), 0)
                 else
-                    _p = vec_push(dims, 0 - 1)
-                    _q = vec_push(conc, 0 - 1)
-                _n = bind_set_ndims(b, nd + 1)
+                    0 - 1
+                _p = b.push_dim(v, v)
+                b.ndims = nd + 1
                 free(tok)
                 parse_dim_tokens(s, b, j, n, 0)
 
@@ -723,21 +779,21 @@ fn axis_idx(ndims: Int, take_row: Int) -> Int ! alloc
     else
         ndims - 1
 
-fn axis_len_from_dim(cx: &mut Cx, tname: Int, dims: Int, conc: Int, idx: Int) -> Int ! alloc
-    if idx < vec_len(dims)
-        dv = vec_get(dims, idx)
+fn axis_len_from_dim(cx: &mut Cx, tname: Int, b: Int, idx: Int) -> Int ! alloc
+    if idx < bind_dims_len(cx, b)
+        dv = bind_dim(cx, b, idx)
         if dv >= 0
             d = fresh(cx)
             _p = push_const_int(cx, d, dv)
             d
         else
-            axis_len_from_conc(cx, tname, conc, idx)
+            axis_len_from_conc(cx, tname, b, idx)
     else
         axis_len_fallback(tname, 0)
 
-fn axis_len_from_conc(cx: &mut Cx, tname: Int, conc: Int, idx: Int) -> Int ! alloc
-    if idx < vec_len(conc)
-        cv = vec_get(conc, idx)
+fn axis_len_from_conc(cx: &mut Cx, tname: Int, b: Int, idx: Int) -> Int ! alloc
+    if idx < bind_conc_len(cx, b)
+        cv = bind_conc(cx, b, idx)
         if cv >= 0
             d = fresh(cx)
             _p = push_const_int(cx, d, cv)
@@ -755,15 +811,13 @@ fn axis_len(cx: &mut Cx, tname: Int, take_row: Int) -> Int ! alloc
         b = b
     if b == 0
         axis_len_fallback(tname, take_row)
-    elsif bind_is_tensor(b) == 0
+    elsif bind_is_tensor(cx, b) == 0
         axis_len_fallback(tname, take_row)
-    elsif bind_ndims(b) < 2
+    elsif bind_ndims(cx, b) < 2
         axis_len_fallback(tname, take_row)
     else
-        idx = axis_idx(bind_ndims(b), take_row)
-        dims = bind_dims(b)
-        conc = bind_concrete(b)
-        axis_len_from_dim(cx, tname, dims, conc, idx)
+        idx = axis_idx(bind_ndims(cx, b), take_row)
+        axis_len_from_dim(cx, tname, b, idx)
 
 fn axis_len_fallback(tname: Int, take_row: Int) -> Int ! alloc
     idx = axis_idx(2, take_row)
@@ -827,18 +881,16 @@ fn dim_at(dims: Int, d: Int) -> Int ! alloc
     else
         0 - 1
 
-fn bind_for_ssa_at(binds: Int, ssa: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        b = vec_get(binds, i)
-        if str_eq(bind_ssa(b), ssa) == 1
-            b
-        else
-            bind_for_ssa_at(binds, ssa, i + 1, n)
-
+# The first binding that holds the SSA value `ssa` (0 when none).
 fn bind_for_ssa(cx: &Cx, ssa: Int) -> Int ! alloc
-    bind_for_ssa_at(cx_binds(cx), ssa, 0, vec_len(cx_binds(cx)))
+    i = 0
+    n = cx_nbinds(cx)
+    r = 0
+    while i < n && r == 0
+        if str_eq(bind_ssa(cx, i + 1), ssa) == 1
+            r = i + 1
+        i = i + 1
+    r
 
 # A tensor registered under a key: the variable's own name, or the SSA value it
 # holds when that value is itself a registered key (a param or a pseudo binding).
@@ -846,29 +898,27 @@ fn ident_is_tensor(cx: &Cx, name: Int) -> Int ! alloc
     b = cx_find(cx, name)
     if b == 0
         0
-    elsif bind_is_tensor(b) == 1
+    elsif bind_is_tensor(cx, b) == 1
         1
     else
-        c = cx_find(cx, bind_ssa(b))
+        c = cx_find(cx, bind_ssa(cx, b))
         if c == 0
-            ssa_key_is_tensor(cx, bind_ssa(b), 0, vec_len(cx_binds(cx)))
-        elsif bind_is_tensor(c) == 1
+            ssa_key_is_tensor(cx, bind_ssa(cx, b))
+        elsif bind_is_tensor(cx, c) == 1
             1
         else
-            ssa_key_is_tensor(cx, bind_ssa(b), 0, vec_len(cx_binds(cx)))
+            ssa_key_is_tensor(cx, bind_ssa(cx, b))
 
-fn ssa_key_is_tensor(cx: &Cx, key: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        b = vec_get(cx_binds(cx), i)
-        if str_eq(bind_name(b), key) == 1
-            if bind_is_tensor(b) == 1
-                1
-            else
-                ssa_key_is_tensor(cx, key, i + 1, n)
-        else
-            ssa_key_is_tensor(cx, key, i + 1, n)
+# Some tensor binding is named `key`.
+fn ssa_key_is_tensor(cx: &Cx, key: Int) -> Int ! alloc
+    i = 0
+    n = cx_nbinds(cx)
+    r = 0
+    while i < n && r == 0
+        if str_eq(bind_name(cx, i + 1), key) == 1 && bind_is_tensor(cx, i + 1) == 1
+            r = 1
+        i = i + 1
+    r
 
 fn expr_is_tensor(cx: &Cx, e: &Expr) -> Int ! alloc
     match e
@@ -884,79 +934,62 @@ fn bin_is_tensor(cx: &Cx, l: &Expr, r: &Expr) -> Int ! alloc
 
 # Tensor binding for an SSA value (or a variable name): the first tensor binding
 # holding that value, as the bootstrap's tensor_info_for_ssa.
-fn find_tensor_at(cx: &Cx, key: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        b = vec_get(cx_binds(cx), i)
-        if bind_is_tensor(b) == 1
-            if str_eq(bind_ssa(b), key) == 1
-                b
-            else
-                find_tensor_at(cx, key, i + 1, n)
-        else
-            find_tensor_at(cx, key, i + 1, n)
+fn find_tensor_at(cx: &Cx, key: Int) -> Int ! alloc
+    i = 0
+    n = cx_nbinds(cx)
+    r = 0
+    while i < n && r == 0
+        if bind_is_tensor(cx, i + 1) == 1 && str_eq(bind_ssa(cx, i + 1), key) == 1
+            r = i + 1
+        i = i + 1
+    r
 
 fn find_tensor(cx: &Cx, name: Int) -> Int ! alloc
-    b = find_tensor_at(cx, name, 0, vec_len(cx_binds(cx)))
+    b = find_tensor_at(cx, name)
     if b != 0
         b
     else
         c = cx_find(cx, name)
         if c == 0
             0
-        elsif bind_is_tensor(c) == 1
+        elsif bind_is_tensor(cx, c) == 1
             c
         else
             0
 
-fn register_tensor_ssa(cx: &Cx, ssa: Int, from: Int) -> Int ! alloc
-    b = bind_new(ssa, ssa)
-    _t = bind_set_tensor(b, 1)
-    _e = bind_set_elem(b, bind_elem(from))
-    _p = bind_set_place(b, bind_place(from))
-    _n = bind_set_ndims(b, bind_ndims(from))
-    dims = bind_dims(from)
-    conc = bind_concrete(from)
-    i = 0
-    register_tensor_ssa_go(b, dims, conc, i, bind_ndims(from))
-    _q = vec_push(cx_binds(cx), b)
+# A binding of its own for the SSA value `ssa`, with the tensor shape of `from`.
+fn register_tensor_ssa(cx: &mut Cx, ssa: Int, from: Int) -> Int ! alloc
+    b = cx_push_bind(cx, Bind.new(ssa, ssa))
+    bind_copy_shape(cx, b, from)
     0
-
-fn register_tensor_ssa_go(b: Int, dims: Int, conc: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        if i < vec_len(dims)
-            _p = vec_push(bind_dims(b), vec_get(dims, i))
-        if i < vec_len(conc)
-            _q = vec_push(bind_concrete(b), vec_get(conc, i))
-        register_tensor_ssa_go(b, dims, conc, i + 1, n)
 
 fn tensor_len_ssa_name(tensor_ssa: Int) -> Int ! alloc
     mid = "_d0"
     a = str_from_int(tensor_ssa) + mid
     str_own(&a)
 
-fn conc_product_go(conc: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
-    if i >= n
-        acc
-    else
-        cv = vec_get(conc, i)
-        if cv < 0
+# Product of the concrete extents of `b`, or -1 when one is unknown.
+fn conc_product(cx: &Cx, b: Int) -> Int ! alloc
+    i = 0
+    n = bind_conc_len(cx, b)
+    acc = 1
+    while i < n && acc > 0
+        cv = bind_conc(cx, b, i)
+        acc = if cv < 0
             0 - 1
         else
-            conc_product_go(conc, i + 1, n, acc * cv)
+            acc * cv
+        i = i + 1
+    acc
 
 fn tensor_row_len_from_bind(cx: &mut Cx, b: Int) -> Int ! alloc
-    conc = bind_concrete(b)
-    prod = conc_product_go(conc, 0, vec_len(conc), 1)
+    prod = conc_product(cx, b)
     if prod > 0
         d = fresh(cx)
         _p = push_const_int(cx, d, prod)
         d
     else
-        axis_len(cx, bind_name(b), 1)
+        axis_len(cx, bind_name(cx, b), 1)
 
 # The tensor bind of the row-length operand `e`: the identifier's own, else the one holding `ssa`.
 fn row_len_bind(cx: &Cx, e: &Expr, ssa: Int) -> Int ! alloc
@@ -968,7 +1001,7 @@ fn row_len_ident_bind(cx: &Cx, name: &String, ssa: Int) -> Int ! alloc
     b = cx_find(cx, str_own(name))
     if b == 0
         find_tensor(cx, ssa)
-    elsif bind_is_tensor(b) == 0
+    elsif bind_is_tensor(cx, b) == 0
         find_tensor(cx, ssa)
     else
         b
@@ -987,7 +1020,7 @@ fn row_len_for_some(cx: &mut Cx, e: &Expr, ssa: Int) -> Int ! alloc
     b = row_len_bind(cx, e, ssa)
     if b == 0
         row_len_unbound(cx, e, ssa)
-    elsif bind_is_tensor(b) == 0
+    elsif bind_is_tensor(cx, b) == 0
         row_len_const_one(cx)
     else
         tensor_row_len_from_bind(cx, b)
@@ -1028,14 +1061,14 @@ fn lower_params(cx: &mut Cx, params: &List[TParam], i: Int, n: Int) -> Int ! all
     else
         pm = list_get(params, i)
         name = str_own(&pm.name)
-        b = bind_new(name, name)
-        _p = parse_tensor_type(&pm.ty, b)
-        if bind_is_tensor(b) == 1
-            _d = add_dim_params(cx, b, 0, bind_ndims(b))
+        bd = Bind.new(name, name)
+        _p = parse_tensor_type(&pm.ty, &mut bd)
+        b = cx_push_bind(cx, bd)
+        if bind_is_tensor(cx, b) == 1
+            _d = add_dim_params(cx, b, 0, bind_ndims(cx, b))
         else
             _d = 0
-        _q = vec_push(cx_binds(cx), b)
-        _m = map_put(cx_bind_map(cx), name, b)
+        _m = bm_put(cx, name, b)
         _s = tenv_bind(&mut cx.env, &pm.name, &pm.ty)
         lower_params(cx, params, i + 1, n)
 
@@ -1043,10 +1076,10 @@ fn add_dim_params(cx: &mut Cx, b: Int, d: Int, nd: Int) -> Int ! alloc
     if d >= nd
         0
     else
-        dims = bind_dims(b)
-        dv = dim_at(dims, d)
+        dv = bind_dim(cx, b, d)
         if dv < 0
-            cx_dim_params(cx).push(str_from_int(bind_name(b)) + "_d" + d.to_str())
+            bn = bind_name(cx, b)
+            cx_dim_params(cx).push(str_from_int(bn) + "_d" + d.to_str())
         else
             _p = 0
         add_dim_params(cx, b, d + 1, nd)

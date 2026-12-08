@@ -1,0 +1,78 @@
+# A local binding while a function is lowered: the variable `name`, the SSA value it holds,
+# and, for a tensor, its element type, place and dimensions. `name`, `ssa` and `place` are
+# text handles, like every SSA name `fuse.sal` builds. `dims` are the declared extents (-1 for
+# `?` and symbols) and `conc` the concrete ones. `shadow` is the binding a `let` hides (0 when
+# none): `kill_new_binds` gives the name back to it.
+struct Bind
+    name: Int
+    ssa: Int
+    tensor: Int
+    ndims: Int
+    dims: List[Int]
+    conc: List[Int]
+    elem: Int
+    place: Int
+    shadow: Int
+
+static Bind.new(name: Int, ssa: Int) -> Bind ! alloc
+    Bind(name, ssa, 0, 0, List.new[Int](), List.new[Int](), 4, (&"cpu").to_int(), 0)
+
+# Field setters, for the accessors of `ir.sal` (`bind_mut(cx, b).set_ssa(v)`).
+
+method Bind.set_ssa(&mut self, v: Int) -> Int
+    self.ssa = v
+    0
+
+method Bind.set_tensor(&mut self, v: Int) -> Int
+    self.tensor = v
+    0
+
+method Bind.set_ndims(&mut self, v: Int) -> Int
+    self.ndims = v
+    0
+
+method Bind.set_elem(&mut self, v: Int) -> Int
+    self.elem = v
+    0
+
+method Bind.set_place(&mut self, v: Int) -> Int
+    self.place = v
+    0
+
+# Extent `i` of the declared dimensions, or -1 past the end.
+method Bind.dim(&self, i: Int) -> Int ! alloc
+    if i < 0
+        0 - 1
+    elsif i < self.dims.len()
+        self.dims.get(i)
+    else
+        0 - 1
+
+# Concrete extent `i`, or -1 past the end.
+method Bind.conc_at(&self, i: Int) -> Int ! alloc
+    if i < 0
+        0 - 1
+    elsif i < self.conc.len()
+        self.conc.get(i)
+    else
+        0 - 1
+
+method Bind.push_dim(&mut self, d: Int, c: Int) -> Int ! alloc
+    self.dims.push(d)
+    self.conc.push(c)
+    0
+
+# Takes the tensor shape of `src` (element, place and dimensions).
+method Bind.copy_shape(&mut self, src: &Bind) -> Int ! alloc
+    self.tensor = 1
+    self.elem = src.elem
+    self.place = src.place
+    self.ndims = src.ndims
+    i = 0
+    while i < src.ndims
+        if i < src.dims.len()
+            self.dims.push(src.dims.get(i))
+        if i < src.conc.len()
+            self.conc.push(src.conc.get(i))
+        i = i + 1
+    0

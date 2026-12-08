@@ -208,12 +208,12 @@ fn estimate_peak_softmax(r: Int, cx: &Cx, ops: Int, i: Int, n: Int, static_total
         piece = "softmax(" + str_from_int(vec_get(op, 1)) + "):symbolic"
         s2 = append_sym_plus(sym, &piece)
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, &str_from_int(s2), saw)
-    elsif bind_is_tensor(inp) == 0
+    elsif bind_is_tensor(cx, inp) == 0
         piece = "softmax(" + str_from_int(vec_get(op, 1)) + "):symbolic"
         s2 = append_sym_plus(sym, &piece)
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, &str_from_int(s2), saw)
     else
-        pa = peak_tensor_piece(inp, &"softmax")
+        pa = peak_tensor_piece(cx, inp, &"softmax")
         a1 = add_peak_piece(static_total, sym, pa)
         estimate_peak_go(r, cx, ops, i + 1, n, vec_get(a1, 0), &str_from_int(vec_get(a1, 1)), 1)
 
@@ -223,12 +223,12 @@ fn estimate_peak_col(r: Int, cx: &Cx, ops: Int, i: Int, n: Int, static_total: In
         piece = str_as_int(&"column_bin(tmp):symbolic")
         s2 = append_sym_plus(sym, &str_from_int(piece))
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, &str_from_int(s2), saw)
-    elsif bind_is_tensor(lhs) == 0
+    elsif bind_is_tensor(cx, lhs) == 0
         piece = str_as_int(&"column_bin(tmp):symbolic")
         s2 = append_sym_plus(sym, &str_from_int(piece))
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, &str_from_int(s2), saw)
     else
-        pa = peak_tensor_piece(lhs, &"col")
+        pa = peak_tensor_piece(cx, lhs, &"col")
         pa2 = peak_column_piece(pa)
         a1 = add_peak_piece(static_total, sym, pa2)
         estimate_peak_go(r, cx, ops, i + 1, n, vec_get(a1, 0), &str_from_int(vec_get(a1, 1)), 1)
@@ -270,26 +270,26 @@ fn estimate_peak_mm(r: Int, cx: &Cx, ops: Int, i: Int, n: Int, static_total: Int
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, sym, saw)
     elsif w == 0
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, sym, saw)
-    elsif bind_is_tensor(l) == 0
+    elsif bind_is_tensor(cx, l) == 0
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, sym, saw)
-    elsif bind_is_tensor(w) == 0
+    elsif bind_is_tensor(cx, w) == 0
         estimate_peak_go(r, cx, ops, i + 1, n, static_total, sym, saw)
     else
-        pa = peak_tensor_piece(l, &"act")
+        pa = peak_tensor_piece(cx, l, &"act")
         a1 = add_peak_piece(static_total, sym, pa)
-        pw = peak_tensor_piece(w, &"w")
+        pw = peak_tensor_piece(cx, w, &"w")
         a2 = add_peak_piece(vec_get(a1, 0), &str_from_int(vec_get(a1, 1)), pw)
-        po = peak_out_piece(l, w)
+        po = peak_out_piece(cx, l, w)
         a3 = add_peak_piece(vec_get(a2, 0), &str_from_int(vec_get(a2, 1)), po)
         estimate_peak_go(r, cx, ops, i + 1, n, vec_get(a3, 0), &str_from_int(vec_get(a3, 1)), 1)
 
-fn peak_tensor_piece(tens: Int, label: &String) -> Int ! alloc
+fn peak_tensor_piece(cx: &Cx, tens: Int, label: &String) -> Int ! alloc
     # returns vec [is_static, static_bytes, sym_piece]
     res = vec_new()
-    dims = bind_dims(tens)
-    conc = bind_concrete(tens)
-    nd = bind_ndims(tens)
-    eb = bind_elem(tens)
+    dims = bind_dims_vec(cx, tens)
+    conc = bind_conc_vec(cx, tens)
+    nd = bind_ndims(cx, tens)
+    eb = bind_elem(cx, tens)
     pr = peak_prod(dims, conc, 0, nd, 1, 0, &"")
     is_dyn = vec_get(pr, 0)
     prod = vec_get(pr, 1)
@@ -349,15 +349,15 @@ fn peak_prod_static(dims: Int, conc: Int, d: Int, nd: Int, prod: Int, dyn: Int, 
     np2 = np + vs
     peak_prod(dims, conc, d + 1, nd, prod * v, dyn, &np2)
 
-fn peak_out_piece(l: Int, w: Int) -> Int ! alloc
+fn peak_out_piece(cx: &Cx, l: Int, w: Int) -> Int ! alloc
     res = vec_new()
-    ld = bind_dims(l)
-    lc = bind_concrete(l)
-    wd = bind_dims(w)
-    wc = bind_concrete(w)
-    lnd = bind_ndims(l)
-    wnd = bind_ndims(w)
-    eb = bind_elem(l)
+    ld = bind_dims_vec(cx, l)
+    lc = bind_conc_vec(cx, l)
+    wd = bind_dims_vec(cx, w)
+    wc = bind_conc_vec(cx, w)
+    lnd = bind_ndims(cx, l)
+    wnd = bind_ndims(cx, w)
+    eb = bind_elem(cx, l)
     od = vec_new()
     oc = vec_new()
     _a = peak_out_fill(od, oc, ld, lc, 0, lnd - 1)
