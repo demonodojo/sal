@@ -341,7 +341,9 @@ fn register_to_tensor(cx: &mut Cx, d: Int, src: Int, place: Int) -> Int ! alloc
     if b == 0
         0
     else
-        reg_tensor(cx, d, bind_elem(cx, b), place, vec_copy(bind_dims_vec(cx, b)), vec_copy(bind_conc_vec(cx, b)))
+        dims = bind_dims_list(cx, b)
+        conc = bind_conc_list(cx, b)
+        reg_tensor(cx, d, bind_elem(cx, b), place, &dims, &conc)
 
 fn lower_to(cx: &mut Cx, place: &String, inner: &Expr) -> Int ! alloc
     src = lower_expr(cx, inner)
@@ -4009,14 +4011,13 @@ fn scalar_left_tensor_bin(cx: &mut Cx, op: &String, tensor_ssa: Int, scalar_ssa:
 # product of the extents as a constant, or the runtime's count when an extent is unknown.
 # A 1-D tensor with a known extent gets a constant; otherwise its symbolic axis.
 fn tensor_len_axis0(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
-    conc = bind_conc_vec(cx, b)
-    if vec_len(conc) == 0
+    if bind_conc_len(cx, b) == 0
         tensor_len_ssa_name(tensor_ssa)
-    elsif vec_get(conc, 0) < 0
+    elsif bind_conc(cx, b, 0) < 0
         tensor_len_ssa_name(tensor_ssa)
     else
         d = fresh(cx)
-        push_const_int(cx, d, vec_get(conc, 0))
+        push_const_int(cx, d, bind_conc(cx, b, 0))
         d
 
 fn tensor_len_operand(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc

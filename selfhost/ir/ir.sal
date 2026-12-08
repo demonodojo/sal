@@ -504,23 +504,38 @@ fn bind_dims_len(cx: &Cx, b: Int) -> Int ! alloc
 fn bind_conc_len(cx: &Cx, b: Int) -> Int ! alloc
     bind_at(cx, b).conc.len()
 
-# The declared extents of `b` as a new vec (the shape vecs of `tensorops.sal`).
-fn bind_dims_vec(cx: &Cx, b: Int) -> Int ! alloc
-    out = vec_new()
+# A copy of the declared extents of `b`.
+fn bind_dims_list(cx: &Cx, b: Int) -> List[Int] ! alloc
+    out = List.new[Int]()
     i = 0
     while i < bind_dims_len(cx, b)
-        vec_push(out, bind_dim(cx, b, i))
+        out.push(bind_dim(cx, b, i))
         i = i + 1
     out
 
-# The concrete extents of `b` as a new vec.
-fn bind_conc_vec(cx: &Cx, b: Int) -> Int ! alloc
-    out = vec_new()
+# A copy of the concrete extents of `b`.
+fn bind_conc_list(cx: &Cx, b: Int) -> List[Int] ! alloc
+    out = List.new[Int]()
     i = 0
     while i < bind_conc_len(cx, b)
-        vec_push(out, bind_conc(cx, b, i))
+        out.push(bind_conc(cx, b, i))
         i = i + 1
     out
+
+# Declared extent `i` of `b`, 0 past the end (the read of the old shape vecs, which some
+# lowerings still rely on: a missing extent counts as 0, not as unknown).
+fn bind_dim_or0(cx: &Cx, b: Int, i: Int) -> Int ! alloc
+    if i >= 0 && i < bind_dims_len(cx, b)
+        bind_dim(cx, b, i)
+    else
+        0
+
+# Concrete extent `i` of `b`, 0 past the end.
+fn bind_conc_or0(cx: &Cx, b: Int, i: Int) -> Int ! alloc
+    if i >= 0 && i < bind_conc_len(cx, b)
+        bind_conc(cx, b, i)
+    else
+        0
 
 fn bind_set_elem(cx: &mut Cx, b: Int, v: Int) -> Int ! alloc
     bind_mut(cx, b).set_elem(v)
@@ -831,14 +846,6 @@ fn axis_len_dim(tname: Int, idx: Int) -> Int ! alloc
     a = str_from_int(tname) + mid
     r = a + is_
     str_own(&r)
-
-fn dim_at(dims: Int, d: Int) -> Int ! alloc
-    if d < 0
-        0 - 1
-    elsif d < vec_len(dims)
-        vec_get(dims, d)
-    else
-        0 - 1
 
 # The first binding that holds the SSA value `ssa` (0 when none).
 fn bind_for_ssa(cx: &Cx, ssa: Int) -> Int ! alloc
