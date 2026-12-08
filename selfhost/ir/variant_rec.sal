@@ -1,0 +1,15 @@
+# What the lowering needs of an enum variant: its enum (a text handle, as `ir_emake` takes it),
+# its index in the enum, how many fields it has, and its tag (0 for the first variant without
+# fields, otherwise index + 1).
+struct VariantRec
+    ename: Int
+    index: Int
+    nfields: Int
+    tag: Int
+
+static VariantRec.of(ename: Int, index: Int, nfields: Int) -> VariantRec
+    tag = if nfields == 0 && index == 0
+        0
+    else
+        index + 1
+    VariantRec(ename, index, nfields, tag)

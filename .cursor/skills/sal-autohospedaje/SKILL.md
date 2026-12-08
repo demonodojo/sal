@@ -90,7 +90,7 @@ Los enums y el `match` (sobre variantes y escalar: enteros, `"…"`, `r"…"`) t
 
 ## Migración de asas
 
-El selfhost va pasando de asas `Int` (`vec_new`/`vec_get`/`vec_push`, `str_as_int`/`str_from_int`, `map_*` sobre un `Int`) a tipos con dueño, por oleadas que fija el subplan 07 («Migración residual asas → structs» y «Residual de asas»: qué queda, en qué fichero y en qué orden). Cerradas hasta la K: el contexto IR→C (`Cc`), los búferes de líneas C (`List[String]`), `ModuleExterns`, `QualCtx`, `DepBases`, los conjuntos de `modules.sal`/`qualify.sal` la tabla de nombres de función (`Cx['a]` con `fn_map: &'a HT`) y los enlaces locales de la bajada (`Bind` en `Cx.binds`, nombrados por id). Cada oleada actualiza esas dos secciones del subplan en el mismo cambio.
+El selfhost va pasando de asas `Int` (`vec_new`/`vec_get`/`vec_push`, `str_as_int`/`str_from_int`, `map_*` sobre un `Int`) a tipos con dueño, por oleadas que fija el subplan 07 («Migración residual asas → structs» y «Residual de asas»: qué queda, en qué fichero y en qué orden). Cerradas hasta la L: el contexto IR→C (`Cc`), los búferes de líneas C (`List[String]`), `ModuleExterns`, `QualCtx`, `DepBases`, los conjuntos de `modules.sal`/`qualify.sal` la tabla de nombres de función (`Cx['a]` con `fn_map: &'a HT`) los enlaces locales de la bajada (`Bind` en `Cx.binds`, nombrados por id) y las variantes de enum (`VariantRec` en `Cx.variants`). Cada oleada actualiza esas dos secciones del subplan en el mismo cambio.
 
 Cómo convertir, con lo que ya ha funcionado:
 

@@ -6,6 +6,7 @@ import "../ast/ttypes.sal"
 import lam
 import "../ast/thash.sal"
 import bind
+import variant_rec
 
 fn II_CI() -> Int
     0
@@ -140,8 +141,9 @@ struct IrFn
 # unreleased (`tests/lang/ownership/partial_move_ok.sal`, asan-xfail). `binds` are the local
 # bindings (`bind.sal`), named by id: `i + 1` for `binds[i]`, 0 for none. `pseudo` holds the
 # bindings of a lambda parameter, which only the name map reaches (ids `-1`, `-2`, …), so the
-# scans over `binds` do not see them. `bind_map` maps a name to its binding id. `variants` is
-# still a handle map. `fn_map` is the set of callable fn names (every name maps to "1"), built
+# scans over `binds` do not see them. `bind_map` maps a name to its binding id. `variants` are
+# the enum variants of the graph (`variant_rec.sal`), found by name through `variant_ids` (first
+# definition wins). `fn_map` is the set of callable fn names (every name maps to "1"), built
 # once per module and borrowed by each function's context.
 # `env` is the typed local environment (`ttypes.sal`), shared by every function of a program.
 # The struct locals of an `if` branch are released when the branch ends (`block_struct_drops` in
@@ -162,7 +164,8 @@ struct Cx['a]
     bind_map: HT
     fn_map: &'a HT
     literals: List[List[Lit]]
-    variants: Int
+    variants: List[VariantRec]
+    variant_ids: HT
     env: TEnv
     enums: List[TEnum]
     fns: List[TFn]
@@ -192,53 +195,51 @@ fn cx_new['a](fm: &'a HT, env: TEnv, enums: &List[TEnum], fns: &List[TFn], proto
     _b = bodies.push(List.new[Inst]())
     acc = list_new[Int]()
     _c = list_push(&mut acc, 0)
-    vm = map_new()
-    _m = variants_fill(vm, enums, 0, list_len(enums))
+    vs = List.new[VariantRec]()
+    vids = HT.new(64)
+    _m = variants_fill(&mut vs, &mut vids, enums)
     dps = List.new[List[String]]()
     dps.push(List.new[String]())
     regions = List.new[List[Region]]()
     regions.push(List.new[Region]())
     lits = List.new[List[Lit]]()
     lits.push(List.new[Lit]())
-    Cx(ctr, bodies, acc, List.new[Bind](), List.new[Bind](), dps, regions, HT.new(16), fm, lits, vm, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
+    Cx(ctr, bodies, acc, List.new[Bind](), List.new[Bind](), dps, regions, HT.new(16), fm, lits, vs, vids, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
 
-# Variant name -> `[enum name, variant index, field count, tag]`; the first definition wins.
-fn cx_variants(cx: &Cx) -> Int ! alloc
-    cx.variants
+# Every variant of `enums`, by name; the first definition wins.
+fn variants_fill(vs: &mut List[VariantRec], ids: &mut HT, enums: &List[TEnum]) -> Int ! alloc
+    i = 0
+    while i < enums.len()
+        _a = variants_fill_enum(vs, ids, &enums.get(i))
+        i = i + 1
+    0
 
-fn variants_fill(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        ed = list_get(enums, i)
-        _k = map_put(m, str_own(&("enum:" + ed.name)), 1)
-        _a = variants_fill_go(m, str_own(&ed.name), &ed.variants, 0, list_len(&ed.variants))
-        variants_fill(m, enums, i + 1, n)
+fn variants_fill_enum(vs: &mut List[VariantRec], ids: &mut HT, ed: &TEnum) -> Int ! alloc
+    ename = str_own(&ed.name)
+    j = 0
+    while j < ed.variants.len()
+        v = ed.variants.get(j)
+        if ids.get(&v.name).len() == 0
+            vs.push(VariantRec.of(ename, j, v.fields.len()))
+            ids.put(&v.name, &vs.len().to_str())
+        j = j + 1
+    0
 
-fn variants_fill_go(m: Int, ename: Int, vs: &List[TVariant], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        v = list_get(vs, i)
-        nf = list_len(&v.fields)
-        tag = if nf == 0
-            if i == 0
-                0
-            else
-                i + 1
-        else
-            i + 1
-        key = str_own(&v.name)
-        if map_get(m, key) == 0
-            rec = vec_new()
-            _a = vec_push(rec, ename)
-            _b = vec_push(rec, i)
-            _c = vec_push(rec, nf)
-            _d = vec_push(rec, tag)
-            _e = map_put(m, key, rec)
-            variants_fill_go(m, ename, vs, i + 1, n)
-        else
-            variants_fill_go(m, ename, vs, i + 1, n)
+# The id of the variant `name` (its position in `variants` + 1), or 0 when no enum has it.
+fn variant_rec(cx: &Cx, name: &String) -> Int ! alloc
+    id_of_text(&cx.variant_ids.get(name))
+
+fn vrec_enum(cx: &Cx, r: Int) -> Int ! alloc
+    cx.variants.get(r - 1).ename
+
+fn vrec_index(cx: &Cx, r: Int) -> Int ! alloc
+    cx.variants.get(r - 1).index
+
+fn vrec_nfields(cx: &Cx, r: Int) -> Int ! alloc
+    cx.variants.get(r - 1).nfields
+
+fn vrec_tag(cx: &Cx, r: Int) -> Int ! alloc
+    cx.variants.get(r - 1).tag
 
 fn cx_structs(cx: &Cx) -> List[TStruct] ! alloc
     cx.env.structs.clone()

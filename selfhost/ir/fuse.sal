@@ -608,13 +608,13 @@ fn lower_call(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> 
             lower_protocol_call(cx, &recv, &fld, args, &proto)
         elsif is_struct_ctor_call(cx, name, args) == 1
             lower_struct_ctor(cx, name, args)
-        elsif variant_rec(cx, str_own(name)) != 0
+        elsif variant_rec(cx, name) != 0
             lower_variant_ctor(cx, str_own(name), args)
         else
             lower_call_runtime(cx, name, args, targs)
     elsif is_struct_ctor_call(cx, name, args) == 1
         lower_struct_ctor(cx, name, args)
-    elsif variant_rec(cx, str_own(name)) != 0
+    elsif variant_rec(cx, name) != 0
         lower_variant_ctor(cx, str_own(name), args)
     else
         lower_call_runtime(cx, name, args, targs)
@@ -927,11 +927,11 @@ fn type_head_end(ty: &String, i: Int, n: Int) -> Int ! alloc
         type_head_end(ty, i + 1, n)
 
 fn try_variant_tag(cx: &Cx, head: &String, variant: &String) -> Int ! alloc
-    rec = variant_rec(cx, str_own(variant))
+    rec = variant_rec(cx, variant)
     if rec == 0
         0 - 1
-    elsif str_eq(vec_get(rec, 0), head) == 1
-        vec_get(rec, 3)
+    elsif str_eq(vrec_enum(cx, rec), head) == 1
+        vrec_tag(cx, rec)
     else
         0 - 1
 
@@ -1233,9 +1233,6 @@ fn lower_where_call(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) -> I
             d
 
 # ---- enums ----
-fn variant_rec(cx: &Cx, name: Int) -> Int ! alloc
-    map_get(cx_variants(cx), name)
-
 # A bound name, or a payload-free variant (a unit value), else the name itself.
 fn lower_ident(cx: &mut Cx, name: Int) -> Int ! alloc
     cell = local_cell(cx, &str_from_int(name))
@@ -1245,23 +1242,23 @@ fn lower_ident(cx: &mut Cx, name: Int) -> Int ! alloc
     if b != 0
         bind_ssa(cx, b)
     else
-        rec = variant_rec(cx, name)
+        rec = variant_rec(cx, &str_from_int(name))
         if rec == 0
             name
-        elsif vec_get(rec, 2) == 0
+        elsif vrec_nfields(cx, rec) == 0
             d = fresh(cx)
-            ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), vec_new(), 0))
+            ir_push(cx, ir_emake(d, vrec_enum(cx, rec), vrec_index(cx, rec), vec_new(), 0))
             d
         else
             name
 
 fn lower_variant_ctor(cx: &mut Cx, fname: Int, args: &List[Expr]) -> Int ! alloc
-    rec = variant_rec(cx, fname)
+    rec = variant_rec(cx, &str_from_int(fname))
     arg_names = lower_args(cx, args, 0, args.len(), vec_new())
     box_payloads(cx, &str_from_int(fname), args, arg_names, 0)
     d = fresh(cx)
     mask = enum_owned_mask(cx, &str_from_int(fname), args, 0, args.len(), 1, 0)
-    ir_push(cx, ir_emake(d, vec_get(rec, 0), vec_get(rec, 1), arg_names, mask))
+    ir_push(cx, ir_emake(d, vrec_enum(cx, rec), vrec_index(cx, rec), arg_names, mask))
     enum_set_struct_glues(cx, &str_from_int(fname), args, d, 0, args.len())
     d
 
@@ -1312,10 +1309,10 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
 # The declared type of field `i` of the variant `vname`; when it is a type parameter of the
 # enum and the argument is a local of a named type, that type (`payload_field_type` in src/ir.rs).
 fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! alloc
-    rec = variant_rec(cx, str_own(vname))
+    rec = variant_rec(cx, vname)
     if rec == 0
         return d""
-    en = enum_named(&cx.enums, vec_get(rec, 0), 0)
+    en = enum_named(&cx.enums, vrec_enum(cx, rec), 0)
     if en < 0
         return d""
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
@@ -1361,10 +1358,10 @@ fn variant_enum_type(cx: &Cx, e: &Expr) -> String ! alloc
         _ => d""
 
 fn variant_enum_named(cx: &Cx, name: &String) -> String ! alloc
-    rec = variant_rec(cx, str_own(name))
+    rec = variant_rec(cx, name)
     if rec == 0
         return d""
-    en = enum_named(&cx.enums, vec_get(rec, 0), 0)
+    en = enum_named(&cx.enums, vrec_enum(cx, rec), 0)
     if en < 0 || cx.enums.get(en).tparams.len() > 0
         d""
     else
@@ -1448,7 +1445,7 @@ fn nested_variant_kind(cx: &Cx, a: &Expr) -> Int ! alloc
 fn nested_call_kind(cx: &Cx, name: &String, inner: &List[Expr]) -> Int ! alloc
     if inner.len() == 0
         0
-    elsif variant_rec(cx, str_own(name)) != 0
+    elsif variant_rec(cx, name) != 0
         2
     else
         0
@@ -1623,13 +1620,13 @@ fn pattern_refutable(cx: &Cx, pat: &TPat) -> Int ! alloc
     else
         0
 
-# `name` is a variant without fields of any enum of the module graph (the record is
-# `[enum, index, fields, tag]`, see `variant_map` in selfhost/ir/ir.sal).
+# `name` is a variant without fields of any enum of the module graph (`VariantRec`,
+# `variant_rec` in selfhost/ir/ir.sal).
 fn pattern_unit_variant(cx: &Cx, name: &String) -> Int ! alloc
-    rec = variant_rec(cx, str_own(name))
+    rec = variant_rec(cx, name)
     if rec == 0
         0
-    elsif vec_get(rec, 2) == 0
+    elsif vrec_nfields(cx, rec) == 0
         1
     else
         0
@@ -1730,17 +1727,17 @@ fn lower_switch_arms(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int, n: Int,
 fn switch_pattern_tag(cx: &Cx, pat: &TPat) -> Int ! alloc
     k = pat.kind
     if k == 1
-        rec = variant_rec(cx, str_own(&pat.name))
+        rec = variant_rec(cx, &pat.name)
         if rec == 0
             0
         else
-            vec_get(rec, 3)
+            vrec_tag(cx, rec)
     elsif k == 3
-        rec = variant_rec(cx, str_own(&pat.name))
+        rec = variant_rec(cx, &pat.name)
         if rec == 0
             name_variant_tag(str_own(&pat.name)) + 1
         else
-            vec_get(rec, 3)
+            vrec_tag(cx, rec)
     else
         0
 
@@ -1793,11 +1790,11 @@ fn fuse_variant_field_type(cx: &Cx, vname: &String, i: Int) -> String ! alloc
 
 # The same, with the type arguments of a generic enum taken from `sty` (the matched value's type).
 fn fuse_variant_field_type_in(cx: &Cx, sty: &String, vname: &String, i: Int) -> String ! alloc
-    rec = variant_rec(cx, str_own(vname))
+    rec = variant_rec(cx, vname)
     if rec == 0
         ""
     else
-        en = enum_named(&cx.enums, vec_get(rec, 0), 0)
+        en = enum_named(&cx.enums, vrec_enum(cx, rec), 0)
         if en < 0
             ""
         else
