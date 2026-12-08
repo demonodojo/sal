@@ -4,7 +4,6 @@
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../ast/ttypes.sal"
-import "../ast/tir.sal"
 import ir
 import tensorops
 import drops
@@ -388,79 +387,79 @@ fn fused_flag(has_ep: Int, has_mm: Int, has_col: Int, nops: Int) -> Int ! alloc
         0
 
 fn lower_on(cx: &mut Cx, place: &String, body: &TBlock) -> Int ! alloc
-    tops = collect_on_ops(body, cx)
-    ops = fops_pack(&tops)
-    has_ep = ops_has_kind(ops, FO_EPILOGUE(), 0, vec_len(ops))
-    has_mm = ops_has_kind(ops, FO_MATMUL(), 0, vec_len(ops))
-    has_col = ops_has_kind(ops, FO_COLUMN(), 0, vec_len(ops))
-    fused = fused_flag(has_ep, has_mm, has_col, vec_len(ops))
-    reg = region_new(str_own(place), ops, fused)
-    estimate_peak(reg, cx)
-    if has_col == 0
-        if has_mm == 0
-            _r = cx_regions(cx).push(ti_region(reg))
-            lower_block_value(cx, body)
+    ops = collect_on_ops(body, cx)
+    has_ep = ops_has_kind(&ops, FO_EPILOGUE())
+    has_mm = ops_has_kind(&ops, FO_MATMUL())
+    has_col = ops_has_kind(&ops, FO_COLUMN())
+    fused = fused_flag(has_ep, has_mm, has_col, ops.len())
+    reg = Region(place.dup(), fused, 0, 0, 0, "", ops)
+    estimate_peak(&mut reg, cx)
+    if has_col == 0 && has_mm == 1
+        d = lower_on_matmul(cx, &reg.ops)
+        ep = epilogue_op_name(&reg.ops)
+        _r = cx_regions(cx).push(reg)
+        if has_ep == 1
+            out = ir_call_unary(cx, runtime_name(cx, str_own(&ep)), d)
+            reg_like(cx, out, find_tensor(cx, d))
+            out
         else
-            d = lower_on_matmul(cx, ops, 0, vec_len(ops))
-            _r = cx_regions(cx).push(ti_region(reg))
-            if has_ep == 1
-                out = lower_fused_epilogue_out(cx, ops, d, 0, vec_len(ops))
-                reg_like(cx, out, find_tensor(cx, d))
-                out
-            else
-                d
+            d
     else
-        _r = cx_regions(cx).push(ti_region(reg))
+        _r = cx_regions(cx).push(reg)
         lower_block_value(cx, body)
 
-fn ops_has_kind(ops: Int, kind: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
+fn ops_has_kind(ops: &List[FOp], kind: Int) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < ops.len() && found == 0
+        if ops.get(i).kind == kind
+            found = 1
+        i = i + 1
+    found
+
+# The runtime function of the first epilogue op ("" when none).
+fn epilogue_op_name(ops: &List[FOp]) -> String ! alloc
+    i = 0
+    n = ops.len()
+    name = ""
+    while i < n
+        if ops.get(i).kind == FO_EPILOGUE() && name.len() == 0
+            name = ops.get(i).a.dup()
+        i = i + 1
+    name
+
+# The first matmul of the region. The result is allocated after the dimension constants, as
+# in the bootstrap's numbering. Its operand names go into the IR as owned copies.
+fn lower_on_matmul(cx: &mut Cx, ops: &List[FOp]) -> Int ! alloc
+    i = 0
+    n = ops.len()
+    at = 0 - 1
+    while i < n
+        if ops.get(i).kind == FO_MATMUL() && at < 0
+            at = i
+        i = i + 1
+    if at < 0
         0
     else
-        op = vec_get(ops, i)
-        if vec_len(op) == 0
-            ops_has_kind(ops, kind, i + 1, n)
-        elsif vec_get(op, 0) == kind
-            1
-        else
-            ops_has_kind(ops, kind, i + 1, n)
-
-fn lower_fused_epilogue_out(cx: &mut Cx, ops: Int, src: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        src
-    else
-        op = vec_get(ops, i)
-        if vec_get(op, 0) == FO_EPILOGUE()
-            ir_call_unary(cx, runtime_name(cx, vec_get(op, 1)), src)
-        else
-            lower_fused_epilogue_out(cx, ops, src, i + 1, n)
-
-# The result is allocated after the dimension constants, as in the bootstrap's numbering.
-fn lower_on_matmul(cx: &mut Cx, ops: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        op = vec_get(ops, i)
-        if vec_get(op, 0) == FO_MATMUL()
-            m = axis_len(cx, vec_get(op, 1), 1)
-            k = axis_len(cx, vec_get(op, 1), 0)
-            nn = axis_len(cx, vec_get(op, 2), 0)
-            d = fresh(cx)
-            args = vec_new()
-            vec_push(args, vec_get(op, 1))
-            vec_push(args, vec_get(op, 2))
-            vec_push(args, m)
-            _d = vec_push(args, k)
-            vec_push(args, nn)
-            fnm = (&"sal_matmul_f32").to_int()
-            ir_push(cx, ir_call(d, fnm, args, 1))
-            # The region's value is a tensor, as `matmul` outside `on` (bootstrap `ir.rs`).
-            lb = find_tensor(cx, vec_get(op, 1))
-            rb = find_tensor(cx, vec_get(op, 2))
-            lower_matmul_register(cx, d, lb, rb)
-            d
-        else
-            lower_on_matmul(cx, ops, i + 1, n)
+        lhs = str_own(&ops.get(at).a)
+        rhs = str_own(&ops.get(at).b)
+        m = axis_len(cx, lhs, 1)
+        k = axis_len(cx, lhs, 0)
+        nn = axis_len(cx, rhs, 0)
+        d = fresh(cx)
+        args = vec_new()
+        vec_push(args, lhs)
+        vec_push(args, rhs)
+        vec_push(args, m)
+        _d = vec_push(args, k)
+        vec_push(args, nn)
+        fnm = (&"sal_matmul_f32").to_int()
+        ir_push(cx, ir_call(d, fnm, args, 1))
+        # The region's value is a tensor, as `matmul` outside `on` (bootstrap `ir.rs`).
+        lb = find_tensor(cx, lhs)
+        rb = find_tensor(cx, rhs)
+        lower_matmul_register(cx, d, lb, rb)
+        d
 
 fn is_struct_ctor_call(cx: &Cx, fname: &String, args: &List[Expr]) -> Int ! alloc
     si = tt_struct_find(&cx.env.structs, fname)

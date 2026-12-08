@@ -1,5 +1,5 @@
 # IR as text (`ir_to_text`).
-import "../ast/tir.sal"
+import "../ir/ir.sal"
 import "../ir/fused.sal"
 
 # ---- ir_to_text ----

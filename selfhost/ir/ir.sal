@@ -74,8 +74,8 @@ fn II_ETAG() -> Int
 # `ConstSymbol { dest, name }`: the interned address of `:name` (subplan 19).
 II_CSYM = 21
 
-# Typed IR values (flat structs so `list_get` copies an element whole). Lived in tir.sal;
-# they sit here so `ir_*` builders can return `Inst` without an import cycle with tir.
+# Typed IR values (flat structs so `list_get` copies an element whole). They sit here so
+# `ir_*` builders can return `Inst` without an import cycle.
 # `kind` is an `II_*` code. Slots by kind (handle slot in brackets):
 #   CI dest n1=value | CS dest s1=text | BIN dest s1=op s2=left s3=right | CF dest n1=bits s1=text
 #   TBIN dest s1=op n1=elem s2=place s3=left s4=right s5=len n2=scalar | CALL dest s1=func strs=args n1=has_dest
@@ -101,7 +101,8 @@ struct Inst
     b2: List[Inst]
     rows: List[Inst]
 
-# A fused op: `kind` is an `FO_*` code, `nslots` the length of the handle (a column op with 6 has a scalar).
+# A fused op: `kind` is an `FO_*` code; `nslots` is 4, or 5 and 6 for a column op without and
+# with a scalar operand (`fo_column`, `emit_column_scalar`).
 struct FOp
     kind: Int
     a: String
@@ -830,49 +831,6 @@ fn axis_len_dim(tname: Int, idx: Int) -> Int ! alloc
     a = str_from_int(tname) + mid
     r = a + is_
     str_own(&r)
-
-fn fused_op_clone(op: Int) -> Int ! alloc
-    if op == 0
-        0
-    else
-        o = vec_new()
-        _c = fused_op_clone_go(op, o, 0, vec_len(op))
-        o
-
-fn fused_op_clone_go(op: Int, out: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _p = vec_push(out, vec_get(op, i))
-        fused_op_clone_go(op, out, i + 1, n)
-
-fn fused_ops_clone(ops: Int) -> Int ! alloc
-    if ops == 0
-        vec_new()
-    else
-        out = vec_new()
-        _c = fused_ops_clone_go(ops, out, 0, vec_len(ops))
-        out
-
-fn fused_ops_clone_go(ops: Int, out: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        op = vec_get(ops, i)
-        op2 = fused_op_clone(op)
-        _p = vec_push(out, op2)
-        fused_ops_clone_go(ops, out, i + 1, n)
-
-fn region_new(place: Int, ops: Int, fused: Int) -> Int ! alloc
-    r = vec_new()
-    _a = vec_push(r, place)
-    _b = vec_push(r, ops)
-    _c = vec_push(r, fused)
-    _d = vec_push(r, 0)
-    _e = vec_push(r, 0)
-    _f = vec_push(r, 0)
-    _g = vec_push(r, str_as_int(&""))
-    r
 
 fn dim_at(dims: Int, d: Int) -> Int ! alloc
     if d < 0

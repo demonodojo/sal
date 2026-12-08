@@ -1,0 +1,32 @@
+# A piece of a region's peak memory estimate: `bytes` known statically and `sym`, the symbolic
+# part (`act:4*?*4`), empty when everything is static. `exact` is 1 when the piece has no
+# symbolic part; for the running total of a region it says whether a tensor op was seen.
+struct Peak
+    exact: Int
+    bytes: Int
+    sym: String
+
+static Peak.new(exact: Int, bytes: Int, sym: &String) -> Peak ! alloc
+    Peak(exact, bytes, sym.dup())
+
+method Peak.copy(&self) -> Peak ! alloc
+    Peak(self.exact, self.bytes, self.sym.dup())
+
+# `sym + "+" + piece`, or `piece` alone when `sym` is empty.
+method Peak.sym_plus(&self, piece: &String) -> String ! alloc
+    if self.sym.len() > 0
+        self.sym + "+" + piece
+    else
+        piece.dup()
+
+# The running total after `piece`: its bytes when static, its symbolic text otherwise.
+# A tensor op was seen (`exact` = 1).
+method Peak.add(&self, piece: &Peak) -> Peak ! alloc
+    if piece.exact == 1
+        Peak(1, self.bytes + piece.bytes, self.sym.dup())
+    else
+        Peak(1, self.bytes, self.sym_plus(&piece.sym))
+
+# The running total with a symbolic piece that comes from no tensor (`exact` unchanged).
+method Peak.add_sym(&self, piece: &String) -> Peak ! alloc
+    Peak(self.exact, self.bytes, self.sym_plus(piece))

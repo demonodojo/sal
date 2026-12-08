@@ -1,6 +1,6 @@
 # IR → C for functions that touch tensors.
 import "../ast/tast.sal"
-import "../ast/tir.sal"
+import "../ir/ir.sal"
 import cenv
 import lit_pool
 import "../ir/tensorops.sal"
