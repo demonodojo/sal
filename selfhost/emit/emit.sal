@@ -61,7 +61,8 @@ fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &
 
 fn emit_ir_from_prog(tp: &mut TProgram) -> String ! alloc
     _f = ce_prepare_one(tp)
-    emit_ir_from_prog_with_extra(tp, vec_new())
+    extra = List.new[String]()
+    emit_ir_from_prog_with_extra(tp, &extra)
 
 fn ce_prepare_one(tp: &mut TProgram) -> Int ! alloc
     vals = list_new[CVal]()
@@ -79,12 +80,12 @@ fn ce_prepare_graph(order: &mut Graph) -> Int ! alloc
     _f = ce_fold_progs(&mut order.progs, 0, n_progs, &vals)
     list_free(vals)
 
-fn emit_ir_from_prog_with_extra(tp: &mut TProgram, extra: Int) -> String ! alloc
+fn emit_ir_from_prog_with_extra(tp: &mut TProgram, extra: &List[String]) -> String ! alloc
     ir = lower_program_with_callables(tp, extra)
     none = List.new[TFn]()
     extern_fns_text(&tp.fns, &none) + ir_to_text(&ir)
 
-fn emit_ir_from_prog_with_types(tp: &mut TProgram, extra: Int, enums: &List[TEnum], env: &TEnv, seen: &List[TFn]) -> String ! alloc
+fn emit_ir_from_prog_with_types(tp: &mut TProgram, extra: &List[String], enums: &List[TEnum], env: &TEnv, seen: &List[TFn]) -> String ! alloc
     ir = lower_program_typed(tp, extra, env, enums, seen)
     extern_fns_text(&tp.fns, seen) + ir_to_text(&ir)
 
@@ -209,27 +210,24 @@ fn enums_push(out: &mut List[TEnum], src: &List[TEnum], i: Int, n: Int) -> Int !
         _a = list_push(out, list_get(src, i).clone())
         enums_push(out, src, i + 1, n)
 
-fn dep_fn_names(order: &Graph, i: Int, n: Int, out: Int) -> Int ! alloc
-    if i >= n
-        out
-    else
-        out2 = append_fn_names_from_prog(&list_get(&order.progs, i), out)
-        dep_fn_names(order, i + 1, n, out2)
+fn dep_fn_names(order: &Graph, n: Int, out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < n
+        append_fn_names_from_prog(&order.progs.get(i), out)
+        i = i + 1
+    0
 
 fn emit_ir_from_graph(order: &mut Graph, source_path: String) -> Res ! alloc
     _c = ce_prepare_graph(order)
     _p = source_path
     n = list_len(&order.mods)
-    extra = vec_new()
-    if n > 1
-        extra = dep_fn_names(order, 0, n - 1, extra)
-    else
-        extra = extra
+    extra = List.new[String]()
+    dep_fn_names(order, n - 1, &mut extra)
     root_prog = list_get(&mut order.progs, list_len(&order.mods) - 1).clone()
     env = tenv_for_graph(order)
     genums = graph_enums_t(order)
     seen = graph_fns(order)
-    text = emit_ir_from_prog_with_types(&mut root_prog, extra, &genums, &env, &seen)
+    text = emit_ir_from_prog_with_types(&mut root_prog, &extra, &genums, &env, &seen)
     result_ok_str(text)
 
 fn emit_ir_from_path(source_path: String) -> Res ! io, alloc
@@ -619,7 +617,7 @@ fn collect_assigns_args(args: &List[Expr], i: Int, n: Int, names: &mut List[Stri
         _a = collect_assigns_expr(&list_get(args, i), names)
         collect_assigns_args(args, i + 1, n, names)
 
-fn emit_c_expr(e: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_expr(e: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     match e
         XNone => "0"
         XInt(v) => int_to_str(v) + "LL"
@@ -640,7 +638,7 @@ fn emit_c_expr(e: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> St
         XUnary(op, inner) => emit_c_unary(&op, &inner, user, stmts, tc)
         _ => "0"
 
-fn emit_c_unary(op: &String, operand: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_unary(op: &String, operand: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     inner = emit_c_expr(operand, user, stmts, tc)
     if str_eq(op, "neg") == 1
         if tt_is_float(&texpr_type(&tc.env, operand)) == 1
@@ -668,7 +666,7 @@ fn c_str_chain_fname(into_acc: Int, n: Int) -> String ! alloc
 # A string `+` chain (SPEC «Expresiones»): each leaf goes to a temporary, left to right (C does
 # not order the arguments of a call), then one call builds the result and the owned temporaries
 # among the leaves are released.
-fn emit_c_str_add(left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_str_add(left: &Expr, right: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     acc = tc_acc(tc)
     tc_set_acc(tc, 0)
     leaves = tchain_leaves(&tc.env, left, right)
@@ -684,7 +682,7 @@ fn emit_c_str_add(left: &Expr, right: &Expr, user: Int, stmts: &mut List[String]
         emit_c_free_chain_temps(&leaves, &args, into_acc, 0, leaves.len(), stmts, tc)
         dt
 
-fn emit_c_chain_leaves(leaves: &List[Expr], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
+fn emit_c_chain_leaves(leaves: &List[Expr], i: Int, n: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -709,7 +707,7 @@ fn emit_c_free_chain_temps(leaves: &List[Expr], args: &List[String], into_acc: I
             stmts.push("  sal_free((void*)(uintptr_t)" + args.get(i).clone() + ");\n")
         emit_c_free_chain_temps(leaves, args, into_acc, i + 1, n, stmts, tc)
 
-fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     if str_eq(op, "and") + str_eq(op, "or") > 0
         emit_c_logic(op, l, r, user, stmts, tc)
     elsif tt_op_is_add(op) == 1
@@ -722,7 +720,7 @@ fn emit_c_binary(op: &String, l: &Expr, r: &Expr, user: Int, stmts: &mut List[St
 
 # `&&` and `||` in C. If the right operand emits no statements, the C operator is enough. Otherwise
 # its statements go inside a branch that only the needed case runs, and the result is a temporary.
-fn emit_c_logic(op: &String, left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_logic(op: &String, left: &Expr, right: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     l = emit_c_expr(left, user, stmts, tc)
     sub = List.new[String]()
     r = emit_c_expr(right, user, &mut sub, tc)
@@ -742,7 +740,7 @@ fn emit_c_logic(op: &String, left: &Expr, right: &Expr, user: Int, stmts: &mut L
         _d = stmts.push("    " + t + " = (" + r + ") != 0;\n  }\n")
         t
 
-fn emit_c_binary_num(op: &String, left: &Expr, right: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_binary_num(op: &String, left: &Expr, right: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     l = emit_c_expr(left, user, stmts, tc)
     r = emit_c_expr(right, user, stmts, tc)
     if tt_is_float(&texpr_type(&tc.env, left)) + tt_is_float(&texpr_type(&tc.env, right)) > 0
@@ -764,7 +762,7 @@ fn emit_c_ident(name: &String, tc: &Tc) -> String ! alloc
     else
         name.dup()
 
-fn emit_c_args(args: &List[Expr], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
+fn emit_c_args(args: &List[Expr], i: Int, n: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc, out: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -855,14 +853,14 @@ fn where_frame_call(frame_e: &Expr, callee: &String, env: &TEnv) -> String ! all
     else
         emit_c_where_struct(&texpr_type(env, frame_e), env)
 
-fn emit_c_where(args_e: &List[Expr], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_where(args_e: &List[Expr], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     frame_ty = emit_c_where_frame_ty(args_e, &tc.env)
     if str_len(frame_ty) == 0
         "0"
     else
         emit_c_where_body(&list_get(args_e, 0), &list_get(args_e, 1), &frame_ty, user, stmts, tc)
 
-fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     frame_v = emit_c_expr(frame_e, user, stmts, tc)
     mask_v = emit_c_expr(mask_e, user, stmts, tc)
     len_v = type_row_len_from_text(&c_row_len_spine(mask_e, &tc.env))
@@ -1015,7 +1013,7 @@ fn emit_c_keep_export(fname: &String, args_e: &List[Expr], arg_parts: &mut List[
                         emit_c_export_one(args_e, arg_parts, 2, &owner, stmts, tc)
             _ => 0
 
-fn emit_c_call(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_call(fname: &String, args_e: &List[Expr], targs: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     if fname.eq("thread_spawn") == 1
         # The inner call is not run here: its arguments go to the new thread.
         emit_c_thread_spawn(args_e, user, stmts, tc)
@@ -1031,8 +1029,7 @@ fn emit_c_symbol(arg: &Expr, tc: &mut Tc) -> String ! alloc
         _ => "0"
 
 
-fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    hname = str_as_int(fname)
+fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     arg_parts = List.new[String]()
     emit_c_args(args_e, 0, list_len(args_e), user, stmts, tc, &mut arg_parts)
     _kx = emit_c_keep_export(fname, args_e, &mut arg_parts, stmts, tc)
@@ -1040,7 +1037,7 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int
         symbol = "R_" + cir_cname(fname)
         stmts.push("  extern int64_t " + symbol + "(int64_t) __asm__(\"" + fname + "\");\n")
         symbol + "(" + arg_parts.get(0) + ")"
-    elsif names_has(user, hname, 0, vec_len(user)) == 1
+    elsif names_has_list(user, fname) == 1
         m = mangled(fname)
         cells = cell_args_c(fname, args_e, &mut arg_parts, stmts, tc)
         acc = m + "("
@@ -1081,7 +1078,7 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: Int
 
 # `thread_spawn(f(a…))`: the runtime gets an owned `List[R]` for the result (released with the
 # glue of `R`), the address of `f` and its arguments, padded to 8.
-fn emit_c_thread_spawn(args_e: &List[Expr], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_thread_spawn(args_e: &List[Expr], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     match args_e.get(0)
         XCall(f, inner, _, _) =>
             parts = List.new[String]()
@@ -1152,7 +1149,7 @@ fn emit_c_dict_new(targs: &String) -> String ! alloc
     "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
 
 # Inline a lambda call: the parameter is a fresh C local in its own block.
-fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     tname = tmp_fresh(tc)
     _a = stmts.push("  int64_t " + tname + " = 0;\n")
     arg = arg_at(arg_parts, 0)
@@ -1167,7 +1164,7 @@ fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: Int, stmts: &mut
 
 # `try x`: return the operand unchanged when it is the failing variant
 # (`Err` / `None`), else continue with its payload.
-fn emit_c_try(operand: &Expr, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_try(operand: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     inner = emit_c_expr(operand, user, stmts, tc)
     tname = tmp_fresh(tc)
     _a = stmts.push("  int64_t " + tname + " = " + inner + ";\n")
@@ -1284,7 +1281,7 @@ fn emit_c_print(args_e: &List[Expr], arg_parts: &List[String], tc: &Tc) -> Strin
         "sal_print_i64(0)"
 
 # C lvalue/rvalue for `base.field`, or just the base for a one-field struct.
-fn emit_c_field(base_e: &Expr, field: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_field(base_e: &Expr, field: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     base = emit_c_expr(base_e, user, stmts, tc)
     si = tt_struct_find(&tc.env.structs, &ty_deref(&texpr_type(&tc.env, base_e)))
     if si < 0
@@ -1299,15 +1296,15 @@ fn emit_c_field(base_e: &Expr, field: &String, user: Int, stmts: &mut List[Strin
 
 # `p.x = v` writes the slot of the block that already exists (`emit_c_field`).
 # The arguments are read so the call keeps borrowing them.
-fn emit_c_field_copy(target: &Expr, user: Int, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
+fn emit_c_field_copy(target: &Expr, user: &List[String], stmts: &mut List[String], tc: &Tc) -> Int ! alloc
     match target
         XField(b, field) =>
             _ty = texpr_type(&tc.env, &b)
-            _u = user + stmts.len() + str_len(field)
+            user.len() + stmts.len() + str_len(field)
             0
         _ => 0
 
-fn emit_c_while(cond: &Expr, body: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_while(cond: &Expr, body: &TBlock, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     cond_stmts = List.new[String]()
     c = emit_c_expr(cond, user, &mut cond_stmts, tc)
     _q = stmts.push("  while (1) {\n")
@@ -1320,7 +1317,7 @@ fn emit_c_while(cond: &Expr, body: &TBlock, user: Int, stmts: &mut List[String],
     _d = stmts.push("  }\n")
     "0"
 
-fn emit_c_inline_block(body: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_inline_block(body: &TBlock, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     result = tmp_fresh(tc)
     stmts.push("  int64_t " + result + ";\n  {\n")
     mark = tenv_len(&tc.env)
@@ -1328,7 +1325,7 @@ fn emit_c_inline_block(body: &TBlock, user: Int, stmts: &mut List[String], tc: &
     stmts.push("    " + result + " = " + value + ";\n  }\n")
     tenv_truncate(&mut tc.env, mark)
     result
-fn emit_c_if(cond: &Expr, then_b: &TBlock, else_in: &TBlock, elsifs: &List[TElsif], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_if(cond: &Expr, then_b: &TBlock, else_in: &TBlock, elsifs: &List[TElsif], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     c = emit_c_expr(cond, user, stmts, tc)
     tname = tmp_fresh(tc)
     line = "  int64_t " + tname + ";\n"
@@ -1355,7 +1352,7 @@ fn emit_c_if(cond: &Expr, then_b: &TBlock, else_in: &TBlock, elsifs: &List[TElsi
 
 # `match` over Int: integer literals, `_` and a binding name. Variant patterns
 # never match (enums are not lowered by the selfhost yet).
-fn emit_c_match(scrut_e: &Expr, arms: &List[TArm], user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_match(scrut_e: &Expr, arms: &List[TArm], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     scrut = emit_c_expr(scrut_e, user, stmts, tc)
     sname = tmp_fresh(tc)
     tname = tmp_fresh(tc)
@@ -1374,7 +1371,7 @@ fn emit_c_match_close(stmts: &mut List[String], n: Int) -> Int ! alloc
         emit_c_match_close(stmts, n - 1)
 
 # Emits the arm body into the then-block; returns the C name of nothing.
-fn emit_c_arm_body(arm: &TArm, tname: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, slen: Int) -> Int ! alloc
+fn emit_c_arm_body(arm: &TArm, tname: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc, slen: Int) -> Int ! alloc
     body_stmts = List.new[String]()
     val = if arm.has_suite == 1
         emit_c_block(&arm.suite, user, &mut body_stmts, tc)
@@ -1386,7 +1383,7 @@ fn emit_c_arm_body(arm: &TArm, tname: &String, user: Int, stmts: &mut List[Strin
     0
 
 # Returns the number of `else {` blocks still open.
-fn emit_c_match_arms(arms: &List[TArm], i: Int, n: Int, sname: &String, sty: &String, tname: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
+fn emit_c_match_arms(arms: &List[TArm], i: Int, n: Int, sname: &String, sty: &String, tname: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if i >= n
         0
     else
@@ -1543,7 +1540,7 @@ fn append_stmts(dst: &mut List[String], src: &List[String]) -> Int ! alloc
         i = i + 1
     0
 
-fn emit_c_block(b: &TBlock, user: Int, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+fn emit_c_block(b: &TBlock, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     stopped = emit_c_stmts(&b.stmts, 0, list_len(&b.stmts), user, stmts, tc)
     if stopped == 1
         "0"
@@ -1563,7 +1560,7 @@ fn emit_c_lambda_reg(tc: &mut Tc, name: &String, value: &Expr) -> Int ! alloc
         XLambda(param, body) => tc_lam_push(tc, name, &param, &body)
         _ => 0
 
-fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
+fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     if i >= n
         0
     else
@@ -1708,7 +1705,7 @@ fn emit_decl_names_filtered(names: &List[String], skip: &List[String], acc: Stri
         i = i + 1
     out
 
-fn emit_c_fn(tf: &TFn, user: Int, linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+fn emit_c_fn(tf: &TFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     is_main = str_eq(tf.name, "main")
     _sc = pool.set_cells(&env.structs, &tf.params)
     acc = if pool.cells.len() == 0 || is_main == 1
@@ -1720,7 +1717,7 @@ fn emit_c_fn(tf: &TFn, user: Int, linkable: Int, allow_main: Int, pool: &mut Lit
     else
         emit_c_fn_body(tf, user, is_main, acc, pool, env, enums)
 
-fn emit_c_fn_body(tf: &TFn, user: Int, is_main: Int, acc: String, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+fn emit_c_fn_body(tf: &TFn, user: &List[String], is_main: Int, acc: String, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     _af = pool.set_arena(tf.arena)
     _ak = pool.reset_keep(&tf.params)
     # A `let` that shadows gets a C variable of its own (`shadow.sal`).
@@ -1775,13 +1772,13 @@ fn emit_forward_one(f: &TFn, acc: String, linkable: Int) -> String ! alloc
     acc = acc + ps
     acc + ");\n"
 
-fn emit_c_one_fn(tf: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+fn emit_c_one_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     if irf.name.len() == 0
         emit_c_fn(tf, user, linkable, allow_main, pool, env, enums)
     else
         emit_c_one_ir_fn(tf, irf, user, linkable, allow_main, pool, env, enums)
 
-fn emit_c_one_ir_fn(tf: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+fn emit_c_one_ir_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     text = ""
     if cir_use_ir_path(&irf.insts) == 1
         text = cir_fn(tf, irf, user, linkable, allow_main, pool)
@@ -1791,7 +1788,7 @@ fn emit_c_one_ir_fn(tf: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: 
 
 # One function at a time. The IR copies the strings it keeps, then C is emitted
 # (tensor C reads that IR), then the body is freed before the next function.
-fn emit_c_owned(tp: &mut TProgram, user: Int, denv: Int, names: Int, fm: Int, env: &mut TEnv, enums: &List[TEnum], seen: &List[TFn], allow_main: Int, linkable: Int, pool: &mut LitPool, i: Int, n: Int, acc: String) -> String ! alloc
+fn emit_c_owned(tp: &mut TProgram, user: &List[String], denv: Int, fm: &HT, env: &mut TEnv, enums: &List[TEnum], seen: &List[TFn], allow_main: Int, linkable: Int, pool: &mut LitPool, i: Int, n: Int, acc: String) -> String ! alloc
     if i >= n
         acc
     else
@@ -1804,18 +1801,18 @@ fn emit_c_owned(tp: &mut TProgram, user: Int, denv: Int, names: Int, fm: Int, en
             # `f.body` out would leave the rest of `f` behind.
             nb = drops_body(&mut f, denv)
             f.body = nb
-            irf = lower_fn(&f, names, fm, env, enums, denv, seen, &tp.protocols)
+            irf = lower_fn(&f, fm, env, enums, denv, seen, &tp.protocols)
             emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums)
-        emit_c_owned(tp, user, denv, names, fm, env, enums, seen, allow_main, linkable, pool, i + 1, n, (acc + piece))
+        emit_c_owned(tp, user, denv, fm, env, enums, seen, allow_main, linkable, pool, i + 1, n, (acc + piece))
 
 # The per-type glue of the module's structs, emitted after the user fns. `all` are the module
 # graph's structs, which the glue of a field reads.
-fn emit_c_glue(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], user: Int, pool: &mut LitPool, i: Int, acc: String) -> String ! alloc
+fn emit_c_glue(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], user: &List[String], pool: &mut LitPool, i: Int, acc: String) -> String ! alloc
     out = List.new[IrFn]()
     _g = struct_glue_all(&tp.structs, all, enums, &mut out)
     emit_c_glue_go(&out, user, pool, 0, acc)
 
-fn emit_c_glue_go(out: &List[IrFn], user: Int, pool: &mut LitPool, i: Int, acc: String) -> String ! alloc
+fn emit_c_glue_go(out: &List[IrFn], user: &List[String], pool: &mut LitPool, i: Int, acc: String) -> String ! alloc
     if i >= out.len()
         acc
     else
@@ -1823,7 +1820,7 @@ fn emit_c_glue_go(out: &List[IrFn], user: Int, pool: &mut LitPool, i: Int, acc: 
         emit_c_glue_go(out, user, pool, i + 1, (acc + piece))
 
 # `genums`: the enums of the whole module graph (empty for a single file).
-fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: &ModuleExterns, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], syms: &mut List[String]) -> String ! alloc
+fn emit_c_from_ast_module(tp: &mut TProgram, callables: &List[String], externs: &ModuleExterns, allow_main: Int, linkable: Int, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], syms: &mut List[String]) -> String ! alloc
     pool = LitPool.new()
     enums = list_new[TEnum]()
     _e1 = enums_push(&mut enums, genums, 0, list_len(genums))
@@ -1839,12 +1836,12 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: Int, externs: &ModuleExt
     acc = emit_forward_decls(&tp.fns, 0, list_len(&tp.fns), acc, allow_main, linkable)
     acc = acc + "\n"
     acc = emit_any_vtables_module(tp, &env.structs, &enums, acc)
-    names = collect_fn_names_t(&tp.fns, 0, list_len(&tp.fns), vec_new())
-    names = merge_callable_names(callables, names)
-    fm = map_new()
-    _i = fill_fn_map(fm, names, 0, vec_len(names))
+    names = List.new[String]()
+    collect_fn_names_t(&tp.fns, &mut names)
+    merge_callable_names(callables, &mut names)
+    fm = fn_map_of(&names)
     denv = pool.drop_env
-    body = emit_c_owned(tp, callables, denv, names, fm, env, &enums, seen, allow_main, linkable, &mut pool, 0, list_len(&tp.fns), "")
+    body = emit_c_owned(tp, callables, denv, &fm, env, &enums, seen, allow_main, linkable, &mut pool, 0, list_len(&tp.fns), "")
     body = emit_c_glue(tp, &env.structs, &enums, callables, &mut pool, 0, body)
     # The list owns its elements (clones from `enums_push`): they go with it.
     _fe = list_free(enums)
@@ -1879,12 +1876,13 @@ fn fns_have_main(fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
 
 fn emit_c_from_ast(tp: &mut TProgram) -> String ! alloc
     _f = ce_prepare_one(tp)
-    user = collect_fn_names_t(&tp.fns, 0, list_len(&tp.fns), vec_new())
+    user = List.new[String]()
+    collect_fn_names_t(&tp.fns, &mut user)
     env = tenv_new(tp)
     empty_enums = list_new[TEnum]()
     syms = List.new[String]()
     externs = ModuleExterns.new()
-    emit_c_from_ast_module(tp, user, &externs, 1, 0, &empty_enums, &mut env, &tp.fns, &mut syms)
+    emit_c_from_ast_module(tp, &user, &externs, 1, 0, &empty_enums, &mut env, &tp.fns, &mut syms)
 
 fn call_link_objs(obj_list: &String, out_path: &String) -> Int ! io, alloc
     link_objs(obj_list, out_path)
@@ -1917,13 +1915,13 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
     else
         is_root = str_eq(mod_key_at(graph, i), root_key)
         allow_main = is_root
-        cstep = callable_fn_names(graph, i, proot)
+        callables = List.new[String]()
+        cstep = callable_fn_names(graph, i, proot, &mut callables)
         if result_is_err(&cstep) == 1
             cstep
         else
-            callables = result_unwrap(&cstep)
-            externs = extern_fn_arity(graph, i, callables)
-            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), callables, &externs, allow_main, 1, genums, env, seen, syms)
+            externs = extern_fn_arity(graph, i, &callables)
+            ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), &callables, &externs, allow_main, 1, genums, env, seen, syms)
             cpath = tmp_path("m" + int_to_str(i) + ".c")
             opath = tmp_path("m" + int_to_str(i) + ".o")
             _w = write_file(cpath, ccode)
@@ -1957,7 +1955,7 @@ fn emit_c(src: &String) -> Res ! alloc
     emit_c_from_prog_result(src)
 
 # Struct scope-end field releases (espejo de `emit_struct_drops` en fuse.sal).
-fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
+fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     md = vec_get(denv, 1)
     fr = fr_new(&tc.env, &tc.enums, md, &tf.params, vec_get(denv, 4))
     _w = fr_blk(&fr, body)
@@ -1967,7 +1965,7 @@ fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: Int, stmt
     _c = drop_candidates_env(&tc.env, &tf.params, fn_modes_of(md, &tf.name), 0, tenv_len(&tc.env), cands)
     emit_c_drop_struct_locals(cands, moved, &fr, user, stmts, tc, 0, vec_len(cands))
 
-fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: Int, stmts: &mut List[String], tc: &mut Tc, i: Int, n: Int) -> Int ! alloc
+fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: &List[String], stmts: &mut List[String], tc: &mut Tc, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -1983,7 +1981,7 @@ fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: Int, stmts:
                     _f = emit_c_drop_fields(&local, &sd, &sd.fields, 0, list_len(&sd.fields), g, fr, &local, &"", user, stmts, tc, 0)
         emit_c_drop_struct_locals(cands, moved, fr, user, stmts, tc, i + 1, n)
 
-fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: Int, n: Int, g: Int, fr: &FRC, root: &String, path_p: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
+fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: Int, n: Int, g: Int, fr: &FRC, root: &String, path_p: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -2012,13 +2010,13 @@ fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: In
             _p = emit_c_drop_call(local, &fld.name, &fnm, user, stmts, tc)
         emit_c_drop_fields(local, sd, fields, i + 1, n, g, fr, root, path_p, user, stmts, tc, depth)
 
-fn emit_c_drop_call(local: &String, field: &String, fnm: &String, user: Int, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
+fn emit_c_drop_call(local: &String, field: &String, fnm: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     base = XIdent(strdup(local))
     slot = emit_c_field(&base, field, user, stmts, tc)
     stmts.push("  " + fnm + "((void*)(uintptr_t)" + slot + ");\n")
     0
 
-fn emit_c_drop_nested(local: &String, fld: &TField, sd: &TStruct, idx: Int, g: Int, fr: &FRC, root: &String, path: &String, user: Int, stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
+fn emit_c_drop_nested(local: &String, fld: &TField, sd: &TStruct, idx: Int, g: Int, fr: &FRC, root: &String, path: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
     inner = list_get(&tc.env.structs, tt_struct_find(&tc.env.structs, &trim_type_piece(&fld.ty))).clone()
     base = XIdent(strdup(local))
     slot = emit_c_field(&base, &fld.name, user, stmts, tc)

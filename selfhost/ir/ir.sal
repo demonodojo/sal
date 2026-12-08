@@ -4,6 +4,7 @@ import "../front/lexer.sal"
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
 import lam
+import "../ast/thash.sal"
 
 fn II_CI() -> Int
     0
@@ -136,7 +137,8 @@ struct IrFn
 # regions) and `literals` (the tensor literals) are one-slot lists too, so `lower_fn` takes them
 # with `pop` and `cx` is still released whole: moving a field out would leave the rest of `cx`
 # unreleased (`tests/lang/ownership/partial_move_ok.sal`, asan-xfail). `binds`, `bind_map`,
-# `fn_map` and `variants` are still handle vecs/maps.
+# `variants` are still handle vecs/maps. `fn_map` is the set of callable fn names (every
+# name maps to "1"), built once per module and borrowed by each function's context.
 # `env` is the typed local environment (`ttypes.sal`), shared by every function of a program.
 # The struct locals of an `if` branch are released when the branch ends (`block_struct_drops` in
 # src/ir.rs); a `return` inside branches releases those of every open branch and of the fn body
@@ -145,16 +147,15 @@ struct IrFn
 # fn body, and the open branches that hold a `return`: `open` keeps a copy of each (it only
 # grows: a struct taken back with `pop` would not be released), `open_idx` the ones still open
 # and `open_len` the length of `env` when each one began.
-struct Cx
+struct Cx['a]
     ctr: List[Int]
     bodies: List[List[Inst]]
     acc: List[Int]
     binds: Int
-    fn_names: Int
     dim_params: List[List[String]]
     regions: List[List[Region]]
     bind_map: Int
-    fn_map: Int
+    fn_map: &'a HT
     literals: List[List[Lit]]
     variants: Int
     env: TEnv
@@ -179,7 +180,7 @@ struct Cx
     local_cell_names: List[String]
     local_cell_values: List[String]
 
-fn cx_new(fn_names: Int, fm: Int, env: TEnv, enums: &List[TEnum], fns: &List[TFn], protocols: &List[TProtocol]) -> Cx ! alloc
+fn cx_new['a](fm: &'a HT, env: TEnv, enums: &List[TEnum], fns: &List[TFn], protocols: &List[TProtocol]) -> Cx['a] ! alloc
     ctr = list_new[Int]()
     _a = list_push(&mut ctr, 0)
     bodies = List.new[List[Inst]]()
@@ -194,7 +195,7 @@ fn cx_new(fn_names: Int, fm: Int, env: TEnv, enums: &List[TEnum], fns: &List[TFn
     regions.push(List.new[Region]())
     lits = List.new[List[Lit]]()
     lits.push(List.new[Lit]())
-    Cx(ctr, bodies, acc, vec_new(), fn_names, dps, regions, map_new(), fm, lits, vm, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
+    Cx(ctr, bodies, acc, vec_new(), dps, regions, map_new(), fm, lits, vm, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
 
 # Variant name -> `[enum name, variant index, field count, tag]`; the first definition wins.
 fn cx_variants(cx: &Cx) -> Int ! alloc
@@ -245,18 +246,17 @@ fn cx_set_acc(cx: &mut Cx, name: Int) -> Int ! alloc
     _s = list_set(cx.acc, 0, name)
     0
 
-fn fill_fn_map(m: Int, names: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _p = map_put(m, vec_get(names, i), 1)
-        fill_fn_map(m, names, i + 1, n)
+# The set of callable fn names, for `is_user_fn`.
+fn fn_map_of(names: &List[String]) -> HT ! alloc
+    m = HT.new(names.len())
+    i = 0
+    while i < names.len()
+        m.put(&names.get(i), &"1")
+        i = i + 1
+    m
 
 fn cx_bind_map(cx: &Cx) -> Int ! alloc
     cx.bind_map
-
-fn cx_fn_map(cx: &Cx) -> Int ! alloc
-    cx.fn_map
 
 fn cx_counter(cx: &Cx) -> Int ! alloc
     list_get(&cx.ctr, 0)
@@ -290,9 +290,6 @@ fn cx_end_body(cx: &mut Cx) -> List[Inst] ! alloc
 
 fn cx_binds(cx: &Cx) -> Int ! alloc
     cx.binds
-
-fn cx_fn_names(cx: &Cx) -> Int ! alloc
-    cx.fn_names
 
 fn fresh(cx: &mut Cx) -> Int ! alloc
     n = cx_counter(cx) + 1
@@ -525,16 +522,8 @@ fn cx_bind_let(cx: &Cx, name: Int, ssa: Int) -> Int ! alloc
     map_put(cx_bind_map(cx), name, b)
     0
 
-fn fn_names_has_at(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif str_eq(vec_get(names, i), name) == 1
-        1
-    else
-        fn_names_has_at(names, name, i + 1, n)
-
-fn is_user_fn(cx: &Cx, name: Int) -> Int ! alloc
-    if map_get(cx_fn_map(cx), name) == 0
+fn is_user_fn(cx: &Cx, name: &String) -> Int ! alloc
+    if cx.fn_map.get(name).len() == 0
         0
     else
         1
@@ -587,7 +576,7 @@ fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
         "sal_str_from_int".to_int()
     elsif is_container_op(fname) == 1
         str_own(&("sal_" + str_from_int(fname)))
-    elsif is_user_fn(cx, fname) == 1
+    elsif is_user_fn(cx, &str_from_int(fname)) == 1
         fname
     elsif str_eq(str_from_int(fname), "matmul") == 1
         str_as_int(&"sal_matmul_f32")
@@ -1062,31 +1051,28 @@ fn add_dim_params(cx: &mut Cx, b: Int, d: Int, nd: Int) -> Int ! alloc
             _p = 0
         add_dim_params(cx, b, d + 1, nd)
 
-fn collect_fn_names(fns: Int, i: Int, n: Int, out: Int) -> Int ! alloc
-    if i >= n
-        out
-    else
-        f = vec_get(fns, i)
-        _p = vec_push(out, vec_get(f, 0))
-        collect_fn_names(fns, i + 1, n, out)
+# Appends the names of `fns` to `out`.
+fn collect_fn_names_t(fns: &List[TFn], out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < fns.len()
+        out.push(fns.get(i).name.clone())
+        i = i + 1
+    0
 
-fn collect_fn_names_t(fns: &List[TFn], i: Int, n: Int, out: Int) -> Int ! alloc
-    if i >= n
-        out
-    else
-        _p = vec_push(out, str_own(&list_get(fns, i).name))
-        collect_fn_names_t(fns, i + 1, n, out)
+# Appends to `names` the names of `extra` it does not have yet.
+fn merge_callable_names(extra: &List[String], names: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < extra.len()
+        if fn_names_has(names, &extra.get(i)) == 0
+            names.push(extra.get(i).clone())
+        i = i + 1
+    0
 
-fn merge_callable_names_go(extra: Int, i: Int, n: Int, names: Int) -> Int ! alloc
-    if i >= n
-        names
-    else
-        nm = vec_get(extra, i)
-        if fn_names_has_at(names, nm, 0, vec_len(names)) == 1
-            merge_callable_names_go(extra, i + 1, n, names)
-        else
-            _p = vec_push(names, nm)
-            merge_callable_names_go(extra, i + 1, n, names)
-
-fn merge_callable_names(extra: Int, names: Int) -> Int ! alloc
-    merge_callable_names_go(extra, 0, vec_len(extra), names)
+fn fn_names_has(names: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < names.len() && found == 0
+        if names.get(i).eq(name) == 1
+            found = 1
+        i = i + 1
+    found

@@ -29,6 +29,8 @@ cargo run --bin standard -- fix path/to/file.sal   # reescribe el fichero in sit
 cargo run --bin standard -- fix path/to/file.sal --start N --end M
 ```
 
+Como el wrapper compila `standard/main.sal` en cada llamada, a través de la caché de `target/incremental`, **no lances dos `standard` a la vez** sobre el mismo árbol (por ejemplo, dos sustituciones de proceso `<(standard check …)` en un `diff`). Se pisan el `module.ll` y clang revienta con `E_INTERNAL`. Para comparar avisos antes y después de un cambio, guarda cada salida en un fichero, una tras otra.
+
 `--start` y `--end` son bytes UTF-8, intervalo semiabierto. Solo se aplican los arreglos cuyo span solapa `[N, M)`; el resto del fichero queda igual. Sin esos flags, `fix` reescribe el fichero entero. Un flag mal formado sale 2 y no escribe.
 
 Salida de `check`: avisos en stderr (código tipo `Style/DupString`). Exit distinto de 0 si hay infracciones. Con `--error-format json`, una línea JSON por aviso, con `code`, `message`, `span` (`start`/`end` en bytes) y `fix` (texto de reemplazo, o `null` si no hay arreglo). La extensión usa ese `fix` como quick fix.

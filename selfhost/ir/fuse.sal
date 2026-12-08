@@ -1029,7 +1029,7 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_struct_clone(cx, args, arg_names, d)
     else
         shells = vec_new()
-        if is_user_fn(cx, fname) == 1
+        if is_user_fn(cx, &str_from_int(fname)) == 1
             _b = maybe_box_user_args(cx, name, args, arg_names, shells)
         rname = runtime_name(cx, fname)
         if str_eq(name, "print") == 1 && args.len() == 1 && print_arg_is_int(cx, &args.get(0)) == 1
@@ -1105,7 +1105,8 @@ fn struct_clone_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) -
     fns0 = List.new[TFn]()
     prots0 = List.new[TProtocol]()
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
-    cx = cx_new(0, map_new(), env, enums, &fns0, &prots0)
+    fm0 = HT.new(0)
+    cx = cx_new(&fm0, env, enums, &fns0, &prots0)
     fields = vec_new()
     clone_fields(&mut cx, sd, 0, sd.fields.len(), fields)
     insts = cx_end_body(&mut cx)
@@ -1170,7 +1171,7 @@ fn clone_nested(cx: &mut Cx, fty: &String, raw: Int) -> Int ! alloc
 
 # A user fn declared to return a tensor gives its result that shape.
 fn register_ret_tensor(cx: &Cx, d: Int, name: &String) -> Int ! alloc
-    if is_user_fn(cx, str_own(name)) == 0
+    if is_user_fn(cx, name) == 0
         0
     else
         r = tt_index_of(&cx.env.fn_names, name, 0, (&cx.env.fn_names).len())
@@ -3849,10 +3850,10 @@ fn lower_fn_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! all
 
 # `drops_body` moved this body once. Every string the instructions keep is an owned copy,
 # so the caller can `tp_free_block` after the C for this function is emitted.
-fn lower_fn(f: &TFn, fn_names: Int, fm: Int, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol]) -> IrFn ! alloc
+fn lower_fn(f: &TFn, fm: &HT, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol]) -> IrFn ! alloc
     env = tenv_clone(env_tpl)
     tenv_truncate(&mut env, 0)
-    cx = cx_new(fn_names, fm, env, enums, prog_fns, prog_protocols)
+    cx = cx_new(fm, env, enums, prog_fns, prog_protocols)
     cx.md = vec_get(denv, 1)
     cx.fsum = vec_get(denv, 4)
     cx.nparams = f.params.len()
@@ -4021,18 +4022,18 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
         1
 
 # Lowers a module whose own structs and fn results are the only ones in scope.
-fn lower_program_with_callables(tp: &mut TProgram, extra: Int) -> List[IrFn] ! alloc
+fn lower_program_with_callables(tp: &mut TProgram, extra: &List[String]) -> List[IrFn] ! alloc
     env = tenv_new(tp)
     ir = lower_program_typed(tp, extra, &env, &tp.enums, &tp.fns)
     ir
 
 # `seen` is every function of the module graph. The struct glue reads it to tell when a call
 # returns one of its parameters (`returns_param_map`); a callee may live in another module.
-fn lower_program_typed(tp: &mut TProgram, extra: Int, env_tpl: &TEnv, em: &List[TEnum], seen: &List[TFn]) -> List[IrFn] ! alloc
-    names = collect_fn_names_t(&tp.fns, 0, (&tp.fns).len(), vec_new())
-    names = merge_callable_names(extra, names)
-    fm = map_new()
-    fill_fn_map(fm, names, 0, vec_len(names))
+fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, em: &List[TEnum], seen: &List[TFn]) -> List[IrFn] ! alloc
+    names = List.new[String]()
+    collect_fn_names_t(&tp.fns, &mut names)
+    merge_callable_names(extra, &mut names)
+    fm = fn_map_of(&names)
     out = List.new[IrFn]()
     sa_enums = List.new[TEnum]()
     sa_enums_push(&mut sa_enums, em, 0, em.len())
@@ -4043,7 +4044,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: Int, env_tpl: &TEnv, em: &List[
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
     h2112_3 = seen.clone()
-    lower_fns(&mut tp.fns, names, fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
+    lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
     struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
     out
 
@@ -4127,7 +4128,8 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     params0 = List.new[TParam]()
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
     fr = fr_new(&env, enums, map_new(), &params0, map_new())
-    cx = cx_new(0, map_new(), env, enums, &fns0, &prots0)
+    fm0 = HT.new(0)
+    cx = cx_new(&fm0, env, enums, &fns0, &prots0)
     base = glue_user_drop(&mut cx, sd)
     drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
     insts = cx_end_body(&mut cx)
@@ -4930,7 +4932,7 @@ fn variant_field_flags_t(fields: &List[String], i: Int, n: Int, out: Int) -> Int
         vec_push(out, dr_field_owned_t(&fields.get(i)))
         variant_field_flags_t(fields, i + 1, n, out)
 
-fn lower_fns(fns: &mut List[TFn], names: Int, fm: Int, env_tpl: &TEnv, em: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol], i: Int, n: Int, out: &mut List[IrFn]) -> Int ! alloc
+fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol], i: Int, n: Int, out: &mut List[IrFn]) -> Int ! alloc
     if i >= n
         0
     else
@@ -4940,6 +4942,6 @@ fn lower_fns(fns: &mut List[TFn], names: Int, fm: Int, env_tpl: &TEnv, em: &List
             # `drops_body` builds the new body out of copies; the overwrite releases the old one.
             nb = drops_body(&mut f, denv)
             f.body = nb
-            irf = lower_fn(&f, names, fm, env_tpl, em, denv, prog_fns, prog_protocols)
+            irf = lower_fn(&f, fm, env_tpl, em, denv, prog_fns, prog_protocols)
             _p = out.push(irf)
-        lower_fns(fns, names, fm, env_tpl, em, denv, prog_fns, prog_protocols, i + 1, n, out)
+        lower_fns(fns, fm, env_tpl, em, denv, prog_fns, prog_protocols, i + 1, n, out)

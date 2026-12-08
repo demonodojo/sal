@@ -9,7 +9,7 @@ import "../pkg/qualify.sal"
 
 struct Cc
     lits: List[String]
-    user: Int
+    user: List[String]
     locals: Int
     consts: Int
     floats: Int
@@ -28,8 +28,8 @@ struct Cc
 # Context: [literals, user, locals, consts, floats, strs, lines, unused, unused, uid, is_main,
 # fills, first literal id]. `literals` are the string literals this function asked for, in order;
 # `cir_commit_lits` declares them in the pool once the function is done.
-fn cc_new(pool: &LitPool, user: Int, is_main: Int) -> Cc ! alloc
-    Cc(List.new[String](), user, vec_new(), map_new(), map_new(), map_new(), List.new[String](), 0, 0, 0, is_main, map_new(), pool.nid, "", List.new[String]())
+fn cc_new(pool: &LitPool, user: &List[String], is_main: Int) -> Cc ! alloc
+    Cc(List.new[String](), user.clone(), vec_new(), map_new(), map_new(), map_new(), List.new[String](), 0, 0, 0, is_main, map_new(), pool.nid, "", List.new[String]())
 
 fn cc_line(cc: &mut Cc, s: &String) -> Int ! alloc
     kept = s.dup()
@@ -322,7 +322,7 @@ fn cir_call_free(cc: &mut Cc, fname: &String, ops: &List[String]) -> Int ! alloc
     cc_line(&mut cc, &("  " + _r + ";\n"))
 
 fn cir_call_expr(cc: &mut Cc, fname: &String, ops: &List[String]) -> String ! alloc
-    if names_has(cc.user, fname.to_int(), 0, vec_len(cc.user)) == 1
+    if names_has_list(&cc.user, fname) == 1
         acc = mangled(fname) + "("
         join_commas(ops, 0, ops.len(), acc) + ")"
     else
@@ -333,7 +333,7 @@ fn cir_arg(ops: &List[String], i: Int) -> String ! alloc
 
 fn cir_call_dest(cc: &mut Cc, dest: Int, fname: &String, args: Int, ops: &List[String]) -> Int ! alloc
     str_from_int(dest)
-    if names_has(cc.user, fname.to_int(), 0, vec_len(cc.user)) == 1
+    if names_has_list(&cc.user, fname) == 1
         _r = cir_call_expr(&mut cc, fname, ops)
         cir_set(&mut cc, dest, &_r)
         _b = map_put(cc.strs, dest, 0)
@@ -1002,7 +1002,7 @@ fn cir_decl_locals(cc: &mut Cc, params: Int, acc: String) -> String ! alloc
     out
 
 # An IR function `[name, dim_params, insts, regions]` as C; params come from the AST fn.
-fn cir_fn(f: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: &mut LitPool) -> String ! alloc
+fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool) -> String ! alloc
     header = emit_c_fn_header(f, linkable, allow_main)
     if header.len() == 0
         ""
@@ -1026,7 +1026,7 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: Int, linkable: Int, allow_main: Int, pool: 
 
 # A glue function (`drop.<Struct>`, `drop.elem.<Struct>`) as C: one `v` parameter, symbol
 # `drop.<...>` set by an asm label (the name is not a C identifier).
-fn cir_glue(irf: &IrFn, user: Int, pool: &mut LitPool) -> String ! alloc
+fn cir_glue(irf: &IrFn, user: &List[String], pool: &mut LitPool) -> String ! alloc
     c = "G_" + cir_cname(&irf.name)
     pnames = vec_new()
     _p = vec_push(pnames, "v".to_int())
