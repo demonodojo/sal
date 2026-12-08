@@ -2895,12 +2895,29 @@ fn infer_field_root_unary(c: &mut IC, e: &Expr, op: &String, depth: Int) -> Int 
 fn infer_field_root_value(c: &mut IC, e: &Expr, depth: Int) -> Int ! alloc
     if depth == 0 || ic_failed(c) == 1
         0
+    elsif root_is_get_mut(e) == 1
+        # `xs.get_mut(i)` lends the element; this pass types it as the element, not `&mut T`.
+        0
     else
         rt = infer_expr(c, e)
         if tt_is_ref(&rt) == 1 || ic_failed(c) == 1
             0
         else
             ic_fail(c, &("E_TYPE: cannot assign to a field of a temporary " + ty_msg(&rt) + ": the write would be lost; bind it to a local, or return `&mut`"))
+
+fn root_is_get_mut(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => call_is_get_mut(&name)
+        _ => 0
+
+fn call_is_get_mut(name: &String) -> Int ! alloc
+    n = name.len()
+    if name.eq("list_get") == 1
+        1
+    elsif n < 8
+        0
+    else
+        name.slice(n - 8, n).eq(".get_mut")
 
 # `p.a.b = v` and `*r = v`: the value has the place's type (Rust E0308).
 fn infer_place_assign(c: &mut IC, vt: &String, tt: &String) -> Int ! alloc
