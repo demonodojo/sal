@@ -22,16 +22,17 @@ struct Rename
     src: String
     dst: String
 
-# Per-module qualification context. `errs`/`own`/`alias_deps`/`flat` stay Int vecs for now
-# (heterogeneous scratch); links and renames are typed Lists.
+# Per-module qualification context: the module's qualifiers and renames, the errors found while
+# qualifying, the variants it defines (`own`), and the keys of the modules it imports under an
+# alias (`alias_deps`) and flat (`flat`).
 struct QualCtx
     explicit: List[Qual]
     implicit: List[Qual]
     renames: List[Rename]
-    errs: Int
-    own: Int
-    alias_deps: Int
-    flat: Int
+    errs: List[String]
+    own: List[String]
+    alias_deps: List[String]
+    flat: List[String]
 
 fn str_replace_chr(s: &String, ch: Int, rep: &String) -> String ! alloc
     str_replace_chr_go(s, 0, str_len(s), ch, rep, "")
@@ -97,14 +98,14 @@ fn link_name(modid: &String, name: &String, clashing: Int) -> String ! alloc
     else
         name.dup()
 
-fn name_clash_count(order: &Graph, n: Int, name: Int) -> Int ! alloc
+fn name_clash_count(order: &Graph, n: Int, name: &String) -> Int ! alloc
     name_clash_count_go(order, 0, n, name, 0)
 
-fn name_clash_count_go(order: &Graph, i: Int, n: Int, name: Int, acc: Int) -> Int ! alloc
+fn name_clash_count_go(order: &Graph, i: Int, n: Int, name: &String, acc: Int) -> Int ! alloc
     if i >= n
         acc
     else
-        if module_defines(&list_get(&order.progs, i), &str_from_int(name)) == 1
+        if module_defines(&list_get(&order.progs, i), name) == 1
             name_clash_count_go(order, i + 1, n, name, acc + 1)
         else
             name_clash_count_go(order, i + 1, n, name, acc)
@@ -128,7 +129,7 @@ fn const_defined(cs: &List[TConst], name: &String, i: Int, n: Int) -> Int ! allo
     else
         const_defined(cs, name, i + 1, n)
 
-fn name_is_clashing(order: &Graph, n: Int, name: Int) -> Int ! alloc
+fn name_is_clashing(order: &Graph, n: Int, name: &String) -> Int ! alloc
     if name_clash_count(order, n, name) > 1
         1
     else
@@ -154,7 +155,7 @@ fn graph_has_any_clash_go(order: &Graph, i: Int, n: Int) -> Int ! alloc
 fn const_list_has_clash(order: &Graph, n: Int, cs: &List[TConst], i: Int, cn: Int) -> Int ! alloc
     if i >= cn
         0
-    elsif name_is_clashing(order, n, str_as_int(&list_get(cs, i).name)) == 1
+    elsif name_is_clashing(order, n, &list_get(cs, i).name) == 1
         1
     else
         const_list_has_clash(order, n, cs, i + 1, cn)
@@ -162,7 +163,7 @@ fn const_list_has_clash(order: &Graph, n: Int, cs: &List[TConst], i: Int, cn: In
 fn fn_list_has_clash(order: &Graph, n: Int, fns: &List[TFn], i: Int, fn_n: Int) -> Int ! alloc
     if i >= fn_n
         0
-    elsif name_is_clashing(order, n, str_as_int(&list_get(fns, i).name)) == 1
+    elsif name_is_clashing(order, n, &list_get(fns, i).name) == 1
         1
     else
         fn_list_has_clash(order, n, fns, i + 1, fn_n)
@@ -170,7 +171,7 @@ fn fn_list_has_clash(order: &Graph, n: Int, fns: &List[TFn], i: Int, fn_n: Int) 
 fn struct_list_has_clash(order: &Graph, n: Int, sts: &List[TStruct], i: Int, sn: Int) -> Int ! alloc
     if i >= sn
         0
-    elsif name_is_clashing(order, n, str_as_int(&list_get(sts, i).name)) == 1
+    elsif name_is_clashing(order, n, &list_get(sts, i).name) == 1
         1
     else
         struct_list_has_clash(order, n, sts, i + 1, sn)
@@ -221,7 +222,7 @@ fn push_const_links_go(order: &Graph, n: Int, key: &String, mid: &String, cs: &L
         links
     else
         nm = list_get(cs, i).name
-        clash = name_is_clashing(order, n, str_as_int(&nm))
+        clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
         push_const_links_go(order, n, key, mid, cs, i + 1, cn, links2)
@@ -248,7 +249,7 @@ fn push_fn_links_go(order: &Graph, n: Int, key: &String, mid: &String, fns: &Lis
         links
     else
         nm = list_get(fns, i).name
-        clash = name_is_clashing(order, n, str_as_int(&nm))
+        clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
         push_fn_links_go(order, n, key, mid, fns, i + 1, fn_n, links2)
@@ -258,7 +259,7 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
         links
     else
         nm = list_get(sts, i).name
-        clash = name_is_clashing(order, n, str_as_int(&nm))
+        clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
         push_struct_links_go(order, n, key, mid, sts, i + 1, sn, links2)
@@ -344,7 +345,7 @@ fn module_qualifiers(order: &Graph, mi: Int, proot: &String, out: &mut List[Qual
 
 fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, explicit: List[Qual], implicit: List[Qual], out: &mut List[QualCtx]) -> Res ! io, alloc
     if i >= n
-        out.push(QualCtx(explicit, implicit, List.new[Rename](), vec_new(), vec_new(), vec_new(), vec_new()))
+        out.push(QualCtx(explicit, implicit, List.new[Rename](), List.new[String](), List.new[String](), List.new[String](), List.new[String]()))
         result_ok(0)
     else
         imp = list_get(&tp.imports, i)
@@ -379,15 +380,9 @@ fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &S
                         im2 = quals_push(implicit, &iq, &dep_key)
                         module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, im2, out)
 
-fn split_qual_member(name: &String) -> Int ! alloc
-    dot = find_char(name, 46, 0, str_len(name))
-    if dot < 0
-        0
-    else
-        pair = vec_new()
-        _a = vec_push(pair, str_as_int(&str_slice(name, 0, dot)))
-        _b = vec_push(pair, str_as_int(&str_slice(name, dot + 1, str_len(name))))
-        pair
+# Index of the `.` of `qual.member`, or -1.
+fn qual_dot(name: &String) -> Int ! alloc
+    find_char(name, 46, 0, name.len())
 
 fn resolve_qualified_item(ctx: &QualCtx, links: &List[Link], qual: &String, member: &String) -> String ! alloc
     dep = qualifier_dep(&ctx.explicit, &ctx.implicit, qual)
@@ -396,42 +391,26 @@ fn resolve_qualified_item(ctx: &QualCtx, links: &List[Link], qual: &String, memb
     else
         export_link_lookup(links, &dep, member)
 
-fn qualify_type_handle(ty: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
-    if ty == 0
-        0
-    else
-        t = ts_trim(&str_from_int(ty))
-        cut = ty_deref_skip(&t, 0, t.len())
-        if cut > 0
-            # `&one.Pt`, `&mut one.Pt`: the reference keeps its prefix, the referent is qualified.
-            inner = ts_trim(&t.slice(cut, t.len()))
-            neu = qualify_type_handle(inner.to_int(), ctx, links)
-            if neu == inner.to_int()
-                ty
-            else
-                (t.slice(0, cut) + str_from_int(neu)).to_int()
+# The qualified text of the type `ty`, or "" when it does not change.
+fn qualify_type_text(ty: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    t = ts_trim(ty)
+    cut = ty_deref_skip(&t, 0, t.len())
+    if cut > 0
+        # `&one.Pt`, `&mut one.Pt`: the reference keeps its prefix, the referent is qualified.
+        neu = qualify_type_text(&t.slice(cut, t.len()), ctx, links)
+        if neu.len() == 0
+            ""
         else
-            qualify_type_plain(ty, &t, ctx, links)
+            t.slice(0, cut) + neu
+    else
+        qualify_type_plain(&t, ctx, links)
 
-fn qualify_type_plain(ty: Int, s: &String, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
-    if ty == 0
-        0
+fn qualify_type_plain(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    dot = qual_dot(s)
+    if dot < 0
+        rename_lookup(&ctx.renames, &ty_trim_go(s.clone()))
     else
-        pair = split_qual_member(s)
-        if pair == 0
-            renamed = rename_lookup(&ctx.renames, &ty_trim_go(s.clone()))
-            if renamed.len() != 0
-                str_as_int(&renamed)
-            else
-                ty
-        else
-            qual = str_from_int(vec_get(pair, 0))
-            member = str_from_int(vec_get(pair, 1))
-            lk = resolve_qualified_item(ctx, links, &qual, &member)
-            if lk.len() == 0
-                ty
-            else
-                str_as_int(&lk)
+        resolve_qualified_item(ctx, links, &s.slice(0, dot), &s.slice(dot + 1, s.len()))
 
 # The body is qualified in place. A node stays in its box. A name is replaced only when the
 # link map renames it, and `M.campo` becomes an identifier: also under `&`, `try`, a lambda or
@@ -462,7 +441,7 @@ fn qx_share_list(xs: &List[Expr]) -> List[Expr] ! alloc
 fn qx_share_str(s: &String) -> String ! alloc
     s.dup()
 
-fn qx_field(e: &Expr, base: &Expr, fld: &String, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_field(e: &Expr, base: &Expr, fld: &String, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     match base
         XIdent(qual) => qx_field_ident(e, base, &qual, fld, ctx, links)
         _ =>
@@ -472,7 +451,7 @@ fn qx_field(e: &Expr, base: &Expr, fld: &String, ctx: &QualCtx, links: &List[Lin
             qx_same(e)
 
 # `M.campo` linked to an export becomes an identifier. The old field box is only a shell.
-fn qx_field_ident(e: &Expr, base: &Expr, qual: &String, fld: &String, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_field_ident(e: &Expr, base: &Expr, qual: &String, fld: &String, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     lk = qx_ident_link(ctx, links, qual, fld)
     if lk.len() != 0
         # `e` and its parts are borrowed here: the shell is left to the caller (never freed twice).
@@ -480,18 +459,18 @@ fn qx_field_ident(e: &Expr, base: &Expr, qual: &String, fld: &String, ctx: &Qual
     else
         qx_same(e)
 
-# The string to store as the callee. The same pointer when the name does not change.
+# The string to store as the callee: a copy of `nm` when the name does not change.
 fn qx_call_name(nm: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
-    pair = split_qual_member(nm)
-    if pair == 0
+    dot = qual_dot(nm)
+    if dot < 0
         renamed = rename_lookup(&ctx.renames, nm)
         if renamed.len() != 0
             renamed
         else
             nm.dup()
     else
-        q = str_from_int(vec_get(pair, 0))
-        m = str_from_int(vec_get(pair, 1))
+        q = nm.slice(0, dot)
+        m = nm.slice(dot + 1, nm.len())
         lk = resolve_qualified_item(ctx, links, &q, &m)
         if lk.len() == 0
             # `T.f(..)` on a local type renamed by a clash (`T` -> `mod__T`): the qualifier follows.
@@ -503,7 +482,7 @@ fn qx_call_name(nm: &String, ctx: &QualCtx, links: &List[Link]) -> String ! allo
         else
             lk
 
-fn qx_args(xs: &mut List[Expr], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_args(xs: &mut List[Expr], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -515,11 +494,11 @@ fn qx_args(xs: &mut List[Expr], i: Int, n: Int, ctx: &QualCtx, links: &List[Link
 
 # A renamed callee is a new call: the constructor takes the string. The argument list and the
 # type arguments stay the ones this call already had. An unchanged name keeps the box.
-fn qx_call(e: &Expr, nm: &String, args: &mut List[Expr], targs: &String, xp: Int, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_call(e: &Expr, nm: &String, args: &mut List[Expr], targs: &String, xp: Int, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     pos = qx_call_pos(nm, xp, ctx)
     _a = qx_args(args, 0, list_len(args), ctx, links)
     neu = qx_call_name(nm, ctx, links)
-    if str_as_int(&neu) != str_as_int(nm)
+    if neu.eq(nm) == 0
         built = XCall(neu, qx_share_list(args), qx_share_str(targs), pos)
         built
     elsif pos != xp
@@ -531,17 +510,17 @@ fn qx_call(e: &Expr, nm: &String, args: &mut List[Expr], targs: &String, xp: Int
 # A call through a module qualifier is placed at its qualifier (the start of `alias.f`), as the
 # bootstrap reports it; the position of any other call is kept.
 fn qx_call_pos(nm: &String, xp: Int, ctx: &QualCtx) -> Int ! alloc
-    pair = split_qual_member(nm)
-    if pair == 0
+    dot = qual_dot(nm)
+    if dot < 0
         xp
     elsif xp <= 0
         xp
-    elsif qualifier_dep(&ctx.explicit, &ctx.implicit, &str_from_int(vec_get(pair, 0))).len() == 0
+    elsif qualifier_dep(&ctx.explicit, &ctx.implicit, &nm.slice(0, dot)).len() == 0
         xp
     else
         xp - str_len(nm)
 
-fn qx_elsifs(xs: &mut List[TElsif], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_elsifs(xs: &mut List[TElsif], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -550,13 +529,13 @@ fn qx_elsifs(xs: &mut List[TElsif], i: Int, n: Int, ctx: &QualCtx, links: &List[
         qx_elsifs(xs, i + 1, n, ctx, links)
 
 # The condition stays in its box unless it was `M.campo`. The body is the same block.
-fn qx_bind(a: &mut TElsif, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_bind(a: &mut TElsif, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     neu = qx(&a.cond, ctx, links)
     if qx_moved(&a.cond, &neu) == 1
         a.cond = neu
     qx_block(&mut a.body, ctx, links)
 
-fn qx_expr_slot(e: &Expr, i: Int, child: &Expr, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_expr_slot(e: &Expr, i: Int, child: &Expr, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     neu = qx(child, ctx, links)
     if qx_moved(child, &neu) == 1
         _s = enum_set(e, i, neu)
@@ -564,7 +543,7 @@ fn qx_expr_slot(e: &Expr, i: Int, child: &Expr, ctx: &QualCtx, links: &List[Link
     else
         0
 
-fn qx(e: &Expr, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx(e: &Expr, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     match e
         XField(base, fld) => qx_field(e, &base, &fld, ctx, links)
         XCall(nm, args, targs, xp) => qx_call(e, &nm, &mut args, &targs, xp, ctx, links)
@@ -581,16 +560,16 @@ fn qx(e: &Expr, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
         XBlock(body) => qx_on(e, &mut body, ctx, links)
         _ => qx_same(e)
 
-fn qx_bin(e: &Expr, l: &Expr, r: &Expr, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_bin(e: &Expr, l: &Expr, r: &Expr, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _l = qx_expr_slot(e, 1, l, ctx, links)
     _r = qx_expr_slot(e, 2, r, ctx, links)
     qx_same(e)
 
-fn qx_one(e: &Expr, i: Int, child: &Expr, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_one(e: &Expr, i: Int, child: &Expr, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _c = qx_expr_slot(e, i, child, ctx, links)
     qx_same(e)
 
-fn qx_if(e: &Expr, cond: &Expr, then_b: &mut TBlock, else_b: &mut TBlock, has_else: Int, elsifs: &mut List[TElsif], ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_if(e: &Expr, cond: &Expr, then_b: &mut TBlock, else_b: &mut TBlock, has_else: Int, elsifs: &mut List[TElsif], ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _c = qx_expr_slot(e, 0, cond, ctx, links)
     _t = qx_block(then_b, ctx, links)
     if has_else == 1
@@ -598,21 +577,21 @@ fn qx_if(e: &Expr, cond: &Expr, then_b: &mut TBlock, else_b: &mut TBlock, has_el
     _a = qx_elsifs(elsifs, 0, list_len(elsifs), ctx, links)
     qx_same(e)
 
-fn qx_while(e: &Expr, cond: &Expr, body: &mut TBlock, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_while(e: &Expr, cond: &Expr, body: &mut TBlock, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _c = qx_expr_slot(e, 0, cond, ctx, links)
     _b = qx_block(body, ctx, links)
     qx_same(e)
 
-fn qx_on(e: &Expr, body: &mut TBlock, ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_on(e: &Expr, body: &mut TBlock, ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _b = qx_block(body, ctx, links)
     qx_same(e)
 
-fn qx_match(e: &Expr, scrut: &Expr, arms: &mut List[TArm], ctx: &QualCtx, links: &List[Link]) -> Expr ! alloc
+fn qx_match(e: &Expr, scrut: &Expr, arms: &mut List[TArm], ctx: &mut QualCtx, links: &List[Link]) -> Expr ! alloc
     _s = qx_expr_slot(e, 0, scrut, ctx, links)
     _a = qx_arms(arms, 0, list_len(arms), ctx, links)
     qx_same(e)
 
-fn qx_arms(xs: &mut List[TArm], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_arms(xs: &mut List[TArm], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -627,19 +606,19 @@ fn qx_arms(xs: &mut List[TArm], i: Int, n: Int, ctx: &QualCtx, links: &List[Link
 # Variant patterns of an arm. `alias.V` needs an alias whose module has `V`; a bare `V` must be a
 # variant of this module or of a module that is not reached only through an alias (SPEC, Módulos).
 # The errors go to the list in `ctx[3]`. The pattern box stays.
-fn qx_pat(p: &TPat, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_pat(p: &TPat, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if p.kind == 3
         _c = qx_variant_check(p, ctx, links)
     qx_pat_list(&p.args, 0, list_len(&p.args), ctx, links)
 
-fn qx_pat_list(xs: &List[TPat], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_pat_list(xs: &List[TPat], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
         _a = qx_pat(&list_get(xs, i), ctx, links)
         qx_pat_list(xs, i + 1, n, ctx, links)
 
-fn qx_variant_check(p: &TPat, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_variant_check(p: &TPat, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if str_len(p.qual) > 0
         dep = qualifier_dep(&ctx.explicit, &ctx.implicit, &p.qual)
         if dep.len() == 0
@@ -648,10 +627,10 @@ fn qx_variant_check(p: &TPat, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
             qx_err(ctx, &("no variant `" + p.name + "` in that module"))
         else
             0
-    elsif vec_has_name(ctx.own, &p.name, 0, vec_len(ctx.own)) == 1
+    elsif list_has_str(&ctx.own, &p.name) == 1
         0
-    elsif alias_only_variant(ctx.alias_deps, links, &p.name, 0, vec_len(ctx.alias_deps)) == 1
-        if alias_only_variant(ctx.flat, links, &p.name, 0, vec_len(ctx.flat)) == 1
+    elsif alias_only_variant(&ctx.alias_deps, links, &p.name) == 1
+        if alias_only_variant(&ctx.flat, links, &p.name) == 1
             0
         else
             qx_err(ctx, &("variant `" + p.name + "` is only reachable through its import alias"))
@@ -660,7 +639,7 @@ fn qx_variant_check(p: &TPat, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
 
 # The modules a module sees flat (imports without `as`, transitively; SPEC, Módulos), as keys in
 # `seen`. Their variants are in scope unqualified.
-fn flat_keys(order: &Graph, mi: Int, proot: &String, seen: Int) -> Res ! io, alloc
+fn flat_keys(order: &Graph, mi: Int, proot: &String, seen: &mut List[String]) -> Res ! io, alloc
     tp = list_get(&order.progs, mi)
     box = List.new[QualCtx]()
     step = module_qualifiers(order, mi, proot, &mut box)
@@ -671,7 +650,7 @@ fn flat_keys(order: &Graph, mi: Int, proot: &String, seen: Int) -> Res ! io, all
         _f = flat_keys_go(order, proot, &tp, &ctx, 0, list_len(&tp.imports), seen)
         result_ok(0)
 
-fn flat_keys_go(order: &Graph, proot: &String, tp: &TProgram, ctx: &QualCtx, i: Int, n: Int, seen: Int) -> Int ! io, alloc
+fn flat_keys_go(order: &Graph, proot: &String, tp: &TProgram, ctx: &QualCtx, i: Int, n: Int, seen: &mut List[String]) -> Int ! io, alloc
     if i >= n
         0
     elsif str_len(list_get(&tp.aliases, i)) != 0
@@ -681,68 +660,54 @@ fn flat_keys_go(order: &Graph, proot: &String, tp: &TProgram, ctx: &QualCtx, i: 
         flat_keys_go(order, proot, tp, ctx, i + 1, n, seen)
 
 # The module a plain import names is flat; so are the modules it imports flat.
-fn flat_add_import(order: &Graph, proot: &String, ctx: &QualCtx, qual: &String, seen: Int) -> Res ! io, alloc
+fn flat_add_import(order: &Graph, proot: &String, ctx: &QualCtx, qual: &String, seen: &mut List[String]) -> Res ! io, alloc
     k = qualifier_dep(&ctx.explicit, &ctx.implicit, qual)
     if k.len() == 0
         result_ok(0)
-    elsif vec_has_key(seen, str_as_int(&k), 0, vec_len(seen)) == 1
+    elsif list_has_str(seen, &k) == 1
         result_ok(0)
     else
-        _p = vec_push(seen, str_as_int(&k))
+        seen.push(k.dup())
         j = graph_find_by_key(order, &k, 0, list_len(&order.mods))
         if j >= 0
             flat_keys(order, j, proot, seen)
         else
             result_ok(0)
 
-fn vec_has_key(v: Int, k: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif vec_get(v, i) == k
-        1
-    else
-        vec_has_key(v, k, i + 1, n)
+fn qx_err(ctx: &mut QualCtx, msg: &String) -> Int ! alloc
+    ctx.errs.push(msg.dup())
+    0
 
-fn qx_err(ctx: &QualCtx, msg: &String) -> Int ! alloc
-    vec_push(ctx.errs, str_own(msg))
+fn alias_only_variant(deps: &List[String], links: &List[Link], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < deps.len() && found == 0
+        if export_link_lookup(links, &deps.get(i), name).len() != 0
+            found = 1
+        i = i + 1
+    found
 
-fn vec_has_name(v: Int, name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif str_eq(str_from_int(vec_get(v, i)), name) == 1
-        1
-    else
-        vec_has_name(v, name, i + 1, n)
+fn own_variant_names(enums: &List[TEnum], out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < enums.len()
+        own_one_enum(&enums.get(i).variants, out)
+        i = i + 1
+    0
 
-fn alias_only_variant(deps: Int, links: &List[Link], name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif export_link_lookup(links, &str_from_int(vec_get(deps, i)), name).len() != 0
-        1
-    else
-        alias_only_variant(deps, links, name, i + 1, n)
+fn own_one_enum(vs: &List[TVariant], out: &mut List[String]) -> Int ! alloc
+    j = 0
+    while j < vs.len()
+        out.push(vs.get(j).name.clone())
+        j = j + 1
+    0
 
-fn own_variant_names(enums: &List[TEnum], i: Int, n: Int, out: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        own_one_enum(&list_get(enums, i).variants, 0, list_len(&list_get(enums, i).variants), out)
-        own_variant_names(enums, i + 1, n, out)
-
-fn own_one_enum(vs: &List[TVariant], j: Int, n: Int, out: Int) -> Int ! alloc
-    if j >= n
-        0
-    else
-        _a = vec_push(out, str_as_int(&strdup(list_get(vs, j).name)))
-        own_one_enum(vs, j + 1, n, out)
-
-fn qx_stmt(st: &mut TStmt, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_stmt(st: &mut TStmt, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     neu = qx(&st.expr, ctx, links)
     if qx_moved(&st.expr, &neu) == 1
         st.expr = neu
     0
 
-fn qx_stmts(xs: &mut List[TStmt], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_stmts(xs: &mut List[TStmt], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -750,7 +715,7 @@ fn qx_stmts(xs: &mut List[TStmt], i: Int, n: Int, ctx: &QualCtx, links: &List[Li
         qx_stmts(xs, i + 1, n, ctx, links)
 
 # Qualifies the block where it sits: the statements in place, and the tail replaced by its copy.
-fn qx_block(b: &mut TBlock, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_block(b: &mut TBlock, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     n = b.stmts.len()
     _a = qx_stmts(&mut b.stmts, 0, n, ctx, links)
     neu = qx(&b.tail, ctx, links)
@@ -758,19 +723,19 @@ fn qx_block(b: &mut TBlock, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
         b.tail = neu
     0
 
-# A type string changes only when the handle says so. The same pointer stays otherwise.
+# The type text qualified, or a copy of `cur` when it does not change. The caller overwrites
+# the field with the result, which releases the old text.
 fn qx_apply_ty(cur: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
-    if str_len(cur) == 0
+    if cur.len() == 0
         cur.dup()
     else
-        # The caller overwrites the field with the result, which releases the old text.
-        neu = qualify_type_handle(str_as_int(cur), ctx, links)
-        if neu == 0 || neu == str_as_int(cur)
+        neu = qualify_type_text(cur, ctx, links)
+        if neu.len() == 0
             cur.dup()
         else
-            strdup(str_from_int(neu))
+            neu
 
-fn qx_params(ps: &mut List[TParam], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_params(ps: &mut List[TParam], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -782,7 +747,7 @@ fn qx_params(ps: &mut List[TParam], i: Int, n: Int, ctx: &QualCtx, links: &List[
 fn qx_new_name(cur: &String, r: &List[Rename]) -> String ! alloc
     rename_lookup(r, cur)
 
-fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -793,7 +758,7 @@ fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]
         f.ret = qx_apply_ty(&f.ret, ctx, links)
         qx_fns(fns, i + 1, n, ctx, links)
 
-fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -802,7 +767,7 @@ fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &QualCtx, links: 
         _m = qx_protocol_methods(&mut p.methods, 0, n_methods, ctx, links)
         qx_protocols(ps, i + 1, n, ctx, links)
 
-fn qx_protocol_methods(ms: &mut List[TProtocolMethod], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_protocol_methods(ms: &mut List[TProtocolMethod], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -824,7 +789,7 @@ fn qx_rename_fns(fns: &mut List[TFn], i: Int, n: Int, r: &List[Rename]) -> Int !
             f.name = neu
         qx_rename_fns(fns, i + 1, n, r)
 
-fn qx_consts(cs: &mut List[TConst], i: Int, n: Int, ctx: &QualCtx, links: &List[Link]) -> Int ! alloc
+fn qx_consts(cs: &mut List[TConst], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
     else
@@ -856,7 +821,7 @@ fn qx_rename_structs(sts: &mut List[TStruct], i: Int, n: Int, r: &List[Rename]) 
 
 # Qualifies module `mi` where it already sits. Bodies are rewritten before names, so the
 # rename map's keys stay alive for the lookups.
-fn qualify_typed(order: &mut Graph, mi: Int, ctx: &QualCtx, links: &List[Link], r: &List[Rename]) -> Int ! alloc
+fn qualify_typed(order: &mut Graph, mi: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     tp = list_get(&mut order.progs, mi)
     n_fns = list_len(&tp.fns)
     _a = qx_fns(&mut tp.fns, 0, n_fns, ctx, links)
@@ -865,23 +830,20 @@ fn qualify_typed(order: &mut Graph, mi: Int, ctx: &QualCtx, links: &List[Link], 
     n_consts = list_len(&tp.consts)
     _k = qx_consts(&mut tp.consts, 0, n_consts, ctx, links)
     n_fns = list_len(&tp.fns)
-    _f = qx_rename_fns(&mut tp.fns, 0, n_fns, r)
+    _f = qx_rename_fns(&mut tp.fns, 0, n_fns, &ctx.renames)
     n_structs = list_len(&tp.structs)
-    _s = qx_rename_structs(&mut tp.structs, 0, n_structs, r)
+    _s = qx_rename_structs(&mut tp.structs, 0, n_structs, &ctx.renames)
     n_consts = list_len(&tp.consts)
-    _c = qx_rename_consts(&mut tp.consts, 0, n_consts, r)
+    _c = qx_rename_consts(&mut tp.consts, 0, n_consts, &ctx.renames)
     0
-
-fn flat_export_name_seen(seen: Int, name: Int) -> Int ! alloc
-    vec_has_str(seen, name, 0, vec_len(seen))
 
 fn check_flat_import_clashes(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
     tp = list_get(&order.progs, mi)
     mpath = mod_path_at(order, mi)
-    seen = vec_new()
-    check_flat_go(&tp, 0, list_len(&tp.imports), &mpath, proot, order, seen)
+    seen = List.new[String]()
+    check_flat_go(&tp, 0, list_len(&tp.imports), &mpath, proot, order, &mut seen)
 
-fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, order: &Graph, seen: Int) -> Res ! io, alloc
+fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, order: &Graph, seen: &mut List[String]) -> Res ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -895,111 +857,66 @@ fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, 
                 dep_m = graph_find_by_key(order, &path_key(&dep_path), 0, list_len(&order.mods))
                 if dep_m < 0
                     check_flat_go(tp, i + 1, n, mpath, proot, order, seen)
+                elsif check_flat_dep_exports(&list_get(&order.progs, dep_m), seen) == 0
+                    result_err_str(&"name defined in more than one imported module")
                 else
-                    step = check_flat_dep_exports(&list_get(&order.progs, dep_m), seen)
-                    if result_is_err(&step) == 1
-                        step
-                    else
-                        seen2 = result_unwrap(&step)
-                        check_flat_go(tp, i + 1, n, mpath, proot, order, seen2)
+                    check_flat_go(tp, i + 1, n, mpath, proot, order, seen)
 
-fn check_flat_dep_exports(tp: &TProgram, seen: Int) -> Res ! alloc
-    seen2 = merge_const_names_seen(&tp.consts, 0, list_len(&tp.consts), merge_struct_names_seen(&tp.structs, 0, list_len(&tp.structs), merge_fn_names_seen(&tp.fns, 0, list_len(&tp.fns), seen)))
-    if seen2 == 0
-        result_err_str(&"name defined in more than one imported module")
-    else
-        result_ok(seen2)
+# Adds the exports of `tp` to `seen`; 0 when one of them is already there.
+fn check_flat_dep_exports(tp: &TProgram, seen: &mut List[String]) -> Int ! alloc
+    ok = 1
+    i = 0
+    while i < tp.fns.len() && ok == 1
+        ok = flat_seen_add(seen, &tp.fns.get(i).name)
+        i = i + 1
+    i = 0
+    while i < tp.structs.len() && ok == 1
+        ok = flat_seen_add(seen, &tp.structs.get(i).name)
+        i = i + 1
+    i = 0
+    while i < tp.consts.len() && ok == 1
+        ok = flat_seen_add(seen, &tp.consts.get(i).name)
+        i = i + 1
+    ok
 
-fn merge_fn_names_seen(fns: &List[TFn], i: Int, n: Int, seen: Int) -> Int ! alloc
-    if seen == 0
+fn flat_seen_add(seen: &mut List[String], name: &String) -> Int ! alloc
+    if list_has_str(seen, name) == 1
         0
-    elsif i >= n
-        seen
     else
-        nm = str_as_int(&list_get(fns, i).name)
-        if flat_export_name_seen(seen, nm) == 1
-            0
-        else
-            _p = vec_push(seen, nm)
-            merge_fn_names_seen(fns, i + 1, n, seen)
-
-fn merge_const_names_seen(cs: &List[TConst], i: Int, n: Int, seen: Int) -> Int ! alloc
-    if seen == 0
-        0
-    elsif i >= n
-        seen
-    else
-        nm = str_as_int(&list_get(cs, i).name)
-        if flat_export_name_seen(seen, nm) == 1
-            0
-        else
-            _p = vec_push(seen, nm)
-            merge_const_names_seen(cs, i + 1, n, seen)
-
-fn merge_struct_names_seen(sts: &List[TStruct], i: Int, n: Int, seen: Int) -> Int ! alloc
-    if seen == 0
-        0
-    elsif i >= n
-        seen
-    else
-        nm = str_as_int(&list_get(sts, i).name)
-        if flat_export_name_seen(seen, nm) == 1
-            0
-        else
-            _p = vec_push(seen, nm)
-            merge_struct_names_seen(sts, i + 1, n, seen)
+        seen.push(name.dup())
+        1
 
 # Names defined in more than one module, judged before anything is renamed.
-fn build_clash_map(order: &Graph, n: Int) -> Int ! alloc
-    clash = map_new()
-    _a = clash_map_modules(order, 0, n, n, clash)
+fn build_clash_map(order: &Graph, n: Int) -> List[String] ! alloc
+    clash = List.new[String]()
+    i = 0
+    while i < n
+        clash_module(order, n, &order.progs.get(i), &mut clash)
+        i = i + 1
     clash
 
-fn clash_map_modules(order: &Graph, i: Int, n: Int, total: Int, clash: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        tp = list_get(&order.progs, i)
-        _f = clash_map_fns(order, total, &tp.fns, 0, list_len(&tp.fns), clash)
-        _s = clash_map_structs(order, total, &tp.structs, 0, list_len(&tp.structs), clash)
-        _c = clash_map_consts(order, total, &tp.consts, 0, list_len(&tp.consts), clash)
-        clash_map_modules(order, i + 1, n, total, clash)
+fn clash_module(order: &Graph, n: Int, tp: &TProgram, clash: &mut List[String]) -> Int ! alloc
+    j = 0
+    while j < tp.fns.len()
+        clash_note(order, n, &tp.fns.get(j).name, clash)
+        j = j + 1
+    j = 0
+    while j < tp.structs.len()
+        clash_note(order, n, &tp.structs.get(j).name, clash)
+        j = j + 1
+    j = 0
+    while j < tp.consts.len()
+        clash_note(order, n, &tp.consts.get(j).name, clash)
+        j = j + 1
+    0
 
-fn clash_map_consts(order: &Graph, total: Int, cs: &List[TConst], i: Int, n: Int, clash: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        nm = str_as_int(&list_get(cs, i).name)
-        if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, str_own(&list_get(cs, i).name), 1)
-            clash_map_consts(order, total, cs, i + 1, n, clash)
-        else
-            clash_map_consts(order, total, cs, i + 1, n, clash)
-
-fn clash_map_fns(order: &Graph, total: Int, fns: &List[TFn], i: Int, n: Int, clash: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        nm = str_as_int(&list_get(fns, i).name)
-        if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, str_own(&list_get(fns, i).name), 1)
-            clash_map_fns(order, total, fns, i + 1, n, clash)
-        else
-            clash_map_fns(order, total, fns, i + 1, n, clash)
-
-fn clash_map_structs(order: &Graph, total: Int, sts: &List[TStruct], i: Int, n: Int, clash: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        nm = str_as_int(&list_get(sts, i).name)
-        if name_is_clashing(order, total, nm) == 1
-            _p = map_put(clash, str_own(&list_get(sts, i).name), 1)
-            clash_map_structs(order, total, sts, i + 1, n, clash)
-        else
-            clash_map_structs(order, total, sts, i + 1, n, clash)
+fn clash_note(order: &Graph, n: Int, name: &String, clash: &mut List[String]) -> Int ! alloc
+    if name_is_clashing(order, n, name) == 1 && list_has_str(clash, name) == 0
+        clash.push(name.dup())
+    0
 
 # name -> link name for the clashing definitions of one module.
-fn local_renames(tp: &TProgram, clash: Int, modid: &String) -> List[Rename] ! alloc
+fn local_renames(tp: &TProgram, clash: &List[String], modid: &String) -> List[Rename] ! alloc
     r = List.new[Rename]()
     r = local_renames_fns(&tp.fns, 0, list_len(&tp.fns), clash, modid, r)
     r = local_renames_structs(&tp.structs, 0, list_len(&tp.structs), clash, modid, r)
@@ -1007,12 +924,12 @@ fn local_renames(tp: &TProgram, clash: Int, modid: &String) -> List[Rename] ! al
     r = local_renames_methods(&tp.fns, 0, list_len(&tp.fns), r)
     r
 
-fn local_renames_consts(cs: &List[TConst], i: Int, n: Int, clash: Int, modid: &String, r: List[Rename]) -> List[Rename] ! alloc
+fn local_renames_consts(cs: &List[TConst], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n
         r
     else
         nm = list_get(cs, i).name
-        if map_get(clash, str_as_int(&nm)) == 1
+        if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_consts(cs, i + 1, n, clash, modid, r2)
         else
@@ -1035,29 +952,29 @@ fn local_renames_methods(fns: &List[TFn], i: Int, n: Int, r: List[Rename]) -> Li
         else
             local_renames_methods(fns, i + 1, n, r)
 
-fn local_renames_fns(fns: &List[TFn], i: Int, n: Int, clash: Int, modid: &String, r: List[Rename]) -> List[Rename] ! alloc
+fn local_renames_fns(fns: &List[TFn], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n
         r
     else
         nm = list_get(fns, i).name
-        if map_get(clash, str_as_int(&nm)) != 0
+        if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_fns(fns, i + 1, n, clash, modid, r2)
         else
             local_renames_fns(fns, i + 1, n, clash, modid, r)
 
-fn local_renames_structs(sts: &List[TStruct], i: Int, n: Int, clash: Int, modid: &String, r: List[Rename]) -> List[Rename] ! alloc
+fn local_renames_structs(sts: &List[TStruct], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n
         r
     else
         nm = list_get(sts, i).name
-        if map_get(clash, str_as_int(&nm)) != 0
+        if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_structs(sts, i + 1, n, clash, modid, r2)
         else
             local_renames_structs(sts, i + 1, n, clash, modid, r)
 
-fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[Link], clash: Int) -> Res ! io, alloc
+fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Res ! io, alloc
     box = List.new[QualCtx]()
     ctx_step = module_qualifiers(order, mi, proot, &mut box)
     if result_is_err(&ctx_step) == 1
@@ -1066,48 +983,38 @@ fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[L
         # The module's context is a new value: writing the fields of the one `module_qualifiers`
         # left would not release what they held when the compiler builds the selfhost.
         base = box.pop()
-        qx_free_placeholders(base.errs, base.own, base.alias_deps, base.flat)
         path = mod_path_at(order, mi)
         mid = modid_from_path(&path, proot)
         tp = list_get(&order.progs, mi)
-        own = vec_new()
-        _o = own_variant_names(&tp.enums, 0, list_len(&tp.enums), own)
-        deps = alias_dep_keys(&base, &tp.aliases, 0, list_len(&tp.aliases), vec_new())
-        flat = vec_new()
-        _fl = flat_keys(order, mi, proot, flat)
-        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), vec_new(), own, deps, flat)
-        _q = qualify_typed(order, mi, &ctx, links, &ctx.renames)
-        if vec_len(ctx.errs) > 0
-            result_err_str(&str_from_int(vec_get(ctx.errs, 0)))
+        own = List.new[String]()
+        own_variant_names(&tp.enums, &mut own)
+        deps = List.new[String]()
+        alias_dep_keys(&base, &tp.aliases, &mut deps)
+        flat = List.new[String]()
+        _fl = flat_keys(order, mi, proot, &mut flat)
+        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), List.new[String](), own, deps, flat)
+        _q = qualify_typed(order, mi, &mut ctx, links)
+        if ctx.errs.len() > 0
+            result_err_str(&ctx.errs.get(0))
         else
             result_ok(0)
 
-# The empty vectors `module_qualifiers` leaves in the context: an `Int` field does not own its
-# vector, so the context's glue leaves them.
-fn qx_free_placeholders(errs: Int, own: Int, alias_deps: Int, flat: Int) -> Int ! alloc
-    vec_free(errs)
-    vec_free(own)
-    vec_free(alias_deps)
-    vec_free(flat)
-    0
-
 # The keys of the modules imported under an alias of this module.
-fn alias_dep_keys(ctx: &QualCtx, aliases: &List[String], i: Int, n: Int, out: Int) -> Int ! alloc
-    if i >= n
-        out
-    else
-        a = list_get(aliases, i)
-        if str_len(a) > 0
-            dep = qualifier_dep(&ctx.explicit, &ctx.implicit, &a)
+fn alias_dep_keys(ctx: &QualCtx, aliases: &List[String], out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < aliases.len()
+        if aliases.get(i).len() > 0
+            dep = qualifier_dep(&ctx.explicit, &ctx.implicit, &aliases.get(i))
             if dep.len() != 0
-                _p = vec_push(out, str_as_int(&dep))
-        alias_dep_keys(ctx, aliases, i + 1, n, out)
+                out.push(dep)
+        i = i + 1
+    0
 
 fn qualify_all_modules(order: &mut Graph, n: Int, proot: &String, links: &List[Link]) -> Res ! io, alloc
     clash = build_clash_map(order, n)
-    qualify_all_go(order, 0, n, proot, links, clash)
+    qualify_all_go(order, 0, n, proot, links, &clash)
 
-fn qualify_all_go(order: &mut Graph, i: Int, n: Int, proot: &String, links: &List[Link], clash: Int) -> Res ! io, alloc
+fn qualify_all_go(order: &mut Graph, i: Int, n: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Res ! io, alloc
     if i >= n
         result_ok(0)
     else

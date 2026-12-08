@@ -1,0 +1,17 @@
+# The directories where an import may live outside the project: one per dependency of
+# `Sal.toml` (`path = "…"`) and per package of `Sal.lock` already in the package cache.
+struct DepBases
+    names: List[String]
+    paths: List[String]
+
+static DepBases.new() -> DepBases ! alloc
+    DepBases(List.new[String](), List.new[String]())
+
+method DepBases.add(&mut self, name: &String, path: &String) -> Int ! alloc
+    self.names.push(name.dup())
+    self.paths.push(path.dup())
+    0
+
+method DepBases.len(&self) -> Int
+    self.names.len()
+

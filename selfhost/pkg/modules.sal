@@ -1,6 +1,7 @@
 # Import graph: resolve, load, and check module names.
 import result
 import module_externs
+import dep_bases
 import "../front/lexer.sal"
 import "../front/parser.sal"
 import "../front/for_loops.sal"
@@ -91,23 +92,13 @@ fn dep_line_key(line: &String) -> String ! alloc
     else
         str_slice(line, 0, eq)
 
-fn dep_bases_push(out: Int, name: &String, path: &String) -> Int ! alloc
-    a = name.dup()
-    _a = vec_push(out, str_as_int(&a))
-    b = path.dup()
-    _b = vec_push(out, str_as_int(&b))
-    out
-
-fn dep_bases_count(bases: Int) -> Int ! alloc
-    vec_len(bases) / 2
-
-fn dep_line_push_path(line: &String, in_deps: Int, proot: &String, out: Int) -> Int ! alloc
+fn dep_line_push_path(line: &String, in_deps: Int, proot: &String, out: &mut DepBases) -> Int ! alloc
     if in_deps == 0
-        out
+        0
     else
         needle = "path = \""
         if str_contains(line, needle) == 0
-            out
+            0
         else
             dep_extract_path(line, proot, &dep_line_key(line), out)
 
@@ -122,19 +113,19 @@ fn read_until_quote(line: &String, i: Int, n: Int, acc: String) -> String ! allo
             acc2 = acc + char_to_str(c)
             read_until_quote(line, i + 1, n, acc2)
 
-fn dep_extract_path(line: &String, proot: &String, name: &String, out: Int) -> Int ! alloc
+fn dep_extract_path(line: &String, proot: &String, name: &String, out: &mut DepBases) -> Int ! alloc
     needle = "path = \""
     pos = find_substr(line, &needle, 0)
     if pos < 0
-        out
+        0
     else
         start = pos + str_len(needle)
         rel = read_until_quote(line, start, str_len(line), "")
         if str_len(rel) == 0
-            out
+            0
         else
             base = path_join(proot, &rel)
-            dep_bases_push(out, name, &base)
+            out.add(name, &base)
 
 fn substr_eq_at(hay: &String, hi: Int, needle: &String, ni: Int, rem: Int) -> Int ! alloc
     if rem <= 0
@@ -156,15 +147,15 @@ fn find_substr(hay: &String, needle: &String, i: Int) -> Int ! alloc
     else
         find_substr(hay, needle, i + 1)
 
-fn dep_bases_scan(raw: &String, i: Int, n: Int, in_deps: Int, proot: &String, out: Int) -> Int ! alloc
+fn dep_bases_scan(raw: &String, i: Int, n: Int, in_deps: Int, proot: &String, out: &mut DepBases) -> Int ! alloc
     if i >= n
-        out
+        0
     else
         j = find_nl(raw, i, n)
         line = str_slice(raw, i, j)
         nd = dep_line_in_deps(&line, in_deps)
-        out2 = dep_line_push_path(&line, nd, proot, out)
-        dep_bases_scan(raw, j + 1, n, nd, proot, out2)
+        dep_line_push_path(&line, nd, proot, out)
+        dep_bases_scan(raw, j + 1, n, nd, proot, out)
 
 fn find_nl(s: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -191,9 +182,9 @@ fn line_value_quoted(line: &String, key: &String) -> String ! alloc
         start = pos + str_len(needle)
         read_until_quote(line, start, str_len(line), "")
 
-fn lock_bases_scan(raw: &String, i: Int, n: Int, in_pkg: Int, cur_name: String, cur_ver: String, out: Int) -> Int ! io, alloc
+fn lock_bases_scan(raw: &String, i: Int, n: Int, in_pkg: Int, cur_name: String, cur_ver: String, out: &mut DepBases) -> Int ! io, alloc
     if i >= n
-        out
+        0
     else
         j = find_nl(raw, i, n)
         line = str_slice(raw, i, j)
@@ -211,40 +202,27 @@ fn lock_bases_scan(raw: &String, i: Int, n: Int, in_pkg: Int, cur_name: String, 
             vv = line_value_quoted(&line, &"version")
             if str_len(vv) > 0
                 ver2 = vv
-        out3 = out
         if in2 == 1
             if str_len(name2) > 0
                 if str_len(ver2) > 0
                     if str_len(line_value_quoted(&line, &"version")) > 0
                         dir = path_join(&packages_cache_root(), &(name2 + "-" + ver2))
                         if path_readable(dir) == 1
-                            out3 = dep_bases_push(out, &name2, &dir)
-        lock_bases_scan(raw, j + 1, n, in2, name2, ver2, out3)
+                            out.add(&name2, &dir)
+        lock_bases_scan(raw, j + 1, n, in2, name2, ver2, out)
 
-fn lock_dependency_bases(proot: &String) -> Int ! io, alloc
+fn lock_dependency_bases(proot: &String, out: &mut DepBases) -> Int ! io, alloc
     lockp = path_join(proot, &"Sal.lock")
     raw = read_file(lockp)
-    out = vec_new()
     lock_bases_scan(&raw, 0, str_len(raw), 0, "", "", out)
 
-fn merge_dep_bases(into: Int, from: Int) -> Int ! alloc
-    n = vec_len(from)
-    merge_dep_bases_go(into, from, 0, n)
-
-fn merge_dep_bases_go(into: Int, from: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        into
-    else
-        _p = vec_push(into, vec_get(from, i))
-        merge_dep_bases_go(into, from, i + 1, n)
-
-fn dependency_search_bases(proot: &String) -> Int ! io, alloc
+fn dependency_search_bases(proot: &String) -> DepBases ! io, alloc
     manifest = path_join(proot, &"Sal.toml")
     raw = read_file(manifest)
-    out = vec_new()
-    dep_bases_scan(&raw, 0, str_len(raw), 0, proot, out)
-    lock_out = lock_dependency_bases(proot)
-    merge_dep_bases(out, lock_out)
+    out = DepBases.new()
+    dep_bases_scan(&raw, 0, str_len(raw), 0, proot, &mut out)
+    lock_dependency_bases(proot, &mut out)
+    out
 
 fn resolve_import_path_with_manifest(imp: &String, source_file: &String, proot: &String) -> String ! io, alloc
     dir = parent_dir(source_file)
@@ -265,14 +243,14 @@ fn resolve_import_path_with_manifest(imp: &String, source_file: &String, proot: 
             else
                 free(hit3)
                 bases = dependency_search_bases(proot)
-                resolve_import_path_deps(imp, proot, bases, 0, dep_bases_count(bases))
+                resolve_import_path_deps(imp, proot, &bases, 0, bases.len())
 
-fn resolve_import_path_deps(imp: &String, proot: &String, bases: Int, i: Int, n: Int) -> String ! io, alloc
+fn resolve_import_path_deps(imp: &String, proot: &String, bases: &DepBases, i: Int, n: Int) -> String ! io, alloc
     if i >= n
         ""
     else
-        dname = str_from_int(vec_get(bases, i * 2))
-        base = str_from_int(vec_get(bases, i * 2 + 1))
+        dname = bases.names.get(i).clone()
+        base = bases.paths.get(i).clone()
         hit = try_candidate(&base, imp)
         if str_len(hit) > 0
             hit
@@ -339,18 +317,18 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Res ! i
     else
         origins = List.new[String]()
         check_builtin_impl_origins(&order.progs.get(i), 0, &mut origins)
-        deps = flat_transitive_import_modules(order, i, proot)
+        ids = List.new[Int]()
+        deps = flat_transitive_import_modules(order, i, proot, &mut ids)
         if origins.len() > 0
             result_err_str(&origins.get(0))
         elsif result_is_err(&deps) == 1
             deps
         else
-            ids = result_unwrap(&deps)
             imported = List.new[TProtocol]()
-            _p = graph_protocol_imports(order, ids, 0, &mut imported)
+            _p = graph_protocol_imports(order, &ids, 0, &mut imported)
             imported_fns = List.new[TFn]()
             if graph_has_nominal_impl(&order.progs.get(i).impls, 0) == 1
-                _d = graph_protocol_import_fns(order, ids, 0, &mut imported_fns)
+                _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
             errs = List.new[String]()
@@ -381,11 +359,11 @@ fn graph_has_nominal_impl(impls: &List[TImpl], i: Int) -> Int ! alloc
     else
         graph_has_nominal_impl(impls, i + 1)
 
-fn graph_protocol_import_fns(order: &Graph, ids: Int, i: Int, out: &mut List[TFn]) -> Int ! alloc
-    if i >= vec_len(ids)
+fn graph_protocol_import_fns(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TFn]) -> Int ! alloc
+    if i >= ids.len()
         0
     else
-        dep = order.progs.get(vec_get(ids, i))
+        dep = order.progs.get(ids.get(i))
         graph_protocol_append_fns(&dep.fns, 0, out)
         graph_protocol_import_fns(order, ids, i + 1, out)
 
@@ -398,11 +376,11 @@ fn graph_protocol_append_fns(src: &List[TFn], i: Int, out: &mut List[TFn]) -> In
             out.push(f.clone())
         graph_protocol_append_fns(src, i + 1, out)
 
-fn graph_protocol_imports(order: &Graph, ids: Int, i: Int, out: &mut List[TProtocol]) -> Int ! alloc
-    if i >= vec_len(ids)
+fn graph_protocol_imports(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TProtocol]) -> Int ! alloc
+    if i >= ids.len()
         0
     else
-        dep = list_get(&order.progs, vec_get(ids, i))
+        dep = list_get(&order.progs, ids.get(i))
         _a = graph_protocol_append(&dep.protocols, 0, out)
         graph_protocol_imports(order, ids, i + 1, out)
 
@@ -424,36 +402,36 @@ fn mod_key_at(order: &Graph, i: Int) -> String ! alloc
     m = list_get(&order.mods, i)
     strdup(m.key)
 
-fn vec_has_str(v: Int, s: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif str_eq(vec_get(v, i), s) == 1
-        1
-    else
-        vec_has_str(v, s, i + 1, n)
-
-fn stack_has_key(stack: Int, sp: Int, key: Int, i: Int) -> Int ! alloc
+fn stack_has_key(stack: &List[String], sp: Int, key: &String, i: Int) -> Int ! alloc
     if i >= sp
         0
-    elsif str_eq(vec_get(stack, i), key) == 1
+    elsif stack.get(i).eq(key) == 1
         1
     else
         stack_has_key(stack, sp, key, i + 1)
 
-# The vec keeps growing; `sp` is the live depth. A sibling import overwrites
-# slot `sp` instead of appending, so a finished module is not still "on the stack".
-fn stack_set_at(stack: Int, sp: Int, key: Int) -> Int ! alloc
-    if sp >= vec_len(stack)
-        _p = vec_push(stack, key)
-        0
-    else
-        _p = vec_set(stack, sp, key)
-        0
+fn list_has_str(xs: &List[String], s: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < xs.len() && found == 0
+        if xs.get(i).eq(s) == 1
+            found = 1
+        i = i + 1
+    found
 
-fn load_imports_of(tp: &TProgram, source_file: &String, proot: &String, order: &mut Graph, visited: Int, stack: Int, sp: Int) -> Res ! io, alloc
+# The list keeps growing; `sp` is the live depth. A sibling import overwrites
+# slot `sp` instead of appending, so a finished module is not still "on the stack".
+fn stack_set_at(stack: &mut List[String], sp: Int, key: &String) -> Int ! alloc
+    if sp >= stack.len()
+        stack.push(key.dup())
+    else
+        stack.set(sp, key.dup())
+    0
+
+fn load_imports_of(tp: &TProgram, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
     load_imports_of_go(&tp.imports, 0, list_len(&tp.imports), source_file, proot, order, visited, stack, sp)
 
-fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String, proot: &String, order: &mut Graph, visited: Int, stack: Int, sp: Int) -> Res ! io, alloc
+fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -468,11 +446,11 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
             else
                 load_imports_of_go(imps, i + 1, n, source_file, proot, order, visited, stack, sp)
 
-fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: Int, stack: Int, sp: Int) -> Res ! io, alloc
+fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
     key = path_key(path)
-    if stack_has_key(stack, sp, str_as_int(&key), 0) == 1
+    if stack_has_key(stack, sp, &key, 0) == 1
         result_err_str(&"import cycle")
-    elsif vec_has_str(visited, str_as_int(&key), 0, vec_len(visited)) == 1
+    elsif list_has_str(visited, &key) == 1
         result_ok(0)
     elsif path_readable(path) == 0
         result_err_str(&("import not found: " + path))
@@ -495,23 +473,23 @@ fn tp_discard(tp: TProgram) -> Int ! alloc
     tp.fns.len()
 
 # Loads the imports of the parsed module `tp`, then adds it to the graph after them.
-fn load_parsed_module(tp: TProgram, ndots: Int, key: &String, path: &String, proot: &String, order: &mut Graph, visited: Int, stack: Int, sp: Int) -> Res ! io, alloc
-    _ps = stack_set_at(stack, sp, str_as_int(key))
+fn load_parsed_module(tp: TProgram, ndots: Int, key: &String, path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
+    _ps = stack_set_at(stack, sp, key)
     step = load_imports_of(&tp, path, proot, order, visited, stack, sp + 1)
     if result_is_err(&step) == 1
         tp_discard(tp)
         step
     else
-        _v = vec_push(visited, str_as_int(key))
+        visited.push(key.dup())
         _o = list_push(&mut order.mods, Mod(strdup(key), strdup(path), ndots))
         _t = list_push(&mut order.progs, tp)
         result_ok(0)
 
 # Loads the module graph of `root_path` into `order`; the result carries no payload.
 fn resolve_module_graph(root_path: &String, proot: &String, order: &mut Graph) -> Res ! io, alloc
-    visited = vec_new()
-    stack = vec_new()
-    step = load_module_recursive(root_path, proot, order, visited, stack, 0)
+    visited = List.new[String]()
+    stack = List.new[String]()
+    step = load_module_recursive(root_path, proot, order, &mut visited, &mut stack, 0)
     if result_is_err(&step) == 1
         step
     elsif list_len(&order.mods) == 0
@@ -541,152 +519,141 @@ fn append_fn_names_from_fns(fns: &List[TFn], i: Int, n: Int, out: Int) -> Int ! 
         _p = vec_push(out, str_as_int(&list_get(fns, i).name))
         append_fn_names_from_fns(fns, i + 1, n, out)
 
-fn exports_names_for_module(order: &Graph, mi: Int) -> Int ! alloc
-    append_fn_names_from_prog(&list_get(&order.progs, mi), vec_new())
+# Adds the fn names of module `mi` to `env`; an error when one is already there.
+fn merge_exports_names(order: &Graph, mi: Int, env: &mut List[String]) -> Res ! alloc
+    merge_fn_names(&order.progs.get(mi).fns, env)
 
-fn names_vec_has(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
-    vec_has_str(names, name, i, n)
-
-fn merge_exports_names(dst: Int, src: Int, i: Int, n: Int) -> Res ! alloc
-    if i >= n
-        result_ok(dst)
-    else
-        nm = vec_get(src, i)
-        if names_vec_has(dst, nm, 0, vec_len(dst)) == 1
-            result_err_str(&("name `" + str_from_int(nm) + "` defined in more than one imported module"))
+fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Res ! alloc
+    i = 0
+    clash = ""
+    while i < fns.len() && clash.len() == 0
+        if list_has_str(env, &fns.get(i).name) == 1
+            clash = fns.get(i).name.clone()
         else
-            _p = vec_push(dst, nm)
-            merge_exports_names(dst, src, i + 1, n)
+            env.push(fns.get(i).name.clone())
+        i = i + 1
+    if clash.len() > 0
+        result_err_str(&("name `" + clash + "` defined in more than one imported module"))
+    else
+        result_ok(0)
 
-fn walk_imports_collect(order: &Graph, mi: Int, proot: &String, visited: Int, out: Int) -> Res ! io, alloc
+fn walk_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
     walk_imports_collect_go(&list_get(&order.progs, mi).imports, 0, list_len(&list_get(&order.progs, mi).imports), order, mi, proot, visited, out)
 
-fn walk_flat_imports_collect(order: &Graph, mi: Int, proot: &String, visited: Int, out: Int) -> Res ! io, alloc
+fn walk_flat_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
     walk_flat_imports_collect_go(&list_get(&order.progs, mi).imports, &list_get(&order.progs, mi).aliases, 0, list_len(&list_get(&order.progs, mi).imports), order, mi, proot, visited, out)
 
-fn walk_flat_imports_collect_go(imps: &List[String], aliases: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: Int, out: Int) -> Res ! io, alloc
+fn walk_flat_imports_collect_go(imps: &List[String], aliases: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
     if i >= n
-        result_ok(out)
+        result_ok(0)
+    elsif str_len(list_get(aliases, i)) != 0
+        walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out)
     else
-        if str_len(list_get(aliases, i)) != 0
-            walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out)
-        else
-            imp = list_get(imps, i)
-            mpath = mod_path_at(order, mi)
-            dep_path = resolve_import_path_with_manifest(&imp, &mpath, proot)
-            if str_len(dep_path) == 0
-                result_err_str(&("import not found: " + imp))
-            else
-                key = path_key(&dep_path)
-                if vec_has_str(visited, str_as_int(&key), 0, vec_len(visited)) == 1
-                    walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out)
-                else
-                    _v = vec_push(visited, str_as_int(&key))
-                    dep_m = graph_find_by_key(order, &key, 0, list_len(&order.mods))
-                    if dep_m < 0
-                        walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out)
-                    else
-                        step = walk_flat_imports_collect(order, dep_m, proot, visited, out)
-                        if result_is_err(&step) == 1
-                            step
-                        else
-                            out2 = result_unwrap(&step)
-                            _p = vec_push(out2, dep_m)
-                            walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out2)
-
-fn flat_transitive_import_modules(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
-    visited = vec_new()
-    out = vec_new()
-    walk_flat_imports_collect(order, mi, proot, visited, out)
-
-fn walk_imports_collect_go(imps: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: Int, out: Int) -> Res ! io, alloc
-    if i >= n
-        result_ok(out)
-    else
-        imp = list_get(imps, i)
-        mpath = mod_path_at(order, mi)
-        dep_path = resolve_import_path_with_manifest(&imp, &mpath, proot)
-        if str_len(dep_path) == 0
-            result_err_str(&("import not found: " + imp))
-        else
-            key = path_key(&dep_path)
-            if vec_has_str(visited, str_as_int(&key), 0, vec_len(visited)) == 1
-                walk_imports_collect_go(imps, i + 1, n, order, mi, proot, visited, out)
-            else
-                _v = vec_push(visited, str_as_int(&key))
-                dep_m = graph_find_by_key(order, &key, 0, list_len(&order.mods))
-                if dep_m < 0
-                    walk_imports_collect_go(imps, i + 1, n, order, mi, proot, visited, out)
-                else
-                    step = walk_imports_collect(order, dep_m, proot, visited, out)
-                    if result_is_err(&step) == 1
-                        step
-                    else
-                        out2 = result_unwrap(&step)
-                        _p = vec_push(out2, dep_m)
-                        walk_imports_collect_go(imps, i + 1, n, order, mi, proot, visited, out2)
-
-fn transitive_import_modules(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
-    visited = vec_new()
-    out = vec_new()
-    walk_imports_collect(order, mi, proot, visited, out)
-
-fn check_module_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
-    step = flat_transitive_import_modules(order, mi, proot)
-    if result_is_err(&step) == 1
-        step
-    else
-        deps = result_unwrap(&step)
-        env = vec_new()
-        env_step = merge_deps_exports(order, env, deps, 0, vec_len(deps))
-        if result_is_err(&env_step) == 1
-            env_step
-        else
-            env2 = result_unwrap(&env_step)
-            check_local_names(&list_get(&order.progs, mi).fns, env2)
-
-fn merge_deps_exports(order: &Graph, env: Int, deps: Int, i: Int, n: Int) -> Res ! alloc
-    if i >= n
-        result_ok(env)
-    else
-        src = exports_names_for_module(order, vec_get(deps, i))
-        step = merge_exports_names(env, src, 0, vec_len(src))
+        step = walk_import_dep(&list_get(imps, i), order, mi, proot, visited, out, 1)
         if result_is_err(&step) == 1
             step
         else
-            env2 = result_unwrap(&step)
-            merge_deps_exports(order, env2, deps, i + 1, n)
+            walk_flat_imports_collect_go(imps, aliases, i + 1, n, order, mi, proot, visited, out)
 
-fn check_local_names(fns: &List[TFn], env: Int) -> Res ! alloc
-    check_local_names_go(fns, 0, list_len(fns), env)
+# Resolves the import `imp` of module `mi`; the first time its module is seen, collects what
+# it imports (flat only when `flat` is 1) and then the module itself.
+fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Res ! io, alloc
+    mpath = mod_path_at(order, mi)
+    dep_path = resolve_import_path_with_manifest(imp, &mpath, proot)
+    if str_len(dep_path) == 0
+        result_err_str(&("import not found: " + imp))
+    else
+        key = path_key(&dep_path)
+        if list_has_str(visited, &key) == 1
+            result_ok(0)
+        else
+            visited.push(key.dup())
+            dep_m = graph_find_by_key(order, &key, 0, list_len(&order.mods))
+            if dep_m < 0
+                result_ok(0)
+            else
+                step = walk_dep_module(order, dep_m, proot, visited, out, flat)
+                if result_is_err(&step) == 1
+                    step
+                else
+                    out.push(dep_m)
+                    result_ok(0)
 
-fn check_local_names_go(fns: &List[TFn], i: Int, n: Int, env: Int) -> Res ! alloc
+fn walk_dep_module(order: &Graph, dep_m: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Res ! io, alloc
+    if flat == 1
+        walk_flat_imports_collect(order, dep_m, proot, visited, out)
+    else
+        walk_imports_collect(order, dep_m, proot, visited, out)
+
+fn flat_transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Res ! io, alloc
+    visited = List.new[String]()
+    walk_flat_imports_collect(order, mi, proot, &mut visited, out)
+
+fn walk_imports_collect_go(imps: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
     if i >= n
         result_ok(0)
     else
-        nm = list_get(fns, i).name
-        if names_vec_has(env, str_as_int(&nm), 0, vec_len(env)) == 1
-            result_err_str(&("name `" + nm + "` already defined in an imported module"))
+        step = walk_import_dep(&list_get(imps, i), order, mi, proot, visited, out, 0)
+        if result_is_err(&step) == 1
+            step
         else
-            _p = vec_push(env, str_as_int(&strdup(nm)))
-            check_local_names_go(fns, i + 1, n, env)
+            walk_imports_collect_go(imps, i + 1, n, order, mi, proot, visited, out)
 
-fn callable_fn_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
-    step = transitive_import_modules(order, mi, proot)
+fn transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Res ! io, alloc
+    visited = List.new[String]()
+    walk_imports_collect(order, mi, proot, &mut visited, out)
+
+fn check_module_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
+    deps = List.new[Int]()
+    step = flat_transitive_import_modules(order, mi, proot, &mut deps)
     if result_is_err(&step) == 1
         step
     else
-        deps = result_unwrap(&step)
+        env = List.new[String]()
+        env_step = merge_deps_exports(order, &mut env, &deps, 0)
+        if result_is_err(&env_step) == 1
+            env_step
+        else
+            check_local_names(&list_get(&order.progs, mi).fns, &env)
+
+fn merge_deps_exports(order: &Graph, env: &mut List[String], deps: &List[Int], i: Int) -> Res ! alloc
+    if i >= deps.len()
+        result_ok(0)
+    else
+        step = merge_exports_names(order, deps.get(i), env)
+        if result_is_err(&step) == 1
+            step
+        else
+            merge_deps_exports(order, env, deps, i + 1)
+
+fn check_local_names(fns: &List[TFn], env: &List[String]) -> Res ! alloc
+    i = 0
+    clash = ""
+    while i < fns.len() && clash.len() == 0
+        if list_has_str(env, &fns.get(i).name) == 1
+            clash = fns.get(i).name.clone()
+        i = i + 1
+    if clash.len() > 0
+        result_err_str(&("name `" + clash + "` already defined in an imported module"))
+    else
+        result_ok(0)
+
+fn callable_fn_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
+    deps = List.new[Int]()
+    step = transitive_import_modules(order, mi, proot, &mut deps)
+    if result_is_err(&step) == 1
+        step
+    else
         out = vec_new()
-        out = callable_deps_names(order, deps, 0, vec_len(deps), out)
+        out = callable_deps_names(order, &deps, 0, deps.len(), out)
         out = append_fn_names_from_prog(&list_get(&order.progs, mi), out)
         result_ok(out)
 
-fn callable_deps_names(order: &Graph, deps: Int, i: Int, n: Int, out: Int) -> Int ! alloc
+fn callable_deps_names(order: &Graph, deps: &List[Int], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
         out
     else
-        out2 = append_fn_names_from_prog(&list_get(&order.progs, vec_get(deps, i)), out)
+        out2 = append_fn_names_from_prog(&list_get(&order.progs, deps.get(i)), out)
         callable_deps_names(order, deps, i + 1, n, out2)
 
 # Parameter count of the fn `name` in module `mi` of the graph, -1 when it has none.
