@@ -1,0 +1,12 @@
+# error: E_TYPE
+# A struct returned by value is a temporary: writing one of its fields would be lost.
+struct B
+    name: String
+    tag: Int
+
+fn make() -> B ! alloc
+    B("a".clone(), 0)
+
+fn main() -> Int ! alloc
+    make().tag = 3
+    0

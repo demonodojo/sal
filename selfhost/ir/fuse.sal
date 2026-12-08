@@ -2878,8 +2878,99 @@ fn is_box_place(cx: &Cx, name: &String) -> Int ! alloc
 fn lower_stmt_field_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     if lower_nested_field_assign(cx, st) == 1
         0
+    elsif lower_borrowed_field_assign(cx, st) == 1
+        0
     else
         lower_stmt_field_assign_one(cx, st)
+
+# `f(..).a.….k = v` whose root is a call that lends a struct block: a fn declared `-> &mut T`
+# / `-> &T`, or `list_get` (`xs.get_mut(i)`) (`lower_borrowed_field_assign` in src/ir.rs). The
+# value first, then the call; the block takes the value in place (`sal_struct_set`), releasing
+# the old field. 0 for any other target, or a one-field level.
+fn lower_borrowed_field_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
+    if field_chain_depth(&st.target) == 0
+        0
+    elsif field_root_lends(cx, &st.target) == 0
+        0
+    else
+        names = List.new[String]()
+        field_chain_names(&st.target, &mut names)
+        structs = cx_structs(cx)
+        sis = List.new[Int]()
+        idxs = List.new[Int]()
+        ty = ty_deref(&field_root_type(cx, &st.target))
+        ok = 1
+        i = 0
+        while i < names.len() && ok == 1
+            si = tt_struct_find(&structs, &ty)
+            if si < 0
+                ok = 0
+            else
+                sd = structs.get(si)
+                idx = tt_field_index(&sd.fields, &names.get(i), 0, sd.fields.len())
+                if idx < 0 || sd.fields.len() == 1
+                    ok = 0
+                else
+                    sis.push(si)
+                    idxs.push(idx)
+                    ty = ty_deref(&sd.fields.get(idx).ty)
+            i = i + 1
+        if ok == 0
+            0
+        else
+            v = lower_expr(cx, &st.expr)
+            cur = lower_field_root(cx, &st.target)
+            k = sis.len()
+            j = 0
+            while j + 1 < k
+                d = fresh(cx)
+                ir_push(cx, ir_extract(d, cur, str_own(&structs.get(sis.get(j)).name), idxs.get(j)))
+                cur = d
+                j = j + 1
+            leaf = structs.get(sis.get(k - 1))
+            li = idxs.get(k - 1)
+            old = fresh(cx)
+            ir_push(cx, ir_extract(old, cur, str_own(&leaf.name), li))
+            lower_field_drop_old(cx, &leaf.fields.get(li).ty, old)
+            lower_field_drop_flat(cx, &leaf.fields.get(li).ty, old, 0)
+            lower_field_store(cx, cur, li, v)
+            1
+
+# The root of a field chain is a call that lends a block: `list_get`, or a fn whose declared
+# result is a reference (`lends_struct_block` in src/ir.rs).
+fn field_root_lends(cx: &Cx, e: &Expr) -> Int ! alloc
+    match e
+        XField(base, field) => field_root_lends(cx, &base)
+        XCall(name, args, targs, xp) => call_lends_block(cx, &name)
+        _ => 0
+
+fn call_lends_block(cx: &Cx, name: &String) -> Int ! alloc
+    if name.eq("list_get") == 1
+        1
+    else
+        r = tt_index_of(&cx.env.fn_names, name, 0, cx.env.fn_names.len())
+        if r < 0
+            0
+        else
+            ty_starts_ref(&cx.env.fn_rets.get(r))
+
+# The type of the expression a field chain starts from.
+fn field_root_type(cx: &Cx, e: &Expr) -> String ! alloc
+    match e
+        XField(base, field) => field_root_type(cx, &base)
+        _ => texpr_type(&cx.env, e)
+
+# Lowers the expression a field chain starts from.
+fn lower_field_root(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    match e
+        XField(base, field) => lower_field_root(cx, &base)
+        _ => lower_expr(cx, e)
+
+fn lower_stmt_field_assign_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
+    match st.target
+        XField(base, field) => lower_field_assign_base(cx, st, &base, &field)
+        XUnary(op, inner) => lower_deref_assign(cx, st, &inner)
+        _ => lower_expr(cx, &st.expr)
 
 # `*p = v` with `p` a cell parameter: the old value is released and the new one written back.
 fn lower_deref_assign(cx: &mut Cx, st: &TStmt, inner: &Expr) -> Int ! alloc

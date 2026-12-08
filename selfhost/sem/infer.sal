@@ -2869,12 +2869,38 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
         infer_binding(c, st)
     elsif st.kind == 3
         vt = infer_expr(c, &st.expr)
+        infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)
         _p = infer_place_assign(c, &vt, &tt)
         0
     else
         _a = infer_expr(c, &st.expr)
         0
+
+# `f(..).a = v`: the chain must start at a block the call lends (`-> &mut T`, `xs.get_mut(i)`).
+# On a value the call returns, the write would land in a temporary that is dropped right away.
+fn infer_field_root(c: &mut IC, e: &Expr, depth: Int) -> Int ! alloc
+    match e
+        XField(base, field) => infer_field_root(c, &base, depth + 1)
+        XIdent(name) => 0
+        XUnary(op, inner) => infer_field_root_unary(c, e, &op, depth)
+        _ => infer_field_root_value(c, e, depth)
+
+fn infer_field_root_unary(c: &mut IC, e: &Expr, op: &String, depth: Int) -> Int ! alloc
+    if op.eq("deref") == 1
+        0
+    else
+        infer_field_root_value(c, e, depth)
+
+fn infer_field_root_value(c: &mut IC, e: &Expr, depth: Int) -> Int ! alloc
+    if depth == 0 || ic_failed(c) == 1
+        0
+    else
+        rt = infer_expr(c, e)
+        if tt_is_ref(&rt) == 1 || ic_failed(c) == 1
+            0
+        else
+            ic_fail(c, &("E_TYPE: cannot assign to a field of a temporary " + ty_msg(&rt) + ": the write would be lost; bind it to a local, or return `&mut`"))
 
 # `p.a.b = v` and `*r = v`: the value has the place's type (Rust E0308).
 fn infer_place_assign(c: &mut IC, vt: &String, tt: &String) -> Int ! alloc

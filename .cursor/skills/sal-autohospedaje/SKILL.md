@@ -90,7 +90,7 @@ Los enums y el `match` (sobre variantes y escalar: enteros, `"…"`, `r"…"`) t
 
 ## Migración de asas
 
-El selfhost va pasando de asas `Int` (`vec_new`/`vec_get`/`vec_push`, `str_as_int`/`str_from_int`, `map_*` sobre un `Int`) a tipos con dueño, por oleadas que fija el subplan 07 («Migración residual asas → structs» y «Residual de asas»: qué queda, en qué fichero y en qué orden). Cerradas hasta la J: el contexto IR→C (`Cc`), los búferes de líneas C (`List[String]`), `ModuleExterns`, `QualCtx`, `DepBases`, los conjuntos de `modules.sal`/`qualify.sal` y la tabla de nombres de función (`Cx['a]` con `fn_map: &'a HT`). Cada oleada actualiza esas dos secciones del subplan en el mismo cambio.
+El selfhost va pasando de asas `Int` (`vec_new`/`vec_get`/`vec_push`, `str_as_int`/`str_from_int`, `map_*` sobre un `Int`) a tipos con dueño, por oleadas que fija el subplan 07 («Migración residual asas → structs» y «Residual de asas»: qué queda, en qué fichero y en qué orden). Cerradas hasta la K: el contexto IR→C (`Cc`), los búferes de líneas C (`List[String]`), `ModuleExterns`, `QualCtx`, `DepBases`, los conjuntos de `modules.sal`/`qualify.sal` la tabla de nombres de función (`Cx['a]` con `fn_map: &'a HT`) y los enlaces locales de la bajada (`Bind` en `Cx.binds`, nombrados por id). Cada oleada actualiza esas dos secciones del subplan en el mismo cambio.
 
 Cómo convertir, con lo que ya ha funcionado:
 
@@ -100,6 +100,8 @@ Cómo convertir, con lo que ya ha funcionado:
 - Las funciones que devolvían un vec dentro de `Res.val` pasan a llenar un `&mut List[…]` que les da el llamante y devuelven `result_ok(0)`.
 - Una comparación por identidad (`str_as_int(&a) != str_as_int(b)`, `vec_get(v, i) == k`) pasa a comparar contenido (`.eq`); dilo en el subplan, porque puede cambiar qué se deduplica.
 - No ligues `x = &xs.get(i)…` a un local: pasa `&xs.get(i).campo` como argumento a una fn auxiliar, que es la forma que ya usa el resto del árbol.
+- Un objeto que se compartía por asa y se modificaba desde varios sitios (los enlaces de `Cx`) pasa a una `List[T]` del contexto y se nombra por id (posición más uno, 0 = ninguno); los accesores reciben el contexto y los que escriben, `&mut`. Lo que antes vivía fuera de la lista va en otra con ids negativos, para no cambiar lo que ven los recorridos.
+- Si stage1 da bien la IR pero stage2 revienta, sospecha de un fallo del arranque al compilar el propio `selfhost/`: stage1 queda mal compilado y estropea lo que compila después. Así pasó con `bind_mut(cx, b).ssa = v`, que el arranque soltaba sin aviso hasta que se arregló (`lower_borrowed_field_assign`). Lo localizas reproduciendo con programas pequeños, en el arranque y con stage1 (`selfhost-stage1 f.sal -o bin`).
 - Pasa a texto (`String`) lo que se guardaba como asa de texto y quita el `str_from_int`; no ligues a un local un `str_from_int(vec_get(…))` de una lista que no es tuya: el local se soltaría.
 
 Verificación de cada oleada, en este orden: `sal check selfhost/main.sal`; `standard check` de cada fichero tocado, comparado con HEAD (no debe subir ningún aviso; ejecuta los `standard` **en serie**: dos a la vez se pisan en `target/incremental` y clang revienta con `E_INTERNAL`); y `cargo test --test selfhost_ir -- --test-threads=1` (unos 60 minutos). Si toca el emisor C, mide además el pico de stage1 (`/usr/bin/time -f %M`) al compilar `fuse.sal`, `emit.sal` y stage2 (`selfhost/main.sal -o`), contra un stage1 de la misma rama sin el cambio.

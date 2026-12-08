@@ -1,0 +1,28 @@
+# exit: 42
+# A field chain can start at a call that lends a block: a fn declared `-> &mut T`, or
+# `xs.get_mut(i)`. The write lands in that block, as in Rust: 7 + 9 + 2 + 24 = 42 (`tag` of
+# both elements, the length of the new name "ab", and the nested `inner.k`).
+struct In
+    k: Int
+    w: Int
+
+struct B
+    name: String
+    tag: Int
+    inner: In
+
+struct C
+    xs: List[B]
+
+fn at_mut(c: &mut C, i: Int) -> &mut B ! alloc
+    c.xs.get_mut(i)
+
+fn main() -> Int ! alloc
+    c = C(List.new[B]())
+    c.xs.push(B("x".clone(), 0, In(0, 0)))
+    c.xs.push(B("y".clone(), 0, In(0, 0)))
+    at_mut(&mut c, 0).tag = 7
+    c.xs.get_mut(1).tag = 9
+    at_mut(&mut c, 1).name = "ab".clone()
+    c.xs.get_mut(0).inner.k = 24
+    c.xs.get(0).tag + c.xs.get(1).tag + c.xs.get(1).name.len() + c.xs.get(0).inner.k

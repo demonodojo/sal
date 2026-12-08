@@ -790,6 +790,23 @@ fn check_stmt(
                 }
                 env.insert(name.clone(), vty);
             } else {
+                // `f(..).a = v`: the chain must start at a block the call lends (`-> &mut T`,
+                // `xs.get_mut(i)`). On a value the call returns, the write would land in a
+                // temporary that is dropped right away.
+                let root = field_chain_root(target);
+                if !std::ptr::eq(root, target) && !matches!(root, Expr::Ident { .. } | Expr::Unary { op: UnOp::Deref, .. }) {
+                    let rty = check_expr(root, env, ctx, types, entries)?;
+                    if !matches!(rty, Type::Ref { .. }) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            format!(
+                                "cannot assign to a field of a temporary {}: the write would be lost; bind it to a local, or return `&mut`",
+                                type_name(&rty)
+                            ),
+                            target.span(),
+                        )]);
+                    }
+                }
                 // `p.a.b = v` and `*r = v`: the value has the place's type (Rust E0308).
                 let tty = check_expr(target, env, ctx, types, entries)?;
                 if let Err(d) = types_compatible_or_any_coerce_owned(&vty, &tty, value.span(), ctx, types) {
@@ -5076,5 +5093,13 @@ pub fn type_name(t: &Type) -> String {
                 format!("&{}", type_name(inner))
             }
         }
+    }
+}
+
+/// The expression a field chain `e.f1.….fk` starts from (`e` itself when it is not a field).
+fn field_chain_root(e: &Expr) -> &Expr {
+    match e {
+        Expr::Field { base, .. } => field_chain_root(base),
+        _ => e,
     }
 }

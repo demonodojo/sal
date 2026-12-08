@@ -3662,6 +3662,21 @@ fn lower_stmt(
             ) {
                 return false;
             }
+            if lower_borrowed_field_assign(
+                target,
+                value,
+                instructions,
+                env,
+                counter,
+                regions,
+                tensors,
+                dim_params,
+                fn_names,
+                host_literals,
+                strings,
+            ) {
+                return false;
+            }
             if let Expr::Field { base, field, .. } = target {
                 if let Expr::Ident { name, .. } = base.as_ref() {
                     if let Some(sn) = strings.struct_types.get(name).cloned() {
@@ -6564,6 +6579,85 @@ fn lower_nested_field_assign(
         strings,
     );
     store_field_path(target, &new_val, true, instructions, env, counter, strings)
+}
+
+/// `f(..).a.….k = v` where the root of the chain is not a local but a call that lends a struct
+/// block: a fn declared `-> &mut T` / `-> &T`, or `list_get` (`xs.get_mut(i)`, whose element
+/// shares the list's box). As in Rust, the value is computed first, then the place: the call
+/// runs once, its block takes the value in place (`sal_struct_set`, releasing the old field),
+/// and nothing is rebound. Returns false for any other target (a local root, a transparent
+/// level, a struct the lowering does not know).
+fn lower_borrowed_field_assign(
+    target: &Expr,
+    value: &Expr,
+    instructions: &mut Vec<IrInst>,
+    env: &mut HashMap<String, String>,
+    counter: &mut u32,
+    regions: &mut Vec<FusedRegion>,
+    tensors: &mut HashMap<String, TensorInfo>,
+    dim_params: &mut Vec<String>,
+    fn_names: &HashMap<String, ()>,
+    host_literals: &mut Vec<IrHostLiteral>,
+    strings: &mut StringEnv,
+) -> bool {
+    let mut chain: Vec<(&Expr, &String)> = Vec::new();
+    let mut root = target;
+    while let Expr::Field { base, field, .. } = root {
+        chain.push((base.as_ref(), field));
+        root = base.as_ref();
+    }
+    if chain.is_empty() || !lends_struct_block(root, strings) {
+        return false;
+    }
+    chain.reverse();
+    let mut steps = Vec::new();
+    for (base, field) in &chain {
+        let Some(sn) = struct_name_of_base(base, strings) else { return false };
+        let Some(sdef) = strings.structs.get(&sn) else { return false };
+        let Some(index) = struct_field_index(sdef, field) else { return false };
+        if is_transparent_struct(sdef) {
+            return false;
+        }
+        steps.push(FieldStep { struct_name: sn.clone(), transparent: false, index, ty: sdef.fields[index].ty.clone() });
+    }
+    let new_val = lower_expr(value, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    let mut cur = lower_expr(root, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    // Down to the innermost container: every level is the same block or one it points to.
+    let (leaf, outer) = steps.split_last().expect("one or more fields");
+    for st in outer {
+        *counter += 1;
+        let d = format!("t{counter}");
+        instructions.push(IrInst::Extract {
+            dest: d.clone(),
+            base: cur,
+            struct_name: st.struct_name.clone(),
+            field_index: st.index as u32,
+        });
+        cur = d;
+    }
+    *counter += 1;
+    let old = format!("t{counter}");
+    instructions.push(IrInst::Extract {
+        dest: old.clone(),
+        base: cur.clone(),
+        struct_name: leaf.struct_name.clone(),
+        field_index: leaf.index as u32,
+    });
+    emit_owned_value_drop(&old, &leaf.ty, strings, counter, instructions);
+    emit_flat_block_drop(&old, &leaf.ty, false, strings, instructions);
+    *counter += 1;
+    let idx_ssa = format!("t{counter}");
+    instructions.push(IrInst::ConstInt { dest: idx_ssa.clone(), value: leaf.index as i64 });
+    instructions.push(IrInst::Call { dest: None, func: "sal_struct_set".into(), args: vec![cur, idx_ssa, new_val] });
+    true
+}
+
+/// A call whose result is a struct block the caller does not own: a fn that returns a
+/// reference, or a list element (`list_get`).
+fn lends_struct_block(e: &Expr, strings: &StringEnv) -> bool {
+    let Expr::Call { func, .. } = e else { return false };
+    let Expr::Ident { name, .. } = func.as_ref() else { return false };
+    name == "list_get" || strings.fn_ref_rets.contains(name)
 }
 
 /// The root local and the steps of a field chain `root.f1.….fk` whose every level is a known
