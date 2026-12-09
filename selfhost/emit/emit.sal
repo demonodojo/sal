@@ -1957,7 +1957,7 @@ fn emit_c(src: &String) -> Res ! alloc
 fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
     md = vec_get(denv, 1)
     fr = fr_new(&tc.env, &tc.enums, md, &tf.params, vec_get(denv, 4))
-    _w = fr_blk(&fr, body)
+    _w = fr_blk(&mut fr, body)
     moved = vec_new()
     _m = mv_block(body, moved, md)
     cands = vec_new()
@@ -1970,7 +1970,7 @@ fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: &List[Strin
     else
         nm = vec_get(cands, i)
         if assigned_has(moved, nm, 0, vec_len(moved)) == 0
-            if assigned_has(fr.al, nm, 0, vec_len(fr.al)) == 0
+            if fr_has(&fr.al, &str_from_int(nm)) == 0
                 local = str_from_int(nm)
                 ty = tenv_type(&tc.env, &local)
                 si = tt_struct_find(&tc.env.structs, &ty)

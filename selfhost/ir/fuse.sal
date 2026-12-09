@@ -2119,7 +2119,7 @@ fn scope_struct_drops(cx: &mut Cx, b: &TBlock, lo: Int, hi: Int, outer: Int) -> 
         moved = vec_new()
         mv_block(b, moved, cx.md)
         fr = fr_new(&cx.env, &cx.enums, cx.md, &no_params, cx.fsum)
-        fr_blk(&fr, b)
+        fr_blk(&mut fr, b)
         drop_locals(cx, &fr, names, moved, 0, vec_len(names))
 
 # The candidates that are struct bindings of the scope (`vs`, by their bound value) and, when
@@ -2219,7 +2219,7 @@ fn reassign_in_scope(cx: &mut Cx, b: &TBlock, params: &List[TParam], modes: Int,
         moved = vec_new()
         mv_block(b, moved, cx.md)
         fr = fr_new(&cx.env, &cx.enums, cx.md, frps, cx.fsum)
-        fr_blk(&fr, b)
+        fr_blk(&mut fr, b)
         names = vec_new()
         vec_push(names, name)
         drop_locals(cx, &fr, names, moved, 0, 1)
@@ -3823,7 +3823,7 @@ fn drop_locals(cx: &mut Cx, fr: &FRC, names: Int, moved: Int, i: Int, n: Int) ->
 fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
     if assigned_has(moved, nm, 0, vec_len(moved)) == 1
         0
-    elsif assigned_has(fr.al, nm, 0, vec_len(fr.al)) == 1
+    elsif fr_has(&fr.al, &str_from_int(nm)) == 1
         0
     else
         b = cx_find(cx, nm)
@@ -3845,11 +3845,11 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
 # 1 when the local `nm` is not read whole, not handed on and has no moved or tainted field.
 fn drop_local_clean(fr: &FRC, nm: Int) -> Int ! alloc
     name = str_from_int(nm)
-    if assigned_has(fr.sv, nm, 0, vec_len(fr.sv)) == 1
+    if fr_has(&fr.sv, &name) == 1
         0
-    elsif fr_root_marked(fr.sm, &name, 0) == 1
+    elsif fr_root_marked(&fr.sm, &name) == 1
         0
-    elsif fr_root_marked(fr.ct, &name, 0) == 1
+    elsif fr_root_marked(&fr.ct, &name) == 1
         0
     else
         1
@@ -3894,7 +3894,7 @@ fn emit_struct_drops(cx: &mut Cx, f: &TFn, body: &TBlock, md: Int) -> Int ! allo
     name = f.name.dup()
     ps = params_inferred(md, f)
     fr = fr_new(&cx.env, &cx.enums, md, &ps, cx.fsum)
-    fr_blk(&fr, body)
+    fr_blk(&mut fr, body)
     all = drop_candidates(cx, &f.params, fn_modes_of(md, &name), 0, tenv_len(&cx.env), vec_new())
     vs = vs_bindings(cx, &f.params, body)
     names = scope_owned_names(cx, body, &vs, all, 0, vec_len(all), 0, vec_new())

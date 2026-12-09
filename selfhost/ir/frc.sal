@@ -36,15 +36,15 @@ struct FRC
     names: List[String]
     tys: List[String]
     md: Int
-    sv: Int
-    al: Int
-    sm: Int
-    ct: Int
+    sv: List[String]
+    al: List[String]
+    sm: List[String]
+    ct: List[String]
     bparams: List[String]
     fsum: Int
 
 fn fr_new(env: &TEnv, enums: &List[TEnum], md: Int, params: &List[TParam], fsum: Int) -> FRC ! alloc
-    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, vec_new(), vec_new(), vec_new(), vec_new(), FRC.borrowed_params(params), fsum)
+    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, List.new[String](), List.new[String](), List.new[String](), List.new[String](), FRC.borrowed_params(params), fsum)
 
 # Names of parameters whose mode is not take. Each name is dup'd, so freeing this list does not
 # free the function the caller still owns.
@@ -65,32 +65,32 @@ static FRC.borrowed_params_go(params: &List[TParam], i: Int, n: Int, out: List[S
 # A struct local the glue must not release (`list_alias_locals` in src/ir.rs): the result of
 # `list_get(xs, i)` on a list whose struct is not describable (it hands out its boxes), or the
 # result of a call that returns one of the caller's borrowed parameters.
-method FRC.alias(&self, name: &String, e: &Expr) -> Int ! alloc
+method FRC.alias(&mut self, name: &String, e: &Expr) -> Int ! alloc
     match e
         XCall(fname, args, targs, xp) => self.alias_call(name, &fname, &args)
         _ => 0
 
-method FRC.alias_call(&self, name: &String, fname: &String, args: &List[Expr]) -> Int ! alloc
+method FRC.alias_call(&mut self, name: &String, fname: &String, args: &List[Expr]) -> Int ! alloc
     if self.returns_borrowed(args, &fr_returned_params(self.fsum, fname), 0) == 1
-        fr_add(self.al, name)
+        fr_add(&mut self.al, name)
     elsif fname.eq("list_get") == 1
         t = trim_type_piece(&self.type_of(name))
         si = tt_struct_find(&self.structs, &t)
         if si < 0
             0
         else
-            fr_add(self.al, name)
+            fr_add(&mut self.al, name)
     elsif fname.eq("struct_clone") == 1
         # The clone of a describable struct is a box the drops pass releases (`dx_struct_copy`);
         # the glue only releases the clone its `clone.<S>` built (`value_struct` in src/ir.rs).
         if desc_struct_text(&self.structs, &self.enums, &ty_deref(&self.type_of(name)), 0).len() == 0
             0
         else
-            fr_add(self.al, name)
+            fr_add(&mut self.al, name)
     elsif self.ctor_alias(fname, args) == 1
-        fr_add(self.al, name)
+        fr_add(&mut self.al, name)
     elsif self.call_shares(name, fname, args) == 1
-        fr_add(self.al, name)
+        fr_add(&mut self.al, name)
     else
         0
 
@@ -124,7 +124,7 @@ method FRC.ctor_piece(&self, a: &Expr) -> Int ! alloc
 
 method FRC.arg_is_alias(&self, a: &Expr) -> Int ! alloc
     match a
-        XIdent(name) => assigned_has(self.al, str_own(&name), 0, vec_len(self.al))
+        XIdent(name) => fr_has(&self.al, &name)
         XField(base, field) => self.arg_is_alias(&base)
         _ => 0
 
@@ -264,12 +264,20 @@ method FRC.type_at(&self, name: &String, i: Int) -> String ! alloc
     else
         self.type_at(name, i - 1)
 
-# Adds the local `name` (a string handle) to the set `set` (a vec of handles) unless it is there.
-fn fr_add(set: Int, name: &String) -> Int ! alloc
-    if assigned_has(set, str_own(name), 0, vec_len(set)) == 0
-        vec_push(set, str_own(name))
-    else
-        0
+# Adds `name` to the set `set` unless it is there.
+fn fr_add(set: &mut List[String], name: &String) -> Int ! alloc
+    if fr_has(set, name) == 0
+        set.push(name.dup())
+    0
+
+fn fr_has(set: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < set.len() && found == 0
+        if set.get(i).eq(name) == 1
+            found = 1
+        i = i + 1
+    found
 
 # 1 when `fname`'s parameter `index` is stored or returned as a whole, not only through a field.
 fn fr_keeps_param(fsum: Int, fname: &String, index: Int) -> Int ! alloc
@@ -406,7 +414,7 @@ fn fr_chain_push(base: &Expr, field: &String, fl: &mut List[String]) -> String !
         _p = list_push(fl, field.dup())
         root
 
-fn fr_note(c: &FRC, e: &Expr, moving: Int) -> Int ! alloc
+fn fr_note(c: &mut FRC, e: &Expr, moving: Int) -> Int ! alloc
     fl = list_new[String]()
     root = fr_chain(e, &mut fl)
     if str_len(root) == 0
@@ -419,7 +427,7 @@ fn fr_note(c: &FRC, e: &Expr, moving: Int) -> Int ! alloc
         else
             fr_walk_fields(c, &list_get(&c.structs, si), &root, &fl, 0, list_len(&fl), moving)
 
-fn fr_walk_fields(c: &FRC, cur: &TStruct, root: &String, fl: &List[String], k: Int, n: Int, moving: Int) -> Int ! alloc
+fn fr_walk_fields(c: &mut FRC, cur: &TStruct, root: &String, fl: &List[String], k: Int, n: Int, moving: Int) -> Int ! alloc
     if k >= n
         0
     else
@@ -460,16 +468,16 @@ fn fr_walk_fields(c: &FRC, cur: &TStruct, root: &String, fl: &List[String], k: I
 # A List/Dict/Bytes field handed on (the last link of a moving chain): the local is not released.
 # A List/Dict/Bytes field handed on (the last link of a moving chain) is the new owner's; the
 # other fields of the local are still its own (`field_reads` in src/ir.rs: partial move).
-fn fr_mark_heap(c: &FRC, root: &String, t: &String, fl: &List[String], moved: Int) -> Int ! alloc
+fn fr_mark_heap(c: &mut FRC, root: &String, t: &String, fl: &List[String], moved: Int) -> Int ! alloc
     if moved == 1 && fr_is_container(t) == 1
         fr_mark_string_moved(c, root, fl)
     else
         0
 
 # Records a `String` field path handed out by value (`return n.name`).
-fn fr_mark_string_moved(c: &FRC, root: &String, fl: &List[String]) -> Int ! alloc
+fn fr_mark_string_moved(c: &mut FRC, root: &String, fl: &List[String]) -> Int ! alloc
     path = fr_join_fields(fl, 0, list_len(fl), "")
-    fr_add(c.sm, &(root + "\x1e" + path))
+    fr_add(&mut c.sm, &(root + "\x1e" + path))
 
 fn fr_join_fields(fl: &List[String], i: Int, n: Int, acc: String) -> String ! alloc
     if i >= n
@@ -481,23 +489,23 @@ fn fr_join_fields(fl: &List[String], i: Int, n: Int, acc: String) -> String ! al
 
 fn fr_sm_has(c: &FRC, root: &String, path: &String) -> Int ! alloc
     key = root + "\x1e" + path
-    assigned_has(c.sm, str_own(&key), 0, vec_len(c.sm))
+    fr_has(&c.sm, &key)
 
 fn fr_ct_has(c: &FRC, root: &String, path: &String) -> Int ! alloc
     key = root + "\x1e" + path
-    assigned_has(c.ct, str_own(&key), 0, vec_len(c.ct))
+    fr_has(&c.ct, &key)
 
 # 1 when some entry of `set` ("root\x1epath") belongs to `root`.
-fn fr_root_marked(set: Int, root: &String, i: Int) -> Int ! alloc
-    if i >= vec_len(set)
-        0
-    elsif fr_key_of(vec_get(set, i), root) == 1
-        1
-    else
-        fr_root_marked(set, root, i + 1)
+fn fr_root_marked(set: &List[String], root: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < set.len() && found == 0
+        if fr_key_of(&set.get(i), root) == 1
+            found = 1
+        i = i + 1
+    found
 
-fn fr_key_of(h: Int, root: &String) -> Int ! alloc
-    key = str_from_int(h)
+fn fr_key_of(key: &String, root: &String) -> Int ! alloc
     pre = root + "\x1e"
     if key.len() < pre.len()
         0
@@ -507,9 +515,9 @@ fn fr_key_of(h: Int, root: &String) -> Int ! alloc
         0
 
 # A struct field read whole (the last link): its nested structs are left alone.
-fn fr_mark_struct(c: &FRC, root: &String, last: Int) -> Int ! alloc
+fn fr_mark_struct(c: &mut FRC, root: &String, last: Int) -> Int ! alloc
     if last == 1
-        fr_add(c.sv, root)
+        fr_add(&mut c.sv, root)
     else
         0
 
@@ -521,7 +529,7 @@ fn fr_field_type(fields: &List[TField], name: &String, i: Int, n: Int) -> String
     else
         fr_field_type(fields, name, i + 1, n)
 
-fn fr_ex(c: &FRC, e: &Expr, moving: Int) -> Int ! alloc
+fn fr_ex(c: &mut FRC, e: &Expr, moving: Int) -> Int ! alloc
     match e
         XField(base, field) => fr_field(c, e, &base, moving)
         XCall(name, args, targs, xp) => fr_call(c, &name, &args, 0, list_len(&args))
@@ -538,28 +546,28 @@ fn fr_ex(c: &FRC, e: &Expr, moving: Int) -> Int ! alloc
         _ => 0
 
 # `&x` / `&mut x` borrow: whatever `x` is, it is not handed on.
-fn fr_unary(c: &FRC, op: &String, inner: &Expr, moving: Int) -> Int ! alloc
+fn fr_unary(c: &mut FRC, op: &String, inner: &Expr, moving: Int) -> Int ! alloc
     if op.eq("ref") + op.eq("refmut") > 0
         fr_ex(c, inner, 0)
     else
         fr_ex(c, inner, moving)
 
-fn fr_field(c: &FRC, e: &Expr, base: &Expr, moving: Int) -> Int ! alloc
+fn fr_field(c: &mut FRC, e: &Expr, base: &Expr, moving: Int) -> Int ! alloc
     _n = fr_note(c, e, moving)
     fr_innermost_ex(c, base)
 
 # The innermost base of a field chain: a local is only read; anything else is visited.
-fn fr_innermost_ex(c: &FRC, e: &Expr) -> Int ! alloc
+fn fr_innermost_ex(c: &mut FRC, e: &Expr) -> Int ! alloc
     match e
         XField(b, field) => fr_innermost_ex(c, &b)
         XIdent(name) => 0
         _ => fr_ex(c, e, 0)
 
-fn fr_pair(c: &FRC, l: &Expr, r: &Expr) -> Int ! alloc
+fn fr_pair(c: &mut FRC, l: &Expr, r: &Expr) -> Int ! alloc
     _a = fr_ex(c, l, 0)
     fr_ex(c, r, 0)
 
-fn fr_call(c: &FRC, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
+fn fr_call(c: &mut FRC, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -573,13 +581,13 @@ fn fr_call(c: &FRC, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! a
         _a = fr_ex(c, &list_get(args, i), keeps)
         fr_call(c, name, args, i + 1, n)
 
-fn fr_call_taint_if_zero(c: &FRC, name: &String, args: &List[Expr], i: Int) -> Int ! alloc
+fn fr_call_taint_if_zero(c: &mut FRC, name: &String, args: &List[Expr], i: Int) -> Int ! alloc
     if i == 0
         fr_call_container_taint(c, name, args)
     else
         0
 
-fn fr_call_container_taint(c: &FRC, name: &String, args: &List[Expr]) -> Int ! alloc
+fn fr_call_container_taint(c: &mut FRC, name: &String, args: &List[Expr]) -> Int ! alloc
     if str_eq(name, "list_push") + str_eq(name, "list_set") + str_eq(name, "dict_put") == 0
         0
     elsif list_len(args) < 2
@@ -595,11 +603,11 @@ fn fr_call_container_taint(c: &FRC, name: &String, args: &List[Expr]) -> Int ! a
         elsif owned_fresh_builtin(&list_get(args, list_len(args) - 1)) == 1
             0
         else
-            fr_add(c.ct, &(root + "\x1e" + path))
+            fr_add(&mut c.ct, &(root + "\x1e" + path))
 
 # Whether argument i of the call to `name` may be kept (a `take` parameter, or a builtin that
 # does not only read it): the caller then cannot keep the struct's fields.
-fn fr_keeps(c: &FRC, name: &String, i: Int) -> Int ! alloc
+fn fr_keeps(c: &mut FRC, name: &String, i: Int) -> Int ! alloc
     ck = ("caller:" + name).dup()
     params = map_get(c.md, ck.to_int())
     if params != 0
@@ -615,13 +623,13 @@ fn fr_keeps(c: &FRC, name: &String, i: Int) -> Int ! alloc
     else
         1
 
-fn fr_if(c: &FRC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
+fn fr_if(c: &mut FRC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
     _a = fr_ex(c, cond, 0)
     _b = fr_blk(c, then_b)
     _c = fr_elsifs(c, elsifs, 0, list_len(elsifs))
     fr_blk(c, else_b)
 
-fn fr_elsifs(c: &FRC, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+fn fr_elsifs(c: &mut FRC, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -630,15 +638,15 @@ fn fr_elsifs(c: &FRC, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
         _b = fr_blk(c, &arm.body)
         fr_elsifs(c, elsifs, i + 1, n)
 
-fn fr_while(c: &FRC, cond: &Expr, body: &TBlock) -> Int ! alloc
+fn fr_while(c: &mut FRC, cond: &Expr, body: &TBlock) -> Int ! alloc
     _a = fr_ex(c, cond, 0)
     fr_blk(c, body)
 
-fn fr_match(c: &FRC, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
+fn fr_match(c: &mut FRC, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
     _a = fr_ex(c, scrut, 0)
     fr_arms(c, arms, 0, list_len(arms))
 
-fn fr_arms(c: &FRC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
+fn fr_arms(c: &mut FRC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -649,11 +657,11 @@ fn fr_arms(c: &FRC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
             _a = fr_ex(c, &arm.body, 1)
         fr_arms(c, arms, i + 1, n)
 
-fn fr_blk(c: &FRC, b: &TBlock) -> Int ! alloc
+fn fr_blk(c: &mut FRC, b: &TBlock) -> Int ! alloc
     _s = fr_stmts(c, &b.stmts, 0, list_len(&b.stmts))
     fr_ex(c, &b.tail, 1)
 
-fn fr_stmts(c: &FRC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
+fn fr_stmts(c: &mut FRC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -673,7 +681,7 @@ fn fr_stmts(c: &FRC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
 
 # What the glue may release of the local `nm` (bit 0 nested structs, bit 1 containers).
 fn drop_glue_bits(fr: &FRC, nm: Int) -> Int ! alloc
-    nested = if assigned_has(fr.sv, nm, 0, vec_len(fr.sv)) == 0
+    nested = if fr_has(&fr.sv, &str_from_int(nm)) == 0
         1
     else
         0
