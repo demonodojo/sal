@@ -100,6 +100,7 @@ struct Inst
     b1: List[Inst]
     b2: List[Inst]
     rows: List[Inst]
+    shape: List[Int]
 
 # A fused op: `kind` is an `FO_*` code; `nslots` is 4, or 5 and 6 for a column op without and
 # with a scalar operand (`fo_column`, `emit_column_scalar`).
@@ -302,6 +303,20 @@ fn fresh(cx: &mut Cx) -> Int ! alloc
     free(ns)
     str_own(&r)
 
+# An SSA name as a `String` (`t<n>`), from the same counter as `fresh`.
+fn fresh_s(cx: &mut Cx) -> String ! alloc
+    n = cx_counter(cx) + 1
+    cx_set_counter(cx, n)
+    "t" + n.to_str()
+
+# A `String` name as the handle the rest of the lowering still keeps (a `Bind`, the name map, a
+# value handed back to `fuse.sal`): an owned copy, 0 for "".
+fn ssa_h(s: &String) -> Int ! alloc
+    if s.len() == 0
+        0
+    else
+        str_own(s)
+
 # Handle text → owned String (builders still take Int SSA/name handles from lowering).
 fn ir_s(h: Int) -> String ! alloc
     if h == 0
@@ -328,7 +343,7 @@ fn ir_strs_go(hs: Int, i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
         ir_strs_go(hs, i + 1, n, out)
 
 fn ir_mk(kind: Int, dest: String, s1: String, s2: String, s3: String, s4: String, s5: String, n1: Int, n2: Int, n3: Int, strs: List[String], b1: List[Inst], b2: List[Inst], rows: List[Inst]) -> Inst ! alloc
-    Inst(kind, dest, s1, s2, s3, s4, s5, n1, n2, n3, strs, b1, b2, rows)
+    Inst(kind, dest, s1, s2, s3, s4, s5, n1, n2, n3, strs, b1, b2, rows, List.new[Int]())
 
 fn ir_ci(dest: Int, v: Int) -> Inst ! alloc
     ir_mk(II_CI(), ir_s(dest), "".dup(), "".dup(), "".dup(), "".dup(), "".dup(), v, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
@@ -397,10 +412,21 @@ fn ir_call_named(arg: Int, func: Int) -> Inst ! alloc
 fn ir_call(dest: Int, func: Int, args: Int, has_dest: Int) -> Inst ! alloc
     ir_mk(II_CALL(), ir_s(dest), ir_s(func), "".dup(), "".dup(), "".dup(), "".dup(), has_dest, 0, 0, ir_strs_of(args), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
-# A call whose tensor shape the C emitter needs (`shape` = vec [rows, cols, axis], -1 when unknown).
-# The slot is not printed: the IR text is the bootstrap's. Shape travels in `n2`.
-fn ir_call_shaped(dest: Int, func: Int, args: Int, has_dest: Int, shape: Int) -> Inst ! alloc
-    ir_mk(II_CALL(), ir_s(dest), ir_s(func), "".dup(), "".dup(), "".dup(), "".dup(), has_dest, shape, 0, ir_strs_of(args), ir_no_insts(), ir_no_insts(), ir_no_insts())
+fn ir_call_s(dest: &String, func: &String, args: &List[String], has_dest: Int) -> Inst ! alloc
+    ir_mk(II_CALL(), dest.dup(), func.dup(), "".dup(), "".dup(), "".dup(), "".dup(), has_dest, 0, 0, args.clone(), ir_no_insts(), ir_no_insts(), ir_no_insts())
+
+# A call whose tensor shape the C emitter needs (`shape` = [rows, cols, axis], -1 when unknown).
+# The shape is not printed: the IR text is the bootstrap's.
+fn ir_call_shaped(dest: &String, func: &String, args: &List[String], has_dest: Int, shape: List[Int]) -> Inst ! alloc
+    inst = ir_call_s(dest, func, args, has_dest)
+    inst.shape = shape
+    inst
+
+fn ir_bin_s(dest: &String, op: &String, left: &String, right: &String) -> Inst ! alloc
+    ir_mk(II_BIN(), dest.dup(), op.dup(), left.dup(), right.dup(), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
+
+fn ir_rebind_s(dest: &String, src: &String) -> Inst ! alloc
+    ir_mk(II_REBIND(), dest.dup(), src.dup(), "".dup(), "".dup(), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
 fn ir_place(dest: Int, fr: Int, to_pl: Int) -> Inst ! alloc
     ir_mk(II_PLACE(), ir_s(dest), ir_s(fr), ir_s(to_pl), "".dup(), "".dup(), "".dup(), 0, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
@@ -675,6 +701,9 @@ fn ir_call_unary(cx: &mut Cx, rname: Int, src: Int) -> Int ! alloc
 fn push_const_int(cx: &mut Cx, dest: Int, v: Int) -> Int ! alloc
     ir_push(cx, ir_ci(dest, v))
 
+fn push_const_int_s(cx: &mut Cx, dest: &String, v: Int) -> Int ! alloc
+    ir_push(cx, ir_mk(II_CI(), dest.dup(), "".dup(), "".dup(), "".dup(), "".dup(), "".dup(), v, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts()))
+
 fn str_contains_tensor(ty: &String) -> Int ! alloc
     r = str_contains(ty, "Tensor")
     r
@@ -909,6 +938,22 @@ fn find_tensor_at(cx: &Cx, key: Int) -> Int ! alloc
             r = i + 1
         i = i + 1
     r
+
+# The lookups by a `String` name: the name is only compared, so it is lent as its address.
+fn find_tensor_s(cx: &Cx, name: &String) -> Int ! alloc
+    find_tensor(cx, name.to_int())
+
+fn cx_find_s(cx: &Cx, name: &String) -> Int ! alloc
+    cx_find(cx, name.to_int())
+
+fn axis_len_s(cx: &mut Cx, tname: &String, take_row: Int) -> String ! alloc
+    ir_s(axis_len(cx, tname.to_int(), take_row))
+
+fn axis_len_from_dim_s(cx: &mut Cx, tname: &String, b: Int, idx: Int) -> String ! alloc
+    ir_s(axis_len_from_dim(cx, tname.to_int(), b, idx))
+
+fn bind_ssa_s(cx: &Cx, b: Int) -> String ! alloc
+    ir_s(bind_ssa(cx, b))
 
 fn find_tensor(cx: &Cx, name: Int) -> Int ! alloc
     b = find_tensor_at(cx, name)

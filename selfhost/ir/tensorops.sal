@@ -30,45 +30,57 @@ fn reg_like(cx: &mut Cx, ssa: Int, src: Int) -> Int ! alloc
         conc = bind_conc_list(cx, src)
         reg_tensor(cx, ssa, bind_elem(cx, src), bind_place(cx, src), &dims, &conc)
 
-# `ir_rebind` lives in ir.sal (returns `Inst`).
+# `fuse.sal` still hands SSA names as handles: the `Int` entry points below convert at the
+# edge and the ops work on `String` names.
+fn reg_tensor_s(cx: &mut Cx, ssa: &String, elem: Int, place: Int, dims: &List[Int], conc: &List[Int]) -> Int ! alloc
+    reg_tensor(cx, ssa_h(ssa), elem, place, dims, conc)
+
+fn reg_like_s(cx: &mut Cx, ssa: &String, src: Int) -> Int ! alloc
+    if src == 0
+        0
+    else
+        reg_like(cx, ssa_h(ssa), src)
 
 fn push_call(cx: &mut Cx, dest: Int, fname: &String, args: Int, has_dest: Int) -> Int ! alloc
     ir_push(cx, ir_call(dest, str_own(fname), args, has_dest))
 
+fn push_call_s(cx: &mut Cx, dest: &String, fname: &String, args: &List[String], has_dest: Int) -> Int ! alloc
+    ir_push(cx, ir_call_s(dest, fname, args, has_dest))
+
 fn const_dim(cx: &mut Cx, n: Int) -> Int ! alloc
-    d = fresh(cx)
-    _p = push_const_int(cx, d, n)
+    ssa_h(&const_dim_s(cx, n))
+
+fn const_dim_s(cx: &mut Cx, n: Int) -> String ! alloc
+    d = fresh_s(cx)
+    push_const_int_s(cx, &d, n)
     d
 
-fn int_text(n: Int) -> Int ! alloc
-    str_own(&int_to_str(n))
-
 # ---- matmul ----
-fn matmul_lead_go(cx: &mut Cx, b: Int, name: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
+fn matmul_lead_go(cx: &mut Cx, b: Int, name: &String, i: Int, n: Int, acc: String) -> String ! alloc
     if i >= n
         acc
     else
-        next = axis_len_from_dim(cx, name, b, i)
-        r = fresh(cx)
-        _p = ir_push(cx, ir_bin(r, str_as_int(&"mul"), acc, next))
+        next = axis_len_from_dim_s(cx, name, b, i)
+        r = fresh_s(cx)
+        ir_push(cx, ir_bin_s(&r, &"mul", &acc, &next))
         matmul_lead_go(cx, b, name, i + 1, n, r)
 
 # Batch `m`: the product of every leading axis but the last two.
-fn matmul_batch_m(cx: &mut Cx, lhs: Int) -> Int ! alloc
-    b = find_tensor(cx, lhs)
+fn matmul_batch_m(cx: &mut Cx, lhs: &String) -> String ! alloc
+    b = find_tensor_s(cx, lhs)
     if b == 0
-        const_dim(cx, 1)
+        const_dim_s(cx, 1)
     elsif bind_ndims(cx, b) <= 2
-        axis_len(cx, lhs, 1)
+        axis_len_s(cx, lhs, 1)
     else
-        first = axis_len_from_dim(cx, lhs, b, 0)
+        first = axis_len_from_dim_s(cx, lhs, b, 0)
         matmul_lead_go(cx, b, lhs, 1, bind_ndims(cx, b) - 2, first)
 
-fn matmul_dims(cx: &mut Cx, lhs: Int, rhs: Int) -> Int ! alloc
-    out = vec_new()
-    _m = vec_push(out, matmul_batch_m(cx, lhs))
-    _k = vec_push(out, axis_len(cx, lhs, 0))
-    _n = vec_push(out, axis_len(cx, rhs, 0))
+fn matmul_dims(cx: &mut Cx, lhs: &String, rhs: &String) -> List[String] ! alloc
+    out = List.new[String]()
+    out.push(matmul_batch_m(cx, lhs))
+    out.push(axis_len_s(cx, lhs, 0))
+    out.push(axis_len_s(cx, rhs, 0))
     out
 
 fn matmul_out_conc(cx: &Cx, lb: Int, rb: Int, n: Int, out: &mut List[Int]) -> Int ! alloc
@@ -85,30 +97,28 @@ fn matmul_out_conc(cx: &Cx, lb: Int, rb: Int, n: Int, out: &mut List[Int]) -> In
             out.push(bind_conc_or0(cx, rb, last))
     0
 
-# The dimension constants come before the result, as in the bootstrap's numbering.
 fn lower_matmul_op(cx: &mut Cx, arg_names: Int) -> Int ! alloc
-    lhs = vec_get(arg_names, 0)
-    rhs = vec_get(arg_names, 1)
-    mkn = matmul_dims(cx, lhs, rhs)
-    d = fresh(cx)
-    args = vec_new()
-    _a = vec_push(args, lhs)
-    _b = vec_push(args, rhs)
-    _c = vec_push(args, vec_get(mkn, 0))
-    _d = vec_push(args, vec_get(mkn, 1))
-    _e = vec_push(args, vec_get(mkn, 2))
-    lb = find_tensor(cx, lhs)
+    names = ir_strs_of(arg_names)
+    ssa_h(&lower_matmul_op_s(cx, &names))
+
+# The dimension constants come before the result, as in the bootstrap's numbering.
+fn lower_matmul_op_s(cx: &mut Cx, names: &List[String]) -> String ! alloc
+    lhs = names.get(0).clone()
+    rhs = names.get(1).clone()
+    args = List.new[String]()
+    args.push(lhs.clone())
+    args.push(rhs.clone())
+    mkn = matmul_dims(cx, &lhs, &rhs)
+    push_all(&mut args, &mkn)
+    d = fresh_s(cx)
+    lb = find_tensor_s(cx, &lhs)
     fname = "sal_matmul_f32"
-    if lb != 0
-        if bind_elem(cx, lb) == 2
-            fname = "sal_matmul_f16"
-        else
-            fname = fname
-    else
-        fname = fname
-    _p = push_call(cx, d, &fname, args, 1)
-    rb = find_tensor(cx, rhs)
-    _rg = lower_matmul_register(cx, d, lb, rb)
+    if lb != 0 && bind_elem(cx, lb) == 2
+        fname = "sal_matmul_f16"
+    push_call_s(cx, &d, &fname, &args, 1)
+    rb = find_tensor_s(cx, &rhs)
+    if lb != 0 && rb != 0
+        lower_matmul_register(cx, ssa_h(&d), lb, rb)
     d
 
 fn lower_matmul_register(cx: &mut Cx, d: Int, lb: Int, rb: Int) -> Int ! alloc
@@ -135,19 +145,17 @@ fn lower_matmul_register(cx: &mut Cx, d: Int, lb: Int, rb: Int) -> Int ! alloc
     else
         0
 
-fn lower_qmatmul_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    a = vec_get(arg_names, 0)
-    w = vec_get(arg_names, 1)
-    mkn = matmul_dims(cx, a, w)
-    args = vec_new()
-    _a = vec_push(args, a)
-    _b = vec_push(args, w)
-    _c = vec_push(args, vec_get(arg_names, 2))
-    _d = vec_push(args, vec_get(arg_names, 3))
-    _e = vec_push(args, vec_get(mkn, 0))
-    _f = vec_push(args, vec_get(mkn, 1))
-    _g = vec_push(args, vec_get(mkn, 2))
-    push_call(cx, d, &"sal_qmatmul_f32", args, 1)
+fn lower_qmatmul_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    a = names.get(0).clone()
+    w = names.get(1).clone()
+    mkn = matmul_dims(cx, &a, &w)
+    args = List.new[String]()
+    args.push(a)
+    args.push(w)
+    args.push(names.get(2).clone())
+    args.push(names.get(3).clone())
+    push_all(&mut args, &mkn)
+    push_call_s(cx, d, &"sal_qmatmul_f32", &args, 1)
 
 # ---- reshape / transpose / softmax ----
 fn int_arg_push(a: &Expr, out: &mut List[Int]) -> Int ! alloc
@@ -166,18 +174,16 @@ fn int_args(args: &List[Expr]) -> List[Int] ! alloc
         i = i + 1
     out
 
-fn lower_reshape_op(cx: &mut Cx, d: Int, args: &List[Expr], arg_names: Int) -> Int ! alloc
-    src = vec_get(arg_names, 0)
-    b = find_tensor(cx, src)
+fn lower_reshape_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
+    src = names.get(0).clone()
+    b = find_tensor_s(cx, &src)
     if b != 0
         nd = int_args(args)
         if nd.len() > 0
-            _r = reg_tensor(cx, d, bind_elem(cx, b), bind_place(cx, b), &nd, &nd)
+            reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &nd, &nd)
         else
-            _r = reg_like(cx, d, b)
-    else
-        _r = 0
-    ir_push(cx, ir_rebind(d, src))
+            reg_like_s(cx, d, b)
+    ir_push(cx, ir_rebind_s(d, &src))
 
 # Extent of axis `i`: the dim when static, else the concrete length (-1 if unknown).
 fn tdim(cx: &Cx, b: Int, i: Int) -> Int ! alloc
@@ -202,31 +208,31 @@ fn transpose_is_copy(cx: &Cx, b: Int) -> Int ! alloc
     else
         1
 
-fn lower_transpose_copy(cx: &mut Cx, d: Int, src: Int, b: Int) -> Int ! alloc
-    r = fresh(cx)
-    _a = push_const_int(cx, r, tdim(cx, b, 0))
-    c = fresh(cx)
-    _b = push_const_int(cx, c, tdim(cx, b, 1))
+fn lower_transpose_copy(cx: &mut Cx, d: &String, src: &String, b: Int) -> Int ! alloc
+    r = fresh_s(cx)
+    push_const_int_s(cx, &r, tdim(cx, b, 0))
+    c = fresh_s(cx)
+    push_const_int_s(cx, &c, tdim(cx, b, 1))
     dims = bind_dims_list(cx, b)
     swap_first_two(&mut dims)
     conc = bind_conc_list(cx, b)
     swap_first_two(&mut conc)
-    _t = reg_tensor(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
-    args = vec_new()
-    _p = vec_push(args, src)
-    _q = vec_push(args, r)
-    _w = vec_push(args, c)
-    push_call(cx, d, &"sal_transpose_f32", args, 1)
+    reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
+    args = List.new[String]()
+    args.push(src.clone())
+    args.push(r)
+    args.push(c)
+    push_call_s(cx, d, &"sal_transpose_f32", &args, 1)
 
-fn lower_transpose_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    src = vec_get(arg_names, 0)
-    b = find_tensor(cx, src)
+fn lower_transpose_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    src = names.get(0).clone()
+    b = find_tensor_s(cx, &src)
     if transpose_is_copy(cx, b) == 1
-        lower_transpose_copy(cx, d, src, b)
+        lower_transpose_copy(cx, d, &src, b)
     else
-        lower_transpose_view(cx, d, src, b)
+        lower_transpose_view(cx, d, &src, b)
 
-fn lower_transpose_view(cx: &mut Cx, d: Int, src: Int, b: Int) -> Int ! alloc
+fn lower_transpose_view(cx: &mut Cx, d: &String, src: &String, b: Int) -> Int ! alloc
     if b != 0
         dims = bind_dims_list(cx, b)
         n = dims.len()
@@ -235,41 +241,38 @@ fn lower_transpose_view(cx: &mut Cx, d: Int, src: Int, b: Int) -> Int ! alloc
             dims.set(n - 1, dims.get(n - 2))
             dims.set(n - 2, a)
         conc = bind_conc_list(cx, b)
-        _r = reg_tensor(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
-    else
-        _r = 0
-    ir_push(cx, ir_rebind(d, src))
+        reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
+    ir_push(cx, ir_rebind_s(d, src))
 
 # softmax(x, axis) with a literal axis; the shape is registered either way.
-fn lower_softmax_axis_op(cx: &mut Cx, d: Int, args: &List[Expr], arg_names: Int) -> Int ! alloc
-    input = vec_get(arg_names, 0)
-    b = find_tensor(cx, input)
-    _r = reg_like(cx, d, b)
-    softmax_axis_call(cx, d, input, b, &list_get(args, 1))
+fn lower_softmax_axis_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
+    input = names.get(0).clone()
+    b = find_tensor_s(cx, &input)
+    reg_like_s(cx, d, b)
+    softmax_axis_call(cx, d, &input, b, &args.get(1))
 
-fn softmax_axis_call(cx: &mut Cx, d: Int, input: Int, b: Int, ax: &Expr) -> Int ! alloc
+fn softmax_axis_call(cx: &mut Cx, d: &String, input: &String, b: Int, ax: &Expr) -> Int ! alloc
     match ax
         XInt(v) => softmax_axis_emit(cx, d, input, b, v)
         _ => 0
 
-fn softmax_axis_emit(cx: &mut Cx, d: Int, input: Int, b: Int, axis: Int) -> Int ! alloc
-    argv = vec_new()
-    _a = vec_push(argv, input)
-    _b = vec_push(argv, int_text(axis))
-    shape = tensor_shape2(cx, b, axis)
-    _p = ir_push(cx, ir_call_shaped(d, str_as_int(&"sal_softmax_axis_f32"), argv, 1, shape))
+fn softmax_axis_emit(cx: &mut Cx, d: &String, input: &String, b: Int, axis: Int) -> Int ! alloc
+    argv = List.new[String]()
+    argv.push(input.clone())
+    argv.push(axis.to_str())
+    ir_push(cx, ir_call_shaped(d, &"sal_softmax_axis_f32", &argv, 1, tensor_shape2(cx, b, axis)))
     1
 
 # The shape of a bind as `[rows, cols, axis]`; -1 for what is not a concrete matrix.
-fn tensor_shape2(cx: &Cx, b: Int, axis: Int) -> Int ! alloc
-    shp = vec_new()
+fn tensor_shape2(cx: &Cx, b: Int, axis: Int) -> List[Int] ! alloc
+    shp = List.new[Int]()
     if b == 0
-        _a = vec_push(shp, 0 - 1)
-        _c = vec_push(shp, 0 - 1)
+        shp.push(0 - 1)
+        shp.push(0 - 1)
     else
-        _a = vec_push(shp, conc_at(cx, b, 0))
-        _c = vec_push(shp, conc_at(cx, b, 1))
-    _d = vec_push(shp, axis)
+        shp.push(conc_at(cx, b, 0))
+        shp.push(conc_at(cx, b, 1))
+    shp.push(axis)
     shp
 
 # Concrete extent `i` of a bind (-1 when unknown or absent).
@@ -280,24 +283,23 @@ fn conc_at(cx: &Cx, b: Int, i: Int) -> Int ! alloc
         bind_conc(cx, b, i)
 
 # `reduce(x, axis)` with a literal axis: the runtime reduces the rows or the columns of the matrix.
-fn lower_reduce_op(cx: &mut Cx, d: Int, args: &List[Expr], arg_names: Int) -> Int ! alloc
-    input = vec_get(arg_names, 0)
-    b = find_tensor(cx, input)
-    argv = vec_new()
-    _a = vec_push(argv, input)
-    _b = vec_push(argv, vec_get(arg_names, 1))
-    shape = tensor_shape2(cx, b, reduce_axis_of(&list_get(args, 1)))
-    _p = ir_push(cx, ir_call_shaped(d, str_as_int(&"sal_reduce"), argv, 1, shape))
+fn lower_reduce_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
+    input = names.get(0).clone()
+    b = find_tensor_s(cx, &input)
+    argv = List.new[String]()
+    argv.push(input)
+    argv.push(names.get(1).clone())
+    shape = tensor_shape2(cx, b, reduce_axis_of(&args.get(1)))
+    ir_push(cx, ir_call_shaped(d, &"sal_reduce", &argv, 1, shape))
     1
 
 # `relu(x)`: the runtime maps the buffer; a shape not known at compile time is a runtime panic.
-fn lower_relu_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    input = vec_get(arg_names, 0)
-    b = find_tensor(cx, input)
-    argv = vec_new()
-    _a = vec_push(argv, input)
-    shape = tensor_shape2(cx, b, 0 - 1)
-    _p = ir_push(cx, ir_call_shaped(d, str_as_int(&"sal_relu"), argv, 1, shape))
+fn lower_relu_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    input = names.get(0).clone()
+    b = find_tensor_s(cx, &input)
+    argv = List.new[String]()
+    argv.push(input)
+    ir_push(cx, ir_call_shaped(d, &"sal_relu", &argv, 1, tensor_shape2(cx, b, 0 - 1)))
     1
 
 fn reduce_axis_of(ax: &Expr) -> Int ! alloc
@@ -307,85 +309,75 @@ fn reduce_axis_of(ax: &Expr) -> Int ! alloc
 
 # ---- attention / rope / silu ----
 # An axis as the literal the runtime takes: the extent when known, else `name_d<i>`.
-fn dim_lit_or_name(cx: &Cx, b: Int, name: Int, idx: Int, fallback: &String) -> Int ! alloc
+fn dim_lit_or_name(cx: &Cx, b: Int, name: &String, idx: Int) -> String ! alloc
     if idx >= bind_ndims(cx, b)
-        str_own(fallback)
+        "1"
     else
         dv = bind_dim_or0(cx, b, idx)
         cv = bind_conc_or0(cx, b, idx)
         if dv >= 0
-            int_text(dv)
+            dv.to_str()
         elsif cv >= 0
-            int_text(cv)
+            cv.to_str()
         else
-            axis_len_dim(name, idx)
+            name + "_d" + idx.to_str()
 
-fn lower_attention_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    q = vec_get(arg_names, 0)
-    k = vec_get(arg_names, 1)
-    qb = find_tensor(cx, q)
-    kb = find_tensor(cx, k)
-    seq = str_as_int(&"1")
-    heads = str_as_int(&"1")
-    hd = str_as_int(&"1")
-    kvh = str_as_int(&"1")
-    if qb != 0
-        if bind_ndims(cx, qb) >= 3
-            seq = dim_lit_or_name(cx, qb, q, 0, &"1")
-            heads = dim_lit_or_name(cx, qb, q, 1, &"1")
-            hd = dim_lit_or_name(cx, qb, q, 2, &"1")
-        else
-            seq = seq
-    else
-        seq = seq
-    if kb != 0
-        if bind_ndims(cx, kb) >= 2
-            kvh = dim_lit_or_name(cx, kb, k, 1, &"1")
-        else
-            kvh = kvh
-    else
-        kvh = kvh
-    args = vec_new()
-    _a = vec_push(args, q)
-    _b = vec_push(args, k)
-    _c = vec_push(args, vec_get(arg_names, 2))
-    _d = vec_push(args, seq)
-    _e = vec_push(args, heads)
-    _f = vec_push(args, kvh)
-    _g = vec_push(args, hd)
-    _h = vec_push(args, vec_get(arg_names, 3))
-    _p = push_call(cx, d, &"sal_attention_f32", args, 1)
-    reg_like(cx, d, qb)
+fn lower_attention_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    q = names.get(0).clone()
+    k = names.get(1).clone()
+    qb = find_tensor_s(cx, &q)
+    kb = find_tensor_s(cx, &k)
+    seq = "1"
+    heads = "1"
+    hd = "1"
+    kvh = "1"
+    if qb != 0 && bind_ndims(cx, qb) >= 3
+        seq = dim_lit_or_name(cx, qb, &q, 0)
+        heads = dim_lit_or_name(cx, qb, &q, 1)
+        hd = dim_lit_or_name(cx, qb, &q, 2)
+    if kb != 0 && bind_ndims(cx, kb) >= 2
+        kvh = dim_lit_or_name(cx, kb, &k, 1)
+    args = List.new[String]()
+    args.push(q)
+    args.push(k)
+    args.push(names.get(2).clone())
+    args.push(seq)
+    args.push(heads)
+    args.push(kvh)
+    args.push(hd)
+    args.push(names.get(3).clone())
+    push_call_s(cx, d, &"sal_attention_f32", &args, 1)
+    reg_like_s(cx, d, qb)
 
-fn lower_rope_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    input = vec_get(arg_names, 0)
-    b = find_tensor(cx, input)
-    seq = 0
-    dim = 0
+fn lower_rope_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    input = names.get(0).clone()
+    b = find_tensor_s(cx, &input)
+    seq = ""
+    dim = ""
     if b == 0
-        one = const_dim(cx, 1)
-        seq = one
+        one = const_dim_s(cx, 1)
+        seq = one.clone()
         dim = one
     elsif bind_ndims(cx, b) >= 2
-        seq = axis_len_from_dim(cx, input, b, 0)
-        dim = axis_len_from_dim(cx, input, b, bind_ndims(cx, b) - 1)
+        seq = axis_len_from_dim_s(cx, &input, b, 0)
+        dim = axis_len_from_dim_s(cx, &input, b, bind_ndims(cx, b) - 1)
     else
-        seq = const_dim(cx, 1)
-        dim = const_dim(cx, 1)
-    args = vec_new()
-    _a = vec_push(args, input)
-    _b = vec_push(args, seq)
-    _c = vec_push(args, dim)
-    _e = vec_push(args, vec_get(arg_names, 1))
-    _p = push_call(cx, d, &"sal_rope", args, 1)
-    reg_like(cx, d, b)
+        seq = const_dim_s(cx, 1)
+        dim = const_dim_s(cx, 1)
+    args = List.new[String]()
+    args.push(input)
+    args.push(seq)
+    args.push(dim)
+    args.push(names.get(1).clone())
+    push_call_s(cx, d, &"sal_rope", &args, 1)
+    reg_like_s(cx, d, b)
 
-fn lower_silu_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    input = vec_get(arg_names, 0)
-    args = vec_new()
-    _a = vec_push(args, input)
-    _p = push_call(cx, d, &"sal_silu", args, 1)
-    reg_like(cx, d, find_tensor(cx, input))
+fn lower_silu_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    input = names.get(0).clone()
+    args = List.new[String]()
+    args.push(input.clone())
+    push_call_s(cx, d, &"sal_silu", &args, 1)
+    reg_like_s(cx, d, find_tensor_s(cx, &input))
 
 # ---- tensor_append ----
 fn dims_elems_or_one(cx: &Cx, b: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
@@ -401,126 +393,93 @@ fn dims_elems_or_one(cx: &Cx, b: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
         else
             0 - 1
 
-fn lower_tensor_append_op(cx: &mut Cx, d: Int, arg_names: Int) -> Int ! alloc
-    cache = vec_get(arg_names, 0)
-    row = vec_get(arg_names, 1)
-    rb = find_tensor(cx, row)
+fn lower_tensor_append_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
+    cache = names.get(0).clone()
+    row = names.get(1).clone()
+    rb = find_tensor_s(cx, &row)
     total = 1
     rows_add = 1
     if rb != 0
         t = dims_elems_or_one(cx, rb, 0, bind_ndims(cx, rb), 1)
         if t >= 0
             total = t
-        else
-            total = 1
-        if bind_ndims(cx, rb) > 0
-            if bind_dim_or0(cx, rb, 0) >= 0
-                rows_add = bind_dim_or0(cx, rb, 0)
-            else
-                rows_add = 1
-        else
-            rows_add = 1
-    else
-        total = 1
+        if bind_ndims(cx, rb) > 0 && bind_dim_or0(cx, rb, 0) >= 0
+            rows_add = bind_dim_or0(cx, rb, 0)
     stride = total
     if rows_add > 0
         stride = total / rows_add
-    else
-        stride = total
-    key = str_own(&(str_from_int(cache) + "_d0"))
-    kb = cx_find(cx, key)
-    seq = 0
+    key = cache + "_d0"
+    kb = cx_find_s(cx, &key)
+    seq = ""
     if kb != 0
-        seq = bind_ssa(cx, kb)
+        seq = bind_ssa_s(cx, kb)
     else
-        seq = const_dim(cx, 0)
-        _k = cx_bind(cx, key, seq)
-    args = vec_new()
-    _a = vec_push(args, cache)
-    _b = vec_push(args, seq)
-    _c = vec_push(args, row)
+        seq = const_dim_s(cx, 0)
+        _k = cx_bind(cx, ssa_h(&key), ssa_h(&seq))
+    args = List.new[String]()
+    args.push(cache.clone())
+    args.push(seq.clone())
+    args.push(row)
     if rows_add > 1
-        _d = vec_push(args, int_text(rows_add))
-        _e = vec_push(args, int_text(stride))
-        _p = push_call(cx, 0, &"sal_tensor_write_rows_f32", args, 0)
+        args.push(rows_add.to_str())
+        args.push(stride.to_str())
+        push_call_s(cx, &"", &"sal_tensor_write_rows_f32", &args, 0)
     else
-        _e = vec_push(args, int_text(stride))
-        _p = push_call(cx, 0, &"sal_tensor_write_row_f32", args, 0)
-    new_seq = fresh(cx)
-    ra = const_dim(cx, rows_add)
-    _q = ir_push(cx, ir_bin(new_seq, str_as_int(&"add"), seq, ra))
-    dkey = str_own(&(str_from_int(d) + "_d0"))
-    _r = cx_bind(cx, dkey, new_seq)
-    _s = cx_bind(cx, key, new_seq)
-    reg_like(cx, d, find_tensor(cx, cache))
+        args.push(stride.to_str())
+        push_call_s(cx, &"", &"sal_tensor_write_row_f32", &args, 0)
+    new_seq = fresh_s(cx)
+    ra = const_dim_s(cx, rows_add)
+    ir_push(cx, ir_bin_s(&new_seq, &"add", &seq, &ra))
+    nh = ssa_h(&new_seq)
+    cx_bind(cx, ssa_h(&(d + "_d0")), nh)
+    cx_bind(cx, ssa_h(&key), nh)
+    reg_like_s(cx, d, find_tensor_s(cx, &cache))
 
 # ---- dispatch ----
 # Lowers `fname(args)` when it is a shape-aware tensor builtin; returns 1 when handled.
 fn lower_tensor_builtin(cx: &mut Cx, fname: &String, args: &List[Expr], arg_names: Int, d: Int) -> Int ! alloc
-    n = vec_len(arg_names)
-    if str_eq(fname, "reshape") == 1
-        if n >= 2
-            _p = lower_reshape_op(cx, d, args, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "transpose") == 1
-        if n >= 1
-            _p = lower_transpose_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "softmax") == 1
-        if n == 2
-            lower_softmax_axis_op(cx, d, args, arg_names)
-        else
-            0
-    elsif str_eq(fname, "relu") == 1
-        if n == 1
-            _p = lower_relu_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "reduce") == 1
-        if n == 2
-            if reduce_axis_of(&list_get(args, 1)) == 0 - 2
-                0
-            else
-                lower_reduce_op(cx, d, args, arg_names)
-        else
-            0
-    elsif str_eq(fname, "attention") == 1
-        if n == 4
-            _p = lower_attention_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "tensor_append") == 1
-        if n == 2
-            _p = lower_tensor_append_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "rope") == 1
-        if n == 2
-            _p = lower_rope_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "silu") == 1
-        if n >= 1
-            _p = lower_silu_op(cx, d, arg_names)
-            1
-        else
-            0
-    elsif str_eq(fname, "qmatmul") == 1
-        if n == 4
-            _p = lower_qmatmul_op(cx, d, arg_names)
-            1
-        else
-            0
+    names = ir_strs_of(arg_names)
+    ds = ir_s(d)
+    lower_tensor_builtin_s(cx, fname, args, &names, &ds)
+
+fn lower_tensor_builtin_s(cx: &mut Cx, fname: &String, args: &List[Expr], names: &List[String], d: &String) -> Int ! alloc
+    n = names.len()
+    if fname.eq("reshape") == 1 && n >= 2
+        lower_reshape_op(cx, d, args, names)
+        1
+    elsif fname.eq("transpose") == 1 && n >= 1
+        lower_transpose_op(cx, d, names)
+        1
+    elsif fname.eq("softmax") == 1 && n == 2
+        lower_softmax_axis_op(cx, d, args, names)
+    elsif fname.eq("relu") == 1 && n == 1
+        lower_relu_op(cx, d, names)
+    elsif fname.eq("reduce") == 1 && n == 2 && reduce_axis_of(&args.get(1)) != 0 - 2
+        lower_reduce_op(cx, d, args, names)
+    elsif fname.eq("attention") == 1 && n == 4
+        lower_attention_op(cx, d, names)
+        1
+    elsif fname.eq("tensor_append") == 1 && n == 2
+        lower_tensor_append_op(cx, d, names)
+        1
+    elsif fname.eq("rope") == 1 && n == 2
+        lower_rope_op(cx, d, names)
+        1
+    elsif fname.eq("silu") == 1 && n >= 1
+        lower_silu_op(cx, d, names)
+        1
+    elsif fname.eq("qmatmul") == 1 && n == 4
+        lower_qmatmul_op(cx, d, names)
+        1
     else
         0
+
+fn push_all(out: &mut List[String], xs: &List[String]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        out.push(xs.get(i).clone())
+        i = i + 1
+    0
 
 # Swaps the first two extents in place; a list shorter than 2 keeps the ones it has
 # (as the old `vec_set` past the end, which wrote nothing).
