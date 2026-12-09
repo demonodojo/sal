@@ -1312,3 +1312,30 @@ fn function_type_is_rejected_in_a_local_annotation() {
     let err = match infer_program(&p) { Ok(_) => panic!("expected function type error"), Err(e) => e };
     assert!(err.iter().any(|d| d.code == ErrorCode::EType), "{err:?}");
 }
+
+/// Two instantiations of one generic type differ in their arguments: the mismatch names them.
+#[test]
+fn type_mismatch_message_shows_type_arguments() {
+    let cases = [
+        (
+            "enum Result[T, E]\n    Ok(T)\n    Err(E)\n\nfn f() -> Result[Int, String]\n    Ok(1)\n\nfn g() -> Result[String, String]\n    f()\n\nfn main() -> Int\n    0\n",
+            "expected Result[String, String], found Result[Int, String]",
+        ),
+        (
+            "fn g(xs: List[String]) -> List[Int]\n    xs\n\nfn main() -> Int\n    0\n",
+            "expected List[Int], found List[String]",
+        ),
+        (
+            "enum Option[T]\n    None\n    Some(T)\n\nfn g(x: Option[Int]) -> Option[String]\n    x\n\nfn main() -> Int\n    0\n",
+            "expected Option[String], found Option[Int]",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = run_semantics(src).expect_err(src);
+        assert!(
+            err.iter().any(|d| d.code == ErrorCode::EType && d.message.contains(want)),
+            "want E_TYPE `{want}`, got {:?}",
+            err.iter().map(|d| (&d.code, &d.message)).collect::<Vec<_>>(),
+        );
+    }
+}

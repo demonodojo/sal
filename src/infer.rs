@@ -4332,7 +4332,7 @@ fn types_compatible_core(a: &Type, b: &Type) -> bool {
             // other way round.
             (m1 == m2 || (*m1 && !*m2)) && types_compatible(i1, i2)
         }
-        _ => type_name(a) == type_name(b) || type_name(a) == "Unknown" || type_name(b) == "Unknown",
+        _ => type_head(a) == type_head(b) || type_head(a) == "Unknown" || type_head(b) == "Unknown",
     }
 }
 
@@ -5081,8 +5081,22 @@ fn infer_ref_unary(op: UnOp, inner: Type, span: Span) -> Type {
     }
 }
 
+/// The head of a type for comparison: `List` for `List[Int]`, without its arguments.
+fn type_head(t: &Type) -> String {
+    match t {
+        Type::Named { name, .. } | Type::Qualified { name, .. } => name.clone(),
+        _ => type_name(t),
+    }
+}
+
+/// A type as diagnostics print it, arguments included (`Result[Int, String]`), so two
+/// instantiations of one generic type read differently.
 pub fn type_name(t: &Type) -> String {
     match t {
+        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } if !args.is_empty() => {
+            let args: Vec<String> = args.iter().map(type_name).collect();
+            format!("{name}[{}]", args.join(", "))
+        }
         Type::Named { name, .. } | Type::Qualified { name, .. } => name.clone(),
         Type::Tensor { elem, .. } => format!("Tensor[{elem:?}]"),
         Type::Fn { .. } => "fn".into(),
