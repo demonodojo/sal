@@ -3,8 +3,8 @@
 import "pkg/result.sal"
 import "emit/emit.sal"
 
-fn model_check(ir: Int, needle: &String) -> Int ! alloc
-    str_contains(ir, needle)
+fn model_check(ir: &String, needle: &String) -> Int ! alloc
+    ir.contains(needle)
 
 fn run_model_package_tests() -> Int ! io, alloc
     src = read_file("selfhost/models.sal")
@@ -13,33 +13,33 @@ fn run_model_package_tests() -> Int ! io, alloc
         _e = eprint_str(result_format_err(&r))
         1
     else
-        ir = result_unwrap(&r)
+        ir = result_text(&r)
         ok = 1
-        if model_check(ir, &"peak_bytes") == 0
+        if model_check(&ir, &"peak_bytes") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"Matmul") == 0
+        if model_check(&ir, &"Matmul") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"Softmax") == 0
+        if model_check(&ir, &"Softmax") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"sal_load") == 0
+        if model_check(&ir, &"sal_load") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"gpu") == 0
+        if model_check(&ir, &"gpu") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"tpu") == 0
+        if model_check(&ir, &"tpu") == 0
             ok = 0
         else
             ok = ok
-        if model_check(ir, &"cpu") == 0
+        if model_check(&ir, &"cpu") == 0
             ok = 0
         else
             ok = ok
@@ -114,6 +114,6 @@ fn main() -> Int ! io, alloc
                 _e = eprint_str(result_format_err(&r))
                 1
             else
-                ir = result_unwrap(&r)
-                _pr = print_str(str_from_int(ir))
+                ir = result_text(&r)
+                _pr = print_str(ir)
                 0

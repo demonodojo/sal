@@ -1,30 +1,41 @@
-# Compile/emit error path. Oleada G: typed Ok/Err with a String message on Err
-# (no `str_as_int` on the error). A flat `struct Res` crosses modules; the language
-# `Result` could replace it now that every copy of the type table's is one type.
-struct Res
-    tag: Int
-    val: Int
-    err: String
+# The compile/emit error path: the language `Result`, with the message on `Err`. A step that
+# yields nothing returns `Result[Int, String]` (`Ok(0)`); one that yields text (IR, C) returns
+# `Result[String, String]`. Every module gets the same `Result` (the type table's, SPEC
+# «Módulos»), so it crosses module boundaries.
+fn result_ok(v: Int) -> Result[Int, String]
+    Ok(v)
 
-fn result_ok(v: Int) -> Res ! alloc
-    Res(0, v, "".dup())
+fn result_ok_str(v: String) -> Result[String, String]
+    Ok(v)
 
-fn result_ok_str(v: String) -> Res ! alloc
-    Res(0, v.to_int(), "".dup())
+fn result_err_str[T](e: &String) -> Result[T, String] ! alloc
+    Err(e.dup())
 
-fn result_err(e: Int) -> Res ! alloc
-    Res(1, 0, str_from_int(e).dup())
+fn result_is_err[T](r: &Result[T, String]) -> Int
+    match r
+        Ok(v) => 0
+        Err(e) => 1
 
-fn result_err_str(e: &String) -> Res ! alloc
-    Res(1, 0, e.dup())
+fn result_unwrap(r: &Result[Int, String]) -> Int
+    match r
+        Ok(v) => *v
+        Err(e) => 0
 
-fn result_is_err(r: &Res) -> Int
-    r.tag
+# The text of an `Ok`, or "" on `Err`.
+fn result_text(r: &Result[String, String]) -> String ! alloc
+    match r
+        Ok(v) => v.dup()
+        Err(e) => ""
 
-fn result_unwrap(r: &Res) -> Int
-    r.val
+# The message of an `Err`, or "" on `Ok`.
+fn result_err_text[T](r: &Result[T, String]) -> String ! alloc
+    match r
+        Ok(v) => ""
+        Err(e) => e.dup()
 
-fn result_format_err(r: &Res) -> String ! alloc
-    acc = "Err("
-    acc = acc + r.err + ")\n"
-    acc
+fn result_format_err[T](r: &Result[T, String]) -> String ! alloc
+    "Err(" + result_err_text(r) + ")\n"
+
+# The error of `r` as a result with another `Ok` type, to hand it on.
+fn result_pass_err[T, U](r: &Result[T, String]) -> Result[U, String] ! alloc
+    Err(result_err_text(r))

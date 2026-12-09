@@ -3040,7 +3040,7 @@ fn infer_missing_value(c: &mut IC, ret: &String) -> Int ! alloc
     else
         ic_fail(c, &("function must return a value of type " + ty_msg(ret)))
 
-fn infer_fn(c: &mut IC, f: &TFn) -> Res ! alloc
+fn infer_fn(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
     if f.extern_sym.len() > 0
         check_extern_fn(f)
     else
@@ -3048,7 +3048,7 @@ fn infer_fn(c: &mut IC, f: &TFn) -> Res ! alloc
 
 # SPEC «Enlace con Rust»: an `extern fn` has no body to check, only a signature whose types cross
 # the C ABI. Mirror of `check_extern_fn` (`src/infer.rs`); the selfhost has no soso target.
-fn check_extern_fn(f: &TFn) -> Res ! alloc
+fn check_extern_fn(f: &TFn) -> Result[Int, String] ! alloc
     bad = extern_bad_param(&f.params, 0)
     if bad >= 0
         result_err_str(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
@@ -3093,7 +3093,7 @@ fn extern_ret_ok(t: &String) -> Int ! alloc
         "Bytes" => 1
         _ => 0
 
-fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Res ! alloc
+fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
     ic_reset(c)
     c.cur.set(0, f.name.dup())
     c.typevars.set(0, infer_typevars(&f.tparams, 0, "|"))
@@ -3153,7 +3153,7 @@ fn infer_check_elem(c: &mut IC, t: &String) -> Int ! alloc
             "I8" => 0
             _ => ic_fail(c, &("E_TENSOR_ELEM: `" + e + "` is not a tensor element type"))
 
-fn infer_program_go(c: &mut IC, i: Int, n: Int) -> Res ! alloc
+fn infer_program_go(c: &mut IC, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -3164,7 +3164,7 @@ fn infer_program_go(c: &mut IC, i: Int, n: Int) -> Res ! alloc
             infer_program_go(c, i + 1, n)
 
 # Check each provided body against the protocol itself, including protocols with no implementors.
-fn infer_protocol_bodies(c: &mut IC, i: Int, n: Int) -> Res ! alloc
+fn infer_protocol_bodies(c: &mut IC, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -3176,7 +3176,7 @@ fn infer_protocol_bodies(c: &mut IC, i: Int, n: Int) -> Res ! alloc
         else
             infer_protocol_bodies(c, i + 1, n)
 
-fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Res ! alloc
+fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -3216,7 +3216,7 @@ fn infer_protocol_stubs(c: &mut IC, p: &TProtocol, i: Int) -> Int ! alloc
         infer_protocol_stubs(c, p, i + 1)
 
 # Ok(0), or Err(message) for the first type error.
-fn infer_program(tp: &TProgram) -> Res ! alloc
+fn infer_program(tp: &TProgram) -> Result[Int, String] ! alloc
     vals = List.new[CVal]()
     seed = List.new[CVal]()
     err = ce_eval(&tp.consts, &seed, &mut vals)
@@ -3228,7 +3228,7 @@ fn infer_program(tp: &TProgram) -> Res ! alloc
 
 # `vals` already holds the constants visible in `tp` (its own and, when the caller
 # evaluated the graph, the imported ones).
-fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Res ! alloc
+fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Result[Int, String] ! alloc
     c = ic_build_vals(tp, 0, 0, vals)
     checked = infer_protocol_bodies(&mut c, 0, tp.protocols.len())
     r = if result_is_err(&checked) == 1

@@ -1177,3 +1177,33 @@ fn return_inside_while_releases_struct_local_once() {
     assert_eq!(run.status.code(), Some(1), "{stderr}");
     assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
 }
+
+// SPEC «Memoria»: a fn that returns an enum by value hands the caller a box it owns, also when
+// that box sits in a local bound once to a fresh one, in an `if` whose branches all hand one
+// over, or in a by-value parameter. The caller releases it: an instrumented run reports no leak.
+#[test]
+fn enum_returned_from_local_if_or_param_is_released() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("sal-enum-ret-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, code) in [
+        ("drop_enum_returned_local", 6),
+        ("drop_enum_if_bound", 8),
+        ("drop_enum_param_returned", 5),
+        ("drop_enum_after_loop", 4),
+    ] {
+        let src = root.join(format!("tests/lang/drops/{file}.sal"));
+        let bin = dir.join(format!("{file}_instr"));
+        let build = Command::new(env!("CARGO_BIN_EXE_sal"))
+            .args(["build", "--instrument", "-o"])
+            .arg(&bin)
+            .arg(&src)
+            .output()
+            .expect("sal build");
+        assert!(build.status.success(), "{file}: {}", String::from_utf8_lossy(&build.stderr));
+        let run = Command::new(&bin).output().expect("run");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(code), "{file}: {stderr}");
+        assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{file}: {stderr}");
+    }
+}

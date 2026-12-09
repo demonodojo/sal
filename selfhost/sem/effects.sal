@@ -364,7 +364,7 @@ fn fx_reset(used: &mut Fx, i: Int) -> Int ! alloc
         _a = list_set(used.flags, i, 0)
         fx_reset(used, i + 1)
 
-fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
+fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     _z0 = fx_reset(used, 0)
     _s = fx_seed_params(&f.params, 0, list_len(&f.params), env)
     _b = fx_scan_block(&f.body, used, env)
@@ -384,7 +384,7 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
         nm = fx_effect_name(miss)
         result_err_str(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
 
-fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
+fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -394,7 +394,7 @@ fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx
         else
             check_effects_go(tp, i + 1, n, env, used)
 
-fn check_protocol_effects(ps: &List[TProtocol], i: Int, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
+fn check_protocol_effects(ps: &List[TProtocol], i: Int, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     if i >= list_len(ps)
         result_ok(0)
     else
@@ -420,7 +420,7 @@ fn fx_protocol_callees(callees: &mut Callees, methods: &List[TProtocolMethod], i
         _a = callees_add(callees, &(recv + pm.name), fx_mask(&pm.fx))
         fx_protocol_callees(callees, methods, i + 1)
 
-fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &mut Fx) -> Res ! alloc
+fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     if i >= list_len(&p.methods)
         result_ok(0)
     else
@@ -433,7 +433,7 @@ fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &m
             f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), "", 0, "", "", "")
             r = check_fn_effects(&f, env, used)
             if result_is_err(&r) == 1
-                result_err_str(&("E_EFFECT: " + r.err))
+                result_err_str(&("E_EFFECT: " + result_err_text(&r)))
             else
                 check_protocol_method_effects(p, i + 1, env, used)
         else
@@ -464,12 +464,12 @@ fn fx_callees_progs(m: &mut Callees, progs: &List[TProgram], i: Int, n: Int) -> 
         fx_callees_progs(m, progs, i + 1, n)
 
 # Ok(0), or Err(message) for the first fn using an undeclared effect.
-fn check_effects(tp: &TProgram) -> Res ! alloc
+fn check_effects(tp: &TProgram) -> Result[Int, String] ! alloc
     none = list_new[TProgram]()
     check_effects_with(tp, &none)
 
 # Same, counting the fns of `progs` (every module of the graph; empty for none).
-fn check_effects_with(tp: &TProgram, progs: &List[TProgram]) -> Res ! alloc
+fn check_effects_with(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     env = tenv_new(tp)
     callees = callees_new()
     _a = fx_callees_typed(&mut callees, &tp.fns, 0, list_len(&tp.fns))

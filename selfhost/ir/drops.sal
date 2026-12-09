@@ -870,7 +870,8 @@ fn enum_fresh_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! allo
         0
     else
         f = fns.get(i)
-        if map_get_str(m, &("efr:" + f.name)) == 1 && dr_enum_block_fresh(m, &f.body) == 1
+        params = dr_enum_value_params(m, f)
+        if map_get_str(m, &("efr:" + f.name)) == 1 && dr_enum_block_fresh(m, &f.body, &params) == 1
             map_put(ok, str_own(&f.name), 1)
         enum_fresh_ok(m, ok, fns, i + 1, n)
 
@@ -927,74 +928,180 @@ fn dr_ret_kind(m: Int, ret: &String) -> Int ! alloc
     else
         0
 
+# The parameters that take an enum by value and that no block rebinds: the fn owns each box (the
+# caller moved it in), so handing one out gives the caller ownership (`enum_value_params` in
+# src/drops.rs).
+fn dr_enum_value_params(m: Int, f: &TFn) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < f.params.len()
+        p = f.params.get(i)
+        ty = trim_spaces(p.ty.dup())
+        by_value = ty.len() > 0 && ty.char(0) != 38 && map_get_str(m, &("enum:" + ty_base(&ty))) != 0
+        if by_value && dr_binds_count(&f.body.stmts, &p.name) == 0 && on_stmts_assigns(m, &f.body.stmts, &p.name, 1) == 1
+            out.push(p.name.dup())
+        i = i + 1
+    out
+
+# How many top-level statements of `stmts` bind `name`.
+fn dr_binds_count(stmts: &List[TStmt], name: &String) -> Int ! alloc
+    n = 0
+    i = 0
+    while i < stmts.len()
+        st = stmts.get(i)
+        if st.kind == 1 && st.name.eq(name) == 1
+            n = n + 1
+        i = i + 1
+    n
+
 # The body only `return`s (and ends in) a fresh enum construction: a variant constructor, a bare
-# unit variant or a `clone`, possibly under a `match` / `if` (`fresh_enum_return_fns` in src/drops.rs).
-fn dr_enum_block_fresh(m: Int, b: &TBlock) -> Int ! alloc
-    if dr_enum_stmts_fresh(m, &b.stmts, 0, b.stmts.len()) == 0
+# unit variant or a `clone`, possibly under a `match` / `if`, or a local it bound once to one
+# (`a = step(n)` … `a`). `fresh` holds the fresh locals of the enclosing blocks
+# (`fresh_enum_return_fns` and `enum_block_fresh` in src/drops.rs).
+fn dr_enum_block_fresh(m: Int, b: &TBlock, outer: &List[String]) -> Int ! alloc
+    fresh = outer.clone()
+    ok = 1
+    i = 0
+    while i < b.stmts.len() && ok == 1
+        st = b.stmts.get(i)
+        if st.kind == 2
+            ok = dr_enum_expr_fresh(m, &st.expr, &fresh)
+        elsif st.kind == 0 && dx_is_while(&st.expr) == 1
+            # A loop is fine unless it returns from inside (its returns are not followed here).
+            ok = 1 - dr_expr_has_return(&st.expr)
+        elsif st.kind == 1
+            fresh = dr_enum_block_bind(m, &b.stmts, &st, &fresh)
+        i = i + 1
+    if ok == 0
         0
     else
-        dr_enum_expr_fresh(m, &b.tail)
+        dr_enum_expr_fresh(m, &b.tail, &fresh)
 
-fn dr_enum_stmts_fresh(m: Int, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
-    if i >= n
+# 1 when a `return` sits in `e`, at any depth, but not in a lambda (`block_returns` in src/drops.rs).
+fn dr_expr_has_return(e: &Expr) -> Int ! alloc
+    match e
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_expr_has_return(&cond) + dr_block_has_return(&then_b) + dr_block_has_return(&else_b) + dr_elsifs_have_return(&elsifs) > 0
+        XMatch(scrut, arms) => dr_expr_has_return(&scrut) + dr_arms_have_return(&arms) > 0
+        XWhile(cond, body) => dr_block_has_return(&body)
+        XBlock(body) => dr_block_has_return(&body)
+        XOn(place, body, kern, idx) => dr_block_has_return(&body)
+        XCall(fname, args, targs, xp) => dr_exprs_have_return(&args)
+        XBin(op, l, r) => dr_expr_has_return(&l) + dr_expr_has_return(&r) > 0
+        XUnary(op, inner) => dr_expr_has_return(&inner)
+        XTo(place, inner) => dr_expr_has_return(&inner)
+        XTry(inner) => dr_expr_has_return(&inner)
+        XField(base, field) => dr_expr_has_return(&base)
+        _ => 0
+
+fn dr_block_has_return(b: &TBlock) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < b.stmts.len() && found == 0
+        st = b.stmts.get(i)
+        if st.kind == 2 || dr_expr_has_return(&st.expr) == 1
+            found = 1
+        i = i + 1
+    if found == 1
         1
     else
-        st = stmts.get(i)
-        ok = if st.kind == 2
-            dr_enum_expr_fresh(m, &st.expr)
-        elsif st.kind == 0 && dx_is_while(&st.expr) == 1
-            0
-        else
-            1
-        if ok == 0
-            0
-        else
-            dr_enum_stmts_fresh(m, stmts, i + 1, n)
+        dr_expr_has_return(&b.tail)
 
-fn dr_enum_expr_fresh(m: Int, e: &Expr) -> Int ! alloc
+fn dr_elsifs_have_return(xs: &List[TElsif]) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        found = dr_expr_has_return(&xs.get(i).cond) + dr_block_has_return(&xs.get(i).body) > 0
+        i = i + 1
+    found
+
+fn dr_arms_have_return(arms: &List[TArm]) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < arms.len() && found == 0
+        a = arms.get(i)
+        found = if a.has_suite == 1
+            dr_block_has_return(&a.suite)
+        else
+            dr_expr_has_return(&a.body)
+        i = i + 1
+    found
+
+fn dr_exprs_have_return(xs: &List[Expr]) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        found = dr_expr_has_return(&xs.get(i))
+        i = i + 1
+    found
+
+# `fresh` with the binding `st` of `stmts`: kept when its value is a fresh enum, it is bound once
+# and no nested block rebinds it; dropped otherwise (as `owned_block_bind` for a `String`).
+fn dr_enum_block_bind(m: Int, stmts: &List[TStmt], st: &TStmt, fresh: &List[String]) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < fresh.len()
+        if fresh.get(i).eq(&st.name) == 0
+            out.push(fresh.get(i).dup())
+        i = i + 1
+    keep = dr_enum_expr_fresh(m, &st.expr, fresh) == 1 && owned_binds(stmts, 0, stmts.len(), &st.name) == 1 && on_stmts_assigns(m, stmts, &st.name, 0) == 1
+    if keep
+        out.push(st.name.dup())
+    out
+
+fn dr_enum_expr_fresh(m: Int, e: &Expr, fresh: &List[String]) -> Int ! alloc
     match e
         # `x.clone()` (`enum_copy` by now) is a new box the caller owns.
         # A call to a fn still among the fresh candidates (`efr:`) builds one too.
         XCall(name, args, targs, xp) => dr_enum_variant_has_fields(m, &name) + name.eq("enum_copy") + dr_enum_call_fresh(m, &name) > 0
-        XIdent(nm) => dr_enum_variant_unit(m, &nm)
-        XMatch(scrut, arms) => dr_enum_arms_fresh(m, &arms, 0, arms.len())
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_enum_if_fresh(m, &then_b, &else_b, has_else, &elsifs)
-        XBlock(b) => dr_enum_block_fresh(m, &b)
+        XIdent(nm) => dr_enum_variant_unit(m, &nm) + dr_names_have(fresh, &nm) > 0
+        XMatch(scrut, arms) => dr_enum_arms_fresh(m, &arms, 0, arms.len(), fresh)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_enum_if_fresh(m, &then_b, &else_b, has_else, &elsifs, fresh)
+        XBlock(b) => dr_enum_block_fresh(m, &b, fresh)
         _ => 0
+
+# 1 when `names` holds `name`.
+fn dr_names_have(names: &List[String], name: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < names.len() && found == 0
+        if names.get(i).eq(name) == 1
+            found = 1
+        i = i + 1
+    found
 
 # A call to a fn still among the fresh candidates.
 fn dr_enum_call_fresh(m: Int, name: &String) -> Int ! alloc
     map_get_str(m, &("efr:" + name)) == 1
 
-fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
+fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int, fresh: &List[String]) -> Int ! alloc
     if i >= n
         1
     else
         a = arms.get(i)
         ok = if a.has_suite == 1
-            dr_enum_block_fresh(m, &a.suite)
+            dr_enum_block_fresh(m, &a.suite, fresh)
         else
-            dr_enum_expr_fresh(m, &a.body)
+            dr_enum_expr_fresh(m, &a.body, fresh)
         if ok == 0
             0
         else
-            dr_enum_arms_fresh(m, arms, i + 1, n)
+            dr_enum_arms_fresh(m, arms, i + 1, n, fresh)
 
-fn dr_enum_if_fresh(m: Int, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> Int ! alloc
+fn dr_enum_if_fresh(m: Int, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], fresh: &List[String]) -> Int ! alloc
     if has_else != 1
         0
-    elsif dr_enum_block_fresh(m, then_b) == 0 || dr_enum_block_fresh(m, else_b) == 0
+    elsif dr_enum_block_fresh(m, then_b, fresh) == 0 || dr_enum_block_fresh(m, else_b, fresh) == 0
         0
     else
-        dr_enum_elsifs_fresh(m, elsifs, 0, elsifs.len())
+        dr_enum_elsifs_fresh(m, elsifs, 0, elsifs.len(), fresh)
 
-fn dr_enum_elsifs_fresh(m: Int, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+fn dr_enum_elsifs_fresh(m: Int, elsifs: &List[TElsif], i: Int, n: Int, fresh: &List[String]) -> Int ! alloc
     if i >= n
         1
-    elsif dr_enum_block_fresh(m, &elsifs.get(i).body) == 0
+    elsif dr_enum_block_fresh(m, &elsifs.get(i).body, fresh) == 0
         0
     else
-        dr_enum_elsifs_fresh(m, elsifs, i + 1, n)
+        dr_enum_elsifs_fresh(m, elsifs, i + 1, n, fresh)
 
 # Variant lookups over the whole module graph (`gv:` keys, see `variant_map_t` in fuse.sal).
 fn dr_enum_variant_has_fields(m: Int, name: &String) -> Int ! alloc
@@ -2864,6 +2971,8 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
         er
     elsif sd != 0
         8
+    elsif dr_if_hands_enum(c, init) == 1
+        5
     else
         dr_fresh_or_moved(c, init)
     if kind == 0
@@ -2875,6 +2984,34 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
             dr_candidate_go(c, name, kind)
     else
         dr_candidate_go(c, name, kind)
+
+# `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one, or a
+# live local released with `enum_free` whose flag that branch clears), so `r` owns it
+# (`hands_owned_enum` in src/drops.rs).
+fn dr_if_hands_enum(c: &DC, init: &Expr) -> Int ! alloc
+    match init
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_hands_owned_enum(c, init)
+        _ => 0
+
+fn dr_hands_owned_enum(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_if_branches_hand_enum(c, &then_b, &else_b, has_else, &elsifs)
+        XBlock(b) => dr_hands_owned_enum(c, &b.tail)
+        XIdent(nm) => dr_in_live(&c.live, &nm, 0, c.live.len()) == 1 && nm_get(&c.kinds, &nm) == 5
+        _ => dr_fresh_kind(c, e) == 5
+
+fn dr_if_branches_hand_enum(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> Int ! alloc
+    if has_else != 1
+        0
+    elsif dr_hands_owned_enum(c, &then_b.tail) == 0 || dr_hands_owned_enum(c, &else_b.tail) == 0
+        0
+    else
+        ok = 1
+        i = 0
+        while i < elsifs.len() && ok == 1
+            ok = dr_hands_owned_enum(c, &elsifs.get(i).body.tail)
+            i = i + 1
+        ok
 
 # Whether a `let` annotated `ty` holds the kind of value `kind` releases: a `String`, or, for now,
 # a type that holds a `Drop` (`annotation_matches_release` in src/drops.rs).

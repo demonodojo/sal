@@ -1,0 +1,25 @@
+# exit: 6
+# `chain` hands out `a`, a local it bound once to the box `step` built: the caller owns what
+# `chain` returns and releases it, as with `step` itself (SPEC «Liberación de locales»).
+fn step(n: Int) -> Result[Int, String] ! alloc
+    if n > 100
+        Err("big".dup())
+    else
+        Ok(n)
+
+fn value(r: &Result[Int, String]) -> Int
+    match r
+        Ok(v) => *v
+        Err(e) => 0
+
+fn chain(n: Int) -> Result[Int, String] ! alloc
+    a = step(n)
+    if value(&a) == 0
+        a
+    else
+        step(n + 1)
+
+fn main() -> Int ! alloc
+    r = chain(5)
+    x = value(&r)
+    x

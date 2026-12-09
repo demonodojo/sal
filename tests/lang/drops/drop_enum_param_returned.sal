@@ -1,0 +1,24 @@
+# exit: 5
+# `after` takes `ty` by value, so it owns the box: handing it out gives the caller ownership,
+# and when it does not, `after` releases it (SPEC «Memoria»).
+fn step(n: Int) -> Result[Int, String] ! alloc
+    if n > 100
+        Err("big".dup())
+    else
+        Ok(n)
+
+fn value(r: &Result[Int, String]) -> Int
+    match r
+        Ok(v) => *v
+        Err(e) => 0
+
+fn after(n: Int, ty: Result[Int, String]) -> Result[Int, String] ! alloc
+    if value(&ty) == 0
+        ty
+    else
+        step(n)
+
+fn main() -> Int ! alloc
+    a = after(5, step(3))
+    b = after(7, step(200))
+    value(&a) + value(&b)

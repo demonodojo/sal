@@ -1,0 +1,30 @@
+# exit: 8
+# `r = if … r0 … else step(..)`: every branch hands over a box the fn owns, so `r` owns the one it
+# gets and releases it when it does not hand it out; `r0` is released where it was not moved.
+fn step(n: Int) -> Result[Int, String] ! alloc
+    if n > 100
+        Err("big".dup())
+    else
+        Ok(n)
+
+fn value(r: &Result[Int, String]) -> Int
+    match r
+        Ok(v) => *v
+        Err(e) => 0
+
+fn pick(n: Int) -> Result[Int, String] ! alloc
+    r0 = step(n)
+    r = if value(&r0) == 0
+        r0
+    elsif n > 50
+        step(n + 1)
+    else
+        step(n + 2)
+    if value(&r) == 0
+        r
+    else
+        step(n + 3)
+
+fn main() -> Int ! alloc
+    r = pick(5)
+    value(&r)

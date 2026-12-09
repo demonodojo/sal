@@ -336,14 +336,14 @@ fn local_struct_name(tp: &TProgram, name: &String) -> Int ! alloc
         0
 
 # On success pushes one QualCtx into `out` and returns result_ok(0). On failure, result_err.
-fn module_qualifiers(order: &Graph, mi: Int, proot: &String, out: &mut List[QualCtx]) -> Res ! io, alloc
+fn module_qualifiers(order: &Graph, mi: Int, proot: &String, out: &mut List[QualCtx]) -> Result[Int, String] ! io, alloc
     explicit = List.new[Qual]()
     implicit = List.new[Qual]()
     tp = list_get(&order.progs, mi)
     mpath = mod_path_at(order, mi)
     module_qualifiers_go(&tp, 0, list_len(&tp.imports), &mpath, proot, explicit, implicit, out)
 
-fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, explicit: List[Qual], implicit: List[Qual], out: &mut List[QualCtx]) -> Res ! io, alloc
+fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, explicit: List[Qual], implicit: List[Qual], out: &mut List[QualCtx]) -> Result[Int, String] ! io, alloc
     if i >= n
         out.push(QualCtx(explicit, implicit, List.new[Rename](), List.new[String](), List.new[String](), List.new[String](), List.new[String]()))
         result_ok(0)
@@ -639,7 +639,7 @@ fn qx_variant_check(p: &TPat, ctx: &mut QualCtx, links: &List[Link]) -> Int ! al
 
 # The modules a module sees flat (imports without `as`, transitively; SPEC, Módulos), as keys in
 # `seen`. Their variants are in scope unqualified.
-fn flat_keys(order: &Graph, mi: Int, proot: &String, seen: &mut List[String]) -> Res ! io, alloc
+fn flat_keys(order: &Graph, mi: Int, proot: &String, seen: &mut List[String]) -> Result[Int, String] ! io, alloc
     tp = list_get(&order.progs, mi)
     box = List.new[QualCtx]()
     step = module_qualifiers(order, mi, proot, &mut box)
@@ -660,7 +660,7 @@ fn flat_keys_go(order: &Graph, proot: &String, tp: &TProgram, ctx: &QualCtx, i: 
         flat_keys_go(order, proot, tp, ctx, i + 1, n, seen)
 
 # The module a plain import names is flat; so are the modules it imports flat.
-fn flat_add_import(order: &Graph, proot: &String, ctx: &QualCtx, qual: &String, seen: &mut List[String]) -> Res ! io, alloc
+fn flat_add_import(order: &Graph, proot: &String, ctx: &QualCtx, qual: &String, seen: &mut List[String]) -> Result[Int, String] ! io, alloc
     k = qualifier_dep(&ctx.explicit, &ctx.implicit, qual)
     if k.len() == 0
         result_ok(0)
@@ -837,13 +837,13 @@ fn qualify_typed(order: &mut Graph, mi: Int, ctx: &mut QualCtx, links: &List[Lin
     _c = qx_rename_consts(&mut tp.consts, 0, n_consts, &ctx.renames)
     0
 
-fn check_flat_import_clashes(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
+fn check_flat_import_clashes(order: &Graph, mi: Int, proot: &String) -> Result[Int, String] ! io, alloc
     tp = list_get(&order.progs, mi)
     mpath = mod_path_at(order, mi)
     seen = List.new[String]()
     check_flat_go(&tp, 0, list_len(&tp.imports), &mpath, proot, order, &mut seen)
 
-fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, order: &Graph, seen: &mut List[String]) -> Res ! io, alloc
+fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, order: &Graph, seen: &mut List[String]) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -995,7 +995,7 @@ fn local_renames_structs(sts: &List[TStruct], i: Int, n: Int, clash: &List[Strin
         else
             local_renames_structs(sts, i + 1, n, clash, modid, r)
 
-fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Res ! io, alloc
+fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Result[Int, String] ! io, alloc
     box = List.new[QualCtx]()
     ctx_step = module_qualifiers(order, mi, proot, &mut box)
     if result_is_err(&ctx_step) == 1
@@ -1031,11 +1031,11 @@ fn alias_dep_keys(ctx: &QualCtx, aliases: &List[String], out: &mut List[String])
         i = i + 1
     0
 
-fn qualify_all_modules(order: &mut Graph, n: Int, proot: &String, links: &List[Link]) -> Res ! io, alloc
+fn qualify_all_modules(order: &mut Graph, n: Int, proot: &String, links: &List[Link]) -> Result[Int, String] ! io, alloc
     clash = build_clash_map(order, n)
     qualify_all_go(order, 0, n, proot, links, &clash)
 
-fn qualify_all_go(order: &mut Graph, i: Int, n: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Res ! io, alloc
+fn qualify_all_go(order: &mut Graph, i: Int, n: Int, proot: &String, links: &List[Link], clash: &List[String]) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -1047,7 +1047,7 @@ fn qualify_all_go(order: &mut Graph, i: Int, n: Int, proot: &String, links: &Lis
 
 # Flat-import clashes are judged on the original names, before any module is
 # renamed (renaming makes the clashing exports distinct).
-fn check_all_flat_clashes(order: &Graph, i: Int, n: Int, proot: &String) -> Res ! io, alloc
+fn check_all_flat_clashes(order: &Graph, i: Int, n: Int, proot: &String) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -1057,7 +1057,7 @@ fn check_all_flat_clashes(order: &Graph, i: Int, n: Int, proot: &String) -> Res 
         else
             check_all_flat_clashes(order, i + 1, n, proot)
 
-fn qualify_module_graph(order: &mut Graph, proot: &String) -> Res ! io, alloc
+fn qualify_module_graph(order: &mut Graph, proot: &String) -> Result[Int, String] ! io, alloc
     n = list_len(&order.mods)
     if needs_qualify(order, n) == 0
         result_ok(0)

@@ -190,7 +190,7 @@ fn fresh_enum_return_fns(
     loop {
         FRESH_ENUM_SEED.with(|s| *s.borrow_mut() = set.clone());
         let next: HashSet<String> =
-            fns.iter().filter(|f| set.contains(&f.name) && enum_block_fresh(&f.body, &has_fields)).map(|f| f.name.clone()).collect();
+            fns.iter().filter(|f| set.contains(&f.name) && enum_block_fresh(&f.body, &has_fields, &enum_value_params(f, enums))).map(|f| f.name.clone()).collect();
         if next == set {
             break;
         }
@@ -200,31 +200,79 @@ fn fresh_enum_return_fns(
     set
 }
 
-/// The body only `return`s (and ends in) a fresh enum construction.
-fn enum_block_fresh(b: &Block, has_fields: &HashSet<String>) -> bool {
-    let returns_ok = b.stmts.iter().all(|st| match st {
-        Stmt::Return { value: Some(v), .. } => enum_expr_fresh(v, has_fields),
-        Stmt::While { .. } => false,
-        _ => true,
-    });
-    returns_ok && b.tail.as_ref().is_some_and(|t| enum_expr_fresh(t, has_fields))
+/// The parameters that take an enum by value and that no nested block rebinds: the fn owns each
+/// box (the caller moved it in), so handing one out gives the caller ownership (SPEC «Memoria»).
+fn enum_value_params(f: &FnDef, enums: &HashMap<String, EnumDef>) -> HashSet<String> {
+    f.params
+        .iter()
+        .filter(|p| matches!(&p.ty, Type::Named { name, .. } if enums.contains_key(name)))
+        .filter(|p| binds_count(&f.body.stmts, &p.name) == 0 && nested_assigns_fresh(&f.body.stmts, &p.name, true))
+        .map(|p| p.name.clone())
+        .collect()
 }
 
-fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>) -> bool {
+fn binds_count(stmts: &[Stmt], name: &str) -> usize {
+    stmts
+        .iter()
+        .filter(|st| match st {
+            Stmt::Let { name: n, .. } => n == name,
+            Stmt::Assign { target: Expr::Ident { name: n, .. }, .. } => n == name,
+            _ => false,
+        })
+        .count()
+}
+
+/// The body only `return`s (and ends in) a fresh enum construction, or a local it bound once to
+/// one: `a = step(n)` … `a` hands the caller the box `step` built, as a fresh local does for a
+/// `String` (`owned_block_string`). `fresh` holds the fresh locals of the enclosing blocks.
+fn enum_block_fresh(b: &Block, has_fields: &HashSet<String>, fresh: &HashSet<String>) -> bool {
+    let mut fresh = fresh.clone();
+    for st in &b.stmts {
+        match st {
+            Stmt::Return { value: Some(v), .. } if !enum_expr_fresh(v, has_fields, &fresh) => return false,
+            // A loop is fine unless it returns from inside (its returns are not followed here).
+            Stmt::While { body, .. } => {
+                let mut returns = Vec::new();
+                block_returns(body, &mut returns);
+                if !returns.is_empty() {
+                    return false;
+                }
+            }
+            Stmt::Let { name, init: value, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, value, .. } => {
+                // Bound once here and never in a nested block: the local holds that box until
+                // it is handed out (a move elsewhere would make returning it `E_MOVED`).
+                if enum_expr_fresh(value, has_fields, &fresh)
+                    && binds_once(&b.stmts, name)
+                    && nested_assigns_fresh(&b.stmts, name, false)
+                {
+                    fresh.insert(name.clone());
+                } else {
+                    fresh.remove(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    b.tail.as_ref().is_some_and(|t| enum_expr_fresh(t, has_fields, &fresh))
+}
+
+fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>, fresh: &HashSet<String>) -> bool {
     match e {
         // `x.clone()` (`enum_copy` by now) is a new box the caller owns (SPEC «Memoria»).
         Expr::Call { func, .. } => {
             matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields.contains(name) || name == "enum_copy"
                 || FRESH_ENUM_SEED.with(|s| s.borrow().contains(name)))
         }
-        Expr::Ident { name, .. } => has_fields.get(name).is_none() && VARIANT_CTORS.with(|c| c.borrow().contains(name)),
-        Expr::Match { arms, .. } => arms.iter().all(|a| enum_expr_fresh(&a.body, has_fields)),
-        Expr::If { then_block, elsifs, else_block, .. } => {
-            enum_block_fresh(then_block, has_fields)
-                && elsifs.iter().all(|a| enum_block_fresh(&a.body, has_fields))
-                && else_block.as_ref().is_some_and(|b| enum_block_fresh(b, has_fields))
+        Expr::Ident { name, .. } => {
+            fresh.contains(name) || (has_fields.get(name).is_none() && VARIANT_CTORS.with(|c| c.borrow().contains(name)))
         }
-        Expr::Block(b) => enum_block_fresh(b, has_fields),
+        Expr::Match { arms, .. } => arms.iter().all(|a| enum_expr_fresh(&a.body, has_fields, fresh)),
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            enum_block_fresh(then_block, has_fields, fresh)
+                && elsifs.iter().all(|a| enum_block_fresh(&a.body, has_fields, fresh))
+                && else_block.as_ref().is_some_and(|b| enum_block_fresh(b, has_fields, fresh))
+        }
+        Expr::Block(b) => enum_block_fresh(b, has_fields, fresh),
         _ => false,
     }
 }
@@ -1372,15 +1420,7 @@ fn is_branching(e: &Expr) -> bool {
 
 /// `name` is bound by exactly one top-level statement, and that binding is the only one.
 fn binds_once(stmts: &[Stmt], name: &str) -> bool {
-    stmts
-        .iter()
-        .filter(|st| match st {
-            Stmt::Let { name: n, .. } => n == name,
-            Stmt::Assign { target: Expr::Ident { name: n, .. }, .. } => n == name,
-            _ => false,
-        })
-        .count()
-        == 1
+    binds_count(stmts, name) == 1
 }
 
 fn fixpoint_key(fns: &[&FnDef]) -> u64 {
@@ -2884,7 +2924,10 @@ impl Ctx<'_> {
             }
             _ => None,
         };
-        let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)) {
+        // `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one,
+        // or a local released with `enum_free` whose flag that branch clears), so `r` owns it.
+        let if_enum = matches!(init, Expr::If { .. }) && self.hands_owned_enum(init);
+        let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_enum.then_some("enum_free")) {
             Some(k) => (k, false),
             None => match fresh_kind(init, &self.facts.variants)
                 .or_else(|| self.moved_field_kind(init))
@@ -2916,6 +2959,20 @@ impl Ctx<'_> {
             && (self.binds_once(name) || self.rebound.contains(name))
             && (!self.facts.escaped.contains(name) || self.facts.box_shell.contains(name));
         ok.then_some((kind, self.facts.soft.contains(name)))
+    }
+
+    /// `e` hands over an enum box the fn owns: a fresh one (`fresh_kind`), a local released with
+    /// `enum_free`, or an `if` (with `else`) or block whose every branch ends in one of those.
+    fn hands_owned_enum(&self, e: &Expr) -> bool {
+        let block = |b: &Block| b.tail.as_ref().is_some_and(|t| self.hands_owned_enum(t));
+        match e {
+            Expr::If { then_block, elsifs, else_block: Some(eb), .. } => {
+                block(then_block) && elsifs.iter().all(|a| block(&a.body)) && block(eb)
+            }
+            Expr::Block(b) => block(b),
+            Expr::Ident { name, .. } => self.live.iter().rev().find(|(l, _, _)| l == name).is_some_and(|(_, k, _)| *k == "enum_free"),
+            _ => fresh_kind(e, &self.facts.variants).is_some_and(|(k, _)| k == "enum_free"),
+        }
     }
 
     /// `y = to p e` hands `y` a tensor it owns when `e` is one: a literal, a user fn's tensor

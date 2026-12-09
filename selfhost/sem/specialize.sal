@@ -247,9 +247,6 @@ fn sp_finish(tp: TProgram, remove: Int, erased: &List[String]) -> TProgram ! all
     else
         tp
 
-fn result_err_text(r: &Res) -> String ! alloc
-    r.err.dup()
-
 # Goes through the records; returns the name of a generic with an unspecializable call, or "".
 fn sp_collect(tp: &TProgram, cx: &MonoCtx, erased: &List[String], recs: &List[String], i: Int, n: Int, copies: &mut List[String], renames: &mut List[String], news: &mut List[TFn]) -> String ! alloc
     if i >= n

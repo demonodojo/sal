@@ -10,12 +10,12 @@ import "../ast/tast.sal"
 import consteval
 
 # Ok(0), or Err(message) for the first violation in `prog`.
-fn check_program(tp: &TProgram) -> Res ! alloc
+fn check_program(tp: &TProgram) -> Result[Int, String] ! alloc
     none = List.new[TProgram]()
     check_program_in(tp, &none)
 
 # `progs`: every program of the module graph (empty when single-file).
-fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Res ! alloc
+fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     if list_len(progs) == 0
         check_after_infer(tp, progs, infer_program(tp))
     else
@@ -64,13 +64,13 @@ fn check_impl_find_type(view: &mut TProgram, progs: &List[TProgram], name: &Stri
         else
             check_impl_find_type(view, progs, name, i + 1)
 
-fn check_after_infer(tp: &TProgram, progs: &List[TProgram], ty: Res) -> Res ! alloc
+fn check_after_infer(tp: &TProgram, progs: &List[TProgram], ty: Result[Int, String]) -> Result[Int, String] ! alloc
     if result_is_err(&ty) == 1
         ty
     else
         check_typed(tp, progs)
 
-fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Res ! alloc
+fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     at = check_attrs(tp)
     if result_is_err(&at) == 1
         at

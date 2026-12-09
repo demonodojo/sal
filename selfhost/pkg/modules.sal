@@ -311,7 +311,7 @@ fn graph_new() -> Graph ! alloc
     Graph(list_new[Mod](), list_new[TProgram]())
 
 # Complete protocol claims after imports and qualification are available.
-fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Res ! io, alloc
+fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[Int, String] ! io, alloc
     if i >= order.progs.len()
         result_ok(0)
     else
@@ -428,10 +428,10 @@ fn stack_set_at(stack: &mut List[String], sp: Int, key: &String) -> Int ! alloc
         stack.set(sp, key.dup())
     0
 
-fn load_imports_of(tp: &TProgram, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
+fn load_imports_of(tp: &TProgram, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     load_imports_of_go(&tp.imports, 0, list_len(&tp.imports), source_file, proot, order, visited, stack, sp)
 
-fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
+fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -446,7 +446,7 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
             else
                 load_imports_of_go(imps, i + 1, n, source_file, proot, order, visited, stack, sp)
 
-fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
+fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     key = path_key(path)
     if stack_has_key(stack, sp, &key, 0) == 1
         result_err_str(&"import cycle")
@@ -473,7 +473,7 @@ fn tp_discard(tp: TProgram) -> Int ! alloc
     tp.fns.len()
 
 # Loads the imports of the parsed module `tp`, then adds it to the graph after them.
-fn load_parsed_module(tp: TProgram, ndots: Int, key: &String, path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Res ! io, alloc
+fn load_parsed_module(tp: TProgram, ndots: Int, key: &String, path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     _ps = stack_set_at(stack, sp, key)
     step = load_imports_of(&tp, path, proot, order, visited, stack, sp + 1)
     if result_is_err(&step) == 1
@@ -486,7 +486,7 @@ fn load_parsed_module(tp: TProgram, ndots: Int, key: &String, path: &String, pro
         result_ok(0)
 
 # Loads the module graph of `root_path` into `order`; the result carries no payload.
-fn resolve_module_graph(root_path: &String, proot: &String, order: &mut Graph) -> Res ! io, alloc
+fn resolve_module_graph(root_path: &String, proot: &String, order: &mut Graph) -> Result[Int, String] ! io, alloc
     visited = List.new[String]()
     stack = List.new[String]()
     step = load_module_recursive(root_path, proot, order, &mut visited, &mut stack, 0)
@@ -517,10 +517,10 @@ fn append_fn_names_from_prog(tp: &TProgram, out: &mut List[String]) -> Int ! all
     0
 
 # Adds the fn names of module `mi` to `env`; an error when one is already there.
-fn merge_exports_names(order: &Graph, mi: Int, env: &mut List[String]) -> Res ! alloc
+fn merge_exports_names(order: &Graph, mi: Int, env: &mut List[String]) -> Result[Int, String] ! alloc
     merge_fn_names(&order.progs.get(mi).fns, env)
 
-fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Res ! alloc
+fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Result[Int, String] ! alloc
     i = 0
     clash = ""
     while i < fns.len() && clash.len() == 0
@@ -534,13 +534,13 @@ fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Res ! alloc
     else
         result_ok(0)
 
-fn walk_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
+fn walk_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     walk_imports_collect_go(&list_get(&order.progs, mi).imports, 0, list_len(&list_get(&order.progs, mi).imports), order, mi, proot, visited, out)
 
-fn walk_flat_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
+fn walk_flat_imports_collect(order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     walk_flat_imports_collect_go(&list_get(&order.progs, mi).imports, &list_get(&order.progs, mi).aliases, 0, list_len(&list_get(&order.progs, mi).imports), order, mi, proot, visited, out)
 
-fn walk_flat_imports_collect_go(imps: &List[String], aliases: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
+fn walk_flat_imports_collect_go(imps: &List[String], aliases: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     elsif str_len(list_get(aliases, i)) != 0
@@ -554,7 +554,7 @@ fn walk_flat_imports_collect_go(imps: &List[String], aliases: &List[String], i: 
 
 # Resolves the import `imp` of module `mi`; the first time its module is seen, collects what
 # it imports (flat only when `flat` is 1) and then the module itself.
-fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Res ! io, alloc
+fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Result[Int, String] ! io, alloc
     mpath = mod_path_at(order, mi)
     dep_path = resolve_import_path_with_manifest(imp, &mpath, proot)
     if str_len(dep_path) == 0
@@ -576,17 +576,17 @@ fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited
                     out.push(dep_m)
                     result_ok(0)
 
-fn walk_dep_module(order: &Graph, dep_m: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Res ! io, alloc
+fn walk_dep_module(order: &Graph, dep_m: Int, proot: &String, visited: &mut List[String], out: &mut List[Int], flat: Int) -> Result[Int, String] ! io, alloc
     if flat == 1
         walk_flat_imports_collect(order, dep_m, proot, visited, out)
     else
         walk_imports_collect(order, dep_m, proot, visited, out)
 
-fn flat_transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Res ! io, alloc
+fn flat_transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     visited = List.new[String]()
     walk_flat_imports_collect(order, mi, proot, &mut visited, out)
 
-fn walk_imports_collect_go(imps: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Res ! io, alloc
+fn walk_imports_collect_go(imps: &List[String], i: Int, n: Int, order: &Graph, mi: Int, proot: &String, visited: &mut List[String], out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -596,11 +596,11 @@ fn walk_imports_collect_go(imps: &List[String], i: Int, n: Int, order: &Graph, m
         else
             walk_imports_collect_go(imps, i + 1, n, order, mi, proot, visited, out)
 
-fn transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Res ! io, alloc
+fn transitive_import_modules(order: &Graph, mi: Int, proot: &String, out: &mut List[Int]) -> Result[Int, String] ! io, alloc
     visited = List.new[String]()
     walk_imports_collect(order, mi, proot, &mut visited, out)
 
-fn check_module_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
+fn check_module_names(order: &Graph, mi: Int, proot: &String) -> Result[Int, String] ! io, alloc
     deps = List.new[Int]()
     step = flat_transitive_import_modules(order, mi, proot, &mut deps)
     if result_is_err(&step) == 1
@@ -613,7 +613,7 @@ fn check_module_names(order: &Graph, mi: Int, proot: &String) -> Res ! io, alloc
         else
             check_local_names(&list_get(&order.progs, mi).fns, &env)
 
-fn merge_deps_exports(order: &Graph, env: &mut List[String], deps: &List[Int], i: Int) -> Res ! alloc
+fn merge_deps_exports(order: &Graph, env: &mut List[String], deps: &List[Int], i: Int) -> Result[Int, String] ! alloc
     if i >= deps.len()
         result_ok(0)
     else
@@ -623,7 +623,7 @@ fn merge_deps_exports(order: &Graph, env: &mut List[String], deps: &List[Int], i
         else
             merge_deps_exports(order, env, deps, i + 1)
 
-fn check_local_names(fns: &List[TFn], env: &List[String]) -> Res ! alloc
+fn check_local_names(fns: &List[TFn], env: &List[String]) -> Result[Int, String] ! alloc
     i = 0
     clash = ""
     while i < fns.len() && clash.len() == 0
@@ -636,7 +636,7 @@ fn check_local_names(fns: &List[TFn], env: &List[String]) -> Res ! alloc
         result_ok(0)
 
 # The fns module `mi` can call: those of the modules it imports, transitively, then its own.
-fn callable_fn_names(order: &Graph, mi: Int, proot: &String, out: &mut List[String]) -> Res ! io, alloc
+fn callable_fn_names(order: &Graph, mi: Int, proot: &String, out: &mut List[String]) -> Result[Int, String] ! io, alloc
     deps = List.new[Int]()
     step = transitive_import_modules(order, mi, proot, &mut deps)
     if result_is_err(&step) == 1
@@ -686,10 +686,10 @@ fn extern_fn_arity(order: &Graph, mi: Int, callables: &List[String]) -> ModuleEx
         i = i + 1
     out
 
-fn check_all_modules(order: &Graph, proot: &String) -> Res ! io, alloc
+fn check_all_modules(order: &Graph, proot: &String) -> Result[Int, String] ! io, alloc
     check_all_modules_order(order, 0, list_len(&order.mods), proot)
 
-fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Res ! io, alloc
+fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)
     else
@@ -703,7 +703,7 @@ fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Res
             else
                 check_all_modules_order(order, i + 1, n, proot)
 
-fn check_all_effects(order: &Graph, i: Int, n: Int) -> Res ! alloc
+fn check_all_effects(order: &Graph, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -750,7 +750,7 @@ fn graph_reindex_methods(progs: &List[TProgram], i: Int) -> Int ! alloc
 
 # Specialize callbacks after method names are resolved and before generic monomorphization.
 # The pass sees the graph-wide function table so callers can specialize imported callbacks.
-fn lambda_specialize_graph(order: &mut Graph) -> Res ! alloc
+fn lambda_specialize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
     _u = union_progs(&order.progs, 0, order.progs.len(), &mut u)
     result = lambda_specialize_graph_go(order, &u.fns, 0, order.progs.len())
@@ -758,7 +758,7 @@ fn lambda_specialize_graph(order: &mut Graph) -> Res ! alloc
         lambda_sweep_callback_graph(order, &u.fns, 0, order.progs.len())
     result
 
-fn lambda_specialize_graph_go(order: &mut Graph, defs: &List[TFn], i: Int, n: Int) -> Res ! alloc
+fn lambda_specialize_graph_go(order: &mut Graph, defs: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -881,7 +881,7 @@ fn union_enums(dst: &mut List[TEnum], src: &List[TEnum], i: Int, n: Int) -> Int 
 # those of other modules that it calls: it calls the copy the defining module already made, or
 # makes its own. The originals nobody calls any more go at the end (`sp_sweep_generics`). Mirror of
 # `monomorphize_graph` in src/modules.rs.
-fn monomorphize_graph(order: &mut Graph) -> Res ! alloc
+fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     errs = List.new[String]()
     taken = List.new[String]()
     mono_names(&order.progs, 0, &mut taken)

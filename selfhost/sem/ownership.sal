@@ -996,19 +996,19 @@ fn own_seed_names(c: &mut OC, params: &List[TParam], i: Int, n: Int) -> Int ! al
         own_seed_names(c, params, i + 1, n)
 
 # ---- checking ----
-fn check_fn_moves(c: &mut OC, f: &TFn) -> Res ! alloc
+fn check_fn_moves(c: &mut OC, f: &TFn) -> Result[Int, String] ! alloc
     _r = oc_reset(c)
     _s = own_seed_params(c, &f.params, 0, list_len(&f.params))
     _t = track_block(c, &f.body)
     own_fn_result(c)
 
-fn own_fn_result(c: &OC) -> Res ! alloc
+fn own_fn_result(c: &OC) -> Result[Int, String] ! alloc
     if oc_failed(c) == 1
         result_err_str(&list_get(&c.err, 0))
     else
         result_ok(0)
 
-fn check_ownership_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Res ! alloc
+fn check_ownership_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -1019,7 +1019,7 @@ fn check_ownership_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Res ! allo
             check_ownership_go(c, fns, i + 1, n)
 
 # Ok(0), or Err(message) for the first use of a moved value.
-fn check_ownership(tp: &TProgram) -> Res ! alloc
+fn check_ownership(tp: &TProgram) -> Result[Int, String] ! alloc
     table = own_mode_table(tp)
     c = oc_new(tp, table)
     r = check_ownership_go(&mut c, &tp.fns, 0, list_len(&tp.fns))
@@ -1600,7 +1600,7 @@ fn ar_param_err(f: &TFn, table: &HT, flags: &String, i: Int, n: Int) -> String !
         else
             ar_param_err(f, table, flags, i + 1, n)
 
-fn ar_report(fns: &List[TFn], i: Int, n: Int, table: &HT, muts: &HT) -> Res ! alloc
+fn ar_report(fns: &List[TFn], i: Int, n: Int, table: &HT, muts: &HT) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -1624,13 +1624,13 @@ fn ar_any(fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     else
         ar_any(fns, i + 1, n)
 
-fn check_arena(tp: &TProgram, table: &HT) -> Res ! alloc
+fn check_arena(tp: &TProgram, table: &HT) -> Result[Int, String] ! alloc
     if ar_any(&tp.fns, 0, list_len(&tp.fns)) == 0
         result_ok(0)
     else
         check_arena_go(tp, table)
 
-fn check_arena_go(tp: &TProgram, table: &HT) -> Res ! alloc
+fn check_arena_go(tp: &TProgram, table: &HT) -> Result[Int, String] ! alloc
     muts = HT.new(list_len(&tp.fns))
     _z = ar_seed(&tp.fns, 0, list_len(&tp.fns), &mut muts)
     _r = ar_fix(tp, table, &mut muts, list_len(&tp.fns) + 1)
