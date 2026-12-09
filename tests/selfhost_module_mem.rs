@@ -107,7 +107,8 @@ fn leak_sites(stderr: &str) -> Vec<String> {
 fn leaf_selfhost_modules_report_known_leaks() {
     let sal = env!("CARGO_BIN_EXE_sal");
     let known: &[(&str, &[&str])] = &[
-        ("cache_alloc.sal", &["strdup"]),
+        // `source_hash` no longer leaks the `argv(0)` text: `Path.new` owns it (wave H).
+        ("cache_alloc.sal", &[]),
         ("lexer_alloc.sal", &[]),
         ("result_alloc.sal", &[]),
         ("thash_alloc.sal", &[]),
