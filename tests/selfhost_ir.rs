@@ -1671,6 +1671,11 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/collections/dict_keys_values.sal",
     "tests/lang/collections/dict_len_remove.sal",
     "tests/lang/collections/dict_symbol_keys.sal",
+    // Type arguments of `map[U]`/`reduce[U]` bound through a lambda (`x * 10` with `x: &Int`
+    // is an `Int`; a local from a generic call has its substituted type).
+    "tests/lang/collections/list_map.sal",
+    "tests/lang/collections/list_prelude_map_reduce.sal",
+    "tests/lang/collections/struct_impl_collection.sal",
     "tests/lang/symbols/sym_colon.sal",
     "tests/lang/symbols/sym_const.sal",
     "tests/lang/symbols/sym_copy.sal",

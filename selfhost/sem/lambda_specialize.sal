@@ -505,7 +505,38 @@ fn lambda_guess_sync_type(name: &String, args: &List[Expr], targs: &String, name
     elsif name.eq("sem_new") == 1
         "Semaphore"
     else
-        lambda_guess_call_type(name, targs, defs)
+        lambda_guess_generic_call(name, args, targs, names, tys, defs)
+
+# A call of a generic fn is its declared result with the type parameters the arguments bind
+# (a callback binds its result, as `lambda_callback_type_binds`): `xs.map x => x * 10` is a
+# `List[Int]`, not `List[U]`. A parameter left unbound makes the type `Unknown`.
+fn lambda_guess_generic_call(name: &String, args: &List[Expr], targs: &String, names: &List[String], tys: &List[String], defs: &List[TFn]) -> String ! alloc
+    fi = lambda_find_fn(defs, name, 0)
+    if fi < 0
+        return lambda_guess_call_type(name, targs, defs)
+    f = defs.get(fi)
+    tps = tg_type_params(&f.tparams)
+    if tps.len() == 0
+        return lambda_guess_call_type(name, targs, defs)
+    vals = List.new[String]()
+    lambda_fill_empty(&mut vals, tps.len())
+    i = 0
+    while i < f.params.len() && i < args.len()
+        if lambda_is_expr(&args.get(i)) == 0
+            tg_bind(&f.params.get(i).ty, &lambda_guess_type(&args.get(i), names, tys, defs), &tps, &mut vals)
+        i = i + 1
+    i = 0
+    while i < f.params.len() && i < args.len()
+        if lambda_is_expr(&args.get(i)) == 1
+            pty = f.params.get(i).ty.clone()
+            ptys = lambda_subst_bound(&lambda_fn_param_types(&pty), &tps, &vals)
+            actual = lambda_guess_callback_ret(&args.get(i), &lambda_callback_params(&args.get(i)), &ptys, defs)
+            tg_bind(&lambda_fn_ret(&pty), &actual, &tps, &mut vals)
+        i = i + 1
+    if lambda_generic_unbound(&tps, &vals) == 1
+        "Unknown"
+    else
+        tg_subst(&f.ret, &tps, &vals)
 
 # `*x` reads through the reference, `&x` / `&mut x` make one, `not` is a Bool.
 fn lambda_guess_unary_type(op: &String, t: &String) -> String ! alloc
@@ -549,9 +580,11 @@ fn lambda_name_type(names: &List[String], tys: &List[String], name: &String, i: 
     else
         lambda_name_type(names, tys, name, i + 1)
 
+# Arithmetic reads through references (`x * 10` with `x: &Int` is an `Int`, as in the
+# bootstrap's inference), so the operands are compared without their `&`.
 fn lambda_guess_bin_type(op: &String, l: &Expr, r: &Expr, names: &List[String], tys: &List[String], defs: &List[TFn]) -> String ! alloc
-    lt = lambda_guess_type(l, names, tys, defs)
-    rt = lambda_guess_type(r, names, tys, defs)
+    lt = lambda_strip_ref(&lambda_guess_type(l, names, tys, defs))
+    rt = lambda_strip_ref(&lambda_guess_type(r, names, tys, defs))
     if op.eq("eq") + op.eq("ne") + op.eq("lt") + op.eq("le") + op.eq("gt") + op.eq("ge") + op.eq("and") + op.eq("or") > 0
         "Bool"
     elsif op.eq("add") == 1 && (lt.eq("String") == 1 || rt.eq("String") == 1)
