@@ -2,6 +2,7 @@
 # A callback is substituted at each call; function values never reach the emitter.
 import "../ast/tast.sal"
 import "../ast/tygeneric.sal"
+import "specialize.sal"
 
 fn specialize_lambdas(tp: &TProgram, errs: &mut List[String]) -> TProgram ! alloc
     specialize_lambdas_with_defs(tp, &tp.fns, 0, errs)
@@ -127,6 +128,8 @@ fn lambda_expand_stmts(owner: &String, src: &List[TStmt], i: Int, defs: &List[TF
                 errs.push("E_TYPE: function types are only allowed on parameters")
             names.push(s.name.dup())
             vals.push(tc_expr(&s.expr))
+            # The binding stays, as `f = x => …` does: it takes an SSA name in the IR.
+            out.push(TStmt(s.kind, s.name.dup(), tc_expr(&s.expr), s.ty.dup(), s.is_let, tc_expr(&s.target), s.frozen, s.stack, s.id))
         else
             out.push(TStmt(s.kind, s.name.dup(), lambda_expand_expr(owner, &s.expr, defs, names, vals, depth, generated, errs), s.ty.dup(), s.is_let, lambda_expand_expr(owner, &s.target, defs, names, vals, depth, generated, errs), s.frozen, s.stack, s.id))
         lambda_expand_stmts(owner, src, i + 1, defs, names, vals, depth, generated, errs, out)
@@ -240,7 +243,9 @@ fn lambda_lift_call(owner: &String, f: &TFn, ci: Int, args: &List[Expr], targs: 
         cb_names.push(cb_name.dup())
         cap_refs = lambda_helper_capture_refs(caps, 0)
         cb_vals.push(XCall(lam_name.dup(), cap_refs, "__lambda_caps", 0))
-        copy_body = lambda_expand_block(&spec_name, &f.body, defs, &cb_names, &cb_vals, 0, generated, errs)
+        # The copy is of the generic fn at `vals`: its body names the type arguments too
+        # (`List.new[T]()` in `List.filter`).
+        copy_body = sp_block(&lambda_expand_block(&spec_name, &f.body, defs, &cb_names, &cb_vals, 0, generated, errs), &tps, &vals, 0, &"", &"")
         copy_params = lambda_subst_params(&lambda_params_without(&f.params, ci), &tps, &vals)
         lambda_append_params(&mut copy_params, caps, 0)
         copy_fx = lambda_merge_fx(&f.fx, &helper.fx)

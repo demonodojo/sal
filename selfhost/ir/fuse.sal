@@ -492,27 +492,51 @@ fn cx_fn_index_go(fns: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
         cx_fn_index_go(fns, name, i + 1, n)
 
 fn maybe_box_any(cx: &mut Cx, pt: &String, arg: &Expr, payload: Int) -> Int ! alloc
-    proto = ty_any_protocol(&ty_deref(pt))
-    if proto.len() == 0
+    vt = any_box_vtable(cx, pt, arg)
+    if vt.len() == 0
         payload
     else
-        at = texpr_type(&cx.env, arg)
-        tname = ty_nominal(&ty_deref(&at))
-        if tname.len() == 0
-            payload
-        elsif type_claims_ctx(&cx.env.structs, &cx.enums, &tname, &proto) == 0
-            payload
-        else
-            pi = proto_find(&cx.protocols, &proto, 0, (&cx.protocols).len())
-            if pi < 0
-                payload
-            else
-                p = (&cx.protocols).get(pi)
-                vtab = str_own(&proto_vtable_global(&tname, &proto))
-                slot = proto_drop_slot(&p)
-                boxd = fresh(cx)
-                _p = ir_push(cx, ir_anybox(boxd, vtab, payload, slot))
-                boxd
+        proto = ty_any_protocol(&ty_deref(pt))
+        p = cx.protocols.get(proto_find(&cx.protocols, &proto, 0, cx.protocols.len()))
+        boxd = fresh(cx)
+        ir_push(cx, ir_anybox(boxd, str_own(&vt), payload, proto_drop_slot(&p)))
+        boxd
+
+# The vtable `arg` is boxed with where `pt` is `any[P]`, or "" when it is not boxed there (the
+# place is not `any[P]`, or the type of `arg` does not claim `P`).
+fn any_box_vtable(cx: &Cx, pt: &String, arg: &Expr) -> String ! alloc
+    proto = ty_any_protocol(&ty_deref(pt))
+    if proto.len() == 0
+        return ""
+    tname = ty_nominal(&ty_deref(&texpr_type(&cx.env, arg)))
+    if tname.len() == 0 || type_claims_ctx(&cx.env.structs, &cx.enums, &tname, &proto) == 0
+        ""
+    elsif proto_find(&cx.protocols, &proto, 0, cx.protocols.len()) < 0
+        ""
+    else
+        proto_vtable_global(&tname, &proto)
+
+# Whether a call of the user fn `name` boxes one of `args` (the boxes come before the call's
+# result in the numbering, as in the bootstrap).
+fn user_args_box(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
+    fi = cx_fn_index(cx, name)
+    if fi < 0
+        return 0
+    ps = cx.fns.get(fi).params
+    found = 0
+    i = 0
+    while i < args.len() && i < ps.len()
+        if any_box_vtable(cx, &ps.get(i).ty, &args.get(i)).len() > 0
+            found = 1
+        i = i + 1
+    found
+
+# An argument lent to the call (`&x`, `&mut x`, or a reference): its box lives for the call only
+# (`expr_is_ref` in src/ir.rs). `texpr_type` erases the `&` of `&x`, so the operator is read here.
+fn arg_is_borrow(cx: &Cx, e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, _) => op.eq("ref") + op.eq("refmut")
+        _ => texpr_type(&cx.env, e).slice(0, 1).eq("&")
 
 # Boxes each argument passed where the callee takes `any[P]`. A borrowed value (`&x` for
 # `&any[P]`) gets a box that lives for the call: its shell goes in `shells`, which
@@ -535,7 +559,7 @@ fn maybe_box_user_go(cx: &mut Cx, params: &List[TParam], args: &List[Expr], arg_
         neu = maybe_box_any(cx, &pt, &args.get(i), old)
         if neu != old
             vec_set(arg_names, i, neu)
-            if texpr_type(&cx.env, &args.get(i)).slice(0, 1).eq("&") == 1
+            if arg_is_borrow(cx, &args.get(i)) == 1
                 _h = vec_push(shells, neu)
         maybe_box_user_go(cx, params, args, arg_names, shells, i + 1, n)
 
@@ -1001,6 +1025,14 @@ fn lower_call_runtime_go(cx: &mut Cx, name: &String, targs: &String, args: &List
         lower_call_runtime_rest(cx, name, targs, args, arg_names)
 
 fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
+    if is_user_fn(cx, name) == 1 && user_args_box(cx, name, args) == 1
+        shells = vec_new()
+        maybe_box_user_args(cx, name, args, arg_names, shells)
+        lower_user_call(cx, name, args, arg_names, fresh(cx), str_own(name), shells)
+    else
+        lower_call_runtime_dest(cx, name, targs, args, arg_names)
+
+fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
     d = fresh(cx)
     fname = str_own(name)
     if str_eq(name, "load") == 1
@@ -1008,7 +1040,7 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
             d
         else
             rname = runtime_name(cx, fname)
-            _p = ir_push(cx, ir_call(d, rname, arg_names, 1))
+            ir_push(cx, ir_call(d, rname, arg_names, 1))
             d
     elsif str_eq(name, "where") == 1
         lower_where_call(cx, args, arg_names, d)
@@ -1025,21 +1057,23 @@ fn lower_call_runtime_rest(cx: &mut Cx, name: &String, targs: &String, args: &Li
     elsif str_eq(name, "struct_clone") == 1
         lower_struct_clone(cx, args, arg_names, d)
     else
-        shells = vec_new()
-        if is_user_fn(cx, &str_from_int(fname)) == 1
-            _b = maybe_box_user_args(cx, name, args, arg_names, shells)
-        rname = runtime_name(cx, fname)
-        if str_eq(name, "print") == 1 && args.len() == 1 && print_arg_is_int(cx, &args.get(0)) == 1
-            rname = (&"sal_print_i64").to_int()
-        shared_cells_call(cx, name, args, arg_names)
-        places = place_args_new(cx, name, args, arg_names)
-        cells = cell_args_new(cx, name, args, arg_names)
-        _p = ir_push(cx, ir_call(d, rname, arg_names, 1))
-        free_any_shells(cx, shells, 0)
-        cell_args_back(cx, &cells)
-        place_args_back(cx, args, &places)
-        _r = register_ret_tensor(cx, d, name)
-        d
+        lower_user_call(cx, name, args, arg_names, d, fname, vec_new())
+
+# The call itself, once its `any` boxes (`shells` holds the lent ones) are made: the shells are
+# released after it.
+fn lower_user_call(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: Int, d: Int, fname: Int, shells: Int) -> Int ! alloc
+    rname = runtime_name(cx, fname)
+    if str_eq(name, "print") == 1 && args.len() == 1 && print_arg_is_int(cx, &args.get(0)) == 1
+        rname = (&"sal_print_i64").to_int()
+    shared_cells_call(cx, name, args, arg_names)
+    places = place_args_new(cx, name, args, arg_names)
+    cells = cell_args_new(cx, name, args, arg_names)
+    ir_push(cx, ir_call(d, rname, arg_names, 1))
+    free_any_shells(cx, shells, 0)
+    cell_args_back(cx, &cells)
+    place_args_back(cx, args, &places)
+    register_ret_tensor(cx, d, name)
+    d
 
 # `print` of anything but a String calls `sal_print_i64` here, where the type is known: the C
 # backend only sees an SSA name and took any non-constant for a String (`print(x)`, `print(-1)`,
@@ -4109,7 +4143,137 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     h2112_3 = seen.clone()
     lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
     struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
+    any_glue_all(tp, &env_tpl.structs, em, &mut out)
     out
+
+# The functions an `any[P]` vtable points at besides the methods (`any_glue_fns` in src/ir.rs),
+# after the struct glue: `sal_any_drop_<T>` releases the boxed value with the glue of `T`, and,
+# for a struct passed in registers, `<T>__<m>__any` hands the boxed struct to `T__m`. The C
+# path writes its own thunks (`emit_one_vtable`); these are the IR the bootstrap prints. The
+# vtables go in the order of the C path: the module's structs, its enums, then the `impl`s of
+# imported types (the bootstrap follows the item order, which mixes structs and enums).
+fn any_glue_all(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], out: &mut List[IrFn]) -> Int ! alloc
+    made = List.new[String]()
+    i = 0
+    while i < tp.structs.len()
+        st = tp.structs.get(i)
+        if st.tparams.len() == 0
+            any_glue_claims(tp, all, enums, &st.name, &st.protocols, &mut made, out)
+        i = i + 1
+    i = 0
+    while i < tp.enums.len()
+        e = tp.enums.get(i)
+        if e.tparams.len() == 0
+            any_glue_claims(tp, all, enums, &e.name, &e.protocols, &mut made, out)
+        i = i + 1
+    i = 0
+    while i < tp.impls.len()
+        imp = tp.impls.get(i)
+        if tg_args(&imp.target).len() == 0 && tt_struct_find(&tp.structs, &imp.target) < 0 && enum_find(&tp.enums, &imp.target, 0, tp.enums.len()) < 0
+            any_glue_claims(tp, all, enums, &imp.target, &imp.protocols, &mut made, out)
+        i = i + 1
+    0
+
+fn any_glue_claims(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], tname: &String, claims: &List[String], made: &mut List[String], out: &mut List[IrFn]) -> Int ! alloc
+    j = 0
+    while j < claims.len()
+        # A generic protocol is claimed with its arguments (`Getter[Int]`): the vtable is `Getter`'s.
+        pi = proto_find(&tp.protocols, &ty_base(&claims.get(j)), 0, tp.protocols.len())
+        if pi >= 0
+            p = tp.protocols.get(pi)
+            if any_dispatchable(&p) == 1
+                any_glue_one(all, enums, tname, &p, made, out)
+        j = j + 1
+    0
+
+# A protocol whose dynamic methods take no `fn(…)` parameter (`dispatchable_protocol` in src/ir.rs).
+fn any_dispatchable(p: &TProtocol) -> Int ! alloc
+    ok = 1
+    i = 0
+    while i < p.methods.len()
+        m = p.methods.get(i)
+        if m.tparams.len() == 0 && m.is_static == 0
+            k = 0
+            while k < m.params.len()
+                ty = ts_trim(&m.params.get(k).ty)
+                if ty.slice(0, 3).eq("fn(") == 1 || ty.slice(0, 3).eq("fn ") == 1
+                    ok = 0
+                k = k + 1
+        i = i + 1
+    ok
+
+fn any_glue_one(all: &List[TStruct], enums: &List[TEnum], tname: &String, p: &TProtocol, made: &mut List[String], out: &mut List[IrFn]) -> Int ! alloc
+    if any_agg_struct(all, tname, 0) == 1
+        i = 0
+        while i < p.methods.len()
+            m = p.methods.get(i)
+            entry = tname + "__" + m.name
+            thunk = entry + "__any"
+            if m.tparams.len() == 0 && m.is_static == 0 && fn_names_has(made, &thunk) == 0
+                made.push(thunk.clone())
+                args = List.new[String]()
+                k = 0
+                while k < m.params.len() + 1
+                    args.push("a" + k.to_str())
+                    k = k + 1
+                body = List.new[Inst]()
+                body.push(ir_call_s(&"r", &entry, &args, 1))
+                body.push(ir_ret((&"r").to_int()))
+                out.push(IrFn(thunk, List.new[String](), body, List.new[Region](), List.new[Lit]()))
+            i = i + 1
+    drop = "sal_any_drop_" + tname
+    if fn_names_has(made, &drop) == 0
+        made.push(drop.clone())
+        insts = List.new[Inst]()
+        release = any_release_fn(all, enums, tname)
+        if release.len() > 0
+            vs = List.new[String]()
+            vs.push("v")
+            insts.push(ir_call_s(&"", &release, &vs, 0))
+        insts.push(ir_ci((&"r").to_int(), 0))
+        insts.push(ir_ret((&"r").to_int()))
+        out.push(IrFn(drop, List.new[String](), insts, List.new[Region](), List.new[Lit]()))
+    0
+
+# What `sal_any_drop_<T>` calls on the payload: the struct's glue, the block of a struct of
+# several fields without glue, the enum value, or nothing.
+fn any_release_fn(all: &List[TStruct], enums: &List[TEnum], tname: &String) -> String ! alloc
+    si = tt_struct_find(all, tname)
+    if si >= 0
+        sd = all.get(si)
+        if struct_frees_t(&sd, all, enums) == 1
+            "drop." + tname
+        elsif sd.fields.len() == 1
+            ""
+        else
+            "sal_struct_free_box"
+    elsif enum_find(enums, tname, 0, enums.len()) >= 0
+        "sal_enum_free"
+    else
+        ""
+
+# A struct passed in registers (`agg_struct` in src/scalarize.rs): no type parameters, not kept
+# as a heap block (`stays`), and two or more fields with neither a tensor nor a struct that stays
+# a block; a single field is looked through.
+fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
+    si = tt_struct_find(all, name)
+    if depth > 16 || si < 0
+        return 0
+    sd = all.get(si)
+    if sd.tparams.len() > 0 || sd.stays == 1 || sd.fields.len() == 0
+        0
+    elsif sd.fields.len() == 1
+        any_agg_struct(all, &ts_trim(&sd.fields.get(0).ty), depth + 1)
+    else
+        ok = 1
+        i = 0
+        while i < sd.fields.len()
+            fty = ts_trim(&sd.fields.get(i).ty)
+            fi = tt_struct_find(all, &fty)
+            if fty.contains("Tensor") || (fi >= 0 && all.get(fi).stays == 1)
+                ok = 0
+            i = i + 1
+        ok
 
 # Per-type glue (`struct_glue_fns` in src/ir.rs): one `drop.<Struct>` per non-generic struct of
 # this module with a `String` or `List` field, after the user fns, in name order. It releases those fields
