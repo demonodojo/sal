@@ -61,14 +61,15 @@ fn dep_index(ds: &DepSet, name: &String, i: Int) -> Int ! alloc
         dep_index(ds, name, i + 1)
 
 # A use of `name` in file `w` at byte offset `xp` (0 when the use has no position): one warning line
-# in `out` (a vector of string handles).
-fn dep_hit(ds: &DepSet, w: &Where, out: Int, name: &String, xp: Int) -> Int ! alloc
+# in `out`.
+fn dep_hit(ds: &DepSet, w: &Where, out: &mut List[String], name: &String, xp: Int) -> Int ! alloc
     i = dep_index(ds, name, 0)
     if i < 0
         0
     else
         line = "warning[W_DEPRECATED]: `" + name + "` is deprecated: " + list_get(&ds.msgs, i) + " (" + where_text(w, xp) + ")"
-        vec_push(out, str_as_int(&line))
+        out.push(line)
+        0
 
 # `path:line:column` of offset `xp` in the file, or the path alone when there is no position.
 fn where_text(w: &Where, xp: Int) -> String ! alloc
@@ -111,14 +112,12 @@ fn qdyn_count(pre: &String, lo: Int, hi: Int, acc: Int) -> Int ! alloc
         qdyn_count(pre, lo + 1, hi, acc)
 
 # The cursor over the byte offsets of one item's types (`TFn.tyat`).
-# `offs` stays an Int vec so drop glue does not free the offset slots.
 struct TyCur
     i: Int
-    offs: Int
+    offs: List[Int]
 
 static TyCur.new(at: &String) -> TyCur ! alloc
-    offs = vec_new()
-    tc = TyCur(0, offs)
+    tc = TyCur(0, List.new[Int]())
     _b = TyCur.scan(at, 0, str_len(at), 0, &mut tc)
     tc
 
@@ -127,7 +126,7 @@ static TyCur.scan(at: &String, i: Int, n: Int, acc: Int, tc: &mut TyCur) -> Int 
     if i >= n
         0
     elsif str_char(at, i) == 44
-        vec_push(tc.offs, acc)
+        tc.offs.push(acc)
         TyCur.scan(at, i + 1, n, 0, tc)
     else
         TyCur.scan(at, i + 1, n, acc * 10 + str_char(at, i) - 48, tc)
@@ -135,22 +134,17 @@ static TyCur.scan(at: &String, i: Int, n: Int, acc: Int, tc: &mut TyCur) -> Int 
 method TyCur.take(&mut self) -> Int ! alloc
     k = self.i
     self.i = k + 1
-    if k < vec_len(self.offs)
-        vec_get(self.offs, k)
+    if k < self.offs.len()
+        self.offs.get(k)
     else
         0
 
-method TyCur.free(&mut self) -> Int ! alloc
-    vec_free(self.offs)
-    self.offs = vec_new()
-    0
-
 # Every identifier of a type text is a use of its name; the qualifier before a `.` is not (its name
 # after the dot is). Each name takes the next recorded offset.
-fn dep_type_text(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, ty: &String) -> Int ! alloc
+fn dep_type_text(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, ty: &String) -> Int ! alloc
     dep_type_go(ds, w, out, tc, ty, 0, str_len(ty))
 
-fn dep_type_go(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, ty: &String, i: Int, n: Int) -> Int ! alloc
+fn dep_type_go(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, ty: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     elsif ident_char(str_char(ty, i), 1) == 0
@@ -195,26 +189,25 @@ fn ident_end(ty: &String, i: Int, n: Int) -> Int ! alloc
     else
         i
 
-fn dep_fn(ds: &DepSet, w: &Where, out: Int, f: &TFn) -> Int ! alloc
+fn dep_fn(ds: &DepSet, w: &Where, out: &mut List[String], f: &TFn) -> Int ! alloc
     tc = TyCur.new(&f.tyat)
     _a = dep_params(ds, w, out, &mut tc, &f.params, 0, list_len(&f.params))
     _b = dep_type_text(ds, w, out, &mut tc, &f.ret)
-    _c = dep_block(ds, w, out, &mut tc, &f.body)
-    tc.free()
+    dep_block(ds, w, out, &mut tc, &f.body)
 
-fn dep_params(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, ps: &List[TParam], i: Int, n: Int) -> Int ! alloc
+fn dep_params(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, ps: &List[TParam], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_type_text(ds, w, out, tc, &list_get(ps, i).ty)
         dep_params(ds, w, out, tc, ps, i + 1, n)
 
-fn dep_block(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, b: &TBlock) -> Int ! alloc
+fn dep_block(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, b: &TBlock) -> Int ! alloc
     _a = dep_stmts(ds, w, out, tc, &b.stmts, 0, list_len(&b.stmts))
     dep_expr(ds, w, out, tc, &b.tail)
 
 # A `let` reads its type, then its value; an assignment reads its target, then its value.
-fn dep_stmts(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[TStmt], i: Int, n: Int) -> Int ! alloc
+fn dep_stmts(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, xs: &List[TStmt], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -224,21 +217,21 @@ fn dep_stmts(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[TStmt],
         _c = dep_expr(ds, w, out, tc, &st.expr)
         dep_stmts(ds, w, out, tc, xs, i + 1, n)
 
-fn dep_args(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[Expr], i: Int, n: Int) -> Int ! alloc
+fn dep_args(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, xs: &List[Expr], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_expr(ds, w, out, tc, &list_get(xs, i))
         dep_args(ds, w, out, tc, xs, i + 1, n)
 
-fn dep_arms(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[TArm], i: Int, n: Int) -> Int ! alloc
+fn dep_arms(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, xs: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_expr(ds, w, out, tc, &list_get(xs, i).body)
         dep_arms(ds, w, out, tc, xs, i + 1, n)
 
-fn dep_elsifs(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+fn dep_elsifs(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, xs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -247,7 +240,7 @@ fn dep_elsifs(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, xs: &List[TElsif
         _b = dep_block(ds, w, out, tc, &a.body)
         dep_elsifs(ds, w, out, tc, xs, i + 1, n)
 
-fn dep_expr(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, e: &Expr) -> Int ! alloc
+fn dep_expr(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => dep_call(ds, w, out, tc, &name, &args, &targs, xp)
         XBin(op, l, r) => dep_pair(ds, w, out, tc, &l, &r)
@@ -264,78 +257,76 @@ fn dep_expr(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, e: &Expr) -> Int !
         _ => 0
 
 # The callee's name is a use at the call's position; its type arguments come before its arguments.
-fn dep_call(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, name: &String, args: &List[Expr], targs: &String, xp: Int) -> Int ! alloc
+fn dep_call(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, name: &String, args: &List[Expr], targs: &String, xp: Int) -> Int ! alloc
     _h = dep_hit(ds, w, out, name, xp)
     _t = dep_type_text(ds, w, out, tc, targs)
     dep_args(ds, w, out, tc, args, 0, list_len(args))
 
-fn dep_pair(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, l: &Expr, r: &Expr) -> Int ! alloc
+fn dep_pair(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, l: &Expr, r: &Expr) -> Int ! alloc
     _a = dep_expr(ds, w, out, tc, l)
     dep_expr(ds, w, out, tc, r)
 
 # `if` reads its condition, its then-block, the elsif arms, then the else-block.
-fn dep_if(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, c: &Expr, t: &TBlock, el: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
+fn dep_if(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, c: &Expr, t: &TBlock, el: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
     _a = dep_expr(ds, w, out, tc, c)
     _b = dep_block(ds, w, out, tc, t)
     _c = dep_elsifs(ds, w, out, tc, elsifs, 0, list_len(elsifs))
     dep_block(ds, w, out, tc, el)
 
-fn dep_while(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, c: &Expr, body: &TBlock) -> Int ! alloc
+fn dep_while(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, c: &Expr, body: &TBlock) -> Int ! alloc
     _a = dep_expr(ds, w, out, tc, c)
     dep_block(ds, w, out, tc, body)
 
-fn dep_match(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
+fn dep_match(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
     _a = dep_expr(ds, w, out, tc, scrut)
     dep_arms(ds, w, out, tc, arms, 0, list_len(arms))
 
 # Warnings of one program; each is appended to `out`. Every item reads its own recorded offsets.
-fn dep_program(ds: &DepSet, w: &Where, out: Int, tp: &TProgram) -> Int ! alloc
+fn dep_program(ds: &DepSet, w: &Where, out: &mut List[String], tp: &TProgram) -> Int ! alloc
     _a = dep_fns(ds, w, out, &tp.fns, 0, list_len(&tp.fns))
     _b = dep_fields(ds, w, out, &tp.structs, 0, list_len(&tp.structs))
     dep_variants(ds, w, out, &tp.enums, 0, list_len(&tp.enums))
 
-fn dep_fns(ds: &DepSet, w: &Where, out: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+fn dep_fns(ds: &DepSet, w: &Where, out: &mut List[String], fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_fn(ds, w, out, &list_get(fns, i))
         dep_fns(ds, w, out, fns, i + 1, n)
 
-fn dep_fields(ds: &DepSet, w: &Where, out: Int, sts: &List[TStruct], i: Int, n: Int) -> Int ! alloc
+fn dep_fields(ds: &DepSet, w: &Where, out: &mut List[String], sts: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         st = list_get(sts, i)
         tc = TyCur.new(&st.tyat)
         _a = dep_field_list(ds, w, out, &mut tc, &st.fields, 0, list_len(&st.fields))
-        tc.free()
         dep_fields(ds, w, out, sts, i + 1, n)
 
-fn dep_field_list(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, fs: &List[TField], i: Int, n: Int) -> Int ! alloc
+fn dep_field_list(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, fs: &List[TField], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_type_text(ds, w, out, tc, &list_get(fs, i).ty)
         dep_field_list(ds, w, out, tc, fs, i + 1, n)
 
-fn dep_variants(ds: &DepSet, w: &Where, out: Int, es: &List[TEnum], i: Int, n: Int) -> Int ! alloc
+fn dep_variants(ds: &DepSet, w: &Where, out: &mut List[String], es: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         e = list_get(es, i)
         tc = TyCur.new(&e.tyat)
         _a = dep_variant_list(ds, w, out, &mut tc, &e.variants, 0, list_len(&e.variants))
-        tc.free()
         dep_variants(ds, w, out, es, i + 1, n)
 
-fn dep_variant_list(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, vs: &List[TVariant], i: Int, n: Int) -> Int ! alloc
+fn dep_variant_list(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, vs: &List[TVariant], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _a = dep_type_list(ds, w, out, tc, &list_get(vs, i).fields, 0, list_len(&list_get(vs, i).fields))
         dep_variant_list(ds, w, out, tc, vs, i + 1, n)
 
-fn dep_type_list(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, tys: &List[String], i: Int, n: Int) -> Int ! alloc
+fn dep_type_list(ds: &DepSet, w: &Where, out: &mut List[String], tc: &mut TyCur, tys: &List[String], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -346,9 +337,9 @@ fn dep_type_list(ds: &DepSet, w: &Where, out: Int, tc: &mut TyCur, tys: &List[St
 fn dep_warnings_graph(order: &Graph) -> Int ! io, alloc
     ds = DepSet(list_new[String](), list_new[String]())
     _c = dep_collect_all(order, 0, list_len(&order.progs), &mut ds)
-    out = vec_new()
-    _d = dep_scan_all(order, 0, list_len(&order.progs), &ds, out)
-    dep_print(out, 0, vec_len(out))
+    out = List.new[String]()
+    _d = dep_scan_all(order, 0, list_len(&order.progs), &ds, &mut out)
+    dep_print(&out)
 
 fn dep_collect_all(order: &Graph, i: Int, n: Int, ds: &mut DepSet) -> Int ! alloc
     if i >= n
@@ -357,7 +348,7 @@ fn dep_collect_all(order: &Graph, i: Int, n: Int, ds: &mut DepSet) -> Int ! allo
         _a = dep_collect(&list_get(&order.progs, i), ds)
         dep_collect_all(order, i + 1, n, ds)
 
-fn dep_scan_all(order: &Graph, i: Int, n: Int, ds: &DepSet, out: Int) -> Int ! io, alloc
+fn dep_scan_all(order: &Graph, i: Int, n: Int, ds: &DepSet, out: &mut List[String]) -> Int ! io, alloc
     if i >= n
         0
     else
@@ -366,18 +357,18 @@ fn dep_scan_all(order: &Graph, i: Int, n: Int, ds: &DepSet, out: Int) -> Int ! i
         _a = dep_program(ds, &Where(path, pre), out, &list_get(&order.progs, i))
         dep_scan_all(order, i + 1, n, ds, out)
 
-fn dep_print(out: Int, i: Int, n: Int) -> Int ! io, alloc
-    if i >= n
-        0
-    else
-        _e = eprint_str(str_from_int(vec_get(out, i)) + "\n")
-        dep_print(out, i + 1, n)
+fn dep_print(out: &List[String]) -> Int ! io, alloc
+    i = 0
+    while i < out.len()
+        eprint_str(out.get(i) + "\n")
+        i = i + 1
+    0
 
 # The warnings of one file that compiles without imports; `label` names it and `pre` is its
 # preprocessed text.
 fn dep_warnings_single(label: String, pre: String, tp: &TProgram) -> Int ! io, alloc
     ds = DepSet(list_new[String](), list_new[String]())
     _c = dep_collect(tp, &mut ds)
-    out = vec_new()
-    _d = dep_program(&ds, &Where(label, pre), out, tp)
-    dep_print(out, 0, vec_len(out))
+    out = List.new[String]()
+    _d = dep_program(&ds, &Where(label, pre), &mut out, tp)
+    dep_print(&out)
