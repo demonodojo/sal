@@ -131,14 +131,32 @@ fn chain(parts: Vec<StringPart>, sp: Span) -> Expr {
     acc.expect("non-empty parts")
 }
 
-/// `Option` and `Result` are part of the language: a program that uses them
-/// without declaring them gets the standard definitions appended (at the end,
-/// so spans of the user's code do not move).
-///
-/// `Result` is not injected when the file imports `result.sal` / `result`
-/// (selfhost owns the enum there; a second copy is `E_TYPE`). Neither is injected when the
-/// file imports the prelude, which defines both: a second `Option` would clash with it and
-/// rename the prelude's (SPEC «Módulos»).
+/// `e` is the type table's `Option[T]` (`None`, `Some(T)`) or `Result[T, E]` (`Ok(T)`, `Err(E)`),
+/// whether `with_prelude_enums` injected it or a module (the prelude) wrote it out. Every copy
+/// in a module graph is the same type (SPEC «Módulos»): they neither clash nor get renamed.
+pub fn is_table_enum(e: &EnumDef) -> bool {
+    let param = |t: &Type, p: &str| matches!(t, Type::Named { name, args, .. } if name == p && args.is_empty());
+    let shape: &[(&str, Option<&str>)] = match (e.name.as_str(), e.type_params.as_slice()) {
+        ("Option", [t]) if t == "T" => &[("None", None), ("Some", Some("T"))],
+        ("Result", [t, x]) if t == "T" && x == "E" => &[("Ok", Some("T")), ("Err", Some("E"))],
+        _ => return false,
+    };
+    e.protocols.is_empty()
+        && e.variants.len() == shape.len()
+        && e.variants.iter().zip(shape).all(|(v, (name, field))| {
+            v.name == *name
+                && match field {
+                    None => v.fields.is_empty(),
+                    Some(p) => v.fields.len() == 1 && param(&v.fields[0], p),
+                }
+        })
+}
+
+/// `Option` and `Result` are part of the language: a file without any `import` that uses them
+/// without declaring them gets the type table's definitions appended (at the end, so spans
+/// of the user's code do not move). A file with an `import` gets nothing: they reach it from
+/// the prelude or through what it imports (SPEC «Módulos»). Only code counts: `Result[` or
+/// `enum Result` inside a comment or a string neither injects nor holds back the enum.
 pub fn with_prelude_enums(src: &str) -> std::borrow::Cow<'_, str> {
     // A file with an `import` gets `Option` and `Result` from the prelude, directly or through
     // what it imports: a second `Option` in the graph would rename the prelude's, and its
@@ -146,13 +164,18 @@ pub fn with_prelude_enums(src: &str) -> std::borrow::Cow<'_, str> {
     if src.starts_with("import ") || src.contains("\nimport ") {
         return std::borrow::Cow::Borrowed(src);
     }
+    let code = code_only(src);
     let mut extra = String::new();
     for (name, def) in [
         ("Result", "\nenum Result[T, E]\n    Ok(T)\n    Err(E)\n"),
         ("Option", "\nenum Option[T]\n    None\n    Some(T)\n"),
     ] {
-        let uses = src.contains(&format!("{name}["));
-        let declares = src.contains(&format!("enum {name}"));
+        let uses = has_word_then(&code, name, |rest| rest.starts_with('['));
+        let declares = has_word_then(&code, "enum", |rest| {
+            let rest = rest.trim_start_matches(' ');
+            rest.strip_prefix(name)
+                .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        });
         if uses && !declares {
             extra.push_str(def);
         }
@@ -165,4 +188,52 @@ pub fn with_prelude_enums(src: &str) -> std::borrow::Cow<'_, str> {
         out.push_str(&extra);
         std::borrow::Cow::Owned(out)
     }
+}
+
+/// `src` with every comment and string literal blanked to spaces (newlines kept), as the lexer
+/// reads them: `#` to the end of the line, and `"…"` with `\` escaping the next byte.
+fn code_only(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'"' => {
+                out[i] = b' ';
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
+                    let step = if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' { 2 } else { 1 };
+                    for k in i..i + step {
+                        out[k] = b' ';
+                    }
+                    i += step;
+                }
+                if i < bytes.len() && bytes[i] == b'"' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    // Only ASCII bytes were replaced, by ASCII: still UTF-8.
+    String::from_utf8(out).expect("utf-8")
+}
+
+/// `code` holds `word` as a whole word (no identifier byte right before or after it) followed
+/// by text that `then` accepts.
+fn has_word_then(code: &str, word: &str, then: impl Fn(&str) -> bool) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    code.match_indices(word).any(|(at, _)| {
+        let rest = &code[at + word.len()..];
+        let before_ok = at == 0 || !ident(code.as_bytes()[at - 1]);
+        let after_ok = !rest.bytes().next().is_some_and(ident);
+        before_ok && after_ok && then(rest)
+    })
 }

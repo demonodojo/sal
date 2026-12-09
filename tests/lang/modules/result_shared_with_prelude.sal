@@ -1,0 +1,9 @@
+# exit: 2
+# The prelude's `Result` and the one a leaf module receives from the type table are the same type.
+import "../../../std/prelude.sal"
+import "mods/res_parse.sal"
+
+fn main() -> Int
+    match parse_len(&"ab")
+        Ok(n) => n
+        Err(e) => 0

@@ -1,7 +1,6 @@
 # Compile/emit error path. Oleada G: typed Ok/Err with a String message on Err
 # (no `str_as_int` on the error). A flat `struct Res` crosses modules; the language
-# `enum Result[T, E]` does not unify when imported (each module gets its own
-# `Mod__Result` identity → `E_TYPE`). Prelude `Result` stays for user programs.
+# `Result` could replace it now that every copy of the type table's is one type.
 struct Res
     tag: Int
     val: Int

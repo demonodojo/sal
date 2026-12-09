@@ -69,6 +69,25 @@ struct TEnum
     # Byte offsets of the identifiers of its variant field types, in order (see `TFn.tyat`).
     tyat: String
 
+# 1 when this is the type table's `Option[T]` (`None`, `Some(T)`) or `Result[T, E]` (`Ok(T)`,
+# `Err(E)`), injected or written out (the prelude): every copy in a module graph is the same
+# type, so two of them are no clash (`is_table_enum` in src/interp.rs).
+method TEnum.is_table(&self) -> Int ! alloc
+    if self.protocols.len() != 0 || self.variants.len() != 2
+        0
+    elsif self.name.eq("Option") == 1 && self.tparams.len() == 1
+        if self.tparams.get(0).eq("T") == 1 && variant_is(&self.variants.get(0), &"None", &"") == 1 && variant_is(&self.variants.get(1), &"Some", &"T") == 1
+            1
+        else
+            0
+    elsif self.name.eq("Result") == 1 && self.tparams.len() == 2
+        if self.tparams.get(0).eq("T") == 1 && self.tparams.get(1).eq("E") == 1 && variant_is(&self.variants.get(0), &"Ok", &"T") == 1 && variant_is(&self.variants.get(1), &"Err", &"E") == 1
+            1
+        else
+            0
+    else
+        0
+
 # A pattern: kind 0 `_`, 1 binding `name`, 2 integer `ival`, 3 variant, 4 string `"…"`, 5 regex `r"…"` (text in `name`).
 struct TPat
     kind: Int
@@ -408,3 +427,29 @@ fn tv_block(b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
     tv_stmts(&b.stmts, 0, b.stmts.len(), &mut out)
     TBlock(out, tv_expr(&b.tail))
+
+# 1 when `v` is named `name` and holds no field (`field` empty) or just the type `field`.
+fn variant_is(v: &TVariant, name: &String, field: &String) -> Int ! alloc
+    if v.name.eq(name) == 0
+        0
+    elsif field.len() == 0
+        if v.fields.len() == 0
+            1
+        else
+            0
+    elsif v.fields.len() == 1
+        text_is_word(&v.fields.get(0), field)
+    else
+        0
+
+# 1 when `text` is `word` with only spaces around it (the parser keeps a type's text with the
+# space that followed it: `Ok(T)` holds `"T "`).
+fn text_is_word(text: &String, word: &String) -> Int ! alloc
+    from = text.skip(0, 1, 0)
+    past = from + word.len()
+    if past > text.len()
+        0
+    elsif text.slice(from, past).eq(word) == 1 && text.skip(past, 1, 0) == text.len()
+        1
+    else
+        0

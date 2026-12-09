@@ -1,0 +1,7 @@
+# A `Result` that is not the type table's: its variants differ.
+enum Result[T, E]
+    Good(T)
+    Bad(E)
+
+fn other() -> Result[Int, String]
+    Good(1)

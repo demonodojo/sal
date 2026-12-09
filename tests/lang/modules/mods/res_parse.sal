@@ -1,0 +1,6 @@
+# A leaf module: `Result` comes from the type table.
+fn parse_len(s: &String) -> Result[Int, String]
+    if s.len() > 0
+        Ok(s.len())
+    else
+        Err("empty")

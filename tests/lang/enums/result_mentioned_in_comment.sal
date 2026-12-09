@@ -1,0 +1,12 @@
+# exit: 4
+# The language `enum Result[T, E]` is injected even though this comment names it: only code counts.
+fn half(n: Int) -> Result[Int, String]
+    if n % 2 == 0
+        Ok(n / 2)
+    else
+        Err("odd: enum Result")
+
+fn main() -> Int
+    match half(8)
+        Ok(v) => v
+        Err(e) => 0

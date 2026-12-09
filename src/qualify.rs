@@ -63,8 +63,14 @@ fn needs_qualify(graph: &ModuleGraph) -> bool {
 
 fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
     let mut counts: HashMap<String, u32> = HashMap::new();
+    // The type table's `Option`/`Result` are one type however many modules carry a copy.
+    let mut table_counted: HashSet<String> = HashSet::new();
     for module in &graph.order {
+        let table = table_enum_names(&module.program);
         for name in export_item_names(&module.program) {
+            if table.contains(&name) && !table_counted.insert(name.clone()) {
+                continue;
+            }
             *counts.entry(name).or_default() += 1;
         }
     }
@@ -89,9 +95,13 @@ fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
 
 fn compute_clashing_variant_names(graph: &ModuleGraph) -> HashSet<String> {
     let mut counts: HashMap<String, u32> = HashMap::new();
+    let mut table_counted: HashSet<String> = HashSet::new();
     for module in &graph.order {
         for item in &module.program.items {
             if let Item::Enum(e) = item {
+                if crate::interp::is_table_enum(e) && !table_counted.insert(e.name.clone()) {
+                    continue;
+                }
                 for v in &e.variants {
                     *counts.entry(v.name.clone()).or_default() += 1;
                 }
@@ -102,6 +112,17 @@ fn compute_clashing_variant_names(graph: &ModuleGraph) -> HashSet<String> {
         .into_iter()
         .filter(|(_, c)| *c > 1)
         .map(|(n, _)| n)
+        .collect()
+}
+
+/// The enums of `prog` that are the type table's `Option`/`Result` (`interp::is_table_enum`).
+fn table_enum_names(prog: &Program) -> HashSet<String> {
+    prog.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enum(e) if crate::interp::is_table_enum(e) => Some(e.name.clone()),
+            _ => None,
+        })
         .collect()
 }
 
@@ -125,6 +146,7 @@ fn check_flat_import_export_clashes(
     graph: &ModuleGraph,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut seen: HashMap<String, Span> = HashMap::new();
+    let mut seen_table: HashSet<String> = HashSet::new();
     for item in &module.program.items {
         let Item::Import(imp) = item else {
             continue;
@@ -147,7 +169,19 @@ fn check_flat_import_export_clashes(
         else {
             continue;
         };
+        let table = table_enum_names(&dep.program);
         for name in export_item_names(&dep.program) {
+            if table.contains(&name) {
+                if !seen_table.insert(name.clone()) {
+                    continue;
+                }
+            } else if seen_table.contains(&name) {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("name `{name}` defined in more than one imported module"),
+                    imp.span,
+                )]);
+            }
             if let Some(_prev) = seen.get(&name) {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EType,

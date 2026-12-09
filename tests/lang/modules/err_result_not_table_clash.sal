@@ -1,0 +1,7 @@
+# error: E_TYPE
+# A `Result` with other variants is not the type table's: importing it beside one is a clash.
+import "mods/res_other.sal"
+import "mods/res_unwrap.sal"
+
+fn main() -> Int
+    1

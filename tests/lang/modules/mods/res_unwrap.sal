@@ -1,0 +1,5 @@
+# Another leaf module with its own copy of the type table's `Result`.
+fn unwrap_or(r: Result[Int, String], d: Int) -> Int
+    match r
+        Ok(n) => n
+        Err(e) => d

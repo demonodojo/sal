@@ -448,6 +448,12 @@ fn merge_exports(
         into.structs.insert(name.clone(), s.clone());
     }
     for (name, e) in &from.enums {
+        // The type table's `Option`/`Result`: every copy is the same type.
+        if crate::interp::is_table_enum(e)
+            && into.enums.get(name).is_some_and(crate::interp::is_table_enum)
+        {
+            continue;
+        }
         if into.structs.contains_key(name)
             || into.enums.contains_key(name)
             || into.fns.contains_key(name)

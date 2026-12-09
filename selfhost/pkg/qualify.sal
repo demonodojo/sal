@@ -877,6 +877,14 @@ fn check_flat_dep_exports(tp: &TProgram, seen: &mut List[String]) -> Int ! alloc
     while i < tp.consts.len() && ok == 1
         ok = flat_seen_add(seen, &tp.consts.get(i).name)
         i = i + 1
+    i = 0
+    while i < tp.enums.len() && ok == 1
+        e = tp.enums.get(i)
+        ok = if e.is_table() == 1
+            flat_table_add(seen, &e.name)
+        else
+            flat_seen_add(seen, &e.name)
+        i = i + 1
     ok
 
 fn flat_seen_add(seen: &mut List[String], name: &String) -> Int ! alloc
@@ -884,6 +892,19 @@ fn flat_seen_add(seen: &mut List[String], name: &String) -> Int ! alloc
         0
     else
         seen.push(name.dup())
+        1
+
+# The type table's `Option`/`Result` (`TEnum.is_table`): another copy of it is no clash, but any
+# other item of that name is. `seen` marks it with `table:`, which no identifier can spell.
+fn flat_table_add(seen: &mut List[String], name: &String) -> Int ! alloc
+    mark = "table:" + name
+    if list_has_str(seen, &mark) == 1
+        1
+    elsif list_has_str(seen, name) == 1
+        0
+    else
+        seen.push(name.dup())
+        seen.push(mark)
         1
 
 # Names defined in more than one module, judged before anything is renamed.

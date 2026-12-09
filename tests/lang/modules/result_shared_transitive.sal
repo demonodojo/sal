@@ -1,0 +1,8 @@
+# exit: 3
+# `res_wrap` hands on the `Result` of `res_parse`; `res_unwrap` has its own copy. All three are the
+# type table's `Result`, so the importer's own signatures still name it.
+import "mods/res_wrap.sal"
+import "mods/res_unwrap.sal"
+
+fn main() -> Int
+    unwrap_or(wrap(&"xyz"), 9)

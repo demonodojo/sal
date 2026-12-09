@@ -942,21 +942,19 @@ fn preprocess(src: &String) -> String ! alloc
     acc = ""
     with_prelude_enums(preprocess_go(&full, 0, n, acc, 0))
 
-# `Option` / `Result` are part of the language: append the standard enums when
-# a program uses them without declaring them. Skip `Result` when `result.sal`
-# is imported (that module owns the enum; a second copy is `E_TYPE`), and both
-# when the prelude is imported: it defines them, and a second `Option` would
-# rename the prelude's (SPEC «Módulos»).
+# `Option` / `Result` are part of the language: a file without any `import` that uses them
+# without declaring them gets the type table's definitions appended. A file with an `import`
+# gets nothing: they reach it from the prelude or through what it imports (SPEC «Módulos»).
+# Only code counts: `Result[` or `enum Result` in a comment or a string neither injects nor
+# holds back the enum (`with_prelude_enums` in src/interp.rs).
 fn with_prelude_enums(src: String) -> String ! alloc
-    # A file with an `import` gets `Option` and `Result` from the prelude, directly or through
-    # what it imports (`with_prelude_enums` in src/interp.rs).
     if src.slice(0, 7).eq("import ") == 1 || src.contains("\nimport ") == 1
         return src
-    r = if src.contains("Result[") == 1 && src.contains("enum Result") == 0
+    r = if code_has_word(&src, &"Result", &"") == 1 && code_has_word(&src, &"enum", &"Result") == 0
         "\nenum Result[T, E]\n    Ok(T)\n    Err(E)\n"
     else
         ""
-    o = if src.contains("Option[") == 1 && src.contains("enum Option") == 0
+    o = if code_has_word(&src, &"Option", &"") == 1 && code_has_word(&src, &"enum", &"Option") == 0
         "\nenum Option[T]\n    None\n    Some(T)\n"
     else
         ""
@@ -964,6 +962,48 @@ fn with_prelude_enums(src: String) -> String ! alloc
         src
     else
         src + "\n" + r + o
+
+# 1 when the code of `src`, outside comments (`#` to the end of the line) and string literals,
+# holds `word` as a whole word followed by `[` (`name` empty) or by spaces and the whole word
+# `name` (`code_only` and `has_word_then` in src/interp.rs).
+fn code_has_word(src: &String, word: &String, name: &String) -> Int ! alloc
+    n = src.len()
+    i = 0
+    found = 0
+    while i < n && found == 0
+        c = src.char(i)
+        if c == 35
+            i = src.skip(i, 4, 0)
+        elsif c == 34
+            i = src.skip(i + 1, 7, 0) + 1
+        else
+            if whole_word_at(src, i, n, word) == 1 && word_then(src, i + word.len(), n, name) == 1
+                found = 1
+            i = i + 1
+    found
+
+# 1 when `word` starts at `i` with no identifier character right before or after it.
+fn whole_word_at(src: &String, i: Int, n: Int, word: &String) -> Int ! alloc
+    e = i + word.len()
+    if e > n || src.slice(i, e).eq(word) == 0
+        0
+    elsif i > 0 && is_ident_char(src.char(i - 1)) == 1
+        0
+    elsif e < n && is_ident_char(src.char(e)) == 1
+        0
+    else
+        1
+
+# What follows a word at `i`: `[` when `name` is empty, else spaces and the whole word `name`.
+fn word_then(src: &String, i: Int, n: Int, name: &String) -> Int ! alloc
+    if name.len() == 0
+        if i < n && src.char(i) == 91
+            1
+        else
+            0
+    else
+        j = src.skip(i, 1, 0)
+        whole_word_at(src, j, n, name)
 
 fn find_char(s: &String, ch: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n

@@ -1,0 +1,8 @@
+# exit: 12
+# Two leaf modules each receive the type table's `Result`: it is one type, so a value made by
+# one is matched by the other, and importing both is no clash (SPEC «Módulos»).
+import "mods/res_parse.sal"
+import "mods/res_unwrap.sal"
+
+fn main() -> Int
+    unwrap_or(parse_len(&"abcde"), 7) + unwrap_or(parse_len(&""), 7)

@@ -1,0 +1,4 @@
+import "res_parse.sal"
+
+fn wrap(s: &String) -> Result[Int, String]
+    parse_len(s)
