@@ -1,0 +1,47 @@
+# exit: 3
+# A `List.new[String]()` stored straight into a field is owned by the struct (SPEC «Memoria»:
+# a `List[String]` owns its strings), as inline in a constructor: the strings pushed into it
+# through `&mut S` are released with it. The new list of `s` ends with "c" (1) and the list of
+# `t` with "2" and "1" (2).
+struct S
+    names: List[String]
+    n: Int
+
+fn add(s: &mut S, x: &String) -> Int ! alloc
+    if has(&s.names, x) == 0
+        s.names.push(x.dup())
+    0
+
+fn has(xs: &List[String], x: &String) -> Int
+    i = 0
+    r = 0
+    while i < xs.len()
+        if xs.get(i).eq(x) == 1
+            r = 1
+        i = i + 1
+    r
+
+method S.add(&mut self, x: &String) -> Int ! alloc
+    self.names.push(x.dup())
+    0
+
+fn walk(s: &mut S, k: Int) -> Int ! alloc
+    if k == 0
+        0
+    else
+        add(s, &k.to_str())
+        walk(s, k - 1)
+
+fn make() -> S ! alloc
+    S(List.new[String](), 0)
+
+fn main() -> Int ! alloc
+    s = make()
+    add(&mut s, &"a")
+    s.add(&"b")
+    walk(&mut s, 3)
+    t = S(List.new[String](), 1)
+    walk(&mut t, 2)
+    s.names = List.new[String]()
+    add(&mut s, &"c")
+    s.names.len() + t.names.len()

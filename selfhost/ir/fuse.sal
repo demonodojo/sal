@@ -2873,13 +2873,16 @@ fn is_box_place(cx: &Cx, name: &String) -> Int ! alloc
 
 # `p.f = v`, as the bootstrap: a one-field struct is the field itself; multi-field values are
 # heap boxes written in place (`sal_struct_set`), dropping the previous field (Rust).
-fn lower_stmt_field_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
-    if lower_nested_field_assign(cx, st) == 1
+# A `List.new[String]()` stored straight into a field is built owned, as inline in a
+# constructor (`ctor_own_arg`): the struct's glue releases its strings.
+fn lower_stmt_field_assign(cx: &mut Cx, st0: &TStmt) -> Int ! alloc
+    st = TStmt(st0.kind, st0.name.dup(), ctor_own_arg(&st0.expr), st0.ty.dup(), st0.is_let, tc_expr(&st0.target), st0.frozen, st0.stack, st0.id)
+    if lower_nested_field_assign(cx, &st) == 1
         0
-    elsif lower_borrowed_field_assign(cx, st) == 1
+    elsif lower_borrowed_field_assign(cx, &st) == 1
         0
     else
-        lower_stmt_field_assign_one(cx, st)
+        lower_stmt_field_assign_one(cx, &st)
 
 # `f(..).a.….k = v` whose root is a call that lends a struct block: a fn declared `-> &mut T`
 # / `-> &T`, or `list_get` (`xs.get_mut(i)`) (`lower_borrowed_field_assign` in src/ir.rs). The

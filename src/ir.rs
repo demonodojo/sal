@@ -3647,6 +3647,13 @@ fn lower_stmt(
             strings.note_init(name, ty.as_ref(), init);
         }
         Stmt::Assign { target, value, .. } => {
+            // A `List.new[String]()` stored straight into a field is owned by the struct, whose
+            // glue releases its strings: built owned (`+s`), as inline in a constructor.
+            let owned_value = match target {
+                Expr::Field { .. } => crate::drops::own_inline_string_list(value),
+                _ => None,
+            };
+            let value = owned_value.as_ref().unwrap_or(value);
             if lower_nested_field_assign(
                 target,
                 value,
