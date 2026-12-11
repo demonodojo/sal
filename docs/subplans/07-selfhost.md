@@ -68,9 +68,7 @@ Conformidad del lenguaje: `tests/lang/<área>/*.sal` lleva el resultado esperado
 
 Paridad medida por `tests/selfhost_ir.rs::selfhost_ir_matches_bootstrap_on_parity_files`:
 el IR del selfhost coincide con el del arranque en los `.sal` de esa lista (incluido el propio
-`selfhost/`). Fuera de ella quedan, medidos el 2026-12-09 sobre `tests/lang`, `corpus/` y
-`examples/`, seis programas de `tests/lang/protocols` y `reflect/through_any.sal` (ver
-«Pendiente», 6) y `ownership/mut_ref_struct_in_branch.sal` (7).
+`selfhost/`).
 
 Funciones de `any[P]` en la IR (2026-12-09): `lower_program_typed` añade al final, como
 `any_glue_fns` de `src/ir.rs`, `sal_any_drop_<T>` (suelta el payload con `drop.<T>`,
@@ -122,18 +120,19 @@ tiene imports. El arranque hace lo mismo (medido: un movimiento en un módulo im
 5. Paquetes y `std` completos; `Result`/`Option` genéricos entre módulos. El `match` de varias
    variantes de un mismo constructor ya funciona en los dos compiladores con la misma IR (fase 0 del
    subplan 16, `control_flow/match_nested_same_outer.sal` en `PARITY_FILES`).
-6. Liberación de una caja `any[P]` con dueño (`any_let_owned_value`, `any_return_statement`,
-   `any_assign_and_field`, `any_struct_fields_run`, `reflect/through_any`): el arranque la suelta
-   con `sal_any_free` tras un flag; el selfhost no la suelta (en `any_assign_and_field` falta también
-   `sal_any_clone_glue`, y en `any_struct_fields_run` la liberación de un `String`). Y `any_show_run`: el arranque suelta el
-   `String` que devuelve `log(&p)` tras leerlo; el selfhost no.
-7. Flags de drop de structs: el arranque solo pone flag a un local que su `borrowck` publica como
-   movido (`publish_moved_locals`, `struct_glue_candidate` en `src/drops.rs`). El selfhost no publica
-   los movimientos y decide solo con los hechos de `drops.sal`: `t = c.bump()` dentro de un `if`
-   (`&mut self` cuyo cuerpo devuelve `self.n`) pone flag a `c` y lo da por movido
-   (`mut_ref_struct_in_branch.sal`). Aparte, `drops.sal` limpia el flag de un local con flag que se
-   mueve dentro de un constructor cuando el mismo nombre se ligó antes en un bucle; el arranque no
-   (un almacenamiento muerto, sin efecto en la ejecución).
+6. (Cerrado el 2026-12-10.) Las cajas `any[P]` con dueño: `drops.sal` suelta con `sal_any_free`, tras
+   su flag, un local declarado `any[P]` o ligado a una función que devuelve uno (`dr_any_candidate`,
+   `retany:`), y al reasignarlo mete el valor nuevo en la caja antes de soltar la vieja; el `String`
+   que devuelve un método por `any` es del llamante (`owned_any_string_call`) y el enum que devuelve se
+   suelta tras el `match` (`dr_is_any_enum_call`). `fuse.sal` mete cada argumento de un constructor
+   en su caja nada más bajarlo. Sin fugas (valgrind) en los programas de `protocols/any_*` y
+   `reflect/through_any`, que antes perdían memoria.
+7. Flags de drop de structs: `drops.sal` limpia el flag de un local con flag que se mueve dentro
+   de un constructor cuando el mismo nombre se ligó antes en un bucle; el arranque no (un
+   almacenamiento muerto, sin efecto en la ejecución). `mut_ref_struct_in_branch.sal` ya está en
+   `PARITY_FILES`: un argumento cuyo parámetro es referencia (`&T`/`&mut T`, `self` incluido) no
+   mueve el local aunque el punto fijo le haya quitado el solo-lectura al escapar dentro del
+   callee (`refp:<fn>:<i>`, espejo de `takes_by_value`).
 
 **Estado de la migración a tipos con dueño.** El selfhost ya compila enums con caja, structs de varios campos, `List[T]`/`Dict` y aplica el pase de drops tanto en el camino IR (`fuse.sal`) como en el AST→C (`emit.sal`, vía `drops_body_t`). El lexer y el estado del parser ya usan tipos con dueño: `Toks` y `Parser` son structs de `List[Int]`/`List[String]` (un token es su índice; `tok_kind/tok_text/tok_ival` reciben el parser; `parser_free` suelta las listas y la pila de sangrías se suelta en `lex`). Su propio AST sigue siendo asas `Int` (`vec_*`, `map_*`, `str_as_int`, ~280 `vec_new` y ~360 `str_as_int`); mientras sea así, el compilador autocompilado libera solo los locales simples y deja el resto vivo. Migrarlo exige reescribir parser, infer, ownership, effects, device, attrs, fuse, tensorops y emit sobre `enum Expr`/`enum Stmt`/`List[...]` El modo de parámetro (`borrow`/`take`) ya se infiere también en `selfhost/sem/ownership.sal` (`infer_param_modes`, misma regla que `src/ownership.rs`) y lo usa `fuse.sal` para los drops de structs con `String`; el pase de drops calcula además los parámetros de solo lectura (`dr_read_only`, espejo de `read_only_params` en `src/drops.rs`), de modo que un valor pasado a una función que solo lo lee lo libera el llamante. La IR del corpus sigue idéntica en las tres cadenas (`corpus/param_modes.sal`, `corpus/drop_ro_params.sal`).
 

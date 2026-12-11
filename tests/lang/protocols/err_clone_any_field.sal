@@ -1,0 +1,20 @@
+# error: E_TYPE
+# Un struct con un campo `any[P]` no tiene `clone`: la caja no se copia (`Box<dyn P>` no es `Clone`).
+protocol Num
+    method n(&self) -> Int
+
+struct Two impl Num
+    x: Int
+    y: Int
+
+method Two.n(&self) -> Int
+    self.x + self.y
+
+struct Holder
+    item: any[Num]
+    tag: Int
+
+fn main() -> Int ! alloc
+    h = Holder(Two(4, 5), 8)
+    g = h.clone()
+    g.tag

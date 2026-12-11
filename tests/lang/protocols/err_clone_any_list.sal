@@ -1,0 +1,9 @@
+# error: E_TYPE
+# Ni una lista de `any[P]`.
+protocol Num
+    method n(&self) -> Int
+
+fn main() -> Int ! alloc
+    xs = List.new[any[Num]]()
+    ys = xs.clone()
+    ys.len()

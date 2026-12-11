@@ -4662,6 +4662,34 @@ pub fn type_has_drop(ty: &Type, types: &TypeEnv) -> bool {
     rec(ty, types, &mut Vec::new())
 }
 
+/// Whether `ty` is `any[P]` or holds one: in a field, a payload or a type argument, at any depth.
+pub fn type_holds_any(ty: &Type, types: &TypeEnv) -> bool {
+    fn rec(ty: &Type, types: &TypeEnv, seen: &mut Vec<String>) -> bool {
+        match ty {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => {
+                if name == "any" || args.iter().any(|a| rec(a, types, seen)) {
+                    return true;
+                }
+                if seen.iter().any(|s| s == name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                let found = if let Some(def) = types.structs.get(name) {
+                    def.fields.iter().any(|f| rec(&f.ty, types, seen))
+                } else if let Some(def) = types.enums.get(name).or_else(|| types.opaque_enums.get(name)) {
+                    def.variants.iter().any(|v| v.fields.iter().any(|f| rec(f, types, seen)))
+                } else {
+                    false
+                };
+                seen.pop();
+                found
+            }
+            Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
+        }
+    }
+    rec(ty, types, &mut Vec::new())
+}
+
 /// Whether a list element of this type is copied out by `get` (it owns no heap).
 fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
     fn rec(ty: &Type, types: &TypeEnv, depth: u32) -> bool {
@@ -5024,6 +5052,10 @@ fn infer_clone_method(
     if type_has_drop(ty, types) {
         // A deep copy would duplicate what `drop` releases (subplan 20, D7).
         return err(format!("`{}` has `Drop`: it has no `clone`", type_name(ty)));
+    }
+    if type_holds_any(ty, types) {
+        // `any[P]` has no copy, as `Box<dyn P>` is not `Clone` (SPEC «Protocolos»).
+        return err(format!("`{}` holds `any[P]`: it has no `clone`", type_name(ty)));
     }
     let builtin = match ty {
         Type::Named { name, .. } | Type::Qualified { name, .. } => match name.as_str() {

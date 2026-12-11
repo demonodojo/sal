@@ -694,6 +694,59 @@ fn ty_list_holds_drop(structs: &List[TStruct], enums: &List[TEnum], ts: &List[St
     else
         ty_list_holds_drop(structs, enums, ts, i + 1, depth)
 
+# Whether `ty` is `any[P]` or holds one: in a field, a payload or a type argument, at any depth
+# (`type_holds_any` in src/infer.rs). `any[P]` has no copy, as `Box<dyn P>` is not `Clone`.
+# `seen` holds the structs and enums already opened on this path, so a recursive type is walked
+# once per path instead of branching on its own fields forever.
+fn ty_holds_any(structs: &List[TStruct], enums: &List[TEnum], ty: &String, seen: &mut List[String]) -> Int ! alloc
+    t = trim_spaces(ty.dup())
+    if t.len() == 0 || t.slice(0, 1).eq("&") == 1
+        return 0
+    base = ty_base(&t)
+    if base.eq("any") == 1
+        return 1
+    args = tg_args(&t)
+    i = 0
+    while i < args.len()
+        if ty_holds_any(structs, enums, &args.get(i), seen) == 1
+            return 1
+        i = i + 1
+    if ty_seen_has(seen, &base) == 1
+        return 0
+    si = tt_struct_find(structs, &base)
+    ei = enum_find(enums, &base, 0, enums.len())
+    if si < 0 && ei < 0
+        return 0
+    seen.push(base)
+    found = 0
+    if si >= 0
+        fs = structs.get(si).fields
+        j = 0
+        while j < fs.len() && found == 0
+            if ty_holds_any(structs, enums, &fs.get(j).ty, seen) == 1
+                found = 1
+            j = j + 1
+    else
+        vs = enums.get(ei).variants
+        j = 0
+        while j < vs.len() && found == 0
+            k = 0
+            while k < vs.get(j).fields.len() && found == 0
+                if ty_holds_any(structs, enums, &vs.get(j).fields.get(k), seen) == 1
+                    found = 1
+                k = k + 1
+            j = j + 1
+    seen.pop()
+    found
+
+fn ty_seen_has(seen: &List[String], name: &String) -> Int
+    i = 0
+    while i < seen.len()
+        if seen.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
 fn ty_fields_hold_drop(structs: &List[TStruct], enums: &List[TEnum], fs: &List[TField], i: Int, depth: Int) -> Int ! alloc
     if i >= fs.len()
         0

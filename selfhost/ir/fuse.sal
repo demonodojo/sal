@@ -286,8 +286,7 @@ fn lower_field_of(cx: &mut Cx, base: Int, sd: &TStruct, field: &String) -> Int !
 # `S(a, b)`: a single field is the field itself (newtype); more become an Aggregate.
 fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! alloc
     owned_args = ctor_own_args(args, 0, List.new[Expr]())
-    arg_names = lower_args(cx, &owned_args, 0, (&owned_args).len(), vec_new())
-    box_struct_fields(cx, fname, &owned_args, arg_names, 0)
+    arg_names = lower_ctor_args(cx, fname, &owned_args)
     shared_cells_ctor(cx, fname, args, arg_names)
     d = fresh(cx)
     if vec_len(arg_names) == 1
@@ -296,19 +295,23 @@ fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! al
         ir_push(cx, ir_agg(d, str_own(fname), arg_names))
         d
 
-# A field declared `any[P]` takes its value in a box, as a payload does.
-fn box_struct_fields(cx: &mut Cx, sname: &String, args: &List[Expr], arg_names: Int, i: Int) -> Int ! alloc
+# The arguments of `S(a, b)` in order. A field declared `any[P]` takes its value in a box, as a
+# payload does, made right after the value (before the next argument, as in the bootstrap).
+fn lower_ctor_args(cx: &mut Cx, sname: &String, args: &List[Expr]) -> Int ! alloc
     si = tt_struct_find(&cx.env.structs, sname)
-    if si < 0 || i >= args.len()
-        0
+    fields = if si < 0
+        List.new[TField]()
     else
-        fields = cx.env.structs.get(si).fields.clone()
+        cx.env.structs.get(si).fields.clone()
+    out = vec_new()
+    i = 0
+    while i < args.len()
+        v = lower_expr(cx, &args.get(i))
         if i < fields.len()
-            old = vec_get(arg_names, i)
-            neu = box_into(cx, &fields.get(i).ty, &args.get(i), old)
-            if neu != old
-                vec_set(arg_names, i, neu)
-        box_struct_fields(cx, sname, args, arg_names, i + 1)
+            v = box_into(cx, &fields.get(i).ty, &args.get(i), v)
+        vec_push(out, v)
+        i = i + 1
+    out
 
 # A `List.new[String]()` written inline as a constructor argument is owned by the struct, whose
 # glue releases the strings: it is built as `list_new_owned` (the bootstrap does the same).
@@ -1155,8 +1158,9 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
         fld = (&sd.fields).get(i)
         fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0, 0)
         raw = drop_field_ssa(cx, (&"v").to_int(), sd, i)
-        if fnm.len() == 0 || fnm.slice(0, 5).eq("drop.") == 1
-            # A field with `Drop` has no copy (`clone` of its holder is `E_TYPE`, SPEC «`Drop`»).
+        if fnm.len() == 0 || fnm.slice(0, 5).eq("drop.") == 1 || fnm.eq("sal_any_free") == 1
+            # A field with `Drop` or `any[P]` has no copy (`clone` of its holder is `E_TYPE`, SPEC
+            # «`Drop`» and «Protocolos»): the glue is never called.
             _p = vec_push(out, raw)
         elsif str_eq(fnm, "struct") == 1
             _p = vec_push(out, clone_nested(cx, &fld.ty, raw))
@@ -1178,8 +1182,6 @@ fn clone_fn_of(release: &String) -> String ! alloc
         "sal_enum_copy"
     elsif str_eq(release, "sal_dict_free") == 1
         "sal_dict_clone_val"
-    elsif release.eq("sal_any_free") == 1
-        "sal_any_clone_glue"
     else
         "sal_list_clone_val"
 
@@ -4562,6 +4564,7 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, took)
     vec_push(denv, fr_summary(seen))
     denv
+    denv
 
 fn modes_fill_t(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -4920,7 +4923,31 @@ fn variant_map_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], se
     graph_variant_keys_t(m, enums, 0, enums.len())
     flat_map_structs_t(m, structs, enums, 0, structs.len())
     ret_desc_keys(m, seen, 0, seen.len())
+    refp_keys(m, &tp.fns, 0, tp.fns.len())
+    refp_keys(m, seen, 0, seen.len())
     m
+
+# `refp:<fn>:<i>` is 1 when parameter `i` of `<fn>` is a reference (`&T`/`&mut T`, and a `self`
+# receiver, whose type text may omit the struct name). The drops pass reads it to keep a borrowed
+# argument from moving its local (`takes_by_value` in src/drops.rs).
+fn refp_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        refp_params(m, &f.name, &f.params, 0, f.params.len())
+        refp_keys(m, fns, i + 1, n)
+
+fn refp_params(m: Int, fname: &String, ps: &List[TParam], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        p = ps.get(i)
+        if dr_param_is_ref(&p.ty) == 1 || p.name.eq("self") == 1
+            map_put(m, str_own(&("refp:" + fname + ":" + i.to_str())), 1)
+        else
+            0
+        refp_params(m, fname, ps, i + 1, n)
 
 # `rd:fname` is the descriptor of a function whose result is an ownable struct.
 fn ret_desc_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc

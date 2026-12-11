@@ -1,0 +1,21 @@
+# error: E_TYPE
+# Tampoco un enum cuyo payload es `any[P]`.
+protocol Num
+    method n(&self) -> Int
+
+struct One impl Num
+    x: Int
+
+method One.n(&self) -> Int
+    self.x
+
+enum Slot
+    Empty
+    Full(any[Num])
+
+fn main() -> Int ! alloc
+    s = Full(One(3))
+    t = s.clone()
+    match t
+        Full(v) => v.n()
+        Empty => 0

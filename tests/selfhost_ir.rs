@@ -91,6 +91,34 @@ fn output_retrying_busy(cmd: &mut std::process::Command) -> std::process::Output
     }
 }
 
+/// Runs `cmd` and kills it once `secs` pass. A walk of a recursive type without its `seen` set
+/// (`ty_holds_any`) does not return: it must fail a test, not hang the suite.
+fn output_within(mut cmd: Command, secs: u64) -> std::process::Output {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn compiler");
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if child.try_wait().expect("wait compiler").is_some() {
+            return child.wait_with_output().expect("compiler output");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().expect("compiler output");
+            panic!(
+                "compiler did not finish within {secs}s (a recursive type walked without `seen`?): {:?}, stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn stage1_output(mut cmd: std::process::Command) -> std::process::Output {
     std::thread::Builder::new()
         .name("sal-stage1".into())
@@ -1716,6 +1744,15 @@ const PARITY_FILES: &[&str] = &[
     // body too (`List.new[T]()` in `List.filter`); `let g = x => …` keeps its binding.
     "tests/lang/collections/list_filter_strings.sal",
     "tests/lang/functions/lambda_let.sal",
+    // An `any[P]` local owns its box (released behind its flag), a String or enum handed over by a
+    // method called through `any` is the caller's, and a constructor argument is boxed right after
+    // it is lowered.
+    "tests/lang/protocols/any_assign_and_field.sal",
+    "tests/lang/protocols/any_let_owned_value.sal",
+    "tests/lang/protocols/any_return_statement.sal",
+    "tests/lang/protocols/any_show_run.sal",
+    "tests/lang/protocols/any_struct_fields_run.sal",
+    "tests/lang/reflect/through_any.sal",
     "tests/lang/symbols/sym_colon.sal",
     "tests/lang/symbols/sym_const.sal",
     "tests/lang/symbols/sym_copy.sal",
@@ -1731,6 +1768,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/ownership/mut_ref_local_parameter.sal",
     "tests/lang/ownership/mut_ref_local_parameter_reborrow.sal",
     "tests/lang/ownership/mut_ref_local_parameter_struct.sal",
+    "tests/lang/ownership/mut_ref_struct_in_branch.sal",
     "tests/lang/ownership/mut_ref_local_write_through.sal",
     "tests/lang/ownership/mut_ref_local_loop.sal",
     "tests/lang/ownership/mut_ref_local_reborrow.sal",
@@ -1962,6 +2000,45 @@ fn selfhost_ir_matches_bootstrap_on_parity_files() {
     for (rel, (boot, got)) in PARITY_FILES.iter().zip(irs) {
         assert_eq!(boot, got, "selfhost IR differs from bootstrap for {rel}");
     }
+}
+
+/// `ty_holds_any` (`selfhost/sem/protocols.sal`, `type_holds_any` in `src/infer.rs`) walks a
+/// type's fields and payloads to reject `clone` of a type holding `any[P]`. On a recursive type
+/// (`TStmt`/`Expr`/`TBlock` in the typed AST, `Node` here) it must open each struct and enum once
+/// per path: without the `seen` set, stage1 looped and died compiling `selfhost/ir/desc.sal`.
+/// Both compilers run under a deadline, so a walk without pruning fails here instead of hanging.
+#[test]
+fn clone_of_recursive_type_terminates_in_both_compilers() {
+    let prog = write_temp_sal(
+        "struct Node\n    n: Int\n    kids: List[Node]\n\nfn main() -> Int ! alloc\n    a = Node(1, List.new[Node]())\n    b = a.clone()\n    b.n\n",
+    );
+
+    let mut boot_cmd = Command::new(env!("CARGO_BIN_EXE_sal"));
+    boot_cmd.args(["emit", "ir"]).arg(&prog).current_dir(root());
+    let boot_out = output_within(boot_cmd, 60);
+    assert_eq!(
+        boot_out.status.code(),
+        Some(0),
+        "bootstrap failed on a clone of a recursive type: stderr={}",
+        String::from_utf8_lossy(&boot_out.stderr)
+    );
+    let boot = String::from_utf8(boot_out.stdout).expect("utf8 ir");
+
+    let stage1 = compile_selfhost(false);
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&prog)
+        .env("SAL_SELFHOST_CACHE", shared_cache_dir("recursive-type-clone"))
+        .env("SAL_PROJECT_ROOT", root())
+        .current_dir(root());
+    let out = output_within(cmd, 60);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "selfhost failed on a clone of a recursive type: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ir = String::from_utf8(out.stdout).expect("utf8 ir");
+    assert_eq!(boot, ir, "bootstrap vs stage1 for a clone of a recursive type");
 }
 
 /// (source, moved?) pairs; the bootstrap `sal check` must agree with the selfhost.

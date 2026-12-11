@@ -753,6 +753,10 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
     elsif fld.eq("clone") == 1 && ty_holds_drop(&c.env.structs, &c.enums, &ty_deref(rty), 0) == 1
         _f = ic_fail(c, &("`" + base + "` has `Drop`: it has no `clone`"))
         "Unknown"
+    elsif fld.eq("clone") == 1 && ty_holds_any(&c.env.structs, &c.enums, &ty_deref(rty), &mut List.new[String]()) == 1
+        # `any[P]` has no copy, as `Box<dyn P>` is not `Clone` (SPEC «Protocolos»).
+        _f = ic_fail(c, &("`" + base + "` holds `any[P]`: it has no `clone`"))
+        "Unknown"
     elsif bi.len() > 0
         infer_recv_call(c, rty, &bi, args, id, kind)
     elsif si == 0

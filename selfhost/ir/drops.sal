@@ -120,6 +120,9 @@ struct DC
     # Lists of a struct with `Drop` (`list_new[S]()`): name -> the glue kind of `S`, which a
     # `pop` of it hands out (subplan 20).
     delem: NM
+    # Locals declared `any[P]` at any depth (`any_locals` in src/drops.rs): each binding owns its
+    # box.
+    anyl: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -145,7 +148,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     _h = list_push(&mut cells, 0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -837,6 +840,9 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         rt = trim_type_piece(&f.ret)
         if ty_is_string(&f.ret) == 1
             map_put(m, str_own(&("retstr:" + f.name)), 1)
+        if ty_base(&rt).eq("any") == 1
+            # The caller owns the box it gets (`k = keep(p)`, `candidate` in src/drops.rs).
+            map_put(m, str_own(&("retany:" + f.name)), 1)
         if map_get_str(m, &("sname:" + rt)) == 1
             map_put(m, str_own(&("rets:" + f.name)), str_own(&rt))
         if ty_base(&rt).eq("Tensor") == 1
@@ -1355,10 +1361,19 @@ fn owned_return_ok(vm: Int, v: &Expr, locals: &List[String], params: &List[TPara
             1
         elsif owned_passthru_fresh(vm, v) == 1
             1
+        elsif owned_any_string_call(vm, v, params) == 1
+            1
         elsif owned_param_string_field(v, params) == 1
             1
         else
             owned_local(v, locals)
+
+# `x.show()` with `x: any[P]` (or a reference to one) and `show` declared `-> String`: the method
+# hands over a String the caller owns (`is_any_string_call` in src/drops.rs).
+fn owned_any_string_call(vm: Int, e: &Expr, params: &List[TParam]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dr_any_call_kind(vm, params, &name) == 1
+        _ => false
 
 # `trim_go(s.dup())` of a fn that returns its by-value parameter: the fresh argument
 # (`is_passthru_fresh` under `owned_string_return` in src/drops.rs).
@@ -2136,6 +2151,10 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             1
         elsif borrow == 1
             1
+        elsif dr_param_borrowed(c, callee, i) == 1
+            # A reference parameter (`&T`/`&mut T`, `self` included) never takes the value,
+            # even when escaping inside the callee cleared its read-only flag (`takes_by_value`).
+            1
         elsif reads == 1
             1
         elsif hard == 1
@@ -2146,6 +2165,12 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             3
         _a = dr_arg(c, &list_get(args, i), mov)
         dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard)
+
+# Whether parameter `i` of `callee` is a reference parameter (`&T`/`&mut T`, `self` receivers
+# included; `refp:` keys in the variants map, `takes_by_value` in src/drops.rs). A read-only
+# non-reference parameter can still take the value, moving the caller's local.
+fn dr_param_borrowed(c: &DC, callee: &String, i: Int) -> Int ! alloc
+    map_get_str(c.variants, &("refp:" + callee + ":" + i.to_str()))
 
 fn dr_ro_at(ro: Int, i: Int) -> Int ! alloc
     if ro == 0
@@ -2956,6 +2981,9 @@ fn dr_candidate_move(c: &mut DC, name: &String, src: &String) -> Int ! alloc
         k
 
 fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> Int ! alloc
+    ak = dr_any_candidate(c, name, ty, init)
+    if ak != 0
+        return dr_any_kind(c, name, ak)
     er = dx_elem_release(c, init)
     sd = if er == 0
         dx_struct_copy(c, init)
@@ -2984,6 +3012,81 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
             dr_candidate_go(c, name, kind)
     else
         dr_candidate_go(c, name, kind)
+
+# An `any[P]` local owns its box: annotated (`let b: any[P] = p`, or declared so anywhere in the
+# body), or the result of a call that hands one over (`k = keep(p)`). 1 when it is released here
+# (behind its flag, which a move clears), 2 when it is an `any` local released elsewhere (a
+# parameter, or one that escapes), 0 when it is not an `any` local at all.
+fn dr_any_candidate(c: &DC, name: &String, ty: &String, init: &Expr) -> Int ! alloc
+    local = nm_get(&c.anyl, name)
+    annotated = ty.len() > 0 && ty_base(&trim_spaces(ty.dup())).eq("any") == 1
+    returned = match init
+        XCall(callee, args, targs, xp) => ty.len() == 0 && map_get_str(c.variants, &("retany:" + callee)) == 1
+        _ => false
+    if local != 0 || annotated || returned
+        dr_any_owner(c, name, local)
+    else
+        0
+
+fn dr_any_owner(c: &DC, name: &String, local: Int) -> Int ! alloc
+    # Bound once, or rebound with every binding declared `any` (`rebound` in src/drops.rs).
+    once = nm_get(&c.defs, name) == 1 || (local != 0 && nm_get(&c.defs, name) >= 2)
+    owns = nm_get(&c.esc, name) == 0 || nm_get(&c.box_shell, name) != 0
+    if nm_get(&c.params, name) == 0 && once && owns
+        1
+    elsif local != 0
+        2
+    else
+        0
+
+# The release kind of an `any` local (`sal_any_free`, always behind a flag), or 0.
+fn dr_any_kind(c: &mut DC, name: &String, ak: Int) -> Int ! alloc
+    if ak != 1
+        return 0
+    nm_put(&mut c.soft, name, 1)
+    k = map_get_str(c.variants, &"anykind:")
+    if k == 0
+        k = str_own(&"any_free")
+        map_put(c.variants, str_own(&"anykind:"), k)
+    k
+
+fn dr_any_locals(xs: &List[TStmt], out: &mut NM) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        st = xs.get(i)
+        if st.kind == 1 && st.is_let == 1 && ty_base(&trim_spaces(st.ty.dup())).eq("any") == 1
+            # The declared type, which a rebinding's new value is boxed to (`dr_rebind`).
+            nm_put(out, &st.name, str_own(&st.ty))
+        dr_any_locals_expr(&st.expr, out)
+        i = i + 1
+    0
+
+fn dr_any_locals_expr(e: &Expr, out: &mut NM) -> Int ! alloc
+    match e
+        XBlock(b) => dr_any_locals(&b.stmts, out)
+        XOn(place, b, kern, idx) => dr_any_locals(&b.stmts, out)
+        XWhile(cond, b) => dr_any_locals(&b.stmts, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_any_locals_if(&then_b, &else_b, &elsifs, out)
+        XMatch(scrut, arms) => dr_any_locals_arms(&arms, out)
+        _ => 0
+
+fn dr_any_locals_if(then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: &mut NM) -> Int ! alloc
+    dr_any_locals(&then_b.stmts, out)
+    dr_any_locals(&else_b.stmts, out)
+    i = 0
+    while i < elsifs.len()
+        dr_any_locals(&elsifs.get(i).body.stmts, out)
+        i = i + 1
+    0
+
+fn dr_any_locals_arms(arms: &List[TArm], out: &mut NM) -> Int ! alloc
+    i = 0
+    while i < arms.len()
+        a = arms.get(i)
+        if a.has_suite == 1
+            dr_any_locals(&a.suite.stmts, out)
+        i = i + 1
+    0
 
 # `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one, or a
 # live local released with `enum_free` whose flag that branch clears), so `r` owns it
@@ -3845,6 +3948,9 @@ fn dr_expr_glue_kind(c: &DC, init: &Expr) -> Int ! alloc
 fn dr_rebinds(c: &DC, name: &String, cand: Int) -> Int ! alloc
     if cand == 0
         0
+    elsif nm_get(&c.anyl, name) != 0 && nm_get(&c.defs, name) >= 2
+        # Every binding of an `any` local owns a box: the old one is released.
+        dr_in_live(&c.live, name, 0, c.live.len())
     elsif dr_rebound(c, name) == 0
         0
     else
@@ -3855,7 +3961,12 @@ fn dr_rebinds(c: &DC, name: &String, cand: Int) -> Int ! alloc
 fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
     tmp = dr_next_tmp_p(c, &"__new")
     init = dr_xform_expr(c, &st.expr)
-    _l = out.push(TStmt(1, tmp.dup(), init, "", 1, XNone, 0, 0, 0))
+    # The new value of an `any` local goes in its box here, before the old one is released.
+    ty = if nm_get(&c.anyl, &st.name) != 0
+        str_from_int(nm_get(&c.anyl, &st.name)).dup()
+    else
+        ""
+    _l = out.push(TStmt(1, tmp.dup(), init, ty, 1, XNone, 0, 0, 0))
     _m = dr_clear_moved(c, st.id, out)
     if nm_get(&c.esc, &st.name) == 0
         _r = out.push(dr_release_stmt(c, &st.name))
@@ -4095,6 +4206,7 @@ fn dr_seed_params(c: &mut DC, i: Int, n: Int) -> Int ! alloc
 fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists: NM, scalars: List[String], copy_ok: List[Int], pst: NM) -> DC ! alloc
     c = dr_new(variants, ro, lists, params, scalars, copy_ok, pst)
     dr_ref_then_owned(params, body, &mut c.rto, &mut c.rtop)
+    dr_any_locals(&body.stmts, &mut c.anyl)
     dr_note_spawns(&mut c.spawned, &body.stmts, 0)
     n = c.ps.len()
     _s = dr_seed_params(&mut c, 0, n)
@@ -4514,7 +4626,11 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
             # the statement (`lends_to_user_fn`, `user_struct_temp`).
             1
         elsif dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i) > 0
-            dx_is_fresh_temp_v(h.vm, &a)
+            # `x.name().len()` with `x: &any[P]`: the String the method hands over is the caller's.
+            if dx_is_fresh_temp_v(h.vm, &a) == 1 || owned_any_string_call(h.vm, &a, &h.ps) == 1
+                1
+            else
+                0
         else
             0
         if hoist == 1
@@ -4636,7 +4752,7 @@ fn dr_hoist_expr(h: &mut HC, e: &Expr, out: &mut List[TStmt]) -> Expr ! alloc
 # release frees it (`Hoist` in src/drops.rs).
 fn dr_hoist_match(h: &mut HC, e: &Expr, scrut: &Expr, arms: &mut List[TArm], out: &mut List[TStmt]) -> Expr ! alloc
     ns = dr_hoist_expr(h, scrut, out)
-    s2 = if dr_is_elem_read(&ns) + dr_is_dict_get(&ns) + dr_is_fresh_enum_call(h.vm, &ns) > 0
+    s2 = if dr_is_elem_read(&ns) + dr_is_dict_get(&ns) + dr_is_fresh_enum_call(h.vm, &ns) + dr_is_any_enum_call(h, &ns) > 0
         k = list_get(&h.k, 0) + 1
         _s = list_set(h.k, 0, k)
         name = "__tmp" + int_to_str(k)
@@ -4809,6 +4925,13 @@ fn dr_is_dict_get(e: &Expr) -> Int ! alloc
 fn dr_is_fresh_enum_call(vm: Int, e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => map_get_str(vm, &("retk:" + name)) == 5
+        _ => 0
+
+# `x.get_field(k)` with `x: &any[P]` and the method declared to return an enum: the box it hands
+# over is the caller's (`any_call_kind` in src/drops.rs).
+fn dr_is_any_enum_call(h: &HC, e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dr_any_call_kind(h.vm, &h.ps, &name) == 5
         _ => 0
 
 fn dr_hoist_call(h: &mut HC, e: &Expr, name: &String, args: &mut List[Expr], out: &mut List[TStmt]) -> Expr ! alloc
