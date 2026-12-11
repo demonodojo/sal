@@ -1,0 +1,17 @@
+# exit: 4
+import "../../../std/prelude.sal"
+# A `Dict` with container values owns them (SPEC «Memoria»): storing a new value for a key
+# releases the old list, `d.clone()` copies every list and `d.get(k)` hands back an owned copy.
+fn main() -> Int ! alloc
+   d = Dict.new[String, List[String]]()
+   a = List.new[String]()
+   a.push(d"one")
+   a.push(d"two")
+   b = a.clone()
+   d.put(d"a", a)
+   d.put(d"a", b)
+   c = d.clone()
+   got = match d.get(d"a")
+       Some(v) => v.len()
+       None => 0
+   d.len() + c.len() + got

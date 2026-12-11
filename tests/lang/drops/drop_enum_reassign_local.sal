@@ -1,0 +1,16 @@
+# exit: 13
+# Reassigning a local enum releases the box it held (`rebind`, SPEC «Liberación de locales»):
+# both boxes are the fn's, one per binding.
+enum Shape
+    Dot
+    Rect(Int, Int)
+    Tag(String, Int)
+
+fn main() -> Int ! alloc
+    a = Rect(2, 3)
+    a = Tag((4).to_str(), 5)
+    a = Rect(6, 7)
+    match a
+        Rect(w, h) => w + h
+        Tag(s, k) => k
+        Dot => 0

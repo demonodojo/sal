@@ -1,0 +1,21 @@
+# exit: 3
+# `x.clone()` of an enum is a new box the caller owns: the copy's String and list payloads are
+# deep copies, and both boxes are released (SPEC «Memoria»).
+enum Bag
+    Empty
+    Words(List[String])
+    Text(String)
+
+fn main() -> Int ! alloc
+    w = List.new[String]()
+    w.push((1).to_str())
+    w.push((2).to_str())
+    a = Words(w)
+    b = Text((3).to_str())
+    s = match a.clone()
+        Words(v) => v.len()
+        _ => 0
+    t = match b.clone()
+        Text(v) => v.len()
+        _ => 0
+    s + t

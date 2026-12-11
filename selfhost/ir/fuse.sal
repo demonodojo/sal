@@ -4426,15 +4426,23 @@ fn struct_elem_glue_fn(name: &String) -> IrFn ! alloc
     insts.push(ir_ret((&"r").to_int()))
     IrFn("drop.elem." + name, List.new[String](), insts, List.new[Region](), List.new[Lit]())
 
-# `list_new[T]()` with `T` a list or a struct with glue: `sal_list_set_drop` (`set_drop` in
-# `list_new` in src/ir.rs). `T` = `List[..]` releases each element with `sal_list_free_elem`;
-# `T` a struct releases each element with `drop.<T>` (or `drop.elem.<T>` when boxed).
+# `list_new[T]()` with `T` a list, a container or a struct with glue: `sal_list_set_drop`
+# (`set_drop` in `list_new` in src/ir.rs). `T` = `List[..]` releases each element with
+# `sal_list_free_elem`; `T` a `Dict` / `Bytes` releases and clones it with the runtime glue
+# (`sal_dict_*_glue`, `sal_bytes_*_glue`); `T` a struct releases each element with `drop.<T>`
+# (or `drop.elem.<T>` when boxed).
 fn lower_list_new_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
-    if find_char(txt, 91, 0, txt.len()) >= 0
-        if ty_base(txt).eq("List") == 1
-            list_set_drop_call(cx, d, &"sal_list_free_elem")
-        else
-            0
+    has_open = find_char(txt, 91, 0, txt.len()) >= 0
+    if has_open == 1 && ty_base(txt).eq("List") == 1
+        list_set_drop_call(cx, d, &"sal_list_free_elem")
+    elsif has_open == 1 && ty_base(txt).eq("Dict") == 1
+        _sd = list_set_drop_call(cx, d, &"sal_dict_drop_glue")
+        list_set_clone_glue_call(cx, d, &"sal_dict_clone_glue")
+    elsif has_open == 0 && ty_base(txt).eq("Bytes") == 1
+        _sb = list_set_drop_call(cx, d, &"sal_bytes_drop_glue")
+        list_set_clone_glue_call(cx, d, &"sal_bytes_clone_glue")
+    elsif has_open == 1
+        0
     else
         lower_list_struct_drop(cx, txt, d)
 
@@ -4469,19 +4477,49 @@ fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String)
         vec_push(args, str_own(&("clone." + t)))
         ir_push(cx, ir_call(0, (&"sal_list_set_clone").to_int(), args, 0))
 
-# `dict_new[K, V]()` with `V` a struct that holds a `Drop`: the dict releases each value with its
-# glue, on `put` over a key and when it goes (`sal_dict_set_drop`, subplan 20, D8).
+# `dict_new[K, V]()` with `V` a container or a struct that holds a `Drop`: the dict releases
+# each value with its glue on `put` over a key and when it goes (`sal_dict_set_drop`), and copies
+# it on `clone` and `get` (`sal_dict_set_clone`, subplans 13 and 20, D8).
 fn dict_set_drop_call(cx: &mut Cx, targs: &String, d: Int) -> Int ! alloc
     at = find_char(targs, 44, 0, targs.len())
     v = if at < 0
         ""
     else
         trim_type_piece(&targs.slice(at + 1, targs.len()))
+    if dx_val_container(&v) == 1
+        dict_set_container_glue(cx, &v, d)
+    else
+        dict_set_struct_drop(cx, &v, d)
+
+fn dict_set_container_glue(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
+    base = ty_base(v)
+    drop = if base.eq("List") == 1
+        "sal_list_drop_glue"
+    elsif base.eq("Dict") == 1
+        "sal_dict_drop_glue"
+    else
+        "sal_bytes_drop_glue"
+    clone = if base.eq("List") == 1
+        "sal_list_clone_glue"
+    elsif base.eq("Dict") == 1
+        "sal_dict_clone_glue"
+    else
+        "sal_bytes_clone_glue"
+    args = vec_new()
+    vec_push(args, d)
+    vec_push(args, str_own(&drop))
+    ir_push(cx, ir_call(0, "sal_dict_set_drop".to_int(), args, 0))
+    args2 = vec_new()
+    vec_push(args2, d)
+    vec_push(args2, str_own(&clone))
+    ir_push(cx, ir_call(0, "sal_dict_set_clone".to_int(), args2, 0))
+
+fn dict_set_struct_drop(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
     structs = cx_structs(cx)
-    i = struct_index_named(&structs, &v, 0)
-    if i < 0 || find_char(&v, 91, 0, v.len()) >= 0
+    i = struct_index_named(&structs, v, 0)
+    if i < 0 || find_char(v, 91, 0, v.len()) >= 0
         0
-    elsif ty_holds_drop(&structs, &cx.enums, &v, 0) == 0
+    elsif ty_holds_drop(&structs, &cx.enums, v, 0) == 0
         0
     else
         glue = if struct_is_boxed_t(&structs.get(i)) == 1
@@ -4498,6 +4536,13 @@ fn list_set_drop_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
     vec_push(args, d)
     vec_push(args, str_own(fname))
     ir_push(cx, ir_call(0, (&"sal_list_set_drop").to_int(), args, 0))
+
+# The element copy of a list of containers (`sal_list_set_clone` with a runtime glue).
+fn list_set_clone_glue_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
+    args = vec_new()
+    vec_push(args, d)
+    vec_push(args, str_own(fname))
+    ir_push(cx, ir_call(0, (&"sal_list_set_clone").to_int(), args, 0))
 
 fn struct_index_named(structs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
     if i >= structs.len()

@@ -1,0 +1,17 @@
+# exit: 5
+# A struct payload of a cloned enum is a deep copy the copy owns: `clone.<S>` and the box's glue
+# release it, and the enum box itself is released too (SPEC «Memoria»).
+struct Held
+    name: String
+    n: Int
+
+enum Slot
+    Empty
+    Full(Held)
+
+fn main() -> Int ! alloc
+    a = Full(Held((4).to_str(), 5))
+    b = a.clone()
+    match b
+        Empty => 0
+        Full(h) => h.n

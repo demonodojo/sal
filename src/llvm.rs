@@ -731,6 +731,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_list_free(ptr)\n");
     s.push_str("declare void @sal_list_set_drop(ptr, ptr)\n");
     s.push_str("declare void @sal_dict_set_drop(ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_set_clone(ptr, ptr)\n");
     s.push_str("declare void @sal_list_set_clone(ptr, ptr)\n");
     s.push_str("declare void @sal_list_free_elem(i64)\n");
     s.push_str("declare void @sal_list_free_shell(ptr)\n");
@@ -807,6 +808,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_bytes_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_bytes_clone_glue(i64)\n");
+    s.push_str("declare i64 @sal_list_drop_glue(i64)\n");
+    s.push_str("declare i64 @sal_list_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_any_call(i64, i64, i64, i64, i64, i64, i64)\n\n");
 
     // SPEC «Enlace con Rust»: each Rust symbol once, with its C types.
@@ -4399,19 +4402,33 @@ fn emit_runtime_or_user_call(
             }
         }
         "sal_list_set_clone" => {
-            // The second argument names a `clone.<Struct>` function: its address is the glue.
+            // The second argument names a `clone.<Struct>` function or a runtime glue
+            // (`sal_dict_clone_glue`): its address is the glue.
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let glue = args.get(1).cloned().unwrap_or_default();
-            s.push_str(&format!("  call void @sal_list_set_clone(ptr {a}, ptr @{})\n", llsym(&glue)));
+            let sym = if glue.starts_with("sal_") { glue.clone() } else { llsym(&glue) };
+            s.push_str(&format!("  call void @sal_list_set_clone(ptr {a}, ptr @{sym})\n"));
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
         "sal_dict_set_drop" => {
-            // As `sal_list_set_drop`: the second argument names the values' `drop.<Struct>`.
+            // As `sal_list_set_drop`: the second argument names the values' `drop.<Struct>`
+            // or a runtime glue (`sal_list_drop_glue`).
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let glue = args.get(1).cloned().unwrap_or_default();
-            s.push_str(&format!("  call void @sal_dict_set_drop(ptr {a}, ptr @{})\n", llsym(&glue)));
+            let sym = if glue.starts_with("sal_") { glue.clone() } else { llsym(&glue) };
+            s.push_str(&format!("  call void @sal_dict_set_drop(ptr {a}, ptr @{sym})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_dict_set_clone" => {
+            // The clone glue of a dict's container values (`sal_dict_set_drop`'s pair).
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let glue = args.get(1).cloned().unwrap_or_default();
+            let sym = if glue.starts_with("sal_") { glue.clone() } else { llsym(&glue) };
+            s.push_str(&format!("  call void @sal_dict_set_clone(ptr {a}, ptr @{sym})\n"));
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }

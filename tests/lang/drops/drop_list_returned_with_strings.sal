@@ -1,0 +1,16 @@
+# exit: 2
+# A list the fn returns is built owned (`+s`), as a container owns its elements (SPEC «Memoria»):
+# the caller frees its strings, also when they were moved out of another list one by one.
+fn drain(src: &mut List[String]) -> List[String] ! alloc
+    out = List.new[String]()
+    while src.len() > 0
+        s = src.pop()
+        out.push(s)
+    out
+
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push((41).to_str())
+    xs.push((42).to_str())
+    ys = drain(&mut xs)
+    ys.len()

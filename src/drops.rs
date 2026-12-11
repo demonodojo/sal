@@ -730,6 +730,9 @@ fn is_fresh_enum_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. }
         if matches!(func.as_ref(), Expr::Ident { name, .. } if user_call_kind(name, e) == Some("enum_free")))
         || any_call_kind(e) == Some("enum_free")
+        // `match a.clone()`: the copy's box is a temporary nobody else releases.
+        || matches!(e, Expr::Call { func, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "enum_copy"))
 }
 
 impl Hoist {
@@ -1694,22 +1697,23 @@ fn fresh_kind(init: &Expr, variants: &Variants) -> Option<(&'static str, bool)> 
             if name == "enum_take" {
                 // The payload `take_moved_payloads` moved out of a box the fn owns.
                 taken_kind(init).map(|k| (k, false))
+            } else if name == "enum_copy" {
+                // `x.clone()` of an enum: a new box, not the receiver's (SPEC «Memoria»).
+                Some(("enum_free", false))
             } else if returns_fresh(name) || OWNED_FNS.with(|f| f.borrow().contains(name)) || is_passthru_fresh(init) {
                 Some(("free", false))
             } else if variants.get(name.as_str()).is_some_and(|f| !f.is_empty()) {
                 Some(("enum_free", false))
             } else if name == "bytes_new" {
                 Some(("bytes_free", false))
-            } else if name == "list_new" && list_flat_arg(type_args) {
-                Some(("list_free", true))
-            } else if name == "list_new" && list_enum_arg(type_args) {
-                Some(("list_free", true))
-            } else if name == "list_new" && list_elem_args(type_args) {
-                Some(("list_free", list_owns_elems(type_args)))
-            } else if name == "list_new" && list_glue_arg(type_args) {
-                // A list of structs with glue releases each element through `drop.elem.<S>`
-                // (`sal_list_set_drop`): the local owns the list like any other (SPEC «Memoria»).
-                Some(("list_free", false))
+            } else if name == "list_new" {
+                // A list local owns its block for any element type (SPEC «Memoria»): the
+                // lowering sets the element release (`sal_list_set_drop`) and this pass frees
+                // the block. The flag says whether every element is certainly owned, so the
+                // local is released behind a liveness flag (a `List[String]`, an enum list or
+                // a flat-struct list); a list of structs with glue or of another container
+                // keeps no flag, as before.
+                Some(("list_free", list_owns_elements(type_args)))
             } else if matches!(name.as_str(), "dict_keys" | "dict_values") {
                 // A fresh list whose String elements are copies the list owns.
                 Some(("list_free", true))
@@ -1729,7 +1733,9 @@ fn fresh_kind(init: &Expr, variants: &Variants) -> Option<(&'static str, bool)> 
                 joined_kind(init).map(|k| (k, false))
             } else if name == "bytes_view" || name == "bytes_view_mem" {
                 Some(("bytes_free", false))
-            } else if name == "dict_new" && dict_args(type_args) {
+            } else if name == "dict_new" {
+                // A dict local owns its block and its `String` keys for any value type;
+                // a container value is released with the element glue the lowering sets.
                 Some(("dict_free", dict_owns_values(type_args)))
             } else if name == "list_clone" {
                 // `xs.clone()` is a fresh container that owns a copy of every element.
@@ -1762,11 +1768,14 @@ fn fresh_kind(init: &Expr, variants: &Variants) -> Option<(&'static str, bool)> 
     }
 }
 
-/// `list_new[S]()` with `S` a non-generic struct that has no descriptor: its elements are
-/// released by the glue of `S`.
-fn list_glue_arg(type_args: &[TypeArg]) -> bool {
-    matches!(type_args, [TypeArg::Type(Type::Named { name, args, .. })]
-        if args.is_empty() && !is_ownable_struct(name) && FIELDS.with(|f| f.borrow().contains_key(name)))
+/// A list whose elements are containers (`Dict[K, V]`, `Bytes`): the list owns each one and
+/// releases and copies it with its glue, like a list of structs with glue.
+fn list_dict_arg(type_args: &[TypeArg]) -> bool {
+    matches!(type_args, [TypeArg::Type(Type::Named { name, args, .. })] if name == "Dict" && args.len() == 2)
+}
+
+fn list_bytes_arg(type_args: &[TypeArg]) -> bool {
+    matches!(type_args, [TypeArg::Type(Type::Named { name, args, .. })] if name == "Bytes" && args.is_empty())
 }
 
 fn list_flat_arg(type_args: &[TypeArg]) -> bool {
@@ -1783,15 +1792,22 @@ fn list_flat_desc(type_args: &[TypeArg]) -> Option<String> {
     }
 }
 
-fn list_owns_elems(type_args: &[TypeArg]) -> bool {
-    matches!(type_args, [TypeArg::Type(Type::Named { name, .. })] if name == "String")
+/// Whether every element is certainly owned by the list, so the local is released behind a
+/// liveness flag. A `String` list, an enum list or a flat-struct list (`fresh_kind`).
+fn list_owns_elements(type_args: &[TypeArg]) -> bool {
+    list_string_arg(type_args) || list_enum_arg(type_args) || list_flat_arg(type_args)
 }
 
 fn dict_owns_values(type_args: &[TypeArg]) -> bool {
     match type_args {
         [_, TypeArg::Type(Type::Named { name, args, .. })] if args.is_empty() => {
-            matches!(name.as_str(), "String") || is_ownable_enum(name) || is_ownable_struct(name)
+            matches!(name.as_str(), "String")
+                || is_ownable_enum(name)
+                || is_ownable_struct(name)
+                || name == "Bytes"
         }
+        // A container value: the dict owns the copy it stores.
+        [_, TypeArg::Type(Type::Named { name, .. })] => matches!(name.as_str(), "List" | "Dict"),
         _ => false,
     }
 }
@@ -1829,40 +1845,6 @@ pub(crate) fn is_fresh_value(e: &Expr) -> bool {
         Expr::Binary { op: BinOp::Add, .. } => add_is_string_chain(e),
         _ => false,
     }
-}
-
-/// `list_new[T]()` with `T` Int, Float, Bool or String (or no type argument,
-/// which is Int). A String list owns its elements and `list_free` releases them.
-fn list_elem_args(type_args: &[TypeArg]) -> bool {
-    match type_args {
-        [] => true,
-        // A list of lists owns its inner lists: its elements carry `sal_list_free_elem`.
-        [TypeArg::Type(Type::Named { name, args, .. })] if name == "List" && args.len() == 1 => true,
-        [TypeArg::Type(Type::Named { name, args, .. })] => {
-            args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
-        }
-        _ => false,
-    }
-}
-
-/// `dict_new[K, V]()` with `K` Int or String and `V` a flat scalar, String, enum or describable struct.
-fn dict_args(type_args: &[TypeArg]) -> bool {
-    let key_ok = |t: &TypeArg| match t {
-        TypeArg::Type(Type::Named { name, args, .. }) => {
-            args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")
-        }
-        _ => false,
-    };
-    let val_ok = |t: &TypeArg| match t {
-        TypeArg::Type(Type::Named { name, args, .. }) if args.is_empty() => matches!(
-            name.as_str(),
-            "Int" | "Float" | "Bool" | "String" | "Symbol"
-        ) || is_ownable_enum(name) || is_ownable_struct(name)
-            // Its values carry glue (`sal_dict_set_drop`, subplan 20).
-            || DROP_HOLDERS.with(|g| g.borrow().contains(name)),
-        _ => false,
-    };
-    matches!(type_args, [k, v] if key_ok(k) && val_ok(v))
 }
 
 /// A `+` chain is a string concatenation, so its result is a new `String` the binding owns,
@@ -2758,7 +2740,7 @@ fn rebound_locals(body: &Block, variants: &Variants) -> HashSet<String> {
                 return false;
             }
             let Some((k, _)) = fresh_kind(es[0], variants) else { return false };
-            matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "tensor_free")
+            matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "tensor_free" | "enum_free")
                 && es.iter().all(|e| {
                     struct_copy_kind(name, e).is_none()
                         && !matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"))
@@ -2769,30 +2751,50 @@ fn rebound_locals(body: &Block, variants: &Variants) -> HashSet<String> {
         .collect()
 }
 
-/// An enum list the pass releases is built as `list_new_owned`, so the lowering stores the
-/// element descriptor `E` and the list frees its boxes. Other enum lists keep `list_new`:
-/// their elements are borrowed, and `list_free` must not release them.
+/// A `List[String]` is built owned (`+s`): a container owns its elements (SPEC «Memoria»), so
+/// whoever frees the list frees its strings, also when this pass does not release the local
+/// (one the fn returns). An enum list the pass releases is built as `list_new_owned` too, so the
+/// lowering stores `E` and the list frees its boxes; other enum lists keep `list_new` (their
+/// elements are borrowed, and `list_free` must not release them).
 fn own_enum_list(name: &str, released: bool, init: &mut Expr, owned: &mut HashMap<String, &'static str>) {
+    let Expr::Call { func, type_args, .. } = init else {
+        return;
+    };
+    let Expr::Ident { name: callee, .. } = func.as_mut() else {
+        return;
+    };
+    if callee != "list_new" {
+        return;
+    }
+    if list_string_arg(type_args) {
+        // What an owned list hands out (`list_pop`) is a fresh string of its own.
+        *callee = "list_new_owned".into();
+        owned.insert(name.to_string(), "free");
+        return;
+    }
+    // A list of containers owns each element like the list of strings owns its strings: the
+    // lowering sets the element glue, and a `list_pop` hands out a value of its own.
+    if list_dict_arg(type_args) {
+        owned.insert(name.to_string(), "dict_free");
+        return;
+    }
+    if list_bytes_arg(type_args) {
+        owned.insert(name.to_string(), "bytes_free");
+        return;
+    }
     if !released {
         return;
     }
-    if let Expr::Call { func, type_args, .. } = init {
-        if let Expr::Ident { name: callee, .. } = func.as_mut() {
-            if callee == "list_new" && (list_enum_arg(type_args) || list_flat_arg(type_args) || list_string_arg(type_args)) {
-                *callee = "list_new_owned".into();
-                // What an owned list hands out (`list_get`, `list_pop`) is a fresh value of its
-                // element kind: a box (`enum_free`) or a string (`free`). Struct elements are
-                // not tracked here.
-                if list_enum_arg(type_args) {
-                    owned.insert(name.to_string(), "enum_free");
-                } else if list_string_arg(type_args) {
-                    owned.insert(name.to_string(), "free");
-                } else if let Some(desc) = list_flat_desc(type_args) {
-                    // A struct element moved out by `list_pop`, or copied by `list_get`, is a
-                    // box the local releases with `struct_free` (see `struct_copy_kind`).
-                    owned.insert(name.to_string(), Box::leak(format!("struct:{desc}").into_boxed_str()));
-                }
-            }
+    if list_enum_arg(type_args) || list_flat_arg(type_args) {
+        *callee = "list_new_owned".into();
+        // What an owned list hands out (`list_get`, `list_pop`) is a fresh value of its
+        // element kind: a box (`enum_free`). Struct elements are tracked below.
+        if list_enum_arg(type_args) {
+            owned.insert(name.to_string(), "enum_free");
+        } else if let Some(desc) = list_flat_desc(type_args) {
+            // A struct element moved out by `list_pop`, or copied by `list_get`, is a
+            // box the local releases with `struct_free` (see `struct_copy_kind`).
+            owned.insert(name.to_string(), Box::leak(format!("struct:{desc}").into_boxed_str()));
         }
     }
 }
@@ -4138,8 +4140,11 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     }
                 }
                 let mut value = value;
-                if let (Some((n, k, _)), Expr::Ident { .. }) = (&decl, &target) {
-                    own_enum_list(n, *k == "list_free", &mut value, &mut cx.owned_elems);
+                // A `List[String]` is built owned whether or not this pass releases the local
+                // (the assignment may be its only binding and it may escape).
+                if let Expr::Ident { name: n, .. } = &target {
+                    let released = matches!(&decl, Some((_, k, _)) if *k == "list_free");
+                    own_enum_list(n, released, &mut value, &mut cx.owned_elems);
                 }
                 if let Expr::Ident { name: n, .. } = &target {
                     note_owned_list(n, &value, &mut cx.owned_elems);

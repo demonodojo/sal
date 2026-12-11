@@ -260,8 +260,8 @@ fn sal_tn_len_text(input: &String) -> String ! alloc
 # names a glue function, not a value. It goes as a function pointer of the type the runtime
 # takes, and the symbol is declared before use (its definition comes later in the file).
 fn cir_is_list_glue_call(fname: &String) -> Int ! alloc
-    # `sal_dict_set_drop(d, drop.T)` too: the value glue of a dict (subplan 20).
-    if str_eq(fname, "sal_list_set_drop") + str_eq(fname, "sal_list_set_clone") + fname.eq("sal_dict_set_drop") > 0
+    # `sal_dict_set_drop`/`sal_dict_set_clone` too: the value glue of a dict (subplans 13, 20).
+    if str_eq(fname, "sal_list_set_drop") + str_eq(fname, "sal_list_set_clone") + fname.eq("sal_dict_set_drop") + fname.eq("sal_dict_set_clone") > 0
         1
     else
         0
@@ -269,11 +269,8 @@ fn cir_is_list_glue_call(fname: &String) -> Int ! alloc
 fn cir_list_glue_call(cc: &mut Cc, fname: &String, args: &List[String]) -> Int ! alloc
     ops = List.new[String]()
     ops.push(cir_op(&mut cc, &args.get(0)))
-    cast = if str_eq(fname, "sal_list_set_clone") == 1
-        "(int64_t (*)(int64_t))"
-    else
-        "(void (*)(int64_t))"
-    ops.push(cast + cir_glue_symbol(&mut cc, &args.get(1)))
+    # Both setters take an `int64_t (*)(int64_t)` glue (`drop.<T>`, `clone.<T>` or a runtime glue).
+    ops.push("(int64_t (*)(int64_t))" + cir_glue_symbol(&mut cc, &args.get(1)))
     _r = cir_rt(&mut cc, fname, &ops)
     cc_line(&mut cc, &("  " + _r + ";\n"))
 

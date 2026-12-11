@@ -1,0 +1,14 @@
+# exit: 6
+import "../../../std/prelude.sal"
+
+# A `Dict` whose values are `Bytes` owns them: overwriting a key releases the old view,
+# `clone` copies each one and `get` hands back a copy the `Some` owns (SPEC «Memoria»).
+fn main() -> Int ! alloc
+   d = Dict.new[String, Bytes]()
+   d.put(d"a", Bytes.new(8))
+   d.put(d"a", Bytes.new(4))
+   c = d.clone()
+   got = match d.get(d"a")
+       Some(b) => b.len()
+       None => 0
+   d.len() + c.len() + got

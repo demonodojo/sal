@@ -1769,6 +1769,9 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/ownership/mut_ref_local_parameter_reborrow.sal",
     "tests/lang/ownership/mut_ref_local_parameter_struct.sal",
     "tests/lang/ownership/mut_ref_struct_in_branch.sal",
+    // A cell written from a `match` arm and from nested branches inside a loop.
+    "tests/lang/ownership/mut_ref_cell_in_match.sal",
+    "tests/lang/ownership/mut_ref_cell_in_nested_branches.sal",
     "tests/lang/ownership/mut_ref_local_write_through.sal",
     "tests/lang/ownership/mut_ref_local_loop.sal",
     "tests/lang/ownership/mut_ref_local_reborrow.sal",
@@ -1840,6 +1843,19 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_string_concat_imported.sal",
     "tests/lang/drops/drop_struct_temp_field_read.sal",
     "tests/lang/drops/drop_enum_recursive_owned.sal",
+    // A cloned enum is a box of its own (payload copies included), a reassigned local releases
+    // the old box, and a returned `List[String]` owns its strings.
+    "tests/lang/drops/drop_enum_clone_owned_payloads.sal",
+    "tests/lang/drops/drop_enum_clone_struct_payload.sal",
+    // A list of containers owns, clones and pops its elements with their glue.
+    "tests/lang/drops/drop_list_of_dicts.sal",
+    "tests/lang/drops/drop_list_of_bytes.sal",
+    // A dict of containers owns its values, copies them on `clone`/`get` and rewrites them.
+    "tests/lang/drops/drop_dict_of_lists.sal",
+    "tests/lang/drops/drop_dict_of_dicts.sal",
+    "tests/lang/drops/drop_dict_of_bytes.sal",
+    "tests/lang/drops/drop_enum_reassign_local.sal",
+    "tests/lang/drops/drop_list_returned_with_strings.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",
     "tests/lang/drops/drop_match_arm_block_local_tail.sal",
     "tests/lang/modules/prelude_builtin_wrappers.sal",

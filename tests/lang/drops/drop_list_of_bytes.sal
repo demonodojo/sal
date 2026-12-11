@@ -1,0 +1,7 @@
+# exit: 1
+# A `List[Bytes]` owns its elements: `list_free` releases each `Bytes` with its glue
+# (SPEC «Memoria»), also when the list is built from fresh views.
+fn main() -> Int ! alloc
+   xs = List.new[Bytes]()
+   xs.push(Bytes.new(8))
+   xs.len()

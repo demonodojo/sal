@@ -1,0 +1,19 @@
+# exit: 6
+# A `&mut Int` local lives in a cell across a `match`: the write inside an arm is visible after it
+# (`n` = 2), and the arm's value reads the list-free payload (SPEC «Liberación de locales»).
+enum E
+    A
+    B(Int)
+
+fn bump(r: &mut Int) -> Int ! alloc
+    *r = *r + 1
+    *r
+
+fn main() -> Int ! alloc
+    n = 1
+    e = B(2)
+    p = &mut n
+    k = match &e
+        B(v) => bump(p) + *v
+        A => 0
+    n + k

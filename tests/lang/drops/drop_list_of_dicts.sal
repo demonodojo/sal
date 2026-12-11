@@ -1,0 +1,11 @@
+# exit: 2
+# A `List[Dict]` owns its dicts, and so does its `clone` (SPEC «Memoria»): the list glue
+# releases each dict with its keys and values, and a popped dict is the local's to release.
+fn main() -> Int ! alloc
+   xs = List.new[Dict[String, String]]()
+   d = Dict.new[String, String]()
+   d.put(d"k", d"v")
+   xs.push(d)
+   ys = xs.clone()
+   e = xs.pop()
+   xs.len() + ys.len() + e.len()

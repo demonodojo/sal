@@ -5409,6 +5409,25 @@ fn lower_expr_inner(
                             args: vec![dest.clone(), "sal_list_free_elem".into()],
                         });
                     }
+                    // A container element is the list's: it releases it with its glue and
+                    // `xs.clone()` copies it (SPEC «Memoria»).
+                    if fname == "list_new" && ((name == "Dict" && args.len() == 2) || (name == "Bytes" && args.is_empty())) {
+                        let (drop, clone) = if name == "Dict" {
+                            ("sal_dict_drop_glue", "sal_dict_clone_glue")
+                        } else {
+                            ("sal_bytes_drop_glue", "sal_bytes_clone_glue")
+                        };
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_list_set_drop".into(),
+                            args: vec![dest.clone(), drop.into()],
+                        });
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_list_set_clone".into(),
+                            args: vec![dest.clone(), clone.into()],
+                        });
+                    }
                     // An owned list whose descriptor cannot release the struct (a one-field struct
                     // around a `String`, say) releases it with the glue as well.
                     if args.is_empty() && struct_glue_has(name, strings) {
@@ -5448,8 +5467,27 @@ fn lower_expr_inner(
                 });
                 // A value struct that holds a `Drop` has no descriptor: the dict releases each
                 // value with its glue, on `put` over a key and when it goes (subplan 20, D8).
+                // A container value is the dict's: it releases it, `d.get(k)` copies it and
+                // `d.clone()` copies every value with the same glue (SPEC «Memoria»).
                 if let Some(TypeArg::Type(Type::Named { name, args, .. })) = type_args.get(1) {
-                    if args.is_empty() && struct_holds_drop(name, strings) {
+                    let container = match name.as_str() {
+                        "List" if !args.is_empty() => Some(("sal_list_drop_glue", "sal_list_clone_glue")),
+                        "Dict" if args.len() == 2 => Some(("sal_dict_drop_glue", "sal_dict_clone_glue")),
+                        "Bytes" if args.is_empty() => Some(("sal_bytes_drop_glue", "sal_bytes_clone_glue")),
+                        _ => None,
+                    };
+                    if let Some((drop, clone)) = container {
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_dict_set_drop".into(),
+                            args: vec![dest.clone(), drop.into()],
+                        });
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_dict_set_clone".into(),
+                            args: vec![dest.clone(), clone.into()],
+                        });
+                    } else if args.is_empty() && struct_holds_drop(name, strings) {
                         instructions.push(IrInst::Call {
                             dest: None,
                             func: "sal_dict_set_drop".into(),

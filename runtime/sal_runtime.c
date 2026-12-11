@@ -2761,8 +2761,9 @@ typedef struct {
     int32_t stride;
     int32_t flat;
     /* Element glue (SPEC «Liberación de locales»): set by sal_list_set_drop, it releases
-     * one element. NULL keeps the descriptor path (desc_free). */
-    void (*elem_drop)(int64_t);
+     * one element. NULL keeps the descriptor path (desc_free). A glue is a `drop.<Tipo>`,
+     * which returns int64_t like every `clone.<Tipo>`. */
+    int64_t (*elem_drop)(int64_t);
     /* The copy of one element (`clone.<Tipo>`), set by sal_list_set_clone next to elem_drop:
      * `xs.clone()` copies each element with it, so the copy owns its own elements. */
     int64_t (*elem_clone)(int64_t);
@@ -3144,14 +3145,22 @@ void *sal_list_new_desc(const char *desc) {
 
 /* Element glue of a list whose elements are lists: releases one inner list (SPEC «Liberación
  * de locales», `List[List[T]]`). */
-void sal_list_free_elem(int64_t raw) {
+int64_t sal_list_free_elem(int64_t raw) {
     if (raw >= 4096) {
         sal_list_free((void *)(uintptr_t)raw);
     }
+    return 0;
+}
+
+/* Glue of a list stored as another container's element or value (`List[List[T]]`,
+ * `Dict[K, List[T]]`, an enum payload). */
+int64_t sal_list_drop_glue(int64_t raw) {
+    sal_list_free((void *)(uintptr_t)raw);
+    return 0;
 }
 
 /* The list owns its elements and releases each one with `glue` (the `drop.<Tipo>` of T). */
-void sal_list_set_drop(void *vp, void (*glue)(int64_t)) {
+void sal_list_set_drop(void *vp, int64_t (*glue)(int64_t)) {
     SalList *l = (SalList *)vp;
     if (!l) {
         return;
@@ -3622,8 +3631,12 @@ typedef struct {
     uint8_t *ctrl;
     size_t nslots;
     size_t fill;
-    /* Value glue (subplan 20): set by sal_dict_set_drop for values whose struct has `Drop`. */
-    void (*val_drop)(int64_t);
+    /* Value glue: set by sal_dict_set_drop for values whose struct has `Drop` or that are
+     * containers. A glue returns int64_t, like the element glue of a list. */
+    int64_t (*val_drop)(int64_t);
+    /* The copy of one value (`clone.<Tipo>` or a container glue), set next to `val_drop`:
+     * `d.clone()` and `d.get(k)` copy each value with it. */
+    int64_t (*val_clone)(int64_t);
 } SalDict;
 
 /* String keys (key_kind 3) are borrowed from the caller and copied on insertion. Int keys
@@ -3750,15 +3763,24 @@ void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     d->nslots = 0;
     d->fill = 0;
     d->val_drop = NULL;
+    d->val_clone = NULL;
     sal_dict_resize(d, 16);
     return d;
 }
 
 /* The dict owns its values and releases each one with `glue` (the `drop.<Tipo>` of V). */
-void sal_dict_set_drop(void *dp, void (*glue)(int64_t)) {
+void sal_dict_set_drop(void *dp, int64_t (*glue)(int64_t)) {
     SalDict *d = (SalDict *)dp;
     if (d) {
         d->val_drop = glue;
+    }
+}
+
+/* The dict copies its values with `glue` on `clone` and `get` (containers, subplan 13). */
+void sal_dict_set_clone(void *dp, int64_t (*glue)(int64_t)) {
+    SalDict *d = (SalDict *)dp;
+    if (d) {
+        d->val_clone = glue;
     }
 }
 
@@ -3957,6 +3979,15 @@ static int64_t sal_dict_val_copy(int32_t kind, int64_t val) {
     return val;
 }
 
+/* One value of a dict copied out: the dict's own glue when it has one (a container), or
+ * the kind's copy for a String, an enum or a struct. */
+static int64_t dict_val_copy_in(const SalDict *d, int64_t val) {
+    if (d->val_clone) {
+        return d->val_clone(val);
+    }
+    return sal_dict_val_copy(d->val_kind, val);
+}
+
 static const char *sal_key_export(const char *k) {
     if (!k || sal_str_cap(k) == 0) {
         return k;
@@ -3978,6 +4009,10 @@ static void *sal_dict_clone(SalDict *in) {
     }
     /* Same table size and hash: every entry keeps its slot. */
     int str = sal_dict_str_keys(in);
+    /* The copy owns values like the source: same glue, or the kind's copy for a String,
+     * an enum or a struct. */
+    out->val_drop = in->val_drop;
+    out->val_clone = in->val_clone;
     for (size_t i = 0; i < in->nslots; i++) {
         if (!in->ctrl[i]) {
             continue;
@@ -3988,7 +4023,7 @@ static void *sal_dict_clone(SalDict *in) {
         }
         out->ctrl[i] = in->ctrl[i];
         out->slots[i].key = k;
-        out->slots[i].val = sal_dict_val_copy(in->val_kind, in->slots[i].val);
+        out->slots[i].val = dict_val_copy_in(in, in->slots[i].val);
     }
     out->fill = in->fill;
     return outp;
@@ -3996,6 +4031,10 @@ static void *sal_dict_clone(SalDict *in) {
 
 int64_t sal_list_clone_val(int64_t v) {
     return (int64_t)(uintptr_t)sal_list_clone((void *)(uintptr_t)v);
+}
+
+int64_t sal_list_clone_glue(int64_t v) {
+    return sal_list_clone_val(v);
 }
 
 int64_t sal_dict_clone_val(int64_t v) {
@@ -4057,21 +4096,14 @@ int64_t sal_dict_get(void *dp, const char *key) {
     if (at < 0) {
         return 0;
     }
-    int64_t raw = d->slots[at].val;
-    if (d->val_kind == 3) {
-        raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
-    } else if (d->val_kind == 5) {
-        raw = sal_enum_copy(raw);
-    } else if ((d->val_kind & 15) == 4) {
-        int owned = 0;
-        const char *desc = desc_from_kind((int64_t)d->val_kind, &owned);
-        raw = desc_copy(desc, raw);
-        if (owned) {
-            free((void *)desc);
-        }
-    }
+    int64_t raw = dict_val_copy_in(d, d->slots[at].val);
     int64_t some = sal_enum_new(2, 1);
-    if (d->val_kind == 3) {
+    if (d->val_clone) {
+        /* A container value is copied, and the `Some` owns the copy with the same glue. */
+        int64_t *box = (int64_t *)(intptr_t)some;
+        box[0] = 2 | ((int64_t)3 << 8);
+        sal_enum_set_struct_glue(some, 0, d->val_drop, d->val_clone);
+    } else if (d->val_kind == 3) {
         int64_t *box = (int64_t *)(intptr_t)some;
         box[0] = 2 | ((int64_t)1 << 8);
     } else if (d->val_kind == 5) {
@@ -4163,12 +4195,13 @@ void *sal_dict_values(void *dp) {
     }
     for (size_t i = 0; i < d->nslots; i++) {
         if (d->ctrl[i]) {
-            int64_t raw = d->slots[i].val;
-            if (d->val_kind == 3) {
-                raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
-            }
-            sal_list_push(out, raw);
+            sal_list_push(out, dict_val_copy_in(d, d->slots[i].val));
         }
+    }
+    if (d->val_clone) {
+        /* The list owns its own copies of a container's values. */
+        sal_list_set_drop(out, d->val_drop);
+        sal_list_set_clone(out, d->val_clone);
     }
     return out;
 }

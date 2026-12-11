@@ -1,0 +1,11 @@
+# exit: 3
+# A `Dict` whose values are `Dict`s owns each one: `clone` copies them and `values()` hands
+# back a list that owns its own copies (SPEC «Memoria»).
+fn main() -> Int ! alloc
+   d = Dict.new[String, Dict[String, String]]()
+   inner = Dict.new[String, String]()
+   inner.put(d"k", d"v")
+   d.put(d"outer", inner)
+   c = d.clone()
+   vs = d.values()
+   d.len() + c.len() + vs.len()

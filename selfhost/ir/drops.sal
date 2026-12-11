@@ -415,6 +415,16 @@ fn dx_val_owned(v: &String, variants: Int) -> Int ! alloc
         1
     elsif map_get_str(variants, &("desc:" + t)) != 0
         1
+    elsif dx_val_container(&t) == 1
+        1
+    else
+        0
+
+# `List[..]`, `Dict[..]` or `Bytes`: a container value, which the dict owns.
+fn dx_val_container(t: &String) -> Int ! alloc
+    base = ty_base(t)
+    if base.eq("List") + base.eq("Dict") + base.eq("Bytes") > 0
+        1
     else
         0
 
@@ -1600,6 +1610,9 @@ fn dr_fresh_bin(op: &String, e: &Expr) -> Int ! alloc
 fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
     if name.eq("enum_take") == 1
         dr_tk_kind_of(targs)
+    elsif name.eq("enum_copy") == 1
+        # `x.clone()` of an enum: a new box, not the receiver's (SPEC «Memoria»).
+        5
     elsif dr_returns_fresh(name) == 1
         1
     elsif dr_owned_name(c.variants, name) == 1
@@ -1740,7 +1753,9 @@ fn dr_fresh_list(c: &DC, targs: &String) -> Int ! alloc
     elsif dx_list_glue(c, targs) == 1
         2
     else
-        0
+        # A list local owns its block for any element type (SPEC «Memoria»); the element
+        # release is the lowering's (`sal_list_set_drop`).
+        2
 
 fn dr_fresh_dict(targs: &String, variants: Int) -> Int ! alloc
     if dx_dict_args(targs, variants) == 1
@@ -1749,7 +1764,9 @@ fn dr_fresh_dict(targs: &String, variants: Int) -> Int ! alloc
         else
             4
     else
-        0
+        # A dict local owns its block and its `String` keys for any value type; a container
+        # value is released with the element glue the lowering sets (SPEC «Memoria»).
+        4
 
 # Records `d = dict_new[K, Int]()` (1) and `o = dict_get(d, k)` of such a `d` (2), the cases the
 # bootstrap settles with the inferred type of the payload (`expr_is_copy_scalar`).
@@ -2616,21 +2633,30 @@ fn dr_own_inline_string_list(e: Expr) -> Expr ! alloc
         _r = dr_set_call_name(&e, &"list_new_owned")
     e
 
-# An enum list the pass releases (kind 6) is built as `list_new_owned[E]()`: the lowering
-# stores the element descriptor `E` and the list frees its boxes. Other enum lists keep
-# `list_new` (their elements are borrowed). Remembers the owned locals (`dx_list_get_enum`).
+# A `List[String]` is built owned (`+s`): a container owns its elements (SPEC «Memoria»), so
+# whoever frees the list frees its strings, also when the fn returns it. An enum list the pass
+# releases (kind 6) is built as `list_new_owned[E]()` too; other enum lists keep `list_new`
+# (their elements are borrowed). Remembers the owned locals (`dx_list_get_enum`).
 fn dr_own_enum_list(c: &mut DC, name: &String, cand: Int, e: Expr) -> Expr ! alloc
     ta = dr_call_targs(&e)
-    k = if cand == 6 && dr_is_list_new(&e) == 1
+    fresh = dr_is_list_new(&e)
+    str_list = dx_list_string(&ta)
+    dict_list = dx_list_dict(&ta)
+    bytes_list = dx_list_bytes(&ta)
+    k = if fresh == 1 && (cand == 6 || str_list == 1 || dict_list == 1 || bytes_list == 1)
         dr_owned_list_kind(c, &ta)
     else
         0
     if k > 0
         _n = nm_put(&mut c.owned_enums, name, k)
-        _r = dr_set_call_name(&e, &"list_new_owned")
+        # An enum, flat-struct or string list needs the owned descriptor; a container list
+        # already carries its element glue from the lowering.
+        if cand == 6 || str_list == 1
+            _r = dr_set_call_name(&e, &"list_new_owned")
     e
 
-# What an owned `list_new[T]()` local holds: 5 enums, 8 flat structs, 1 strings, 0 none.
+# What an owned `list_new[T]()` local holds: 5 enums, 8 flat structs, 1 strings, 4 dicts,
+# 3 bytes, 0 none.
 fn dr_owned_list_kind(c: &DC, ta: &String) -> Int ! alloc
     if dx_list_enum(c, ta) == 1
         5
@@ -2638,6 +2664,10 @@ fn dr_owned_list_kind(c: &DC, ta: &String) -> Int ! alloc
         8
     elsif dx_list_string(ta) == 1
         1
+    elsif dx_list_dict(ta) == 1
+        4
+    elsif dx_list_bytes(ta) == 1
+        3
     else
         0
 
@@ -2659,6 +2689,16 @@ fn dr_set_call_name(e: &Expr, name: &String) -> Int ! alloc
 # `list_new[String]()`: the list owns its strings.
 fn dx_list_string(targs: &String) -> Int ! alloc
     str_eq(trim_spaces(targs.dup()), "String")
+
+# `List[Dict[K, V]]` / `List[Bytes]`: a list of containers, which owns each element.
+fn dx_list_dict(targs: &String) -> Int ! alloc
+    if targs.len() == 0
+        0
+    else
+        ty_base(&trim_spaces(targs.dup())).eq("Dict")
+
+fn dx_list_bytes(targs: &String) -> Int ! alloc
+    str_eq(trim_spaces(targs.dup()), "Bytes")
 
 
 # `list_push(xs, v)` as a statement (or bound to a `_name`) discards the
@@ -2794,12 +2834,15 @@ fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         0
 
 # The release fn of a kind, without the "owns its elements" part: 1 `free`, 2 `list_free`,
-# 3 `bytes_free`, 4 `dict_free`, 10 `tensor_free`; 0 for the kinds a reassignment does not release.
+# 3 `bytes_free`, 4 `dict_free`, 5 `enum_free`, 10 `tensor_free`; 0 for the kinds a
+# reassignment does not release.
 fn dr_plain_kind(k: Int) -> Int
     if k == 6
         2
     elsif k == 7
         4
+    elsif k == 5
+        5
     elsif k == 10
         10
     elsif k > 4
@@ -3976,10 +4019,9 @@ fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
     0
 
 fn dr_xform_bind_new(c: &mut DC, st: &mut TStmt, cand: Int, out: &mut List[TStmt]) -> Int ! alloc
-    init0 = if cand == 6
-        dr_own_enum_list(c, &st.name, cand, tc_expr(&st.expr))
-    else
-        tc_expr(&st.expr)
+    # A `List[String]` is built owned whether or not this pass releases the local (`cand`), so
+    # `dr_own_enum_list` decides; it leaves every other list as it is.
+    init0 = dr_own_enum_list(c, &st.name, cand, tc_expr(&st.expr))
     init = if cand == 0 && dr_moved_clean_list(c, &st.name) == 1
         dr_own_inline_string_list(init0)
     else
@@ -4921,11 +4963,15 @@ fn dr_is_dict_get(e: &Expr) -> Int ! alloc
         XCall(name, args, targs, xp) => name.eq("dict_get") + name.eq("chan_recv") > 0
         _ => 0
 
-# A call of a user fn that builds the enum it returns (`retk:` kind 5, `is_fresh_enum_call`).
+# A call of a user fn that builds the enum it returns (`retk:` kind 5, `is_fresh_enum_call`),
+# or `a.clone()`: the copy's box is a temporary nobody else releases.
 fn dr_is_fresh_enum_call(vm: Int, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => map_get_str(vm, &("retk:" + name)) == 5
-        _ => 0
+        XCall(name, args, targs, xp) =>
+            if name.eq("enum_copy") == 1
+                1
+            else
+                map_get_str(vm, &("retk:" + name)) == 5
 
 # `x.get_field(k)` with `x: &any[P]` and the method declared to return an enum: the box it hands
 # over is the caller's (`any_call_kind` in src/drops.rs).
