@@ -1,0 +1,16 @@
+# exit: 8
+enum Cell
+    Empty
+    Num(Int)
+
+# Un `String` cuyo asa es el payload de un enum (`Num(s.to_int())`) no escapa: la caja guarda la
+# dirección como un `Int` y no posee el texto, así que `s` se suelta en su ámbito como en Rust
+# (`s.as_ptr() as usize`), y el asa deja de valer cuando ese ámbito acaba (SPEC «Frontera de
+# asas»). Antes el texto fugaba (ASan).
+fn main() -> Int ! alloc
+   s = d"abcdefgh"
+   o = Num(s.to_int())
+   h = match o
+       Num(v) => v
+       Empty => 0
+   str_from_int(h).len()

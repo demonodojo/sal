@@ -1571,6 +1571,7 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly, cons: &'a R
         branch_depth: 0,
         branch_moved: HashSet::new(),
         branch_matches: HashSet::new(),
+        store_handle: false,
     };
     for p in &f.params {
         facts.bind(&p.name);
@@ -1924,6 +1925,10 @@ struct Facts<'a> {
     box_shell: HashSet<String>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
     moved: Option<HashSet<String>>,
+    /// The expression under `arg` is the address a `Dict` value or an enum payload stores
+    /// (`d.put(k, s.to_int())`, `Some(s.to_int())`). The container keeps a plain `Int`: it does
+    /// not own the text, so the `String` is released like any other local (SPEC «Memoria»).
+    store_handle: bool,
 }
 
 impl Facts<'_> {
@@ -2048,8 +2053,15 @@ fn expr(e: &Expr, f: &mut Facts) {
                 }
             }
             // `str_as_int(&s)` stores the string as a handle. The local must not be
-            // released: the handle is what later reads it.
-            if callee == "str_as_int" {
+            // released: the handle is what later reads it. Except when the handle is the value
+            // a `Dict` or an enum payload stores: the container keeps the address as a plain
+            // `Int` and owns nothing, so `s` is released at the end of its scope and reading
+            // the handle afterwards is a dangling view (SPEC «Frontera de asas»). Its argument
+            // is then a read, not a move.
+            let stored_handle = callee == "str_as_int" && f.store_handle;
+            if stored_handle {
+                f.store_handle = false;
+            } else if callee == "str_as_int" {
                 for a in args {
                     let mut cur = a;
                     while let Expr::Unary { expr, .. } = cur {
@@ -2072,7 +2084,9 @@ fn expr(e: &Expr, f: &mut Facts) {
                 // `dict_put(d, k, v)` reads the key (the dict stores its own copy) and moves `v`.
                 // `ch.send(v)` lends the channel and moves `v`.
                 let dict_key = reads_key_arg(callee, i) || (callee == "chan_send" && i == 0);
-                f.consume_arg = if enum_set_take {
+                f.consume_arg = if stored_handle {
+                    false
+                } else if enum_set_take {
                     true
                 } else if enum_set_borrow || dict_key {
                     false
@@ -2082,7 +2096,16 @@ fn expr(e: &Expr, f: &mut Facts) {
                     !borrow
                 };
                 f.user_take = user_fn && user_takes;
-                let mov = if enum_set_take {
+                // The address of a `String` stored as the value of a `Dict` or as an enum
+                // payload: the container does not own the text (`store_handle`).
+                let stores_handle = (callee == "dict_put" && i == 2) || f.variants.contains_key(callee);
+                let direct_handle = stores_handle && is_str_as_int_call(a);
+                if direct_handle {
+                    f.store_handle = true;
+                }
+                let mov = if stored_handle {
+                    ArgMove::Read
+                } else if enum_set_take {
                     ArgMove::TransferBox
                 } else if enum_set_borrow || dict_key || borrow || reads {
                     ArgMove::Read
@@ -2092,6 +2115,9 @@ fn expr(e: &Expr, f: &mut Facts) {
                     ArgMove::TakeFields
                 };
                 arg(a, mov, f);
+                if direct_handle {
+                    f.store_handle = false;
+                }
                 f.consume_arg = false;
                 f.user_take = false;
             }
@@ -2404,7 +2430,15 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
     for (i, a) in args.iter().enumerate().skip(1) {
         // The key of `dict_put` is only read: the dict stores its own copy.
         let mov = if reads_key_arg(callee, i) { ArgMove::Read } else { ArgMove::TransferBox };
+        // A `String` whose address a `Dict` value stores keeps its owner (SPEC «Frontera de asas»).
+        let direct_handle = callee == "dict_put" && i == 2 && is_str_as_int_call(a);
+        if direct_handle {
+            f.store_handle = true;
+        }
         arg(a, mov, f);
+        if direct_handle {
+            f.store_handle = false;
+        }
     }
     true
 }
@@ -3333,6 +3367,12 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
 /// Reading or recomposing its fields does not. Unknown callees are not user functions.
 pub(crate) fn user_param_owns(callee: &str, index: usize) -> bool {
     KEPT.with(|k| k.borrow().get(callee).and_then(|v| v.get(index).copied()).unwrap_or(false))
+}
+
+/// `str_as_int(&s)` (also `s.to_int()`, desugared before this pass): a `String` handed out as
+/// the address of its bytes.
+fn is_str_as_int_call(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "str_as_int"))
 }
 
 fn arg_is_owning(callee: &str, index: usize, variants: &Variants) -> bool {

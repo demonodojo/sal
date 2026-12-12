@@ -1,0 +1,17 @@
+# exit: 8
+enum Option[T]
+    None
+    Some(T)
+
+# Un `String` cuyo asa se guarda como valor de un `Dict` no escapa: el `Dict` guarda la
+# dirección como un `Int` y no posee el texto, así que `s` se suelta en su ámbito como en Rust
+# (`s.as_ptr() as usize`), y el asa deja de valer cuando ese ámbito acaba (SPEC «Frontera de
+# asas»). Sin esa liberación el texto fugaba (ASan).
+fn main() -> Int ! alloc
+   d = Dict.new[String, Int]()
+   s = d"abcdefgh"
+   d.put("k", s.to_int())
+   h = match d.get("k")
+       Some(v) => v
+       None => 0
+   str_from_int(h).len()

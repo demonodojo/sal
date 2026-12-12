@@ -148,6 +148,9 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     _h = list_push(&mut cells, 0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
+    # `str_as_int(&s)` whose address a `Dict` value or an enum payload stores (SPEC «Frontera
+    # de asas»): the container keeps a plain `Int`, so `s` does not escape.
+    cells.push(0)
     DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
@@ -1927,9 +1930,35 @@ fn dr_arg(c: &mut DC, a: &Expr, mov: Int) -> Int ! alloc
         XUnary(op, inner) => dr_arg_unary(c, a, &op, &inner, mov)
         _ => dr_expr(c, a)
 
+# The expression is the address of a `String`: `str_as_int(&s)`, also `s.to_int()`.
+fn dx_is_str_handle(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => str_eq(name, "str_as_int")
+        _ => 0
+
+# The argument is the value of a `Dict` or an enum payload and hands over the address of a
+# `String`: the container keeps an `Int`, not the text.
+fn dr_stored_handle(c: &DC, callee: &String, a: &Expr, i: Int) -> Int ! alloc
+    if dr_stores_handle(c, callee, i) == 1 && dx_is_str_handle(a) == 1
+        1
+    else
+        0
+
+fn dr_stores_handle(c: &DC, callee: &String, i: Int) -> Int ! alloc
+    if str_eq(callee, "dict_put") == 1 && i == 2
+        1
+    elsif map_get_str(c.variants, callee) != 0
+        1
+    else
+        0
+
 # `str_as_int(&s)` stores the handle of `s`: through the reference, `s` still escapes.
 fn dr_arg_unary(c: &mut DC, a: &Expr, op: &String, inner: &Expr, mov: Int) -> Int ! alloc
-    if mov != 2 && mov != 4
+    if dr_cell(c, 9) == 1
+        # The `Dict` or enum that stores the address does not own the text: `s` is read and
+        # released at the end of its scope, as `s.as_ptr() as usize` in Rust.
+        dr_expr(c, a)
+    elsif mov != 2 && mov != 4
         dr_expr(c, a)
     elsif str_eq(op, "ref") + str_eq(op, "refmut") == 0
         dr_expr(c, a)
@@ -2159,7 +2188,12 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             else
                 1
         elsif str_eq(callee, "str_as_int") == 1
-            4
+            # The address a `Dict` value or an enum payload stores only reads the argument: the
+            # container keeps an `Int`, not the text (cell 9, SPEC «Frontera de asas»).
+            if dr_cell(c, 9) == 1
+                1
+            else
+                4
         elsif dr_reads_key_arg(callee, i) == 1
             # `dict_put(d, k, v)` reads the key: the dict stores its own copy.
             1
@@ -2180,7 +2214,14 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             2
         else
             3
+        # The address of a `String` stored as the value of a `Dict` or as an enum payload: the
+        # container does not own the text (`store_handle` in src/drops.rs).
+        direct = dr_stored_handle(c, callee, &list_get(args, i), i)
+        if direct == 1
+            dr_set(c, 9, 1)
         _a = dr_arg(c, &list_get(args, i), mov)
+        if direct == 1
+            dr_set(c, 9, 0)
         dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard)
 
 # Whether parameter `i` of `callee` is a reference parameter (`&T`/`&mut T`, `self` receivers
@@ -2769,7 +2810,16 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) 
             1
         else
             2
+        # A `String` whose address a `Dict` value stores keeps its owner (SPEC «Frontera de asas»).
+        direct = if str_eq(callee, "dict_put") == 1 && i == 2 && dx_is_str_handle(&list_get(args, i)) == 1
+            1
+        else
+            0
+        if direct == 1
+            dr_set(c, 9, 1)
         dr_arg(c, &list_get(args, i), mov)
+        if direct == 1
+            dr_set(c, 9, 0)
         dr_args_from(c, callee, args, i + 1, n)
 
 # Statements whose escapes a transform step can follow up with a flag clear.

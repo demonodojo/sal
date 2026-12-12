@@ -1854,6 +1854,10 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_dict_of_lists.sal",
     "tests/lang/drops/drop_dict_of_dicts.sal",
     "tests/lang/drops/drop_dict_of_bytes.sal",
+    // The address of a `String` a `Dict` value or an enum payload stores: the container keeps
+    // an `Int` and the `String` is released in its own scope.
+    "tests/lang/drops/drop_string_handle_in_dict.sal",
+    "tests/lang/drops/drop_string_handle_in_enum.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",
