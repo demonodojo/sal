@@ -1,0 +1,17 @@
+# exit: 7
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload es `*p`, con `p` una referencia a un escalar, se
+# suelta: el pointee es Copy y no aliasa nada del heap (SPEC «Memoria»). El arranque lo sabe por
+# el tipo inferido de la expresión; el selfhost, por el tipo del parámetro (`dx_deref_is_copy`).
+fn deref(p: &Int) -> Int ! alloc
+    o = Yes(*p)
+    match o
+        Yes(v) => v
+        Nope => 0
+
+fn main() -> Int ! alloc
+    n = 6
+    deref(&n) + 1

@@ -1831,9 +1831,10 @@ fn dx_call_is_copy(c: &DC, callee: &String) -> Int ! alloc
         0
 
 # The expression is a Copy scalar: a literal, `-`/`!` of one, a call that returns one, a local
-# whose last binding is one, a comparison or logical operator (`Bool`), or an arithmetic/bitwise
-# operator whose operands are. The selfhost has no type per expression, so anything else (a field
-# read, a deref, an `if` or block result) stays unknown.
+# whose last binding is one, a comparison or logical operator (`Bool`), an arithmetic/bitwise
+# operator whose operands are, a field of a struct value the fn knows, `*p` of a reference
+# parameter, or an `if`/block whose tails are. The selfhost has no type per expression, so
+# anything else stays unknown.
 fn dx_is_copy_value(c: &DC, e: &Expr) -> Int ! alloc
     match e
         XInt(v) => 1
@@ -1852,9 +1853,46 @@ fn dx_is_copy_value(c: &DC, e: &Expr) -> Int ! alloc
             elsif str_eq(op, "not") == 1
                 # `!x` is a `Bool` whatever `x` is.
                 1
+            elsif str_eq(op, "deref") == 1
+                dx_deref_is_copy(c, &inner)
             else
                 0
+        XField(base, fld) => dx_field_is_copy(c, &base, &fld)
+        XBlock(body) => dx_is_copy_value(c, &body.tail)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dx_if_is_copy(c, &then_b, &else_b, has_else, &elsifs)
         _ => 0
+
+# A field of a struct value the fn knows (`sname:`/`rets:` in `pst`): `fcp:<S>.<f>` marks a Copy
+# scalar field (`Yes(o.n)`), seeded in `struct_field_kinds` (fuse.sal). A generic struct or a base
+# the pass cannot name stays unknown.
+fn dx_field_is_copy(c: &DC, base: &Expr, fld: &String) -> Int ! alloc
+    st = dr_pm_struct_of(c, base)
+    if st.len() == 0
+        0
+    else
+        map_get_str(c.variants, &("fcp:" + st + "." + fld))
+
+# `*p` of a reference parameter: the pointee's type text is in the parameter list.
+fn dx_deref_is_copy(c: &DC, inner: &Expr) -> Int ! alloc
+    match inner
+        XIdent(name) => dr_copy_scalar(&ty_deref(&dr_param_ty(&c.ps, &name, 0, c.ps.len())))
+        _ => 0
+
+# An `if` used as a value: every branch's tail is a Copy scalar (`Yes(if c then 1 else 2)`).
+fn dx_if_is_copy(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> Int ! alloc
+    if has_else == 0 || dx_is_copy_value(c, &then_b.tail) == 0 || dx_is_copy_value(c, &else_b.tail) == 0
+        0
+    else
+        dx_elsifs_copy(c, elsifs, 0, elsifs.len())
+
+fn dx_elsifs_copy(c: &DC, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        1
+    elsif dx_is_copy_value(c, &elsifs.get(i).body.tail) == 0
+        0
+    else
+        dx_elsifs_copy(c, elsifs, i + 1, n)
 
 # Operators that yield a `Bool` whatever their operands are: the result is always a Copy scalar
 # (`Yes(a < b)`), the same rule the bootstrap gets from the inferred type.

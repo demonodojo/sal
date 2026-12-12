@@ -5150,8 +5150,9 @@ fn fm_is_frame(sd: &TStruct) -> Int ! alloc
 
 # For a partial move (`n = p.name`, `moved_field_kind` in src/drops.rs): `sname:<S>` for a struct
 # without type parameters, `fk:<S>.<f>` the release of a field moved out (1 `String`, 2 `List`,
-# 3 `Bytes`, 4 `Dict`, 5 an enum without type arguments) and `fst:<S>.<f>` the struct type of a
-# struct field.
+# 3 `Bytes`, 4 `Dict`, 5 an enum without type arguments), `fst:<S>.<f>` the struct type of a
+# struct field, and `fcp:<S>.<f>` when the field is a Copy scalar (`Int`, `Float`, `Bool`,
+# `Symbol`): reading it aliases nothing on the heap (the bootstrap's `expr_is_copy_scalar`).
 fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TStruct) -> Int ! alloc
     if sd.tparams.len() > 0
         0
@@ -5168,6 +5169,8 @@ fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TSt
                 map_put(m, str_own(&("fk:" + sd.name + "." + f.name)), fk)
             if tt_struct_find(sts, &t) >= 0
                 map_put(m, str_own(&("fst:" + sd.name + "." + f.name)), str_own(&t))
+            if dr_copy_scalar(&t) == 1
+                map_put(m, str_own(&("fcp:" + sd.name + "." + f.name)), 1)
             k = k + 1
         0
 

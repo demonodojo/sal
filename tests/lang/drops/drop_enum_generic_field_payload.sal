@@ -1,0 +1,22 @@
+# exit: 7
+enum Opt[T]
+    Nope
+    Yes(T)
+
+struct P
+    n: Int
+    name: String
+
+# La caja de un enum genérico cuyo payload es un campo escalar de un struct se suelta: leer el
+# campo no aliasa nada del heap (SPEC «Memoria»). El arranque lo sabe por el tipo inferido de la
+# expresión; el selfhost, por el tipo de campo que `fuse.sal` marca (`fcp:<S>.<f>`) y por el
+# struct del parámetro (`sname:` en `pst`).
+fn read(p: P) -> Int ! alloc
+    o = Yes(p.n)
+    match o
+        Yes(v) => v
+        Nope => 0
+
+fn main() -> Int ! alloc
+    p = P(4, "ab".dup())
+    read(p) + 3

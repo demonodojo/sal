@@ -1,0 +1,20 @@
+# exit: 6
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload es el resultado de un `if` se suelta cuando las dos
+# ramas dan un escalar Copy (SPEC «Memoria»). El arranque lo sabe por el tipo inferido de la
+# expresión; el selfhost, por las colas de las ramas (`dx_if_is_copy`).
+fn pick(c: Bool) -> Int ! alloc
+    v = if c
+        1
+    else
+        2
+    o = Yes(v)
+    match o
+        Yes(k) => k
+        Nope => 0
+
+fn main() -> Int ! alloc
+    pick(true) + 5

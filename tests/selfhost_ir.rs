@@ -1860,11 +1860,14 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_string_handle_in_enum.sal",
     // A generic enum box with a Copy payload bound by a pattern: the binder aliases nothing on
     // the heap, so the box is released (`gvf:` and the constructor's arguments in the selfhost,
-    // plus `retc:`/`dx_call_is_copy` for a call and `dx_bin_is_bool`/`dx_bin_is_scalar` for an
-    // operator).
+    // plus `retc:`/`dx_call_is_copy` for a call, `dx_bin_is_bool`/`dx_bin_is_scalar` for an
+    // operator, `fcp:` for a field, `dx_if_is_copy` for an `if` and `dx_deref_is_copy` for `*p`).
     "tests/lang/drops/drop_enum_generic_int_payload.sal",
     "tests/lang/drops/drop_enum_generic_call_payload.sal",
     "tests/lang/drops/drop_enum_generic_bin_payload.sal",
+    "tests/lang/drops/drop_enum_generic_field_payload.sal",
+    "tests/lang/drops/drop_enum_generic_if_payload.sal",
+    "tests/lang/drops/drop_enum_generic_deref_payload.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",
