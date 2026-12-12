@@ -1,0 +1,12 @@
+# exit: 8
+# Un `String` cuyo asa se guarda con `vec_push` no escapa: el vector guarda la dirección como un
+# `Int` y no posee el texto, así que `s` se suelta al salir de su ámbito como en Rust
+# (`s.as_ptr() as usize`), y el asa deja de valer cuando ese ámbito acaba (SPEC «Frontera de
+# asas»). Sin esa liberación el texto fugaba (ASan).
+fn main() -> Int ! alloc
+   v = vec_new()
+   s = d"abcdefgh"
+   vec_push(v, s.to_int())
+   x = str_from_int(vec_get(v, 0)).len()
+   vec_free(v)
+   x

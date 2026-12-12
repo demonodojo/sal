@@ -600,7 +600,7 @@ El compilador inserta esa llamada al salir del ámbito, antes de cada `return` (
 
 Un local guarda valores de un solo tipo: reasignarlo con un valor de otro tipo es `E_TYPE` (`r = Par(d"a", d"b")` y después `r = 3`), porque el valor viejo se suelta con la glue de su tipo. `Int` y `Bool` son intercambiables. Un `Unit` (el valor de una llamada hecha por su efecto) y una referencia no chocan con nada. Un nombre que empieza por `_` puede cambiar entre `Int`, `Float` y `String`, pero no desde ni hacia otro tipo.
 
-Un `String` cuyo asa `Int` (`str_as_int`) se guarda como valor de un `Dict` o como payload de un enum no escapa: el contenedor guarda la dirección como un `Int` y no posee el texto —igual que `s.as_ptr() as usize` en Rust—, así que `s` se suelta al salir de su ámbito y el asa deja de valer cuando ese ámbito acaba. Los demás `String` que viajan como asas `Int` (las de `vec_push` y `map_put`, o un asa ligada a un local) quedan fuera de este modelo: no se sueltan. Un programa que no guarda ninguna de esas asas no fuga al terminar sin pánico; un pánico puede fugar.
+Un `String` cuyo asa `Int` (`str_as_int`) se guarda como valor de un `Dict`, como elemento de una `List`, como payload de un enum, como valor de `vec_push`/`map_put` o se liga a un local no escapa: el destino guarda la dirección como un `Int` y no posee el texto —igual que `s.as_ptr() as usize` en Rust—, así que `s` se suelta al salir de su ámbito y el asa deja de valer cuando ese ámbito acaba. Un asa que se pasa a otra llamada, se devuelve o se usa en un operador queda fuera de este modelo: no se suelta. Un programa que no guarda ninguna de esas asas no fuga al terminar sin pánico; un pánico puede fugar.
 
 #### Frontera de asas
 
@@ -608,7 +608,7 @@ Estas operaciones trabajan con direcciones y quedan fuera de las garantías de p
 
 | Operación | Qué deja fuera del modelo |
 |-----------|----------------------------|
-| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. `s` escapa y no se suelta, salvo que el asa sea el valor de un `Dict`, un elemento de una `List` o el payload de un enum: el contenedor guarda un `Int` y no posee el texto, y `s` se suelta en su ámbito (leer el asa después es una vista colgante) |
+| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. `s` escapa y no se suelta, salvo que el asa sea el valor de un `Dict`, un elemento de una `List`, el payload de un enum, el valor de `vec_push`/`map_put` o se ligue a un local: el destino guarda un `Int` y no posee el texto, y `s` se suelta en su ámbito (leer el asa después es una vista colgante) |
 | `str_from_int(h)` | Un `String` que es esa dirección, sin copia y sin dueño propio |
 | `str_share(s)`, `list_push_share` | Un segundo nombre para el mismo bloque |
 | `select_str(c, a, b)` | Devuelve uno y suelta el otro, aunque alguien lo siga nombrando |

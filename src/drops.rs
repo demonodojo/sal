@@ -2101,6 +2101,8 @@ fn expr(e: &Expr, f: &mut Facts) {
                 let stores_handle = (callee == "dict_put" && i == 2)
                     || (callee == "list_push" && i == 1)
                     || (callee == "list_set" && i == 2)
+                    || (callee == "vec_push" && i == 1)
+                    || (callee == "map_put" && i == 2)
                     || f.variants.contains_key(callee);
                 let direct_handle = stores_handle && is_str_as_int_call(a);
                 if direct_handle {
@@ -2480,7 +2482,16 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                 f.cur = live.then(|| stmt_key(*span));
                 f.bind(name);
                 if !push_stmt(init, f) {
+                    // A handle bound to a local keeps its owner: the local holds an `Int`,
+                    // not the text (SPEC «Frontera de asas»).
+                    let stored_handle = is_str_as_int_call(init);
+                    if stored_handle {
+                        f.store_handle = true;
+                    }
                     top(init, ArgMove::TakeFields, f);
+                    if stored_handle {
+                        f.store_handle = false;
+                    }
                 }
             }
             Stmt::Expr(e) => {
@@ -2498,7 +2509,15 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                 }
                 let bound = matches!(target, Expr::Ident { .. });
                 if !(bound && push_stmt(value, f)) {
+                    // A handle bound to a local keeps its owner (SPEC «Frontera de asas»).
+                    let stored_handle = bound && is_str_as_int_call(value);
+                    if stored_handle {
+                        f.store_handle = true;
+                    }
                     top(value, ArgMove::TakeFields, f);
+                    if stored_handle {
+                        f.store_handle = false;
+                    }
                 }
             }
             Stmt::Return { value, span } => {

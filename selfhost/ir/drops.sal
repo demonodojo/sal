@@ -2134,6 +2134,10 @@ fn dr_stores_handle(c: &DC, callee: &String, i: Int) -> Int ! alloc
         1
     elsif str_eq(callee, "list_set") == 1 && i == 2
         1
+    elsif str_eq(callee, "vec_push") == 1 && i == 1
+        1
+    elsif str_eq(callee, "map_put") == 1 && i == 2
+        1
     elsif map_get_str(c.variants, callee) != 0
         1
     else
@@ -3048,6 +3052,17 @@ fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
     dr_note_local_type(c, &st.name, &st.expr)
     _v = dr_note_copy_local(c, &st.name, &st.expr)
     dr_note_copy_list(c, &st.name, &st.expr)
+    # A handle bound to a local keeps its owner: the local holds an `Int`, not the text
+    # (cell 9, SPEC «Frontera de asas»).
+    if dx_is_str_handle(&st.expr) == 1
+        dr_set(c, 9, 1)
+        r = dr_stmt_bind_go(c, st)
+        dr_set(c, 9, 0)
+        r
+    else
+        dr_stmt_bind_go(c, st)
+
+fn dr_stmt_bind_go(c: &mut DC, st: &TStmt) -> Int ! alloc
     if st.is_let == 1
         _b = dr_bind(c, &st.name)
         _k = dr_rebind_note(c, &st.name, &st.expr)

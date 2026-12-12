@@ -243,6 +243,7 @@ fn corpus_files() -> Vec<PathBuf> {
         "corpus/newtypes.sal",
         "corpus/early_return.sal",
         "corpus/drop_rebind.sal",
+        "corpus/handle_containers.sal",
         "examples/hello.sal",
         "examples/forward.sal",
     ]
@@ -1859,6 +1860,8 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_string_handle_in_dict.sal",
     "tests/lang/drops/drop_string_handle_in_enum.sal",
     "tests/lang/drops/drop_string_handle_in_list.sal",
+    "tests/lang/drops/drop_string_handle_in_local.sal",
+    "tests/lang/drops/drop_string_handle_in_vec.sal",
     // A generic enum box with a Copy payload bound by a pattern: the binder aliases nothing on
     // the heap, so the box is released (`gvf:` and the constructor's arguments in the selfhost,
     // plus `retc:`/`dx_call_is_copy` for a call, `dx_bin_is_bool`/`dx_bin_is_scalar` for an

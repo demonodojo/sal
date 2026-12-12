@@ -91,13 +91,34 @@ fn returned_local_is_not_freed() {
 }
 
 #[test]
-fn local_stored_as_handle_is_not_freed() {
+fn local_stored_as_handle_is_freed() {
     let ir = ir_of(
         "handle",
         "fn main() -> Int ! alloc\n    v = vec_new()\n    s = str_slice(\"hello world\", 0, 5)\n    _p = vec_push(v, str_as_int(s))\n    vec_len(v)\n",
     );
-    // `str_as_int` keeps the string as a handle: the local must not be released.
-    assert_eq!(frees(&ir), 0, "{ir}");
+    // `str_as_int` stores the address as an `Int` and the vector owns nothing: the String is
+    // released in its scope (SPEC «Frontera de asas»).
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
+}
+
+#[test]
+fn local_stored_in_a_map_as_handle_is_freed() {
+    let ir = ir_of(
+        "map_handle",
+        "fn main() -> Int ! alloc\n    m = map_new()\n    s = str_slice(\"hello world\", 0, 5)\n    map_put(m, \"k\", str_as_int(s))\n    map_get(m, \"k\")\n",
+    );
+    // The map keeps an `Int` and owns nothing: the String is released in its scope.
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
+}
+
+#[test]
+fn local_bound_to_a_handle_is_freed() {
+    let ir = ir_of(
+        "handle_local",
+        "fn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    h = str_as_int(s)\n    h\n",
+    );
+    // A handle bound to a local keeps its owner: the local holds an `Int`, not the text.
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
 }
 
 #[test]

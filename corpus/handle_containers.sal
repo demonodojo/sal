@@ -1,0 +1,13 @@
+# El asa de un `String` guardada directamente en un local, en un `vec_push` o en un `map_put` no
+# posee el texto: la cadena se suelta al salir de su ámbito y el asa deja de valer (SPEC
+# «Frontera de asas»).
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    h = s.to_int()
+    v = vec_new()
+    vec_push(v, h)
+    m = map_new()
+    map_put(m, "k", h)
+    if vec_len(v) != 1 || map_get(m, "k") != h
+        return 1
+    0
