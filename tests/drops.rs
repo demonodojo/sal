@@ -101,6 +101,17 @@ fn local_stored_as_handle_is_not_freed() {
 }
 
 #[test]
+fn local_stored_in_a_list_as_handle_is_freed() {
+    let ir = ir_of(
+        "list_handle",
+        "fn main() -> Int ! alloc\n    xs = List.new[Int]()\n    s = str_slice(\"hello world\", 0, 5)\n    xs.push(s.to_int())\n    xs.len()\n",
+    );
+    // The list keeps an `Int` and owns nothing: the String is released in its scope (SPEC
+    // «Frontera de asas»).
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
+}
+
+#[test]
 fn local_moved_into_another_local_is_released_once() {
     // `eat` takes `s` by value and moves it into `t`: `t` is the owner from then on (SPEC
     // «Memoria»), and the flag of `s` is cleared, so the String is released exactly once.

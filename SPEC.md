@@ -608,7 +608,7 @@ Estas operaciones trabajan con direcciones y quedan fuera de las garantías de p
 
 | Operación | Qué deja fuera del modelo |
 |-----------|----------------------------|
-| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. `s` escapa y no se suelta, salvo que el asa sea el valor de un `Dict` o el payload de un enum: el contenedor no posee el texto y `s` se suelta en su ámbito |
+| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. `s` escapa y no se suelta, salvo que el asa sea el valor de un `Dict`, un elemento de una `List` o el payload de un enum: el contenedor guarda un `Int` y no posee el texto, y `s` se suelta en su ámbito (leer el asa después es una vista colgante) |
 | `str_from_int(h)` | Un `String` que es esa dirección, sin copia y sin dueño propio |
 | `str_share(s)`, `list_push_share` | Un segundo nombre para el mismo bloque |
 | `select_str(c, a, b)` | Devuelve uno y suelta el otro, aunque alguien lo siga nombrando |

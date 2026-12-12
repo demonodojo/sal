@@ -2098,7 +2098,10 @@ fn expr(e: &Expr, f: &mut Facts) {
                 f.user_take = user_fn && user_takes;
                 // The address of a `String` stored as the value of a `Dict` or as an enum
                 // payload: the container does not own the text (`store_handle`).
-                let stores_handle = (callee == "dict_put" && i == 2) || f.variants.contains_key(callee);
+                let stores_handle = (callee == "dict_put" && i == 2)
+                    || (callee == "list_push" && i == 1)
+                    || (callee == "list_set" && i == 2)
+                    || f.variants.contains_key(callee);
                 let direct_handle = stores_handle && is_str_as_int_call(a);
                 if direct_handle {
                     f.store_handle = true;
@@ -2431,7 +2434,10 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
         // The key of `dict_put` is only read: the dict stores its own copy.
         let mov = if reads_key_arg(callee, i) { ArgMove::Read } else { ArgMove::TransferBox };
         // A `String` whose address a `Dict` value stores keeps its owner (SPEC «Frontera de asas»).
-        let direct_handle = callee == "dict_put" && i == 2 && is_str_as_int_call(a);
+        let direct_handle = ((callee == "dict_put" && i == 2)
+            || (callee == "list_push" && i == 1)
+            || (callee == "list_set" && i == 2))
+            && is_str_as_int_call(a);
         if direct_handle {
             f.store_handle = true;
         }

@@ -2130,6 +2130,10 @@ fn dr_stored_handle(c: &DC, callee: &String, a: &Expr, i: Int) -> Int ! alloc
 fn dr_stores_handle(c: &DC, callee: &String, i: Int) -> Int ! alloc
     if str_eq(callee, "dict_put") == 1 && i == 2
         1
+    elsif str_eq(callee, "list_push") == 1 && i == 1
+        1
+    elsif str_eq(callee, "list_set") == 1 && i == 2
+        1
     elsif map_get_str(c.variants, callee) != 0
         1
     else
@@ -2994,7 +2998,7 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) 
         else
             2
         # A `String` whose address a `Dict` value stores keeps its owner (SPEC «Frontera de asas»).
-        direct = if str_eq(callee, "dict_put") == 1 && i == 2 && dx_is_str_handle(&list_get(args, i)) == 1
+        direct = if dr_stores_handle(c, callee, i) == 1 && dx_is_str_handle(&list_get(args, i)) == 1
             1
         else
             0
