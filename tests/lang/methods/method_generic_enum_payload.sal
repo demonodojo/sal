@@ -1,0 +1,17 @@
+# exit: 5
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# Un método sobre el payload de un enum genérico ligado por patrón: el constructor fija el
+# parámetro de tipo (`Yes(s)` es un `Opt[String]`) y `v.len()` resuelve el `String` en los dos
+# compiladores (antes el selfhost dejaba la llamada sin resolver y emitía `sal_v.len`).
+fn first(s: String) -> Int ! alloc
+    o = Yes(s)
+    match o
+        Yes(v) => v.len()
+        Nope => 0
+
+fn main() -> Int ! alloc
+    n = first(d"ab")
+    n + 3

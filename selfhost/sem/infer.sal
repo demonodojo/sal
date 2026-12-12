@@ -1673,7 +1673,7 @@ fn infer_builtin_call_old(c: &mut IC, name: &String, args: &List[Expr], tys: &Li
     if si >= 0
         infer_struct_call(c, name, &(&c.env.structs).get(si), args, tys)
     elsif ic_get(&c.arity, name) != 0
-        infer_variant_call(c, name, args)
+        infer_variant_call(c, name, args, tys)
     elsif name.eq("matmul") == 1
         infer_matmul_call(c, tys)
     elsif name.eq("transpose") == 1
@@ -1778,13 +1778,39 @@ fn infer_type_args_go(vals: &List[String], i: Int, acc: String) -> String ! allo
     else
         infer_type_args_go(vals, i + 1, acc + ", " + vals.get(i))
 
-fn infer_variant_call(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+fn infer_variant_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[String]) -> String ! alloc
     want = ic_get(&c.arity, name) - 1
     if args.len() != want
         ic_fail(c, &("variant `" + name + "` expects " + want.to_str() + " payload field(s), found " + args.len().to_str()))
         "Unknown"
     else
-        infer_variant_ty(c, name)
+        infer_variant_ctor_ty(c, name, tys)
+
+# The type a variant constructor builds. A generic enum takes its type arguments from the payload
+# fields declared as a bare type parameter (`Yes(s)` of `Opt[T]` is an `Opt[String]`), and the ones
+# it does not fix stay `Unknown`: mirror of `infer_enum_variant_constructor` in src/infer.rs.
+fn infer_variant_ctor_ty(c: &IC, name: &String, tys: &List[String]) -> String ! alloc
+    ei = ic_get(&c.vtab, name) - 1
+    if ei < 0
+        "Unknown"
+    elsif (&c.enums).get(ei).tparams.len() == 0
+        (&c.enums).get(ei).name
+    else
+        e = (&c.enums).get(ei)
+        fields = e.variants.get(ic_get(&c.vtab, &(name + "#")) - 1).fields
+        vals = List.new[String]()
+        ic_fill_text(&mut vals, (&e.tparams).len(), &"Unknown")
+        infer_variant_bind_tparams(&fields, tys, 0, &e.tparams, &mut vals)
+        infer_type_with_args(&e.name, &vals)
+
+fn infer_variant_bind_tparams(fs: &List[String], tys: &List[String], i: Int, tps: &List[String], vals: &mut List[String]) -> Int ! alloc
+    if i >= fs.len() || i >= tys.len()
+        0
+    else
+        k = tg_index(tps, &ts_trim(&fs.get(i)), 0, tps.len())
+        if k >= 0
+            vals.set(k, tys.get(i).dup())
+        infer_variant_bind_tparams(fs, tys, i + 1, tps, vals)
 
 fn infer_matmul_call(c: &mut IC, tys: &List[String]) -> String ! alloc
     if tys.len() == 2

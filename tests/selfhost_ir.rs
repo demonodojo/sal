@@ -1870,6 +1870,12 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_enum_generic_if_payload.sal",
     "tests/lang/drops/drop_enum_generic_deref_payload.sal",
     "tests/lang/drops/drop_enum_generic_list_get_payload.sal",
+    // The field of a struct with type parameters once the instance is fixed (`Box[Int].v`, a
+    // struct monomorphized before the drop pass) is a Copy scalar too.
+    "tests/lang/drops/drop_enum_generic_struct_field_payload.sal",
+    // The constructor of a generic enum fixes its type parameters with the payload (`Yes(s)` is an
+    // `Opt[String]`), so a method on the binder (`v.len()`) resolves in both compilers.
+    "tests/lang/methods/method_generic_enum_payload.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",

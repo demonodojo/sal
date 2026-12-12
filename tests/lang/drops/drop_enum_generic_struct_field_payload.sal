@@ -1,0 +1,20 @@
+# exit: 7
+enum Opt[T]
+    Nope
+    Yes(T)
+
+struct Box[T]
+    v: T
+
+# El campo de un struct con parámetros de tipo es una copia escalar cuando la instancia ya está
+# fijada (`Box[Int].v`, monomorfizada antes de los drops): el payload no retiene la caja del enum.
+fn read(b: Box[Int]) -> Int ! alloc
+    o = Yes(b.v)
+    match o
+        Yes(w) => w
+        Nope => 0
+
+fn main() -> Int ! alloc
+    b = Box(4)
+    n = read(b)
+    n + 3
