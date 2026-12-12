@@ -128,6 +128,9 @@ struct DC
     # bound by a pattern from one aliases nothing on the heap (`expr_is_copy_scalar` in
     # src/drops.rs).
     cvals: NM
+    # Locals holding a `List` of a Copy scalar (`List[Int]`): name -> 1. `xs.get(i)` hands out a
+    # Copy scalar, so a payload bound from it aliases nothing on the heap.
+    lcopy: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -156,7 +159,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # `str_as_int(&s)` whose address a `Dict` value or an enum payload stores (SPEC «Frontera
     # de asas»): the container keeps a plain `Int`, so `s` does not escape.
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -1818,7 +1821,7 @@ fn dr_ctor_mask(c: &DC, variant: &String, args: &List[Expr], i: Int, n: Int, acc
 # A call whose result is a Copy scalar: a user fn declared to return one (`retc:`), or a builtin
 # that gives `Int`, `Float` or `Bool` (the groups `infer.sal` classifies, the same ones
 # `cell_scan_call_type` reads). Anything else stays unknown.
-fn dx_call_is_copy(c: &DC, callee: &String) -> Int ! alloc
+fn dx_call_is_copy(c: &DC, callee: &String, args: &List[Expr]) -> Int ! alloc
     if map_get_str(c.variants, &("retc:" + callee)) == 1
         1
     elsif infer_t_is_int(callee) + infer_check_only_int(callee) + infer_t_is_float(callee) > 0
@@ -1827,8 +1830,19 @@ fn dx_call_is_copy(c: &DC, callee: &String) -> Int ! alloc
         1
     elsif callee.eq("dict_has") + callee.eq("dict_remove") + callee.eq("sem_try_acquire") > 0
         1
+    elsif callee.eq("list_get") + callee.eq("list_pop") > 0
+        dx_list_elem_is_copy(c, args)
     else
         0
+
+# `xs.get(i)` / `xs.pop()` of a list of Copy scalars (`lcopy:`): the element is copy too.
+fn dx_list_elem_is_copy(c: &DC, args: &List[Expr]) -> Int ! alloc
+    if args.len() == 0
+        0
+    else
+        match args.get(0)
+            XIdent(name) => nm_get(&c.lcopy, &name)
+            _ => 0
 
 # The expression is a Copy scalar: a literal, `-`/`!` of one, a call that returns one, a local
 # whose last binding is one, a comparison or logical operator (`Bool`), an arithmetic/bitwise
@@ -1841,7 +1855,7 @@ fn dx_is_copy_value(c: &DC, e: &Expr) -> Int ! alloc
         XFloat(bits, txt) => 1
         XBool(v) => 1
         XIdent(name) => nm_get(&c.cvals, &name)
-        XCall(callee, args, targs, xp) => dx_call_is_copy(c, &callee)
+        XCall(callee, args, targs, xp) => dx_call_is_copy(c, &callee, &args)
         XBin(op, l, r) =>
             if dx_bin_is_bool(&op) == 1
                 1
@@ -1933,6 +1947,19 @@ fn dx_bin_is_arith(op: &String) -> Int ! alloc
         "shl" => 1
         "shr" => 1
         _ => 0
+
+# Records whether `name` holds a `List` of a Copy scalar: `List.new[Int]()`, a parameter
+# `List[Int]` (seeded in `dr_seed_params`) or an alias of one.
+fn dr_note_copy_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
+    k = match e
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("list_new") + callee.eq("list_new_owned") > 0
+                dr_copy_scalar(&trim_type_piece(&targs))
+            else
+                0
+        XIdent(other) => nm_get(&c.lcopy, &other)
+        _ => 0
+    nm_put(&mut c.lcopy, name, k)
 
 # Records whether the binding of `name` to `e` is a Copy scalar. `x = x + 1` keeps the binding.
 fn dr_note_copy_local(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
@@ -3016,6 +3043,7 @@ fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
     dr_note_copy_payload(c, &st.name, &st.expr)
     dr_note_local_type(c, &st.name, &st.expr)
     _v = dr_note_copy_local(c, &st.name, &st.expr)
+    dr_note_copy_list(c, &st.name, &st.expr)
     if st.is_let == 1
         _b = dr_bind(c, &st.name)
         _k = dr_rebind_note(c, &st.name, &st.expr)
@@ -4450,6 +4478,9 @@ fn dr_seed_params(c: &mut DC, i: Int, n: Int) -> Int ! alloc
         _a = dr_bind(c, &nm)
         _b = nm_put(&mut c.params, &nm, 1)
         _c = nm_put(&mut c.cvals, &nm, dr_copy_scalar(&trim_type_piece(&c.ps.get(i).ty)))
+        t = ty_deref(&trim_type_piece(&c.ps.get(i).ty))
+        if ty_base(&t).eq("List") == 1
+            _l = nm_put(&mut c.lcopy, &nm, dr_copy_scalar(&trim_type_piece(&dr_ty_arg0(&t))))
         dr_seed_params(c, i + 1, n)
 
 # Escape facts of a fn body under the read-only assumptions `ro`.

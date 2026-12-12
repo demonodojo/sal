@@ -1,0 +1,27 @@
+# exit: 12
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload sale de `xs.get(i)` o `xs.pop()` de una lista de
+# escalares se suelta: el elemento es Copy y no aliasa nada del heap (SPEC «Memoria»). El arranque
+# lo sabe por el tipo inferido de la expresión; el selfhost, por el tipo de la lista (`lcopy:`,
+# sembrado del parámetro o de `List.new[Int]()`).
+fn local_first() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(4)
+    o = Yes(xs.get(0))
+    match o
+        Yes(v) => v
+        Nope => 0
+
+fn last(xs: &mut List[Int]) -> Int ! alloc
+    o = Yes(xs.pop())
+    match o
+        Yes(v) => v
+        Nope => 0
+
+fn main() -> Int ! alloc
+    ys = List.new[Int]()
+    ys.push(7)
+    local_first() + last(&mut ys) + 1
