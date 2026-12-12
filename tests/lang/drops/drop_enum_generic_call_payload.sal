@@ -1,0 +1,23 @@
+# exit: 8
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload es el `Int` que devuelve una llamada se suelta: el
+# resultado es un escalar Copy y no aliasa nada del heap (SPEC «Memoria»). El arranque lo sabe
+# por el tipo inferido de la expresión; el selfhost, por el tipo de retorno de la fn (`retc:`) y
+# por los builtins que dan `Int`, `Float` o `Bool`.
+fn width() -> Int ! alloc
+   3
+
+fn main() -> Int ! alloc
+   s = d"abcd"
+   o = Yes(s.len())
+   p = Yes(width())
+   a = match o
+       Yes(v) => v
+       Nope => 0
+   b = match p
+       Yes(v) => v
+       Nope => 0
+   a + b + 1

@@ -1,0 +1,24 @@
+# exit: 8
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload es un `Int` se suelta aunque un brazo ligue ese
+# payload: `v` es una copia escalar y no aliasa nada del heap (SPEC «Memoria»). El selfhost no
+# tiene tipos por expresión y contaba el payload genérico como escape; ahora lo deduce del
+# constructor y del tipo del parámetro.
+fn pick(n: Int) -> Int ! alloc
+   o = Yes(n)
+   match o
+       Yes(v) => v
+       Nope => 0
+
+fn through_local(m: Int) -> Int ! alloc
+   k = m
+   o = Yes(k)
+   match o
+       Yes(v) => v
+       Nope => 0
+
+fn main() -> Int ! alloc
+   pick(5) + through_local(2) + 1

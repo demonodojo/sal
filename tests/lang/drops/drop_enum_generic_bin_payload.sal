@@ -1,0 +1,27 @@
+# exit: 9
+enum Opt[T]
+    Nope
+    Yes(T)
+
+# La caja de un enum genérico cuyo payload es el resultado de una suma o de una comparación se
+# suelta: es un escalar Copy y no aliasa nada del heap (SPEC «Memoria»). El arranque lo sabe por el
+# tipo inferido de la expresión (`Yes(x + 1)` es `Int`, `Yes(a < b)` es `Bool`); el selfhost, por
+# la operación (comparación y lógica siempre dan `Bool`) y por los operandos de la aritmética.
+fn plus(n: Int) -> Int ! alloc
+   o = Yes(n + 1)
+   match o
+       Yes(v) => v
+       Nope => 0
+
+fn less(a: Int, b: Int) -> Int ! alloc
+   o = Yes(a < b)
+   match o
+       Yes(v) =>
+           if v
+               3
+           else
+               0
+       Nope => 0
+
+fn main() -> Int ! alloc
+   plus(4) + less(2, 5) + 1
