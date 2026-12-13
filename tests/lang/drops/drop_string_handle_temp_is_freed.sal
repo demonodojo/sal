@@ -1,0 +1,7 @@
+# exit: 0
+# Un temporal ligado a un asa (`strdup(s).to_int()`) solo se lee: se suelta al final de la
+# sentencia, aunque el asa se descarte (SPEC «Frontera de asas»). Antes fugaba.
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    strdup(s).to_int()
+    s.len() - 8

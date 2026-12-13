@@ -418,7 +418,7 @@ Los tipos básicos tienen métodos que son el builtin con el receptor como prime
 
 | Tipo | Métodos (builtin) |
 |------|-------------------|
-| `String` | `len` (`str_len`), `eq`, `contains`, `slice`, `char`, `hash`, `concat`, `skip`, `dup` (`strdup`), `to_int` (`str_as_int`), `index_of` (`str_index_of`), `index_from` (`str_index_from`) (`str_*`) |
+| `String` | `len` (`str_len`), `eq`, `contains`, `slice`, `char`, `hash`, `concat`, `skip`, `dup` (`strdup`), `to_int` (`str_as_int`), `into_raw` (`str_into_raw`), `index_of` (`str_index_of`), `index_from` (`str_index_from`) (`str_*`) |
 | `List[T]` | `len`, `push`, `get`, `set`, `pop` (`list_*`) |
 | `Dict[K, V]` | `get`, `put`, `has`, `len`, `remove`, `keys`, `values` (`dict_*`) |
 | `Bytes` | `len`, `get_u8`, `get_u16`, `get_u32`, `get_i64`, `set_u8`, `set_u16`, `set_u32`, `set_i64`, `fill`, `copy`, `ptr` (`bytes_ptr`), `leak` (`bytes_leak`), `to_str` (`bytes_to_str`), `write_str` (`str_bytes_copy`) (`bytes_*`) |
@@ -600,7 +600,7 @@ El compilador inserta esa llamada al salir del ámbito, antes de cada `return` (
 
 Un local guarda valores de un solo tipo: reasignarlo con un valor de otro tipo es `E_TYPE` (`r = Par(d"a", d"b")` y después `r = 3`), porque el valor viejo se suelta con la glue de su tipo. `Int` y `Bool` son intercambiables. Un `Unit` (el valor de una llamada hecha por su efecto) y una referencia no chocan con nada. Un nombre que empieza por `_` puede cambiar entre `Int`, `Float` y `String`, pero no desde ni hacia otro tipo.
 
-Un `String` cuyo asa `Int` (`str_as_int`) se guarda como valor de un `Dict`, como elemento de una `List`, como payload de un enum, como valor de `vec_push`/`map_put` o se liga a un local no escapa: el destino guarda la dirección como un `Int` y no posee el texto —igual que `s.as_ptr() as usize` en Rust—, así que `s` se suelta al salir de su ámbito y el asa deja de valer cuando ese ámbito acaba. Un asa que se pasa a otra llamada, se devuelve o se usa en un operador queda fuera de este modelo: no se suelta. Un programa que no guarda ninguna de esas asas no fuga al terminar sin pánico; un pánico puede fugar.
+Un `String` cuyo asa `Int` (`str_as_int`, `s.to_int()`) se guarda como valor de un `Dict`, como elemento de una `List`, como payload de un enum, como valor de `vec_push`/`map_put`, se liga a un local, se pasa a otra llamada, se devuelve, se usa en un operador o se descarta no escapa: el asa es la dirección como un `Int` y no posee el texto —igual que `s.as_ptr() as usize` en Rust—, así que `s` se suelta al salir de su ámbito y el asa deja de valer cuando ese ámbito acaba. Un temporal fresco que se le pasa se suelta al final de la sentencia. Leer el asa después es una vista colgante y queda fuera del modelo: el compilador no lo comprueba. Un programa que no lee un asa fuera de su ámbito no fuga al terminar sin pánico; un pánico puede fugar. Quien necesita que el bloque sobreviva usa `s.into_raw()`: consume el `String`, cede el bloque y nadie lo libera.
 
 #### Frontera de asas
 
@@ -608,8 +608,9 @@ Estas operaciones trabajan con direcciones y quedan fuera de las garantías de p
 
 | Operación | Qué deja fuera del modelo |
 |-----------|----------------------------|
-| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. `s` escapa y no se suelta, salvo que el asa sea el valor de un `Dict`, un elemento de una `List`, el payload de un enum, el valor de `vec_push`/`map_put` o se ligue a un local: el destino guarda un `Int` y no posee el texto, y `s` se suelta en su ámbito (leer el asa después es una vista colgante) |
+| `str_as_int(s)`, `s.to_int()` | La dirección de los bytes de `s` como `Int`. Solo lee `s`: el asa no posee el texto, así que `s` se suelta en su ámbito como en Rust (`s.as_ptr() as usize`), y un temporal fresco que se le pasa se suelta al final de la sentencia, también si el asa se guarda, se pasa a otra llamada, se devuelve, se usa en un operador o se descarta. Leer el asa después es una vista colgante |
 | `str_from_int(h)` | Un `String` que es esa dirección, sin copia y sin dueño propio |
+| `str_into_raw(s)`, `s.into_raw()` | Consume `s` y devuelve la dirección de su bloque, que ya no suelta nadie: `String::into_raw` en Rust. El texto sigue siendo válido hasta que se libere a mano (`free(str_from_int(h))`) o para siempre |
 | `str_share(s)`, `list_push_share` | Un segundo nombre para el mismo bloque |
 | `select_str(c, a, b)` | Devuelve uno y suelta el otro, aunque alguien lo siga nombrando |
 | `bytes_ptr(b)`, `bytes_view_mem(p, n)` | La dirección de un búfer como `Int`, y una vista escribible sobre cualquier dirección |

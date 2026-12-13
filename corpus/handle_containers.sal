@@ -1,6 +1,13 @@
-# El asa de un `String` guardada directamente en un local, en un `vec_push` o en un `map_put` no
-# posee el texto: la cadena se suelta al salir de su ámbito y el asa deja de valer (SPEC
-# «Frontera de asas»).
+# `str_as_int` solo lee su `String`: el asa guardada en un local, en un `vec_push` o en un
+# `map_put`, pasada a otra llamada, devuelta, usada en un operador o descartada no posee el texto.
+# La cadena se suelta al salir de su ámbito y el asa deja de valer (SPEC «Frontera de asas»).
+fn hold(k: Int) -> Unit
+    ()
+
+fn handle() -> Int ! alloc
+    t = d"ijklmnop"
+    t.to_int()
+
 fn main() -> Int ! alloc
     s = d"abcdefgh"
     h = s.to_int()
@@ -8,6 +15,14 @@ fn main() -> Int ! alloc
     vec_push(v, h)
     m = map_new()
     map_put(m, "k", h)
-    if vec_len(v) != 1 || map_get(m, "k") != h
+    hold(h)
+    x = h - h + vec_len(v)
+    r = handle()
+    y = if r != 0
+        x
+    else
+        100
+    s.to_int()
+    if vec_len(v) != 1 || map_get(m, "k") != h || y != 1
         return 1
-    0
+    s.len() - 8

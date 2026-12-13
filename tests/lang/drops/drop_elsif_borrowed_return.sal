@@ -1,9 +1,7 @@
 # exit: 8
 # Una rama `elsif` devuelve un préstamo (`str_from_int` sobre un asa de `keep`): la función no
 # devuelve un String propio, así que quien la llama no lo libera. Si lo liberara, liberaría los
-# bytes del literal `keep`, que no son de nadie. `keep` es un literal y no `d"…"`: un `String`
-# que pasa por `str_as_int` escapa y no se suelta nunca («Frontera de asas»), y esa fuga no es
-# lo que se prueba aquí.
+# bytes de `keep`, que sigue siendo de `main` (`str_as_int` solo lo lee, «Frontera de asas»).
 fn pick(n: Int, h: Int) -> String ! alloc
     if n == 0
         "s"

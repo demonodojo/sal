@@ -4539,11 +4539,16 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if fname == "symbol_name" {
         return "sal_str_from_int".into();
     }
+    // `s.into_raw()` hands the String over as its address: same bytes, no free (SPEC
+    // «Frontera de asas»). Only the ownership differs from `s.to_int()`.
+    if fname == "str_into_raw" {
+        return "sal_str_as_int".into();
+    }
     if matches!(
         fname,
         "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
             | "dict_put" | "dict_get" | "dict_has" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
-            | "str_from_int" | "str_as_int" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
+            | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
         return format!("sal_{fname}");
     }
@@ -4611,6 +4616,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "char_to_str"
             | "str_from_int"
             | "str_as_int"
+            | "str_into_raw"
             | "str_to_f64_bits"
             | "f64_bits_to_str"
             | "now_ns"

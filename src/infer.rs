@@ -2577,6 +2577,30 @@ fn infer_call(
                 span,
             })
         }
+        // `s.into_raw()`: the String is handed over as its address and nobody frees the block
+        // (SPEC «Frontera de asas»), as `String::into_raw` in Rust. The argument is consumed.
+        "str_into_raw" => {
+            if args.len() != 1 {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    "str_into_raw expects one argument",
+                    span,
+                )]);
+            }
+            let t = check_expr(&args[0], env, ctx, types, entries)?;
+            if !matches!(&t, Type::Named { name, args, .. } if name == "String" && args.is_empty()) {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    "str_into_raw expects an owned String",
+                    span,
+                )]);
+            }
+            Ok(Type::Named {
+                name: "Int".into(),
+                args: vec![],
+                span,
+            })
+        }
         "str_to_f64_bits" => {
             if args.len() != 1 {
                 return Err(vec![Diagnostic::new(

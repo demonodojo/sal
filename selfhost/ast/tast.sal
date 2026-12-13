@@ -332,10 +332,11 @@ fn tc_block(b: &TBlock) -> TBlock ! alloc
     TBlock(out, tc_expr(&b.tail))
 
 # ---- view copies ----
-# Like `tc_*`, but each string is a fresh handle via `strdup` then `str_from_int(str_as_int(…))`
-# (not marked owned by the enum box), so `tp_free_block` on the view does not break IR text.
+# Like `tc_*`, but each string is a fresh handle via `strdup` then `str_from_int(into_raw(…))`
+# (not marked owned by the enum box), so `tp_free_block` on the view does not break IR text. The
+# copy is handed over: `to_int` would only read it and release it at the end of the statement.
 fn tv_s(s: &String) -> String ! alloc
-    str_from_int(s.dup().to_int())
+    str_from_int(s.dup().into_raw())
 
 fn tv_exprs(xs: &List[Expr], i: Int, n: Int, out: &mut List[Expr]) -> Int ! alloc
     if i >= n

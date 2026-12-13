@@ -73,7 +73,9 @@ fn lower_str_add(cx: &mut Cx, left: &Expr, right: &Expr) -> Int ! alloc
         vec_get(ssas, 0)
     else
         d = fresh(cx)
-        ir_push(cx, ir_call(d, (&str_chain_name(into_acc, leaves.len())).to_int(), ssas, 1))
+        # The IR keeps the runtime function name as a handle after this statement: the block is
+        # handed over, not released with the scope (SPEC «Frontera de asas»).
+        ir_push(cx, ir_call(d, str_chain_name(into_acc, leaves.len()).into_raw(), ssas, 1))
         free_chain_temps(cx, &leaves, ssas, into_acc, 0, leaves.len())
         d
 
@@ -2836,8 +2838,10 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         _sa = cx_set_acc(cx, 0)
     note_lambda(cx, &st.name, &st.expr)
     param_cell = local_cell_param(cx, &st.expr)
+    # The cell name becomes an SSA handle in the IR of the statement and later ones: the copy is
+    # handed over with `into_raw`, not released with this scope.
     v0 = if param_cell.len() > 0
-        param_cell.to_int()
+        param_cell.dup().into_raw()
     else
         lower_expr(cx, &st.expr)
     # A reassignment of a local declared `any[P]` boxes the new value too.
@@ -3370,7 +3374,8 @@ fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
     else
         args = vec_new()
         vec_push(args, ssa)
-        ir_push(cx, ir_call(0, (&fn_name).to_int(), args, 0))
+        # The IR keeps the function name as a handle after this scope: hand the block over.
+        ir_push(cx, ir_call(0, str_own(&fn_name), args, 0))
 
 # The block of a nested multi-field struct without heap fields that an overwrite replaces: it
 # has no glue, so `lower_field_drop_old` leaves it (`emit_flat_block_drop` in src/ir.rs).
@@ -4650,7 +4655,8 @@ fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs
     mark_released_params(ms, &f, releases_param_names(&f))
     mark_released_params(ms, &f, handed_param_names(&f, structs))
     nk = f.name.dup()
-    map_put(m, nk.to_int(), ms)
+    # The map keeps the key pointer: the copy is handed over, not released with this scope.
+    map_put(m, nk.into_raw(), ms)
     # Callers' view (`caller_param_modes`): an inferred borrow that the fn consumes is taken.
     # A Copy field escapes without consuming, so the caller still releases the struct.
     caller = vec_new()
@@ -4659,7 +4665,7 @@ fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs
     mark_escaping_params(caller, &f.params, cons.get(i), 0, f.params.len())
     pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
     ck = ("caller:" + f.name).dup()
-    map_put(m, ck.to_int(), caller)
+    map_put(m, ck.into_raw(), caller)
     modes_fill_t(m, table, cons, fns, structs, i + 1, n)
 
 # The by-value struct parameters whose `String` field (through a chain of fields) the fn

@@ -6,6 +6,8 @@ import "../ir/tensorops.sal"
 fn emit_c_builtin(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
         "str_as_int" => arg_at(args, 0)
+        # `s.into_raw()`: the address of the bytes, and the block is nobody's afterwards.
+        "str_into_raw" => arg_at(args, 0)
         "str_to_f64_bits" =>
             a0 = arg_at(args, 0)
             "sal_str_to_f64_bits((const char *)(uintptr_t)" + a0 + ")"

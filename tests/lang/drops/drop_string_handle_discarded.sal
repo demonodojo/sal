@@ -1,0 +1,7 @@
+# exit: 8
+# Un asa descartada no retiene el `String`: la sentencia la tira y `s` se suelta al salir de su
+# ámbito (SPEC «Frontera de asas»).
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    s.to_int()
+    s.len()

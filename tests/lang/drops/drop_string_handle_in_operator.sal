@@ -1,0 +1,8 @@
+# exit: 8
+# Un asa usada en un operador es un `Int` como cualquier otro: no retiene el `String`, que se
+# suelta al salir de su ámbito (SPEC «Frontera de asas»). El resultado se descarta, así que el
+# único dueño del texto sigue siendo `s`.
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    s.to_int() - s.to_int() + 8
+    s.len()

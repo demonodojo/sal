@@ -1,0 +1,14 @@
+# exit: 8
+# `s.into_raw()` consume el `String` y cede el bloque sin dueño, como `String::into_raw` en Rust
+# (SPEC «Frontera de asas»): nadie lo suelta al salir del ámbito y el que recibe el asa lo libera a
+# mano. Sin la cesión, `owned` se soltaría al volver de `own` y el asa quedaría colgando (ASan).
+fn own(s: &String) -> Int ! alloc
+    owned = s.dup()
+    owned.into_raw()
+
+fn main() -> Int ! alloc
+    h = own(&"abcdefgh")
+    s = str_from_int(h)
+    n = s.len()
+    free(s)
+    n

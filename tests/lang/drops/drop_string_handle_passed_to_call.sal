@@ -1,0 +1,11 @@
+# exit: 8
+# Un `String` cuyo asa se pasa a otra llamada no escapa: el `Int` no posee el texto, así que `s` se
+# suelta en su ámbito como en Rust (`s.as_ptr() as usize`), y el asa deja de valer cuando ese ámbito
+# acaba (SPEC «Frontera de asas»). Sin esa liberación el texto fugaba (ASan).
+fn take(k: Int) -> Int ! alloc
+    k
+
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    h = take(s.to_int())
+    str_from_int(h).len()

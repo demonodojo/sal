@@ -1857,11 +1857,20 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_dict_of_bytes.sal",
     // The address of a `String` a `Dict` value or an enum payload stores: the container keeps
     // an `Int` and the `String` is released in its own scope.
+    "tests/lang/drops/drop_string_handle_discarded.sal",
     "tests/lang/drops/drop_string_handle_in_dict.sal",
     "tests/lang/drops/drop_string_handle_in_enum.sal",
     "tests/lang/drops/drop_string_handle_in_list.sal",
     "tests/lang/drops/drop_string_handle_in_local.sal",
+    "tests/lang/drops/drop_string_handle_in_operator.sal",
     "tests/lang/drops/drop_string_handle_in_vec.sal",
+    // A fresh temporary handed to `str_as_int` only reads it and is released at statement end.
+    "tests/lang/drops/drop_string_handle_temp_is_freed.sal",
+    // `s.into_raw()` consumes the String and hands over its block: nothing frees it in the
+    // scope and the caller releases it by hand (SPEC «Frontera de asas»).
+    "tests/lang/drops/drop_string_into_raw_hands_over_block.sal",
+    "tests/lang/drops/drop_string_handle_passed_to_call.sal",
+    "tests/lang/drops/drop_string_handle_returned.sal",
     // A generic enum box with a Copy payload bound by a pattern: the binder aliases nothing on
     // the heap, so the box is released (`gvf:` and the constructor's arguments in the selfhost,
     // plus `retc:`/`dx_call_is_copy` for a call, `dx_bin_is_bool`/`dx_bin_is_scalar` for an

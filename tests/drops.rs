@@ -122,6 +122,47 @@ fn local_bound_to_a_handle_is_freed() {
 }
 
 #[test]
+fn handle_used_in_an_operator_is_freed() {
+    let ir = ir_of(
+        "handle_op",
+        "fn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    str_as_int(s) - str_as_int(s) + 8\n    str_len(s)\n",
+    );
+    // An operator over the handle does not keep the text: only `s` owns it.
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
+}
+
+#[test]
+fn discarded_handle_is_freed() {
+    let ir = ir_of(
+        "handle_discard",
+        "fn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    str_as_int(s)\n    str_len(s)\n",
+    );
+    // A discarded handle is no owner either.
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (1, 0), "{ir}");
+}
+
+#[test]
+fn fresh_temporary_handed_to_a_handle_is_freed() {
+    let ir = ir_of(
+        "handle_temp",
+        "fn main() -> Int ! alloc\n    s = d\"abcdefgh\"\n    strdup(s).to_int()\n    s.len() - 8\n",
+    );
+    // `str_as_int` only reads the fresh temporary: it is released at the end of the statement.
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (2, 0), "{ir}");
+}
+
+#[test]
+fn into_raw_moves_the_string_out() {
+    let ir = ir_of(
+        "into_raw",
+        "fn own(s: &String) -> Int ! alloc\n    o = strdup(s)\n    str_into_raw(o)\n",
+    );
+    // `into_raw` consumes the String and hands out its block: nobody frees it here (SPEC
+    // «Frontera de asas»). The only free is the dead `__live` guard of the moved local.
+    assert_eq!(releases_in(&ir, "own", "sal_free"), (0, 1), "{ir}");
+}
+
+#[test]
 fn local_stored_in_a_list_as_handle_is_freed() {
     let ir = ir_of(
         "list_handle",

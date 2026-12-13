@@ -58,7 +58,7 @@ fn nth_type_arg_go(s: &String, want: Int, pos: Int, start: Int, k: Int) -> Int !
     n = s.len()
     if pos >= n
         if k == want
-            trim_spaces(s.slice(start, n)).to_int()
+            trim_spaces(s.slice(start, n)).into_raw()
         else
             0
     else
@@ -67,7 +67,7 @@ fn nth_type_arg_go(s: &String, want: Int, pos: Int, start: Int, k: Int) -> Int !
             nth_type_arg_go(s, want, ty_skip_brackets(s, pos + 1, 1), start, k)
         elsif c == 44
             if k == want
-                trim_spaces(s.slice(start, pos)).to_int()
+                trim_spaces(s.slice(start, pos)).into_raw()
             else
                 nth_type_arg_go(s, want, pos + 1, pos + 1, k + 1)
         else
@@ -190,10 +190,11 @@ fn ty_nominal(t: &String) -> String ! alloc
     ty_base(t)
 
 # A handle to a copy the IR owns: an IR name is read later, after the block it came from may be
-# released. Literals are static and keep `str_as_int(&"...")`.
+# released. The copy is handed over with `into_raw`, so nothing frees it (SPEC «Frontera de
+# asas»); `to_int` would only read it and the function would release it on return.
 fn str_own(s: &String) -> Int ! alloc
     owned = s.dup()
-    (&owned).to_int()
+    owned.into_raw()
 
 # A lookup borrows its key (`sal_map_get` only compares it): no handle is made, so the caller
 # releases the `String` it built for the key.

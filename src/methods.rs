@@ -30,6 +30,7 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("String", "concat") => "str_concat",
         ("String", "skip") => "str_skip",
         ("String", "to_int") => "str_as_int",
+        ("String", "into_raw") => "str_into_raw",
         ("String", "index_of") => "str_index_of",
         ("String", "index_from") => "str_index_from",
         ("String", "dup") => "strdup",

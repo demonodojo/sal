@@ -2113,21 +2113,19 @@ fn dr_arg(c: &mut DC, a: &Expr, mov: Int) -> Int ! alloc
         XUnary(op, inner) => dr_arg_unary(c, a, &op, &inner, mov)
         _ => dr_expr(c, a)
 
-# The expression is the address of a `String`: `str_as_int(&s)`, also `s.to_int()`.
-fn dx_is_str_handle(e: &Expr) -> Int ! alloc
+# The local behind a handle expression (`str_as_int(&s)`, also `s.to_int()`).
+fn dx_str_handle_local(e: &Expr) -> String ! alloc
     match e
-        XCall(name, args, targs, xp) => str_eq(name, "str_as_int")
-        _ => 0
+        XCall(name, args, targs, xp) =>
+            if str_eq(name, "str_as_int") == 1 && args.len() > 0
+                dx_unref_local(&args.get(0))
+            else
+                ""
+        _ => ""
 
-# The argument is the value of a `Dict` or an enum payload and hands over the address of a
-# `String`: the container keeps an `Int`, not the text.
-fn dr_stored_handle(c: &DC, callee: &String, a: &Expr, i: Int) -> Int ! alloc
-    if dr_stores_handle(c, callee, i) == 1 && dx_is_str_handle(a) == 1
-        1
-    else
-        0
-
-fn dr_stores_handle(c: &DC, callee: &String, i: Int) -> Int ! alloc
+# A `Dict` value, a `List` element, a `vec_push`/`map_put` value or a variant payload stores
+# the handle as a plain `Int` and owns no text (SPEC «Frontera de asas»).
+fn dr_stores_handle_at(c: &DC, callee: &String, i: Int) -> Int ! alloc
     if str_eq(callee, "dict_put") == 1 && i == 2
         1
     elsif str_eq(callee, "list_push") == 1 && i == 1
@@ -2143,32 +2141,19 @@ fn dr_stores_handle(c: &DC, callee: &String, i: Int) -> Int ! alloc
     else
         0
 
-# `str_as_int(&s)` stores the handle of `s`: through the reference, `s` still escapes.
+fn dx_unref_local(e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => name.dup()
+        XUnary(op, inner) => dx_unref_local(&inner)
+        _ => ""
+
 fn dr_arg_unary(c: &mut DC, a: &Expr, op: &String, inner: &Expr, mov: Int) -> Int ! alloc
-    if dr_cell(c, 9) == 1
-        # The `Dict` or enum that stores the address does not own the text: `s` is read and
-        # released at the end of its scope, as `s.as_ptr() as usize` in Rust.
-        dr_expr(c, a)
-    elsif mov != 2 && mov != 4
+    if mov != 2
         dr_expr(c, a)
     elsif str_eq(op, "ref") + str_eq(op, "refmut") == 0
         dr_expr(c, a)
-    elsif mov == 4
-        dr_str_handle_ref(c, inner)
     else
         dr_arg(c, inner, mov)
-
-# `str_as_int(&s)`: the handle of `s` is stored, so `s` escapes and is never released; through
-# the reference it is only read, so no flag either.
-fn dr_str_handle_ref(c: &mut DC, inner: &Expr) -> Int ! alloc
-    match inner
-        XIdent(name) => dr_str_handle_escape(c, &name)
-        _ => dr_expr(c, inner)
-
-fn dr_str_handle_escape(c: &mut DC, name: &String) -> Int ! alloc
-    c.take(name)
-    nm_put(&mut c.soft, name, 0)
-    dr_escape(c, name)
 
 # A field read in a moving position hands out a value that aliases its base: the base escapes
 # so this function does not release it. It is not `take`: the caller clones only when the
@@ -2236,13 +2221,7 @@ fn dr_arg_ident(c: &mut DC, n: &String, mov: Int) -> Int ! alloc
         0
 
 fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
-    if mov == 4
-        # `str_as_int(&s)` stores the handle: `s` escapes, so nothing releases it; the argument
-        # is then a move like any other (`TakeFields`), which may flag it (src/drops.rs).
-        nm_put(&mut c.soft, name, 0)
-        dr_escape(c, name)
-        dr_arg_escape(c, name, 3)
-    elsif dr_cell(c, 4) > 0
+    if dr_cell(c, 4) > 0
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
@@ -2370,21 +2349,14 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
         0
     else
         reads = dr_ro_at(ro, i)
-        # `str_own(&s)` stores the string as a handle the IR reads later: the local escapes
-        # (the bootstrap's `escaped` rule for `str_as_int`), so nothing releases it here.
         # `enum_set(e, i, v)`: borrow the box and the index; move `v` into the slot.
-        mov = if str_eq(callee, "enum_set") == 1
+        mov = if dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0
+            1
+        elsif str_eq(callee, "enum_set") == 1
             if i == 2
                 2
             else
                 1
-        elsif str_eq(callee, "str_as_int") == 1
-            # The address a `Dict` value or an enum payload stores only reads the argument: the
-            # container keeps an `Int`, not the text (cell 9, SPEC «Frontera de asas»).
-            if dr_cell(c, 9) == 1
-                1
-            else
-                4
         elsif dr_reads_key_arg(callee, i) == 1
             # `dict_put(d, k, v)` reads the key: the dict stores its own copy.
             1
@@ -2405,14 +2377,7 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             2
         else
             3
-        # The address of a `String` stored as the value of a `Dict` or as an enum payload: the
-        # container does not own the text (`store_handle` in src/drops.rs).
-        direct = dr_stored_handle(c, callee, &list_get(args, i), i)
-        if direct == 1
-            dr_set(c, 9, 1)
         _a = dr_arg(c, &list_get(args, i), mov)
-        if direct == 1
-            dr_set(c, 9, 0)
         dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard)
 
 # Whether parameter `i` of `callee` is a reference parameter (`&T`/`&mut T`, `self` receivers
@@ -2996,21 +2961,13 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) 
     if i >= n
         0
     else
-        # The key of `dict_put` is only read: the dict stores its own copy.
-        mov = if dr_reads_key_arg(callee, i) == 1
+        # The key of `dict_put` is only read: the dict stores its own copy. A container stores
+        # the handle as a plain `Int`: it owns no text (SPEC «Frontera de asas»).
+        mov = if dr_reads_key_arg(callee, i) == 1 || (dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0)
             1
         else
             2
-        # A `String` whose address a `Dict` value stores keeps its owner (SPEC «Frontera de asas»).
-        direct = if dr_stores_handle(c, callee, i) == 1 && dx_is_str_handle(&list_get(args, i)) == 1
-            1
-        else
-            0
-        if direct == 1
-            dr_set(c, 9, 1)
         dr_arg(c, &list_get(args, i), mov)
-        if direct == 1
-            dr_set(c, 9, 0)
         dr_args_from(c, callee, args, i + 1, n)
 
 # Statements whose escapes a transform step can follow up with a flag clear.
@@ -3052,17 +3009,6 @@ fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
     dr_note_local_type(c, &st.name, &st.expr)
     _v = dr_note_copy_local(c, &st.name, &st.expr)
     dr_note_copy_list(c, &st.name, &st.expr)
-    # A handle bound to a local keeps its owner: the local holds an `Int`, not the text
-    # (cell 9, SPEC «Frontera de asas»).
-    if dx_is_str_handle(&st.expr) == 1
-        dr_set(c, 9, 1)
-        r = dr_stmt_bind_go(c, st)
-        dr_set(c, 9, 0)
-        r
-    else
-        dr_stmt_bind_go(c, st)
-
-fn dr_stmt_bind_go(c: &mut DC, st: &TStmt) -> Int ! alloc
     if st.is_let == 1
         _b = dr_bind(c, &st.name)
         _k = dr_rebind_note(c, &st.name, &st.expr)
@@ -3122,6 +3068,10 @@ fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
 fn dr_stmt_assign(c: &mut DC, st: &TStmt) -> Int ! alloc
     if dr_push_stmt(c, &st.expr) == 1
         0
+    elsif dx_str_handle_local(&st.expr).len() > 0
+        # A local keeps the handle as a plain `Int`: it owns no text (SPEC «Frontera de asas»),
+        # so the String is released in its scope.
+        dr_top(c, &st.expr, 1)
     else
         dr_top(c, &st.expr, 3)
 
@@ -4675,7 +4625,8 @@ fn dr_ro_init(ro: Int, fns: &List[TFn], variants: Int, i: Int, n: Int) -> Int ! 
         else
             _o = dr_ro_ref_flags(flags, &f.params, variants, 0, f.params.len())
         nk = f.name.dup()
-        map_put(ro, nk.to_int(), flags)
+        # The map keeps the key pointer: the copy is handed over, not released with this scope.
+        map_put(ro, nk.into_raw(), flags)
         dr_ro_init(ro, fns, variants, i + 1, n)
 
 fn dr_ro_extern_flags(flags: Int, ps: &List[TParam], i: Int) -> Int ! alloc
@@ -5807,6 +5758,10 @@ fn dr_borrows(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "str_to_f64_bits") == 1
         1
+    # `str_as_int(s)` / `s.to_int()` hands out the address of `s`'s bytes and only reads `s`: the
+    # String is released in its scope, as `s.as_ptr() as usize` in Rust (SPEC «Frontera de asas»).
+    elsif str_eq(name, "str_as_int") == 1
+        1
     # `print(s)` reads `s` as `println!` does in Rust: `sal_print_str` does not free it.
     elsif name.eq("print") == 1
         1
@@ -5964,6 +5919,10 @@ fn dr_reads_string_arg(name: &String) -> Int ! alloc
     elsif str_eq(name, "str_hash") == 1
         1
     elsif str_eq(name, "str_to_f64_bits") == 1
+        1
+    # `str_as_int(s)` only reads `s`: a fresh temporary it is handed is bound to a local and
+    # released at the end of the statement (SPEC «Frontera de asas»).
+    elsif str_eq(name, "str_as_int") == 1
         1
     elsif name.eq("print") == 1
         1

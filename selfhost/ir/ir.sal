@@ -681,6 +681,10 @@ fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
     elsif str_from_int(fname).eq("symbol_name") == 1
         # `Symbol.to_str()`: the symbol already is its rodata `String` (subplan 19).
         "sal_str_from_int".to_int()
+    elsif str_eq(str_from_int(fname), "str_into_raw") == 1
+        # `s.into_raw()` hands the String over as its address: same bytes as `s.to_int()`, no
+        # free (SPEC «Frontera de asas»). Only the ownership differs.
+        "sal_str_as_int".to_int()
     elsif is_container_op(fname) == 1
         str_own(&("sal_" + str_from_int(fname)))
     elsif is_user_fn(cx, &str_from_int(fname)) == 1

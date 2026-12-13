@@ -1,0 +1,12 @@
+# exit: 8
+# Una función que devuelve el asa de su parámetro no retiene el `String`: el `Int` no posee el
+# texto, así que el dueño lo suelta al salir de su ámbito como en Rust (`s.as_ptr() as usize`), y el
+# asa deja de valer cuando ese ámbito acaba (SPEC «Frontera de asas»). Sin esa liberación el texto
+# fugaba (ASan).
+fn handle(s: &String) -> Int ! alloc
+    s.to_int()
+
+fn main() -> Int ! alloc
+    s = d"abcdefgh"
+    h = handle(&s)
+    str_from_int(h).len()
