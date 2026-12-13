@@ -2,6 +2,7 @@
 name = "sal"
 version = "0.8.2"
 edition = "2021"
+license = "Apache-2.0 WITH LLVM-exception"
 description = "Bootstrap compiler for the sal language"
 default-run = "sal"
 

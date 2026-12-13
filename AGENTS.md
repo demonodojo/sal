@@ -105,3 +105,10 @@ Una tarea no está hecha hasta que pasa el test del pase y cubre lo añadido. `c
 ## Git
 
 Commits y pushes solo cuando el usuario los pida. No incluyas cambios ajenos a la tarea (hay trabajo en curso en `selfhost/`).
+
+## Licencias
+
+- El código original de SAL se licencia bajo `Apache-2.0 WITH LLVM-exception`, salvo indicación contraria.
+- Preserva licencias, copyrights y avisos de terceros; no relicencies código ajeno sin autorización.
+- Para nuevos archivos propios, usa `SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception` cuando proceda.
+- Incluye LICENSE.txt, NOTICE y avisos de terceros aplicables en las distribuciones del compilador, runtime y herramientas. No confundas las obligaciones de una distribución del compilador con las de los ejecutables generados.
