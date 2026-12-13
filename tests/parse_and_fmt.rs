@@ -30,6 +30,15 @@ fn fmt_idempotent() {
 }
 
 #[test]
+fn fmt_keeps_parentheses_around_a_number_receiver() {
+    let src = "fn main() -> Int\n    (1).to_str().len()\n";
+    let p1 = parse(src).expect("parse number receiver");
+    let f1 = format_program(&p1);
+    assert!(f1.contains("(1).to_str()"), "fmt dropped the parentheses:\n{f1}");
+    parse(&f1).expect("re-parse formatted number receiver");
+}
+
+#[test]
 fn fmt_arena_keep_idempotent() {
     let src = "\
 @arena

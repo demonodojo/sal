@@ -34,14 +34,14 @@ fn compile_instrumented(file: &Path) -> (String, PathBuf) {
     (art.llvm, bin)
 }
 
-/// A String handed to a user fn that returns it keeps unknown provenance: the caller
-/// does not free it, so instrumented shutdown reports LEAK. Also wires `--instrument-out`.
+/// `s.into_raw()` hands over the block with no owner (SPEC «Frontera de asas»), so
+/// instrumented shutdown reports LEAK. Also wires `--instrument-out`.
 #[test]
 fn instrument_sal_leak() {
     let file = PathBuf::from(format!("/tmp/sal-inst-leak-{}.sal", std::process::id()));
     std::fs::write(
         &file,
-        "fn main() -> Int ! alloc\n    s = int_to_str(12345)\n    h = str_as_int(&s)\n    h - h\n",
+        "fn main() -> Int ! alloc\n    s = int_to_str(12345)\n    h = s.into_raw()\n    h - h\n",
     )
     .expect("write leak source");
     let (llvm, bin) = compile_instrumented(&file);
@@ -325,13 +325,13 @@ fn instrument_strict_arena_page_reused_is_clean() {
     assert!(!stderr.contains("LEAK"), "unexpected leak: {stderr}");
 }
 
-/// A string whose handle escapes (`str_as_int(&s)`) is never freed by the pass, and strict
-/// mode reports it. (A string handed to a function that returns it is now freed by the caller
-/// that receives it: `t = keep(s)` owns the block, as in Rust.)
+/// `s.into_raw()` consumes the `String` and cedes the block without an owner, so strict
+/// mode reports it. (`str_as_int(&s)` only reads `s`, which is released at the end of its
+/// scope: the handle is an address, as `s.as_ptr() as usize` in Rust.)
 #[test]
 fn instrument_strict_reports_unfreed_string() {
     let out = run_strict(
-        "fn main() -> Int ! alloc\n    s = int_to_str(12345)\n    h = str_as_int(&s)\n    h - h\n",
+        "fn main() -> Int ! alloc\n    s = int_to_str(12345)\n    h = s.into_raw()\n    h - h\n",
         "leak",
     );
     let stderr = String::from_utf8_lossy(&out.stderr);

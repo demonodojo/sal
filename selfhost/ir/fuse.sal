@@ -301,16 +301,13 @@ fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! al
 # payload does, made right after the value (before the next argument, as in the bootstrap).
 fn lower_ctor_args(cx: &mut Cx, sname: &String, args: &List[Expr]) -> Int ! alloc
     si = tt_struct_find(&cx.env.structs, sname)
-    fields = if si < 0
-        List.new[TField]()
-    else
-        cx.env.structs.get(si).fields.clone()
     out = vec_new()
     i = 0
     while i < args.len()
         v = lower_expr(cx, &args.get(i))
-        if i < fields.len()
-            v = box_into(cx, &fields.get(i).ty, &args.get(i), v)
+        if si >= 0 && i < cx.env.structs.get(si).fields.len()
+            ft = cx.env.structs.get(si).fields.get(i).ty.dup()
+            v = box_into(cx, &ft, &args.get(i), v)
         vec_push(out, v)
         i = i + 1
     out
@@ -4441,10 +4438,10 @@ fn lower_list_new_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
     if has_open == 1 && ty_base(txt).eq("List") == 1
         list_set_drop_call(cx, d, &"sal_list_free_elem")
     elsif has_open == 1 && ty_base(txt).eq("Dict") == 1
-        _sd = list_set_drop_call(cx, d, &"sal_dict_drop_glue")
+        list_set_drop_call(cx, d, &"sal_dict_drop_glue")
         list_set_clone_glue_call(cx, d, &"sal_dict_clone_glue")
     elsif has_open == 0 && ty_base(txt).eq("Bytes") == 1
-        _sb = list_set_drop_call(cx, d, &"sal_bytes_drop_glue")
+        list_set_drop_call(cx, d, &"sal_bytes_drop_glue")
         list_set_clone_glue_call(cx, d, &"sal_bytes_clone_glue")
     elsif has_open == 1
         0

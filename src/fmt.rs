@@ -1176,7 +1176,10 @@ fn expr_prec(e: &Expr) -> u8 {
 /// so `(a - b).abs()` does not turn into `a - b.abs()`.
 fn format_postfix_base(e: &Expr, indent: usize) -> String {
     let s = format_expr(e, indent);
-    if expr_prec(e) < ATOM_PREC || matches!(e, Expr::Unary { .. }) {
+    // A number before `.` keeps its parentheses: `1.to_str()` would lex `1.` as a float.
+    if expr_prec(e) < ATOM_PREC
+        || matches!(e, Expr::Unary { .. } | Expr::Int { .. } | Expr::Float { .. })
+    {
         format!("({s})")
     } else {
         s
