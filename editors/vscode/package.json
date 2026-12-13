@@ -5,7 +5,7 @@
   "version": "0.6.2",
   "private": true,
   "publisher": "sal",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0 WITH LLVM-exception",
   "repository": {
     "type": "git",
     "url": "https://github.com/demonodojo/sal.git",

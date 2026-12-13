@@ -412,3 +412,9 @@ cargo test --test lang             # language conformance
 cargo test --test selfhost_ir -- --test-threads=1
 cargo test --test standard -- --test-threads=1
 ```
+
+## License
+
+Original SAL project materials, including the bootstrap and self-hosted compilers, runtime, standard library and tooling, are licensed under [Apache-2.0 WITH LLVM-exception](LICENSE.txt), unless otherwise noted. See [NOTICE](NOTICE).
+
+Programs written in SAL may be distributed under terms of their authors' choice. Use of the compiler does not by itself impose SAL's license on application code. The LLVM exception covers qualifying embedded object code; separately redistributed SAL source or runtime libraries and third-party components remain subject to their applicable terms. See [licensing guidance](docs/LICENSING.md).

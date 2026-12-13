@@ -412,3 +412,9 @@ cargo test --test lang             # conformidad del lenguaje
 cargo test --test selfhost_ir -- --test-threads=1
 cargo test --test standard -- --test-threads=1
 ```
+
+## Licencia
+
+Los materiales originales de SAL, incluidos los compiladores, runtime, biblioteca estándar y herramientas, se distribuyen bajo [Apache-2.0 WITH LLVM-exception](LICENSE.txt), salvo indicación contraria. Véase [NOTICE](NOTICE).
+
+Los programas escritos en SAL pueden distribuirse bajo la licencia elegida por sus autores. La excepción LLVM se aplica al código objeto incorporado que cumpla sus condiciones; las redistribuciones separadas y los componentes de terceros conservan sus condiciones aplicables. Véase [docs/LICENSING.md](docs/LICENSING.md).
