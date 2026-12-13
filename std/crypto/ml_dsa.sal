@@ -148,7 +148,10 @@ method MlDsa.keygen(&self, zeta: &Bytes) -> MlDsaKeyPair ! alloc
 
 method MlDsa.keygen_random(&self) -> MlDsaKeyPair ! io, alloc
     zeta = rand_bytes(32)
-    self.keygen(&zeta)
+    if zeta.len() != 32
+        MlDsaKeyPair(Bytes.new(0), Bytes.new(0))
+    else
+        self.keygen(&zeta)
 
 method MlDsa.sign(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes) -> Bytes ! alloc
     zeros = Bytes.new(32)
@@ -157,7 +160,10 @@ method MlDsa.sign(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes) -> Bytes ! alloc
 
 method MlDsa.sign_random(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes) -> Bytes ! io, alloc
     rnd = rand_bytes(32)
-    self.sign_with_rnd(sk, msg, ctx, &rnd)
+    if rnd.len() != 32
+        Bytes.new(0)
+    else
+        self.sign_with_rnd(sk, msg, ctx, &rnd)
 
 method MlDsa.sign_with_rnd(&self, sk: &Bytes, msg: &Bytes, ctx: &Bytes, rnd: &Bytes) -> Bytes ! alloc
     if sk.len() != self.secret_key_bytes() || ctx.len() > 255 || rnd.len() != 32
