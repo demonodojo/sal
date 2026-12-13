@@ -154,6 +154,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ needs.verify.outputs.version }}"
           mkdir -p /tmp/sal-release
+          cp LICENSE.txt NOTICE /tmp/sal-release/
           cp target/release/sal "/tmp/sal-release/sal-${VERSION}-linux-x86_64"
           cp target/release/standard "/tmp/sal-release/standard-${VERSION}-linux-x86_64"
 
@@ -168,4 +169,6 @@ jobs:
             --title "sal ${VERSION}" \
             --generate-notes \
             "/tmp/sal-release/sal-${VERSION}-linux-x86_64" \
-            "/tmp/sal-release/standard-${VERSION}-linux-x86_64"
+            "/tmp/sal-release/standard-${VERSION}-linux-x86_64" \
+            "/tmp/sal-release/LICENSE.txt" \
+            "/tmp/sal-release/NOTICE"
