@@ -644,22 +644,12 @@ pub fn tmp_struct_types() -> HashMap<String, String> {
 }
 
 thread_local! {
-    /// The read-only flags of the last `insert_drops`.
-    static READ_ONLY: std::cell::RefCell<ReadOnly> = std::cell::RefCell::new(HashMap::new());
-    /// Per user fn, per parameter: `true` when the fn consumes that parameter (last `insert_drops`).
+    /// Per user fn, per parameter: `true` when the fn owns that parameter's data, which its type
+    /// decides (last `insert_drops`).
     static CONSUMED: std::cell::RefCell<ReadOnly> = std::cell::RefCell::new(HashMap::new());
     /// Per user fn, per parameter: `true` when the whole value is stored or returned
     /// (a Copy field read does not count).
     static KEPT: std::cell::RefCell<ReadOnly> = std::cell::RefCell::new(HashMap::new());
-    /// Last whole-graph fixpoint. Compiling a module graph lowers one module at a time and each
-    /// lowering would otherwise walk every function again.
-    static FIXPOINT_CACHE: std::cell::RefCell<Option<(u64, ReadOnly, ReadOnly, ReadOnly)>> =
-        std::cell::RefCell::new(None);
-}
-
-/// Per user fn, per parameter: `false` when the fn lets that parameter escape (last `insert_drops`).
-pub fn last_read_only_params() -> HashMap<String, Vec<bool>> {
-    READ_ONLY.with(|r| r.borrow().clone())
 }
 
 /// Per user fn, per parameter: `true` when the fn takes ownership of that parameter's data.
@@ -1128,8 +1118,7 @@ pub fn insert_drops(
             take_moved_payloads(f, &variants, &defs);
         }
     }
-    let ro = read_only_params(prog, &variants, callees);
-    READ_ONLY.with(|r| *r.borrow_mut() = ro.clone());
+    let (ro, _kept) = param_modes(prog, &variants, callees);
     let mut out = hoisted;
     for item in &mut out.items {
         if let Item::Fn(f) = item {
@@ -1361,30 +1350,18 @@ fn binds_once(stmts: &[Stmt], name: &str) -> bool {
     binds_count(stmts, name) == 1
 }
 
-fn fixpoint_key(fns: &[&FnDef]) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    (fns.as_ptr() as usize).hash(&mut h);
-    for f in fns {
-        f.name.hash(&mut h);
-        f.params.len().hash(&mut h);
-        f.body.stmts.len().hash(&mut h);
-        f.body.span.start.hash(&mut h);
-        f.body.span.end.hash(&mut h);
-    }
-    h.finish()
-}
-
 /// A parameter the fn owns: declared or inferred `take`, or a by-value parameter whose mode
 /// is not inferred yet (SPEC «Memoria»: passing by value moves).
 fn takes_by_value(p: &Param) -> bool {
     p.mode == ParamMode::Take || (p.mode == ParamMode::Inferred && !matches!(p.ty, Type::Ref { .. }))
 }
 
-/// Optimistic fixpoint: every parameter starts read-only and loses that when its fn lets
-/// it escape under the current assumptions about the other fns.
-fn read_only_params(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> ReadOnly {
+/// The callee parameter modes. The type decides (SPEC «Memoria»: `T` moves, `&T` borrows): a
+/// by-value parameter belongs to the callee, a reference never does, so no body walk is needed.
+/// `kept` is the one body fact the pass still publishes: the whole parameter is stored or
+/// returned (a Copy field read does not count), which `ir.rs` reads as "a call to this fn may
+/// keep the pointer alive".
+fn param_modes(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> (ReadOnly, ReadOnly) {
     let mut ro = ReadOnly::new();
     let mut cons = ReadOnly::new();
     // The module's own functions, then callees defined in other modules of the graph.
@@ -1404,94 +1381,46 @@ fn read_only_params(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> 
             fns.push(f);
         }
     }
-    let cache_key = if callees.is_empty() {
-        0
-    } else {
-        fixpoint_key(callees)
-    };
-    if cache_key != 0 {
-        let hit = FIXPOINT_CACHE.with(|c| {
-            c.borrow().as_ref().and_then(|(k, ro, cons, kept)| {
-                if *k == cache_key {
-                    Some((ro.clone(), cons.clone(), kept.clone()))
-                } else {
-                    None
-                }
-            })
-        });
-        if let Some((ro, cons, kept)) = hit {
-            CONSUMED.with(|c| *c.borrow_mut() = cons);
-            KEPT.with(|k| *k.borrow_mut() = kept);
-            return ro;
-        }
-    }
-    let mut kept_map = ReadOnly::new();
     for f in &fns {
         // A by-value parameter is owned by the fn (SPEC «Memoria»): the caller gave it up, so it
-        // is never read-only. Only `&T` and inferred borrows leave the caller the release.
-        // A callee from another module of the graph has not been through `infer_param_modes`:
-        // its by-value parameters are still `Inferred`, and they move just the same.
-        ro.insert(f.name.clone(), f.params.iter().map(|p| !takes_by_value(p)).collect());
-        cons.insert(f.name.clone(), vec![false; f.params.len()]);
-        kept_map.insert(f.name.clone(), vec![false; f.params.len()]);
+        // is never read-only. Only `&T` leaves the caller the release. A callee from another
+        // module of the graph has not been through `infer_param_modes`: its by-value parameters
+        // are still `Inferred`, and they move just the same.
+        let read_only: Vec<bool> = f.params.iter().map(|p| !takes_by_value(p)).collect();
+        cons.insert(f.name.clone(), read_only.iter().map(|r| !r).collect());
+        ro.insert(f.name.clone(), read_only);
     }
-    loop {
-        let mut changed = false;
-        for f in fns.iter().copied() {
-            // What each parameter does, read before `ro`/`cons` change: `facts` borrows them.
-            let seen: Vec<(bool, bool, bool)> = {
-                let facts = fn_facts(f, variants, &ro, &cons);
-                f.params
-                    .iter()
-                    .map(|p| (facts.escapes(&p.name), facts.consumed.contains(&p.name), facts.kept.contains(&p.name)))
-                    .collect()
-            };
-            let flags = ro.get_mut(&f.name).unwrap();
-            let took = cons.get_mut(&f.name).unwrap();
-            let kept = kept_map.get_mut(&f.name).unwrap();
-            for (i, &(escapes, consumed, keeps)) in seen.iter().enumerate() {
-                // A `&T` of a struct with `Drop` never takes the value: what it hands out (a
-                // field read, `self.n`) does not move it from the caller, who runs its `drop`.
-                if flags[i] && escapes && !ref_to_drop_struct(&f.params[i].ty) {
-                    flags[i] = false;
-                    changed = true;
-                }
-                if !took[i] && consumed {
-                    took[i] = true;
-                    changed = true;
-                }
-                if !kept[i] && keeps {
-                    kept[i] = true;
-                    changed = true;
+    let mut kept: ReadOnly = fns
+        .iter()
+        .map(|f| (f.name.clone(), vec![false; f.params.len()]))
+        .collect();
+    for f in fns.iter().copied() {
+        let keeps: Vec<bool> = {
+            let facts = fn_facts(f, variants, &ro);
+            f.params.iter().map(|p| facts.kept.contains(&p.name)).collect()
+        };
+        if let Some(flags) = kept.get_mut(&f.name) {
+            for (i, &k) in keeps.iter().enumerate() {
+                if k {
+                    flags[i] = true;
                 }
             }
         }
-        if !changed {
-            if cache_key != 0 {
-                FIXPOINT_CACHE.with(|c| {
-                    *c.borrow_mut() = Some((cache_key, ro.clone(), cons.clone(), kept_map.clone()));
-                });
-            }
-            CONSUMED.with(|c| *c.borrow_mut() = cons);
-            KEPT.with(|k| *k.borrow_mut() = kept_map);
-            return ro;
-        }
     }
+    CONSUMED.with(|c| *c.borrow_mut() = cons);
+    KEPT.with(|k| *k.borrow_mut() = kept.clone());
+    (ro, kept)
 }
 
-fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly, cons: &'a ReadOnly) -> Facts<'a> {
+fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a> {
     let mut facts = Facts {
         escaped: HashSet::new(),
-        consumed: HashSet::new(),
         kept: HashSet::new(),
-        consume_arg: false,
-        user_take: false,
         bindings: HashMap::new(),
         variants,
         tainted: HashSet::new(),
         matches: Vec::new(),
         ro,
-        cons,
         soft: HashSet::new(),
         sites: HashMap::new(),
         cur: None,
@@ -1807,23 +1736,14 @@ fn is_string_operand(e: &Expr) -> bool {
     }
 }
 
-/// What one fn does with its names. `variants`, `ro` and `cons` are borrowed: the fixed point
-/// of `read_only_params` builds one `Facts` per fn and round, and cloning those maps (one entry
-/// per fn of the program) each time made the pass quadratic (seconds on `selfhost/main.sal`).
+/// What one fn does with its names. `variants` and `ro` are borrowed: the pass builds one
+/// `Facts` per fn and cloning those maps (one entry per fn of the program) each time made the
+/// pass quadratic (seconds on `selfhost/main.sal`).
 struct Facts<'a> {
     escaped: HashSet<String>,
-    /// Handed out for real (returned, stored, or passed to a callee that consumes it).
-    /// A Copy field (`return p.n`) is in `escaped` but not here.
-    consumed: HashSet<String>,
     /// The whole value was stored or returned. A Copy field read is not here, so a function
     /// that only reads `p.n` does not keep `p`.
     kept: HashSet<String>,
-    /// The argument under `arg` is passed to a callee that consumes it.
-    consume_arg: bool,
-    /// `consume_arg` is a user function, not a builtin that merely fails `borrows_args`.
-    /// A parameter passed whole sits on the soft path, which records an escape but not
-    /// consumption; only this flag promotes that parameter so callers take it.
-    user_take: bool,
     bindings: HashMap<String, u32>,
     variants: &'a Variants,
     /// Containers that received a value not known to be fresh.
@@ -1831,7 +1751,6 @@ struct Facts<'a> {
     /// `match x` over a local: the names its variant patterns bind.
     matches: Vec<(String, Vec<String>)>,
     ro: &'a ReadOnly,
-    cons: &'a ReadOnly,
     /// Names that escape only at whole statements of their own loop depth: the local still
     /// drops, guarded by a flag cleared right after each such statement.
     soft: HashSet<String>,
@@ -1916,10 +1835,9 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
         // ident itself, stored or returned, makes the caller clone.
         let copy_leaf = is_field && expr_is_copy_scalar(a);
         if let (true, Expr::Ident { name, .. }) = (is_field, root) {
+            // A Copy leaf is in `escaped` but it does not keep the base.
+            let _ = copy_leaf;
             f.escaped.insert(name.clone());
-            if !copy_leaf {
-                f.consumed.insert(name.clone());
-            }
         }
     }
     if let Expr::Ident { name, .. } = a {
@@ -1927,7 +1845,6 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
             f.kept.insert(name.clone());
             if f.hard_move > 0 {
                 f.escaped.insert(name.clone());
-                f.consumed.insert(name.clone());
                 f.soft.remove(name);
             } else {
                 match f.cur {
@@ -1936,9 +1853,6 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                         // Moved in a branch below the one that bound it: on that path only.
                         if f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth) {
                             f.branch_moved.insert(name.clone());
-                        }
-                        if f.user_take {
-                            f.consumed.insert(name.clone());
                         }
                         if mov == ArgMove::TakeFields {
                             f.box_shell.insert(name.clone());
@@ -1950,9 +1864,6 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                     }
                     _ => {
                         f.escaped.insert(name.clone());
-                        if f.consume_arg || f.hard_move > 0 {
-                            f.consumed.insert(name.clone());
-                        }
                         if mov == ArgMove::TakeFields {
                             f.box_shell.insert(name.clone());
                         }
@@ -1968,12 +1879,11 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
 fn expr(e: &Expr, f: &mut Facts) {
     match e {
         Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } => {}
-        // A Copy scalar read aliases nothing on the heap, so it neither escapes nor consumes
+        // A Copy scalar read aliases nothing on the heap, so it does not escape
         // (a payload `Some(v) => v` of an `Option[Int]` leaves the box releasable).
         Expr::Ident { name, .. } => {
             if !expr_is_copy_scalar(e) {
                 f.escaped.insert(name.clone());
-                f.consumed.insert(name.clone());
             }
         }
         Expr::Call { func, args, .. } => {
@@ -2003,8 +1913,6 @@ fn expr(e: &Expr, f: &mut Facts) {
             }
             for (i, a) in args.iter().enumerate() {
                 let reads = ro.as_ref().and_then(|r| r.get(i)).copied().unwrap_or(false);
-                let user_fn = f.cons.contains_key(callee);
-                let user_takes = f.cons.get(callee).and_then(|c| c.get(i)).copied().unwrap_or(false);
                 // `enum_set(e, i, v)` borrows the box and moves `v` into a slot (runtime
                 // stores the handle; freeing `v` afterwards is use-after-free).
                 let enum_set_take = callee == "enum_set" && i == 2;
@@ -2012,16 +1920,6 @@ fn expr(e: &Expr, f: &mut Facts) {
                 // `dict_put(d, k, v)` reads the key (the dict stores its own copy) and moves `v`.
                 // `ch.send(v)` lends the channel and moves `v`.
                 let dict_key = reads_key_arg(callee, i) || (callee == "chan_send" && i == 0);
-                f.consume_arg = if enum_set_take {
-                    true
-                } else if enum_set_borrow || dict_key {
-                    false
-                } else if user_fn {
-                    user_takes
-                } else {
-                    !borrow
-                };
-                f.user_take = user_fn && user_takes;
                 // A `Dict` value, a `List` element, a `vec_push`/`map_put` value or a variant
                 // payload stores the handle as a plain `Int` and owns no text: the String is
                 // released in its scope (SPEC «Frontera de asas»).
@@ -2042,8 +1940,6 @@ fn expr(e: &Expr, f: &mut Facts) {
                     ArgMove::TakeFields
                 };
                 arg(a, mov, f);
-                f.consume_arg = false;
-                f.user_take = false;
             }
             if hard {
                 f.hard_move -= 1;
@@ -2291,10 +2187,6 @@ fn propagate_payload_escapes(f: &mut Facts) {
         for (scrut, bound) in &f.matches {
             if !f.escaped.contains(scrut) && bound.iter().any(|b| f.escapes(b)) {
                 f.escaped.insert(scrut.clone());
-                changed = true;
-            }
-            if !f.consumed.contains(scrut) && bound.iter().any(|b| f.consumed.contains(b)) {
-                f.consumed.insert(scrut.clone());
                 changed = true;
             }
         }
@@ -3574,8 +3466,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
     SHARED_LISTS.with(|s| *s.borrow_mut() = shared_list_names(f));
     let mut borrows = HashMap::new();
     claim_block(&mut f.body, true, &mut borrows, variants);
-    let no_cons = ReadOnly::new();
-    let mut facts = fn_facts(f, variants, ro, &no_cons);
+    let mut facts = fn_facts(f, variants, ro);
     let elems = list_elem_structs(f);
     let mut copy_locals = HashMap::new();
     struct_copy_locals(&f.body, &elems, &mut copy_locals);
@@ -3670,11 +3561,6 @@ fn type_holds_drop(ty: &Type) -> bool {
         }
         _ => false,
     }
-}
-
-/// `&T` or `&mut T` with `T` a struct with `Drop`.
-fn ref_to_drop_struct(ty: &Type) -> bool {
-    matches!(ty, Type::Ref { inner, .. } if is_drop_struct(inner))
 }
 
 /// Whether `ty` is a struct with `Drop` (subplan 20).

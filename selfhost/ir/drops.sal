@@ -4279,122 +4279,31 @@ fn dr_read_only_t(tp: &TProgram, variants: Int, cons: &List[Int], seen: &List[TF
     ro = map_new()
     dr_ro_init(ro, seen, variants, 0, seen.len())
     _i = dr_ro_init(ro, &tp.fns, variants, 0, tp.fns.len())
-    scalars = list_new[String]()
-    oks = list_new[Int]()
-    _s = dr_scalar_structs(&mut scalars, &mut oks, &tp.structs, 0, tp.structs.len())
-    _l = dr_ro_loop(ro, cons, &tp.fns, variants, &scalars, &oks)
-    _f = list_free(scalars)
-    _o = list_free(oks)
+    _c = dr_cons_types(ro, cons, &tp.fns, 0, tp.fns.len())
     ro
 
-fn dr_scalar_structs(m: &mut List[String], oks: &mut List[Int], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
+# The type decides the modes (SPEC «Memoria»: `T` moves, `&T` refers), so `consumed` is the
+# complement of read-only: nothing else is inferred from the body (`param_modes` in src/drops.rs).
+fn dr_cons_types(ro: Int, cons: &List[Int], fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        s = structs.get(i)
-        _f = dr_scalar_sfields(m, oks, &s.name, &s.fields, 0, s.fields.len())
-        dr_scalar_structs(m, oks, structs, i + 1, n)
+        f = fns.get(i)
+        flags = map_get(ro, f.name.to_int())
+        took = cons.get(i)
+        _s = dr_cons_types_fill(took, flags, 0, vec_len(took))
+        dr_cons_types(ro, cons, fns, i + 1, n)
 
-# Copy fields, as `Type.field`. The key stays in the list: a map would keep a pointer the drop
-# pass can free.
-fn dr_scalar_sfields(m: &mut List[String], oks: &mut List[Int], sname: &String, fields: &List[TField], i: Int, n: Int) -> Int ! alloc
+fn dr_cons_types_fill(took: Int, flags: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        f = fields.get(i)
-        ty = f.ty.clone()
-        # The flag is part of the key. Gating the push on it dropped the entry in stage1;
-        # storing the flag and looking up the `1:` key does not.
-        ok = if str_len(ty) == 3
-            if str_char(ty, 0) == 73
-                if str_char(ty, 2) == 116
-                    1
-                else
-                    0
-            else
-                0
-        elsif str_len(ty) == 4
-            if str_char(ty, 0) == 73
-                if str_char(ty, 3) == 32
-                    1
-                else
-                    0
-            else
-                0
-        else
-            dr_ty_scalar(&ty)
-        key = (trim_spaces(sname.dup()) + "." + f.name).dup()
-        _p = m.push(key)
-        _q = oks.push(ok)
-        dr_scalar_sfields(m, oks, sname, fields, i + 1, n)
-
-# Type texts are the word or the word plus one trailing space (`"Int"` / `"Int "`).
-fn dr_ty_scalar(ty: &String) -> Int ! alloc
-    n = str_len(ty)
-    if n == 4
-        if str_char(ty, 0) == 73
-            if str_char(ty, 1) == 110
-                if str_char(ty, 2) == 116
-                    if str_char(ty, 3) == 32
-                        1
-                    else
-                        0
-                else
-                    0
-            else
-                0
-        elsif str_char(ty, 0) == 66
-            if str_char(ty, 1) == 111
-                if str_char(ty, 2) == 111
-                    if str_char(ty, 3) == 108
-                        1
-                    else
-                        0
-                else
-                    0
-            else
-                0
-        else
+        own = if vec_get(flags, i) == 1
             0
-    elsif n == 3
-        if str_char(ty, 0) == 73
-            if str_char(ty, 1) == 110
-                if str_char(ty, 2) == 116
-                    1
-                else
-                    0
-            else
-                0
         else
-            0
-    elsif n == 5
-        dr_ty_scalar5(ty)
-    elsif n == 6
-        dr_ty_scalar6(ty)
-    else
-        0
-
-# `"Bool "` or `"Float"`.
-fn dr_ty_scalar5(ty: &String) -> Int ! alloc
-    if str_char(ty, 0) == 66
-        if str_char(ty, 4) == 32
             1
-        else
-            0
-    elsif str_char(ty, 0) == 70
-        1
-    else
-        0
-
-# `"Float "`.
-fn dr_ty_scalar6(ty: &String) -> Int ! alloc
-    if str_char(ty, 0) == 70
-        if str_char(ty, 5) == 32
-            1
-        else
-            0
-    else
-        0
+        _s = vec_set(took, i, own)
+        dr_cons_types_fill(took, flags, i + 1, n)
 
 # One consumed-flag vec per fn, in source order. Indexed, not keyed by name: a string map
 # kept a single slot when the key text was overwritten, so every fn shared one flag.
@@ -4495,95 +4404,6 @@ fn dr_ro_ones(flags: Int, n: Int) -> Int ! alloc
     else
         _a = vec_push(flags, 1)
         dr_ro_ones(flags, n - 1)
-
-fn dr_oks_dup(src: &List[Int], i: Int, n: Int, dst: List[Int]) -> List[Int] ! alloc
-    if i >= n
-        dst
-    else
-        _p = dst.push(src.get(i))
-        dr_oks_dup(src, i + 1, n, dst)
-
-fn dr_list_dup(src: &List[String], i: Int, n: Int, dst: List[String]) -> List[String] ! alloc
-    if i >= n
-        dst
-    else
-        _p = dst.push(src.get(i).dup())
-        dr_list_dup(src, i + 1, n, dst)
-
-fn dr_ro_loop(ro: Int, cons: &List[Int], fns: &List[TFn], variants: Int, scalars: &List[String], oks: &List[Int]) -> Int ! alloc
-    if dr_ro_pass(ro, cons, fns, variants, scalars, oks, 0, fns.len(), 0) == 1
-        dr_ro_loop(ro, cons, fns, variants, scalars, oks)
-    else
-        0
-
-# One sweep; returns 1 when some parameter lost its read-only flag or became consumed.
-fn dr_ro_pass(ro: Int, cons: &List[Int], fns: &List[TFn], variants: Int, scalars: &List[String], oks: &List[Int], i: Int, n: Int, changed: Int) -> Int ! alloc
-    if i >= n
-        changed
-    else
-        f = fns.get(i)
-        name = f.name.dup()
-        mine = dr_list_dup(scalars, 0, scalars.len(), list_new[String]())
-        mine_ok = dr_oks_dup(oks, 0, oks.len(), list_new[Int]())
-        c = dr_facts(&f.params, &f.body, variants, ro, nm_new(), mine, mine_ok, nm_new())
-        key = name.to_int()
-        flags = map_get(ro, key)
-        took = cons.get(i)
-        nps = c.ps.len()
-        ch = dr_ro_params(&c, flags, &c.ps, 0, nps)
-        tk = dr_cons_params(&c, took, &c.ps, 0, nps)
-        _pp = dr_pin_params(&c.ps)
-        any = if ch + tk > 0
-            1
-        else
-            changed
-        dr_ro_pass(ro, cons, fns, variants, scalars, oks, i + 1, n, any)
-
-fn dr_ro_params(c: &DC, flags: Int, params: &List[TParam], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        ch = if vec_get(flags, i) == 1
-            # A `&T` of a struct with `Drop` never takes the value: its `drop` stays the caller's
-            # (`ref_to_drop_struct` in src/drops.rs).
-            if dr_escapes(c, &list_get(params, i).name) == 1 && dr_ref_to_drop(c, &list_get(params, i).ty) == 0
-                _s = vec_set(flags, i, 0)
-                1
-            else
-                0
-        else
-            0
-        rest = dr_ro_params(c, flags, params, i + 1, n)
-        if ch == 1
-            1
-        else
-            rest
-
-fn dr_ref_to_drop(c: &DC, ty: &String) -> Int ! alloc
-    if dr_ty_is_ref(ty) == 0
-        0
-    elsif map_get_str(c.variants, &("dropimpl:drop." + ty_deref(ty))) == 0
-        0
-    else
-        1
-
-# Sets a consumed flag the first time the parameter is in `c.took`. Returns 1 when one changed.
-fn dr_cons_params(c: &DC, flags: Int, params: &List[TParam], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        ch = if vec_get(flags, i) == 1
-            0
-        elsif nm_get(&c.took, &params.get(i).name) == 1
-            vec_set(flags, i, 1)
-            1
-        else
-            0
-        rest = dr_cons_params(c, flags, params, i + 1, n)
-        if ch == 1
-            1
-        else
-            rest
 
 # The same box, handed back. A block tail that is the ident moves it for every later
 # `match` arm; a borrow call does not, and the caller keeps the box.
