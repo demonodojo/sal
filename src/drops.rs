@@ -47,13 +47,9 @@ thread_local! {
     static VARIANT_CTORS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// User fns whose `String` result is always fresh: the caller owns it (see `owned_return_fns`).
     static OWNED_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// User fns declared `-> String`, while `owned_return_fns` reads the bodies.
-    static STRING_RET_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Per user fn, which parameters are references (`&T`/`&mut T`): a temporary passed there is
     /// still the caller's to release.
     static REF_PARAMS: std::cell::RefCell<HashMap<String, Vec<bool>>> = std::cell::RefCell::new(HashMap::new());
-    /// The owned fns found so far while `owned_return_fns` reaches its fixed point.
-    static OWNED_SEED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// User fns whose enum result is built by the fn on every path: the caller owns the box.
     /// A fn that hands back a borrowed enum (a reference parameter or its field) is not one.
     static FRESH_ENUM_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
@@ -185,9 +181,9 @@ fn fresh_enum_return_fns(
         .chain(callees.iter().copied())
         .filter(|f| matches!(&f.ret, Type::Named { name, .. } if enums.contains_key(name)))
         .collect();
-    // Greatest fixpoint, as `owned_return_fns`: every fn that returns an enum starts in and is
-    // dropped when some path hands out a box it did not build; a call to a fn still in builds
-    // one (`innermost(&base)` of a recursive fn). A name stays when some fn with it passes.
+    // Greatest fixpoint: every fn that returns an enum starts in and is dropped when some path
+    // hands out a box it did not build; a call to a fn still in builds one (`innermost(&base)`
+    // of a recursive fn). A name stays when some fn with it passes.
     let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
     loop {
         FRESH_ENUM_SEED.with(|s| *s.borrow_mut() = set.clone());
@@ -1088,8 +1084,7 @@ pub fn insert_drops(
         out.retain(|_, v| !v.is_empty());
         *m.borrow_mut() = out;
     });
-    // After `PASSTHRU_FNS`: a fn whose result is `trim_go(s.dup())` owns it.
-    OWNED_FNS.with(|f| *f.borrow_mut() = owned_return_fns(prog, callees, &variants, &defs));
+    OWNED_FNS.with(|f| *f.borrow_mut() = owned_return_fns(prog, callees));
     REF_PARAMS.with(|r| {
         *r.borrow_mut() = prog
             .items
@@ -1144,40 +1139,32 @@ pub fn insert_drops(
     out
 }
 
-/// The user fns that return a `String` the caller owns: every `return` value (at any depth: in
-/// a `while`, an `if` statement or a `match` arm) and the tail is a fresh builtin value or a
-/// fresh local. A fresh local is bound once at the top level to a fresh value, and every other
-/// assignment to it, in a nested block, is a fresh value too (`out = out + c` in a loop).
-/// Computed from the builtins only, so the result does not depend on the fn order.
-/// The module's functions, and the callees of other modules (`value_kind` of
-/// `std/reflect/reflect.sal`), that hand the caller a `String` it owns.
-/// A call to a fn already in the set counts as fresh too (`OWNED_SEED`): the set grows to a fixed
-/// point, so `fn f() -> String` whose tail is `g()` is owned when `g` is.
-fn owned_return_fns(prog: &Program, callees: &[&FnDef], variants: &Variants, defs: &VariantDefs) -> HashSet<String> {
-    let own = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None });
-    // Read after `take_moved_payloads`: `match t { V(s) => s }` hands over the payload.
-    let fns: Vec<FnDef> = own
+/// The user fns that return a `String` the caller owns (SPEC «Expresiones»: «el `String` que
+/// devuelve una función de usuario, que es del llamante»). The type decides: a `&String` is
+/// never returned as `String`, so a `-> String` fn hands over a value of its own. The only
+/// exception is the handle boundary (SPEC «Frontera de asas»): a fn whose body can hand out
+/// `str_from_int`, `str_share` or `symbol_name` returns a second name for a block it does not
+/// own, so nobody releases it. An `extern fn` has no body and returns an owned `String`.
+fn owned_return_fns(prog: &Program, callees: &[&FnDef]) -> HashSet<String> {
+    let fns: Vec<&FnDef> = prog
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None })
         .chain(callees.iter().copied())
         .filter(|f| crate::string_expr::is_string_type(&f.ret))
-        .map(|f| {
-            let mut f = f.clone();
-            take_moved_payloads(&mut f, variants, defs);
-            f
-        })
         .collect();
-    // Only while the bodies are read here: a `+` with an operand that calls a fn declared
-    // `-> String` concatenates (`is_string_operand`), even in a fn of another module.
-    STRING_RET_FNS.with(|r| *r.borrow_mut() = fns.iter().map(|f| f.name.clone()).collect());
-    // Greatest fixpoint: every `-> String` fn is assumed owned and dropped when its body hands
-    // out something that is not (a recursive `f(n - 1) + x` stays owned). A `&String` is never
-    // returned as `String` (`E_TYPE`), so no fn of the set returns a borrow.
     let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
+    // A fn that hands out an alias (`str_from_int`, `str_share`, `symbol_name`) is not owned,
+    // and neither is one that returns the result of a fn that is not. Prune until stable.
     loop {
-        OWNED_SEED.with(|s| *s.borrow_mut() = set.clone());
-        // An `extern fn` has no body: its `String` result is the caller's (SPEC «Enlace con Rust»).
+        let excluded: HashSet<String> = fns
+            .iter()
+            .filter(|f| !set.contains(&f.name))
+            .map(|f| f.name.clone())
+            .collect();
         let next: HashSet<String> = fns
             .iter()
-            .filter(|f| set.contains(&f.name) && (f.is_extern() || owned_return_body(f)))
+            .filter(|f| set.contains(&f.name) && (f.is_extern() || !aliases_handle(&f.body, &excluded)))
             .map(|f| f.name.clone())
             .collect();
         if next == set {
@@ -1185,96 +1172,68 @@ fn owned_return_fns(prog: &Program, callees: &[&FnDef], variants: &Variants, def
         }
         set = next;
     }
-    OWNED_SEED.with(|s| s.borrow_mut().clear());
-    STRING_RET_FNS.with(|r| r.borrow_mut().clear());
     set
 }
 
-/// A local the block binds once to a fresh value (`v = enum_take(t, 0)` of `take_moved_binder`,
-/// `s = d"x"`) and hands out as its tail is owned too, like a fresh local of the fn's body.
-fn owned_block_string(b: &Block, params: &HashSet<String>, fresh_locals: &HashSet<String>) -> bool {
-    let mut fresh = fresh_locals.clone();
-    for st in &b.stmts {
-        if let Stmt::Return { value: Some(v), .. } = st {
-            if !owned_string_expr(v, params, &fresh) {
-                return false;
-            }
-        }
-        if let Stmt::Let { name, init, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, value: init, .. } = st {
-            if owned_fresh(init) && binds_once(&b.stmts, name) && nested_assigns_fresh(&b.stmts, name, false) {
-                fresh.insert(name.clone());
-            } else {
-                fresh.remove(name);
-            }
-        }
-    }
-    b.tail.as_ref().is_some_and(|t| owned_string_expr(t, params, &fresh))
+/// The block can hand out a `String` from a handle (`str_from_int`, `str_share`,
+/// `symbol_name`) or from a `-> String` fn whose result is not owned: a second name for a
+/// block the fn does not own (SPEC «Frontera de asas»). The scan is conservative: any call
+/// anywhere in the body keeps the fn out.
+fn aliases_handle(b: &Block, excluded: &HashSet<String>) -> bool {
+    b.stmts.iter().any(|st| stmt_aliases_handle(st, excluded))
+        || b.tail.as_ref().is_some_and(|t| expr_aliases_handle(t, excluded))
 }
 
-fn owned_string_expr(e: &Expr, params: &HashSet<String>, fresh_locals: &HashSet<String>) -> bool {
+fn stmt_aliases_handle(st: &Stmt, excluded: &HashSet<String>) -> bool {
+    match st {
+        Stmt::Let { init, .. } | Stmt::Expr(init) => expr_aliases_handle(init, excluded),
+        Stmt::Assign { target, value, .. } => {
+            expr_aliases_handle(target, excluded) || expr_aliases_handle(value, excluded)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| expr_aliases_handle(v, excluded)),
+        Stmt::While { cond, body, .. } => {
+            expr_aliases_handle(cond, excluded) || aliases_handle(body, excluded)
+        }
+        Stmt::Break { .. } => false,
+        Stmt::For { .. } | Stmt::InlineFor { .. } | Stmt::Parallel { .. } => {
+            unreachable!("the loops are rewritten before this pass")
+        }
+    }
+}
+
+fn expr_aliases_handle(e: &Expr, excluded: &HashSet<String>) -> bool {
     match e {
-        Expr::Block(b) => owned_block_string(b, params, fresh_locals),
-        Expr::If {
-            then_block,
-            elsifs,
-            else_block,
-            ..
-        } => {
-            owned_block_string(then_block, params, fresh_locals)
-                && elsifs.iter().all(|a| owned_block_string(&a.body, params, fresh_locals))
-                && else_block
-                    .as_ref()
-                    .is_some_and(|eb| owned_block_string(eb, params, fresh_locals))
+        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } | Expr::Ident { .. } => false,
+        Expr::Call { func, args, .. } => {
+            matches!(func.as_ref(), Expr::Ident { name, .. }
+                if matches!(name.as_str(), "str_from_int" | "str_share" | "symbol_name")
+                    || excluded.contains(name))
+                || expr_aliases_handle(func, excluded)
+                || args.iter().any(|a| expr_aliases_handle(a, excluded))
         }
-        Expr::Match { arms, .. } => arms.iter().all(|a| owned_string_expr(&a.body, params, fresh_locals)),
-        _ => owned_string_return(e, params, fresh_locals),
-    }
-}
-
-fn owned_return_body(f: &FnDef) -> bool {
-    let b = &f.body;
-    let params: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    let mut fresh_locals: HashSet<String> = HashSet::new();
-    let mut ok = true;
-    for st in &b.stmts {
-        match st {
-            Stmt::Let { name, init, .. } => {
-                if is_branching(init) {
-                    if !owned_string_expr(init, &params, &fresh_locals) {
-                        ok = false;
-                    } else if binds_once(&b.stmts, name) {
-                        fresh_locals.insert(name.clone());
-                    }
-                } else if owned_fresh(init) && binds_once(&b.stmts, name) {
-                    fresh_locals.insert(name.clone());
-                }
-            }
-            // `s = v` without a type is a binding too (the parser makes it an assignment).
-            Stmt::Assign { target: Expr::Ident { name, .. }, value, .. } => {
-                if is_branching(value) {
-                    if !owned_string_expr(value, &params, &fresh_locals) {
-                        ok = false;
-                    } else if binds_once(&b.stmts, name) {
-                        fresh_locals.insert(name.clone());
-                    }
-                } else if owned_fresh(value) && binds_once(&b.stmts, name) {
-                    fresh_locals.insert(name.clone());
-                }
-            }
-            _ => {}
+        Expr::Lambda { body, .. } => expr_aliases_handle(body, excluded),
+        Expr::Binary { left, right, .. } => {
+            expr_aliases_handle(left, excluded) || expr_aliases_handle(right, excluded)
+        }
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => {
+            expr_aliases_handle(expr, excluded)
+        }
+        Expr::Block(b) | Expr::On { body: b, .. } => aliases_handle(b, excluded),
+        Expr::TensorLit { rows, .. } => rows.iter().flatten().any(|x| expr_aliases_handle(x, excluded)),
+        Expr::Field { base, .. } => expr_aliases_handle(base, excluded),
+        Expr::Match { scrutinee, arms, .. } => {
+            expr_aliases_handle(scrutinee, excluded)
+                || arms.iter().any(|a| expr_aliases_handle(&a.body, excluded))
+        }
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            expr_aliases_handle(cond, excluded)
+                || aliases_handle(then_block, excluded)
+                || elsifs
+                    .iter()
+                    .any(|a| expr_aliases_handle(&a.cond, excluded) || aliases_handle(&a.body, excluded))
+                || else_block.as_ref().is_some_and(|b| aliases_handle(b, excluded))
         }
     }
-    fresh_locals.retain(|n| nested_assigns_fresh(&b.stmts, n, false));
-    let mut returns = Vec::new();
-    stmts_returns(&b.stmts, &mut returns);
-    if let Some(t) = &b.tail {
-        expr_returns(t, &mut returns);
-    }
-    let tail_ok = b
-        .tail
-        .as_ref()
-        .is_some_and(|t| owned_string_expr(t, &params, &fresh_locals));
-    ok && tail_ok && returns.iter().all(|v| owned_string_expr(v, &params, &fresh_locals))
 }
 
 /// Every assignment to `name` inside a nested block of `stmts` (`nested`: these statements are
@@ -1379,33 +1338,9 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
     }
 }
 
-/// A fresh builtin value, or a call to a fn `owned_return_fns` has already found owned.
+/// A fresh builtin value (see `fresh_kind`), without the user fns: those are owned by their type.
 fn owned_fresh(e: &Expr) -> bool {
-    fresh_builtin(e)
-        || matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if OWNED_SEED.with(|s| s.borrow().contains(name))))
-}
-
-/// A builtin whose result is a fresh `String` (see `fresh_kind`), without the user fns.
-fn fresh_builtin(e: &Expr) -> bool {
     matches!(fresh_kind_builtin(e), Some("free"))
-}
-
-/// A `String` the caller owns: a fresh builtin, a fresh local, or a field read of a parameter
-/// (`return n.name` after `take`).
-fn owned_string_return(e: &Expr, params: &HashSet<String>, fresh_locals: &HashSet<String>) -> bool {
-    // `trim_go(s.dup())` of a fn that returns its by-value parameter: the fresh argument.
-    if owned_fresh(e) || is_any_string_call(e) || is_passthru_fresh(e) {
-        return true;
-    }
-    if matches!(e, Expr::Ident { name, .. } if fresh_locals.contains(name)) {
-        return true;
-    }
-    if let Expr::Field { base, .. } = e {
-        if let Expr::Ident { name, .. } = base.as_ref() {
-            return params.contains(name);
-        }
-    }
-    false
 }
 
 fn fresh_kind_builtin(e: &Expr) -> Option<&'static str> {
@@ -1419,11 +1354,6 @@ fn fresh_kind_builtin(e: &Expr) -> Option<&'static str> {
         Expr::Binary { op: BinOp::Add, .. } if add_is_string_chain(e) => Some("free"),
         _ => None,
     }
-}
-
-/// An `if` or `match` expression at the top of a statement or tail: it may hold a `return`.
-fn is_branching(e: &Expr) -> bool {
-    matches!(e, Expr::If { .. } | Expr::Match { .. })
 }
 
 /// `name` is bound by exactly one top-level statement, and that binding is the only one.
@@ -1871,10 +1801,8 @@ fn add_is_string_chain(e: &Expr) -> bool {
 fn is_string_operand(e: &Expr) -> bool {
     match e {
         Expr::String { .. } => true,
-        // While `owned_return_fns` reads the bodies: a user fn declared `-> String` (its
-        // signature, not the span table, which does not type a fn of another module).
         Expr::Call { func, .. } => matches!(func.as_ref(), Expr::Ident { name, .. }
-            if returns_fresh(name) || STRING_RET_FNS.with(|f| f.borrow().contains(name))),
+            if returns_fresh(name)),
         _ => false,
     }
 }

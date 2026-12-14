@@ -1,0 +1,13 @@
+# exit: 4
+# Un `String` que sale de un asa (`str_from_int`) no tiene dueño (SPEC «Frontera de asas»): el
+# llamante no lo libera, tampoco cuando una fn envuelve a la que devuelve el asa.
+fn raw(s: &String) -> String ! alloc
+    str_from_int(s.to_int())
+
+fn wrap(s: &String) -> String ! alloc
+    raw(s)
+
+fn main() -> Int ! alloc
+    s = d"abcd".dup()
+    t = wrap(&s)
+    t.len()

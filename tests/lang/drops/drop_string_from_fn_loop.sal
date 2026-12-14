@@ -1,0 +1,14 @@
+# exit: 3
+# Un `String` devuelto por una función de usuario es del llamante por su tipo (SPEC «Memoria»),
+# aunque el cuerpo lo construya en un bucle: antes el llamante no lo liberaba.
+fn repeat(n: Int) -> String ! alloc
+    out = d""
+    i = 0
+    while i < n
+        out = out + d"x"
+        i = i + 1
+    out
+
+fn main() -> Int ! alloc
+    s = repeat(3)
+    s.len()

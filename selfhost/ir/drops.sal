@@ -539,25 +539,14 @@ fn dr_owned_name(vm: Int, name: &String) -> Int ! alloc
     else
         0
 
-# The greatest fixed point of `owned_return_fns` in src/drops.rs: every `-> String` fn starts
-# owned (`ownfn:<name>`) and is dropped while its body hands out something that is not (a
-# recursive `f(n - 1) + x` stays owned). A `&String` is never returned as `String` (`E_TYPE`).
+# The user fns that return a `String` the caller owns (`owned_return_fns` in src/drops.rs):
+# the type decides (SPEC «Expresiones»), so every `-> String` fn is in, except one whose body
+# can hand out `str_from_int`, `str_share` or `symbol_name` (a second name for a block it does
+# not own, SPEC «Frontera de asas»). The variant map holds `ownfn:<name>` for each of them.
 fn owned_fns_fix(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
     owned_fns_seed(m, own, 0, own.len())
     owned_fns_seed(m, others, 0, others.len())
-    owned_fns_shrink(m, own, others)
-
-# One round of the greatest fixed point: a name stays when some fn with it still hands out an
-# owned String (a fn and its copy among the callees are one name, as the set of src/drops.rs).
-fn owned_fns_shrink(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
-    ok = map_new()
-    owned_fns_ok(m, ok, own, 0, own.len())
-    owned_fns_ok(m, ok, others, 0, others.len())
-    dropped = owned_fns_drop(m, ok, own, 0, own.len()) + owned_fns_drop(m, ok, others, 0, others.len())
-    if dropped > 0
-        owned_fns_shrink(m, own, others)
-    else
-        0
+    owned_fns_prune(m, own, others)
 
 fn owned_fns_seed(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -568,19 +557,30 @@ fn owned_fns_seed(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
             map_put(m, str_own(&("ownfn:" + f.name)), 1)
         owned_fns_seed(m, fns, i + 1, n)
 
-# Marks in `ok` each name still in whose body hands out an owned String under the current set.
-fn owned_fns_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+# Drops `ownfn:` for each name no fn keeps, until nothing changes: a fn that can hand out an
+# alias (`dr_aliases_block`) or the result of a not-owned fn is not owned. A name stays when
+# some fn with it passes, as the set of src/drops.rs.
+fn owned_fns_prune(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
+    ok = map_new()
+    owned_fns_prune_ok(m, ok, own, 0, own.len())
+    owned_fns_prune_ok(m, ok, others, 0, others.len())
+    dropped = owned_fns_prune_drop(m, ok, own, 0, own.len()) + owned_fns_prune_drop(m, ok, others, 0, others.len())
+    if dropped > 0
+        owned_fns_prune(m, own, others)
+    else
+        0
+
+fn owned_fns_prune_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         f = fns.get(i)
-        # An `extern fn` has no body: its `String` result is the caller's (SPEC «Enlace con Rust»).
-        if dr_owned_name(m, &f.name) == 1 && (f.extern_sym.len() > 0 || owned_fn_body(m, &f) == 1)
+        keep = dr_owned_name(m, &f.name) == 1 && (f.extern_sym.len() > 0 || dr_aliases_block(m, &f.body) == 0)
+        if keep
             map_put(ok, str_own(&f.name), 1)
-        owned_fns_ok(m, ok, fns, i + 1, n)
+        owned_fns_prune_ok(m, ok, fns, i + 1, n)
 
-# Drops `ownfn:<name>` for each name still in that `ok` does not hold; returns how many it dropped.
-fn owned_fns_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+fn owned_fns_prune_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -590,7 +590,106 @@ fn owned_fns_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! all
             1
         else
             0
-        here + owned_fns_drop(m, ok, fns, i + 1, n)
+        here + owned_fns_prune_drop(m, ok, fns, i + 1, n)
+
+# A `String` handed out from a handle is a second name for a block the fn does not own
+# (SPEC «Frontera de asas»).
+fn dr_alias_handle(name: &String) -> Int
+    if str_eq(name, "str_from_int") + str_eq(name, "str_share") + str_eq(name, "symbol_name") > 0
+        1
+    else
+        0
+
+# The block can hand out a String from a handle (`aliases_handle` in src/drops.rs). The scan
+# is conservative: a call anywhere in the body keeps the fn out of the owned set.
+fn dr_aliases_block(m: Int, b: &TBlock) -> Int ! alloc
+    if dr_aliases_stmts(m, &b.stmts, 0, b.stmts.len()) == 1
+        1
+    else
+        dr_aliases_expr(m, &b.tail)
+
+fn dr_aliases_stmts(m: Int, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    elsif dr_aliases_expr(m, &stmts.get(i).expr) == 1
+        1
+    else
+        dr_aliases_stmts(m, stmts, i + 1, n)
+
+fn dr_aliases_args(m: Int, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    elsif dr_aliases_expr(m, &args.get(i)) == 1
+        1
+    else
+        dr_aliases_args(m, args, i + 1, n)
+
+# A call to a `-> String` fn whose result is not owned (`retstr:` is set and `ownfn:` is 0)
+# hands out a second name too.
+fn dr_alias_call(m: Int, name: &String) -> Int ! alloc
+    if dr_alias_handle(name) == 1
+        1
+    elsif map_get_str(m, &("retstr:" + name)) == 1 && map_get_str(m, &("ownfn:" + name)) == 0
+        1
+    else
+        0
+
+fn dr_either(a: Int, b: Int) -> Int
+    if a == 1
+        1
+    elsif b == 1
+        1
+    else
+        0
+
+fn dr_aliases_expr(m: Int, e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if dr_alias_call(m, &name) == 1
+                1
+            else
+                dr_aliases_args(m, &args, 0, args.len())
+        XBin(op, l, r) => dr_either(dr_aliases_expr(m, &l), dr_aliases_expr(m, &r))
+        XTo(place, inner) => dr_aliases_expr(m, &inner)
+        XUnary(op, inner) => dr_aliases_expr(m, &inner)
+        XTry(inner) => dr_aliases_expr(m, &inner)
+        XField(base, field) => dr_aliases_expr(m, &base)
+        XLambda(name, body) => dr_aliases_expr(m, &body)
+        XLambdaBlock(name, b) => dr_aliases_block(m, &b)
+        XOn(place, b, a, c) => dr_aliases_block(m, &b)
+        XBlock(b) => dr_aliases_block(m, &b)
+        XWhile(cond, b) => dr_either(dr_aliases_expr(m, &cond), dr_aliases_block(m, &b))
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            if dr_either(dr_aliases_expr(m, &cond), dr_aliases_block(m, &then_b)) == 1
+                1
+            else
+                dr_either(dr_aliases_block(m, &else_b), dr_aliases_elsifs(m, &elsifs, 0, elsifs.len()))
+        XMatch(scrut, arms) => dr_either(dr_aliases_expr(m, &scrut), dr_aliases_arms(m, &arms, 0, arms.len()))
+        _ => 0
+
+fn dr_aliases_elsifs(m: Int, xs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        cond = dr_aliases_expr(m, &xs.get(i).cond)
+        if dr_either(cond, dr_aliases_block(m, &xs.get(i).body)) == 1
+            1
+        else
+            dr_aliases_elsifs(m, xs, i + 1, n)
+
+fn dr_aliases_arms(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        a = arms.get(i)
+        here = if a.has_suite == 1
+            dr_aliases_block(m, &a.suite)
+        else
+            dr_aliases_expr(m, &a.body)
+        if here == 1
+            1
+        else
+            dr_aliases_arms(m, arms, i + 1, n)
 
 # `pass:<fn>:<i>` for every by-value parameter `i` that `fn` returns as the value of a branch tail
 # (`PASSTHRU_FNS` in src/drops.rs): given a fresh temporary, the result is that temporary.
@@ -863,6 +962,7 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
             # The call's result is a Copy scalar (`expr_is_copy_scalar` in src/drops.rs).
             map_put(m, str_own(&("retc:" + f.name)), 1)
         if ty_is_string(&f.ret) == 1
+            # A `-> String` fn: `owned_fns_fix` decides whether its result is owned.
             map_put(m, str_own(&("retstr:" + f.name)), 1)
         if ty_base(&rt).eq("any") == 1
             # The caller owns the box it gets (`k = keep(p)`, `candidate` in src/drops.rs).
@@ -1146,41 +1246,6 @@ fn dr_enum_variant_unit(m: Int, name: &String) -> Int ! alloc
     else
         0
 
-# The body hands out fresh values only (`owned_return_body` in src/drops.rs): the tail and every
-# `return`, at any depth, is a fresh builtin value or a fresh local; a fresh local is bound once
-# at the top level and assigned only fresh values in nested blocks (`out = out + c` in a loop).
-# It reads the body after `dr_take_payloads`: `match t { V(s) => s }` hands over the payload.
-fn owned_fn_body(vm: Int, f: &TFn) -> Int ! alloc
-    own = dr_tk_owned(vm, &f.params, &f.body)
-    if own.names.len() == 0
-        owned_body_ok(vm, &f.body, &f.params)
-    else
-        b = tc_block(&f.body)
-        dr_tk_block(vm, &b, &mut own)
-        owned_body_ok(vm, &b, &f.params)
-
-fn owned_body_ok(vm: Int, body: &TBlock, params: &List[TParam]) -> Int ! alloc
-    locals = List.new[String]()
-    if owned_scan(vm, &body.stmts, 0, body.stmts.len(), &mut locals, params) == 0
-        0
-    else
-        kept = owned_keep_fresh(vm, &body.stmts, &locals)
-        if owned_tail_ok(vm, &body.tail, &kept, params) == 0
-            0
-        else
-            on_and(on_stmts_returns(vm, &body.stmts, &kept, params), on_expr_returns(vm, &body.tail, &kept, params))
-
-# The locals that no nested block rebinds to something other than a fresh value.
-fn owned_keep_fresh(vm: Int, stmts: &List[TStmt], locals: &List[String]) -> List[String] ! alloc
-    out = List.new[String]()
-    i = 0
-    while i < locals.len()
-        name = locals.get(i)
-        if on_stmts_assigns(vm, stmts, name, 0) == 1
-            out.push(name.dup())
-        i = i + 1
-    out
-
 fn on_and(a: Int, b: Int) -> Int
     if a == 1 && b == 1
         1
@@ -1253,235 +1318,6 @@ fn on_list_assigns(vm: Int, xs: &List[Expr], name: &String) -> Int ! alloc
         i = i + 1
     ok
 
-# 1 when every `return` of `stmts`, at any depth, hands out an owned String (`stmts_returns`).
-fn on_stmts_returns(vm: Int, stmts: &List[TStmt], locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    ok = 1
-    i = 0
-    while i < stmts.len()
-        st = stmts.get(i)
-        here = if st.kind == 2
-            on_and(owned_return_ok(vm, &st.expr, locals, params), on_expr_returns(vm, &st.expr, locals, params))
-        else
-            on_expr_returns(vm, &st.expr, locals, params)
-        ok = on_and(ok, here)
-        i = i + 1
-    ok
-
-fn on_block_returns(vm: Int, b: &TBlock, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    on_and(on_stmts_returns(vm, &b.stmts, locals, params), on_expr_returns(vm, &b.tail, locals, params))
-
-fn on_expr_returns(vm: Int, e: &Expr, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    match e
-        XIf(cond, then_b, else_b, has_else, elsifs) => on_and(on_and(on_expr_returns(vm, &cond, locals, params), on_block_returns(vm, &then_b, locals, params)), on_and(on_block_returns(vm, &else_b, locals, params), on_elsifs_returns(vm, &elsifs, locals, params)))
-        XMatch(scrut, arms) => on_and(on_expr_returns(vm, &scrut, locals, params), on_arms_returns(vm, &arms, locals, params))
-        XWhile(cond, body) => on_block_returns(vm, &body, locals, params)
-        XBlock(body) => on_block_returns(vm, &body, locals, params)
-        XOn(place, body, kern, idx) => on_block_returns(vm, &body, locals, params)
-        XCall(fname, args, targs, xp) => on_list_returns(vm, &args, locals, params)
-        XBin(op, l, r) => on_and(on_expr_returns(vm, &l, locals, params), on_expr_returns(vm, &r, locals, params))
-        XUnary(op, inner) => on_expr_returns(vm, &inner, locals, params)
-        XTo(place, inner) => on_expr_returns(vm, &inner, locals, params)
-        XTry(inner) => on_expr_returns(vm, &inner, locals, params)
-        XField(base, field) => on_expr_returns(vm, &base, locals, params)
-        _ => 1
-
-fn on_elsifs_returns(vm: Int, xs: &List[TElsif], locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    ok = 1
-    i = 0
-    while i < xs.len()
-        a = xs.get(i)
-        ok = on_and(ok, on_and(on_expr_returns(vm, &a.cond, locals, params), on_block_returns(vm, &a.body, locals, params)))
-        i = i + 1
-    ok
-
-fn on_arms_returns(vm: Int, arms: &List[TArm], locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    ok = 1
-    i = 0
-    while i < arms.len()
-        a = arms.get(i)
-        here = if a.has_suite == 1
-            on_block_returns(vm, &a.suite, locals, params)
-        else
-            on_expr_returns(vm, &a.body, locals, params)
-        ok = on_and(ok, here)
-        i = i + 1
-    ok
-
-fn on_list_returns(vm: Int, xs: &List[Expr], locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    ok = 1
-    i = 0
-    while i < xs.len()
-        ok = on_and(ok, on_expr_returns(vm, &xs.get(i), locals, params))
-        i = i + 1
-    ok
-
-fn owned_scan(vm: Int, stmts: &List[TStmt], i: Int, n: Int, locals: &mut List[String], params: &List[TParam]) -> Int ! alloc
-    if i >= n
-        1
-    else
-        st = list_get(stmts, i)
-        ok = owned_stmt(vm, stmts, &st, locals, params)
-        if ok == 0
-            0
-        else
-            owned_scan(vm, stmts, i + 1, n, locals, params)
-
-# A binding to an `if`/`match` must hand out an owned String on every branch
-# (`owned_return_body`); the returns of nested blocks are checked by `on_stmts_returns`.
-fn owned_stmt(vm: Int, stmts: &List[TStmt], st: &TStmt, locals: &mut List[String], params: &List[TParam]) -> Int ! alloc
-    if st.kind == 2
-        1
-    elsif st.kind == 0
-        1
-    elsif st.kind == 1
-        if owned_branches(&st.expr) == 1
-            if owned_return_ok(vm, &st.expr, locals, params) == 0
-                0
-            else
-                if owned_binds(stmts, 0, stmts.len(), &st.name) == 1
-                    locals.push(st.name.dup())
-                1
-        else
-            owned_bind_local(vm, stmts, st, locals)
-            1
-    else
-        1
-
-# A binding whose value is fresh and that is bound once is a local the return may hand out.
-fn owned_bind_local(vm: Int, stmts: &List[TStmt], st: &TStmt, locals: &mut List[String]) -> Int ! alloc
-    if owned_fresh_value(vm, &st.expr) == 0
-        0
-    elsif owned_binds(stmts, 0, list_len(stmts), &st.name) == 1
-        _p = list_push(locals, strdup(st.name))
-        1
-    else
-        0
-
-fn owned_tail_ok(vm: Int, t: &Expr, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    match t
-        XNone => 0
-        _ => owned_return_ok(vm, t, locals, params)
-
-fn owned_returns_ok(vm: Int, stmts: &List[TStmt], i: Int, n: Int, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    if i >= n
-        1
-    else
-        st = list_get(stmts, i)
-        r = if st.kind == 2
-            owned_return_ok(vm, &st.expr, locals, params)
-        else
-            1
-        if r == 0
-            0
-        else
-            owned_returns_ok(vm, stmts, i + 1, n, locals, params)
-
-fn owned_return_ok(vm: Int, v: &Expr, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    match v
-        XNone => 1
-        XIf(cond, then_b, else_b, has_else, elsifs) => owned_if_ok(vm, &then_b, &else_b, has_else, &elsifs, locals, params)
-        XMatch(scrut, arms) => owned_arms_ok(vm, &arms, 0, arms.len(), locals, params)
-        _ => if owned_fresh_value(vm, v) == 1
-            1
-        elsif owned_passthru_fresh(vm, v) == 1
-            1
-        elsif owned_any_string_call(vm, v, params) == 1
-            1
-        elsif owned_param_string_field(v, params) == 1
-            1
-        else
-            owned_local(v, locals)
-
-# `x.show()` with `x: any[P]` (or a reference to one) and `show` declared `-> String`: the method
-# hands over a String the caller owns (`is_any_string_call` in src/drops.rs).
-fn owned_any_string_call(vm: Int, e: &Expr, params: &List[TParam]) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => dr_any_call_kind(vm, params, &name) == 1
-        _ => false
-
-# `trim_go(s.dup())` of a fn that returns its by-value parameter: the fresh argument
-# (`is_passthru_fresh` under `owned_string_return` in src/drops.rs).
-fn owned_passthru_fresh(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => dx_passthru_arg(vm, &name, &args, 0, args.len())
-        _ => 0
-
-# Every branch hands out an owned String (`owned_string_expr` in src/drops.rs); an `if` needs
-# its `else`.
-fn owned_if_ok(vm: Int, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    if has_else == 0
-        0
-    elsif owned_block_ok(vm, then_b, locals, params) == 0
-        0
-    elsif owned_block_ok(vm, else_b, locals, params) == 0
-        0
-    else
-        owned_elsifs_ok(vm, elsifs, 0, elsifs.len(), locals, params)
-
-# A local the block binds once to a fresh value (`v = enum_take(t, 0)` of `dr_tk_moved_binder`,
-# `s = d"x"`) and hands out as its tail is owned too (`owned_block_string` in src/drops.rs).
-fn owned_block_ok(vm: Int, b: &TBlock, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    fresh = locals.clone()
-    ok = 1
-    i = 0
-    while i < b.stmts.len()
-        st = b.stmts.get(i)
-        if st.kind == 2 && owned_return_ok(vm, &st.expr, &fresh, params) == 0
-            ok = 0
-        if st.kind == 1
-            fresh = owned_block_bind(vm, &b.stmts, &st, &fresh)
-        i = i + 1
-    if ok == 0
-        0
-    else
-        owned_tail_ok(vm, &b.tail, &fresh, params)
-
-# `fresh` with the binding `st` of `stmts`: kept when its value is fresh, it is bound once and no
-# nested block rebinds it to something else; dropped otherwise.
-fn owned_block_bind(vm: Int, stmts: &List[TStmt], st: &TStmt, fresh: &List[String]) -> List[String] ! alloc
-    out = List.new[String]()
-    i = 0
-    while i < fresh.len()
-        if fresh.get(i).eq(&st.name) == 0
-            out.push(fresh.get(i).dup())
-        i = i + 1
-    keep = owned_fresh_value(vm, &st.expr) == 1 && owned_binds(stmts, 0, stmts.len(), &st.name) == 1 && on_stmts_assigns(vm, stmts, &st.name, 0) == 1
-    if keep
-        out.push(st.name.dup())
-    out
-
-fn owned_elsifs_ok(vm: Int, xs: &List[TElsif], i: Int, n: Int, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    if i >= n
-        1
-    elsif owned_block_ok(vm, &xs.get(i).body, locals, params) == 0
-        0
-    else
-        owned_elsifs_ok(vm, xs, i + 1, n, locals, params)
-
-fn owned_arms_ok(vm: Int, arms: &List[TArm], i: Int, n: Int, locals: &List[String], params: &List[TParam]) -> Int ! alloc
-    if i >= n
-        1
-    else
-        a = arms.get(i)
-        ok = if a.has_suite == 1
-            owned_block_ok(vm, &a.suite, locals, params)
-        else
-            owned_return_ok(vm, &a.body, locals, params)
-        if ok == 0
-            0
-        else
-            owned_arms_ok(vm, arms, i + 1, n, locals, params)
-
-fn owned_param_string_field(v: &Expr, params: &List[TParam]) -> Int ! alloc
-    match v
-        XField(base, field) => owned_param_root(&base, params)
-        _ => 0
-
-# The base of `p.field` is the parameter `p`. A nested pattern does not bind here.
-fn owned_param_root(base: &Expr, params: &List[TParam]) -> Int ! alloc
-    match base
-        XIdent(name) => param_named(params, &name, 0, params.len())
-        _ => 0
 
 fn param_named(params: &List[TParam], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -1491,9 +1327,11 @@ fn param_named(params: &List[TParam], name: &String, i: Int, n: Int) -> Int ! al
     else
         param_named(params, name, i + 1, n)
 
-fn owned_local(v: &Expr, locals: &List[String]) -> Int ! alloc
-    match v
-        XIdent(name) => dr_in_live(locals, &name, 0, list_len(locals))
+# `x.m(..)` with `x: any[P]` (or a reference to one) and a `String` result: the release kind
+# of `P.m`, which the caller owns (`is_any_string_call` in src/drops.rs).
+fn owned_any_string_call(vm: Int, e: &Expr, params: &List[TParam]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dr_any_call_kind(vm, params, &name) == 1
         _ => 0
 
 # How often the statements bind `name` (a `let` or a first assignment).
@@ -1508,44 +1346,10 @@ fn owned_binds(stmts: &List[TStmt], i: Int, n: Int, name: &String) -> Int ! allo
             0
         here + owned_binds(stmts, i + 1, n, name)
 
-# A fresh builtin value, or a call to a fn already found owned (`owned_fresh` in src/drops.rs).
+# A fresh builtin value (`owned_fresh` in src/drops.rs), without the user fns: those are
+# owned by their type.
 fn owned_fresh_value(vm: Int, e: &Expr) -> Int ! alloc
-    if owned_user_call(vm, e) == 1
-        1
-    elsif owned_fresh_builtin(e) == 1
-        1
-    else
-        owned_ret_str_chain(vm, e)
-
-# A `+` chain with an operand that calls a fn declared `-> String` (`retstr:`): a concatenation,
-# even in a fn of another module, whose `+` the span table does not type (`is_string_operand`
-# under `owned_return_fns` in src/drops.rs).
-fn owned_ret_str_chain(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XBin(op, l, r) =>
-            if op.eq("add") == 0
-                0
-            elsif owned_ret_str_leaf(vm, &l) + owned_ret_str_call(vm, &r) > 0
-                1
-            else
-                0
-        _ => 0
-
-# The left operand of a chain: a nested `+` chain, or its leftmost leaf.
-fn owned_ret_str_leaf(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XBin(op, l, r) => owned_ret_str_chain(vm, e)
-        _ => owned_ret_str_call(vm, e)
-
-fn owned_ret_str_call(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => map_get_str(vm, &("retstr:" + name)) == 1
-        _ => 0
-
-fn owned_user_call(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => dr_owned_name(vm, &name)
-        _ => 0
+    owned_fresh_builtin(e)
 
 # A builtin whose `String` result is fresh, without the user fns (`fresh_builtin` in src/drops.rs).
 fn owned_fresh_builtin(e: &Expr) -> Int ! alloc
