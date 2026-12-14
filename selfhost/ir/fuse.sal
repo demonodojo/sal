@@ -4601,7 +4601,7 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     ro = dr_read_only_t(tp, vec_get(denv, 0), &cons, seen)
     modes = map_new()
     table = own_mode_table(tp)
-    modes_fill_t(modes, &table, &cons, &tp.fns, structs, 0, tp.fns.len())
+    modes_fill_t(modes, &table, &tp.fns, structs, 0, tp.fns.len())
     callee_modes_put(modes, seen, 0, seen.len())
     table.free()
     vec_push(denv, modes)
@@ -4613,7 +4613,7 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     denv
     denv
 
-fn modes_fill_t(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
+fn modes_fill_t(m: Int, table: &HT, fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -4622,9 +4622,9 @@ fn modes_fill_t(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: 
             # SPEC «Enlace con Rust»: the type says it, there is no body to look at (`param_modes`
             # in src/ir.rs): a reference is borrowed, anything else is taken.
             extern_modes_put(m, &f)
-            modes_fill_t(m, table, cons, fns, structs, i + 1, n)
+            modes_fill_t(m, table, fns, structs, i + 1, n)
         else
-            modes_fill_one(m, table, cons, fns, structs, i, n)
+            modes_fill_one(m, table, fns, structs, i, n)
 
 fn extern_modes_put(m: Int, f: &TFn) -> Int ! alloc
     ms = vec_new()
@@ -4637,7 +4637,7 @@ fn extern_modes_put(m: Int, f: &TFn) -> Int ! alloc
     callee_modes_vec(caller, &f.params, 0, f.params.len())
     map_put(m, str_own(&("caller:" + f.name)), caller)
 
-fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
+fn modes_fill_one(m: Int, table: &HT, fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     f = fns.get(i)
     ms = vec_new()
     owned = table.get(&f.name)
@@ -4654,16 +4654,14 @@ fn modes_fill_one(m: Int, table: &HT, cons: &List[Int], fns: &List[TFn], structs
     nk = f.name.dup()
     # The map keeps the key pointer: the copy is handed over, not released with this scope.
     map_put(m, nk.into_raw(), ms)
-    # Callers' view (`caller_param_modes`): an inferred borrow that the fn consumes is taken.
-    # A Copy field escapes without consuming, so the caller still releases the struct.
+    # The callers see the same modes: the type of the parameter already says if it moves.
     caller = vec_new()
     modes_vec(caller, &owned, 0, f.params.len())
     mark_released_params(caller, &f, releases_param_names(&f))
-    mark_escaping_params(caller, &f.params, cons.get(i), 0, f.params.len())
     pin_tail_take(caller, &f.params, &f.body.tail, 0, f.params.len())
     ck = ("caller:" + f.name).dup()
     map_put(m, ck.into_raw(), caller)
-    modes_fill_t(m, table, cons, fns, structs, i + 1, n)
+    modes_fill_t(m, table, fns, structs, i + 1, n)
 
 # The by-value struct parameters whose `String` field (through a chain of fields) the fn
 # returns or has as its tail (`params_string_field_hand_out` in src/ir.rs).
@@ -4779,20 +4777,6 @@ fn mark_released_go(modes: Int, params: &List[TParam], i: Int, n: Int, names: In
             0
         mark_released_go(modes, params, i + 1, n, names)
 
-# Sets to take (2) each inferred borrow the fn consumes (`flags` 1; 0 when the fn has no entry).
-# A Copy field (`return p.n`) is not consumed, so the caller keeps the struct.
-fn mark_escaping_params(modes: Int, params: &List[TParam], flags: Int, i: Int, n: Int) -> Int ! alloc
-    if flags == 0
-        0
-    elsif i >= n
-        0
-    else
-        _s = if escaping_borrow(vec_get(modes, i), params.get(i).mode, vec_get(flags, i)) == 1
-            vec_set(modes, i, 2)
-        else
-            0
-        mark_escaping_params(modes, params, flags, i + 1, n)
-
 # `return t` moves the parameter out. Callers must not also release it.
 fn pin_tail_take(modes: Int, params: &List[TParam], tail: &Expr, i: Int, n: Int) -> Int ! alloc
     match tail
@@ -4808,17 +4792,6 @@ fn pin_tail_go(modes: Int, params: &List[TParam], name: &String, i: Int, n: Int)
             vec_set(modes, i, 2)
         else
             pin_tail_go(modes, params, name, i + 1, n)
-
-# 1 when an inferred (`declared` 0) borrow (`mode` 1) is consumed.
-fn escaping_borrow(mode: Int, declared: Int, consumed: Int) -> Int
-    if mode != 1
-        0
-    elsif declared != 0
-        0
-    elsif consumed == 0
-        0
-    else
-        1
 
 # The parameters of `f` whose fields it passes to a releasing builtin (`list_free(p.xs)`,
 # `free(p.name)`, ...): `releases_param_fields` in src/ir.rs.

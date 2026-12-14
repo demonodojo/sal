@@ -27,11 +27,7 @@ fn format_marked(p: &Program, item_starts: Option<&[u32]>) -> String {
     if crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
         return format_program_raw(p, item_starts);
     }
-    let mut annotated = infer_param_modes(p);
-    // `caller_param_modes` promotes an inferred borrow to take for callers when the
-    // body consumes the parameter. Writing `borrow` would freeze the declared mode
-    // and the caller would free the value again. Leave that mode unwritten.
-    hide_consumed_inferred_borrows(p, &mut annotated);
+    let annotated = infer_param_modes(p);
     format_program_raw(&annotated, item_starts)
 }
 
@@ -197,35 +193,6 @@ fn apply_comments(marked: &str, comments: &[Comment], else_lines: &[u32]) -> Str
         next += 1;
     }
     out
-}
-
-fn hide_consumed_inferred_borrows(source: &Program, annotated: &mut Program) {
-    // `insert_drops` rewrites the program it is given, spans included; `annotated`
-    // keeps the spans of the source because `sal fmt` matches comments by line.
-    let mut probe = annotated.clone();
-    let Ok(inferred) = crate::infer::infer_program(&probe) else {
-        return;
-    };
-    let env = crate::string_expr::StringEnv::from_program(&probe).with_infer(&inferred);
-    let _ = crate::drops::insert_drops(&mut probe, &env.types, &env.structs, &env.enums, &[]);
-    let consumed = crate::drops::last_consumed_params();
-    for (src_item, ann_item) in source.items.iter().zip(annotated.items.iter_mut()) {
-        let (Item::Fn(src), Item::Fn(ann)) = (src_item, ann_item) else {
-            continue;
-        };
-        let Some(flags) = consumed.get(&ann.name) else {
-            continue;
-        };
-        for (i, param) in ann.params.iter_mut().enumerate() {
-            let declared = src.params.get(i).map(|p| p.mode).unwrap_or(ParamMode::Inferred);
-            if declared == ParamMode::Inferred
-                && param.mode == ParamMode::Borrow
-                && flags.get(i) == Some(&true)
-            {
-                param.mode = ParamMode::Inferred;
-            }
-        }
-    }
 }
 
 fn format_program_raw(p: &Program, item_starts: Option<&[u32]>) -> String {

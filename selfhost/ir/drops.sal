@@ -4269,9 +4269,8 @@ fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists:
     _p = dr_propagate(&mut c)
     c
 
-# `[read-only, consumed]`. Read-only is 1 when the fn only reads that parameter.
-# Consumed is 1 when the fn takes the parameter's data. A Copy field clears read-only
-# (the fn must not release the struct) without setting consumed. Optimistic fixpoint, as `drops.rs`.
+# `[read-only]`. Read-only is 1 when the parameter stays with the caller: `&T` borrows.
+# The type decides (SPEC «Memoria»: `T` moves, `&T` refers), as `param_modes` in src/drops.rs.
 # `seen` are the callees from the other modules of the graph (`callees` of `read_only_params`):
 # without them a call to an imported fn (`p.mkdir()` of an imported `StrPath`) moves every
 # argument, `&self` included.

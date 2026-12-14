@@ -748,8 +748,6 @@ pub fn lower_program_with_callables_env(
     );
     // The field-read temporaries the drops pass made have struct types the lowering needs.
     strings.struct_types.extend(crate::drops::tmp_struct_types());
-    let consumed = crate::drops::last_consumed_params();
-    let declared = declared_param_modes(prog);
     let prog = &dropped;
     let mut param_modes: HashMap<String, Vec<ParamMode>> = HashMap::new();
     for item in &prog.items {
@@ -802,8 +800,9 @@ pub fn lower_program_with_callables_env(
                 .collect()
         });
     }
-    let caller_modes = Rc::new(caller_param_modes(prog, &param_modes, &declared, &consumed));
+    // The callers see the same modes: the type of the parameter already says if it moves.
     let param_modes = Rc::new(param_modes);
+    let caller_modes = param_modes.clone();
     let mut functions = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
@@ -913,17 +912,6 @@ fn any_glue_fns(prog: &Program, vtables: &mut [AnyVtableDef], strings: &StringEn
     out
 }
 
-/// The modes written in the source, before `infer_param_modes`.
-fn declared_param_modes(prog: &Program) -> HashMap<String, Vec<ParamMode>> {
-    prog.items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Fn(f) => Some((f.name.clone(), f.params.iter().map(|p| p.mode).collect())),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The body ends in an `if`/`match` whose value is the parameter (ownership does not consume
 /// the branch tail; drops marks escape).
 fn branch_tail_value_is_param(body: &Block, param: &str) -> bool {
@@ -949,46 +937,6 @@ fn expr_value_is_param_tail(e: &Expr, param: &str) -> bool {
         Expr::Match { arms, .. } => arms.iter().any(|a| expr_value_is_param_tail(&a.body, param)),
         _ => false,
     }
-}
-
-/// The callers' view of `param_modes`: an inferred `borrow` that consumes the parameter
-/// (`drops::last_consumed_params`) is taken. A Copy field (`return p.n`) escapes the
-/// parameter for drops but does not consume it, so the caller still releases the struct.
-/// The selfhost does the same in `mark_escaping_params`.
-fn caller_param_modes(
-    prog: &Program,
-    param_modes: &HashMap<String, Vec<ParamMode>>,
-    declared: &HashMap<String, Vec<ParamMode>>,
-    consumed: &HashMap<String, Vec<bool>>,
-) -> HashMap<String, Vec<ParamMode>> {
-    let mut out = param_modes.clone();
-    for item in &prog.items {
-        let Item::Fn(f) = item else {
-            continue;
-        };
-        let Some(modes) = out.get_mut(&f.name) else {
-            continue;
-        };
-        let Some(decl_modes) = declared.get(&f.name) else {
-            continue;
-        };
-        let Some(flags) = consumed.get(&f.name) else {
-            continue;
-        };
-        for (i, m) in modes.iter_mut().enumerate() {
-            if *m != ParamMode::Borrow {
-                continue;
-            }
-            if decl_modes.get(i) != Some(&ParamMode::Inferred) {
-                continue;
-            }
-            if flags.get(i) != Some(&true) {
-                continue;
-            }
-            *m = ParamMode::Take;
-        }
-    }
-    out
 }
 
 /// A protocol whose dynamic methods all lower to one fn each: none takes a function, which is

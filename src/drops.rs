@@ -644,17 +644,9 @@ pub fn tmp_struct_types() -> HashMap<String, String> {
 }
 
 thread_local! {
-    /// Per user fn, per parameter: `true` when the fn owns that parameter's data, which its type
-    /// decides (last `insert_drops`).
-    static CONSUMED: std::cell::RefCell<ReadOnly> = std::cell::RefCell::new(HashMap::new());
     /// Per user fn, per parameter: `true` when the whole value is stored or returned
     /// (a Copy field read does not count).
     static KEPT: std::cell::RefCell<ReadOnly> = std::cell::RefCell::new(HashMap::new());
-}
-
-/// Per user fn, per parameter: `true` when the fn takes ownership of that parameter's data.
-pub fn last_consumed_params() -> HashMap<String, Vec<bool>> {
-    CONSUMED.with(|r| r.borrow().clone())
 }
 
 /// The struct `S` of each local list of `f` of type `List[S]` (by a parameter or by
@@ -1363,7 +1355,6 @@ fn takes_by_value(p: &Param) -> bool {
 /// keep the pointer alive".
 fn param_modes(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> (ReadOnly, ReadOnly) {
     let mut ro = ReadOnly::new();
-    let mut cons = ReadOnly::new();
     // The module's own functions, then callees defined in other modules of the graph.
     // A call such as `tp_free_shallow` lives in another file; without its body the
     // caller never learns that the struct was consumed and frees it again.
@@ -1387,7 +1378,6 @@ fn param_modes(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> (Read
         // module of the graph has not been through `infer_param_modes`: its by-value parameters
         // are still `Inferred`, and they move just the same.
         let read_only: Vec<bool> = f.params.iter().map(|p| !takes_by_value(p)).collect();
-        cons.insert(f.name.clone(), read_only.iter().map(|r| !r).collect());
         ro.insert(f.name.clone(), read_only);
     }
     let mut kept: ReadOnly = fns
@@ -1407,7 +1397,6 @@ fn param_modes(prog: &Program, variants: &Variants, callees: &[&FnDef]) -> (Read
             }
         }
     }
-    CONSUMED.with(|c| *c.borrow_mut() = cons);
     KEPT.with(|k| *k.borrow_mut() = kept.clone());
     (ro, kept)
 }
