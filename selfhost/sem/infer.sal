@@ -1036,6 +1036,8 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "float_sin"
     elsif base.eq("Float") + fld.eq("cos") == 2
         "float_cos"
+    elsif base.eq("Float") + fld.eq("tan") == 2
+        "float_tan"
     elsif base.eq("Float") + fld.eq("exp") == 2
         "float_exp"
     elsif base.eq("Float") + fld.eq("log") == 2
@@ -1227,7 +1229,7 @@ fn infer_typed_builtin(c: &mut IC, name: &String, tys: &List[String], targs: &St
         "Bytes"
     elsif infer_t_is_int(name) == 1
         "Int"
-    elsif infer_t_is_float(name) == 1
+    elsif tt_is_float_math(name) == 1
         infer_t_float(c, name, tys)
     elsif name.eq("int_to_float") == 1
         "Float"
@@ -1293,14 +1295,6 @@ fn infer_t_is_int(name: &String) -> Int ! alloc
     elsif name.eq("enum_box_id") + name.eq("list_box_id") > 0
         1
     elsif name.eq("bytes_set_u8") + name.eq("bytes_set_u16") + name.eq("bytes_set_u32") + name.eq("bytes_set_i64") + name.eq("bytes_fill") + name.eq("bytes_copy") + name.eq("float_to_int") > 0
-        1
-    else
-        0
-
-fn infer_t_is_float(name: &String) -> Int ! alloc
-    if name.eq("float_sqrt") + name.eq("float_abs") + name.eq("float_floor") + name.eq("float_ceil") + name.eq("float_sin") > 0
-        1
-    elsif name.eq("float_cos") + name.eq("float_exp") + name.eq("float_log") + name.eq("float_pow") > 0
         1
     else
         0

@@ -1,0 +1,21 @@
+# exit: 0
+# stdout: -0
+# SPEC «Métodos»: `tan` es la tangente de libm. La de π/2 redondeado es 16331239353195370.0, finita: ningún doble cae justo en el polo (aquí se compara su mitad, exacta). El cero conserva el signo.
+fn main() -> Int ! io, alloc
+    neg = 0.0 * (0.0 - 1.0)
+    print(neg.tan().to_str())
+    pole = 1.5707963267948966
+    inf = 1.0 / 0.0
+    nan = inf.tan()
+    half = 0.5
+    neg_half = 0.0 - half
+    if (0.0).tan() != 0.0
+        1
+    elsif pole.tan() / 2.0 != 8165619676597685.0
+        2
+    elsif nan == nan
+        3
+    elsif neg_half.tan() != 0.0 - half.tan()
+        4
+    else
+        0

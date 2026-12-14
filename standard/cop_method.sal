@@ -137,6 +137,7 @@ fn method_of(name: &String) -> Spec ! alloc
         "float_ceil" => spec_inst(d"ceil", 1)
         "float_sin" => spec_inst(d"sin", 1)
         "float_cos" => spec_inst(d"cos", 1)
+        "float_tan" => spec_inst(d"tan", 1)
         "float_exp" => spec_inst(d"exp", 1)
         "float_log" => spec_inst(d"log", 1)
         "float_pow" => spec_inst(d"pow", 2)

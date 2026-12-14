@@ -81,6 +81,7 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Float", "ceil") => "float_ceil",
         ("Float", "sin") => "float_sin",
         ("Float", "cos") => "float_cos",
+        ("Float", "tan") => "float_tan",
         ("Float", "exp") => "float_exp",
         ("Float", "log") => "float_log",
         ("Float", "pow") => "float_pow",

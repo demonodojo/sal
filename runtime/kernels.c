@@ -29,6 +29,7 @@ int64_t sal_float_floor(int64_t a) { return sal_f64_bits(floor(sal_f64_of(a))); 
 int64_t sal_float_ceil(int64_t a) { return sal_f64_bits(ceil(sal_f64_of(a))); }
 int64_t sal_float_sin(int64_t a) { return sal_f64_bits(sin(sal_f64_of(a))); }
 int64_t sal_float_cos(int64_t a) { return sal_f64_bits(cos(sal_f64_of(a))); }
+int64_t sal_float_tan(int64_t a) { return sal_f64_bits(tan(sal_f64_of(a))); }
 int64_t sal_float_exp(int64_t a) { return sal_f64_bits(exp(sal_f64_of(a))); }
 int64_t sal_float_log(int64_t a) { return sal_f64_bits(log(sal_f64_of(a))); }
 int64_t sal_float_pow(int64_t a, int64_t b) {

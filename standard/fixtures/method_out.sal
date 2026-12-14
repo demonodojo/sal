@@ -47,6 +47,7 @@ fn main() -> Int ! alloc
     x.ceil()
     x.sin()
     x.cos()
+    x.tan()
     x.exp()
     x.log()
     x.pow(2.0)
