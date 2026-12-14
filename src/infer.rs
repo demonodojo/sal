@@ -4441,13 +4441,6 @@ fn infer_sync_builtin(
     span: Span,
 ) -> DiagResult<Type> {
     let err = |msg: String, at: Span| Err(vec![Diagnostic::new(ErrorCode::EType, msg, at)]);
-    if types.target == crate::target::Target::Soso {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::ETarget,
-            format!("`{name}`: threads are not available on the soso target"),
-            span,
-        )]);
-    }
     let want = match name {
         "sem_acquire" | "sem_try_acquire" | "sem_release" | "thread_join" | "chan_recv" | "chan_close"
         | "sem_new" | "thread_spawn" | "mutex_new" | "mutex_enter" | "mutex_leave" => 1,

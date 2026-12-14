@@ -710,7 +710,7 @@ Destino: `extern fn` con `--target soso` es `E_TARGET`.
 
 ## Hilos
 
-Un hilo ejecuta una `fn` con nombre en paralelo con quien lo lanza. El modelo es el de `std::thread::scope` de Rust: un hilo puede prestar valores de quien lo lanza y termina (se une) antes de que esos valores mueran. No hay hilos sueltos ni propiedad compartida (`Arc`). En destino `soso` cada construcción de esta sección es `E_TARGET`.
+Un hilo ejecuta una `fn` con nombre en paralelo con quien lo lanza. El modelo es el de `std::thread::scope` de Rust: un hilo puede prestar valores de quien lo lanza y termina (se une) antes de que esos valores mueran. No hay hilos sueltos ni propiedad compartida (`Arc`).
 
 `Thread.spawn(f, a1, …, an)` tiene tipo `Thread[R]`, donde `f` es una `fn` de nivel superior escrita por su nombre y `R` el tipo de `f(a1, …, an)`. Los argumentos siguen las reglas de la llamada `f(a1, …, an)`: un valor con dueño se mueve al hilo, `&x` presta `x` al hilo y los efectos de `f` son efectos de quien lanza (además de `alloc`). El hilo empieza a ejecutar `f` en ese momento. El primer argumento que no es un nombre (una lambda, un local) es `E_TYPE`; un nombre que no es una `fn` también. `Thread.spawn` no admite argumentos de tipo (`E_TYPE`). En este corte:
 
@@ -730,14 +730,14 @@ Un `Thread[R]` guarda los préstamos de sus argumentos como un struct con un cam
 
 `parallel` seguido de un bloque es una línea de bloque, no una expresión: ejecuta cada línea del bloque en un hilo propio y espera a todos antes de seguir. Cada línea es una llamada `f(a1, …, an)` o `x = f(a1, …, an)`, con `f` una `fn` de nivel superior escrita por su nombre y `x` un `IDENT`. El bloque equivale a lanzar, en el orden de sus líneas, un `Thread.spawn(f, a1, …, an)` por línea y a unirlos después en el mismo orden: `x = t.join()` en una línea con `x`, y `t.join()` en una sin él, que suelta el resultado con la glue de su tipo. Por eso:
 
-- Los argumentos y el resultado siguen las reglas de `Thread.spawn`, también sus límites de este corte, y los efectos de cada `f` son efectos de quien ejecuta el bloque, además de `alloc`. En destino `soso` es `E_TARGET`; en una función `@arena`, `E_TYPE`.
+- Los argumentos y el resultado siguen las reglas de `Thread.spawn`, también sus límites de este corte, y los efectos de cada `f` son efectos de quien ejecuta el bloque, además de `alloc`. En una función `@arena` es `E_TYPE`.
 - Las líneas corren a la vez: varias pueden prestar `&x` del mismo valor, pero mover o prestar en exclusiva un valor que otra línea presta es `E_BORROW`, y moverlo en dos líneas es `E_MOVED`.
 - Los nombres que liga el bloque existen desde su final. Dentro del bloque, `x` es el `x` de antes (`E_TYPE` si no lo hay). Ligar el mismo nombre en dos líneas es `E_TYPE`.
 - Una línea de otra forma (`let`, `return`, `break`, `while`, otro `parallel`, una asignación a un campo, un método `v.f(…)` o `T.f(…)`, `alias.f(…)`, una llamada con argumentos de tipo o cualquier otra expresión) es `E_TYPE`. `parallel` donde se espera una expresión o un item es `E_PARSE`.
 
 El bloque `parallel` no tiene valor: si es la última línea de un bloque, ese bloque vale `Unit`.
 
-Un pánico en cualquier hilo termina el proceso con el mensaje del pánico. El runtime sirve a varios hilos a la vez: el heap del host es el `malloc` del sistema, la región `@arena` y la región fusionada de tensores son de cada hilo, y los heaps de lugar de los tensores y las sondas de `--instrument` están protegidos con un candado.
+Los hilos existen en los dos destinos, `linux` y `soso`. Cada uno tiene una pila de 64 MiB en linux y de 8 MiB en soso, reservada bajo demanda. Un pánico en cualquier hilo termina el proceso con el mensaje del pánico. El runtime sirve a varios hilos a la vez: el heap del host es el `malloc` del sistema, la región `@arena` y la región fusionada de tensores son de cada hilo, y los heaps de lugar de los tensores y las sondas de `--instrument` están protegidos con un candado.
 
 ## Dispositivos
 

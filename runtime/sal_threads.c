@@ -1,25 +1,64 @@
-/* Threads and synchronisation (SPEC «Hilos»): Thread, Semaphore, Mutex[T], Channel[T] on
- * pthreads. A translation unit of its own next to sal_runtime.c; it only uses the runtime's
- * public functions (sal_runtime.h). */
+/* Threads and synchronisation (SPEC «Hilos»): Thread, Semaphore, Mutex[T], Channel[T]. On
+ * linux a translation unit of its own next to sal_runtime.c; on soso sal_runtime.c includes
+ * it, so it travels in the SDK's runtime.o. It only uses the runtime's public functions
+ * (sal_runtime.h). */
+#ifndef SAL_SOSO
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#endif
 #include "sal_runtime.h"
 
-#ifndef SAL_SOSO
+/* ---- Platform: a thread that runs `SalThread` and joins, a mutex, a condition variable ---- */
+#ifdef SAL_SOSO
+#include "soso/platform.h"
+#include "soso/sync.h"
+
+typedef SalFutexMutex OsMutex;
+typedef SalFutexCond OsCond;
+typedef int64_t OsThread;
+
+/* What the main thread's stack may grow to on soso. Its pages are mapped when touched. */
+#define SAL_THREAD_STACK ((size_t)8 * 1024 * 1024)
+
+#define os_mutex_init(m) ((m)->state = 0)
+#define os_mutex_lock sal_futex_mutex_lock
+#define os_mutex_unlock sal_futex_mutex_unlock
+#define os_mutex_destroy(m) ((void)(m))
+#define os_cond_init(c) ((c)->seq = 0)
+#define os_cond_wait sal_futex_cond_wait
+#define os_cond_signal(c) sal_futex_cond_wake(c, 1)
+#define os_cond_broadcast(c) sal_futex_cond_wake(c, UINT32_MAX)
+#define os_cond_destroy(c) ((void)(c))
+#else
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+typedef pthread_mutex_t OsMutex;
+typedef pthread_cond_t OsCond;
+typedef pthread_t OsThread;
+
+/* Same stack as the main thread gets in sal_runtime_init: sal code recurses deeply. */
+#define SAL_THREAD_STACK ((size_t)64 * 1024 * 1024)
+
+#define os_mutex_init(m) pthread_mutex_init(m, NULL)
+#define os_mutex_lock pthread_mutex_lock
+#define os_mutex_unlock pthread_mutex_unlock
+#define os_mutex_destroy pthread_mutex_destroy
+#define os_cond_init(c) pthread_cond_init(c, NULL)
+#define os_cond_wait pthread_cond_wait
+#define os_cond_signal pthread_cond_signal
+#define os_cond_broadcast pthread_cond_broadcast
+#define os_cond_destroy pthread_cond_destroy
+#endif
+
 /* ---- Threads and synchronisation (SPEC «Hilos») ----------------------------------------
  * Every handle is an i64. A thread calls a sal function (`i64 @sal_u_f(i64…)`) with up to
  * eight i64 arguments; its result goes into a List[R] the compiler built with R's element
  * glue, so dropping an unjoined thread releases R like any list element. A Mutex[T] keeps
- * its value in a one-element List[T], a Channel[T] its queue in a List[T]. soso has no
- * threads in this cut (E_TARGET), so none of this is built there. */
+ * its value in a one-element List[T], a Channel[T] its queue in a List[T]. */
 enum { SAL_THREAD_MAX_ARGS = 8 };
-/* Same stack as the main thread gets in sal_runtime_init: sal code recurses deeply. */
-#define SAL_THREAD_STACK ((size_t)64 * 1024 * 1024)
 
 typedef int64_t (*SalFn0)(void);
 typedef int64_t (*SalFn1)(int64_t);
@@ -33,7 +72,7 @@ typedef int64_t (*SalFn8)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, 
                           int64_t);
 
 typedef struct {
-    pthread_t tid;
+    OsThread tid;
     int64_t fn;
     int64_t argc;
     int64_t args[SAL_THREAD_MAX_ARGS];
@@ -55,12 +94,49 @@ static int64_t sal_call_n(int64_t fn, int64_t argc, const int64_t *a) {
     }
 }
 
-static void *sal_thread_main(void *vp) {
+static void sal_thread_body(void *vp) {
     SalThread *t = (SalThread *)vp;
     int64_t r = sal_call_n(t->fn, t->argc, t->args);
     sal_list_push(t->result, r);
+}
+
+#ifdef SAL_SOSO
+static void sal_thread_main(void *vp) {
+    sal_thread_state_run(sal_thread_body, vp);
+}
+
+static int sal_thread_start(SalThread *t) {
+    t->tid = sal_os_thread_spawn(sal_thread_main, t, SAL_THREAD_STACK);
+    return t->tid > 0;
+}
+
+/* The kernel ends a thread that faults on its own and joins it as any other; the program
+ * cannot go on without its result. */
+static void sal_thread_wait(SalThread *t) {
+    sal_os_thread_join(t->tid);
+    if (sal_list_len(t->result) == 0) {
+        sal_panic("thread ended before its function returned");
+    }
+}
+#else
+static void *sal_thread_main(void *vp) {
+    sal_thread_body(vp);
     return NULL;
 }
+
+static int sal_thread_start(SalThread *t) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, SAL_THREAD_STACK);
+    int rc = pthread_create(&t->tid, &attr, sal_thread_main, t);
+    pthread_attr_destroy(&attr);
+    return rc == 0;
+}
+
+static void sal_thread_wait(SalThread *t) {
+    pthread_join(t->tid, NULL);
+}
+#endif
 
 int64_t sal_thread_spawn(int64_t result, int64_t fn, int64_t argc, int64_t a0, int64_t a1,
                          int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6,
@@ -77,12 +153,7 @@ int64_t sal_thread_spawn(int64_t result, int64_t fn, int64_t argc, int64_t a0, i
     int64_t a[SAL_THREAD_MAX_ARGS] = {a0, a1, a2, a3, a4, a5, a6, a7};
     memcpy(t->args, a, sizeof(a));
     t->result = (void *)(uintptr_t)result;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, SAL_THREAD_STACK);
-    int rc = pthread_create(&t->tid, &attr, sal_thread_main, t);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) {
+    if (!sal_thread_start(t)) {
         sal_panic("thread_spawn: cannot create thread");
     }
     return (int64_t)(uintptr_t)t;
@@ -91,7 +162,7 @@ int64_t sal_thread_spawn(int64_t result, int64_t fn, int64_t argc, int64_t a0, i
 /* `t.join()`: waits, moves R out to the caller and releases the handle. */
 int64_t sal_thread_join(int64_t h) {
     SalThread *t = (SalThread *)(uintptr_t)h;
-    pthread_join(t->tid, NULL);
+    sal_thread_wait(t);
     int64_t r = sal_list_pop(t->result);
     sal_list_free(t->result);
     free(t);
@@ -104,14 +175,14 @@ void sal_thread_free(int64_t h) {
         return;
     }
     SalThread *t = (SalThread *)(uintptr_t)h;
-    pthread_join(t->tid, NULL);
+    sal_thread_wait(t);
     sal_list_free(t->result);
     free(t);
 }
 
 typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    OsMutex mu;
+    OsCond cv;
     int64_t permits;
 } SalSemaphore;
 
@@ -123,44 +194,44 @@ int64_t sal_sem_new(int64_t n) {
     if (!s) {
         sal_panic("Semaphore.new: out of memory");
     }
-    pthread_mutex_init(&s->mu, NULL);
-    pthread_cond_init(&s->cv, NULL);
+    os_mutex_init(&s->mu);
+    os_cond_init(&s->cv);
     s->permits = n;
     return (int64_t)(uintptr_t)s;
 }
 
 int64_t sal_sem_acquire(int64_t h) {
     SalSemaphore *s = (SalSemaphore *)(uintptr_t)h;
-    pthread_mutex_lock(&s->mu);
+    os_mutex_lock(&s->mu);
     while (s->permits == 0) {
-        pthread_cond_wait(&s->cv, &s->mu);
+        os_cond_wait(&s->cv, &s->mu);
     }
     s->permits--;
-    pthread_mutex_unlock(&s->mu);
+    os_mutex_unlock(&s->mu);
     return 0;
 }
 
 int64_t sal_sem_try_acquire(int64_t h) {
     SalSemaphore *s = (SalSemaphore *)(uintptr_t)h;
-    pthread_mutex_lock(&s->mu);
+    os_mutex_lock(&s->mu);
     int64_t ok = s->permits > 0;
     if (ok) {
         s->permits--;
     }
-    pthread_mutex_unlock(&s->mu);
+    os_mutex_unlock(&s->mu);
     return ok;
 }
 
 int64_t sal_sem_release(int64_t h) {
     SalSemaphore *s = (SalSemaphore *)(uintptr_t)h;
-    pthread_mutex_lock(&s->mu);
+    os_mutex_lock(&s->mu);
     if (s->permits == INT64_MAX) {
-        pthread_mutex_unlock(&s->mu);
+        os_mutex_unlock(&s->mu);
         sal_panic("Semaphore.release: too many permits");
     }
     s->permits++;
-    pthread_cond_signal(&s->cv);
-    pthread_mutex_unlock(&s->mu);
+    os_cond_signal(&s->cv);
+    os_mutex_unlock(&s->mu);
     return 0;
 }
 
@@ -169,8 +240,8 @@ void sal_sem_free(int64_t h) {
         return;
     }
     SalSemaphore *s = (SalSemaphore *)(uintptr_t)h;
-    pthread_cond_destroy(&s->cv);
-    pthread_mutex_destroy(&s->mu);
+    os_cond_destroy(&s->cv);
+    os_mutex_destroy(&s->mu);
     free(s);
 }
 
@@ -180,7 +251,7 @@ void sal_sem_free(int64_t h) {
  * List[T], whose glue releases it with the mutex. A `String` (or a one-field struct around
  * one) also goes in that list, and `enter` hands out its slot, which is a cell. */
 typedef struct {
-    pthread_mutex_t mu;
+    OsMutex mu;
     void *list;
     int64_t cell;
     int slot;
@@ -191,7 +262,7 @@ static SalMutex *sal_mutex_alloc(void) {
     if (!m) {
         sal_panic("Mutex.new: out of memory");
     }
-    pthread_mutex_init(&m->mu, NULL);
+    os_mutex_init(&m->mu);
     m->list = NULL;
     m->cell = 0;
     m->slot = 0;
@@ -223,7 +294,7 @@ int64_t sal_mutex_new_cell(int64_t v) {
 /* Locks and hands out the `&mut T`: the cell, or the handle of the value. */
 int64_t sal_mutex_enter(int64_t h) {
     SalMutex *m = (SalMutex *)(uintptr_t)h;
-    pthread_mutex_lock(&m->mu);
+    os_mutex_lock(&m->mu);
     if (m->cell) {
         return m->cell;
     }
@@ -232,7 +303,7 @@ int64_t sal_mutex_enter(int64_t h) {
 
 int64_t sal_mutex_leave(int64_t h) {
     SalMutex *m = (SalMutex *)(uintptr_t)h;
-    pthread_mutex_unlock(&m->mu);
+    os_mutex_unlock(&m->mu);
     return 0;
 }
 
@@ -247,13 +318,13 @@ void sal_mutex_free(int64_t h) {
     if (m->cell) {
         sal_cell_free(m->cell);
     }
-    pthread_mutex_destroy(&m->mu);
+    os_mutex_destroy(&m->mu);
     free(m);
 }
 
 typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    OsMutex mu;
+    OsCond cv;
     void *queue; /* List[T]: pending values, oldest first */
     int closed;
 } SalChannel;
@@ -263,8 +334,8 @@ int64_t sal_chan_new(int64_t queue) {
     if (!c) {
         sal_panic("Channel.new: out of memory");
     }
-    pthread_mutex_init(&c->mu, NULL);
-    pthread_cond_init(&c->cv, NULL);
+    os_mutex_init(&c->mu);
+    os_cond_init(&c->cv);
     c->queue = (void *)(uintptr_t)queue;
     c->closed = 0;
     return (int64_t)(uintptr_t)c;
@@ -273,32 +344,32 @@ int64_t sal_chan_new(int64_t queue) {
 /* Moves `v` into the queue. Sending on a closed channel is a panic. */
 int64_t sal_chan_send(int64_t h, int64_t v) {
     SalChannel *c = (SalChannel *)(uintptr_t)h;
-    pthread_mutex_lock(&c->mu);
+    os_mutex_lock(&c->mu);
     if (c->closed) {
-        pthread_mutex_unlock(&c->mu);
+        os_mutex_unlock(&c->mu);
         sal_panic("Channel.send: channel is closed");
     }
     sal_list_push(c->queue, v);
-    pthread_cond_signal(&c->cv);
-    pthread_mutex_unlock(&c->mu);
+    os_cond_signal(&c->cv);
+    os_mutex_unlock(&c->mu);
     return 0;
 }
 
 /* `Option[T]`: waits for a value; None (0) once the channel is closed and empty. */
 int64_t sal_chan_recv(int64_t h) {
     SalChannel *c = (SalChannel *)(uintptr_t)h;
-    pthread_mutex_lock(&c->mu);
+    os_mutex_lock(&c->mu);
     void *q = c->queue;
     while (sal_list_len(q) == 0 && !c->closed) {
-        pthread_cond_wait(&c->cv, &c->mu);
+        os_cond_wait(&c->cv, &c->mu);
     }
     if (sal_list_len(q) == 0) {
-        pthread_mutex_unlock(&c->mu);
+        os_mutex_unlock(&c->mu);
         return 0;
     }
     int64_t raw = sal_list_take_front(q);
     int is_str = (int)sal_list_holds_strings(q);
-    pthread_mutex_unlock(&c->mu);
+    os_mutex_unlock(&c->mu);
     /* Same Some box as sal_dict_get. */
     int64_t some = sal_enum_new(2, 1);
     if (is_str) {
@@ -311,10 +382,10 @@ int64_t sal_chan_recv(int64_t h) {
 
 int64_t sal_chan_close(int64_t h) {
     SalChannel *c = (SalChannel *)(uintptr_t)h;
-    pthread_mutex_lock(&c->mu);
+    os_mutex_lock(&c->mu);
     c->closed = 1;
-    pthread_cond_broadcast(&c->cv);
-    pthread_mutex_unlock(&c->mu);
+    os_cond_broadcast(&c->cv);
+    os_mutex_unlock(&c->mu);
     return 0;
 }
 
@@ -324,8 +395,7 @@ void sal_chan_free(int64_t h) {
     }
     SalChannel *c = (SalChannel *)(uintptr_t)h;
     sal_list_free(c->queue);
-    pthread_cond_destroy(&c->cv);
-    pthread_mutex_destroy(&c->mu);
+    os_cond_destroy(&c->cv);
+    os_mutex_destroy(&c->mu);
     free(c);
 }
-#endif

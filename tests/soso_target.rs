@@ -102,39 +102,52 @@ fn soso_syscall_and_bytes_get_lower_to_runtime() {
     assert!(art.llvm.contains("load i32"));
 }
 
-/// SPEC «Hilos»: soso has no threads in this cut.
-#[test]
-fn soso_rejects_threads() {
+/// Compiles `src` for soso and returns its LLVM IR.
+fn soso_llvm(src: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let file = root.join("main.sal");
-    std::fs::write(
-        &file,
-        "fn one(n: Int) -> Int\n    n\n\nfn main() -> Int ! alloc\n    let t = Thread.spawn(one, 1)\n    t.join()\n",
-    )
-    .unwrap();
+    std::fs::write(&file, src).unwrap();
     std::fs::create_dir(root.join("sdk")).unwrap();
     std::fs::write(root.join("sdk/manifest.txt"), "sdk=1").unwrap();
-    let err = compile_file(&file, &options(root, Target::Soso)).expect_err("threads on soso");
-    let msg = format!("{err:?}");
-    assert!(msg.contains("ETarget") || msg.contains("E_TARGET"), "threads need pthreads:\n{msg}");
+    compile_file(&file, &options(root, Target::Soso)).expect("compile for soso").llvm
+}
+
+/// SPEC «Hilos»: threads exist on soso too.
+#[test]
+fn soso_compiles_threads() {
+    let llvm = soso_llvm(
+        "fn one(n: Int) -> Int\n    n\n\nfn main() -> Int ! alloc\n    let t = Thread.spawn(one, 1)\n    t.join()\n",
+    );
+    assert!(llvm.contains("call i64 @sal_thread_spawn("), "{llvm}");
+    assert!(llvm.contains("call i64 @sal_thread_join("), "{llvm}");
 }
 
 #[test]
-fn soso_rejects_parallel() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let file = root.join("main.sal");
-    std::fs::write(
-        &file,
+fn soso_compiles_parallel() {
+    let llvm = soso_llvm(
         "fn one(n: Int) -> Int\n    n\n\nfn main() -> Int ! alloc\n    parallel\n        a = one(1)\n        b = one(2)\n    a + b\n",
-    )
-    .unwrap();
-    std::fs::create_dir(root.join("sdk")).unwrap();
-    std::fs::write(root.join("sdk/manifest.txt"), "sdk=1").unwrap();
-    let err = compile_file(&file, &options(root, Target::Soso)).expect_err("parallel on soso");
-    let msg = format!("{err:?}");
-    assert!(msg.contains("ETarget") || msg.contains("E_TARGET"), "parallel runs threads:\n{msg}");
+    );
+    assert_eq!(llvm.matches("call i64 @sal_thread_spawn(").count(), 2, "{llvm}");
+    assert_eq!(llvm.matches("call i64 @sal_thread_join(").count(), 2, "{llvm}");
+}
+
+#[test]
+fn soso_compiles_sync_primitives() {
+    for (file, call) in [
+        ("semaphore_workers", "@sal_sem_acquire("),
+        ("mutex_list", "@sal_mutex_enter("),
+        ("channel_producer", "@sal_chan_recv("),
+    ] {
+        let src = std::fs::read_to_string(format!(
+            "{}/tests/lang/threads/{file}.sal",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let prelude = format!("{}/std/prelude.sal", env!("CARGO_MANIFEST_DIR"));
+        let llvm = soso_llvm(&src.replace("../../../std/prelude.sal", &prelude));
+        assert!(llvm.contains(call), "{file}: {llvm}");
+    }
 }
 
 #[test]
