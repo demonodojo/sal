@@ -168,7 +168,9 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
 /// so a move under a live loan is `E_BORROW`). Borrowing builtins and unknown
 /// callees do not.
 pub(crate) fn operand_is_moved(name: &str, i: usize, nargs: usize) -> bool {
-    if is_borrow_fn(name) {
+    if is_free_fn(name) {
+        true
+    } else if is_borrow_fn(name) {
         false
     } else if is_move_fn(name) {
         true
@@ -511,7 +513,7 @@ fn track_expr(
                 arg_tys.push(track_expr(a, env, moved, params, taken, used, frozen)?);
             }
             if let Expr::Ident { name, .. } = func.as_ref() {
-                if is_move_fn(name) {
+                if is_move_fn(name) || is_free_fn(name) {
                     for (a, ty) in args.iter().zip(arg_tys.iter()) {
                         consume_if_unique(a, ty, env, moved, params, taken);
                     }
@@ -860,6 +862,27 @@ fn is_copy_type_ext_rec(
 
 fn is_move_fn(name: &str) -> bool {
     matches!(name, "save" | "reshape" | "transpose" | "to_cpu" | "to_gpu")
+}
+
+/// A builtin that releases its argument takes it by value (SPEC «Memoria»: `free` consumes), so
+/// the place it gets is moved. Using it afterwards is `E_MOVED`, as in Rust.
+pub(crate) fn is_free_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "free"
+            | "list_free"
+            | "dict_free"
+            | "bytes_free"
+            | "enum_free"
+            | "struct_free"
+            | "struct_free_box"
+            | "tensor_free"
+            | "any_free"
+            | "thread_free"
+            | "sem_free"
+            | "mutex_free"
+            | "chan_free"
+    )
 }
 
 fn is_borrow_fn(name: &str) -> bool {

@@ -821,7 +821,7 @@ fn struct_glue_releases_transitively_consumed_struct_once() {
     let main = fn_ir(&ir, "main");
     let shallow = fn_ir(&ir, "tp_free_shallow");
     let block = fn_ir(&ir, "tp_free_block");
-    assert!(main.contains("func: \"emit_ir_single_file\""), "{ir}");
+    assert!(main.contains("func: \"tp_free_block\""), "{ir}");
     // The caller must not release a struct the callee consumes, even through a
     // function that only forwards it.
     assert!(!main.contains("sal_list_free"), "{main}");

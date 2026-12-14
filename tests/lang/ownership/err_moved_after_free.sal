@@ -1,0 +1,7 @@
+# error: E_MOVED
+# A free builtin takes its argument by value (SPEC «Memoria»: `free` consumes), so the
+# local is moved into the call and using it afterwards is a move error.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    list_free(xs)
+    xs.len()

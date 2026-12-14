@@ -1,0 +1,10 @@
+# error: E_MOVED
+# A free builtin takes the field it is given, so the local has that field moved out
+# (SPEC «Memoria»: partial move) and reading it again is a move error.
+struct P
+    xs: List[Int]
+
+fn main() -> Int ! alloc
+    p = P(List.new[Int]())
+    list_free(p.xs)
+    p.xs.len()

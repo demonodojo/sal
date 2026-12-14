@@ -45,10 +45,6 @@ fn nm_put(m: &mut NM, name: &String, v: Int) -> Int ! alloc
         _c = list_set(m.vals, i, v)
         0
 
-fn nm_free(m: &NM) -> Int ! alloc
-    _a = list_free(m.names)
-    list_free(m.vals)
-
 fn nm_copy(m: &NM) -> NM ! alloc
     out = nm_new()
     i = 0

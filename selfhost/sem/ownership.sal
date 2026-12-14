@@ -376,6 +376,38 @@ fn own_ty_is_ref(ty: &String) -> Int ! alloc
     else
         0
 
+# A builtin that releases its argument takes it by value (SPEC «Memoria»: `free` consumes), so
+# the place it gets is moved. Using it afterwards is `E_MOVED`, as in Rust.
+fn is_free_fn(name: &String) -> Int ! alloc
+    if str_eq(name, "free") == 1
+        1
+    elsif str_eq(name, "list_free") == 1
+        1
+    elsif str_eq(name, "dict_free") == 1
+        1
+    elsif str_eq(name, "bytes_free") == 1
+        1
+    elsif str_eq(name, "enum_free") == 1
+        1
+    elsif str_eq(name, "struct_free") == 1
+        1
+    elsif str_eq(name, "struct_free_box") == 1
+        1
+    elsif str_eq(name, "tensor_free") == 1
+        1
+    elsif str_eq(name, "any_free") == 1
+        1
+    elsif str_eq(name, "thread_free") == 1
+        1
+    elsif str_eq(name, "sem_free") == 1
+        1
+    elsif str_eq(name, "mutex_free") == 1
+        1
+    elsif str_eq(name, "chan_free") == 1
+        1
+    else
+        0
+
 fn is_move_fn(name: &String) -> Int ! alloc
     if str_eq(name, "save") == 1
         1
@@ -507,7 +539,7 @@ fn call_moves_arg(c: &OC, name: &String, i: Int, modes: &String) -> Int ! alloc
 
 # `call_moves_arg` given the constructor names (`operand_is_moved` in src/ownership.rs).
 fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &String) -> Int ! alloc
-    if is_move_fn(name) == 1
+    if is_move_fn(name) + is_free_fn(name) > 0
         1
     elsif name.eq("list_push") == 1
         if i == 1
