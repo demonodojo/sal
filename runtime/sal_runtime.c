@@ -4,6 +4,7 @@
 
 #ifdef SAL_SOSO
 #include "soso/platform.h"
+#include "soso/sync.h"
 #else
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,14 +20,12 @@
 
 #endif
 
-/* Threads (SPEC «Hilos»): on linux the runtime state below is per thread or
- * locked; soso has no threads in this cut, so the macros vanish there. */
+/* Threads (SPEC «Hilos»): the mutable state of the runtime is per thread (`SalThreadState`)
+ * or locked. */
 #ifdef SAL_SOSO
-#define SAL_TLS
-#define SAL_LOCK(m) ((void)0)
-#define SAL_UNLOCK(m) ((void)0)
+#define SAL_LOCK(m) sal_futex_mutex_lock(&(m))
+#define SAL_UNLOCK(m) sal_futex_mutex_unlock(&(m))
 #else
-#define SAL_TLS _Thread_local
 #define SAL_LOCK(m) pthread_mutex_lock(&(m))
 #define SAL_UNLOCK(m) pthread_mutex_unlock(&(m))
 #endif
@@ -44,7 +43,7 @@ static void chmod_dst_exec(const char *dst) {
 static int64_t g_argc = 0;
 static const char **g_argv = NULL;
 
-/* Request arenas: a thread-local stack of page regions. Host heap allocated
+/* Request arenas: a per-thread stack of page regions. Host heap allocated
  * while one is active comes from its pages and dies with sal_arena_leave.
  * gpu/tpu heaps and the fused tensor region (sal_region_*) stay out of this. */
 #define SAL_ARENA_PAGE ((size_t)64 * 1024)
@@ -62,10 +61,49 @@ typedef struct SalArena {
     SalPage *pages;
 } SalArena;
 
+enum { SAL_PLACE_N = 3 };
+
+typedef struct {
+    void *base;
+    int64_t cap;
+    int64_t off;
+    int active;
+    /* Offset and size of each block handed out, so `sal_region_escape` can copy one out. */
+    int64_t *blocks;
+    int nblocks;
+    int capblocks;
+} SalRegion;
+
+struct SalVec;
+
+/* What each thread has of its own; a new thread starts with all of it zeroed, so it does not
+ * inherit the arena of the one that spawned it. */
+typedef struct {
+    SalArena *arena;                /* innermost @arena region */
+    SalRegion regions[SAL_PLACE_N]; /* fused tensor region of each place */
+    struct SalVec *lex_vecs;        /* slab of the lexer */
+    int64_t *lex_ints;
+    size_t lex_nt;
+    size_t lex_cap;
+} SalThreadState;
+
 #ifdef SAL_SOSO
-static SalArena *g_arena = NULL;
+/* soso links static binaries without PT_TLS: the state hangs from the pointer slot that the
+ * SDK keeps per thread. The main thread sets its own in sal_runtime_init, before any
+ * allocation; the others run inside sal_thread_state_run. */
+static SalThreadState g_main_state;
+#define g_state (*(SalThreadState *)sal_os_tls_get())
+
+/* Runs `body(arg)` as the whole life of a new thread, with a state that dies with it. */
+void sal_thread_state_run(void (*body)(void *), void *arg) {
+    SalThreadState state;
+    memset(&state, 0, sizeof(state));
+    sal_os_tls_set(&state);
+    body(arg);
+    sal_os_tls_set(NULL);
+}
 #else
-static _Thread_local SalArena *g_arena = NULL;
+static _Thread_local SalThreadState g_state;
 #endif
 
 static void *sal_sys_alloc_site(size_t n, const char *site) {
@@ -126,14 +164,13 @@ static SalPage *sal_page_map(size_t cap) {
 
 static void sal_page_unmap(SalPage *pg) {
     unsigned char *raw = (unsigned char *)pg;
-    size_t n = pg->map_size;
 #ifdef SAL_INSTRUMENT
     sal_instrument_free(pg->data);
 #endif
 #ifdef SAL_SOSO
     free(raw);
 #else
-    munmap(raw, n);
+    munmap(raw, pg->map_size);
 #endif
 }
 
@@ -151,7 +188,7 @@ static int sal_ptr_in_any(const void *p) {
     if (!p) {
         return 0;
     }
-    for (const SalArena *a = g_arena; a; a = a->parent) {
+    for (const SalArena *a = g_state.arena; a; a = a->parent) {
         if (sal_ptr_in_arena(a, p)) {
             return 1;
         }
@@ -163,7 +200,7 @@ static SalArena *sal_arena_owning(const void *p) {
     if (!p) {
         return NULL;
     }
-    for (SalArena *a = g_arena; a; a = a->parent) {
+    for (SalArena *a = g_state.arena; a; a = a->parent) {
         if (sal_ptr_in_arena(a, p)) {
             return a;
         }
@@ -191,13 +228,13 @@ static void *sal_arena_bump(SalArena *a, size_t n) {
 }
 
 static SalArena *sal_arena_hold(void *owner) {
-    SalArena *prev = g_arena;
-    g_arena = owner ? sal_arena_owning(owner) : NULL;
+    SalArena *prev = g_state.arena;
+    g_state.arena = owner ? sal_arena_owning(owner) : NULL;
     return prev;
 }
 
 static void sal_arena_restore(SalArena *prev) {
-    g_arena = prev;
+    g_state.arena = prev;
 }
 
 void sal_arena_enter(void) {
@@ -205,17 +242,17 @@ void sal_arena_enter(void) {
     if (!a) {
         sal_panic("oom");
     }
-    a->parent = g_arena;
+    a->parent = g_state.arena;
     a->pages = NULL;
-    g_arena = a;
+    g_state.arena = a;
 }
 
 void sal_arena_leave(void) {
-    SalArena *a = g_arena;
+    SalArena *a = g_state.arena;
     if (!a) {
         return;
     }
-    g_arena = a->parent;
+    g_state.arena = a->parent;
     SalPage *pg = a->pages;
     while (pg) {
         SalPage *n = pg->next;
@@ -251,8 +288,8 @@ void *sal_arena_realloc(void *old, int64_t old_n, int64_t new_n) {
 }
 
 static void *sal_xmalloc(size_t n, const char *site) {
-    if (g_arena) {
-        return sal_arena_bump(g_arena, n);
+    if (g_state.arena) {
+        return sal_arena_bump(g_state.arena, n);
     }
     return sal_sys_alloc_site(n, site);
 }
@@ -373,6 +410,9 @@ static char *sal_str_from_cstr(const char *s) {
 }
 
 void sal_runtime_init(int64_t argc, const char **argv) {
+#ifdef SAL_SOSO
+    sal_os_tls_set(&g_main_state);
+#endif
     g_argc = argc;
     g_argv = argv;
 #ifndef SAL_SOSO
@@ -788,7 +828,7 @@ char *sal_str_append_n(char *acc, int64_t n, const char *const *parts) {
             cap = cap > (SAL_STR_MAX_LEN + 1) / 2 ? need : cap * 2;
         }
 #if !defined(SAL_INSTRUMENT) && !defined(SAL_SOSO)
-        if (cap_i > 0 && !overlap && !g_arena && !sal_ptr_in_any(sal_str_base(acc))) {
+        if (cap_i > 0 && !overlap && !g_state.arena && !sal_ptr_in_any(sal_str_base(acc))) {
             /* A heap accumulator that no part points into grows with realloc: a large block
              * moves its pages instead of copying them, and the old block is never live twice. */
             char *base = (char *)realloc(sal_str_base(acc), (size_t)SAL_STR_HDR + cap);
@@ -1151,7 +1191,7 @@ int64_t sal_now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-typedef struct {
+typedef struct SalVec {
     int64_t *data;
     size_t len;
     size_t cap;
@@ -1315,7 +1355,7 @@ void *sal_ffi_bytes_new(int64_t len) {
 /* A String moved to Rust: itself, or a system-heap copy when it lives in an @arena region
  * (the region's copy dies with its pages, as any other free there). */
 char *sal_ffi_own_str(char *s) {
-    if (!s || !g_arena || !sal_ptr_in_any(sal_str_base(s))) {
+    if (!s || !g_state.arena || !sal_ptr_in_any(sal_str_base(s))) {
         return s;
     }
     return sal_ffi_str_new((const uint8_t *)s, sal_str_len_raw(s));
@@ -1325,7 +1365,7 @@ char *sal_ffi_own_str(char *s) {
  * data lives in an @arena region. */
 void *sal_ffi_own_bytes(void *vp) {
     SalBytes *b = bytes_from_handle(vp);
-    if (!b || !g_arena || (!sal_ptr_in_any(b) && !(b->data && sal_ptr_in_any(b->data)))) {
+    if (!b || !g_state.arena || (!sal_ptr_in_any(b) && !(b->data && sal_ptr_in_any(b->data)))) {
         return vp;
     }
     SalBytes *out = (SalBytes *)sal_ffi_bytes_new(b->len);
@@ -1939,49 +1979,44 @@ static void *lex_tok3(int64_t kind, int64_t text, int64_t ival) {
     return v;
 }
 
-static SAL_TLS SalVec *g_lex_vecs;
-static SAL_TLS int64_t *g_lex_ints;
-static SAL_TLS size_t g_lex_nt;
-static SAL_TLS size_t g_lex_cap;
-
 static void lex_slab_ensure(void) {
-    if (g_lex_vecs && g_lex_nt < g_lex_cap) {
+    if (g_state.lex_vecs && g_state.lex_nt < g_state.lex_cap) {
         return;
     }
     size_t ncap = 65536;
     SalVec *vecs = (SalVec *)sal_xmalloc(ncap * sizeof(SalVec), "vec_new");
     int64_t *ints = (int64_t *)sal_xmalloc(ncap * 3 * sizeof(int64_t), "vec_new");
     if (!vecs || !ints) {
-        g_lex_vecs = NULL;
-        g_lex_cap = 0;
-        g_lex_nt = 0;
+        g_state.lex_vecs = NULL;
+        g_state.lex_cap = 0;
+        g_state.lex_nt = 0;
         return;
     }
-    g_lex_vecs = vecs;
-    g_lex_ints = ints;
-    g_lex_cap = ncap;
-    g_lex_nt = 0;
+    g_state.lex_vecs = vecs;
+    g_state.lex_ints = ints;
+    g_state.lex_cap = ncap;
+    g_state.lex_nt = 0;
 }
 
 static void lex_push(SalVec *out, int64_t kind, int64_t text, int64_t ival) {
     lex_slab_ensure();
-    if (!g_lex_vecs || g_lex_nt >= g_lex_cap) {
+    if (!g_state.lex_vecs || g_state.lex_nt >= g_state.lex_cap) {
         sal_vec_push(out, (int64_t)(uintptr_t)lex_tok3(kind, text, ival));
         return;
     }
-    size_t i = g_lex_nt++;
-    int64_t *d = g_lex_ints + i * 3;
+    size_t i = g_state.lex_nt++;
+    int64_t *d = g_state.lex_ints + i * 3;
     d[0] = kind;
     d[1] = text;
     d[2] = ival;
-    g_lex_vecs[i].data = d;
-    g_lex_vecs[i].len = 3;
-    g_lex_vecs[i].cap = 3;
+    g_state.lex_vecs[i].data = d;
+    g_state.lex_vecs[i].len = 3;
+    g_state.lex_vecs[i].cap = 3;
     if (out && out->len < out->cap) {
-        out->data[out->len++] = (int64_t)(uintptr_t)&g_lex_vecs[i];
+        out->data[out->len++] = (int64_t)(uintptr_t)&g_state.lex_vecs[i];
         return;
     }
-    sal_vec_push(out, (int64_t)(uintptr_t)&g_lex_vecs[i]);
+    sal_vec_push(out, (int64_t)(uintptr_t)&g_state.lex_vecs[i]);
 }
 
 static int64_t lex_kw(const char *s) {
@@ -2162,10 +2197,10 @@ void *sal_lex_src(const char *src) {
         src = g_sal_empty;
     }
     int64_t n = sal_str_len_raw(src);
-    g_lex_vecs = NULL;
-    g_lex_ints = NULL;
-    g_lex_nt = 0;
-    g_lex_cap = 0;
+    g_state.lex_vecs = NULL;
+    g_state.lex_ints = NULL;
+    g_state.lex_nt = 0;
+    g_state.lex_cap = 0;
     SalVec *out = (SalVec *)sal_vec_new();
     if (out) {
         int64_t *slot = (int64_t *)sal_xmalloc(65536 * sizeof(int64_t), "vec_new");
@@ -4525,7 +4560,7 @@ void sal_panic(const char *msg) {
     fflush(stdout);
     fflush(stderr);
 #ifdef SAL_SOSO
-    exit(1); /* soso has no threads and no exit handlers */
+    exit(1); /* ends every thread, and soso has no exit handlers */
 #else
     _exit(1);
 #endif
@@ -4672,8 +4707,6 @@ void *sal_load_salt(const char *path, int64_t *out_elems, int64_t *out_elem_byte
 
 /* ---- Per-actor heaps (cpu=0, gpu=1, tpu=2); host malloc backed ---- */
 
-enum { SAL_PLACE_N = 3 };
-
 typedef struct SalPlaceBlock {
     void *ptr;
     int64_t size;
@@ -4683,23 +4716,11 @@ typedef struct SalPlaceBlock {
 
 static SalPlaceBlock *g_place_heaps[SAL_PLACE_N];
 static int64_t g_place_launches[SAL_PLACE_N];
-#ifndef SAL_SOSO
+#ifdef SAL_SOSO
+static SalFutexMutex g_place_lock;
+#else
 static pthread_mutex_t g_place_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
-
-typedef struct {
-    void *base;
-    int64_t cap;
-    int64_t off;
-    int active;
-    /* Offset and size of each block handed out, so `sal_region_escape` can copy one out. */
-    int64_t *blocks;
-    int nblocks;
-    int capblocks;
-} SalRegion;
-
-/* A fused region belongs to the thread that opened it. */
-static SAL_TLS SalRegion g_regions[SAL_PLACE_N];
 
 static int clamp_place(int place) {
     if (place < 0 || place >= SAL_PLACE_N) {
@@ -4723,32 +4744,32 @@ void sal_region_begin(int64_t place, int64_t peak_bytes) {
     if (peak_bytes < 0) {
         peak_bytes = 0;
     }
-    if (g_regions[place].active) {
+    if (g_state.regions[place].active) {
         sal_region_end(place);
     }
-    g_regions[place].base = place_alloc_raw(peak_bytes, place);
-    g_regions[place].cap = peak_bytes;
-    g_regions[place].off = 0;
-    g_regions[place].active = g_regions[place].base != NULL;
+    g_state.regions[place].base = place_alloc_raw(peak_bytes, place);
+    g_state.regions[place].cap = peak_bytes;
+    g_state.regions[place].off = 0;
+    g_state.regions[place].active = g_state.regions[place].base != NULL;
 }
 
 void sal_region_end(int64_t place) {
     place = clamp_place((int)place);
-    if (!g_regions[place].active) {
+    if (!g_state.regions[place].active) {
         return;
     }
     if (place == 1 && sal_gpu_enabled()) {
         sal_gpu_sync();
     }
-    void *base = g_regions[place].base;
-    g_regions[place].active = 0;
-    g_regions[place].off = 0;
-    g_regions[place].base = NULL;
-    g_regions[place].cap = 0;
-    free(g_regions[place].blocks);
-    g_regions[place].blocks = NULL;
-    g_regions[place].nblocks = 0;
-    g_regions[place].capblocks = 0;
+    void *base = g_state.regions[place].base;
+    g_state.regions[place].active = 0;
+    g_state.regions[place].off = 0;
+    g_state.regions[place].base = NULL;
+    g_state.regions[place].cap = 0;
+    free(g_state.regions[place].blocks);
+    g_state.regions[place].blocks = NULL;
+    g_state.regions[place].nblocks = 0;
+    g_state.regions[place].capblocks = 0;
     if (base) {
         if (place == 1 && sal_gpu_enabled()) {
             sal_gpu_free(base);
@@ -4802,7 +4823,7 @@ void *sal_place_malloc(int64_t size, int place) {
     if (size < 0) {
         size = 0;
     }
-    SalRegion *r = &g_regions[place];
+    SalRegion *r = &g_state.regions[place];
     if (r->active && r->base && size > 0) {
         int64_t off = r->off;
         int64_t need = off + size;
@@ -4848,11 +4869,11 @@ static int ptr_in_active_region(const void *p) {
     }
     const char *x = (const char *)p;
     for (int pl = 0; pl < SAL_PLACE_N; pl++) {
-        if (!g_regions[pl].active || !g_regions[pl].base) {
+        if (!g_state.regions[pl].active || !g_state.regions[pl].base) {
             continue;
         }
-        const char *b = (const char *)g_regions[pl].base;
-        const char *e = b + g_regions[pl].cap;
+        const char *b = (const char *)g_state.regions[pl].base;
+        const char *e = b + g_state.regions[pl].cap;
         if (x >= b && x < e) {
             return 1;
         }
@@ -5010,8 +5031,8 @@ int sal_place_of(const void *p) {
     if (p) {
         const char *x = (const char *)p;
         for (int pl = 0; pl < SAL_PLACE_N; pl++) {
-            const char *b = (const char *)g_regions[pl].base;
-            if (g_regions[pl].active && b && x >= b && x < b + g_regions[pl].cap) {
+            const char *b = (const char *)g_state.regions[pl].base;
+            if (g_state.regions[pl].active && b && x >= b && x < b + g_state.regions[pl].cap) {
                 return pl;
             }
         }
@@ -5026,7 +5047,7 @@ void *sal_region_escape(void *p) {
     }
     const char *x = (const char *)p;
     for (int pl = 0; pl < SAL_PLACE_N; pl++) {
-        SalRegion *r = &g_regions[pl];
+        SalRegion *r = &g_state.regions[pl];
         const char *b = (const char *)r->base;
         if (!r->active || !b || x < b || x >= b + r->cap) {
             continue;

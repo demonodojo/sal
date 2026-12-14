@@ -78,4 +78,14 @@ int fprintf(FILE *, const char *, ...);
 int64_t sal_os_spawn(const char *, const char *const *, size_t);
 char *sal_os_capture(const char *, const char *);
 char *sal_os_realpath(const char *);
+/* Threads: a thread ends when `entry` returns and has to be joined exactly once. `stack` is in
+ * bytes, 0 for the default; the handle is positive, or a negative errno. A futex wait may
+ * return early, so the caller checks again. The TLS slot is one pointer per thread, NULL until
+ * it is set. */
+int64_t sal_os_thread_spawn(void (*entry)(void *), void *arg, size_t stack);
+int sal_os_thread_join(int64_t handle);
+int sal_os_futex_wait(const uint32_t *addr, uint32_t expected);
+int sal_os_futex_wake(const uint32_t *addr, uint32_t n);
+void *sal_os_tls_get(void);
+void sal_os_tls_set(void *);
 #endif
