@@ -5503,12 +5503,6 @@ fn dr_note_borrow(local: &String, e: &Expr, variants: Int, elems: &NM, borrows: 
         else
             nm_put(sns, local, str_own(&strdup(sn)))
 
-fn dr_wrap_copy(e: &Expr, desc: &String) -> Expr ! alloc
-    args = list_new[Expr]()
-    _a = list_push(&mut args, XStr(strdup(desc)))
-    _b = list_push(&mut args, tc_expr(e))
-    XCall("desc_copy", args, "", 0)
-
 fn dr_took_at(took: Int, callee: &String, i: Int) -> Int ! alloc
     flags = map_get_str(took, callee)
     if flags == 0
@@ -5518,182 +5512,102 @@ fn dr_took_at(took: Int, callee: &String, i: Int) -> Int ! alloc
     else
         vec_get(flags, i)
 
-fn dr_arg_owns(callee: &String, i: Int, variants: Int, took: Int) -> Int ! alloc
-    if str_eq(callee, "list_push") == 1
-        if i == 1
-            1
-        else
-            0
-    elsif str_eq(callee, "list_set") == 1
-        if i == 2
-            1
-        else
-            0
-    elsif str_eq(callee, "dict_put") == 1
-        if i == 2
-            1
-        else
-            0
-    elsif str_eq(callee, "desc_copy") == 1
-        0
-    elsif dr_borrows(callee) == 1
-        0
-    elsif map_get_str(variants, &("struct:" + callee)) != 0
-        0
-    elsif map_get_str(variants, callee) != 0
-        1
-    else
-        dr_took_at(took, callee, i)
+fn dr_claim_expr(e: &Expr, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Expr ! alloc
+    # SPEC «Memoria»: no implicit copy. A borrowed value an owner takes is `E_TYPE`/`E_BORROW`
+    # upstream; the source says `x.clone()` (`claim_expr` in src/drops.rs).
+    dr_claim_walk(e, variants, elems, borrows, lists, sns, took)
 
-fn dr_claim_expr(e: &Expr, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Expr ! alloc
-    if own == 0
-        dr_claim_walk(e, own, variants, elems, borrows, lists, sns, took)
-    else
-        d = dr_borrow_desc(e, variants, elems, borrows, lists, sns, took)
-        if str_len(d) == 0
-            dr_claim_walk(e, own, variants, elems, borrows, lists, sns, took)
-        else
-            dr_wrap_copy(e, &d)
-
-fn dr_claim_walk(e: &Expr, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Expr ! alloc
+fn dr_claim_walk(e: &Expr, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Expr ! alloc
     match e
         XCall(name, args, targs, xp) =>
             n_args = list_len(&args)
-            _a = dr_claim_args_in(&mut args, 0, n_args, &name, variants, elems, borrows, lists, sns, took)
+            _a = dr_claim_args_in(&mut args, 0, n_args, variants, elems, borrows, lists, sns, took)
             dr_ret(e)
         XBin(op, l, r) =>
-            nl = dr_claim_expr(&l, 0, variants, elems, borrows, lists, sns, took)
-            nr = dr_claim_expr(&r, 0, variants, elems, borrows, lists, sns, took)
+            nl = dr_claim_expr(&l, variants, elems, borrows, lists, sns, took)
+            nr = dr_claim_expr(&r, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 1, &l, &nl)
             _b = dr_set_expr(e, 2, &r, &nr)
             dr_ret(e)
         XUnary(op, x) =>
-            nx = dr_claim_expr(&x, 0, variants, elems, borrows, lists, sns, took)
+            nx = dr_claim_expr(&x, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 1, &x, &nx)
             dr_ret(e)
         XField(base, field) =>
-            nb = dr_claim_expr(&base, 0, variants, elems, borrows, lists, sns, took)
+            nb = dr_claim_expr(&base, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 0, &base, &nb)
             dr_ret(e)
-        XBlock(body) => XBlock(dr_claim_block(&mut body, own, variants, elems, borrows, lists, sns, took))
+        XBlock(body) => XBlock(dr_claim_block(&mut body, variants, elems, borrows, lists, sns, took))
         XIf(cond, then_b, else_b, has_else, elsifs) =>
-            c2 = dr_claim_expr(&cond, 0, variants, elems, borrows, lists, sns, took)
+            c2 = dr_claim_expr(&cond, variants, elems, borrows, lists, sns, took)
             _c = dr_set_expr(e, 0, &cond, &c2)
-            t2 = dr_claim_block(&mut then_b, own, variants, elems, borrows, lists, sns, took)
+            t2 = dr_claim_block(&mut then_b, variants, elems, borrows, lists, sns, took)
             _t = enum_set(e, 1, t2)
             if has_else == 1
-                e2 = dr_claim_block(&mut else_b, own, variants, elems, borrows, lists, sns, took)
+                e2 = dr_claim_block(&mut else_b, variants, elems, borrows, lists, sns, took)
                 _e = enum_set(e, 2, e2)
             n_elsifs = list_len(&elsifs)
-            _a = dr_claim_elsifs_in(&mut elsifs, 0, n_elsifs, own, variants, elems, borrows, lists, sns, took)
+            _a = dr_claim_elsifs_in(&mut elsifs, 0, n_elsifs, variants, elems, borrows, lists, sns, took)
             dr_ret(e)
         XWhile(cond, body) =>
-            c2 = dr_claim_expr(&cond, 0, variants, elems, borrows, lists, sns, took)
+            c2 = dr_claim_expr(&cond, variants, elems, borrows, lists, sns, took)
             _c = dr_set_expr(e, 0, &cond, &c2)
-            nb = dr_claim_block(&mut body, 0, variants, elems, borrows, lists, sns, took)
+            nb = dr_claim_block(&mut body, variants, elems, borrows, lists, sns, took)
             _b = enum_set(e, 1, nb)
             dr_ret(e)
         XMatch(scrut, arms) =>
-            s2 = dr_claim_expr(&scrut, 0, variants, elems, borrows, lists, sns, took)
+            s2 = dr_claim_expr(&scrut, variants, elems, borrows, lists, sns, took)
             _s = dr_set_expr(e, 0, &scrut, &s2)
             n_arms = list_len(&arms)
-            _a = dr_claim_arms_in(&mut arms, 0, n_arms, own, variants, elems, borrows, lists, sns, took)
+            _a = dr_claim_arms_in(&mut arms, 0, n_arms, variants, elems, borrows, lists, sns, took)
             dr_ret(e)
         XTo(place, x) =>
-            nx = dr_claim_expr(&x, 1, variants, elems, borrows, lists, sns, took)
+            nx = dr_claim_expr(&x, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 1, &x, &nx)
             dr_ret(e)
         XTry(x) =>
-            nx = dr_claim_expr(&x, 1, variants, elems, borrows, lists, sns, took)
+            nx = dr_claim_expr(&x, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 0, &x, &nx)
             dr_ret(e)
         XLambda(p, body) =>
-            nb = dr_claim_expr(&body, 1, variants, elems, borrows, lists, sns, took)
+            nb = dr_claim_expr(&body, variants, elems, borrows, lists, sns, took)
             _a = dr_set_expr(e, 1, &body, &nb)
             dr_ret(e)
         _ => dr_alias(e)
 
-fn dr_claim_args_in(args: &mut List[Expr], i: Int, n: Int, callee: &String, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
+fn dr_claim_args_in(args: &mut List[Expr], i: Int, n: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
     if i >= n
         0
     else
         old = list_get(args, i)
-        own = dr_arg_owns(callee, i, variants, took)
-        own = dr_ctor_arg_own(own, callee, args, i, variants, elems, borrows, lists, sns, took)
-        a = dr_claim_expr(&old, own, variants, elems, borrows, lists, sns, took)
+        a = dr_claim_expr(&old, variants, elems, borrows, lists, sns, took)
         _s = dr_set_arg(args, i, &old, a)
-        dr_claim_args_in(args, i + 1, n, callee, variants, elems, borrows, lists, sns, took)
+        dr_claim_args_in(args, i + 1, n, variants, elems, borrows, lists, sns, took)
 
-fn dr_claim_elsifs_in(elsifs: &mut List[TElsif], i: Int, n: Int, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
+fn dr_claim_elsifs_in(elsifs: &mut List[TElsif], i: Int, n: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
     if i >= n
         0
     else
         a = list_get(&mut elsifs, i)
-        c = dr_claim_expr(&a.cond, 0, variants, elems, borrows, lists, sns, took)
+        c = dr_claim_expr(&a.cond, variants, elems, borrows, lists, sns, took)
         if dr_moved(&a.cond, &c) == 1
             a.cond = c
-        nb = dr_claim_block(&mut a.body, own, variants, elems, borrows, lists, sns, took)
+        nb = dr_claim_block(&mut a.body, variants, elems, borrows, lists, sns, took)
         a.body = nb
-        dr_claim_elsifs_in(elsifs, i + 1, n, own, variants, elems, borrows, lists, sns, took)
+        dr_claim_elsifs_in(elsifs, i + 1, n, variants, elems, borrows, lists, sns, took)
 
-fn dr_claim_arms_in(arms: &mut List[TArm], i: Int, n: Int, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
+fn dr_claim_arms_in(arms: &mut List[TArm], i: Int, n: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Int ! alloc
     if i >= n
         0
     else
         a = list_get(&mut arms, i)
-        b = dr_claim_expr(&a.body, own, variants, elems, borrows, lists, sns, took)
+        b = dr_claim_expr(&a.body, variants, elems, borrows, lists, sns, took)
         if dr_moved(&a.body, &b) == 1
             a.body = b
         if a.has_suite == 1
-            ns = dr_claim_block(&mut a.suite, own, variants, elems, borrows, lists, sns, took)
+            ns = dr_claim_block(&mut a.suite, variants, elems, borrows, lists, sns, took)
             a.suite = ns
-        dr_claim_arms_in(arms, i + 1, n, own, variants, elems, borrows, lists, sns, took)
-
-# A struct constructor of only borrowed fields shares them. Any other borrowed argument is copied.
-fn dr_ctor_arg_own(own: Int, callee: &String, args: &List[Expr], i: Int, variants: Int, elems: &NM, borrows: &NM, lists: &NM, sns: &NM, took: Int) -> Int ! alloc
-    if own == 1
-        1
-    elsif map_get_str(variants, &("struct:" + callee)) == 0
-        0
-    elsif dr_ctor_pure(args, 0, list_len(args), variants, elems, borrows, lists, sns, took, 0) == 1
-        0
-    elsif str_len(dr_borrow_desc(&list_get(args, i), variants, elems, borrows, lists, sns, took)) > 0
-        1
-    else
-        0
-
-fn dr_claim_args(args: &List[Expr], i: Int, n: Int, callee: &String, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int, out: &mut List[Expr]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        own = dr_arg_owns(callee, i, variants, took)
-        own = dr_ctor_arg_own(own, callee, args, i, variants, elems, borrows, lists, sns, took)
-        a = dr_claim_expr(&list_get(args, i), own, variants, elems, borrows, lists, sns, took)
-        _p = list_push(out, a)
-        dr_claim_args(args, i + 1, n, callee, variants, elems, borrows, lists, sns, took, out)
-
-fn dr_claim_elsifs(elsifs: &mut List[TElsif], i: Int, n: Int, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int, out: &mut List[TElsif]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        a = list_get(&mut elsifs, i)
-        c = dr_claim_expr(&a.cond, 0, variants, elems, borrows, lists, sns, took)
-        b = dr_claim_block(&mut a.body, own, variants, elems, borrows, lists, sns, took)
-        _p = list_push(out, TElsif(c, b))
-        dr_claim_elsifs(elsifs, i + 1, n, own, variants, elems, borrows, lists, sns, took, out)
-
-fn dr_claim_arms(arms: &mut List[TArm], i: Int, n: Int, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int, out: &mut List[TArm]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        a = list_get(&mut arms, i)
-        b = dr_claim_expr(&a.body, own, variants, elems, borrows, lists, sns, took)
-        s = if a.has_suite == 1
-            dr_claim_block(&mut a.suite, own, variants, elems, borrows, lists, sns, took)
-        else
-            a.suite.clone()
-        _p = list_push(out, TArm(a.pat.clone(), b, s, a.has_suite))
-        dr_claim_arms(arms, i + 1, n, own, variants, elems, borrows, lists, sns, took, out)
+        dr_claim_arms_in(arms, i + 1, n, variants, elems, borrows, lists, sns, took)
 
 fn dr_claim_stmts(stmts: &mut List[TStmt], i: Int, n: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int, out: &mut List[TStmt]) -> Int ! alloc
     if i >= n
@@ -5707,22 +5621,22 @@ fn dr_claim_stmts(stmts: &mut List[TStmt], i: Int, n: Int, variants: Int, elems:
 
 fn dr_claim_stmt_expr(st: &TStmt, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> Expr ! alloc
     if st.kind == 2
-        dr_claim_expr(&st.expr, 1, variants, elems, borrows, lists, sns, took)
+        dr_claim_expr(&st.expr, variants, elems, borrows, lists, sns, took)
     elsif st.kind == 1
         _n = dr_note_list(&st.name, &st.expr, variants, elems)
-        ne = dr_claim_expr(&st.expr, 0, variants, elems, borrows, lists, sns, took)
+        ne = dr_claim_expr(&st.expr, variants, elems, borrows, lists, sns, took)
         _b = dr_note_borrow(&st.name, &ne, variants, elems, borrows, lists, sns, took)
         ne
     elsif st.kind == 3
-        dr_claim_expr(&st.expr, 1, variants, elems, borrows, lists, sns, took)
+        dr_claim_expr(&st.expr, variants, elems, borrows, lists, sns, took)
     else
-        dr_claim_expr(&st.expr, 0, variants, elems, borrows, lists, sns, took)
+        dr_claim_expr(&st.expr, variants, elems, borrows, lists, sns, took)
 
-fn dr_claim_block(b: &mut TBlock, own: Int, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> TBlock ! alloc
+fn dr_claim_block(b: &mut TBlock, variants: Int, elems: &mut NM, borrows: &mut NM, lists: &NM, sns: &mut NM, took: Int) -> TBlock ! alloc
     out = list_new[TStmt]()
     n_stmts = list_len(&b.stmts)
     _a = dr_claim_stmts(&mut b.stmts, 0, n_stmts, variants, elems, borrows, lists, sns, took, &mut out)
-    tail = dr_claim_expr(&b.tail, own, variants, elems, borrows, lists, sns, took)
+    tail = dr_claim_expr(&b.tail, variants, elems, borrows, lists, sns, took)
     _f = dr_free_stmts(&b.stmts)
     TBlock(out, tail)
 
@@ -5732,7 +5646,7 @@ fn dr_claim_fn(f: &TFn, body: &mut TBlock, variants: Int, lists: &NM, took: Int)
     sns = nm_new()
     _s = dr_seed_elems(lists, variants, &mut elems, 0, list_len(&lists.names))
     _p = dr_note_params(&f.params, variants, &mut elems, 0, list_len(&f.params))
-    dr_claim_block(body, 1, variants, &mut elems, &mut borrows, lists, &mut sns, took)
+    dr_claim_block(body, variants, &mut elems, &mut borrows, lists, &mut sns, took)
 
 # One body, moved. Hoist, claim and xform reuse the nodes and drop the previous list vector.
 fn drops_body(f: &mut TFn, denv: Int) -> TBlock ! alloc

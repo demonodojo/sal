@@ -3381,92 +3381,58 @@ pub(crate) fn user_param_owns(callee: &str, index: usize) -> bool {
     KEPT.with(|k| k.borrow().get(callee).and_then(|v| v.get(index).copied()).unwrap_or(false))
 }
 
-fn arg_is_owning(callee: &str, index: usize, variants: &Variants) -> bool {
-    match callee {
-        "list_push" => index == 1,
-        "list_set" => index == 2,
-        "dict_put" => index == 2,
-        "desc_copy" => false,
-        _ if borrows_args(callee) => false,
-        // A struct constructor shares borrowed fields. The copy, if any, is of the
-        // finished value when a second owner (`list_push`, a variant) takes it.
-        _ if is_ownable_struct(callee) => false,
-        _ if variants.contains_key(callee) => true,
-        _ => user_param_owns(callee, index),
-    }
-}
-
-fn claim_expr(e: Expr, own: bool, borrows: &mut HashMap<String, Borr>, variants: &Variants) -> Expr {
+fn claim_expr(e: Expr, borrows: &mut HashMap<String, Borr>) -> Expr {
     // SPEC «Memoria»: no implicit copy. A borrowed value an owner takes is `E_TYPE`/`E_BORROW`
     // upstream; the source says `x.clone()`.
-    let _ = own;
     match e {
         Expr::Call { func, type_args, args, span } => {
-            let callee = match func.as_ref() {
-                Expr::Ident { name, .. } => name.clone(),
-                _ => String::new(),
-            };
             let func = if matches!(func.as_ref(), Expr::Ident { .. }) {
                 func
             } else {
-                Box::new(claim_expr(*func, false, borrows, variants))
+                Box::new(claim_expr(*func, borrows))
             };
-            let pure = ctor_is_alias(&callee, &args, borrows);
-            let args = args
-                .into_iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    let own_arg = if is_ownable_struct(&callee) {
-                        // A constructor of only borrowed fields shares them. Any other
-                        // borrowed argument is copied so the result owns every child.
-                        !pure && borrow_of(&a, borrows).is_some()
-                    } else {
-                        arg_is_owning(&callee, i, variants)
-                    };
-                    claim_expr(a, own_arg, borrows, variants)
-                })
-                .collect();
+            let args = args.into_iter().map(|a| claim_expr(a, borrows)).collect();
             Expr::Call { func, type_args, args, span }
         }
         Expr::Binary { op, left, right, span } => Expr::Binary {
             op,
-            left: Box::new(claim_expr(*left, false, borrows, variants)),
-            right: Box::new(claim_expr(*right, false, borrows, variants)),
+            left: Box::new(claim_expr(*left, borrows)),
+            right: Box::new(claim_expr(*right, borrows)),
             span,
         },
         Expr::Unary { op, expr, span } => Expr::Unary {
             op,
-            expr: Box::new(claim_expr(*expr, false, borrows, variants)),
+            expr: Box::new(claim_expr(*expr, borrows)),
             span,
         },
         Expr::Field { base, field, span } => Expr::Field {
-            base: Box::new(claim_expr(*base, false, borrows, variants)),
+            base: Box::new(claim_expr(*base, borrows)),
             field,
             span,
         },
         Expr::If { cond, mut then_block, elsifs, else_block, span } => {
-            let cond = Box::new(claim_expr(*cond, false, borrows, variants));
-            claim_block(&mut then_block, own, borrows, variants);
+            let cond = Box::new(claim_expr(*cond, borrows));
+            claim_block(&mut then_block, borrows);
             let elsifs = elsifs
                 .into_iter()
                 .map(|mut a| {
-                    a.cond = claim_expr(a.cond, false, borrows, variants);
-                    claim_block(&mut a.body, own, borrows, variants);
+                    a.cond = claim_expr(a.cond, borrows);
+                    claim_block(&mut a.body, borrows);
                     a
                 })
                 .collect();
             let else_block = else_block.map(|mut b| {
-                claim_block(&mut b, own, borrows, variants);
+                claim_block(&mut b, borrows);
                 b
             });
             Expr::If { cond, then_block, elsifs, else_block, span }
         }
         Expr::Match { scrutinee, arms, span } => Expr::Match {
-            scrutinee: Box::new(claim_expr(*scrutinee, false, borrows, variants)),
+            scrutinee: Box::new(claim_expr(*scrutinee, borrows)),
             arms: arms
                 .into_iter()
                 .map(|a| MatchArm {
-                    body: claim_expr(a.body, own, borrows, variants),
+                    body: claim_expr(a.body, borrows),
                     pattern: a.pattern,
                     span: a.span,
                 })
@@ -3475,7 +3441,7 @@ fn claim_expr(e: Expr, own: bool, borrows: &mut HashMap<String, Borr>, variants:
         },
         Expr::Block(mut b) => {
             let mut inner = borrows.clone();
-            claim_block(&mut b, own, &mut inner, variants);
+            claim_block(&mut b, &mut inner);
             Expr::Block(b)
         }
         Expr::Lambda { params, body, span } => {
@@ -3484,29 +3450,29 @@ fn claim_expr(e: Expr, own: bool, borrows: &mut HashMap<String, Borr>, variants:
                 inner.remove(p);
             }
             Expr::Lambda {
-                body: Box::new(claim_expr(*body, true, &mut inner, variants)),
+                body: Box::new(claim_expr(*body, &mut inner)),
                 params,
                 span,
             }
         }
         Expr::On { place, kernel, kernel_index, mut body, span } => {
-            claim_block(&mut body, false, borrows, variants);
+            claim_block(&mut body, borrows);
             Expr::On { place, kernel, kernel_index, body, span }
         }
         Expr::To { place, expr, span } => Expr::To {
             place,
-            expr: Box::new(claim_expr(*expr, true, borrows, variants)),
+            expr: Box::new(claim_expr(*expr, borrows)),
             span,
         },
         Expr::Try { expr, on_err, span } => Expr::Try {
-            expr: Box::new(claim_expr(*expr, true, borrows, variants)),
+            expr: Box::new(claim_expr(*expr, borrows)),
             on_err,
             span,
         },
         Expr::TensorLit { rows, span } => Expr::TensorLit {
             rows: rows
                 .into_iter()
-                .map(|row| row.into_iter().map(|c| claim_expr(c, false, borrows, variants)).collect())
+                .map(|row| row.into_iter().map(|c| claim_expr(c, borrows)).collect())
                 .collect(),
             span,
         },
@@ -3522,16 +3488,16 @@ fn note_borrow(name: &str, init: &Expr, borrows: &mut HashMap<String, Borr>) {
     }
 }
 
-fn claim_stmt(st: Stmt, borrows: &mut HashMap<String, Borr>, variants: &Variants) -> Stmt {
+fn claim_stmt(st: Stmt, borrows: &mut HashMap<String, Borr>) -> Stmt {
     match st {
         Stmt::Let { name, ty, init, frozen, stack, span } => {
-            let init = claim_expr(init, false, borrows, variants);
+            let init = claim_expr(init, borrows);
             note_borrow(&name, &init, borrows);
             Stmt::Let { name, ty, init, frozen, stack, span }
         }
         Stmt::Assign { target, value, span } => match target {
             Expr::Ident { name, span: ns } => {
-                let value = claim_expr(value, false, borrows, variants);
+                let value = claim_expr(value, borrows);
                 note_borrow(&name, &value, borrows);
                 Stmt::Assign {
                     target: Expr::Ident { name, span: ns },
@@ -3541,30 +3507,30 @@ fn claim_stmt(st: Stmt, borrows: &mut HashMap<String, Borr>, variants: &Variants
             }
             target => Stmt::Assign {
                 target,
-                value: claim_expr(value, true, borrows, variants),
+                value: claim_expr(value, borrows),
                 span,
             },
         },
         Stmt::Return { value, span } => Stmt::Return {
-            value: value.map(|v| claim_expr(v, true, borrows, variants)),
+            value: value.map(|v| claim_expr(v, borrows)),
             span,
         },
         Stmt::While { cond, mut body, span } => {
-            let cond = claim_expr(cond, false, borrows, variants);
-            claim_block(&mut body, false, borrows, variants);
+            let cond = claim_expr(cond, borrows);
+            claim_block(&mut body, borrows);
             Stmt::While { cond, body, span }
         }
-        Stmt::Expr(e) => Stmt::Expr(claim_expr(e, false, borrows, variants)),
+        Stmt::Expr(e) => Stmt::Expr(claim_expr(e, borrows)),
         other => other,
     }
 }
 
-fn claim_block(b: &mut Block, own_tail: bool, borrows: &mut HashMap<String, Borr>, variants: &Variants) {
+fn claim_block(b: &mut Block, borrows: &mut HashMap<String, Borr>) {
     let mut inner = borrows.clone();
     let stmts = std::mem::take(&mut b.stmts);
-    b.stmts = stmts.into_iter().map(|st| claim_stmt(st, &mut inner, variants)).collect();
+    b.stmts = stmts.into_iter().map(|st| claim_stmt(st, &mut inner)).collect();
     if let Some(t) = b.tail.take() {
-        b.tail = Some(Box::new(claim_expr(*t, own_tail, &mut inner, variants)));
+        b.tail = Some(Box::new(claim_expr(*t, &mut inner)));
     }
 }
 
@@ -3657,7 +3623,7 @@ fn collect_shared_expr(e: &Expr, out: &mut HashSet<String>) {
 fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
     SHARED_LISTS.with(|s| *s.borrow_mut() = shared_list_names(f));
     let mut borrows = HashMap::new();
-    claim_block(&mut f.body, true, &mut borrows, variants);
+    claim_block(&mut f.body, &mut borrows);
     let mut facts = fn_facts(f, variants, ro);
     let elems = list_elem_structs(f);
     let mut copy_locals = HashMap::new();
