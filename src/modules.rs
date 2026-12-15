@@ -968,16 +968,27 @@ pub fn check_module_semantics(
     target: crate::target::Target,
 ) -> DiagResult<()> {
     let out = infer_module(module, graph, target)?;
+    check_module_semantics_with_infer(module, graph, &out)
+}
+
+/// The checks of `check_module_semantics` with the types the module was inferred with before the
+/// move desugaring (`drops::desugar_moves`): re-inferring the desugared body would lose the type
+/// of the span an `enum_take` call reuses.
+pub fn check_module_semantics_with_infer(
+    module: &LoadedModule,
+    graph: &ModuleGraph,
+    out: &crate::infer::InferOutput,
+) -> DiagResult<()> {
     let programs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
-    let strings = crate::string_expr::StringEnv::from_program(&module.program).with_infer(&out);
+    let strings = crate::string_expr::StringEnv::from_program(&module.program).with_infer(out);
     crate::attrs::check_layout_structs(&module.program)?;
     crate::attrs::check_stack_lets(&module.program, &strings)?;
     crate::attrs::check_no_heap_fns(&module.program, &strings)?;
     crate::attrs::check_arena_fns(&module.program)?;
-    crate::effects::check_effects_with_graph(&module.program, &out, &programs)?;
+    crate::effects::check_effects_with_graph(&module.program, out, &programs)?;
     crate::borrowck::set_extern_sigs(graph_sigs(graph));
     crate::borrowck::set_extern_enums(graph_enums(graph));
-    crate::ownership::check_ownership(&module.program, &out)?;
+    crate::ownership::check_ownership(&module.program, out)?;
     crate::device::check_devices(&module.program)?;
     Ok(())
 }

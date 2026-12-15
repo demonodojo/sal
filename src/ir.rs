@@ -353,7 +353,22 @@ pub fn lower_program_with_callables(
     prog: &Program,
     callable_fns: &HashMap<String, ()>,
 ) -> IrModule {
-    lower_program_with_callables_env(prog, callable_fns, StringEnv::from_program_inferred(prog), &[])
+    let strings = StringEnv::from_program_inferred(prog);
+    set_struct_drops(&strings);
+    let desugared = crate::drops::desugar_moves(prog, &strings.types, &strings.structs, &strings.enums, &[]);
+    lower_program_with_callables_env(&desugared, callable_fns, strings, &[])
+}
+
+/// Sets the glue facts the move desugaring and the drops pass read (`GLUE_STRUCTS` and
+/// `DROP_STRUCTS`): the desugaring runs before `check_borrows`, so it needs them early.
+pub fn set_struct_drops(strings: &StringEnv) {
+    crate::drops::set_glue_structs(
+        strings.structs.keys().filter(|n| struct_glue_has(n, strings)).cloned().collect(),
+    );
+    crate::drops::set_drop_structs(
+        strings.structs.values().filter(|d| d.has_drop()).map(|d| d.name.clone()).collect(),
+        strings.structs.keys().filter(|n| struct_holds_drop(n, strings)).cloned().collect(),
+    );
 }
 
 /// `x = x + ...` where the chain is a string concatenation starting at `x` and `x` owns its
@@ -732,13 +747,7 @@ pub fn lower_program_with_callables_env(
     glue_memo_reset();
     let fn_names = callable_fns;
     let moded = crate::ownership::infer_param_modes(prog);
-    crate::drops::set_glue_structs(
-        strings.structs.keys().filter(|n| struct_glue_has(n, &strings)).cloned().collect(),
-    );
-    crate::drops::set_drop_structs(
-        strings.structs.values().filter(|d| d.has_drop()).map(|d| d.name.clone()).collect(),
-        strings.structs.keys().filter(|n| struct_holds_drop(n, &strings)).cloned().collect(),
-    );
+    set_struct_drops(&strings);
     let dropped = crate::drops::insert_drops(
         &moded,
         &strings.types,

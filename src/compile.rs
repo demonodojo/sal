@@ -17,7 +17,8 @@ use crate::ir::{ir_to_text, lower_program_with_callables_env};
 use crate::string_expr::StringEnv;
 use crate::llvm::{host_tensors_for_module, emit_llvm_with_externs, take_unknown_callees, LlvmOptions};
 use crate::modules::{
-    callable_fn_names, check_module_semantics, infer_module, resolve_module_graph, LoadedModule,
+    callable_fn_names, check_module_semantics, check_module_semantics_with_infer, infer_module,
+    resolve_module_graph, LoadedModule,
     ModuleGraph,
 };
 use crate::ownership::check_ownership;
@@ -107,6 +108,18 @@ fn compile_program_at(
     crate::attrs::check_no_heap_fns(program, &strings_for_attrs)?;
     crate::attrs::check_arena_fns(program)?;
     check_effects_with_infer(program, &infer_out)?;
+    // The move desugaring runs before `check_borrows`: the moves it makes (`enum_take`, hoisted
+    // temporaries) are then in the body the borrow checker publishes, and the lowering inserts
+    // only releases.
+    crate::ir::set_struct_drops(&strings_for_attrs);
+    let desugared = crate::drops::desugar_moves(
+        program,
+        &strings_for_attrs.types,
+        &strings_for_attrs.structs,
+        &strings_for_attrs.enums,
+        &[],
+    );
+    let program = &desugared;
     check_ownership(program, &infer_out)?;
     check_devices(program)?;
 
@@ -163,12 +176,41 @@ fn compile_file_with_imports(
     path: &Path,
     opts: &CompileOptions,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
-    let graph = resolve_module_graph(path, &opts.project_root)?;
+    let mut graph = resolve_module_graph(path, &opts.project_root)?;
     let modules: Vec<(std::path::PathBuf, &Program)> =
         graph.order.iter().map(|m| (m.path.clone(), &m.program)).collect();
     print_warnings(&crate::deprecation::check_deprecations(&modules));
-    for m in &graph.order {
-        if let Err(d) = check_module_semantics(m, &graph, opts.toolchain.target) {
+    // External names for the borrow checker, as `check_module_semantics` sets them; the move
+    // desugaring reads signatures too.
+    crate::borrowck::set_extern_sigs(crate::modules::graph_sigs(&graph));
+    crate::borrowck::set_extern_enums(crate::modules::graph_enums(&graph));
+    // The types are inferred once, before the move desugaring: the desugared body reuses the
+    // spans of the expressions it replaces, and re-inferring it would lose their types.
+    let mut infers = Vec::with_capacity(graph.order.len());
+    for i in 0..graph.order.len() {
+        let cur = graph.order[i].program.clone();
+        let callees: Vec<FnDef> = graph
+            .order
+            .iter()
+            .flat_map(|m| m.program.items.iter().filter_map(|it| if let Item::Fn(f) = it { Some(f.clone()) } else { None }))
+            .collect();
+        let callee_refs: Vec<&FnDef> = callees.iter().collect();
+        let infer_m = infer_module(&graph.order[i], &graph, opts.toolchain.target)?;
+        let progs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
+        let strings = StringEnv::from_module_graph(&progs).with_infer(&infer_m);
+        crate::ir::set_struct_drops(&strings);
+        let desugared = crate::drops::desugar_moves(
+            &cur,
+            &strings.types,
+            &strings.structs,
+            &strings.enums,
+            &callee_refs,
+        );
+        graph.order[i].program = desugared;
+        infers.push(infer_m);
+    }
+    for (i, m) in graph.order.iter().enumerate() {
+        if let Err(d) = check_module_semantics_with_infer(m, &graph, &infers[i]) {
             return Err(d);
         }
     }
@@ -178,8 +220,10 @@ fn compile_file_with_imports(
         .last()
         .ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
 
-    let infer_out = infer_module(root, &graph, opts.toolchain.target)?;
-    let typed = TypedProgram::from_program(program.clone(), infer_out.expr_types_by_fn);
+    let infer_out = infers
+        .last()
+        .ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
+    let typed = TypedProgram::from_program(program.clone(), infer_out.expr_types_by_fn.clone());
 
     let base_flags = CompileFlags {
         toolchain: opts.toolchain.identity(),
@@ -202,13 +246,13 @@ fn compile_file_with_imports(
     let graph_strings = StringEnv::from_module_graph(&graph_progs);
     let graph_symbols = crate::symbols::program_symbols(&graph_progs);
 
-    for m in &graph.order {
-        let infer_m = infer_module(m, &graph, opts.toolchain.target)?;
+    for (i, m) in graph.order.iter().enumerate() {
+        let infer_m = &infers[i];
         // The moves are published per module, right before its lowering: the checks above ran
         // for every module first, and the last one would otherwise be what this one lowers with.
-        crate::borrowck::publish_moved_locals(&m.program, &infer_m);
+        crate::borrowck::publish_moved_locals(&m.program, infer_m);
         let strings_env = graph_strings.clone().with_infer(&infer_m);
-        let typed_m = TypedProgram::from_program(m.program.clone(), infer_m.expr_types_by_fn);
+        let typed_m = TypedProgram::from_program(m.program.clone(), infer_m.expr_types_by_fn.clone());
         let mut deps_m =
             import_graph_digest_with(&m.program, &m.path, &graph.project_root, &mut digest_cache);
         // The layout of this module's structs also depends on modules that import it (a field
@@ -852,8 +896,16 @@ pub fn bootstrap_ir_text(
     // its by-value arguments by the callee's parameter modes, which `check_ownership` loads when
     // compiling. Without them `emit ir` showed a lowering other than the one compiled.
     crate::ownership::load_param_modes(&root_mod.program);
-    crate::borrowck::publish_moved_locals(&root_mod.program, &infer_out);
-    let mut ir = lower_program_with_callables_env(&root_mod.program, &callables, strings, &callees);
+    crate::ir::set_struct_drops(&strings);
+    let desugared = crate::drops::desugar_moves(
+        &root_mod.program,
+        &strings.types,
+        &strings.structs,
+        &strings.enums,
+        &callees,
+    );
+    crate::borrowck::publish_moved_locals(&desugared, &infer_out);
+    let mut ir = lower_program_with_callables_env(&desugared, &callables, strings, &callees);
     crate::fuse::fuse_module(&mut ir);
     Ok(ir_to_text(&ir))
 }

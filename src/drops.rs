@@ -811,12 +811,12 @@ impl Hoist {
                 // f(&xs.get(i))`): its temporaries are bound inside it, in a block that ends with
                 // the operand, so they run (and are released) only when the operand does.
                 let right = if matches!(op, BinOp::And | BinOp::Or) {
-                    let rsp = right.span();
                     let mut inner = Vec::new();
                     let r = self.expr(*right, &mut inner);
                     if inner.is_empty() {
                         r
                     } else {
+                        let rsp = expr_span_covering(&r);
                         Expr::Block(Block { stmts: inner, tail: Some(Box::new(r)), span: rsp })
                     }
                 } else {
@@ -918,12 +918,12 @@ impl Hoist {
                 elsifs: elsifs
                     .into_iter()
                     .map(|a| {
-                        let csp = a.cond.span();
                         let mut inner = Vec::new();
                         let c = self.expr(a.cond, &mut inner);
                         let cond = if inner.is_empty() {
                             c
                         } else {
+                            let csp = expr_span_covering(&c);
                             Expr::Block(Block { stmts: inner, tail: Some(Box::new(c)), span: csp })
                         };
                         Elsif { cond, body: self.block(a.body), span: a.span }
@@ -944,12 +944,12 @@ impl Hoist {
         match body {
             Expr::Block(b) => Expr::Block(self.block(b)),
             e => {
-                let span = e.span();
                 let mut stmts = Vec::new();
                 let e = self.expr(e, &mut stmts);
                 if stmts.is_empty() {
                     e
                 } else {
+                    let span = expr_span_covering(&e);
                     Expr::Block(Block { stmts, tail: Some(Box::new(e)), span })
                 }
             }
@@ -1005,13 +1005,109 @@ impl Hoist {
     }
 }
 
-pub fn insert_drops(
+/// The span from the first token of `e` to its last. The parser gives `Binary` only the span of
+/// its operator, and the borrow checker measures a scope end by `span.end`; the blocks the move
+/// desugaring wraps expressions in need the whole span. Fake spans of the temporaries
+/// (`u32::MAX - n`) are ignored.
+fn expr_span_covering(e: &Expr) -> Span {
+    fn add(sp: Span, lo: &mut u32, hi: &mut u32) {
+        if sp.start >= u32::MAX - 1_000_000 {
+            return;
+        }
+        *lo = (*lo).min(sp.start);
+        *hi = (*hi).max(sp.end);
+    }
+    fn expr(e: &Expr, lo: &mut u32, hi: &mut u32) {
+        add(e.span(), lo, hi);
+        match e {
+            Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. }
+            | Expr::String { .. } | Expr::Ident { .. } | Expr::TensorLit { .. } => {}
+            Expr::Call { func, args, .. } => {
+                expr(func, lo, hi);
+                for a in args {
+                    expr(a, lo, hi);
+                }
+            }
+            Expr::Lambda { body, .. } => expr(body, lo, hi),
+            Expr::Binary { left, right, .. } => {
+                expr(left, lo, hi);
+                expr(right, lo, hi);
+            }
+            Expr::Unary { expr: x, .. } | Expr::Field { base: x, .. } | Expr::To { expr: x, .. } => expr(x, lo, hi),
+            Expr::Try { expr: x, .. } => expr(x, lo, hi),
+            Expr::Block(b) | Expr::On { body: b, .. } => block(b, lo, hi),
+            Expr::Match { scrutinee, arms, .. } => {
+                expr(scrutinee, lo, hi);
+                for a in arms {
+                    expr(&a.body, lo, hi);
+                }
+            }
+            Expr::If { cond, then_block, elsifs, else_block, .. } => {
+                expr(cond, lo, hi);
+                block(then_block, lo, hi);
+                for el in elsifs {
+                    expr(&el.cond, lo, hi);
+                    block(&el.body, lo, hi);
+                }
+                if let Some(b) = else_block {
+                    block(b, lo, hi);
+                }
+            }
+        }
+    }
+    fn block(b: &Block, lo: &mut u32, hi: &mut u32) {
+        add(b.span, lo, hi);
+        for st in &b.stmts {
+            stmt(st, lo, hi);
+        }
+        if let Some(t) = &b.tail {
+            expr(t, lo, hi);
+        }
+    }
+    fn stmt(st: &Stmt, lo: &mut u32, hi: &mut u32) {
+        match st {
+            Stmt::Let { init, span, .. } => {
+                add(*span, lo, hi);
+                expr(init, lo, hi);
+            }
+            Stmt::Expr(e) => expr(e, lo, hi),
+            Stmt::Assign { target, value, span } => {
+                add(*span, lo, hi);
+                expr(target, lo, hi);
+                expr(value, lo, hi);
+            }
+            Stmt::Return { value, span } => {
+                add(*span, lo, hi);
+                if let Some(v) = value {
+                    expr(v, lo, hi);
+                }
+            }
+            Stmt::Break { span } => add(*span, lo, hi),
+            Stmt::While { cond, body, span } => {
+                add(*span, lo, hi);
+                expr(cond, lo, hi);
+                block(body, lo, hi);
+            }
+            _ => {}
+        }
+    }
+    let mut lo = u32::MAX;
+    let mut hi = 0;
+    expr(e, &mut lo, &mut hi);
+    let base = e.span();
+    let (start, end) = if hi == 0 { (base.start, base.end) } else { (lo, hi) };
+    Span { start, end, line: base.line, col: base.col }
+}
+
+/// Sets the thread-local facts of a module that the move desugaring and the drops pass read
+/// (types, structs, enums, fns). Returns the variants and their declared fields.
+fn prepare_env(
     prog: &Program,
     types: &HashMap<(u32, u32), Type>,
     structs: &HashMap<String, StructDef>,
     enums: &HashMap<String, EnumDef>,
     callees: &[&FnDef],
-) -> Program {
+) -> (Variants, VariantDefs) {
     EXPR_TYPES.with(|t| *t.borrow_mut() = types.clone());
     collect_ownable(structs, enums);
     STRUCT_NAMES.with(|n| *n.borrow_mut() = structs.keys().cloned().collect());
@@ -1081,6 +1177,22 @@ pub fn insert_drops(
             .map(|f| (f.name.clone(), f.params.iter().map(|p| matches!(p.ty, Type::Ref { .. })).collect()))
             .collect();
     });
+    (variants, defs)
+}
+
+/// The move desugaring shared by `check_borrows` and the drops pass: hoists a borrowed temporary
+/// to a local (`Hoist`) and rewrites a `match` that moves a payload out of an owned enum into
+/// `enum_take(t, i)` (SPEC «Memoria», partial move). Nothing here releases a value. It runs
+/// before `check_borrows`, so the moves published for the lowering cover the body it lowers;
+/// running it twice would hoist again, so the program is desugared once, ahead of the checks.
+pub fn desugar_moves(
+    prog: &Program,
+    types: &HashMap<(u32, u32), Type>,
+    structs: &HashMap<String, StructDef>,
+    enums: &HashMap<String, EnumDef>,
+    callees: &[&FnDef],
+) -> Program {
+    let (variants, defs) = prepare_env(prog, types, structs, enums, callees);
     let mut hoisted = prog.clone();
     for item in &mut hoisted.items {
         if let Item::Fn(f) = item {
@@ -1115,8 +1227,22 @@ pub fn insert_drops(
             take_moved_payloads(f, &variants, &defs);
         }
     }
+    hoisted
+}
+
+/// Releases the owned locals of `prog` (already desugared by `desugar_moves`) at the end of
+/// their scope, on `return` and on reassignment (SPEC «Liberación»). It reads the moves that
+/// `check_borrows` published for the desugared body; it inserts no move of its own.
+pub fn insert_drops(
+    prog: &Program,
+    types: &HashMap<(u32, u32), Type>,
+    structs: &HashMap<String, StructDef>,
+    enums: &HashMap<String, EnumDef>,
+    callees: &[&FnDef],
+) -> Program {
+    let (variants, _defs) = prepare_env(prog, types, structs, enums, callees);
     let (ro, _kept) = param_modes(prog, &variants, callees);
-    let mut out = hoisted;
+    let mut out = prog.clone();
     for item in &mut out.items {
         if let Item::Fn(f) = item {
             drop_fn(f, &variants, &ro);

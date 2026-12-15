@@ -656,13 +656,6 @@ fn track_expr(
                     }
                 }
                 let mut br_moved = branch_base.clone();
-                if owned_place
-                    && TYPED.with(|t| {
-                        crate::borrowck::match_moves(&sty, std::slice::from_ref(arm), &t.borrow().structs)
-                    })
-                {
-                    consume_if_unique(scrutinee, &sty, env, &mut br_moved, params, taken);
-                }
                 let diverged = match &arm.body {
                     Expr::Block(b) => {
                         track_block(b, &mut local, &mut br_moved, params, taken, used, frozen)?
@@ -672,6 +665,16 @@ fn track_expr(
                         false
                     }
                 };
+                // The move the pattern makes is recorded after the arm body: the body may be the
+                // `enum_take(scrutinee, i)` that takes the payload out, and reading the scrutinee
+                // there is not a use of a moved value.
+                if owned_place
+                    && TYPED.with(|t| {
+                        crate::borrowck::match_moves(&sty, std::slice::from_ref(arm), &t.borrow().structs)
+                    })
+                {
+                    consume_if_unique(scrutinee, &sty, env, &mut br_moved, params, taken);
+                }
                 if !diverged {
                     merged.extend(br_moved);
                 }
