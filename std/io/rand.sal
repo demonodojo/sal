@@ -16,6 +16,8 @@ fn getrandom_u64() -> Int ! io, alloc
 
 # Returns an empty buffer on entropy failure; never exposes partial entropy.
 # Callers requesting a positive length MUST check the returned length.
+# A zero-length request also returns an empty buffer; only a positive request
+# can distinguish success from entropy failure by its returned length.
 fn rand_bytes(n: Int) -> Bytes ! io, alloc
     b = Bytes.new(n)
     b.fill(0, n, 0)
