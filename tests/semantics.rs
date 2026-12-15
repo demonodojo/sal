@@ -1258,9 +1258,9 @@ fn clone_is_a_method_and_tensor_has_none() {
 }
 
 // SPEC «Memoria»: a container that receives a value by `push` owns it. The borrow checker
-// publishes the locals each fn moves, which `elaborate_drops` reads (subplan 13).
+// publishes the places each fn moves, which `elaborate_drops` reads (subplan 13).
 #[test]
-fn moved_locals_publishes_the_value_pushed_into_a_list() {
+fn moved_places_publishes_the_value_pushed_into_a_list() {
     let mut prog = parse(
         "fn main() -> Int ! alloc\n    xs = List.new[List[Int]]()\n    ys = List.new[Int]()\n    xs.push(ys)\n    xs.len()\n",
     )
@@ -1268,7 +1268,7 @@ fn moved_locals_publishes_the_value_pushed_into_a_list() {
     // The pipeline resolves `xs.push(ys)` to `list_push(xs, ys)` before any pass (SPEC «Métodos»).
     sal_compiler::methods::prepare_program(&mut prog).expect("methods");
     let infer = infer_program(&prog).expect("infer");
-    let moved = sal_compiler::borrowck::moved_locals(&prog, &infer);
+    let moved = sal_compiler::borrowck::moved_places(&prog, &infer);
     let main = moved.get("main").expect("main");
     assert!(main.contains("ys"), "ys moves into xs: {main:?}");
     assert!(!main.contains("xs"), "xs is not moved: {main:?}");
@@ -1286,15 +1286,61 @@ fn value_used_after_push_is_e_moved() {
 // SPEC «Memoria»: a struct constructor moves its arguments into the value. The borrow checker
 // publishes them, so the drops pass does not release a list the struct already owns.
 #[test]
-fn moved_locals_includes_constructor_arguments() {
+fn moved_places_includes_constructor_arguments() {
     let mut prog = parse(
         "struct P\n    xs: List[Int]\n    n: Int\n\nfn mk() -> P ! alloc\n    xs = list_new[Int]()\n    P(xs, 1)\n",
     )
     .expect("parse");
     sal_compiler::methods::prepare_program(&mut prog).expect("methods");
     let infer = infer_program(&prog).expect("infer");
-    let moved = sal_compiler::borrowck::moved_locals(&prog, &infer);
+    let moved = sal_compiler::borrowck::moved_places(&prog, &infer);
     assert!(moved.get("mk").is_some_and(|m| m.contains("xs")), "{moved:?}");
+}
+
+// SPEC «Memoria»: `xs.set(i, v)` stores `v` (the list owns it from then on). The borrow checker
+// publishes it as moved, so the struct tail does not release it again (subplan 13).
+#[test]
+fn moved_places_includes_the_value_list_set_stores() {
+    let mut prog = parse(
+        "struct P\n    s: String\n\nfn main() -> Int ! alloc\n    xs = List.new[P]()\n    xs.push(P(d\"a\"))\n    p = P(d\"b\")\n    xs.set(0, p)\n    xs.len()\n",
+    )
+    .expect("parse");
+    sal_compiler::methods::prepare_program(&mut prog).expect("methods");
+    let infer = infer_program(&prog).expect("infer");
+    let moved = sal_compiler::borrowck::moved_places(&prog, &infer);
+    let main = moved.get("main").expect("main");
+    assert!(main.contains("p"), "p moves into xs: {main:?}");
+    assert!(!main.contains("xs"), "xs is lent: {main:?}");
+}
+
+// SPEC «Memoria»: a by-value parameter takes its argument, also when the fn is in another module
+// (its signature comes from the module graph). A field read by value moves only that place.
+#[test]
+fn moved_places_includes_argument_of_imported_by_value_parameter() {
+    let mut prog = parse(
+        "struct P\n    s: String\n    t: String\n\nfn other__take(p: P) -> Int\n    p.s.len()\n\nfn main() -> Int ! alloc\n    p = P(d\"a\", d\"b\")\n    q = P(d\"c\", d\"d\")\n    n = q.t\n    other__take(p) + n.len()\n",
+    )
+    .expect("parse");
+    sal_compiler::methods::prepare_program(&mut prog).expect("methods");
+    let infer = infer_program(&prog).expect("infer");
+    // The callee lives in another module: only its signature is known here.
+    prog.items.retain(|i| !matches!(i, Item::Fn(f) if f.name == "other__take"));
+    let p_ty = sal_compiler::ast::Type::Named { name: "P".into(), args: vec![], span: Default::default() };
+    sal_compiler::borrowck::set_extern_sigs([("other__take".to_string(), vec![p_ty])].into_iter().collect());
+    let moved = sal_compiler::borrowck::moved_places(&prog, &infer);
+    sal_compiler::borrowck::set_extern_sigs(Default::default());
+    let main = moved.get("main").expect("main");
+    assert!(main.contains("p"), "p moves into the imported fn: {main:?}");
+    assert!(main.contains("q.t") && !main.contains("q"), "only the field `q.t` moves: {main:?}");
+}
+
+// `enum_set(e, i, v)` stores `v` in payload `i` of the box: using `v` afterwards is `E_MOVED`.
+#[test]
+fn value_used_after_enum_set_is_e_moved() {
+    expect_code(
+        "enum E\n    A(List[Int])\n    B\n\nfn main() -> Int ! alloc\n    e = A(List.new[Int]())\n    xs = List.new[Int]()\n    enum_set(e, 0, xs)\n    xs.len()\n",
+        ErrorCode::EMoved,
+    );
 }
 
 // SPEC «Memoria»: a struct may hold a borrow (`struct V['a]`), and a use of it spells the lifetime

@@ -336,8 +336,6 @@ fn mr_get_mut_ref(e: &Expr, get_mut: Int) -> Int ! alloc
                 nargs.push(XUnary("refmut".dup(), tc_expr(&args.get(0))))
                 mr_share_args(&mut nargs, &args, 1, args.len())
                 enum_set(e, 1, nargs)
-                # Mentioning `nargs` marks it escaped (see `mr_prepend_local`).
-                nargs
                 0
         _ => 0
 
@@ -348,9 +346,6 @@ fn mr_prepend_local(e: &Expr, name: &String, args: &List[Expr], target: &String)
     _a = list_push(&mut nargs, XIdent(recv))
     _b = mr_share_args(&mut nargs, args, 0, list_len(args))
     _d = enum_set(e, 1, nargs)
-    # Mentioning `nargs` marks it escaped, so the scope-end glue does not free the vector
-    # now stored in the call.
-    nargs
     mr_set_str(e, 0, name, target)
 
 fn mr_share_args(out: &mut List[Expr], xs: &List[Expr], i: Int, n: Int) -> Int ! alloc

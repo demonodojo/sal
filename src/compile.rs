@@ -888,6 +888,10 @@ pub fn bootstrap_ir_text(
     let graph = resolve_module_graph(&file.to_path_buf(), &root.to_path_buf())?;
     let root_mod = graph.order.last().expect("empty module graph");
     let callables = callable_fn_names(root_mod, &graph);
+    // The moves the borrow checker publishes depend on the other modules' signatures, as when
+    // compiling (`compile_file_with_imports`).
+    crate::borrowck::set_extern_sigs(crate::modules::graph_sigs(&graph));
+    crate::borrowck::set_extern_enums(crate::modules::graph_enums(&graph));
     let infer_out = infer_module(root_mod, &graph, target)?;
     let graph_progs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
     let strings = StringEnv::from_module_graph(&graph_progs).with_infer(&infer_out);

@@ -136,7 +136,13 @@ fn join(s: String, n: String, m: String) -> String ! alloc
         "no pairwise concat/append on a temporary:\n{text}"
     );
     assert!(!join.contains("Binary"), "string + must not lower to integer add:\n{text}");
-    assert!(!join.contains("sal_free"), "operands owned by bindings are not freed by +:\n{text}");
+    // `+` frees none of its operands; the parameters are the fn's own and are released once,
+    // after the concatenation (SPEC «Memoria»).
+    let concat_at = join.find("sal_str_concat_n").expect("concat");
+    let mut freed: Vec<String> = call_args(join, "sal_free").into_iter().flatten().collect();
+    freed.sort();
+    assert_eq!(freed, vec!["m", "n", "s"], "each parameter is released once:\n{text}");
+    assert!(join.find("sal_free").is_some_and(|i| i > concat_at), "released after the concat:\n{text}");
 
     // Two leaves stay a plain `str_concat`.
     let two = lower_text("fn two(a: String, b: String) -> String ! alloc\n    a + b\n");
@@ -272,11 +278,19 @@ fn show(s: String, t: String, u: String) -> String ! alloc
     s + (t + u)
 "#,
     );
-    assert_eq!(
-        nested.matches("sal_free").count(),
-        1,
-        "the inner (t + u) temp is freed once:\n{nested}"
-    );
+    // `+` lends its operands (SPEC «Expresiones»): the inner `t + u` is a temporary freed once,
+    // and the parameters are the fn's own, each released once at its end (SPEC «Memoria»).
+    let freed: Vec<String> = call_args(&nested, "sal_free").into_iter().flatten().collect();
+    let temp = nested
+        .lines()
+        .find(|l| l.contains(r#"func: "sal_str_concat", args: ["t", "u"]"#))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("inner temp")
+        .to_string();
+    assert_eq!(freed.iter().filter(|a| **a == temp).count(), 1, "the inner (t + u) temp is freed once:\n{nested}");
+    let mut params: Vec<&str> = freed.iter().filter(|a| **a != temp).map(|a| a.as_str()).collect();
+    params.sort();
+    assert_eq!(params, vec!["s", "t", "u"], "each parameter is released once:\n{nested}");
 
     let cast = lower_text(
         r#"
@@ -284,10 +298,8 @@ fn show(s: String, h: Int) -> String ! alloc
     s + str_from_int(h)
 "#,
     );
-    assert!(
-        !cast.contains("sal_free"),
-        "str_from_int(h) is a borrowed handle, never freed:\n{cast}"
-    );
+    let freed: Vec<String> = call_args(&cast, "sal_free").into_iter().flatten().collect();
+    assert_eq!(freed, vec!["s"], "str_from_int(h) is a borrowed handle, never freed; `s` is the fn's own:\n{cast}");
 }
 
 #[test]
@@ -386,8 +398,8 @@ fn generic_fn_is_monomorphized_per_type() {
     let body = |name: &str| -> String {
         text.split(&format!("fn {name}:\n")).nth(1).unwrap().split("\nfn ").next().unwrap().to_string()
     };
-    assert!(body("pair__String").contains(r#"ConstString { dest: "t2", value: "+s" }"#), "{text}");
-    assert!(body("pair__Int").contains(r#"ConstString { dest: "t2", value: "i" }"#), "{text}");
+    assert!(body("pair__String").contains(r#"value: "+s" }"#), "{text}");
+    assert!(body("pair__Int").contains(r#"value: "i" }"#), "{text}");
     assert!(body("main").contains(r#"func: "pair__String""#), "{text}");
     assert!(body("main").contains(r#"func: "pair__Int""#), "{text}");
 }

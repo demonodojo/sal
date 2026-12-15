@@ -556,6 +556,12 @@ fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &Strin
             1
         else
             0
+    elsif name.eq("enum_set") == 1
+        # `enum_set(e, i, v)` stores `v` in payload `i` of the box.
+        if i == 2
+            1
+        else
+            0
     elsif str_eq(name, "list_free_shell") + str_eq(name, "enum_free_shell") == 1
         if i == 0
             1

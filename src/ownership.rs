@@ -58,6 +58,15 @@ pub fn load_param_modes(prog: &Program) {
     load_program(&infer_param_modes(prog));
 }
 
+/// Runs `f` with the parameter modes of `prog` loaded and moves checked as in `check_ownership`
+/// (a by-value non-`Copy` parameter moves its argument): the moves the borrow checker publishes
+/// for the lowering of `prog` are the ones it checked.
+pub fn with_checked_moves<R>(prog: &Program, f: impl FnOnce() -> R) -> R {
+    load_param_modes(prog);
+    let _strict = StrictMoves::enter();
+    f()
+}
+
 fn load_program(prog: &Program) {
     TYPED.with(|t| {
         let mut t = t.borrow_mut();
@@ -121,6 +130,8 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
     match name {
         "list_push" => return i == 1,
         "list_set" | "dict_put" => return i == 2,
+        // `enum_set(e, i, v)` stores `v` in payload `i` of the box (and releases the old one).
+        "enum_set" => return i == 2,
         // SPEC «Hilos»: `t.join()` consumes the thread; `ch.send(v)` moves `v` into the channel;
         // `thread_spawn(f(a…))` takes the call, whose arguments move as for `f(a…)`.
         "thread_join" | "thread_spawn" => return i == 0,
@@ -169,6 +180,9 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
 /// callees do not.
 pub(crate) fn operand_is_moved(name: &str, i: usize, nargs: usize) -> bool {
     if is_free_fn(name) {
+        true
+    } else if name == "list_set" && i == 2 {
+        // `xs.set(i, v)` lends the list and the index and stores `v` (SPEC «Memoria»).
         true
     } else if is_borrow_fn(name) {
         false

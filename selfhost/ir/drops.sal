@@ -4101,8 +4101,6 @@ fn dr_wrap_try(e: &Expr, inner: &Expr, rel: &List[TStmt]) -> Int ! alloc
     args.push(XBlock(TBlock(body, XNone)))
     call = XCall("__try_rel".dup(), args, "".dup(), 0)
     enum_set(e, 0, call)
-    # Mentioning `call` marks it escaped: the node now owns it (`th_rewrite`).
-    call
     0
 
 fn dr_fill_try_list(xs: &List[Expr], rel: &List[TStmt], i: Int) -> Int ! alloc

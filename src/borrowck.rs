@@ -240,29 +240,65 @@ fn collect_structs(prog: &Program) -> HashMap<String, StructDef> {
     structs
 }
 
-thread_local! {
-    /// The moved locals of each fn of the last checked program (`publish_moved_locals`).
-    static PUBLISHED: std::cell::RefCell<Option<HashMap<String, HashSet<String>>>> = const { std::cell::RefCell::new(None) };
+/// A move the borrow checker saw: the place and the span of the use that moves it.
+#[derive(Clone, Debug)]
+pub struct PublishedMove {
+    pub place: String,
+    pub start: u32,
+    pub end: u32,
 }
 
-/// Publishes the moved locals of `prog` for the drops pass that lowers it next.
+thread_local! {
+    /// The moves of each fn of the last checked program (`publish_moved_locals`).
+    static PUBLISHED: std::cell::RefCell<Option<HashMap<String, Vec<PublishedMove>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Publishes the moves of `prog` for the drops pass and the lowering that come next.
 pub fn publish_moved_locals(prog: &Program, infer: &InferOutput) {
-    let moved = moved_locals(prog, infer);
+    let moved = crate::ownership::with_checked_moves(prog, || moves_by_fn(prog, infer));
     PUBLISHED.with(|p| *p.borrow_mut() = Some(moved));
 }
 
-/// The locals `fn_name` moves, as published; `None` when no program was checked.
+/// The locals `fn_name` moves, whole or in part (the root of each moved place), as published;
+/// `None` when no program was checked.
 pub fn published_moved_locals(fn_name: &str) -> Option<HashSet<String>> {
-    PUBLISHED.with(|p| p.borrow().as_ref().and_then(|m| m.get(fn_name).cloned()))
+    published_moved_places(fn_name)
+        .map(|places| places.iter().map(|p| p.split('.').next().unwrap_or("").to_string()).collect())
 }
 
-/// The locals each function moves (SPEC «Memoria»): the root of every moved place, per fn name.
-/// `elaborate_drops` releases an owned local only when it is not in this set. Not every move is
-/// flow-sensitive yet: a local moved on one path counts as moved on all of them.
-pub fn moved_locals(prog: &Program, infer: &InferOutput) -> HashMap<String, HashSet<String>> {
+/// The places `fn_name` moves (`x`, `p.name`, `w.p.xs`), as published; `None` when no program
+/// was checked. A place without a dot is a local moved whole.
+pub fn published_moved_places(fn_name: &str) -> Option<HashSet<String>> {
+    PUBLISHED.with(|p| {
+        p.borrow().as_ref().map(|m| m.get(fn_name).map(|v| v.iter().map(|m| m.place.clone()).collect()).unwrap_or_default())
+    })
+}
+
+/// The places `fn_name` moves by a use inside `start..end` (a block of the fn), as published.
+pub fn published_moves_within(fn_name: &str, start: u32, end: u32) -> HashSet<String> {
+    PUBLISHED.with(|p| {
+        p.borrow()
+            .as_ref()
+            .and_then(|m| m.get(fn_name))
+            .map(|v| v.iter().filter(|m| m.start >= start && m.end <= end).map(|m| m.place.clone()).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// The places each function moves (SPEC «Memoria»), per fn name. `elaborate_drops` releases an
+/// owned local only when no place rooted at it is moved. Not every move is flow-sensitive yet: a
+/// place moved on one path counts as moved on all of them.
+pub fn moved_places(prog: &Program, infer: &InferOutput) -> HashMap<String, HashSet<String>> {
+    moves_by_fn(prog, infer)
+        .into_iter()
+        .map(|(f, v)| (f, v.into_iter().map(|m| m.place).collect()))
+        .collect()
+}
+
+fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<PublishedMove>> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
-    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
         let entries = infer
@@ -272,8 +308,8 @@ pub fn moved_locals(prog: &Program, infer: &InferOutput) -> HashMap<String, Hash
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        let (_, roots) = check_fn_with_moves_policy(f, entries, &structs, &sigs, true);
-        out.entry(f.name.clone()).or_default().extend(roots);
+        let (_, moves) = check_fn_with_moves_policy(f, entries, &structs, &sigs, true);
+        out.entry(f.name.clone()).or_default().extend(moves);
     }
     out
 }
@@ -295,15 +331,15 @@ fn check_fn_with_moves_policy(
     structs: &HashMap<String, StructDef>,
     sigs: &HashMap<String, Vec<Type>>,
     publish_moves: bool,
-) -> (Vec<Diagnostic>, HashSet<String>) {
+) -> (Vec<Diagnostic>, Vec<PublishedMove>) {
     let cx = run_fn(f, entries, structs, sigs, publish_moves);
-    let roots = cx
+    let moves = cx
         .events
         .iter()
         .filter(|m| m.kind == EventKind::Move)
-        .map(|m| m.place.split('.').next().unwrap_or("").to_string())
+        .map(|m| PublishedMove { place: m.place.clone(), start: m.span.start, end: m.span.end })
         .collect();
-    (cx.diags, roots)
+    (cx.diags, moves)
 }
 
 fn run_fn<'a>(
@@ -988,6 +1024,10 @@ impl Cx<'_> {
                             crate::ownership::operand_is_moved(n, i, args.len()) || (self.is_ctor(n) && !self.is_frame_ctor(n))
                         })
                     {
+                        self.walk_expr(a, Use::Move, call_end);
+                    } else if kind == ParamKind::Value {
+                        // A by-value parameter takes the value (SPEC «Memoria»), also of a fn of
+                        // another module (`set_extern_sigs`): a non-`Copy` argument moves.
                         self.walk_expr(a, Use::Move, call_end);
                     } else if kind == ParamKind::Mut && place_of(a).is_some() && fname.as_deref() != Some("mutex_enter") {
                         // `m.enter()` mutates nothing in `m` (the lock is interior); its loan is

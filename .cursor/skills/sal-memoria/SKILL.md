@@ -126,7 +126,7 @@ La emite `lower_fn` (y el C de `emit.sal`) después del cuerpo y antes del `retu
 - **`List[P]`** con **`P`** struct describible (misma regla de tainted/glue que `List[String]`): `sal_list_free` del campo cuando el struct local no se movió entero.
 - Structs anidados, salvo lectura del struct entero.
 
-`field_reads` recorta la cola:
+`field_reads` recorta la cola. En el arranque, `strings_moved` y `struct_valued` salen de los lugares de campo que `check_borrows` publica como movidos dentro del bloque de la cola (`borrowck::published_moves_within`); los locales movidos enteros, de los lugares sin punto más los que `insert_drops` suelta por su cuenta (`moved_in_scope`, `drops::released_locals`). El selfhost aún usa su barrido (`mv_*`, `FRC`):
 
 | Conjunto | Efecto |
 |----------|--------|

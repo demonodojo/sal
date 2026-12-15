@@ -353,9 +353,18 @@ pub fn lower_program_with_callables(
     prog: &Program,
     callable_fns: &HashMap<String, ()>,
 ) -> IrModule {
-    let strings = StringEnv::from_program_inferred(prog);
+    let infer = crate::infer::infer_program(prog).ok();
+    let strings = match &infer {
+        Some(out) => StringEnv::from_program(prog).with_infer(out),
+        None => StringEnv::from_program(prog),
+    };
     set_struct_drops(&strings);
     let desugared = crate::drops::desugar_moves(prog, &strings.types, &strings.structs, &strings.enums, &[]);
+    // The drops pass and the struct tail read the moves `check_borrows` sees in the desugared
+    // body, as when compiling.
+    if let Some(out) = &infer {
+        crate::borrowck::publish_moved_locals(&desugared, out);
+    }
     lower_program_with_callables_env(&desugared, callable_fns, strings, &[])
 }
 
@@ -809,16 +818,14 @@ pub fn lower_program_with_callables_env(
                 .collect()
         });
     }
-    // The callers see the same modes: the type of the parameter already says if it moves.
     let param_modes = Rc::new(param_modes);
-    let caller_modes = param_modes.clone();
     let mut functions = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
             if f.is_extern() {
                 continue;
             }
-            functions.push(lower_fn(f, &fn_names, &strings, &param_modes, &caller_modes));
+            functions.push(lower_fn(f, &fn_names, &strings, &param_modes));
         }
     }
     // Only the module's own structs: another module defines (and links) the glue of its own.
@@ -1735,7 +1742,6 @@ fn export_keep_args(
 struct ScopeCtx {
     f: FnDef,
     param_modes: Rc<HashMap<String, Vec<ParamMode>>>,
-    caller_modes: Rc<HashMap<String, Vec<ParamMode>>>,
 }
 
 thread_local! {
@@ -1750,13 +1756,11 @@ fn lower_fn(
     fn_names: &HashMap<String, ()>,
     base: &StringEnv,
     param_modes: &Rc<HashMap<String, Vec<ParamMode>>>,
-    caller_modes: &Rc<HashMap<String, Vec<ParamMode>>>,
 ) -> IrFunction {
     SCOPE_CTX.with(|c| {
         *c.borrow_mut() = Some(ScopeCtx {
             f: f.clone(),
             param_modes: param_modes.clone(),
-            caller_modes: caller_modes.clone(),
         })
     });
     let mut instructions = Vec::new();
@@ -1912,7 +1916,6 @@ fn lower_fn(
         &mut counter,
         &strings,
         param_modes,
-        caller_modes,
         &HashSet::new(),
         &HashSet::new(),
     );
@@ -2452,7 +2455,7 @@ fn return_struct_drops(
     strings: &StringEnv,
 ) {
     #[allow(clippy::type_complexity)]
-    let scopes: Vec<(FnDef, HashSet<String>, Rc<HashMap<String, Vec<ParamMode>>>, Rc<HashMap<String, Vec<ParamMode>>>)> =
+    let scopes: Vec<(FnDef, HashSet<String>, Rc<HashMap<String, Vec<ParamMode>>>)> =
         SCOPE_CTX.with(|c| {
             let c = c.borrow();
             let Some(ctx) = c.as_ref() else {
@@ -2476,7 +2479,7 @@ fn return_struct_drops(
                     let mut synth = ctx.f.signature();
                     synth.params = Vec::new();
                     synth.body = block;
-                    (synth, outer, ctx.param_modes.clone(), ctx.caller_modes.clone())
+                    (synth, outer, ctx.param_modes.clone())
                 })
                 .collect()
         });
@@ -2484,8 +2487,8 @@ fn return_struct_drops(
     // exterior no los vuelve a soltar (sería un doble free). Se saltan, aunque eso deje una fuga
     // rara, en vez de liberar dos veces (SPEC «Memoria»).
     let mut released: HashSet<String> = HashSet::new();
-    for (synth, outer, param_modes, caller_modes) in scopes {
-        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, &outer, &released);
+    for (synth, outer, param_modes) in scopes {
+        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &outer, &released);
         for name in fn_struct_bindings(&synth, strings).into_keys() {
             released.insert(name);
         }
@@ -2517,14 +2520,14 @@ fn reassign_struct_drop(
             if let Some(b) = branch {
                 synth = b;
             }
-            (synth, ctx.param_modes.clone(), ctx.caller_modes.clone())
+            (synth, ctx.param_modes.clone())
         })
     });
-    let Some((synth, param_modes, caller_modes)) = scoped else {
+    let Some((synth, param_modes)) = scoped else {
         return;
     };
     let env: HashMap<String, String> = [(name.to_string(), old.to_string())].into_iter().collect();
-    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &caller_modes, &HashSet::new(), &HashSet::new());
+    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &HashSet::new(), &HashSet::new());
 }
 
 /// Releases the struct locals declared in `block` when the block ends. Its moves are those of
@@ -2544,13 +2547,13 @@ fn block_struct_drops(
             let mut synth = ctx.f.signature();
             synth.params = Vec::new();
             synth.body = block.clone();
-            (synth, ctx.param_modes.clone(), ctx.caller_modes.clone())
+            (synth, ctx.param_modes.clone())
         })
     });
-    let Some((synth, param_modes, caller_modes)) = scoped else {
+    let Some((synth, param_modes)) = scoped else {
         return;
     };
-    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &caller_modes, outer, &HashSet::new());
+    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, outer, &HashSet::new());
 }
 
 /// `outer`: names bound before the scope `f.body` (empty for a fn body). A struct local of the
@@ -2563,13 +2566,12 @@ fn emit_struct_string_drops(
     counter: &mut u32,
     strings: &StringEnv,
     param_modes: &HashMap<String, Vec<ParamMode>>,
-    caller_modes: &HashMap<String, Vec<ParamMode>>,
     outer: &HashSet<String>,
     released: &HashSet<String>,
 ) {
-    let moved = moved_bindings(f, caller_modes);
+    let moved = moved_in_scope(f);
     let alias = list_alias_locals(f, strings);
-    let reads = field_reads(f, strings, caller_modes);
+    let reads = field_reads(f, strings);
     let effective_modes = param_modes
         .get(&f.name)
         .cloned()
@@ -2932,203 +2934,69 @@ struct FieldReads {
     container_tainted: HashMap<String, HashSet<String>>,
 }
 
-fn field_reads(
-    f: &FnDef,
-    strings: &StringEnv,
-    param_modes: &HashMap<String, Vec<ParamMode>>,
-) -> FieldReads {
-    struct Walk<'a> {
-        strings: &'a StringEnv,
-        modes: &'a HashMap<String, Vec<ParamMode>>,
-        out: FieldReads,
-    }
-    /// `a.f1.f2…`: the root local and the type of the last field.
-    fn chain<'a>(e: &'a Expr, fields: &mut Vec<&'a str>) -> Option<&'a str> {
-        match e {
-            Expr::Field { base, field, .. } => {
-                let root = chain(base, fields)?;
-                fields.push(field);
-                Some(root)
-            }
-            Expr::Ident { name, .. } => Some(name),
-            _ => None,
-        }
-    }
-    impl Walk<'_> {
-        fn note(&mut self, e: &Expr, moving: bool) {
-            let mut fields = Vec::new();
-            let Some(root) = chain(e, &mut fields) else {
-                return;
+/// The fields of `f`'s struct locals that the scope `f.body` hands out by value, as
+/// `check_borrows` published the moved places for a use inside the block (SPEC «Memoria»: a
+/// partial move), and the container fields it stores non-fresh values into.
+fn field_reads(f: &FnDef, strings: &StringEnv) -> FieldReads {
+    let mut out = FieldReads::default();
+    let span = f.body.span;
+    let mut moved: Vec<String> = crate::borrowck::published_moves_within(&f.name, span.start, span.end)
+        .into_iter()
+        .filter(|p| p.contains('.'))
+        .collect();
+    moved.sort();
+    for place in moved {
+        let mut parts = place.split('.');
+        let root = parts.next().unwrap_or("");
+        let fields: Vec<&str> = parts.collect();
+        let Some(mut cur) = strings.struct_types.get(root).and_then(|n| strings.structs.get(n)) else {
+            continue;
+        };
+        for (k, fname) in fields.iter().enumerate() {
+            let Some(fd) = cur.fields.iter().find(|x| x.name == *fname) else {
+                break;
             };
-            let strings = self.strings;
-            let Some(mut cur) = strings.struct_types.get(root).and_then(|n| strings.structs.get(n)) else {
-                return;
+            let last = k + 1 == fields.len();
+            let crate::ast::Type::Named { name, args, .. } = &fd.ty else {
+                break;
             };
-            for (k, fname) in fields.iter().enumerate() {
-                let Some(fd) = cur.fields.iter().find(|x| x.name == *fname) else {
-                    return;
-                };
-                let last = k + 1 == fields.len();
-                if let crate::ast::Type::Named { name, args, .. } = &fd.ty {
-                    if last && moving {
-                        // A container handed on is the new owner's; the other fields of the
-                        // local are still its own (SPEC «Memoria»: partial move).
-                        if matches!(name.as_str(), "List" | "Dict" | "Bytes") {
-                            let path = fields.join(".");
-                            self.out
-                                .strings_moved
-                                .entry(root.to_string())
-                                .or_default()
-                                .insert(path);
-                        } else if name == "String" && args.is_empty() {
-                            let path = fields.join(".");
-                            self.out
-                                .strings_moved
-                                .entry(root.to_string())
-                                .or_default()
-                                .insert(path);
-                        } else if args.is_empty() && self.strings.enums.contains_key(name) {
-                            let path = fields.join(".");
-                            self.out
-                                .strings_moved
-                                .entry(root.to_string())
-                                .or_default()
-                                .insert(path);
-                        }
-                    }
-                    if let Some(next) = strings.structs.get(name).filter(|_| args.is_empty()) {
-                        // Only a struct handed over by value leaves its fields to someone else;
-                        // reading or borrowing it (`&c.table`, `c.table.len`) keeps the owner.
-                        if last && moving {
-                            self.out.struct_valued.insert(root.to_string());
-                        }
-                        cur = next;
-                        continue;
-                    }
-                }
-                return;
-            }
-        }
-        fn ex(&mut self, e: &Expr, moving: bool) {
-            match e {
-                Expr::Field { base, .. } => {
-                    self.note(e, moving);
-                    // The root of the chain has nothing more to visit unless it is a call.
-                    let mut b: &Expr = base;
-                    while let Expr::Field { base, .. } = b {
-                        b = base;
-                    }
-                    if !matches!(b, Expr::Ident { .. }) {
-                        self.ex(b, false);
-                    }
-                }
-                Expr::Call { func, args, .. } => {
-                    self.ex(func, false);
-                    let callee = match func.as_ref() {
-                        Expr::Ident { name, .. } => Some(name.as_str()),
-                        _ => None,
-                    };
-                    if matches!(callee, Some("list_push" | "list_set" | "dict_put"))
-                        && args.len() >= 2
-                    {
-                        if let (Some((root, path)), Some(v)) =
-                            (container_field_path(&args[0]), args.last())
-                        {
-                            if !crate::drops::is_fresh_value(v) && !crate::drops::is_desc_copy(v) {
-                                self.out
-                                    .container_tainted
-                                    .entry(root)
-                                    .or_default()
-                                    .insert(path);
-                            }
-                        }
-                    }
-                    // `xs.push(v)`, `xs.set(i, v)` and `d.put(k, v)` take their receiver by
-                    // `&mut` (SPEC «Memoria»): the container stays with its owner.
-                    let store = matches!(callee, Some("list_push" | "list_set" | "dict_put"));
-                    for (i, a) in args.iter().enumerate() {
-                        let keeps = match callee {
-                            _ if store && i == 0 => false,
-                            Some(n) => match self.modes.get(n) {
-                                Some(m) => m.get(i) == Some(&ParamMode::Take),
-                                None => !crate::drops::borrows_args(n),
-                            },
-                            None => true,
-                        };
-                        self.ex(a, keeps);
-                    }
-                }
-                Expr::Binary { left, right, .. } => {
-                    self.ex(left, false);
-                    self.ex(right, false);
-                }
-                Expr::Unary { op: crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut, expr, .. } => {
-                    self.ex(expr, false)
-                }
-                Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => {
-                    self.ex(expr, moving)
-                }
-                Expr::Block(b) | Expr::On { body: b, .. } => self.blk(b),
-                Expr::If { cond, then_block, elsifs, else_block, .. } => {
-                    self.ex(cond, false);
-                    self.blk(then_block);
-                    for a in elsifs {
-                        self.ex(&a.cond, false);
-                        self.blk(&a.body);
-                    }
-                    if let Some(b) = else_block {
-                        self.blk(b);
-                    }
-                }
-                Expr::Match { scrutinee, arms, .. } => {
-                    self.ex(scrutinee, false);
-                    for a in arms {
-                        self.ex(&a.body, true);
-                    }
-                }
-                Expr::Lambda { body, .. } => self.ex(body, true),
-                Expr::TensorLit { rows, .. } => {
-                    for r in rows {
-                        for c in r {
-                            self.ex(c, false);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        fn blk(&mut self, b: &Block) {
-            for st in &b.stmts {
-                match st {
-                    Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
-                    Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
-                    Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
-                    Stmt::Let { init, .. } => self.ex(init, true),
-                    Stmt::Expr(e) => self.ex(e, false),
-                    Stmt::Assign { target, value, .. } => {
-                        self.ex(target, false);
-                        self.ex(value, true);
-                    }
-                    Stmt::Return { value, .. } => {
-                        if let Some(v) = value {
-                            self.ex(v, true);
-                        }
-                    }
-                    Stmt::While { cond, body, .. } => {
-                        self.ex(cond, false);
-                        self.blk(body);
-                    }
-                    Stmt::Break { .. } => {}
+            if last {
+                // A `String`, enum or container handed on is the new owner's; the other fields of
+                // the local are still its own.
+                let owned_leaf = matches!(name.as_str(), "List" | "Dict" | "Bytes")
+                    || (args.is_empty() && (name == "String" || strings.enums.contains_key(name)));
+                if owned_leaf {
+                    out.strings_moved.entry(root.to_string()).or_default().insert(fields.join("."));
                 }
             }
-            if let Some(t) = &b.tail {
-                self.ex(t, true);
+            let Some(next) = strings.structs.get(name).filter(|_| args.is_empty()) else {
+                break;
+            };
+            // A nested struct handed over by value leaves its fields to someone else.
+            if last {
+                out.struct_valued.insert(root.to_string());
             }
+            cur = next;
         }
     }
-    let mut w = Walk { strings, modes: param_modes, out: FieldReads::default() };
-    w.blk(&f.body);
-    w.out
+    let mut body = f.body.clone();
+    crate::specialize::walk_block(
+        &mut body,
+        &mut |e| {
+            let Expr::Call { func, args, .. } = e else { return };
+            let Expr::Ident { name, .. } = func.as_ref() else { return };
+            if !matches!(name.as_str(), "list_push" | "list_set" | "dict_put") || args.len() < 2 {
+                return;
+            }
+            if let (Some((root, path)), Some(v)) = (container_field_path(&args[0]), args.last()) {
+                if !crate::drops::is_fresh_value(v) && !crate::drops::is_desc_copy(v) {
+                    out.container_tainted.entry(root).or_default().insert(path);
+                }
+            }
+        },
+        &mut |_| {},
+    );
+    out
 }
 
 fn field_root_name(e: &Expr) -> Option<String> {
@@ -3158,132 +3026,17 @@ fn container_field_path(e: &Expr) -> Option<(String, String)> {
     Some((field_root_name(e)?, field_dot_path(e)?))
 }
 
-fn moved_bindings(f: &FnDef, param_modes: &HashMap<String, Vec<ParamMode>>) -> HashSet<String> {
-    let mut moved = HashSet::new();
-    collect_moved_block(&f.body, param_modes, &mut moved);
+/// The locals of the scope `f.body` that it moves whole, as `check_borrows` published them for a
+/// use inside the block (SPEC «Memoria»), and those `insert_drops` releases itself: the struct
+/// tail leaves both alone.
+fn moved_in_scope(f: &FnDef) -> HashSet<String> {
+    let span = f.body.span;
+    let mut moved: HashSet<String> = crate::borrowck::published_moves_within(&f.name, span.start, span.end)
+        .into_iter()
+        .filter(|p| !p.contains('.'))
+        .collect();
+    moved.extend(crate::drops::released_locals(&f.name));
     moved
-}
-
-fn collect_moved_block(
-    b: &Block,
-    param_modes: &HashMap<String, Vec<ParamMode>>,
-    moved: &mut HashSet<String>,
-) {
-    for st in &b.stmts {
-        collect_moved_stmt(st, param_modes, moved);
-    }
-    if let Some(t) = &b.tail {
-        if let Expr::Ident { name, .. } = t.as_ref() {
-            moved.insert(name.clone());
-        }
-        collect_moved_expr(t, param_modes, moved);
-    }
-}
-
-fn collect_moved_stmt(
-    st: &Stmt,
-    param_modes: &HashMap<String, Vec<ParamMode>>,
-    moved: &mut HashSet<String>,
-) {
-    match st {
-        Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
-        Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
-        Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
-        Stmt::Break { .. } => {}
-        Stmt::Let { init, .. } => {
-            if let Expr::Ident { name, .. } = init {
-                moved.insert(name.clone());
-            }
-            collect_moved_expr(init, param_modes, moved);
-        }
-        Stmt::Assign { value, .. } => {
-            if let Expr::Ident { name, .. } = value {
-                moved.insert(name.clone());
-            }
-            collect_moved_expr(value, param_modes, moved);
-        }
-        Stmt::Return { value, .. } => {
-            if let Some(v) = value {
-                if let Expr::Ident { name, .. } = v {
-                    moved.insert(name.clone());
-                }
-                collect_moved_expr(v, param_modes, moved);
-            }
-        }
-        Stmt::Expr(e) => collect_moved_expr(e, param_modes, moved),
-        Stmt::While { cond, body, .. } => {
-            collect_moved_expr(cond, param_modes, moved);
-            collect_moved_block(body, param_modes, moved);
-        }
-    }
-}
-
-fn collect_moved_expr(
-    e: &Expr,
-    param_modes: &HashMap<String, Vec<ParamMode>>,
-    moved: &mut HashSet<String>,
-) {
-    match e {
-        Expr::Call { func, args, .. } => {
-            if let Expr::Ident { name, .. } = func.as_ref() {
-                if let Some(modes) = param_modes.get(name) {
-                    for (i, a) in args.iter().enumerate() {
-                        if modes.get(i) == Some(&ParamMode::Take) {
-                            if let Expr::Ident { name: arg, .. } = a {
-                                moved.insert(arg.clone());
-                            }
-                        }
-                    }
-                } else if !matches!(
-                    name.as_str(),
-                    "struct_clone" | "enum_copy" | "list_clone" | "dict_clone" | "bytes_clone" | "clone_copy" | "desc_copy"
-                ) {
-                    // A builtin (`list_push`, `dict_put`, ...) or a struct/variant constructor
-                    // keeps what it is given. `x.clone()` reads `x` through `&self` (SPEC «Memoria»).
-                    for a in args {
-                        if let Expr::Ident { name: arg, .. } = a {
-                            moved.insert(arg.clone());
-                        }
-                    }
-                }
-            }
-            for a in args {
-                collect_moved_expr(a, param_modes, moved);
-            }
-        }
-        Expr::Binary { left, right, .. } => {
-            collect_moved_expr(left, param_modes, moved);
-            collect_moved_expr(right, param_modes, moved);
-        }
-        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } | Expr::Field { base: expr, .. } => {
-            collect_moved_expr(expr, param_modes, moved);
-        }
-        Expr::If {
-            cond,
-            then_block,
-            elsifs,
-            else_block,
-            ..
-        } => {
-            collect_moved_expr(cond, param_modes, moved);
-            collect_moved_block(then_block, param_modes, moved);
-            for arm in elsifs {
-                collect_moved_expr(&arm.cond, param_modes, moved);
-                collect_moved_block(&arm.body, param_modes, moved);
-            }
-            if let Some(b) = else_block {
-                collect_moved_block(b, param_modes, moved);
-            }
-        }
-        Expr::Block(b) | Expr::On { body: b, .. } => collect_moved_block(b, param_modes, moved),
-        Expr::Match { scrutinee, arms, .. } => {
-            collect_moved_expr(scrutinee, param_modes, moved);
-            for arm in arms {
-                collect_moved_expr(&arm.body, param_modes, moved);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn merge_if_carries(

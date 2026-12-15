@@ -26,6 +26,11 @@ type Variants = HashMap<String, Vec<bool>>;
 type ReadOnly = HashMap<String, Vec<bool>>;
 
 thread_local! {
+    /// Per fn of the last `insert_drops`, the locals the pass releases itself or binds to hand a
+    /// value out (`__retN`): the struct tail of the lowering leaves them alone.
+    static RELEASED: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
+    /// The fn `insert_drops` is rewriting (the key of `RELEASED`).
+    static CUR_FN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Structs with drop glue (`drop.<S>`), set by the lowering before `insert_drops`.
     static GLUE_STRUCTS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Structs with `Drop` (subplan 20): their locals are released here, with the other locals
@@ -1242,13 +1247,26 @@ pub fn insert_drops(
 ) -> Program {
     let (variants, _defs) = prepare_env(prog, types, structs, enums, callees);
     let (ro, _kept) = param_modes(prog, &variants, callees);
+    RELEASED.with(|r| r.borrow_mut().clear());
     let mut out = prog.clone();
     for item in &mut out.items {
         if let Item::Fn(f) = item {
+            CUR_FN.with(|c| *c.borrow_mut() = f.name.clone());
             drop_fn(f, &variants, &ro);
         }
     }
     out
+}
+
+/// The locals of `fn_name` that the last `insert_drops` releases (on some path) or binds to hand
+/// a value out: what is left for the struct tail of the lowering is the rest.
+pub fn released_locals(fn_name: &str) -> HashSet<String> {
+    RELEASED.with(|r| r.borrow().get(fn_name).cloned().unwrap_or_default())
+}
+
+fn note_released(name: &str) {
+    let f = CUR_FN.with(|c| c.borrow().clone());
+    RELEASED.with(|r| r.borrow_mut().entry(f).or_default().insert(name.to_string()));
 }
 
 /// The user fns that return a `String` the caller owns (SPEC «Expresiones»: «el `String` que
@@ -3885,6 +3903,7 @@ fn owned_param_release(ty: &Type) -> Option<&'static str> {
 }
 
 fn free_call(name: &str, release: &str, span: Span) -> Stmt {
+    note_released(name);
     if let Some(desc) = release.strip_prefix("struct:") {
         // `struct_free(copy, desc)`: the copy's fields and its box.
         return Stmt::Expr(Expr::Call {
@@ -3907,6 +3926,7 @@ fn free_call(name: &str, release: &str, span: Span) -> Stmt {
 
 /// Frees only the malloc block of a struct copy after its fields were scalarized into a call.
 fn struct_box_free_call(name: &str, span: Span) -> Stmt {
+    note_released(name);
     Stmt::Expr(Expr::Call {
         func: Box::new(Expr::Ident { name: "struct_free_box".into(), span }),
         type_args: vec![],
@@ -3953,6 +3973,7 @@ fn rebind(name: &str, value: Expr, span: Span, cx: &mut Ctx, stmts: &mut Vec<Stm
     cx.tmp += 1;
     let t = format!("__new{}", cx.tmp);
     let borrowed = cx.mixed.contains_key(name) && expr_is_ref(&value);
+    note_released(&t);
     let value = xform_expr(value, cx);
     stmts.push(Stmt::Let { name: t.clone(), ty: None, init: value, frozen: false, stack: false, span });
     clear_moved(cx, stmt_key(span), span, stmts);
@@ -4352,6 +4373,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                             fill_try(&mut v, &try_releases(cx, stmt_key(span), span));
                             cx.tmp += 1;
                             let t = format!("__ret{}", cx.tmp);
+                            note_released(&t);
                             stmts.push(Stmt::Let {
                                 name: t.clone(),
                                 ty: None,
@@ -4395,6 +4417,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
             if let Some(t) = tail.take() {
                 cx.tmp += 1;
                 let name = format!("__ret{}", cx.tmp);
+                note_released(&name);
                 let span = b.span;
                 stmts.push(Stmt::Let {
                     name: name.clone(),

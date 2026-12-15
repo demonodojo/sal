@@ -148,9 +148,6 @@ fn th_rewrite(e: &Expr, f: &String, args: &List[Expr], xp: Int) -> Int ! alloc
     outer = List.new[Expr]()
     outer.push(XCall(f.dup(), inner_args, "", xp))
     enum_set(e, 1, outer)
-    # Mentioning `outer` marks it escaped, so the scope-end glue does not free the vector now
-    # stored in the call.
-    outer
     enum_set(e, 0, "thread_spawn".dup())
     _t = enum_set(e, 2, "".dup())
     0
