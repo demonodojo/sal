@@ -109,3 +109,14 @@ fn soso_thread_arenas_tsan_clean() {
 fn soso_thread_arenas_asan_clean() {
     run_soso_harness("soso_thread_arenas", "address,undefined");
 }
+
+/// The thread primitives over the soso futex.
+#[test]
+fn soso_sync_threads_tsan_clean() {
+    run_soso_harness("sal_sync_threads", "thread");
+}
+
+#[test]
+fn soso_sync_threads_asan_clean() {
+    run_soso_harness("sal_sync_threads", "address,undefined");
+}

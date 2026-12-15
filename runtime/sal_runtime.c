@@ -5087,3 +5087,8 @@ int64_t sal_place_launches(int64_t place) {
 
 /* Link gpu_driver with every sal_runtime.c TU (sal_clang, older standard/sal on PATH). */
 #include "gpu_driver.c"
+
+/* The SDK of soso builds this file alone: the threads travel in its object. */
+#ifdef SAL_SOSO
+#include "sal_threads.c"
+#endif

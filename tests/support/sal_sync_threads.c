@@ -1,9 +1,14 @@
-/* TSan harness for the thread primitives of SPEC «Hilos»: sal_thread_spawn/join,
+/* Harness for the thread primitives of SPEC «Hilos», on linux and with the soso build of the
+ * runtime (over soso_host_shim.c, or inside soso linked with the SDK): sal_thread_spawn/join,
  * Semaphore, Mutex[Int] (a cell) and Channel[Int], plus the tensor place
  * heaps and fused regions that several threads now share or keep per thread. */
 #include "../../runtime/sal_runtime.h"
 
+#ifdef SAL_SOSO
+#include "../../runtime/soso/platform.h"
+#else
 #include <stdio.h>
+#endif
 
 enum { N = 8, PER = 200 };
 
@@ -38,7 +43,8 @@ static int64_t worker(int64_t id) {
     return id * 10;
 }
 
-int main(void) {
+int main(int argc, const char **argv) {
+    sal_runtime_init(argc, argv);
     g_sem = sal_sem_new(2);
     g_mutex = sal_mutex_new_cell(0);
     g_chan = sal_chan_new((int64_t)(uintptr_t)sal_list_new_desc("i"));
