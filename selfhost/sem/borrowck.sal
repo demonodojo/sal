@@ -53,12 +53,20 @@ struct BK
     rf_name: List[String]
     rf_arg: List[Int]
     rf_mut: List[Int]
+    # Each entry of `m_place`: 0 a move, 1 a write (a rebinding, a field assignment), and the id of
+    # the innermost statement or block tail it is in (`cells[2]`, `tree_ids.sal`).
+    m_kind: List[Int]
+    m_id: List[Int]
 
 fn bk_new(tp: &TProgram) -> BK ! alloc
     cells = list_new[Int]()
     _c = list_push(&mut cells, 0)
     _g = list_push(&mut cells, 0)
-    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int]())
+    # The id of the statement or block tail the walk is in, and 1 while publishing the moves
+    # (`bk_publish`).
+    cells.push(0)
+    cells.push(0)
+    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]())
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
@@ -307,7 +315,9 @@ fn bk_note(c: &mut BK, name: &String, end: Int) -> Int ! alloc
 
 fn bk_copy(c: &BK, ty: &String) -> Int ! alloc
     if str_len(ty) == 0
-        1
+        # Publishing, a local of unknown type counts as owned: a missed move would be released
+        # twice, a recorded one only leaks (`check_fn_with_moves_policy` in src/borrowck.rs).
+        1 - c.cells.get(3)
     elsif own_ty_is_ref(ty) == 1
         if bk_mut_ref(ty) == 1
             0
@@ -495,12 +505,32 @@ fn bk_loan_key(c: &mut BK, place: &String, mutable: Int, start: Int, end: Int, k
         0
 
 fn bk_move(c: &mut BK, place: &String, at: Int) -> Int ! alloc
+    bk_move_kind(c, place, at, 0)
+
+# A write of `place` (a rebinding, a field assignment): a loan of it conflicts as with a move, but
+# the value it held is not handed on.
+fn bk_write(c: &mut BK, place: &String, at: Int) -> Int ! alloc
+    bk_move_kind(c, place, at, 1)
+
+fn bk_move_kind(c: &mut BK, place: &String, at: Int, kind: Int) -> Int ! alloc
     if str_len(place) == 0
         0
     else
-        _a = list_push(&mut c.m_place, strdup(place))
-        _b = list_push(&mut c.m_at, at)
+        c.m_place.push(place.dup())
+        c.m_at.push(at)
+        c.m_kind.push(kind)
+        c.m_id.push(c.cells.get(2))
         0
+
+# Runs `bk_stmt` / `bk_tail` under the id of their statement or block (`cells[2]`).
+fn bk_enter_id(c: &mut BK, id: Int) -> Int ! alloc
+    saved = c.cells.get(2)
+    c.cells.set(2, id)
+    saved
+
+fn bk_leave_id(c: &mut BK, saved: Int) -> Int ! alloc
+    c.cells.set(2, saved)
+    0
 
 fn bk_maybe_move(c: &mut BK, name: &String, at: Int) -> Int ! alloc
     ty = tenv_type(&c.env, name)
@@ -816,7 +846,9 @@ fn bk_extend_loans(c: &mut BK, i: Int, n: Int, end: Int) -> Int ! alloc
 fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     _p = bk_push(c)
     _s = bk_stmts(c, &b.stmts, 0, list_len(&b.stmts), mode)
+    saved = bk_enter_id(c, b.id)
     _t = bk_tail(c, &b.tail, fn_tail, mode)
+    bk_leave_id(c, saved)
     if mode == 0
         bk_keep_threads(c, b, c.scope_o.get(c.scope_o.len() - 1))
     bk_pop(c)
@@ -834,7 +866,9 @@ fn bk_tail_go(c: &mut BK, e: &Expr, fn_tail: Int, mode: Int) -> Int ! alloc
         else
             bk_visit(c, e, 0)
     else
-        bk_visit(c, e, bk_child(mode))
+        # The value of a block is used by value (`walk_block` in src/borrowck.rs): the tail of a
+        # branch moves what it names.
+        bk_visit(c, e, bk_move_mode(mode))
 
 fn bk_stmts(c: &mut BK, xs: &List[TStmt], i: Int, n: Int, mode: Int) -> Int ! alloc
     if i >= n
@@ -845,6 +879,12 @@ fn bk_stmts(c: &mut BK, xs: &List[TStmt], i: Int, n: Int, mode: Int) -> Int ! al
         bk_stmts(c, xs, i + 1, n, mode)
 
 fn bk_stmt(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
+    saved = bk_enter_id(c, st.id)
+    r = bk_stmt_go(c, st, mode)
+    bk_leave_id(c, saved)
+    r
+
+fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     _t = bk_tick(c)
     if st.kind == 2
         bk_stmt_return(c, &st.expr, mode)
@@ -873,7 +913,7 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     # Rebinding an existing local writes its place, even when its type is Copy.
     # A `let` introduces a new binding instead of writing an outer one.
     if mode != 0 && st.is_let == 0 && bk_idx(c, &st.name) >= 0
-        bk_move(c, &st.name, bk_clock(c))
+        bk_write(c, &st.name, bk_clock(c))
     place = bk_ref_place(&st.expr)
     cplace = bk_call_ref_place(c, &st.expr)
     if str_len(&place) > 0
@@ -930,7 +970,7 @@ fn bk_stmt_field(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     if mode == 0
         0
     else
-        bk_move(c, &bk_place(&st.target), bk_clock(c))
+        bk_write(c, &bk_place(&st.target), bk_clock(c))
 
 fn bk_returned(c: &mut BK, e: &Expr) -> Int ! alloc
     if bk_escapes(c, e) == 1
@@ -1033,6 +1073,8 @@ fn bk_clear_fn(c: &mut BK) -> Int ! alloc
     _d = bk_clear_int(&mut c.l_end)
     _e = bk_clear_str(&mut c.m_place)
     _f = bk_clear_int(&mut c.m_at)
+    bk_clear_int(&mut c.m_kind)
+    bk_clear_int(&mut c.m_id)
     _g = bk_clear_int(&mut c.ne_at)
     _h = bk_clear_int(&mut c.ne_end)
     _i = bk_clear_str(&mut c.o_name)
@@ -1172,6 +1214,62 @@ fn check_borrows(tp: &TProgram) -> Result[Int, String] ! alloc
     c = bk_new(tp)
     bk_ref_fns(&mut c, &tp.fns)
     bk_fns(&mut c, &tp.fns, 0, list_len(&tp.fns))
+
+# The moves of each fn of `tp` (SPEC «Memoria»), for the struct tail of the lowering
+# (`publish_moved_locals` in src/borrowck.rs): a map from the fn name (`to_int`) to a vec of
+# pairs, the moved place (`to_int` of an owned copy; a place without a dot is a local moved
+# whole) and the id of the statement or block tail that moves it (`tree_ids.sal`). The writes
+# are not moves. A fn the checker rejects publishes what it saw before the error.
+#
+# `structs`, `enums` and `seen` are the module graph's: an argument of a constructor or of a
+# by-value parameter of another module moves too (`set_extern_sigs` in the bootstrap).
+fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
+    out = map_new()
+    c = bk_new(tp)
+    c.cells.set(3, 1)
+    bk_ref_fns(&mut c, &tp.fns)
+    own_ctor_structs(&mut c.ctors, structs, 0, structs.len())
+    own_ctor_enums(&mut c.ctors, enums, 0, enums.len())
+    i = 0
+    while i < seen.len()
+        g = seen.get(i)
+        if c.table.get(&g.name).len() == 0
+            c.table.put(&g.name, &bk_value_modes(&g.params))
+        i = i + 1
+    i = 0
+    while i < tp.fns.len()
+        f = tp.fns.get(i)
+        if f.extern_sym.len() == 0
+            bk_fn(&mut c, &f)
+            map_put(out, str_own(&f.name), bk_published(&c))
+        bk_clear_fn(&mut c)
+        while c.err.len() > 0
+            c.err.pop()
+        i = i + 1
+    out
+
+# The modes of a fn of another module: a parameter that is not a reference takes its argument
+# (`callee_modes_put` in ir/fuse.sal).
+fn bk_value_modes(ps: &List[TParam]) -> String ! alloc
+    out = "m"
+    i = 0
+    while i < ps.len()
+        out = if own_ty_is_ref(&ps.get(i).ty) == 1
+            out + "1"
+        else
+            out + "2"
+        i = i + 1
+    out
+
+fn bk_published(c: &BK) -> Int ! alloc
+    v = vec_new()
+    i = 0
+    while i < c.m_place.len()
+        if c.m_kind.get(i) == 0
+            vec_push(v, str_own(&c.m_place.get(i)))
+            vec_push(v, c.m_id.get(i))
+        i = i + 1
+    v
 
 # ---- Threads (SPEC «Hilos», `keep_threads_to_drop` in src/borrowck.rs) ----
 

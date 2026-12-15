@@ -24,7 +24,7 @@ fn lambda_push_ctor_defs(out: &mut List[TFn], structs: &List[TStruct], i: Int) -
     else
         s = structs.get(i)
         if s.tparams.len() == 0 && lambda_find_fn(out, &s.name, 0) < 0
-            out.push(TFn(s.name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone), s.name.dup(), 0, 0, List.new[Int](), List.new[String](), "", 0, "", "", ""))
+            out.push(TFn(s.name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone, 0), s.name.dup(), 0, 0, List.new[Int](), List.new[String](), "", 0, "", "", ""))
         lambda_push_ctor_defs(out, structs, i + 1)
 
 fn lambda_append_fns(out: &mut List[TFn], src: &List[TFn], i: Int) -> Int ! alloc
@@ -116,7 +116,7 @@ fn lambda_expand_block(owner: &String, b: &TBlock, defs: &List[TFn], names: &Lis
     vs = vals.clone()
     ss = List.new[TStmt]()
     lambda_expand_stmts(owner, &b.stmts, 0, defs, &mut ns, &mut vs, depth, generated, errs, &mut ss)
-    TBlock(ss, lambda_expand_expr(owner, &b.tail, defs, &ns, &vs, depth, generated, errs))
+    TBlock(ss, lambda_expand_expr(owner, &b.tail, defs, &ns, &vs, depth, generated, errs), b.id)
 
 fn lambda_expand_stmts(owner: &String, src: &List[TStmt], i: Int, defs: &List[TFn], names: &mut List[String], vals: &mut List[Expr], depth: Int, generated: &mut List[TFn], errs: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
     if i >= src.len()
@@ -271,7 +271,7 @@ fn lambda_make_helper(owner: &String, name: &String, cb: &Expr, names: &List[Str
     ss = List.new[TStmt]()
     lambda_expand_cb_stmts(name, cb, defs, &mut ns, &mut vs, generated, errs, &mut ss)
     tail = lambda_expand_cb_tail(name, cb, defs, &ns, &vs, generated, errs)
-    body = TBlock(ss, tail)
+    body = TBlock(ss, tail, 0)
     fx = lambda_effects_for_cb(cb, defs)
     if lambda_cb_concats(cb, &params) == 1
         fx.set(1, 1)
@@ -1206,7 +1206,7 @@ fn lambda_prepend_stmts(prefix: &List[TStmt], body: &TBlock) -> TBlock ! alloc
     stmts = List.new[TStmt]()
     lambda_append_stmts(&mut stmts, prefix, 0)
     lambda_append_stmts(&mut stmts, &body.stmts, 0)
-    TBlock(stmts, body.tail.clone())
+    TBlock(stmts, body.tail.clone(), body.id)
 
 fn lambda_append_stmts(dst: &mut List[TStmt], src: &List[TStmt], i: Int) -> Int ! alloc
     if i >= src.len()
@@ -1318,7 +1318,7 @@ fn lambda_effect_pair_overrun(l: &Expr, r: &Expr, allowed: &String, defs: &List[
 
 # A `while` is an `if` with no `else` and no `elsif`.
 fn lambda_effect_while_overrun(cond: &Expr, body: &TBlock, allowed: &String, defs: &List[TFn]) -> Int ! alloc
-    no_else = TBlock(List.new[TStmt](), XNone)
+    no_else = TBlock(List.new[TStmt](), XNone, 0)
     no_arms = List.new[TElsif]()
     lambda_effect_if_overrun(cond, body, &no_else, &no_arms, allowed, defs)
 

@@ -1,0 +1,11 @@
+# error: E_BORROW
+# The value of a branch is used by value: `x` in the `then` tail moves while `r` still lends it
+# (SPEC «Memoria»), as `y = x` would.
+fn main() -> Int ! alloc
+    x = d"abc"
+    r = &x
+    y = if r.len() > 1
+        x
+    else
+        d"z"
+    r.len() + y.len()

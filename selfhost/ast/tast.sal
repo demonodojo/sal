@@ -113,7 +113,7 @@ fn tarm_block(arm: &TArm) -> TBlock ! alloc
     if arm.has_suite == 1
         arm.suite.clone()
     else
-        TBlock(List.new[TStmt](), arm.body.clone())
+        TBlock(List.new[TStmt](), arm.body.clone(), 0)
 
 struct TElsif
     cond: Expr
@@ -122,6 +122,9 @@ struct TElsif
 struct TBlock
     stmts: List[TStmt]
     tail: Expr
+    # Names the block across the passes after the move desugaring (`tree_ids`), 0 before it:
+    # the borrow checker publishes the moves of its tail under it.
+    id: Int
 
 # `kind` 0 expression, 1 binding or assignment (`is_let` tells them apart), 2 `return`, 3 field assignment.
 # `id` names the statement across a pass (a parser counter, 0 for one a pass creates).
@@ -217,7 +220,7 @@ fn tp_lseen_take(id: Int, lseen: &mut HT) -> Int ! alloc
 
 # Empty shells for `list_set` before `list_free` on owned list elements (expr/stmt/pat already released).
 fn tp_empty_block() -> TBlock ! alloc
-    TBlock(List.new[TStmt](), XNone)
+    TBlock(List.new[TStmt](), XNone, 0)
 
 fn tp_pat_cleared() -> TPat ! alloc
     TPat(0, 0, "", "", List.new[TPat]())
@@ -329,7 +332,7 @@ fn tc_stmts(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> Int ! al
 fn tc_block(b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
     tc_stmts(&b.stmts, 0, b.stmts.len(), &mut out)
-    TBlock(out, tc_expr(&b.tail))
+    TBlock(out, tc_expr(&b.tail), b.id)
 
 # ---- view copies ----
 # Like `tc_*`, but each string is a fresh handle via `strdup` then `str_from_int(into_raw(…))`
@@ -427,7 +430,7 @@ fn tv_stmts(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> Int ! al
 fn tv_block(b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
     tv_stmts(&b.stmts, 0, b.stmts.len(), &mut out)
-    TBlock(out, tv_expr(&b.tail))
+    TBlock(out, tv_expr(&b.tail), b.id)
 
 # 1 when `v` is named `name` and holds no field (`field` empty) or just the type `field`.
 fn variant_is(v: &TVariant, name: &String, field: &String) -> Int ! alloc

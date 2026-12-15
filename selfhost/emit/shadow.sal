@@ -71,7 +71,7 @@ method Shadow.block(&mut self, b: &TBlock) -> TBlock ! alloc
         i = i + 1
     tail = self.expr(&b.tail)
     self.close()
-    TBlock(out, tail)
+    TBlock(out, tail, b.id)
 
 method Shadow.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
     value = self.expr(&st.expr)

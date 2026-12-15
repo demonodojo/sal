@@ -23,7 +23,10 @@ fn assigned_has(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
 
 # ---- field reads (`field_reads` in src/ir.rs) ----
 # `sv`: locals read whole through a field, a struct value (`q = w.p`), from the local's name to 1;
-# `sm`: the field paths handed on by value (a String, enum or container moved out).
+# `sm`: the field paths handed on by value (a String, enum or container moved out). Both come
+# from the places `check_borrows` publishes as moved in part (`fr_published`). The walk
+# (`fr_blk`) gathers what is not a move: the aliases (`al`) and the container fields that take a
+# value that is not fresh (`ct`, `container_tainted`).
 # The lists of the environment the walk needs, not the TEnv itself: a struct local's glue would
 # release the flat lists of a TEnv it only borrows. `bparams` is a fresh list of dup'd names: the
 # glue must not see the `TFn` being lowered, whose body is the same pointer the later `tc_block`
@@ -414,19 +417,6 @@ fn fr_chain_push(base: &Expr, field: &String, fl: &mut List[String]) -> String !
         _p = list_push(fl, field.dup())
         root
 
-fn fr_note(c: &mut FRC, e: &Expr, moving: Int) -> Int ! alloc
-    fl = list_new[String]()
-    root = fr_chain(e, &mut fl)
-    if str_len(root) == 0
-        0
-    else
-        # A reference parameter reads the struct it points at (`struct_types` keys the struct).
-        si = tt_struct_find(&c.structs, &trim_spaces(ty_deref(&c.type_of(&root))))
-        if si < 0
-            0
-        else
-            fr_walk_fields(c, &list_get(&c.structs, si), &root, &fl, 0, list_len(&fl), moving)
-
 fn fr_walk_fields(c: &mut FRC, cur: &TStruct, root: &String, fl: &List[String], k: Int, n: Int, moving: Int) -> Int ! alloc
     if k >= n
         0
@@ -529,56 +519,69 @@ fn fr_field_type(fields: &List[TField], name: &String, i: Int, n: Int) -> String
     else
         fr_field_type(fields, name, i + 1, n)
 
-fn fr_ex(c: &mut FRC, e: &Expr, moving: Int) -> Int ! alloc
+fn fr_ex(c: &mut FRC, e: &Expr) -> Int ! alloc
     match e
-        XField(base, field) => fr_field(c, e, &base, moving)
+        XField(base, field) => fr_innermost_ex(c, &base)
         XCall(name, args, targs, xp) => fr_call(c, &name, &args, 0, list_len(&args))
         XBin(op, l, r) => fr_pair(c, &l, &r)
-        XUnary(op, inner) => fr_unary(c, &op, &inner, moving)
-        XTo(place, inner) => fr_ex(c, &inner, moving)
-        XTry(inner) => fr_ex(c, &inner, moving)
+        XUnary(op, inner) => fr_ex(c, &inner)
+        XTo(place, inner) => fr_ex(c, &inner)
+        XTry(inner) => fr_ex(c, &inner)
         XOn(place, body, is_kern, has_index) => fr_blk(c, &body)
         XBlock(body) => fr_blk(c, &body)
         XIf(cond, then_b, else_b, has_else, elsifs) => fr_if(c, &cond, &then_b, &else_b, &elsifs)
         XWhile(cond, body) => fr_while(c, &cond, &body)
         XMatch(scrut, arms) => fr_match(c, &scrut, &arms)
-        XLambda(param, body) => fr_ex(c, &body, 1)
+        XLambda(param, body) => fr_ex(c, &body)
         _ => 0
 
-# `&x` / `&mut x` borrow: whatever `x` is, it is not handed on.
-fn fr_unary(c: &mut FRC, op: &String, inner: &Expr, moving: Int) -> Int ! alloc
-    if op.eq("ref") + op.eq("refmut") > 0
-        fr_ex(c, inner, 0)
-    else
-        fr_ex(c, inner, moving)
+# The field paths handed on (`sm`) and the locals with a struct field handed on whole (`sv`),
+# from the places `check_borrows` published as moved in part (`field_reads` in src/ir.rs).
+fn fr_published(c: &mut FRC, places: &List[String]) -> Int ! alloc
+    i = 0
+    while i < places.len()
+        fr_note_place(c, &places.get(i))
+        i = i + 1
+    0
 
-fn fr_field(c: &mut FRC, e: &Expr, base: &Expr, moving: Int) -> Int ! alloc
-    _n = fr_note(c, e, moving)
-    fr_innermost_ex(c, base)
+fn fr_note_place(c: &mut FRC, place: &String) -> Int ! alloc
+    parts = List.new[String]()
+    start = 0
+    k = 0
+    while k <= place.len()
+        if k == place.len() || place.slice(k, k + 1).eq(".") == 1
+            parts.push(place.slice(start, k))
+            start = k + 1
+        k = k + 1
+    root = parts.get(0).dup()
+    fl = List.new[String]()
+    k = 1
+    while k < parts.len()
+        fl.push(parts.get(k).dup())
+        k = k + 1
+    si = tt_struct_find(&c.structs, &trim_spaces(ty_deref(&c.type_of(&root))))
+    if si < 0
+        0
+    else
+        fr_walk_fields(c, &list_get(&c.structs, si), &root, &fl, 0, fl.len(), 1)
 
 # The innermost base of a field chain: a local is only read; anything else is visited.
 fn fr_innermost_ex(c: &mut FRC, e: &Expr) -> Int ! alloc
     match e
         XField(b, field) => fr_innermost_ex(c, &b)
         XIdent(name) => 0
-        _ => fr_ex(c, e, 0)
+        _ => fr_ex(c, e)
 
 fn fr_pair(c: &mut FRC, l: &Expr, r: &Expr) -> Int ! alloc
-    _a = fr_ex(c, l, 0)
-    fr_ex(c, r, 0)
+    _a = fr_ex(c, l)
+    fr_ex(c, r)
 
 fn fr_call(c: &mut FRC, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         _t = fr_call_taint_if_zero(c, name, args, i)
-        # `xs.push(v)`, `xs.set(i, v)` and `d.put(k, v)` take their receiver by `&mut`: the
-        # container stays with its owner.
-        keeps = if i == 0 && name.eq("list_push") + name.eq("list_set") + name.eq("dict_put") > 0
-            0
-        else
-            fr_keeps(c, name, i)
-        _a = fr_ex(c, &list_get(args, i), keeps)
+        _a = fr_ex(c, &list_get(args, i))
         fr_call(c, name, args, i + 1, n)
 
 fn fr_call_taint_if_zero(c: &mut FRC, name: &String, args: &List[Expr], i: Int) -> Int ! alloc
@@ -605,26 +608,8 @@ fn fr_call_container_taint(c: &mut FRC, name: &String, args: &List[Expr]) -> Int
         else
             fr_add(&mut c.ct, &(root + "\x1e" + path))
 
-# Whether argument i of the call to `name` may be kept (a `take` parameter, or a builtin that
-# does not only read it): the caller then cannot keep the struct's fields.
-fn fr_keeps(c: &mut FRC, name: &String, i: Int) -> Int ! alloc
-    ck = ("caller:" + name).dup()
-    params = map_get(c.md, ck.to_int())
-    if params != 0
-        if i < vec_len(params)
-            if vec_get(params, i) == 2
-                1
-            else
-                0
-        else
-            0
-    elsif dr_borrows(name) == 1
-        0
-    else
-        1
-
 fn fr_if(c: &mut FRC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
-    _a = fr_ex(c, cond, 0)
+    _a = fr_ex(c, cond)
     _b = fr_blk(c, then_b)
     _c = fr_elsifs(c, elsifs, 0, list_len(elsifs))
     fr_blk(c, else_b)
@@ -634,16 +619,16 @@ fn fr_elsifs(c: &mut FRC, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
         0
     else
         arm = list_get(elsifs, i)
-        _a = fr_ex(c, &arm.cond, 0)
+        _a = fr_ex(c, &arm.cond)
         _b = fr_blk(c, &arm.body)
         fr_elsifs(c, elsifs, i + 1, n)
 
 fn fr_while(c: &mut FRC, cond: &Expr, body: &TBlock) -> Int ! alloc
-    _a = fr_ex(c, cond, 0)
+    _a = fr_ex(c, cond)
     fr_blk(c, body)
 
 fn fr_match(c: &mut FRC, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
-    _a = fr_ex(c, scrut, 0)
+    _a = fr_ex(c, scrut)
     fr_arms(c, arms, 0, list_len(arms))
 
 fn fr_arms(c: &mut FRC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
@@ -654,12 +639,12 @@ fn fr_arms(c: &mut FRC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
         if arm.has_suite == 1
             _a = fr_blk(c, &arm.suite)
         else
-            _a = fr_ex(c, &arm.body, 1)
+            _a = fr_ex(c, &arm.body)
         fr_arms(c, arms, i + 1, n)
 
 fn fr_blk(c: &mut FRC, b: &TBlock) -> Int ! alloc
     _s = fr_stmts(c, &b.stmts, 0, list_len(&b.stmts))
-    fr_ex(c, &b.tail, 1)
+    fr_ex(c, &b.tail)
 
 fn fr_stmts(c: &mut FRC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -668,15 +653,15 @@ fn fr_stmts(c: &mut FRC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
         st = list_get(stmts, i)
         k = st.kind
         if k == 0
-            _a = fr_ex(c, &st.expr, 0)
+            _a = fr_ex(c, &st.expr)
         elsif k == 1
             _al = c.alias(&st.name, &st.expr)
-            _a = fr_ex(c, &st.expr, 1)
+            _a = fr_ex(c, &st.expr)
         elsif k == 2
-            _a = fr_ex(c, &st.expr, 1)
+            _a = fr_ex(c, &st.expr)
         else
-            _a = fr_ex(c, &st.target, 0)
-            _b = fr_ex(c, &st.expr, 1)
+            _a = fr_ex(c, &st.target)
+            _b = fr_ex(c, &st.expr)
         fr_stmts(c, stmts, i + 1, n)
 
 # What the glue may release of the local `nm` (bit 0 nested structs, bit 1 containers).

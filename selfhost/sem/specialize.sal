@@ -396,7 +396,7 @@ fn sp_params_go(ps: &List[TParam], i: Int, tps: &List[String], vals: &List[Strin
 fn sp_block(b: &TBlock, tps: &List[String], vals: &List[String], at: Int, from: &String, dst: &String) -> TBlock ! alloc
     out = List.new[TStmt]()
     sp_stmts(&b.stmts, 0, tps, vals, at, from, dst, &mut out)
-    TBlock(out, sp_expr(&b.tail, tps, vals, at, from, dst))
+    TBlock(out, sp_expr(&b.tail, tps, vals, at, from, dst), b.id)
 
 fn sp_stmts(xs: &List[TStmt], i: Int, tps: &List[String], vals: &List[String], at: Int, from: &String, dst: &String, out: &mut List[TStmt]) -> Int ! alloc
     if i >= xs.len()

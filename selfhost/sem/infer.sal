@@ -3239,7 +3239,7 @@ fn infer_protocol_stubs(c: &mut IC, p: &TProtocol, i: Int) -> Int ! alloc
             name = "__protocol_static_" + p.name + "__" + pm.name
             params = List.new[TParam]()
             provided_params(&pm.params, 0, &mut params)
-            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", "", ""))
+            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone, 0), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", "", ""))
             c.sigs.put(&name, &c.fns.len().to_str())
         infer_protocol_stubs(c, p, i + 1)
 

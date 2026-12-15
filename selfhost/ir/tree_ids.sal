@@ -1,0 +1,134 @@
+# Identity of the tree after the move desugaring (subplan 13): each statement and each block of a
+# fn gets an id of its own, counted from 1 in preorder. The borrow checker publishes each move
+# under the id of the innermost statement or block (its tail) that makes it, and the struct tail
+# of the lowering reads the moves of a block by the ids inside it, as the bootstrap does with
+# spans (`published_moves_within` in src/borrowck.rs). The passes after this one keep the ids of
+# what they copy: a statement or block a pass creates carries 0.
+import "../ast/tast.sal"
+
+# A copy of `b` with fresh ids; `cx[0]` holds the last id given.
+fn ti_block(b: &TBlock, cx: &mut List[Int]) -> TBlock ! alloc
+    id = ti_next(cx)
+    out = List.new[TStmt]()
+    ti_stmts(&b.stmts, cx, &mut out)
+    TBlock(out, ti_expr(&b.tail, cx), id)
+
+fn ti_next(cx: &mut List[Int]) -> Int ! alloc
+    id = cx.get(0) + 1
+    cx.set(0, id)
+    id
+
+fn ti_stmts(xs: &List[TStmt], cx: &mut List[Int], out: &mut List[TStmt]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        s = xs.get(i)
+        id = ti_next(cx)
+        out.push(TStmt(s.kind, s.name.dup(), ti_expr(&s.expr, cx), s.ty.dup(), s.is_let, ti_expr(&s.target, cx), s.frozen, s.stack, id))
+        i = i + 1
+    0
+
+fn ti_list(xs: &List[Expr], cx: &mut List[Int]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        out.push(ti_expr(&xs.get(i), cx))
+        i = i + 1
+    out
+
+fn ti_expr(e: &Expr, cx: &mut List[Int]) -> Expr ! alloc
+    match e
+        XBin(op, l, r) => XBin(op.dup(), ti_expr(&l, cx), ti_expr(&r, cx))
+        XCall(name, args, targs, xp) => XCall(name.dup(), ti_list(&args, cx), targs.dup(), xp)
+        XTo(place, inner) => XTo(place.dup(), ti_expr(&inner, cx))
+        XOn(place, body, kern, idx) => XOn(place.dup(), ti_block(&body, cx), kern, idx)
+        XIf(cond, then_b, else_b, has_else, elsifs) => ti_if(&cond, &then_b, &else_b, has_else, &elsifs, cx)
+        XWhile(cond, body) => XWhile(ti_expr(&cond, cx), ti_block(&body, cx))
+        XField(base, field) => XField(ti_expr(&base, cx), field.dup())
+        XLambda(param, body) => XLambda(param.dup(), ti_expr(&body, cx))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), ti_block(&body, cx))
+        XUnary(op, inner) => XUnary(op.dup(), ti_expr(&inner, cx))
+        XMatch(scrut, arms) => XMatch(ti_expr(&scrut, cx), ti_arms(&arms, cx))
+        XBlock(body) => XBlock(ti_block(&body, cx))
+        XTry(inner) => XTry(ti_expr(&inner, cx))
+        _ => tc_expr(e)
+
+fn ti_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], cx: &mut List[Int]) -> Expr ! alloc
+    c = ti_expr(cond, cx)
+    tb = ti_block(then_b, cx)
+    out = List.new[TElsif]()
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        ac = ti_expr(&a.cond, cx)
+        out.push(TElsif(ac, ti_block(&a.body, cx)))
+        i = i + 1
+    XIf(c, tb, ti_block(else_b, cx), has_else, out)
+
+fn ti_arms(xs: &List[TArm], cx: &mut List[Int]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        body = ti_expr(&a.body, cx)
+        out.push(TArm(tc_pat(&a.pat), body, ti_block(&a.suite, cx), a.has_suite))
+        i = i + 1
+    out
+
+# The ids of the statements and blocks inside `b`, `b`'s own included: the uses a scope of the
+# struct tail spans.
+fn ti_ids_of(b: &TBlock, out: &mut List[Int]) -> Int ! alloc
+    out.push(b.id)
+    i = 0
+    while i < b.stmts.len()
+        s = b.stmts.get(i)
+        out.push(s.id)
+        ti_ids_expr(&s.expr, out)
+        ti_ids_expr(&s.target, out)
+        i = i + 1
+    ti_ids_expr(&b.tail, out)
+
+fn ti_ids_list(xs: &List[Expr], out: &mut List[Int]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        ti_ids_expr(&xs.get(i), out)
+        i = i + 1
+    0
+
+fn ti_ids_expr(e: &Expr, out: &mut List[Int]) -> Int ! alloc
+    match e
+        XBin(op, l, r) => ti_ids_expr(&l, out) + ti_ids_expr(&r, out)
+        XCall(name, args, targs, xp) => ti_ids_list(&args, out)
+        XTo(place, inner) => ti_ids_expr(&inner, out)
+        XOn(place, body, kern, idx) => ti_ids_of(&body, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => ti_ids_if(&cond, &then_b, &else_b, &elsifs, out)
+        XWhile(cond, body) => ti_ids_expr(&cond, out) + ti_ids_of(&body, out)
+        XField(base, field) => ti_ids_expr(&base, out)
+        XLambda(param, body) => ti_ids_expr(&body, out)
+        XLambdaBlock(param, body) => ti_ids_of(&body, out)
+        XUnary(op, inner) => ti_ids_expr(&inner, out)
+        XMatch(scrut, arms) => ti_ids_expr(&scrut, out) + ti_ids_arms(&arms, out)
+        XBlock(body) => ti_ids_of(&body, out)
+        XTry(inner) => ti_ids_expr(&inner, out)
+        _ => 0
+
+fn ti_ids_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: &mut List[Int]) -> Int ! alloc
+    ti_ids_expr(cond, out)
+    ti_ids_of(then_b, out)
+    ti_ids_of(else_b, out)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        ti_ids_expr(&a.cond, out)
+        ti_ids_of(&a.body, out)
+        i = i + 1
+    0
+
+fn ti_ids_arms(xs: &List[TArm], out: &mut List[Int]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        ti_ids_expr(&a.body, out)
+        if a.has_suite == 1
+            ti_ids_of(&a.suite, out)
+        i = i + 1
+    0

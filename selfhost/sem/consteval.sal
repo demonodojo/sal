@@ -441,7 +441,7 @@ fn ce_bound_go(bound: &List[String], name: &String, i: Int, n: Int) -> Int ! all
 fn ce_fold_block(b: &TBlock, vals: &List[CVal], bound: &mut List[String]) -> TBlock ! alloc
     out = List.new[TStmt]()
     ce_fold_stmts(&b.stmts, 0, b.stmts.len(), vals, bound, &mut out)
-    TBlock(out, ce_fold_expr(&b.tail, vals, bound))
+    TBlock(out, ce_fold_expr(&b.tail, vals, bound), b.id)
 
 fn ce_fold_stmts(xs: &List[TStmt], i: Int, n: Int, vals: &List[CVal], bound: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
     if i >= n

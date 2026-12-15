@@ -31,7 +31,7 @@ fn lp_fail(errs: &mut List[String], cx: &mut List[Int], msg: &String) -> Int ! a
         0
 
 fn lp_empty() -> TBlock ! alloc
-    TBlock(List.new[TStmt](), XNone)
+    TBlock(List.new[TStmt](), XNone, 0)
 
 fn lp_none(e: &Expr) -> Int ! alloc
     match e
@@ -56,7 +56,7 @@ fn lp_unit(b: TBlock) -> TBlock ! alloc
         b
     else
         b.stmts.push(lp_expr_stmt(b.tail))
-        TBlock(b.stmts, XNone)
+        TBlock(b.stmts, XNone, b.id)
 
 fn lp_is_while(e: &Expr) -> Int ! alloc
     match e
@@ -75,11 +75,11 @@ fn lp_block(b: &TBlock, flag: &String, cx: &mut List[Int], errs: &mut List[Strin
     br = lp_stmts(&b.stmts, 0, b.stmts.len(), flag, cx, errs, &mut out, &mut hold)
     if br == 1
         _s = cx.set(1, 1)
-        TBlock(out, hold.pop())
+        TBlock(out, hold.pop(), b.id)
     else
         tail = lp_tail(hold.pop(), &mut out, cx, errs)
         _s = cx.set(1, 0)
-        TBlock(out, tail)
+        TBlock(out, tail, b.id)
 
 # The tail of a block: a `while` there may need its flag declared before it. The same box comes back.
 fn lp_tail(e: Expr, out: &mut List[TStmt], cx: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
@@ -116,7 +116,7 @@ fn lp_guard(stmts: &List[TStmt], i: Int, n: Int, flag: &String, cx: &mut List[In
     rest = List.new[TStmt]()
     lp_share_stmts(stmts, i, n, &mut rest)
     lp_move_tail(&mut rest, hold)
-    tb = TBlock(rest, XNone)
+    tb = TBlock(rest, XNone, 0)
     rb = lp_block(&tb, flag, cx, errs)
     _p = out.push(lp_if_stmt(lp_flag_clear(flag), rb, lp_empty(), 0))
     1
@@ -193,8 +193,8 @@ fn lp_while_go(e: &Expr, cond: &Expr, body: &TBlock, out: &mut List[TStmt], cx: 
     b2 = lp_block(&tb, &f, cx, errs)
     if cx.get(1) == 1
         out.push(TStmt(1, f.dup(), XInt(0), "", 1, XNone, 0, 0, 0))
-        stop = TBlock(lp_one(lp_set_flag(&f, 1)), XNone)
-        guarded = TBlock(lp_one(lp_if_stmt(tc_expr(cond), b2, stop, 1)), XNone)
+        stop = TBlock(lp_one(lp_set_flag(&f, 1)), XNone, 0)
+        guarded = TBlock(lp_one(lp_if_stmt(tc_expr(cond), b2, stop, 1)), XNone, 0)
         enum_set(e, 0, lp_flag_clear(&f))
         _b = enum_set(e, 1, guarded)
         0

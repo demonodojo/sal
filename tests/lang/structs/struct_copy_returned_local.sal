@@ -1,0 +1,25 @@
+# exit: 27
+# A `Copy` struct local handed out as the value of its scope, by a `return` or by the tail of a
+# branch: the copy leaves with the value, and the local is not released before it does.
+struct V
+    a: Int
+    b: Int
+
+fn early(n: Int) -> V
+    v = V(n, 2)
+    if n > 0
+        return v
+    V(0, 0)
+
+fn branch(n: Int) -> V
+    if n > 0
+        w = V(n, 3)
+        w
+    else
+        V(0, 0)
+
+fn main() -> Int
+    x = early(5)
+    y = branch(7)
+    z = early(0)
+    x.a + x.b + y.a + y.b + z.a + z.b + 10

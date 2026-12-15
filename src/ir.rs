@@ -3027,8 +3027,8 @@ fn container_field_path(e: &Expr) -> Option<(String, String)> {
 }
 
 /// The locals of the scope `f.body` that it moves whole, as `check_borrows` published them for a
-/// use inside the block (SPEC «Memoria»), and those `insert_drops` releases itself: the struct
-/// tail leaves both alone.
+/// use inside the block (SPEC «Memoria»), those `insert_drops` releases itself, and those the
+/// scope hands out as its value: the struct tail leaves them all alone.
 fn moved_in_scope(f: &FnDef) -> HashSet<String> {
     let span = f.body.span;
     let mut moved: HashSet<String> = crate::borrowck::published_moves_within(&f.name, span.start, span.end)
@@ -3036,7 +3036,25 @@ fn moved_in_scope(f: &FnDef) -> HashSet<String> {
         .filter(|p| !p.contains('.'))
         .collect();
     moved.extend(crate::drops::released_locals(&f.name));
+    moved.extend(scope_value_locals(&f.body));
     moved
+}
+
+/// The locals a scope hands out as its value: its tail, or a `return`, naming one. A `Copy`
+/// struct publishes no move, but its box leaves the scope with the value: releasing it there
+/// would hand out a freed box.
+fn scope_value_locals(b: &Block) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Some(Expr::Ident { name, .. }) = b.tail.as_deref() {
+        out.insert(name.clone());
+    }
+    let mut body = b.clone();
+    crate::specialize::walk_block(&mut body, &mut |_| {}, &mut |st| {
+        if let Stmt::Return { value: Some(Expr::Ident { name, .. }), .. } = st {
+            out.insert(name.clone());
+        }
+    });
+    out
 }
 
 fn merge_if_carries(

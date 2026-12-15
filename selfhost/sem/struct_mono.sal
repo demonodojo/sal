@@ -194,7 +194,7 @@ method StructMono.rw_consts(&mut self, xs: &List[TConst], i: Int, out: &mut List
 method StructMono.rw_block(&mut self, b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
     self.rw_stmts(&b.stmts, 0, &mut out)
-    TBlock(out, self.rw_expr(&b.tail))
+    TBlock(out, self.rw_expr(&b.tail), b.id)
 
 method StructMono.rw_stmts(&mut self, xs: &List[TStmt], i: Int, out: &mut List[TStmt]) -> Int ! alloc
     if i >= xs.len()

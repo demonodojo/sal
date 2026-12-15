@@ -8,6 +8,7 @@ import ir
 import tensorops
 import drops
 import "../sem/ownership.sal"
+import "../sem/borrowck.sal"
 import "../sem/protocols.sal"
 import stradd
 import fused
@@ -177,9 +178,9 @@ fn fu_alias(e: &Expr) -> Expr ! alloc
 fn short_circuit(op: &String, left: &Expr, right: &Expr) -> Expr ! alloc
     truth = XBin("ne", fu_alias(right), XInt(0))
     if str_eq(op, "and") == 1
-        XIf(fu_alias(left), TBlock(List.new[TStmt](), truth), TBlock(List.new[TStmt](), XBool(0)), 1, List.new[TElsif]())
+        XIf(fu_alias(left), TBlock(List.new[TStmt](), truth, 0), TBlock(List.new[TStmt](), XBool(0), 0), 1, List.new[TElsif]())
     else
-        XIf(fu_alias(left), TBlock(List.new[TStmt](), XBool(1)), TBlock(List.new[TStmt](), truth), 1, List.new[TElsif]())
+        XIf(fu_alias(left), TBlock(List.new[TStmt](), XBool(1), 0), TBlock(List.new[TStmt](), truth, 0), 1, List.new[TElsif]())
 
 fn lower_binary(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> Int ! alloc
     if str_eq(op, "and") + str_eq(op, "or") > 0
@@ -925,10 +926,10 @@ fn try_rel_block(e: &Expr) -> TBlock ! alloc
             if name.eq("__try_rel") == 1
                 match args.get(1)
                     XBlock(b) => tc_block(&b)
-                    _ => TBlock(List.new[TStmt](), XNone)
+                    _ => TBlock(List.new[TStmt](), XNone, 0)
             else
-                TBlock(List.new[TStmt](), XNone)
-        _ => TBlock(List.new[TStmt](), XNone)
+                TBlock(List.new[TStmt](), XNone, 0)
+        _ => TBlock(List.new[TStmt](), XNone, 0)
 
 fn try_of_call(e: &Expr) -> Int
     match e
@@ -2129,7 +2130,7 @@ fn return_drops_scope(cx: &mut Cx, b: &TBlock, rs: &List[TStmt], lo: Int, hi: In
     stmts = List.new[TStmt]()
     stmts_copy_into(&b.stmts, 0, b.stmts.len(), &mut stmts)
     stmts_copy_into(rs, 0, rs.len(), &mut stmts)
-    synth = TBlock(stmts, tc_expr(&b.tail))
+    synth = TBlock(stmts, tc_expr(&b.tail), b.id)
     scope_struct_drops(cx, &synth, lo, hi, outer)
 
 fn stmts_copy_into(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> Int ! alloc
@@ -2151,10 +2152,10 @@ fn scope_struct_drops(cx: &mut Cx, b: &TBlock, lo: Int, hi: Int, outer: Int) -> 
     if vec_len(names) == 0
         0
     else
-        moved = vec_new()
-        mv_block(b, moved, cx.md)
+        moved = moved_in_scope(cx, &cx.fn_self.get(0).name, b)
         fr = fr_new(&cx.env, &cx.enums, cx.md, &no_params, cx.fsum)
         fr_blk(&mut fr, b)
+        fr_published(&mut fr, &published_places_in(cx.pub, &cx.fn_self.get(0).name, b))
         drop_locals(cx, &fr, names, moved, 0, vec_len(names))
 
 # The candidates that are struct bindings of the scope (`vs`, by their bound value) and, when
@@ -2251,10 +2252,10 @@ fn reassign_in_scope(cx: &mut Cx, b: &TBlock, params: &List[TParam], modes: Int,
     elsif tt_struct_find(&cx.env.structs, &trim_spaces(ty_deref(&tenv_type(&cx.env, &sname)))) < 0
         0
     else
-        moved = vec_new()
-        mv_block(b, moved, cx.md)
+        moved = moved_in_scope(cx, &cx.fn_self.get(0).name, b)
         fr = fr_new(&cx.env, &cx.enums, cx.md, frps, cx.fsum)
         fr_blk(&mut fr, b)
+        fr_published(&mut fr, &published_places_in(cx.pub, &cx.fn_self.get(0).name, b))
         names = vec_new()
         vec_push(names, name)
         drop_locals(cx, &fr, names, moved, 0, 1)
@@ -3687,8 +3688,10 @@ fn lower_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
             lower_stmts(cx, stmts, i + 1, n)
 
 # ---- struct drops ----
-# ---- moved bindings: bare identifiers that escape (bound, returned, tail, or passed to a
-# user fn parameter that takes ownership) ----
+# ---- escapes: bare identifiers bound, returned, in a tail, or passed to a user fn parameter
+# that takes ownership. The struct tail reads the moves `check_borrows` publishes
+# (`moved_in_scope`); this sweep only covers the statements the drops pass creates after the
+# numbering (`mv_created_block`), as `released_locals` in src/drops.rs. ----
 fn mv_add(names: Int, e: &Expr) -> Int ! alloc
     match e
         XIdent(name) => assigned_add(names, str_own(&name))
@@ -3927,12 +3930,12 @@ fn params_inferred_go(ps: &List[TParam], ms: Int, i: Int, n: Int, out: &mut List
         params_inferred_go(ps, ms, i + 1, n, out)
 
 fn emit_struct_drops(cx: &mut Cx, f: &TFn, body: &TBlock, md: Int) -> Int ! alloc
-    moved = vec_new()
-    mv_block(body, moved, md)
+    moved = moved_in_scope(cx, &f.name, body)
     name = f.name.dup()
     ps = params_inferred(md, f)
     fr = fr_new(&cx.env, &cx.enums, md, &ps, cx.fsum)
     fr_blk(&mut fr, body)
+    fr_published(&mut fr, &published_places_in(cx.pub, &f.name, body))
     all = drop_candidates(cx, &f.params, fn_modes_of(md, &name), 0, tenv_len(&cx.env), vec_new())
     vs = vs_bindings(cx, &f.params, body)
     names = scope_owned_names(cx, body, &vs, all, 0, vec_len(all), 0, vec_new())
@@ -3959,6 +3962,8 @@ fn lower_fn(f: &TFn, fm: &HT, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, pr
     cx = cx_new(fm, env, enums, prog_fns, prog_protocols)
     cx.md = vec_get(denv, 1)
     cx.fsum = vec_get(denv, 4)
+    if vec_len(denv) > 5
+        cx.pub = vec_get(denv, 5)
     cx.nparams = f.params.len()
     cx.fn_self.push(f.clone())
     if block_has_return(&f.body) == 1
@@ -4162,6 +4167,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
     stradd_fns(&tp.fns, env_tpl, &sa_enums, 0, tp.fns.len())
     denv = drop_env_t(tp, &env_tpl.structs, em, seen)
+    drop_env_publish(denv, tp, &env_tpl.structs, em, seen)
     n_fns = (&tp.fns).len()
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
@@ -4632,7 +4638,11 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, took)
     vec_push(denv, fr_summary(seen))
     denv
-    denv
+
+# Slot 5 of the drop facts: the moves `check_borrows` publishes for each fn of `tp`, over the
+# desugared bodies with their ids (`bk_publish`). The struct tail reads them per scope.
+fn drop_env_publish(denv: Int, tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
+    vec_push(denv, bk_publish(tp, structs, enums, seen))
 
 fn modes_fill_t(m: Int, table: &HT, fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -5248,3 +5258,183 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
             irf = lower_fn(&f, fm, env_tpl, em, denv, prog_fns, prog_protocols)
             _p = out.push(irf)
         lower_fns(fns, fm, env_tpl, em, denv, prog_fns, prog_protocols, i + 1, n, out)
+
+# The locals the scope `b` hands on, which its struct tail does not release
+# (`moved_in_scope` in src/ir.rs): those `check_borrows` published as moved whole inside `b`,
+# those the drops pass releases or binds itself (`mv_created_block`), and those `b` hands out as
+# its value (`scope_value_locals`).
+fn moved_in_scope(cx: &Cx, fname: &String, b: &TBlock) -> Int ! alloc
+    moved = published_moved_in(cx.pub, fname, b)
+    mv_created_block(b, moved, cx.md)
+    scope_value_locals(b, moved)
+    moved
+
+# The locals a scope hands out as its value: its tail, or a `return`, naming one. A `Copy`
+# struct publishes no move, but its box leaves the scope with the value: releasing it there
+# would hand out a freed box.
+fn scope_value_locals(b: &TBlock, out: Int) -> Int ! alloc
+    mv_add(out, &b.tail)
+    sv_returns_block(b, out)
+
+fn sv_returns_block(b: &TBlock, out: Int) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 2
+            mv_add(out, &st.expr)
+        sv_returns_expr(&st.expr, out)
+        i = i + 1
+    sv_returns_expr(&b.tail, out)
+
+fn sv_returns_expr(e: &Expr, out: Int) -> Int ! alloc
+    match e
+        XOn(place, body, kern, idx) => sv_returns_block(&body, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => sv_returns_if(&then_b, &else_b, &elsifs, out)
+        XWhile(cond, body) => sv_returns_block(&body, out)
+        XMatch(scrut, arms) => sv_returns_arms(&arms, out)
+        XBlock(body) => sv_returns_block(&body, out)
+        _ => 0
+
+fn sv_returns_if(then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: Int) -> Int ! alloc
+    sv_returns_block(then_b, out)
+    sv_returns_block(else_b, out)
+    i = 0
+    while i < elsifs.len()
+        sv_returns_block(&elsifs.get(i).body, out)
+        i = i + 1
+    0
+
+fn sv_returns_arms(xs: &List[TArm], out: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            sv_returns_block(&a.suite, out)
+        i = i + 1
+    0
+
+# The locals moved whole (a place without a dot) by a use inside `b`, as `check_borrows`
+# published them for `fname` (`published_moves_within` in src/borrowck.rs).
+fn published_moved_in(pubs: Int, fname: &String, b: &TBlock) -> Int ! alloc
+    out = vec_new()
+    v = published_of(pubs, fname)
+    if v != 0
+        ids = List.new[Int]()
+        ti_ids_of(b, &mut ids)
+        i = 0
+        while i < vec_len(v)
+            place = str_from_int(vec_get(v, i))
+            if place.contains(".") == 0 && pm_has_id(&ids, vec_get(v, i + 1)) == 1
+                assigned_add(out, vec_get(v, i))
+            i = i + 2
+    out
+
+# The places moved in part (with a dot: `p.name`, `w.p.xs`) by a use inside `b`.
+fn published_places_in(pubs: Int, fname: &String, b: &TBlock) -> List[String] ! alloc
+    out = List.new[String]()
+    v = published_of(pubs, fname)
+    if v != 0
+        ids = List.new[Int]()
+        ti_ids_of(b, &mut ids)
+        i = 0
+        while i < vec_len(v)
+            place = str_from_int(vec_get(v, i))
+            if place.contains(".") && pm_has_id(&ids, vec_get(v, i + 1)) == 1
+                out.push(place.dup())
+            i = i + 2
+    out
+
+fn published_of(pubs: Int, fname: &String) -> Int ! alloc
+    if pubs == 0
+        0
+    else
+        map_get_str(pubs, fname)
+
+fn pm_has_id(ids: &List[Int], id: Int) -> Int ! alloc
+    i = 0
+    while i < ids.len()
+        if ids.get(i) == id
+            return 1
+        i = i + 1
+    0
+
+# What the passes after the numbering hand on themselves (`released_locals` in src/drops.rs):
+# the escapes the sweep sees in the statements they create (id 0, `tree_ids.sal`), and in the
+# tail of a block they create.
+fn mv_created_block(b: &TBlock, names: Int, md: Int) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.id == 0
+            one = List.new[TStmt]()
+            one.push(tc_stmt(&st))
+            mv_stmts(&one, 0, 1, names, md)
+        else
+            mv_created_expr(&st.expr, names, md)
+            mv_created_expr(&st.target, names, md)
+        i = i + 1
+    if b.id == 0 || mv_created_binds(b, &b.tail) == 1
+        mv_add(names, &b.tail)
+        mv_expr(&b.tail, names, md)
+    else
+        mv_created_expr(&b.tail, names, md)
+
+# The tail of `b` names a local that a statement of a pass binds (`__ret1 = …` … `__ret1`).
+fn mv_created_binds(b: &TBlock, tail: &Expr) -> Int ! alloc
+    match tail
+        XIdent(name) => mv_created_binds_name(&b.stmts, &name)
+        _ => 0
+
+fn mv_created_binds_name(xs: &List[TStmt], name: &String) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        st = xs.get(i)
+        if st.id == 0 && st.kind == 1 && st.name.eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
+fn mv_created_list(xs: &List[Expr], names: Int, md: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        mv_created_expr(&xs.get(i), names, md)
+        i = i + 1
+    0
+
+fn mv_created_expr(e: &Expr, names: Int, md: Int) -> Int ! alloc
+    match e
+        XBin(op, l, r) => mv_created_expr(&l, names, md) + mv_created_expr(&r, names, md)
+        XCall(name, args, targs, xp) => mv_created_list(&args, names, md)
+        XTo(place, inner) => mv_created_expr(&inner, names, md)
+        XOn(place, body, kern, idx) => mv_created_block(&body, names, md)
+        XIf(cond, then_b, else_b, has_else, elsifs) => mv_created_if(&cond, &then_b, &else_b, &elsifs, names, md)
+        XWhile(cond, body) => mv_created_expr(&cond, names, md) + mv_created_block(&body, names, md)
+        XField(base, field) => mv_created_expr(&base, names, md)
+        XUnary(op, inner) => mv_created_expr(&inner, names, md)
+        XMatch(scrut, arms) => mv_created_expr(&scrut, names, md) + mv_created_arms(&arms, names, md)
+        XBlock(body) => mv_created_block(&body, names, md)
+        XTry(inner) => mv_created_expr(&inner, names, md)
+        _ => 0
+
+fn mv_created_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], names: Int, md: Int) -> Int ! alloc
+    mv_created_expr(cond, names, md)
+    mv_created_block(then_b, names, md)
+    mv_created_block(else_b, names, md)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        mv_created_expr(&a.cond, names, md)
+        mv_created_block(&a.body, names, md)
+        i = i + 1
+    0
+
+fn mv_created_arms(xs: &List[TArm], names: Int, md: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            mv_created_block(&a.suite, names, md)
+        else
+            mv_created_expr(&a.body, names, md)
+        i = i + 1
+    0

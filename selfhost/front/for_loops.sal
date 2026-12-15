@@ -80,7 +80,7 @@ fn fl_block(b: &TBlock, cx: &mut List[Int], errs: &mut List[String]) -> TBlock !
         else
             out.push(TStmt(st.kind, st.name.dup(), fl_expr(&st.expr, cx, errs), st.ty.dup(), st.is_let, fl_expr(&st.target, cx, errs), st.frozen, st.stack, st.id))
         i = i + 1
-    TBlock(out, fl_expr(&b.tail, cx, errs))
+    TBlock(out, fl_expr(&b.tail, cx, errs), b.id)
 
 fn fl_exprs(xs: &List[Expr], cx: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()
@@ -171,15 +171,15 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
         i = i + 1
     if fl_is_none(&body.tail) == 0
         stmts.push(fl_stmt(0, &"", tc_expr(&body.tail), &"", 0, fl_id(cx)))
-    pre.push(fl_stmt(0, &"", XWhile(cond, TBlock(stmts, XNone)), &"", 0, fl_id(cx)))
-    out.push(fl_stmt(0, &"", XIf(XBool(1), TBlock(pre, XNone), TBlock(List.new[TStmt](), XNone), 0, List.new[TElsif]()), &"", 0, fl_id(cx)))
+    pre.push(fl_stmt(0, &"", XWhile(cond, TBlock(stmts, XNone, 0)), &"", 0, fl_id(cx)))
+    out.push(fl_stmt(0, &"", XIf(XBool(1), TBlock(pre, XNone, 0), TBlock(List.new[TStmt](), XNone, 0), 0, List.new[TElsif]()), &"", 0, fl_id(cx)))
     0
 
 # The body of the `for` (an `XBlock` in `expr`), with its own loops rewritten.
 fn fl_body(e: &Expr, cx: &mut List[Int], errs: &mut List[String]) -> TBlock ! alloc
     match e
         XBlock(b) => fl_block(&b, cx, errs)
-        _ => TBlock(List.new[TStmt](), XNone)
+        _ => TBlock(List.new[TStmt](), XNone, 0)
 
 # A statement the pass creates: kind 0 an expression, kind 1 a `let` (`is_let` 1) or an
 # assignment.
@@ -356,7 +356,7 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
         else
             out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
         i = i + 1
-    TBlock(out, fl_bv_expr(&b.tail, owned, &sub))
+    TBlock(out, fl_bv_expr(&b.tail, owned, &sub), b.id)
 
 fn fl_bv_exprs(xs: &List[Expr], owned: &List[String], sub: &List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()
@@ -401,7 +401,7 @@ fn fl_rename_block(b: &TBlock, sub: &List[String]) -> TBlock ! alloc
         st = b.stmts.get(i)
         out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, &List.new[String](), sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, &List.new[String](), sub), st.frozen, st.stack, st.id))
         i = i + 1
-    TBlock(out, fl_bv_expr(&b.tail, &List.new[String](), sub))
+    TBlock(out, fl_bv_expr(&b.tail, &List.new[String](), sub), b.id)
 
 fn fl_bv_elsifs(xs: &List[TElsif], owned: &List[String], sub: &List[String]) -> List[TElsif] ! alloc
     out = List.new[TElsif]()

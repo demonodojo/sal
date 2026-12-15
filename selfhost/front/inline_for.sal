@@ -68,7 +68,7 @@ fn if_block(b: &TBlock, vs: &List[String], structs: &List[TStruct], cx: &mut Lis
         else
             out.push(TStmt(st.kind, st.name.dup(), if_expr(&st.expr, vs, structs, cx, errs), st.ty.dup(), st.is_let, if_expr(&st.target, vs, structs, cx, errs), st.frozen, st.stack, st.id))
         i = i + 1
-    TBlock(out, if_expr(&b.tail, vs, structs, cx, errs))
+    TBlock(out, if_expr(&b.tail, vs, structs, cx, errs), b.id)
 
 # One `XBlock` statement per field of the struct named in `st.ty`.
 fn if_unroll(st: &TStmt, vs: &List[String], structs: &List[TStruct], cx: &mut List[Int], errs: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
@@ -95,7 +95,7 @@ fn if_unroll(st: &TStmt, vs: &List[String], structs: &List[TStruct], cx: &mut Li
         inner.push(if_ty_text(&fd.ty))
         nb = if_block(&copy, &inner, structs, cx, errs)
         # `if true` around the copy: its locals are released at its end, as in any `if` branch.
-        out.push(TStmt(0, "", XIf(XBool(1), nb, TBlock(List.new[TStmt](), XNone), 0, List.new[TElsif]()), "", 0, XNone, 0, 0, 0))
+        out.push(TStmt(0, "", XIf(XBool(1), nb, TBlock(List.new[TStmt](), XNone, 0), 0, List.new[TElsif]()), "", 0, XNone, 0, 0, 0))
         i = i + 1
     0
 
@@ -131,7 +131,7 @@ fn if_loose_in(e: &Expr) -> Int ! alloc
 fn if_body(e: &Expr) -> TBlock ! alloc
     match e
         XBlock(b) => tc_block(&b)
-        _ => TBlock(List.new[TStmt](), XNone)
+        _ => TBlock(List.new[TStmt](), XNone, 0)
 
 fn if_struct(structs: &List[TStruct], name: &String) -> Int ! alloc
     found = 0 - 1
@@ -269,7 +269,7 @@ fn if_shift_block(b: &TBlock, dxp: Int, did: Int) -> TBlock ! alloc
             st.id
         out.push(TStmt(st.kind, st.name.dup(), if_shift(&st.expr, dxp, did), st.ty.dup(), st.is_let, if_shift(&st.target, dxp, did), st.frozen, st.stack, id))
         i = i + 1
-    TBlock(out, if_shift(&b.tail, dxp, did))
+    TBlock(out, if_shift(&b.tail, dxp, did), b.id)
 
 fn if_shift_list(xs: &List[Expr], dxp: Int, did: Int) -> List[Expr] ! alloc
     out = List.new[Expr]()

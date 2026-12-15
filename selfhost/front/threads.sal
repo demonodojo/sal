@@ -287,7 +287,7 @@ fn pl_block(b: &TBlock, cx: &mut List[Int], errs: &mut List[String]) -> TBlock !
             out.push(TStmt(st.kind, st.name.dup(), pl_expr(&st.expr, cx, errs), st.ty.dup(), st.is_let, pl_expr(&st.target, cx, errs), st.frozen, st.stack, st.id))
             0
         i = i + 1
-    TBlock(out, pl_expr(&b.tail, cx, errs))
+    TBlock(out, pl_expr(&b.tail, cx, errs), b.id)
 
 fn pl_list(xs: &List[Expr], cx: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()

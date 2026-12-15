@@ -11,6 +11,7 @@ import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../ast/tshape.sal"
 import "../sem/infer.sal"
+import tree_ids
 
 # Name to number; a missing name reads 0.
 struct NM
@@ -3712,7 +3713,7 @@ fn dr_candidate_go2(c: &DC, name: &String, kind: Int) -> Int ! alloc
         kind
 
 fn dr_empty_block() -> TBlock ! alloc
-    TBlock(list_new[TStmt](), XNone)
+    TBlock(list_new[TStmt](), XNone, 0)
 
 fn dr_plain(e: Expr) -> TStmt ! alloc
     TStmt(0, "", e, "", 0, XNone, 0, 0, 0)
@@ -3777,14 +3778,14 @@ fn dr_release_stmt(c: &DC, name: &String) -> TStmt ! alloc
                 0
         else
             0
-        dr_plain(XIf(cond, TBlock(stmts, XNone), else_b, has_else, list_new[TElsif]()))
+        dr_plain(XIf(cond, TBlock(stmts, XNone, 0), else_b, has_else, list_new[TElsif]()))
 
 fn dr_box_shell_else(name: &String) -> TBlock ! alloc
     stmts = list_new[TStmt]()
     args = list_new[Expr]()
     _a = list_push(&mut args, XIdent(strdup(name)))
     _b = list_push(&mut stmts, dr_plain(XCall("struct_free_box", args, "", 0)))
-    TBlock(stmts, XNone)
+    TBlock(stmts, XNone, 0)
 
 fn dr_flag_init(name: &String) -> TStmt ! alloc
     TStmt(1, "__live_" + name, XInt(1), "", 1, XNone, 0, 0, 0)
@@ -3903,7 +3904,7 @@ fn dr_is_block_expr(e: &Expr) -> Int ! alloc
 fn dr_xform_block_of(c: &mut DC, e: &Expr) -> TBlock ! alloc
     match e
         XBlock(b) => dr_xform_block(c, &mut b)
-        _ => TBlock(List.new[TStmt](), XNone)
+        _ => TBlock(List.new[TStmt](), XNone, 0)
 
 # A match arm that returns an outer local moves it only on that path. Clear its live flag in the
 # arm block so lower_match_chain carries the flag across the branches, as xform_expr in drops.rs.
@@ -3938,7 +3939,7 @@ fn dr_xform_branch_arms(c: &mut DC, arms: &mut List[TArm], i: Int, n: Int) -> In
             dr_clear_tail_moved_expr(c, &arm.body, &mut pre)
             nt = dr_xform_expr(c, &arm.body)
             if pre.len() > 0
-                arm.suite = TBlock(pre, nt)
+                arm.suite = TBlock(pre, nt, 0)
                 arm.has_suite = 1
             else
                 list_free(pre)
@@ -4005,12 +4006,12 @@ fn dr_pat_binds_name_go(args: &List[TPat], name: &String, i: Int, n: Int) -> Int
 fn dr_arm_clear_body(name: &String) -> Expr ! alloc
     stmts = List.new[TStmt]()
     stmts.push(dr_flag_clear(name))
-    XBlock(TBlock(stmts, XIdent(name.dup())))
+    XBlock(TBlock(stmts, XIdent(name.dup()), 0))
 
 fn dr_arm_clear_suite(name: &String, suite: &TBlock) -> TBlock ! alloc
     out = suite.stmts.clone()
     out.push(dr_flag_clear(name))
-    TBlock(out, suite.tail.clone())
+    TBlock(out, suite.tail.clone(), suite.id)
 
 fn dr_xform_if(c: &mut DC, e: &Expr, then_b: &mut TBlock, else_b: &mut TBlock, has_else: Int, elsifs: &mut List[TElsif]) -> Expr ! alloc
     dr_xform_logic_cond(c, e)
@@ -4098,7 +4099,7 @@ fn dr_wrap_try(e: &Expr, inner: &Expr, rel: &List[TStmt]) -> Int ! alloc
     tc_stmts(rel, 0, rel.len(), &mut body)
     args = List.new[Expr]()
     args.push(tc_expr(inner))
-    args.push(XBlock(TBlock(body, XNone)))
+    args.push(XBlock(TBlock(body, XNone, 0)))
     call = XCall("__try_rel".dup(), args, "".dup(), 0)
     enum_set(e, 0, call)
     0
@@ -4159,11 +4160,11 @@ fn dr_discard_elsifs(c: &DC, xs: &List[TElsif]) -> List[TElsif] ! alloc
 
 fn dr_discard_tail(c: &DC, b: &TBlock) -> TBlock ! alloc
     if dx_is_if(&b.tail) == 1
-        TBlock(dr_copy_stmts(&b.stmts), dr_discard_branch_tails(c, &b.tail))
+        TBlock(dr_copy_stmts(&b.stmts), dr_discard_branch_tails(c, &b.tail), b.id)
     elsif dr_discard_kind(c, &b.tail) != 0
         stmts = dr_copy_stmts(&b.stmts)
         stmts.push(TStmt(0, "", tc_expr(&b.tail), "", 0, XNone, 0, 0, dr_tail_key(&b.tail)))
-        TBlock(stmts, XNone)
+        TBlock(stmts, XNone, b.id)
     else
         tc_block(b)
 
@@ -4496,7 +4497,7 @@ fn dr_xform_block(c: &mut DC, b: &mut TBlock) -> TBlock ! alloc
         _t = dr_truncate(c, mark)
         tail = dr_xform_expr(c, &b.tail)
         _f = dr_free_stmts(&b.stmts)
-        TBlock(out, tail)
+        TBlock(out, tail, b.id)
     else
         trel = dr_try_rel(c, dr_tail_key(&b.tail))
         _m = dr_clear_tail_moved(c, b, &mut out)
@@ -4506,10 +4507,10 @@ fn dr_xform_block(c: &mut DC, b: &mut TBlock) -> TBlock ! alloc
         if list_len(&c.live) > mark
             t2 = dr_finish_block(c, &mut out, tail, mark)
             _t = dr_truncate(c, mark)
-            TBlock(out, t2)
+            TBlock(out, t2, b.id)
         else
             _t = dr_truncate(c, mark)
-            TBlock(out, tail)
+            TBlock(out, tail, b.id)
 
 # The first block of a fn releases its by-value `String`, `List`, `Dict`, tensor and enum
 # parameters at scope end unless it moved them; a parameter moved on some path sits behind its
@@ -5070,7 +5071,7 @@ fn dr_hoist_match_arms(h: &mut HC, arms: &mut List[TArm], i: Int, n: Int) -> Int
             pre = List.new[TStmt]()
             nt = dr_hoist_expr(h, &arm.body, &mut pre)
             if pre.len() > 0
-                arm.suite = TBlock(pre, nt)
+                arm.suite = TBlock(pre, nt, 0)
                 arm.has_suite = 1
             else
                 _l = list_free(pre)
@@ -5250,7 +5251,7 @@ fn dr_hoist_cond_operand(h: &mut HC, r: &Expr) -> Expr ! alloc
     pre = List.new[TStmt]()
     nr = dr_hoist_expr(h, r, &mut pre)
     if pre.len() > 0
-        XBlock(TBlock(pre, nr))
+        XBlock(TBlock(pre, nr, 0))
     else
         list_free(pre)
         nr
@@ -5318,7 +5319,7 @@ fn dr_hoist_block(h: &mut HC, b: &mut TBlock) -> TBlock ! alloc
     _a = dr_hoist_stmts(h, &mut b.stmts, 0, n_stmts, &mut out)
     tail = dr_hoist_expr(h, &b.tail, &mut out)
     _f = dr_free_stmts(&b.stmts)
-    TBlock(out, tail)
+    TBlock(out, tail, b.id)
 
 # `list_get` borrows. Copy the element only where it takes ownership (`desc_copy`).
 fn br_text(m: &NM, name: &String) -> String ! alloc
@@ -5636,7 +5637,7 @@ fn dr_claim_block(b: &mut TBlock, variants: Int, elems: &mut NM, borrows: &mut N
     _a = dr_claim_stmts(&mut b.stmts, 0, n_stmts, variants, elems, borrows, lists, sns, took, &mut out)
     tail = dr_claim_expr(&b.tail, variants, elems, borrows, lists, sns, took)
     _f = dr_free_stmts(&b.stmts)
-    TBlock(out, tail)
+    TBlock(out, tail, b.id)
 
 fn dr_claim_fn(f: &TFn, body: &mut TBlock, variants: Int, lists: &NM, took: Int) -> TBlock ! alloc
     elems = nm_new()
@@ -5667,7 +5668,9 @@ fn drops_desugar_body(f: &mut TFn, vm: Int) -> TBlock ! alloc
     h.k.push(0)
     hoisted = dr_hoist_block(&mut h, &mut f.body)
     dr_take_payloads(vm, &f.params, &hoisted)
-    hoisted
+    cx = List.new[Int]()
+    cx.push(0)
+    ti_block(&hoisted, &mut cx)
 
 # One body, already desugared (`drops_desugar_fns`), moved. Claim and xform reuse the nodes and
 # drop the previous list vector.
@@ -6610,10 +6613,10 @@ fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: Int, own: &mut NM) -
         while j < arm.suite.stmts.len()
             dr_share_stmt(&mut stmts, &arm.suite.stmts.get(j))
             j = j + 1
-        nb = TBlock(stmts, tc_expr(&arm.suite.tail))
+        nb = TBlock(stmts, tc_expr(&arm.suite.tail), arm.suite.id)
         arm.suite = nb
     else
-        nb = TBlock(stmts, tc_expr(&arm.body))
+        nb = TBlock(stmts, tc_expr(&arm.body), 0)
         arm.suite = nb
         arm.has_suite = 1
     0
