@@ -47,6 +47,7 @@ fn main() -> Int ! alloc
     float_ceil(x)
     float_sin(x)
     float_cos(x)
+    float_tan(x)
     float_exp(x)
     float_log(x)
     float_pow(x, 2.0)

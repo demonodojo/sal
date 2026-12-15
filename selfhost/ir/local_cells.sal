@@ -38,7 +38,7 @@ fn cell_scan_unary_type(env: &TEnv, op: &String, inner: &Expr) -> String ! alloc
 fn cell_scan_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     if infer_t_is_int(name) == 1 || infer_check_only_int(name) == 1 || name.eq("list_len") == 1 || name.eq("dict_len") == 1
         "Int"
-    elsif infer_t_is_float(name) == 1 || name.eq("int_to_float") == 1
+    elsif tt_is_float_math(name) == 1 || name.eq("int_to_float") == 1
         "Float"
     else
         tt_call_type(env, name, args, targs)

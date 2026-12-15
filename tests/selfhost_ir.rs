@@ -1888,6 +1888,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_enum_generic_struct_field_payload.sal",
     // The constructor of a generic enum fixes its type parameters with the payload (`Yes(s)` is an
     // `Opt[String]`), so a method on the binder (`v.len()`) resolves in both compilers.
+    "tests/lang/methods/method_float_tan.sal",
     "tests/lang/methods/method_generic_enum_payload.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",

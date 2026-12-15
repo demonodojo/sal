@@ -593,6 +593,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_float_ceil(i64)\n");
     s.push_str("declare i64 @sal_float_sin(i64)\n");
     s.push_str("declare i64 @sal_float_cos(i64)\n");
+    s.push_str("declare i64 @sal_float_tan(i64)\n");
     s.push_str("declare i64 @sal_float_exp(i64)\n");
     s.push_str("declare i64 @sal_float_log(i64)\n");
     s.push_str("declare i64 @sal_float_pow(i64, i64)\n");
@@ -3884,7 +3885,7 @@ fn emit_runtime_or_user_call(
         }
         "sal_float_to_int" | "sal_int_to_float" | "sal_float_sqrt" | "sal_float_abs"
         | "sal_float_floor" | "sal_float_ceil" | "sal_float_sin" | "sal_float_cos"
-        | "sal_float_exp" | "sal_float_log" | "sal_float_pow" => {
+        | "sal_float_tan" | "sal_float_exp" | "sal_float_log" | "sal_float_pow" => {
             let ops: Vec<String> = args
                 .iter()
                 .map(|x| format!("i64 {}", i64_operand(x, consts)))

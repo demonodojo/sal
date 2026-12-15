@@ -1624,7 +1624,7 @@ fn dr_ctor_mask(c: &DC, variant: &String, args: &List[Expr], i: Int, n: Int, acc
 fn dx_call_is_copy(c: &DC, callee: &String, args: &List[Expr]) -> Int ! alloc
     if map_get_str(c.variants, &("retc:" + callee)) == 1
         1
-    elsif infer_t_is_int(callee) + infer_check_only_int(callee) + infer_t_is_float(callee) > 0
+    elsif infer_t_is_int(callee) + infer_check_only_int(callee) + tt_is_float_math(callee) > 0
         1
     elsif callee.eq("list_len") + callee.eq("dict_len") + callee.eq("int_to_float") > 0
         1

@@ -26,6 +26,7 @@ fn call_returns_string2(name: &String) -> Int ! alloc
 
 fn call_returns_string3(name: &String) -> Int ! alloc
     match name
+        "f64_bits_to_str" => 1
         "select_str" => 1
         "tmp_path" => 1
         "exec_capture" => 1

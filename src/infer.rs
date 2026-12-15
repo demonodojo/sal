@@ -2452,7 +2452,7 @@ fn infer_call(
             })
         }
         "float_sqrt" | "float_abs" | "float_floor" | "float_ceil" | "float_sin" | "float_cos"
-        | "float_exp" | "float_log" | "float_pow" => {
+        | "float_tan" | "float_exp" | "float_log" | "float_pow" => {
             if types.target == crate::target::Target::Soso {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::ETarget,
