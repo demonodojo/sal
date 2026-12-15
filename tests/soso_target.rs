@@ -168,3 +168,35 @@ fn bytes_set_inside_if_emits_valid_llvm() {
     let art = compile_file(&file, &options(root, Target::Soso)).expect("compile");
     assert!(art.llvm.contains("@sal_bytes_check"));
 }
+
+/// Check the exact freestanding C ABI exported by Soso's sal-runtime.
+/// No host implementation is substituted for the guest functions.
+#[test]
+fn soso_sdk_thread_header_abi() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("thread_abi.c");
+    std::fs::write(&source, r#"
+#include "platform.h"
+typedef void (*entry_t)(void *);
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_thread_spawn),
+    int64_t (*)(entry_t, void *, size_t)), "spawn ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_thread_join),
+    int (*)(int64_t)), "join ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_futex_wait),
+    int (*)(const uint32_t *, uint32_t)), "wait ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_futex_wake),
+    int (*)(const uint32_t *, uint32_t)), "wake ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_tls_get),
+    void *(*)(void)), "TLS get ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_tls_set),
+    void (*)(void *)), "TLS set ABI");
+"#).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = Command::new("clang")
+        .args(["-std=c11", "-ffreestanding", "-fsyntax-only", "-Werror"])
+        .arg("-I").arg(root.join("runtime/soso")).arg(&source)
+        .output().expect("clang is required for the Soso SDK ABI test");
+    assert!(result.status.success(), "SDK ABI header: {}",
+        String::from_utf8_lossy(&result.stderr));
+}
