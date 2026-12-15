@@ -328,8 +328,13 @@ fn nested(e: Outer) -> Int
         let args = call_args(&debug, callee);
         assert_eq!(args.len(), 1, "{caller} must call {callee} once:\n{debug}");
         assert_eq!(args[0].len(), 1, "{debug}");
+        // Owned enum payloads may be moved with sal_enum_take instead of read.
         assert!(
-            debug.contains(&format!("EnumField {{ dest: {:?}", args[0][0])),
+            debug.contains(&format!("EnumField {{ dest: {:?},", args[0][0]))
+                || debug.contains(&format!(
+                    "Call {{ dest: Some({:?}), func: \"sal_enum_take\",",
+                    args[0][0]
+                )),
             "{caller} must pass the extracted payload to {callee}:\n{debug}"
         );
     }
