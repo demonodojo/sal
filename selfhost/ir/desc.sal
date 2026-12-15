@@ -176,7 +176,6 @@ fn field_class_text(enums: &List[TEnum], ty: &String) -> Int ! alloc
 # with the runtime function of its type; a one-field struct is transparent (the field is the value).
 
 # The runtime release of a field of type `ty` under `g`, or "" when the glue leaves it alone.
-# `tainted` is 1 when a non-fresh value was stored in a `List[String]` / `Dict[..., String]` field.
 fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: Int, depth: Int, tainted: Int) -> String ! alloc
     t = trim_type_piece(ty)
     base = ty_base(&t)
@@ -196,59 +195,13 @@ fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: I
     elsif base.eq("Bytes") == 1
         "sal_bytes_free"
     elsif base.eq("List") == 1
-        elem = trim_spaces(tt_arg(&t, 0))
-        if flat_value_text(&elem) == 1
-            "sal_list_free"
-        elsif elem.eq("String") == 1
-            "sal_list_free"
-        elsif ty_base(&elem).eq("List") == 1
-            # A list of lists: the block releases each element with `sal_list_free_elem`.
-            "sal_list_free"
-        elsif desc_struct_text(structs, enums, &elem, 0).len() > 0 || struct_has_glue_t(structs, enums, &elem) == 1
-            "sal_list_free"
-        else
-            ""
+        # A container owns its elements whatever their type (SPEC «Memoria»): its block releases
+        # each one with the glue set when it was built.
+        "sal_list_free"
     elsif base.eq("Dict") == 1
-        if dict_flat_text(&t) == 1
-            "sal_dict_free"
-        elsif dict_string_value_text(&t) == 1
-            "sal_dict_free"
-        else
-            ""
+        "sal_dict_free"
     else
         drop_struct_fn(structs, enums, &t, g, depth)
-
-# Whether the struct `t` has glue (`struct_glue_body` in src/ir.rs, approximated): a field that
-# holds a String, a container or an enum, or a nested struct that does. A nested struct is by value,
-# so this recursion is bounded by the struct nesting. 0 for a generic or unknown type.
-fn struct_has_glue_t(structs: &List[TStruct], enums: &List[TEnum], t: &String) -> Int ! alloc
-    i = tt_struct_find(structs, t)
-    if i < 0
-        0
-    elsif (&structs.get(i).tparams).len() > 0
-        0
-    else
-        struct_fields_glue_t(structs, enums, &structs.get(i).fields, 0, (&structs.get(i).fields).len())
-
-fn struct_fields_glue_t(structs: &List[TStruct], enums: &List[TEnum], fields: &List[TField], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif ty_has_glue_t(structs, enums, &fields.get(i).ty) == 1
-        1
-    else
-        struct_fields_glue_t(structs, enums, fields, i + 1, n)
-
-fn ty_has_glue_t(structs: &List[TStruct], enums: &List[TEnum], ty: &String) -> Int ! alloc
-    t = trim_type_piece(ty)
-    base = ty_base(&t)
-    if t.eq("String") == 1
-        1
-    elsif enum_named_t(enums, &t, 0, enums.len()) == 1
-        1
-    elsif base.eq("List") == 1 || base.eq("Dict") == 1 || base.eq("Bytes") == 1
-        1
-    else
-        struct_has_glue_t(structs, enums, &t)
 
 # "struct" when the field is a struct the glue releases into (it holds a String or a container).
 fn drop_struct_fn(structs: &List[TStruct], enums: &List[TEnum], t: &String, g: Int, depth: Int) -> String ! alloc
@@ -279,34 +232,6 @@ fn nested_flat_block_t(structs: &List[TStruct], ty: &String, g: Int, depth: Int)
     elsif (&structs.get(si).tparams).len() > 0
         0
     elsif (&structs.get(si).fields).len() > 1
-        1
-    else
-        0
-
-# A Copy scalar type name (`Int`, `Float`, `Bool`).
-fn flat_value_text(t: &String) -> Int ! alloc
-    match t
-        "Int" => 1
-        "Float" => 1
-        "Bool" => 1
-        _ => 0
-
-# `Dict[K, V]` with K Int or String and V a Copy scalar.
-fn dict_flat_text(t: &String) -> Int ! alloc
-    k = trim_spaces(tt_arg(t, 0))
-    v = trim_spaces(tt_arg(t, 1))
-    if k.eq("Int") + k.eq("String") == 0
-        0
-    else
-        flat_value_text(&v)
-
-# `Dict[K, String]` with K Int or String.
-fn dict_string_value_text(t: &String) -> Int ! alloc
-    k = trim_spaces(tt_arg(t, 0))
-    v = trim_spaces(tt_arg(t, 1))
-    if k.eq("Int") + k.eq("String") == 0
-        0
-    elsif v.eq("String") == 1
         1
     else
         0

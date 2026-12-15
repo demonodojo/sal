@@ -716,3 +716,32 @@ fn main() -> Int ! alloc
     // LE u32: byte0=0xDD, byte3=0xAA. The process status keeps the low 8 bits.
     assert_eq!(out.status.code(), Some((0xDD + 0xAA) & 0xFF));
 }
+
+/// The temporaries of an inlined `xs.get(i)` are a prefix and a counter: no prefix may end in a
+/// digit, or `lnb8` + `36` is also `lnb` + `836`. These mixes of byte and word lists reach such
+/// counters, and Clang rejected the module (`multiple definition of local value`).
+#[test]
+fn list_get_temporaries_have_distinct_names() {
+    for (bools, ints) in [(2, 2), (2, 3), (3, 2)] {
+        let round = "    if xs.get(i)\n        n = n + 1\n".repeat(bools) + &"    n = n + ys.get(i)\n".repeat(ints);
+        let src = format!(
+            "fn f(xs: &List[Bool], ys: &List[Int], i: Int) -> Int\n    n = 0\n{}    n\n\n\
+             fn main() -> Int ! alloc\n    xs = List.new[Bool]()\n    xs.push(true)\n    \
+             ys = List.new[Int]()\n    ys.push(0)\n    f(&xs, &ys, 0) / 100\n",
+            round.repeat(100)
+        );
+        let bin = unique_out();
+        let opts = CompileOptions {
+            toolchain: Default::default(),
+            output: Some(bin.clone()),
+            release: false,
+            instrument: false,
+            device: "cpu".into(),
+            project_root: root(),
+            skip_link: false,
+        };
+        compile_source(&src, &opts).unwrap_or_else(|e| panic!("{bools}/{ints}: {e:?}"));
+        let out = Command::new(bin).output().expect("run");
+        assert_eq!(out.status.code(), Some(bools as i32), "{bools}/{ints}");
+    }
+}

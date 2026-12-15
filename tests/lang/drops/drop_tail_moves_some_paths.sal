@@ -1,0 +1,52 @@
+# exit: 25
+# A tail moves its local out only on the paths that reach it: a reassignment of `text` releases
+# the old value, and an early `return` releases `labels`, which the constructor at the end takes.
+# `pad` gives "007" and "12" (3 + 2), `parse("")` gives "empty" (5) and `parse("abc")` one label of
+# length 3 in a list of 3 (3 + 3), `name_of` "ab" + "n" (3) and "e" + "e" + "e" + "e" + "neg" (6).
+struct Labels
+    all: List[String]
+    n: Int
+
+enum Parsed
+    Found(Labels)
+    Failed(String)
+
+fn pad(value: Int, width: Int) -> String ! alloc
+    text = value.to_str()
+    while text.len() < width
+        text = "0" + text
+    text
+
+fn parse(s: &String) -> Parsed ! alloc
+    labels = List.new[String]()
+    if s.len() == 0
+        return Failed(d"empty")
+    while labels.len() < 3
+        labels.push(s.clone())
+    Found(Labels(labels, 3))
+
+fn size(p: &Parsed) -> Int
+    match p
+        Found(l) => l.all.get(0).len() + l.n
+        Failed(e) => e.len()
+
+fn name_of(n: Int) -> Result[String, String] ! alloc
+    if n > 0
+        Ok("ab" + "n".dup())
+    else
+        e = d"neg"
+        while e.len() < 6
+            e = "e" + e
+        Err(e)
+
+fn len_of(r: Result[String, String]) -> Int
+    match r
+        Ok(s) => s.len()
+        Err(e) => e.len()
+
+fn main() -> Int ! alloc
+    a = pad(7, 3)
+    b = pad(12, 2)
+    none = parse(&"")
+    some = parse(&"abc")
+    a.len() + b.len() + size(&none) + size(&some) + len_of(name_of(1)) + len_of(name_of(0))

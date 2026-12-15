@@ -1934,6 +1934,12 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/collections/for_value_dict_param.sal",
     "tests/lang/drops/drop_pop_moved_list.sal",
     "tests/lang/drops/drop_pop_dict_keys.sal",
+    "tests/lang/drops/drop_tail_moves_some_paths.sal",
+    "tests/lang/drops/drop_if_value_owned.sal",
+    "tests/lang/drops/drop_rebind_owned_and_ref.sal",
+    "tests/lang/drops/drop_rebind_unit_variant.sal",
+    "tests/lang/drops/drop_match_struct_payload_paths.sal",
+    "tests/lang/drops/drop_struct_container_fields.sal",
     // Scalar `match` (`lower_match_chain` in src/ir.rs, `lower_match_*` in fuse.sal) and enums
     // with `match`: the same `Switch`/`EnumMake` text.
     "tests/lang/control_flow/match_int.sal",

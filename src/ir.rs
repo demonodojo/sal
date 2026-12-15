@@ -2664,9 +2664,8 @@ enum FieldDrop<'a> {
 }
 
 /// The glue of one field type. A struct owns what was moved into it, so its
-/// `String`, `Bytes` and flat `List` / `Dict` fields are released with it.
-/// Containers of `String` are released when every stored value was fresh (see
-/// `FieldReads::container_tainted`); otherwise they are left alone.
+/// `String`, `Bytes`, `List` and `Dict` fields are released with it, and each container releases
+/// its elements.
 fn field_drop<'a>(
     ty: &crate::ast::Type,
     strings: &'a StringEnv,
@@ -2681,10 +2680,6 @@ fn field_drop<'a>(
             .get(root)
             .is_some_and(|s| s.contains(path))
     });
-    let flat = |t: &crate::ast::Type| {
-        matches!(t, crate::ast::Type::Named { name, args, .. }
-            if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"))
-    };
     let crate::ast::Type::Named { name, args, .. } = ty else {
         return None;
     };
@@ -2694,50 +2689,10 @@ fn field_drop<'a>(
         ("any", [_]) => Some(FieldDrop::Call("sal_any_free")),
         ("Bytes", []) if glue.containers => Some(FieldDrop::Call("sal_bytes_free")),
         (_, []) if strings.enums.contains_key(name) => Some(FieldDrop::Call("sal_enum_free")),
-        ("List", [e]) if glue.containers && flat(e) => Some(FieldDrop::Call("sal_list_free")),
-        ("List", [crate::ast::Type::Named { name, args, .. }])
-            if glue.containers && args.is_empty() && name == "String" =>
-        {
-            Some(FieldDrop::Call("sal_list_free"))
-        }
-        ("List", [crate::ast::Type::Named { name: sn, args, .. }])
-            if glue.containers
-                && args.is_empty()
-               
-                && crate::ir::struct_desc(sn, &strings.structs, &strings.enums).is_some() =>
-        {
-            Some(FieldDrop::Call("sal_list_free"))
-        }
-        // A list of structs with glue: its block releases each element through `drop.<S>`.
-        ("List", [crate::ast::Type::Named { name: en, .. }]) if glue.containers && en == "List" => {
-            Some(FieldDrop::Call("sal_list_free"))
-        }
-        ("List", [crate::ast::Type::Named { name: sn, args, .. }])
-            if glue.containers
-                && args.is_empty()
-               
-                && struct_glue_has(sn, strings) =>
-        {
-            Some(FieldDrop::Call("sal_list_free"))
-        }
-        ("Dict", [k, v])
-            if glue.containers
-                && flat(v)
-                && matches!(k, crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")) =>
-        {
-            Some(FieldDrop::Call("sal_dict_free"))
-        }
-        ("Dict", [k, crate::ast::Type::Named { name: vn, args: va, .. }])
-            if glue.containers
-                && va.is_empty()
-                && vn == "String"
-               
-                && matches!(k, crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol")) =>
-        {
-            Some(FieldDrop::Call("sal_dict_free"))
-        }
+        // A container owns its elements whatever their type (SPEC «Memoria»): its block releases
+        // each one with the glue set when it was built.
+        ("List", [_]) if glue.containers => Some(FieldDrop::Call("sal_list_free")),
+        ("Dict", [_, _]) if glue.containers => Some(FieldDrop::Call("sal_dict_free")),
         // A nested struct with `Drop` goes through its glue, which runs its `drop` first.
         (_, []) if strings.structs.get(name).is_some_and(|d| d.has_drop() && d.type_params.is_empty()) => {
             Some(FieldDrop::Call(Box::leak(format!("drop.{name}").into_boxed_str())))

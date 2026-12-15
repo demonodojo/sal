@@ -1,0 +1,79 @@
+# exit: 34
+# The arms read or move the struct payload of a box the fn owns. A path that moves it (`Bad(err)`)
+# takes it out of the box; on any other the box still owns it, and reading a Copy field or lending
+# the struct to a `&T` parameter moves nothing.
+# again(0) `Bad("e0", 1)` 3; again(1) `Good("t1x")` 3; again(2) `Good("two")` 3; again(6)
+# `Good("five")` 4; rows(0) 2, rows(1) 1 + 1, rows(3) 7; kind(0) 2, kind(1) 1, kind(6) 2;
+# moved() 5.
+struct Fault
+    message: String
+    pos: Int
+
+struct Table
+    name: String
+    cols: List[Int]
+    rows: Int
+
+enum Opened
+    TableOk(Table)
+    TableError(Fault)
+
+enum Answer
+    Good(String)
+    Bad(Fault)
+
+fn open(i: Int) -> Opened ! alloc
+    if i == 0 || i == 6
+        return TableError(Fault("e" + i.to_str(), i + 1))
+    cols = List.new[Int]()
+    cols.push(i)
+    TableOk(Table("t" + i.to_str(), cols, i))
+
+fn again(i: Int) -> Answer ! alloc
+    opened = open(i)
+    match opened
+        TableError(err) =>
+            if err.pos > 5
+                return Good(d"five")
+            return Bad(err)
+        TableOk(table) =>
+            if i == 2
+                return Good(d"two")
+            Good(table.name + "x")
+
+fn width(t: &Table) -> Int
+    t.cols.len()
+
+fn rows(i: Int) -> Int ! alloc
+    match open(i)
+        TableError(e) => e.message.len()
+        TableOk(table) =>
+            if i == 3
+                return 7
+            width(&table) + table.rows
+
+fn kind(i: Int) -> Int ! alloc
+    match open(i)
+        TableError(e) => e.message.len()
+        TableOk(table) => table.rows
+
+fn size(a: &Answer) -> Int
+    match a
+        Good(s) => s.len()
+        Bad(e) => e.message.len() + e.pos
+
+fn moved(list: &mut List[Table]) -> Int ! alloc
+    match open(5)
+        TableOk(table) => list.push(table)
+        TableError(e) => ()
+    list.get(0).rows
+
+fn main() -> Int ! alloc
+    total = 0
+    for i in 0..3
+        a = again(i)
+        total = total + size(&a)
+    b = again(6)
+    total = total + size(&b) + rows(0) + rows(1) + rows(3) + kind(0) + kind(1) + kind(6)
+    tables = List.new[Table]()
+    total + moved(&mut tables)

@@ -127,6 +127,14 @@ struct DC
     # Locals holding a `List` of a Copy scalar (`List[Int]`): name -> 1. `xs.get(i)` hands out a
     # Copy scalar, so a payload bound from it aliases nothing on the heap.
     lcopy: NM
+    # Per local, how many of its bindings are references to a value of its type, 1000 when one
+    # mentions the local itself (`mixed_locals` in src/drops.rs).
+    mixr: NM
+    # The release kind its other bindings share (99 when they differ or one is not fresh).
+    mixk: NM
+    # Names a pattern binds to a struct, and no other way: name -> handle of the struct's name
+    # (`dr_binder_structs`).
+    bst: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -155,7 +163,11 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # `str_as_int(&s)` whose address a `Dict` value or an enum payload stores (SPEC «Frontera
     # de asas»): the container keeps a plain `Int`, so `s` does not escape.
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    # 10: in a tail that only some paths reach, what it moves keeps its flag for the others
+    # (`tail_move` in src/drops.rs). 11: the fn has a `return`.
+    cells.push(0)
+    cells.push(0)
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -1019,6 +1031,8 @@ fn enum_fresh_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         0
     else
         f = fns.get(i)
+        # The declared result, for the binders of a `match` on the call (`dr_binder_structs`).
+        map_put(m, str_own(&("rty:" + f.name)), str_own(&f.ret))
         if map_get_str(m, &("efr:" + f.name)) == 1
             map_put(m, str_own(&("tryk:" + f.name)), dr_try_payload_kind(m, &f.ret))
             map_put(m, str_own(&("retak:" + f.name)), dr_tk_args_packed(m, &f.ret, 0, 1, 0))
@@ -1093,70 +1107,87 @@ fn dr_enum_block_fresh(m: Int, b: &TBlock, outer: &List[String]) -> Int ! alloc
         if st.kind == 2
             ok = dr_enum_expr_fresh(m, &st.expr, &fresh)
         elsif st.kind == 0 && dx_is_while(&st.expr) == 1
-            # A loop is fine unless it returns from inside (its returns are not followed here).
-            ok = 1 - dr_expr_has_return(&st.expr)
+            # What a loop returns from inside is a box built there, or a fresh local of this
+            # block (no nested block binds it again).
+            ok = 1 - dr_returns_stale(m, &st.expr, &fresh)
         elsif st.kind == 1
             fresh = dr_enum_block_bind(m, &b.stmts, &st, &fresh)
         i = i + 1
     if ok == 0
         0
+    elsif dx_is_none(&b.tail) == 1
+        # Every path returned above.
+        dr_ends_in_return(&b.stmts)
     else
         dr_enum_expr_fresh(m, &b.tail, &fresh)
 
-# 1 when a `return` sits in `e`, at any depth, but not in a lambda (`block_returns` in src/drops.rs).
-fn dr_expr_has_return(e: &Expr) -> Int ! alloc
+fn dr_ends_in_return(xs: &List[TStmt]) -> Int ! alloc
+    if xs.len() == 0
+        0
+    else
+        st = xs.get(xs.len() - 1)
+        if st.kind == 2 && dx_is_none(&st.expr) == 0
+            1
+        else
+            0
+
+# 1 when a `return` in `e`, at any depth but not in a lambda (`block_returns` in src/drops.rs),
+# hands out something other than a fresh enum; with `m` 0, when there is any `return`.
+fn dr_returns_stale(m: Int, e: &Expr, fresh: &List[String]) -> Int ! alloc
     match e
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_expr_has_return(&cond) + dr_block_has_return(&then_b) + dr_block_has_return(&else_b) + dr_elsifs_have_return(&elsifs) > 0
-        XMatch(scrut, arms) => dr_expr_has_return(&scrut) + dr_arms_have_return(&arms) > 0
-        XWhile(cond, body) => dr_block_has_return(&body)
-        XBlock(body) => dr_block_has_return(&body)
-        XOn(place, body, kern, idx) => dr_block_has_return(&body)
-        XCall(fname, args, targs, xp) => dr_exprs_have_return(&args)
-        XBin(op, l, r) => dr_expr_has_return(&l) + dr_expr_has_return(&r) > 0
-        XUnary(op, inner) => dr_expr_has_return(&inner)
-        XTo(place, inner) => dr_expr_has_return(&inner)
-        XTry(inner) => dr_expr_has_return(&inner)
-        XField(base, field) => dr_expr_has_return(&base)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_returns_stale(m, &cond, fresh) + dr_block_stale(m, &then_b, fresh) + dr_block_stale(m, &else_b, fresh) + dr_elsifs_stale(m, &elsifs, fresh) > 0
+        XMatch(scrut, arms) => dr_returns_stale(m, &scrut, fresh) + dr_arms_stale(m, &arms, fresh) > 0
+        XWhile(cond, body) => dr_block_stale(m, &body, fresh)
+        XBlock(body) => dr_block_stale(m, &body, fresh)
+        XOn(place, body, kern, idx) => dr_block_stale(m, &body, fresh)
+        XCall(fname, args, targs, xp) => dr_exprs_stale(m, &args, fresh)
+        XBin(op, l, r) => dr_returns_stale(m, &l, fresh) + dr_returns_stale(m, &r, fresh) > 0
+        XUnary(op, inner) => dr_returns_stale(m, &inner, fresh)
+        XTo(place, inner) => dr_returns_stale(m, &inner, fresh)
+        XTry(inner) => dr_returns_stale(m, &inner, fresh)
+        XField(base, field) => dr_returns_stale(m, &base, fresh)
         _ => 0
 
-fn dr_block_has_return(b: &TBlock) -> Int ! alloc
+fn dr_block_stale(m: Int, b: &TBlock, fresh: &List[String]) -> Int ! alloc
     found = 0
     i = 0
     while i < b.stmts.len() && found == 0
         st = b.stmts.get(i)
-        if st.kind == 2 || dr_expr_has_return(&st.expr) == 1
+        if st.kind == 2 && dx_is_none(&st.expr) == 0 && (m == 0 || dr_enum_expr_fresh(m, &st.expr, fresh) == 0)
+            found = 1
+        if dr_returns_stale(m, &st.expr, fresh) == 1
             found = 1
         i = i + 1
     if found == 1
         1
     else
-        dr_expr_has_return(&b.tail)
+        dr_returns_stale(m, &b.tail, fresh)
 
-fn dr_elsifs_have_return(xs: &List[TElsif]) -> Int ! alloc
+fn dr_elsifs_stale(m: Int, xs: &List[TElsif], fresh: &List[String]) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len() && found == 0
-        found = dr_expr_has_return(&xs.get(i).cond) + dr_block_has_return(&xs.get(i).body) > 0
+        found = dr_returns_stale(m, &xs.get(i).cond, fresh) + dr_block_stale(m, &xs.get(i).body, fresh) > 0
         i = i + 1
     found
 
-fn dr_arms_have_return(arms: &List[TArm]) -> Int ! alloc
+fn dr_arms_stale(m: Int, arms: &List[TArm], fresh: &List[String]) -> Int ! alloc
     found = 0
     i = 0
     while i < arms.len() && found == 0
         a = arms.get(i)
         found = if a.has_suite == 1
-            dr_block_has_return(&a.suite)
+            dr_block_stale(m, &a.suite, fresh)
         else
-            dr_expr_has_return(&a.body)
+            dr_returns_stale(m, &a.body, fresh)
         i = i + 1
     found
 
-fn dr_exprs_have_return(xs: &List[Expr]) -> Int ! alloc
+fn dr_exprs_stale(m: Int, xs: &List[Expr], fresh: &List[String]) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len() && found == 0
-        found = dr_expr_has_return(&xs.get(i))
+        found = dr_returns_stale(m, &xs.get(i), fresh)
         i = i + 1
     found
 
@@ -1681,11 +1712,159 @@ fn dx_is_copy_value(c: &DC, e: &Expr) -> Int ! alloc
 # scalar field (`Yes(o.n)`), seeded in `struct_field_kinds` (fuse.sal). A generic struct or a base
 # the pass cannot name stays unknown.
 fn dx_field_is_copy(c: &DC, base: &Expr, fld: &String) -> Int ! alloc
-    st = dr_pm_struct_of(c, base)
+    st = dr_value_struct(c, base)
     if st.len() == 0
         0
     else
         map_get_str(c.variants, &("fcp:" + st + "." + fld))
+
+# The struct a local, a binder of a pattern or a field chain of one holds, or "".
+fn dr_value_struct(c: &DC, e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => dr_struct_named(c, &name)
+        XField(base, fld) => dr_field_struct(c, &dr_value_struct(c, &base), &fld)
+        _ => ""
+
+fn dr_struct_named(c: &DC, name: &String) -> String ! alloc
+    own = br_text(&c.pst, name)
+    if own.len() > 0
+        own
+    else
+        br_text(&c.bst, name)
+
+fn dr_field_struct(c: &DC, st: &String, fld: &String) -> String ! alloc
+    h = if st.len() == 0
+        0
+    else
+        map_get_str(c.variants, &("fst:" + st + "." + fld))
+    if h == 0
+        ""
+    else
+        str_from_int(h)
+
+# The names that the patterns of the body bind to a struct: `bst` gets the struct's name. A name
+# bound in two ways is left out.
+fn dr_binder_structs(vm: Int, params: &List[TParam], body: &TBlock, out: &mut NM) -> Int ! alloc
+    tys = dr_scrut_types(vm, params, body)
+    seen = nm_new()
+    bst_block(vm, body, &tys, &mut seen)
+    i = 0
+    while i < seen.names.len()
+        name = seen.names.get(i)
+        h = seen.vals.get(i)
+        if h > 1 && nm_get(&tys, name) == 0
+            nm_put(out, name, h)
+        i = i + 1
+    0
+
+# The type text of each parameter and of each local always bound to calls of one user fn; 1 for any
+# other local.
+fn dr_scrut_types(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
+    cnt = nm_new()
+    tys = nm_new()
+    dr_tk_scan_block(vm, body, &mut cnt, &mut tys, 2)
+    i = 0
+    while i < params.len()
+        p = params.get(i)
+        old = nm_get(&tys, &p.name)
+        h = if old == 0
+            str_own(&p.ty)
+        else
+            1
+        nm_put(&mut tys, &p.name, h)
+        i = i + 1
+    tys
+
+fn bst_block(vm: Int, b: &TBlock, tys: &NM, seen: &mut NM) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        bst_expr(vm, &b.stmts.get(i).expr, tys, seen)
+        i = i + 1
+    bst_expr(vm, &b.tail, tys, seen)
+
+fn bst_expr(vm: Int, e: &Expr, tys: &NM, seen: &mut NM) -> Int ! alloc
+    match e
+        XBlock(body) => bst_block(vm, &body, tys, seen)
+        XOn(place, body, kern, idx) => bst_block(vm, &body, tys, seen)
+        XWhile(cond, body) => bst_block(vm, &body, tys, seen)
+        XIf(cond, then_b, else_b, has_else, elsifs) => bst_if(vm, &then_b, &else_b, &elsifs, tys, seen)
+        XMatch(scrut, arms) => bst_arms(vm, &dr_scrut_ty(vm, &scrut, tys), &arms, tys, seen)
+        _ => 0
+
+fn bst_if(vm: Int, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], tys: &NM, seen: &mut NM) -> Int ! alloc
+    bst_block(vm, then_b, tys, seen)
+    i = 0
+    while i < elsifs.len()
+        bst_block(vm, &elsifs.get(i).body, tys, seen)
+        i = i + 1
+    bst_block(vm, else_b, tys, seen)
+
+fn bst_arms(vm: Int, ty: &String, arms: &List[TArm], tys: &NM, seen: &mut NM) -> Int ! alloc
+    i = 0
+    while i < arms.len()
+        a = arms.get(i)
+        bst_pat(vm, &a.pat, ty, seen)
+        if a.has_suite == 1
+            bst_block(vm, &a.suite, tys, seen)
+        else
+            bst_expr(vm, &a.body, tys, seen)
+        i = i + 1
+    0
+
+fn bst_pat(vm: Int, p: &TPat, ty: &String, seen: &mut NM) -> Int ! alloc
+    if p.kind != 3
+        0
+    else
+        i = 0
+        while i < p.args.len()
+            sub = p.args.get(i)
+            st = dr_binder_struct(vm, &p.name, i, ty)
+            if sub.kind == 1
+                h = if st.len() > 0
+                    str_own(&st)
+                else
+                    1
+                old = nm_get(seen, &sub.name)
+                both = if old == 0 || old == h
+                    h
+                else
+                    1
+                nm_put(seen, &sub.name, both)
+            else
+                bst_pat(vm, &sub, &"", seen)
+            i = i + 1
+        0
+
+# The type text of a scrutinee: a parameter, a local bound to a user fn, or the call itself.
+fn dr_scrut_ty(vm: Int, scrut: &Expr, tys: &NM) -> String ! alloc
+    h = match scrut
+        XIdent(name) => nm_get(tys, &name)
+        XCall(name, args, targs, xp) => map_get_str(vm, &("rty:" + name))
+        _ => 0
+    if h <= 1
+        ""
+    else
+        str_from_int(h)
+
+# The struct that field `i` of `variant` holds in a value of type `ty` ("" when unknown), or "".
+fn dr_binder_struct(vm: Int, variant: &String, i: Int, ty: &String) -> String ! alloc
+    h = map_get_str(vm, &("vst:" + variant + ":" + i.to_str()))
+    j = map_get_str(vm, &("gvf:" + variant + ":" + i.to_str()))
+    t = if h != 0
+        str_from_int(h).dup()
+    elsif j > 0 && ty.len() > 0
+        trim_type_piece(&ty_type_arg(&ty_deref(&trim_type_piece(ty)), j - 1))
+    else
+        d""
+    if t.len() > 0 && map_get_str(vm, &("sname:" + t)) == 1
+        t
+    else
+        d""
+
+fn dx_field_leaf_copy(c: &DC, a: &Expr) -> Int ! alloc
+    match a
+        XField(base, fld) => dx_field_is_copy(c, &base, &fld)
+        _ => 0
 
 # `*p` of a reference parameter: the pointee's type text is in the parameter list.
 fn dx_deref_is_copy(c: &DC, inner: &Expr) -> Int ! alloc
@@ -1957,11 +2136,11 @@ fn dr_arg_unary(c: &mut DC, a: &Expr, op: &String, inner: &Expr, mov: Int) -> In
 
 # A field read in a moving position hands out a value that aliases its base: the base escapes
 # so this function does not release it. It is not `take`: the caller clones only when the
-# parameter ident itself is stored or returned. A Copy leaf (`return p.n`) is the same.
+# parameter ident itself is stored or returned. A Copy leaf (`return p.n`) aliases nothing.
 fn dr_arg_field(c: &mut DC, a: &Expr, mov: Int) -> Int ! alloc
     root = dr_field_root(a)
     if mov != 1
-        if root.len() == 0
+        if root.len() == 0 || dx_field_leaf_copy(c, a) == 1
             0
         else
             dr_escape(c, &root)
@@ -2021,7 +2200,10 @@ fn dr_arg_ident(c: &mut DC, n: &String, mov: Int) -> Int ! alloc
         0
 
 fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
-    if dr_cell(c, 4) > 0
+    tail_move = dr_cell(c, 10) == 1
+    # A struct is left to the glue of the lowering: `dr_clear_moved` frees its box, which the tail
+    # still has to read.
+    if dr_cell(c, 4) > 0 && !tail_move || tail_move && dr_struct_named(c, name).len() > 0
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
@@ -2223,7 +2405,104 @@ fn dr_arms_bound(c: &DC, arms: &List[TArm], i: Int, n: Int, acc: String, mask: I
     if i >= n
         acc
     else
-        dr_arms_bound(c, arms, i + 1, n, dr_pat_bound(c, &arms.get(i).pat, acc, mask), mask)
+        arm = arms.get(i)
+        here = dr_pat_bound(c, &arm.pat, "", mask)
+        dr_arms_bound(c, arms, i + 1, n, acc + dr_arm_leaving(c, &arm, &here), mask)
+
+# Of the comma terminated `names` the arm binds, those its body moves out: only they alias the box
+# after the arm (`arm_bound_names` in src/drops.rs).
+fn dr_arm_leaving(c: &DC, arm: &TArm, names: &String) -> String ! alloc
+    out = d""
+    from = 0
+    i = 0
+    while i < names.len()
+        if names.char(i) == 44
+            name = names.slice(from, i)
+            gone = if arm.has_suite == 1
+                dr_block_leaves(c, &arm.suite, &name, 1)
+            else
+                dr_leaves(c, &arm.body, &name, 1)
+            if gone == 1
+                out = out + name + ","
+            from = i + 1
+        i = i + 1
+    out
+
+# `e` hands `name`, or a field of it that owns memory, to another place. A reference does not: it
+# cannot outlive the local it came from (`E_BORROW`). `moves`: the value of `e` is kept. `leaves`
+# in src/drops.rs.
+fn dr_leaves(c: &DC, e: &Expr, name: &String, moves: Int) -> Int ! alloc
+    match e
+        XNone => 0
+        XInt(n) => 0
+        XStr(t) => 0
+        XIdent(n) => moves * n.eq(name)
+        XField(base, fld) => dr_leaves(c, &base, name, moves * (1 - dx_field_is_copy(c, &base, &fld)))
+        XUnary(op, inner) => dr_leaves(c, &inner, name, 0)
+        XTo(place, inner) => dr_leaves(c, &inner, name, 1)
+        XTry(inner) => dr_leaves(c, &inner, name, 1)
+        XBin(op, l, r) => dr_leaves(c, &l, name, 0) + dr_leaves(c, &r, name, 0) > 0
+        XCall(fname, args, targs, xp) => dr_args_leave(c, &fname, &args, name)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_leaves(c, &cond, name, 0) + dr_block_leaves(c, &then_b, name, moves) + dr_block_leaves(c, &else_b, name, moves) + dr_elsifs_leave(c, &elsifs, name, moves) > 0
+        XMatch(scrut, arms) => dr_match_leaves(c, &scrut, &arms, name, moves)
+        XBlock(b) => dr_block_leaves(c, &b, name, moves)
+        XOn(place, b, kern, idx) => dr_block_leaves(c, &b, name, moves)
+        XWhile(cond, b) => dr_leaves(c, &cond, name, 0) + dr_block_leaves(c, &b, name, 0) > 0
+        XLambda(param, body) => dr_mentions(&body, name)
+        _ => 0
+
+fn dr_block_leaves(c: &DC, b: &TBlock, name: &String, moves: Int) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < b.stmts.len() && found == 0
+        st = b.stmts.get(i)
+        # A binding, an assignment and a `return` keep the value; a statement does not.
+        keeps = if st.kind == 1 || st.kind == 2 || st.kind == 3
+            1
+        else
+            0
+        found = dr_leaves(c, &st.expr, name, keeps)
+        i = i + 1
+    if found == 1
+        1
+    else
+        dr_leaves(c, &b.tail, name, moves)
+
+fn dr_args_leave(c: &DC, fname: &String, args: &List[Expr], name: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < args.len() && found == 0
+        found = dr_leaves(c, &args.get(i), name, 1 - dr_only_reads(c.variants, fname, i))
+        i = i + 1
+    found
+
+fn dr_elsifs_leave(c: &DC, xs: &List[TElsif], name: &String, moves: Int) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        found = dr_leaves(c, &xs.get(i).cond, name, 0) + dr_block_leaves(c, &xs.get(i).body, name, moves) > 0
+        i = i + 1
+    found
+
+fn dr_match_leaves(c: &DC, scrut: &Expr, arms: &List[TArm], name: &String, moves: Int) -> Int ! alloc
+    found = dr_leaves(c, scrut, name, 0)
+    if dx_is_ident(scrut) == 1 && dx_ident(scrut).eq(name) == 1
+        if dr_arms_bound(c, arms, 0, arms.len(), "", 0).len() > 0 || dr_binds_whole(c, arms, 0, arms.len()) == 1
+            found = 1
+    i = 0
+    while i < arms.len() && found == 0
+        a = arms.get(i)
+        found = if a.has_suite == 1
+            dr_block_leaves(c, &a.suite, name, moves)
+        else
+            dr_leaves(c, &a.body, name, moves)
+        i = i + 1
+    found
+
+# Argument `i` of a call to `callee` is only read: a builtin that borrows, or a `&T` parameter of a
+# user fn (the receiver of a `&self` method is passed without the `&`); `only_reads` in src/drops.rs.
+fn dr_only_reads(vm: Int, callee: &String, i: Int) -> Int ! alloc
+    dr_borrows(callee) + dr_lends_to_user_fn(vm, callee, i) > 0
 
 # `mask` (`dr_scrut_mask`) applies to the top pattern only; a nested one stays conservative.
 fn dr_pat_bound(c: &DC, pat: &TPat, acc: String, mask: Int) -> String ! alloc
@@ -2387,7 +2666,8 @@ fn dr_while(c: &mut DC, cond: &Expr, body: &TBlock) -> Int ! alloc
     _d = dr_set(c, 3, dr_cell(c, 3) + 1)
     branches = dr_cell(c, 8)
     dr_set(c, 8, 0)
-    _b = dr_block(c, body)
+    # Nobody reads the value of the body: its tail is a statement (`xs.push(v)` only borrows `xs`).
+    _b = dr_block_with(c, body, 1)
     dr_set(c, 8, branches)
     _u = dr_set(c, 3, dr_cell(c, 3) - 1)
     dr_set(c, 1, outer)
@@ -2822,7 +3102,8 @@ fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
 
 # Folds the release kind of one more binding of `name` into `rbk`.
 fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
-    k = dr_plain_kind(dr_fresh_kind(c, e))
+    k = dr_rebind_kind(c, e)
+    dr_mixed_note(c, name, e, k)
     old = nm_get(&c.rbk, name)
     if k == 0
         nm_put(&mut c.rbk, name, 99)
@@ -2832,6 +3113,74 @@ fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         nm_put(&mut c.rbk, name, 99)
     else
         0
+
+# The release of a value a rebound local takes: a fresh one (`dr_fresh_kind`), or a variant without
+# payload (`x = Null`), a tag `sal_enum_free` ignores (`rebind_kind` in src/drops.rs).
+fn dr_rebind_kind(c: &DC, e: &Expr) -> Int ! alloc
+    if dr_unit_variant(c, e) == 1
+        5
+    else
+        dr_plain_kind(dr_fresh_kind(c, e))
+
+fn dr_unit_variant(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => dr_enum_variant_unit(c.variants, &name)
+        _ => 0
+
+# Folds one more binding of `name` into `mixr` / `mixk`.
+fn dr_mixed_note(c: &mut DC, name: &String, e: &Expr, k: Int) -> Int ! alloc
+    if rto_is_ref(e) == 1
+        refs = if dr_mentions(e, name) == 1
+            1000
+        else
+            nm_get(&c.mixr, name) + 1
+        nm_put(&mut c.mixr, name, refs)
+    else
+        old = nm_get(&c.mixk, name)
+        same = if k == 0 || old != 0 && old != k
+            99
+        else
+            k
+        nm_put(&mut c.mixk, name, same)
+
+# The release kind of a local bound both to fresh values of one kind and to references to the same
+# type (`v = x.clone()`, then `v = xs.get(0)` on some path), or 0: it owns its value only while its
+# flag says so, and each binding releases the value it replaces (`mixed_locals` in src/drops.rs).
+fn dr_mixed(c: &DC, name: &String) -> Int ! alloc
+    refs = nm_get(&c.mixr, name)
+    k = nm_get(&c.mixk, name)
+    if refs == 0 || refs >= 1000 || k == 0 || k > 5
+        0
+    elsif param_named(&c.ps, name, 0, c.ps.len()) == 1
+        0
+    elsif nm_get(&c.defs, name) - dr_rto_refs(c, name) == 1
+        # Bound first to references and then once to its owned value: `dr_rto_refs`.
+        0
+    else
+        k
+
+# 1 when `name` appears in `e`, at any depth (`mentions` in src/drops.rs).
+fn dr_mentions(e: &Expr, name: &String) -> Int ! alloc
+    match e
+        XIdent(n) => n.eq(name)
+        XField(base, field) => dr_mentions(&base, name)
+        XUnary(op, inner) => dr_mentions(&inner, name)
+        XTo(place, inner) => dr_mentions(&inner, name)
+        XTry(inner) => dr_mentions(&inner, name)
+        XBin(op, l, r) => dr_mentions(&l, name) + dr_mentions(&r, name) > 0
+        XCall(fname, args, targs, xp) =>
+            found = fname.eq(name)
+            i = 0
+            while i < args.len()
+                if dr_mentions(&args.get(i), name) == 1
+                    found = 1
+                i = i + 1
+            found
+        XNone => 0
+        XInt(n) => 0
+        XStr(t) => 0
+        # A block inside what a binding refers to: taken as a mention.
+        _ => 1
 
 # The release fn of a kind, without the "owns its elements" part: 1 `free`, 2 `list_free`,
 # 3 `bytes_free`, 4 `dict_free`, 5 `enum_free`, 10 `tensor_free`; 0 for the kinds a
@@ -2853,7 +3202,9 @@ fn dr_plain_kind(k: Int) -> Int
 # Bound more than once in the body, every time to a fresh value of one kind (`rebound_locals` in
 # src/drops.rs); a parameter is not a body binding.
 fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
-    if nm_get(&c.defs, name) - param_named(&c.ps, name, 0, c.ps.len()) < 2
+    if dr_mixed(c, name) != 0
+        1
+    elsif nm_get(&c.defs, name) - param_named(&c.ps, name, 0, c.ps.len()) < 2
         0
     else
         k = nm_get(&c.rbk, name)
@@ -2898,17 +3249,35 @@ fn dr_tail_with(c: &mut DC, tail: &Expr, discard: Int) -> Int ! alloc
     _i = dr_set(c, 5, dr_tail_key(tail))
     call_outer = dr_cell(c, 7)
     branch_local = discard == 0 && dr_cell(c, 8) > 0 && dx_is_ident(tail) == 1
-    tail_moves = if dr_is_moving_tail(tail) == 1 || branch_local
+    keyed = dr_is_moving_tail(tail) == 1 || branch_local
+    # The tail of the fn moves a local out like `return x` does. When another path leaves without
+    # moving it (an earlier `return`, a sibling branch), or the local is bound more than once, it
+    # keeps its flag until then: that path, and each reassignment, releases it.
+    paths = dr_cell(c, 8) > 0 || dr_cell(c, 3) == 0 && dr_cell(c, 11) == 1
+    moved_out = if discard == 1
+        false
+    elsif dx_is_ident(tail) == 1
+        paths || dr_cell(c, 3) == 0 && nm_get(&c.defs, &dx_ident(tail)) > 1
+    else
+        paths && dr_is_call(tail) == 1
+    tail_moves = if keyed || moved_out
         1
     else
         0
     _k = dr_set(c, 7, tail_moves)
+    move_outer = dr_cell(c, 10)
+    only_some = if dr_cell(c, 2) == 0 && !keyed && moved_out
+        1
+    else
+        0
+    dr_set(c, 10, only_some)
     r = if discard == 1
         dr_stmt_expr(c, tail)
     else
         dr_top(c, tail, 3)
     if branch_local && dr_cell(c, 2) == 0
         nm_put(&mut c.branch_moved, &dx_ident(tail), 1)
+    dr_set(c, 10, move_outer)
     _l = dr_set(c, 7, call_outer)
     _j = dr_set(c, 5, tail_outer)
     _t = dr_set(c, 1, outer)
@@ -3031,6 +3400,14 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
     ak = dr_any_candidate(c, name, ty, init)
     if ak != 0
         return dr_any_kind(c, name, ak)
+    mk = dr_mixed(c, name)
+    if mk != 0
+        lost = nm_get(&c.took, name) != 0 && nm_get(&c.soft, name) == 0
+        if ty.len() > 0 || nm_get(&c.esc, name) != 0 || lost
+            return 0
+        nm_put(&mut c.soft, name, 1)
+        return mk
+    ik = dr_if_hands(c, init)
     er = dx_elem_release(c, init)
     sd = if er == 0
         dx_struct_copy(c, init)
@@ -3046,7 +3423,10 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
         er
     elsif sd != 0
         8
-    elsif dr_if_hands_enum(c, init) == 1
+    elsif ik != 0
+        ik
+    elsif dr_unit_variant(c, init) == 1 && dr_rebound(c, name) == 1
+        # `x = Null` of a rebound local: a tag its release ignores.
         5
     else
         dr_fresh_or_moved(c, init)
@@ -3135,31 +3515,61 @@ fn dr_any_locals_arms(arms: &List[TArm], out: &mut NM) -> Int ! alloc
         i = i + 1
     0
 
-# `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one, or a
-# live local released with `enum_free` whose flag that branch clears), so `r` owns it
-# (`hands_owned_enum` in src/drops.rs).
-fn dr_if_hands_enum(c: &DC, init: &Expr) -> Int ! alloc
+# `r = if … r0 … else f(..)`: every branch hands over a value of one kind that the fn owns, so `r`
+# owns it. The release kind of that value, or 0 (`hands_owned` in src/drops.rs).
+fn dr_if_hands(c: &DC, init: &Expr) -> Int ! alloc
     match init
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_hands_owned_enum(c, init)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            inner = nm_new()
+            dr_hands_owned(c, init, &inner)
         _ => 0
 
-fn dr_hands_owned_enum(c: &DC, e: &Expr) -> Int ! alloc
-    match e
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_if_branches_hand_enum(c, &then_b, &else_b, has_else, &elsifs)
-        XBlock(b) => dr_hands_owned_enum(c, &b.tail)
-        XIdent(nm) => dr_in_live(&c.live, &nm, 0, c.live.len()) == 1 && nm_get(&c.kinds, &nm) == 5
-        _ => dr_fresh_kind(c, e) == 5
-
-fn dr_if_branches_hand_enum(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> Int ! alloc
-    if has_else != 1
-        0
-    elsif dr_hands_owned_enum(c, &then_b.tail) == 0 || dr_hands_owned_enum(c, &else_b.tail) == 0
+# A fresh value, a live local the pass releases (the branch clears its flag), or an `if` or block
+# whose every branch ends in one of those. `inner` holds the locals of the enclosing branches that
+# are bound once to a fresh value: the tail of the branch moves them out.
+fn dr_hands_owned(c: &DC, e: &Expr, inner: &NM) -> Int ! alloc
+    k = match e
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_if_branches_hand(c, &then_b, &else_b, has_else, &elsifs, inner)
+        XBlock(b) => dr_block_hands(c, &b, inner)
+        XIdent(nm) =>
+            bound = nm_get(inner, &nm)
+            if bound != 0
+                bound
+            elsif dr_in_live(&c.live, &nm, 0, c.live.len()) == 1
+                dr_plain_kind(nm_get(&c.kinds, &nm))
+            else
+                0
+        _ => dr_plain_kind(dr_fresh_kind(c, e))
+    if k > 5
         0
     else
-        ok = 1
+        k
+
+fn dr_block_hands(c: &DC, b: &TBlock, outer: &NM) -> Int ! alloc
+    inner = nm_copy(outer)
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 1 && nm_get(&c.defs, &st.name) == 1
+            k = dr_plain_kind(dr_fresh_kind(c, &st.expr))
+            if k != 0
+                nm_put(&mut inner, &st.name, k)
+        i = i + 1
+    dr_hands_owned(c, &b.tail, &inner)
+
+fn dr_if_branches_hand(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], inner: &NM) -> Int ! alloc
+    k = if has_else == 1
+        dr_block_hands(c, then_b, inner)
+    else
+        0
+    if k == 0 || dr_block_hands(c, else_b, inner) != k
+        0
+    else
+        ok = k
         i = 0
-        while i < elsifs.len() && ok == 1
-            ok = dr_hands_owned_enum(c, &elsifs.get(i).body.tail)
+        while i < elsifs.len() && ok != 0
+            if dr_block_hands(c, &elsifs.get(i).body, inner) != k
+                ok = 0
             i = i + 1
         ok
 
@@ -3392,23 +3802,19 @@ fn dr_in_live(live: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
 
 # Clears the flag of every flagged live local the statement `st` moved.
 fn dr_clear_moved(c: &DC, st: Int, out: &mut List[TStmt]) -> Int ! alloc
-    dr_clear_go(c, st, out, 0, list_len(&c.site_ids))
+    dr_clear_go(c, st, out, 0, list_len(&c.site_ids), 0)
 
-fn dr_clear_go(c: &DC, st: Int, out: &mut List[TStmt], i: Int, n: Int) -> Int ! alloc
+# `keyed` 1: only the moves that kept their flag (the tail is a constructor call).
+fn dr_clear_go(c: &DC, st: Int, out: &mut List[TStmt], i: Int, n: Int, keyed: Int) -> Int ! alloc
     if i >= n
         0
-    elsif (&c.site_ids).get(i) != st
-        dr_clear_go(c, st, out, i + 1, n)
     else
-        name = (&c.site_names).get(i)
-        if nm_get(&c.soft, &name) != 0
-            if dr_in_live(&c.live, &name, 0, (&c.live).len()) == 1
+        if (&c.site_ids).get(i) == st
+            name = (&c.site_names).get(i)
+            moved = nm_get(&c.soft, &name) != 0 && (keyed == 0 || nm_get(&c.esc, &name) == 0)
+            if moved && dr_in_live(&c.live, &name, 0, (&c.live).len()) == 1
                 out.push(dr_flag_clear(&name))
-                dr_clear_go(c, st, out, i + 1, n)
-            else
-                dr_clear_go(c, st, out, i + 1, n)
-        else
-            dr_clear_go(c, st, out, i + 1, n)
+        dr_clear_go(c, st, out, i + 1, n, keyed)
 
 # Releases live[from..] in reverse order.
 # A local that escaped (handed out whole on some path) is not released here: its new owner
@@ -4018,7 +4424,9 @@ fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
     if nm_get(&c.esc, &st.name) == 0
         _r = out.push(dr_release_stmt(c, &st.name))
     _a = out.push(TStmt(1, st.name.dup(), XIdent(tmp.dup()), "", 0, XNone, 0, 0, 0))
-    if nm_get(&c.soft, &st.name) != 0
+    if dr_mixed(c, &st.name) != 0 && rto_is_ref(&st.expr) == 1
+        out.push(dr_flag_clear(&st.name))
+    elsif nm_get(&c.soft, &st.name) != 0
         _f = out.push(TStmt(1, "__live_" + st.name, XInt(1), "", 0, XNone, 0, 0, 0))
     0
 
@@ -4038,6 +4446,8 @@ fn dr_xform_bind_new(c: &mut DC, st: &mut TStmt, cand: Int, out: &mut List[TStmt
         _k = nm_put(&mut c.kinds, &st.name, cand)
         if nm_get(&c.soft, &st.name) != 0
             _fi = list_push(out, dr_flag_init(&st.name))
+            if dr_mixed(c, &st.name) != 0 && rto_is_ref(&st.expr) == 1
+                out.push(dr_flag_clear(&st.name))
             _lv = list_push(&mut c.live, strdup(st.name))
             0
         else
@@ -4195,17 +4605,25 @@ fn dr_clear_tail_moved(c: &DC, b: &TBlock, out: &mut List[TStmt]) -> Int ! alloc
 
 fn dr_clear_tail_moved_expr(c: &DC, tail: &Expr, out: &mut List[TStmt]) -> Int ! alloc
     t = dr_tail_key(tail)
-    if dr_cell(c, 8) > 0 && dx_is_ident(tail) == 1
+    if dx_is_ident(tail) == 1
         name = dx_ident(tail)
-        if nm_get(&c.soft, &name) != 0 && dr_in_live(&c.live, &name, 0, c.live.len()) == 1
+        keyed = dr_cell(c, 8) > 0 || nm_get(&c.esc, &name) == 0
+        if keyed && nm_get(&c.soft, &name) != 0 && dr_in_live(&c.live, &name, 0, c.live.len()) == 1
             out.push(dr_flag_clear(&name))
         0
     elsif t == 0
         0
-    elsif dr_is_moving_tail(tail) == 0
-        0
-    else
+    elsif dr_is_moving_tail(tail) == 1
         dr_clear_moved(c, t, out)
+    elsif dr_is_call(tail) == 1
+        dr_clear_go(c, t, out, 0, c.site_ids.len(), 1)
+    else
+        0
+
+fn dr_is_call(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => 1
+        _ => 0
 
 # Appends the releases of this block's own locals; returns the new tail.
 fn dr_finish_block(c: &mut DC, out: &mut List[TStmt], tail: Expr, mark: Int) -> Expr ! alloc
@@ -4260,6 +4678,9 @@ fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists:
     dr_note_spawns(&mut c.spawned, &body.stmts, 0)
     n = c.ps.len()
     _s = dr_seed_params(&mut c, 0, n)
+    dr_binder_structs(variants, params, body, &mut c.bst)
+    none = List.new[String]()
+    dr_set(&mut c, 11, dr_block_stale(0, body, &none))
     _w = dr_block(&mut c, body)
     _t = c.take_tail(&body.tail)
     _p = dr_propagate(&mut c)
@@ -5714,7 +6135,7 @@ fn dr_tk_args_packed(vm: Int, ty: &String, j: Int, mul: Int, acc: Int) -> Int ! 
             dr_tk_args_packed(vm, ty, j + 1, mul * 8, acc + mul * dr_tk_ty_kind(vm, &arg))
 
 # The enum values the fn owns (`owned_enum_locals`): name -> `1 + 2·known + 4·packed`. A by-value
-# parameter of an enum type knows its type arguments; a local bound once knows them when bound to
+# parameter of an enum type knows its type arguments; a local knows them when always bound to
 # a user fn that builds the enum (`retak:`), not to a variant constructor.
 fn dr_tk_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     own = nm_new()
@@ -5723,20 +6144,23 @@ fn dr_tk_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
         p = params.get(i)
         if dr_ty_is_ref(&p.ty) == 0 && map_get_str(vm, &("enum:" + ty_base(&trim_type_piece(&p.ty)))) != 0
             nm_put(&mut own, &p.name, 3 + 4 * dr_tk_args_packed(vm, &p.ty, 0, 1, 0))
+            nm_put(&mut own, &("#ty:" + p.name), str_own(&p.ty))
         i = i + 1
     cnt = nm_new()
     cls = nm_new()
     dr_tk_scan_block(vm, body, &mut cnt, &mut cls, 0)
+    tys = dr_scrut_types(vm, params, body)
     j = 0
     while j < cnt.names.len()
         name = cnt.names.get(j)
         v = nm_get(&cls, &name)
-        if cnt.vals.get(j) == 1 && v != 0 && param_named(params, &name, 0, params.len()) == 0
+        if v != 0 && param_named(params, &name, 0, params.len()) == 0
             nm_put(&mut own, &name, v)
+            nm_put(&mut own, &("#ty:" + name), nm_get(&tys, &name))
         j = j + 1
     own
 
-# Counts the bindings of each name at any depth (`binding_inits`) and classifies the first one.
+# Counts the bindings of each name at any depth (`binding_inits`) and classifies them.
 fn dr_tk_scan_block(vm: Int, b: &TBlock, cnt: &mut NM, cls: &mut NM, mode: Int) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
@@ -5744,8 +6168,22 @@ fn dr_tk_scan_block(vm: Int, b: &TBlock, cnt: &mut NM, cls: &mut NM, mode: Int) 
         if st.kind == 1
             k = nm_get(cnt, &st.name)
             nm_put(cnt, &st.name, k + 1)
+            here = dr_tk_class(vm, &st.expr, mode)
             if k == 0
-                nm_put(cls, &st.name, dr_tk_class(vm, &st.expr, mode))
+                nm_put(cls, &st.name, here)
+            elsif mode == 0
+                # Each binding hands over a box: the local owns the last one. Its type arguments
+                # are known when every binding knows them.
+                old = nm_get(cls, &st.name)
+                both = if old == 0 || here == 0
+                    0
+                elsif here == 1
+                    1
+                else
+                    old
+                nm_put(cls, &st.name, both)
+            elsif mode == 2 && nm_get(cls, &st.name) != here
+                nm_put(cls, &st.name, 1)
         dr_tk_scan_expr(vm, &st.expr, cnt, cls, mode)
         i = i + 1
     dr_tk_scan_expr(vm, &b.tail, cnt, cls, mode)
@@ -5783,12 +6221,22 @@ fn dr_tk_scan_arms(vm: Int, arms: &List[TArm], cnt: &mut NM, cls: &mut NM, mode:
 fn dr_tk_class(vm: Int, e: &Expr, mode: Int) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => dr_tk_call_class(vm, &name, mode)
-        _ => 0
+        _ =>
+            if mode == 2
+                1
+            else
+                0
 
 fn dr_tk_call_class(vm: Int, name: &String, mode: Int) -> Int ! alloc
     rec = map_get_str(vm, name)
     if mode == 1
         dr_pm_call_class(vm, name)
+    elsif mode == 2
+        h = map_get_str(vm, &("rty:" + name))
+        if h == 0
+            1
+        else
+            h
     elsif rec != 0 && vec_get(rec, 0) == 1
         1
     elsif map_get_str(vm, &("retk:" + name)) == 5
@@ -5843,6 +6291,8 @@ fn dr_tk_match(vm: Int, scrut: &Expr, arms: &mut List[TArm], own: &mut NM) -> In
             0
         else
             dr_tk_moved_binder(vm, &mut arm, &t, sv, own)
+            if sv != 0
+                dr_tk_moved_structs(vm, &mut arm, &t, sv, own)
             if arm.has_suite == 1
                 dr_tk_block(vm, &arm.suite, own)
             else
@@ -5873,17 +6323,201 @@ fn dr_tk_moved_index(vm: Int, arm: &TArm, rec: Int, sv: Int, i: Int) -> Int ! al
     else
         p = arm.pat.args.get(i)
         ok = p.kind == 1 && dr_field_flag(rec, i) == 1 && dr_tk_field_kind(vm, &arm.pat.name, i, sv) != 0
-        if ok && dr_bs_arm_moves(arm, &p.name) == 1
+        if ok && dr_bs_arm_moves(vm, arm, &p.name) == 1
             i
         else
             dr_tk_moved_index(vm, arm, rec, sv, i + 1)
 
-fn dr_bs_arm_moves(arm: &TArm, s: &String) -> Int ! alloc
+# `V(.., e, ..) => … F(e) …` with `e` a struct the box owns: each place the arm moves it from (an
+# argument of a call that does not only read it, a `return`, the arm's tail) takes it out of `t`
+# there (`enum_take(t, i)`). On a path that does not move it the box still owns it, and the scope
+# end releases it with `t` (SPEC «Memoria»). A binder moved to another local keeps the old rule.
+# `take_moved_structs` in src/drops.rs.
+fn dr_tk_moved_structs(vm: Int, arm: &mut TArm, t: &String, sv: Int, own: &NM) -> Int ! alloc
+    rec = map_get_str(vm, &arm.pat.name)
+    if arm.pat.kind != 3 || rec == 0
+        return 0
+    h = nm_get(own, &("#ty:" + t))
+    # The type arguments are known only when every binding of `t` knows them.
+    ty = if h <= 1 || (sv % 4) / 2 == 0
+        d""
+    else
+        str_from_int(h).dup()
+    i = 0
+    while i < arm.pat.args.len()
+        p = arm.pat.args.get(i)
+        st = if p.kind == 1 && dr_field_flag(rec, i) == 1
+            dr_binder_struct(vm, &arm.pat.name, i, &ty)
+        else
+            d""
+        if st.len() > 0 && dr_bs_arm_rebinds(arm, &p.name) == 0
+            k = StructTake(vm, p.name.dup(), t.dup(), i)
+            if arm.has_suite == 1
+                dr_ts_block(&k, &mut arm.suite, 1)
+            elsif dr_bs_is(&arm.body, &k.name) == 1
+                arm.body = dr_ts_take(&k)
+            else
+                dr_ts_tail(&k, &mut arm.body)
+        i = i + 1
+    0
+
+# The arm binds the name again, or binds another name to it (`u = s`).
+fn dr_bs_arm_rebinds(arm: &TArm, s: &String) -> Int ! alloc
     if arm.has_suite == 1
-        dr_bs_moved(&arm.suite, s, 1) * (1 - dr_bs_rebound(&arm.suite, s))
+        dr_bs_rebound(&arm.suite, s) + dr_bs_aliased(&arm.suite, s) > 0
+    else
+        dr_bs_rebound_expr(&arm.body, s) + dr_bs_aliased_expr(&arm.body, s) > 0
+
+fn dr_bs_aliased(b: &TBlock, s: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < b.stmts.len() && found == 0
+        st = b.stmts.get(i)
+        if st.kind == 1 && dr_bs_is(&st.expr, s) == 1
+            found = 1
+        else
+            found = dr_bs_aliased_expr(&st.expr, s)
+        i = i + 1
+    if found == 1
+        1
+    else
+        dr_bs_aliased_expr(&b.tail, s)
+
+fn dr_bs_aliased_expr(e: &Expr, s: &String) -> Int ! alloc
+    match e
+        XBlock(body) => dr_bs_aliased(&body, s)
+        XOn(place, body, kern, idx) => dr_bs_aliased(&body, s)
+        XWhile(cond, body) => dr_bs_aliased(&body, s)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            found = dr_bs_aliased(&then_b, s) + dr_bs_aliased(&else_b, s) > 0
+            i = 0
+            while i < elsifs.len()
+                if dr_bs_aliased(&elsifs.get(i).body, s) == 1
+                    found = 1
+                i = i + 1
+            found
+        XMatch(scrut, arms) =>
+            found = 0
+            i = 0
+            while i < arms.len()
+                a = arms.get(i)
+                here = if a.has_suite == 1
+                    dr_bs_aliased(&a.suite, s)
+                else
+                    dr_bs_aliased_expr(&a.body, s)
+                if here == 1
+                    found = 1
+                i = i + 1
+            found
+        _ => 0
+
+# The struct binder `name` of field `i` of the box `t`, whose moves become `enum_take(t, i)`
+# (`TakeStruct` in src/drops.rs).
+struct StructTake
+    vm: Int
+    name: String
+    t: String
+    i: Int
+
+fn dr_ts_take(k: &StructTake) -> Expr ! alloc
+    args = List.new[Expr]()
+    args.push(XIdent(k.t.dup()))
+    args.push(XInt(k.i))
+    XCall("enum_take".dup(), args, "", 0)
+
+# The value of the arm: a name there is moved to whoever reads the `match`. Whoever holds `e`
+# replaces it when it is the name itself.
+fn dr_ts_tail(k: &StructTake, e: &mut Expr) -> Int ! alloc
+    match e
+        XBlock(b) => dr_ts_block(k, &mut b, 1)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_ts_expr(k, &mut cond)
+            dr_ts_branches(k, &mut then_b, &mut else_b, &mut elsifs, 1)
+        XMatch(scrut, arms) =>
+            dr_ts_expr(k, &mut scrut)
+            dr_ts_arms(k, &mut arms, 1)
+        _ => dr_ts_expr(k, e)
+
+fn dr_ts_branches(k: &StructTake, then_b: &mut TBlock, else_b: &mut TBlock, elsifs: &mut List[TElsif], tail: Int) -> Int ! alloc
+    dr_ts_block(k, then_b, tail)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        dr_ts_expr(k, &mut a.cond)
+        dr_ts_block(k, &mut a.body, tail)
+        i = i + 1
+    dr_ts_block(k, else_b, tail)
+
+fn dr_ts_arms(k: &StructTake, arms: &mut List[TArm], tail: Int) -> Int ! alloc
+    i = 0
+    while i < arms.len()
+        a = arms.get(i)
+        if a.has_suite == 1
+            dr_ts_block(k, &mut a.suite, tail)
+        elsif tail == 0
+            dr_ts_expr(k, &mut a.body)
+        elsif dr_bs_is(&a.body, &k.name) == 1
+            a.body = dr_ts_take(k)
+        else
+            dr_ts_tail(k, &mut a.body)
+        i = i + 1
+    0
+
+fn dr_ts_block(k: &StructTake, b: &mut TBlock, tail: Int) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = (&mut b.stmts).get(i)
+        if st.kind != 2
+            dr_ts_expr(k, &mut st.expr)
+        elsif dr_bs_is(&st.expr, &k.name) == 1
+            st.expr = dr_ts_take(k)
+        else
+            dr_ts_tail(k, &mut st.expr)
+        i = i + 1
+    if tail == 0
+        dr_ts_expr(k, &mut b.tail)
+    elsif dr_bs_is(&b.tail, &k.name) == 1
+        b.tail = dr_ts_take(k)
+    else
+        dr_ts_tail(k, &mut b.tail)
+    0
+
+fn dr_ts_expr(k: &StructTake, e: &mut Expr) -> Int ! alloc
+    match e
+        XCall(callee, args, targs, xp) => dr_ts_args(k, &callee, &mut args)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_ts_expr(k, &mut cond)
+            dr_ts_branches(k, &mut then_b, &mut else_b, &mut elsifs, 0)
+        XMatch(scrut, arms) =>
+            dr_ts_expr(k, &mut scrut)
+            dr_ts_arms(k, &mut arms, 0)
+        XWhile(cond, body) =>
+            dr_ts_expr(k, &mut cond)
+            dr_ts_block(k, &mut body, 0)
+        XBlock(b) => dr_ts_block(k, &mut b, 0)
+        XOn(place, b, kern, idx) => dr_ts_block(k, &mut b, 0)
+        XBin(op, l, r) => dr_ts_expr(k, &mut l) + dr_ts_expr(k, &mut r)
+        XUnary(op, inner) => dr_ts_expr(k, &mut inner)
+        XTo(place, inner) => dr_ts_expr(k, &mut inner)
+        XTry(inner) => dr_ts_expr(k, &mut inner)
+        _ => 0
+
+fn dr_ts_args(k: &StructTake, callee: &String, args: &mut List[Expr]) -> Int ! alloc
+    i = 0
+    while i < args.len()
+        if dr_bs_is(&args.get(i), &k.name) == 0
+            dr_ts_expr(k, &mut args.get(i))
+        elsif dr_only_reads(k.vm, callee, i) == 0
+            args.set(i, dr_ts_take(k))
+        i = i + 1
+    0
+
+fn dr_bs_arm_moves(vm: Int, arm: &TArm, s: &String) -> Int ! alloc
+    if arm.has_suite == 1
+        dr_bs_moved(vm, &arm.suite, s, 1) * (1 - dr_bs_rebound(&arm.suite, s))
     elsif dr_bs_rebound_expr(&arm.body, s) == 1
         0
-    elsif dr_bs_is(&arm.body, s) + dr_bs_moved_expr(&arm.body, s) > 0
+    elsif dr_bs_is(&arm.body, s) + dr_bs_moved_expr(vm, &arm.body, s) > 0
         1
     else
         0
@@ -5895,68 +6529,68 @@ fn dr_bs_is(e: &Expr, s: &String) -> Int ! alloc
 
 # 1 when `b` hands `s` to another name (`u = s`) or to a call at any depth, or ends with `s`
 # (`arm` 1: the arm's own block).
-fn dr_bs_moved(b: &TBlock, s: &String, arm: Int) -> Int ! alloc
+fn dr_bs_moved(vm: Int, b: &TBlock, s: &String, arm: Int) -> Int ! alloc
     found = 0
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
         if (st.kind == 1 || st.kind == 3) && dr_bs_is(&st.expr, s) == 1
             found = 1
-        if dr_bs_moved_expr(&st.expr, s) == 1
+        if dr_bs_moved_expr(vm, &st.expr, s) == 1
             found = 1
         i = i + 1
     if arm == 1 && dr_bs_is(&b.tail, s) == 1
         found = 1
-    if dr_bs_moved_expr(&b.tail, s) == 1
+    if dr_bs_moved_expr(vm, &b.tail, s) == 1
         found = 1
     found
 
-fn dr_bs_moved_expr(e: &Expr, s: &String) -> Int ! alloc
+fn dr_bs_moved_expr(vm: Int, e: &Expr, s: &String) -> Int ! alloc
     match e
-        XBlock(body) => dr_bs_moved(&body, s, 0)
-        XOn(place, body, kern, idx) => dr_bs_moved(&body, s, 0)
-        XWhile(cond, body) => dr_bs_moved_expr(&cond, s) + dr_bs_moved(&body, s, 0) > 0
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_bs_moved_expr(&cond, s) + dr_bs_moved(&then_b, s, 0) + dr_bs_moved(&else_b, s, 0) + dr_bs_moved_elsifs(&elsifs, s) > 0
-        XMatch(scrut, arms) => dr_bs_moved_expr(&scrut, s) + dr_bs_moved_arms(&arms, s) > 0
-        XCall(name, args, targs, xp) => dr_bs_moved_args(&args, s, dr_borrows(&name))
-        XBin(op, l, r) => dr_bs_moved_expr(&l, s) + dr_bs_moved_expr(&r, s) > 0
-        XUnary(op, inner) => dr_bs_moved_expr(&inner, s)
-        XTo(place, inner) => dr_bs_moved_expr(&inner, s)
-        XTry(inner) => dr_bs_moved_expr(&inner, s)
-        XField(base, field) => dr_bs_moved_expr(&base, s)
+        XBlock(body) => dr_bs_moved(vm, &body, s, 0)
+        XOn(place, body, kern, idx) => dr_bs_moved(vm, &body, s, 0)
+        XWhile(cond, body) => dr_bs_moved_expr(vm, &cond, s) + dr_bs_moved(vm, &body, s, 0) > 0
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_bs_moved_expr(vm, &cond, s) + dr_bs_moved(vm, &then_b, s, 0) + dr_bs_moved(vm, &else_b, s, 0) + dr_bs_moved_elsifs(vm, &elsifs, s) > 0
+        XMatch(scrut, arms) => dr_bs_moved_expr(vm, &scrut, s) + dr_bs_moved_arms(vm, &arms, s) > 0
+        XCall(name, args, targs, xp) => dr_bs_moved_args(vm, &args, s, &name)
+        XBin(op, l, r) => dr_bs_moved_expr(vm, &l, s) + dr_bs_moved_expr(vm, &r, s) > 0
+        XUnary(op, inner) => dr_bs_moved_expr(vm, &inner, s)
+        XTo(place, inner) => dr_bs_moved_expr(vm, &inner, s)
+        XTry(inner) => dr_bs_moved_expr(vm, &inner, s)
+        XField(base, field) => dr_bs_moved_expr(vm, &base, s)
         _ => 0
 
 # An argument of a call that does not only read it (`eat(s)`, `xs.push(s)`, `Some(s)`) moves it.
-fn dr_bs_moved_args(xs: &List[Expr], s: &String, reads: Int) -> Int ! alloc
+fn dr_bs_moved_args(vm: Int, xs: &List[Expr], s: &String, callee: &String) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len()
-        if reads == 0 && dr_bs_is(&xs.get(i), s) == 1
+        if dr_bs_is(&xs.get(i), s) == 1 && dr_only_reads(vm, callee, i) == 0
             found = 1
-        if dr_bs_moved_expr(&xs.get(i), s) == 1
+        if dr_bs_moved_expr(vm, &xs.get(i), s) == 1
             found = 1
         i = i + 1
     found
 
-fn dr_bs_moved_elsifs(xs: &List[TElsif], s: &String) -> Int ! alloc
+fn dr_bs_moved_elsifs(vm: Int, xs: &List[TElsif], s: &String) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len()
         a = xs.get(i)
-        if dr_bs_moved_expr(&a.cond, s) + dr_bs_moved(&a.body, s, 0) > 0
+        if dr_bs_moved_expr(vm, &a.cond, s) + dr_bs_moved(vm, &a.body, s, 0) > 0
             found = 1
         i = i + 1
     found
 
-fn dr_bs_moved_arms(arms: &List[TArm], s: &String) -> Int ! alloc
+fn dr_bs_moved_arms(vm: Int, arms: &List[TArm], s: &String) -> Int ! alloc
     found = 0
     i = 0
     while i < arms.len()
         a = arms.get(i)
         here = if a.has_suite == 1
-            dr_bs_moved(&a.suite, s, 0)
+            dr_bs_moved(vm, &a.suite, s, 0)
         else
-            dr_bs_moved_expr(&a.body, s)
+            dr_bs_moved_expr(vm, &a.body, s)
         if here == 1
             found = 1
         i = i + 1

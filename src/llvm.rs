@@ -3622,7 +3622,7 @@ fn emit_inline_list_get(
     let stride = format!("{dest}_stride");
     s.push_str(&format!("  %{stride} = load i32, ptr %{stridep}, !tbaa {TBAA_HDR}\n"));
     *tmp += 1;
-    let stride64 = format!("lns64{tmp}");
+    let stride64 = format!("lnsw{tmp}");
     s.push_str(&format!("  %{stride64} = zext i32 %{stride} to i64\n"));
     *tmp += 1;
     let off = format!("lnoff{tmp}");
@@ -3651,10 +3651,10 @@ fn emit_inline_list_get(
     let bp = format!("lnbp{tmp}");
     s.push_str(&format!("  %{bp} = getelementptr inbounds i8, ptr %{data}, i64 {idx}\n"));
     *tmp += 1;
-    let b8 = format!("lnb8{tmp}");
+    let b8 = format!("lnbv{tmp}");
     s.push_str(&format!("  %{b8} = load i8, ptr %{bp}, !tbaa {TBAA_ELEM}\n"));
     *tmp += 1;
-    let b64 = format!("lnb64{tmp}");
+    let b64 = format!("lnbw{tmp}");
     s.push_str(&format!("  %{b64} = zext i8 %{b8} to i64\n"));
     *tmp += 1;
     let is_byte = format!("lnby{tmp}");
