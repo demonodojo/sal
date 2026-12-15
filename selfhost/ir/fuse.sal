@@ -4122,6 +4122,27 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
         register_tensor_ssa(cx, d, src)
         1
 
+# The move desugaring of a module (`drops_desugar_fns`), with the facts the lowering gives the
+# drops pass (`lower_program_typed`, `emit_c_from_ast_module`): the structs of `env`, the enums
+# `em` and the graph's fns. The `+` that make a new `String` are marked for it first, as the
+# lowering does (`stradd_fns`), and unmarked after it: the checks read the source operator.
+fn drops_desugar_program(tp: &mut TProgram, env: &TEnv, em: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
+    sa_enums = List.new[TEnum]()
+    sa_enums_push(&mut sa_enums, em, 0, em.len())
+    sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
+    stradd_fns(&tp.fns, env, &sa_enums, 0, tp.fns.len())
+    denv = drop_env_t(tp, &env.structs, em, seen)
+    n = tp.fns.len()
+    drops_desugar_fns(&mut tp.fns, vec_get(denv, 0), 0, n)
+    stradd_unmark_fns(&tp.fns, 0, n)
+
+# The move desugaring of a single-file program, with the facts `lower_program_with_callables` uses.
+fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
+    env = tenv_new(tp)
+    em = tp.enums.clone()
+    fns = tp.fns.clone()
+    drops_desugar_program(tp, &env, &em, &fns)
+
 # Lowers a module whose own structs and fn results are the only ones in scope.
 fn lower_program_with_callables(tp: &mut TProgram, extra: &List[String]) -> List[IrFn] ! alloc
     env = tenv_new(tp)

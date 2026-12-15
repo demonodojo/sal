@@ -721,11 +721,14 @@ fn track_match_arms(c: &mut OC, scrut: &Expr, sty: &String, arms: &List[TArm], i
 fn track_match_arm(c: &mut OC, scrut: &Expr, sty: &String, arm: &TArm, base: &List[String], acc: &mut List[String]) -> Int ! alloc
     saved = own_copy(&c.moved)
     _s = oc_set_moved(c, base)
-    if sty.len() > 0 && own_pat_moves(c, &arm.pat, sty) == 1
-        _m = consume_if_unique(c, scrut, sty)
     mark = tenv_len(&c.env)
     _b = own_bind_pattern(c, &arm.pat)
     div = track_match_arm_body(c, arm)
+    # The move the pattern makes is recorded after the arm body: the body may be the
+    # `enum_take(scrut, i)` that takes the payload out (`dr_take_payloads`), and reading the
+    # scrutinee there is not a use of a moved value.
+    if sty.len() > 0 && own_pat_moves(c, &arm.pat, sty) == 1
+        _m = consume_if_unique(c, scrut, sty)
     _r = tenv_truncate(&mut c.env, mark)
     after = own_copy(&c.moved)
     _t = oc_set_moved(c, &saved)

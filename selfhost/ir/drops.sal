@@ -5646,21 +5646,42 @@ fn dr_claim_fn(f: &TFn, body: &mut TBlock, variants: Int, lists: &NM, took: Int)
     _p = dr_note_params(&f.params, variants, &mut elems, 0, list_len(&f.params))
     dr_claim_block(body, variants, &mut elems, &mut borrows, lists, &mut sns, took)
 
-# One body, moved. Hoist, claim and xform reuse the nodes and drop the previous list vector.
+# The move desugaring of the fns of a module (`desugar_moves` in src/drops.rs): a borrowed
+# temporary is hoisted to a local (`dr_hoist_block`) and a `match` that moves a payload out of an
+# owned enum reads it with `enum_take` (`dr_take_payloads`). Nothing is released here. It runs
+# once per module, before the checks, so they see the body that `drops_body` lowers.
+fn drops_desugar_fns(fns: &mut List[TFn], vm: Int, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = (&mut fns).get(i)
+        # An `extern fn` has no body (SPEC «Enlace con Rust»).
+        if f.extern_sym.len() == 0
+            # The hoisted body is built out of copies; the overwrite releases the old one.
+            nb = drops_desugar_body(&mut f, vm)
+            f.body = nb
+        drops_desugar_fns(fns, vm, i + 1, n)
+
+fn drops_desugar_body(f: &mut TFn, vm: Int) -> TBlock ! alloc
+    h = HC(List.new[Int](), dr_lists_of(&f.params, &f.body, vm), vm, tparams_copy(&f.params))
+    h.k.push(0)
+    hoisted = dr_hoist_block(&mut h, &mut f.body)
+    dr_take_payloads(vm, &f.params, &hoisted)
+    hoisted
+
+# One body, already desugared (`drops_desugar_fns`), moved. Claim and xform reuse the nodes and
+# drop the previous list vector.
 fn drops_body(f: &mut TFn, denv: Int) -> TBlock ! alloc
     note_passthru_body(vec_get(denv, 0), &f.body)
-    h = HC(List.new[Int](), dr_lists_of(&f.params, &f.body, vec_get(denv, 0)), vec_get(denv, 0), tparams_copy(&f.params))
-    _h = list_push(&mut h.k, 0)
-    hoisted = dr_hoist_block(&mut h, &mut f.body)
-    dr_take_payloads(vec_get(denv, 0), &f.params, &hoisted)
-    claimed = dr_claim_fn(f, &mut hoisted, vec_get(denv, 0), &h.lists, vec_get(denv, 3))
+    lists = dr_lists_of(&f.params, &f.body, vec_get(denv, 0))
+    # An owned copy, as the hoisting made before: claim rewrites it in place.
+    body = tc_block(&f.body)
+    claimed = dr_claim_fn(f, &mut body, vec_get(denv, 0), &lists, vec_get(denv, 3))
     pst = dr_pm_owned(vec_get(denv, 0), &f.params, &claimed)
-    c = dr_facts(&f.params, &claimed, vec_get(denv, 0), vec_get(denv, 2), h.lists, List.new[String](), List.new[Int](), pst)
+    c = dr_facts(&f.params, &claimed, vec_get(denv, 0), vec_get(denv, 2), lists, List.new[String](), List.new[Int](), pst)
     _sp = dr_set(&mut c, 6, 1)
     res = dr_xform_block(&mut c, &mut claimed)
     _pp = dr_pin_params(&c.ps)
-    _ph = dr_pin_list(&hoisted.stmts)
-    _pt = dr_pin_expr(&hoisted.tail)
     _pc = dr_pin_list(&claimed.stmts)
     _pe = dr_pin_expr(&claimed.tail)
     res

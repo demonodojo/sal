@@ -275,3 +275,83 @@ fn sa_patterns(env: &mut TEnv, ens: &List[TEnum], xs: &List[TPat], i: Int, n: In
     else
         sa_pattern(env, ens, &xs.get(i))
         sa_patterns(env, ens, xs, i + 1, n)
+
+# Every `sadd` / `radd` back to `add`. The move desugaring marks the body to tell which `+` makes
+# a new `String` (`drops_desugar_program`), as the bootstrap reads the types infer recorded; the
+# checks after it read the source operator, and the lowering marks the body again.
+fn stradd_unmark_fns(fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = fns.get(i)
+        su_block(&f.body)
+        stradd_unmark_fns(fns, i + 1, n)
+
+fn su_block(b: &TBlock) -> Int ! alloc
+    su_stmts(&b.stmts, 0, b.stmts.len())
+    su_expr(&b.tail)
+
+fn su_stmts(xs: &List[TStmt], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        st = xs.get(i)
+        su_expr(&st.target)
+        su_expr(&st.expr)
+        su_stmts(xs, i + 1, n)
+
+fn su_exprs(xs: &List[Expr], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        su_expr(&xs.get(i))
+        su_exprs(xs, i + 1, n)
+
+fn su_expr(e: &Expr) -> Int ! alloc
+    match e
+        XBin(op, l, r) => su_bin(e, &op, &l, &r)
+        XCall(name, args, targs, xp) => su_exprs(&args, 0, args.len())
+        XTo(place, inner) => su_expr(&inner)
+        XOn(place, body, k, n) => su_block(&body)
+        XIf(cond, then_b, else_b, has_else, elsifs) => su_if(&cond, &then_b, &else_b, &elsifs)
+        XBlock(body) => su_block(&body)
+        XWhile(cond, body) => su_expr(&cond) + su_block(&body)
+        XField(base, field) => su_expr(&base)
+        XLambda(param, body) => su_expr(&body)
+        XLambdaBlock(param, body) => su_block(&body)
+        XUnary(op, inner) => su_expr(&inner)
+        XTry(inner) => su_expr(&inner)
+        XMatch(scrut, arms) => su_expr(&scrut) + su_arms(&arms, 0, arms.len())
+        _ => 0
+
+fn su_bin(e: &Expr, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
+    su_expr(l)
+    su_expr(r)
+    if op.eq("sadd") + op.eq("radd") > 0
+        sa_set_op(e, op, &"add")
+    0
+
+fn su_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
+    su_expr(cond)
+    su_block(then_b)
+    su_block(else_b)
+    su_elsifs(elsifs, 0, elsifs.len())
+
+fn su_elsifs(xs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        a = xs.get(i)
+        su_expr(&a.cond)
+        su_block(&a.body)
+        su_elsifs(xs, i + 1, n)
+
+fn su_arms(xs: &List[TArm], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        a = xs.get(i)
+        su_expr(&a.body)
+        if a.has_suite == 1
+            su_block(&a.suite)
+        su_arms(xs, i + 1, n)
