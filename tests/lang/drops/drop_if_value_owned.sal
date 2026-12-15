@@ -1,0 +1,40 @@
+# exit: 15
+# `s = if … else …` owns what it takes when every branch hands over a value the fn owns: a fresh
+# one, or a local of the branch. `label(1)` "n1!" (3), `label(5)` "big" (3), `pick(1)` [7] (1) and
+# `pick(2)` [7, 8] (2), `grade(1)` `Low(3)` (3) and `grade(9)` `High("top")` (3).
+enum Grade
+    Low(Int)
+    High(String)
+
+fn label(n: Int) -> Int ! alloc
+    s = if n > 3
+        d"big"
+    else
+        text = "n" + n.to_str()
+        text + "!"
+    s.len()
+
+fn pick(n: Int) -> Int ! alloc
+    xs = if n == 1
+        one = List.new[Int]()
+        one.push(7)
+        one
+    else
+        two = List.new[Int]()
+        two.push(7)
+        two.push(8)
+        two
+    xs.len()
+
+fn grade(n: Int) -> Int ! alloc
+    g = if n > 3
+        top = High(d"top")
+        top
+    else
+        Low(n + 2)
+    match g
+        Low(v) => v
+        High(s) => s.len()
+
+fn main() -> Int ! alloc
+    label(1) + label(5) + pick(1) + pick(2) + grade(1) + grade(9)

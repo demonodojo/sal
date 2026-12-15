@@ -1,0 +1,62 @@
+# exit: 24
+# A container owns its elements whatever their type, also as a field of a struct: releasing the
+# struct releases the list of enums, of dicts and of bytes, and the dict of enums, lists and
+# structs, and `w.clone()` copies them. Each round adds 1 + 1 + 1 (`cells` of the value and of its
+# copy, and one entry of `rows`), 3 (the copied text "cNN") and 2 (the copied "p" + k): 8 a round.
+enum Option[T]
+    None
+    Some(T)
+
+enum Cell
+    Null
+    Text(String)
+
+struct Tag
+    name: String
+    n: Int
+
+struct Wide
+    cells: List[Cell]
+    by_id: Dict[Int, Cell]
+    rows: Dict[Int, List[Int]]
+    maps: List[Dict[Int, Int]]
+    blobs: List[Bytes]
+    tags: Dict[Int, Tag]
+
+fn wide(k: Int) -> Wide ! alloc
+    cells = List.new[Cell]()
+    cells.push(Text("c" + (k + 10).to_str()))
+    by_id = Dict.new[Int, Cell]()
+    by_id.put(1, Text(d"x"))
+    row = List.new[Int]()
+    row.push(3)
+    rows = Dict.new[Int, List[Int]]()
+    rows.put(1, row)
+    one = Dict.new[Int, Int]()
+    one.put(1, 2)
+    maps = List.new[Dict[Int, Int]]()
+    maps.push(one)
+    blobs = List.new[Bytes]()
+    blobs.push(Bytes.new(4))
+    tags = Dict.new[Int, Tag]()
+    tags.put(1, Tag("p" + k.to_str(), k))
+    Wide(cells, by_id, rows, maps, blobs, tags)
+
+fn text_len(c: &Cell) -> Int
+    match c
+        Text(s) => s.len()
+        Null => 0
+
+fn tag_len(w: &Wide) -> Int ! alloc
+    match w.tags.get(1)
+        Some(t) => t.name.len()
+        None => 0
+
+fn main() -> Int ! alloc
+    total = 0
+    for k in 0..3
+        w = wide(k)
+        copy = w.clone()
+        total = total + w.cells.len() + copy.cells.len() + copy.rows.len()
+        total = total + text_len(copy.cells.get(0)) + tag_len(&copy)
+    total

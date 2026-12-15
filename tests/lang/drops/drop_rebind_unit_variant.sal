@@ -1,0 +1,44 @@
+# exit: 14
+# A variant without payload is a value of its enum like any other: rebinding `v` to `Null` releases
+# the `Text` it held, and rebinding it again releases nothing. `held(n)`: 0 gives `Null` (1), 1
+# `Text("t0")` (2), 2 `Null` (1), 3 `Text("t2")` (2). `first(4)` returns from inside the loop
+# `Text("t3..")` (4) and `first(1)` `Null` (1); `empty()` is `Null` after a `Text` (1), plus 2.
+enum Scalar
+    Null
+    Text(String)
+
+fn size(v: &Scalar) -> Int
+    match v
+        Text(s) => s.len()
+        Null => 1
+
+fn held(n: Int) -> Int ! alloc
+    v = Null
+    i = 0
+    while i < n
+        if i % 2 == 0
+            v = Text("t" + i.to_str())
+        else
+            v = Null
+        i = i + 1
+    size(&v)
+
+fn find(n: Int) -> Scalar ! alloc
+    i = 0
+    while i < n
+        if i == 3
+            return Text("t" + i.to_str() + "..")
+        i = i + 1
+    return Null
+
+fn first(n: Int) -> Int ! alloc
+    r = find(n)
+    size(&r)
+
+fn empty() -> Int ! alloc
+    v = Text(d"gone")
+    v = Null
+    size(&v)
+
+fn main() -> Int ! alloc
+    held(0) + held(1) + held(2) + held(3) + first(4) + first(1) + empty() + 2

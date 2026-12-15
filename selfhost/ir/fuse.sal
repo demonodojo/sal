@@ -5000,7 +5000,8 @@ fn graph_variant_keys_t(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! al
 
 # `vfk:<variant>:<k>`: how field `k` is released when a `match` moves it out (`taken_kind` in
 # src/drops.rs): 1 `String`, 2 `List`, 3 `Bytes`, 4 `Dict`, 5 an enum. A type parameter has none
-# here (`gvf:` and the scrutinee's type say it).
+# here (`gvf:` and the scrutinee's type say it). `vst:<variant>:<k>` is the declared type of the
+# field, for the binders that hold a struct (`dr_binder_structs`).
 fn graph_variant_field_kinds(m: Int, enums: &List[TEnum], vs: &List[TVariant], tps: &List[String], i: Int) -> Int ! alloc
     if i >= vs.len()
         0
@@ -5016,6 +5017,9 @@ fn graph_variant_field_kinds(m: Int, enums: &List[TEnum], vs: &List[TVariant], t
             key = str_own(&("vfk:" + v.name + ":" + k.to_str()))
             if fk > 0 && map_get(m, key) == 0
                 map_put(m, key, fk)
+            tkey = str_own(&("vst:" + v.name + ":" + k.to_str()))
+            if tparam_index(tps, &t, 0) < 0 && map_get(m, tkey) == 0
+                map_put(m, tkey, str_own(&t))
             k = k + 1
         graph_variant_field_kinds(m, enums, vs, tps, i + 1)
 

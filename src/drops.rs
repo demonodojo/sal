@@ -228,11 +228,12 @@ fn enum_block_fresh(b: &Block, has_fields: &HashSet<String>, fresh: &HashSet<Str
     for st in &b.stmts {
         match st {
             Stmt::Return { value: Some(v), .. } if !enum_expr_fresh(v, has_fields, &fresh) => return false,
-            // A loop is fine unless it returns from inside (its returns are not followed here).
+            // What a loop returns from inside is a box built there, or a fresh local of this
+            // block (no nested block binds it again).
             Stmt::While { body, .. } => {
                 let mut returns = Vec::new();
                 block_returns(body, &mut returns);
-                if !returns.is_empty() {
+                if !returns.iter().all(|v| enum_expr_fresh(v, has_fields, &fresh)) {
                     return false;
                 }
             }
@@ -251,7 +252,11 @@ fn enum_block_fresh(b: &Block, has_fields: &HashSet<String>, fresh: &HashSet<Str
             _ => {}
         }
     }
-    b.tail.as_ref().is_some_and(|t| enum_expr_fresh(t, has_fields, &fresh))
+    match &b.tail {
+        Some(t) => enum_expr_fresh(t, has_fields, &fresh),
+        // Every path returned above.
+        None => matches!(b.stmts.last(), Some(Stmt::Return { value: Some(_), .. })),
+    }
 }
 
 fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>, fresh: &HashSet<String>) -> bool {
@@ -1422,6 +1427,12 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         box_shell: HashSet::new(),
         moved: crate::borrowck::published_moved_locals(&f.name),
         branch_depth: 0,
+        tail_move: false,
+        returns: {
+            let mut out = Vec::new();
+            block_returns(&f.body, &mut out);
+            !out.is_empty()
+        },
         branch_moved: HashSet::new(),
         branch_matches: HashSet::new(),
     };
@@ -1752,6 +1763,11 @@ struct Facts<'a> {
     /// Inside a branch of an `if` (and not in a loop under it): a tail that is a local moves it
     /// on that path only, behind its flag (SPEC «Memoria»: Rust's drop flags).
     branch_depth: u32,
+    /// The fn has a `return`: some path may leave before its tail runs.
+    returns: bool,
+    /// In the tail of the fn or of a branch, which only some paths reach: what it moves keeps
+    /// its flag for the others, structs apart (`block_with`).
+    tail_move: bool,
     /// Locals moved as the tail of a branch (`branch_depth`): only some paths move them.
     branch_moved: HashSet<String>,
     /// `match`es whose arms were walked as branches (`walk_match_top`): `xform_expr` gives the
@@ -1818,21 +1834,18 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
             root = base;
             is_field = true;
         }
-        // A Copy leaf (`return p.n`) aliases nothing on the heap. A non-Copy field
-        // (`P(p.name, p.n)`) shares the caller's pointer: the base escapes so this
-        // function does not release it, but it is not `kept`. Only the parameter
-        // ident itself, stored or returned, makes the caller clone.
-        let copy_leaf = is_field && expr_is_copy_scalar(a);
-        if let (true, Expr::Ident { name, .. }) = (is_field, root) {
-            // A Copy leaf is in `escaped` but it does not keep the base.
-            let _ = copy_leaf;
+        // A Copy leaf (`return p.n`) aliases nothing on the heap: the base stays releasable. A
+        // non-Copy field (`P(p.name, p.n)`) shares the caller's pointer: the base escapes so
+        // this function does not release it, but it is not `kept`. Only the parameter ident
+        // itself, stored or returned, makes the caller clone.
+        if let (true, Expr::Ident { name, .. }) = (is_field && !expr_is_copy_scalar(a), root) {
             f.escaped.insert(name.clone());
         }
     }
     if let Expr::Ident { name, .. } = a {
         if !safe && !expr_is_copy_scalar(a) {
             f.kept.insert(name.clone());
-            if f.hard_move > 0 {
+            if f.hard_move > 0 && !f.tail_move || f.tail_move && is_struct_value(a) {
                 f.escaped.insert(name.clone());
                 f.soft.remove(name);
             } else {
@@ -1979,7 +1992,7 @@ fn expr(e: &Expr, f: &mut Facts) {
             if let Expr::Ident { name, .. } = scrutinee.as_ref() {
                 let mut bound = Vec::new();
                 for a in arms {
-                    bound_names(&a.pattern, &f.variants, &mut bound);
+                    arm_bound_names(a, f.variants, &mut bound);
                 }
                 f.matches.push((name.clone(), bound));
             }
@@ -2105,7 +2118,7 @@ fn walk_match_top(e: &Expr, discard: bool, f: &mut Facts) {
     if let Expr::Ident { name, .. } = scrutinee.as_ref() {
         let mut bound = Vec::new();
         for a in arms {
-            bound_names(&a.pattern, &f.variants, &mut bound);
+            arm_bound_names(a, f.variants, &mut bound);
         }
         f.matches.push((name.clone(), bound));
     }
@@ -2148,6 +2161,101 @@ fn top(e: &Expr, mov: ArgMove, f: &mut Facts) {
         walk_match_top(e, false, f);
     } else {
         arg(e, mov, f);
+    }
+}
+
+/// The names an arm's pattern binds to owned fields that its body moves out: only those alias
+/// the box after the arm.
+fn arm_bound_names(a: &MatchArm, variants: &Variants, out: &mut Vec<String>) {
+    let mut bound = Vec::new();
+    bound_names(&a.pattern, variants, &mut bound);
+    out.extend(bound.into_iter().filter(|n| leaves(&a.body, n, true, variants)));
+}
+
+fn block_mentions(b: &Block, name: &str) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { init: e, .. } | Stmt::Expr(e) | Stmt::Return { value: Some(e), .. } => mentions(e, name),
+        Stmt::Assign { target, value, .. } => mentions(target, name) || mentions(value, name),
+        Stmt::While { cond, body, .. } => mentions(cond, name) || block_mentions(body, name),
+        Stmt::Return { value: None, .. } | Stmt::Break { .. } => false,
+        Stmt::For { .. } | Stmt::InlineFor { .. } | Stmt::Parallel { .. } => true,
+    }) || b.tail.as_ref().is_some_and(|t| mentions(t, name))
+}
+
+/// `e` hands `name`, or a field of it that owns memory, to another place. A reference does not:
+/// it cannot outlive the local it came from (`E_BORROW`). `moves`: the value of `e` is kept.
+fn leaves(e: &Expr, name: &str, moves: bool, variants: &Variants) -> bool {
+    let go = |e: &Expr, moves: bool| leaves(e, name, moves, variants);
+    let block = |b: &Block, moves: bool| {
+        b.stmts.iter().any(|st| match st {
+            Stmt::Let { init: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Return { value: Some(e), .. } => go(e, true),
+            Stmt::Expr(e) => go(e, false),
+            Stmt::While { cond, body, .. } => {
+                go(cond, false) || go(&Expr::Block(body.clone()), false)
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } => false,
+            Stmt::For { .. } | Stmt::InlineFor { .. } | Stmt::Parallel { .. } => true,
+        }) || b.tail.as_ref().is_some_and(|t| go(t, moves))
+    };
+    match e {
+        Expr::Ident { name: n, .. } => moves && n == name && !expr_is_copy_scalar(e),
+        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } => false,
+        Expr::Field { base, .. } => go(base, moves && !expr_is_copy_scalar(e)),
+        Expr::Unary { expr: x, .. } => go(x, false),
+        Expr::To { expr: x, .. } | Expr::Try { expr: x, .. } => go(x, true),
+        Expr::Binary { left, right, .. } => go(left, false) || go(right, false),
+        Expr::Call { func, args, .. } => {
+            go(func, false) || args.iter().enumerate().any(|(i, a)| go(a, !only_reads(func, i)))
+        }
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            go(cond, false)
+                || block(then_block, moves)
+                || elsifs.iter().any(|a| go(&a.cond, false) || block(&a.body, moves))
+                || else_block.as_ref().is_some_and(|b| block(b, moves))
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            let inner = matches!(scrutinee.as_ref(), Expr::Ident { name: n, .. } if n == name)
+                && arms.iter().any(|a| {
+                    let mut bound = Vec::new();
+                    arm_bound_names(a, variants, &mut bound);
+                    !bound.is_empty() || matches!(&a.pattern, Pattern::Ident(n, _) if !variants.contains_key(n))
+                });
+            inner || go(scrutinee, false) || arms.iter().any(|a| go(&a.body, moves))
+        }
+        Expr::Block(b) | Expr::On { body: b, .. } => block(b, moves),
+        Expr::TensorLit { rows, .. } => rows.iter().flatten().any(|x| go(x, true)),
+        Expr::Lambda { body, .. } => mentions(body, name),
+    }
+}
+
+/// Argument `i` of a call to `func` is only read: a builtin that borrows, or a `&T` parameter of a
+/// user fn (the receiver of a `&self` method is passed without the `&`).
+fn only_reads(func: &Expr, i: usize) -> bool {
+    matches!(func, Expr::Ident { name, .. } if borrows_args(name) || lends_to_user_fn(name, i))
+}
+
+/// `name` appears in `e`, at any depth.
+fn mentions(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } => false,
+        Expr::Field { base: x, .. } | Expr::Unary { expr: x, .. } | Expr::To { expr: x, .. } | Expr::Try { expr: x, .. } => {
+            mentions(x, name)
+        }
+        Expr::Binary { left, right, .. } => mentions(left, name) || mentions(right, name),
+        Expr::Call { func, args, .. } => mentions(func, name) || args.iter().any(|a| mentions(a, name)),
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            mentions(cond, name)
+                || block_mentions(then_block, name)
+                || elsifs.iter().any(|a| mentions(&a.cond, name) || block_mentions(&a.body, name))
+                || else_block.as_ref().is_some_and(|b| block_mentions(b, name))
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            mentions(scrutinee, name) || arms.iter().any(|a| mentions(&a.body, name))
+        }
+        Expr::Block(b) | Expr::On { body: b, .. } => block_mentions(b, name),
+        Expr::TensorLit { rows, .. } => rows.iter().flatten().any(|x| mentions(x, name)),
+        Expr::Lambda { body, .. } => mentions(body, name),
     }
 }
 
@@ -2334,18 +2442,40 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
         // A plain tail is a statement of its own for the moves it makes (its flag is cleared
         // before it runs). A tail `if`/`match` keys its moves in its branches instead.
         let live = f.opaque == 0;
+        // The tail of the fn moves a local out like `return x` does. When another path leaves
+        // without moving it (an earlier `return`, a sibling branch), or the local is bound more
+        // than once, it keeps its flag until then: that path, and each reassignment, releases it.
+        // A struct is left to the glue of the lowering (`clear_moved` frees its box, which the
+        // tail still has to read).
         let branch_local = f.branch_depth > 0 && matches!(t.as_ref(), Expr::Ident { .. });
-        f.cur = (live && (is_moving_tail(t) || branch_local)).then(|| stmt_key(t.span()));
+        let keyed = is_moving_tail(t) || branch_local;
+        let paths = f.branch_depth > 0 || f.loop_depth == 0 && f.returns;
+        let moved_out = match t.as_ref() {
+            Expr::Ident { name, .. } => {
+                paths || f.loop_depth == 0 && f.bindings.get(name).is_some_and(|n| *n > 1)
+            }
+            Expr::Call { .. } => paths,
+            _ => false,
+        };
+        f.cur = (live && (keyed || moved_out)).then(|| stmt_key(t.span()));
+        let outer_tail = std::mem::replace(&mut f.tail_move, live && !keyed && moved_out);
         top(t, ArgMove::TakeFields, f);
         if let (true, Expr::Ident { name, .. }) = (branch_local && live, t.as_ref()) {
             f.branch_moved.insert(name.clone());
         }
+        f.tail_move = outer_tail;
         f.cur = outer;
     }
 }
 
 fn is_control_expr(e: &Expr) -> bool {
     matches!(e, Expr::If { .. } | Expr::Match { .. })
+}
+
+/// `e` is a struct by its inferred type.
+fn is_struct_value(e: &Expr) -> bool {
+    matches!(type_at(e), Some(Type::Named { name, .. })
+        if STRUCT_NAMES.with(|s| s.borrow().contains(&name)))
 }
 
 /// A tail whose moves are its own statement's moves: a call of a fn, or an operator over
@@ -2404,6 +2534,8 @@ struct Ctx<'a> {
     /// Locals declared `let x: any[P] = …`: each binding is a box the local owns, and a
     /// reassignment (`x = T(..)`, boxed by the coercion) releases the old box first.
     any_locals: HashSet<String>,
+    /// Locals bound to fresh values and to references (`mixed_locals`), with their release.
+    mixed: HashMap<String, &'static str>,
     /// Struct values the fn owns (a by-value parameter, a local bound once to a constructor or
     /// to a user fn's result): `n = p.name` moves the field out, the struct tail of the lowering
     /// skips it (`FieldReads`), and `n` releases it (SPEC «Memoria»: partial move).
@@ -2582,16 +2714,55 @@ fn rebound_locals(body: &Block, variants: &Variants) -> HashSet<String> {
             if es.len() < 2 {
                 return false;
             }
-            let Some((k, _)) = fresh_kind(es[0], variants) else { return false };
+            let Some(k) = rebind_kind(es[0], variants) else { return false };
             matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "tensor_free" | "enum_free")
                 && es.iter().all(|e| {
                     struct_copy_kind(name, e).is_none()
                         && !matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"))
-                        && fresh_kind(e, variants).is_some_and(|(k2, _)| k2 == k)
+                        && rebind_kind(e, variants) == Some(k)
                 })
         })
         .map(|(n, _)| n)
         .collect()
+}
+
+/// The release of a value a rebound local takes: a fresh one (`fresh_kind`), or a variant
+/// without payload (`x = Null`), a tag `sal_enum_free` ignores.
+fn rebind_kind(e: &Expr, variants: &Variants) -> Option<&'static str> {
+    match e {
+        Expr::Ident { name, .. } if is_variant_ctor(name) => {
+            matches!(type_at(e), Some(Type::Named { name: ty, .. }) if is_ownable_enum(&ty)).then_some("enum_free")
+        }
+        _ => fresh_kind(e, variants).map(|(k, _)| k),
+    }
+}
+
+/// Locals bound both to fresh values of one kind and to references to the same type
+/// (`v = x.clone()`, then `v = xs.get(0)` on some path): the local owns its value only while its
+/// flag says so, and each binding releases the value it replaces (SPEC «Memoria»).
+fn mixed_locals(f: &FnDef, variants: &Variants) -> HashMap<String, &'static str> {
+    let mut inits = HashMap::new();
+    binding_inits(&f.body, &mut inits);
+    let mut out = HashMap::new();
+    for (name, es) in inits {
+        if f.params.iter().any(|p| p.name == name) {
+            continue;
+        }
+        let (refs, owned): (Vec<&Expr>, Vec<&Expr>) = es.iter().copied().partition(|e| expr_is_ref(e));
+        let Some(first) = owned.first() else { continue };
+        let Some(k) = rebind_kind(first, variants) else { continue };
+        let ty = type_at(first).map(|t| crate::fmt::type_text(&t));
+        let same_type = |e: &Expr| matches!(type_at(e), Some(Type::Ref { inner, .. }) if Some(crate::fmt::type_text(&inner)) == ty);
+        if !refs.is_empty()
+            && ty.is_some()
+            && matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "enum_free")
+            && owned.iter().all(|e| struct_copy_kind(&name, e).is_none() && rebind_kind(e, variants) == Some(k))
+            && refs.iter().all(|e| same_type(e) && !mentions(e, &name))
+        {
+            out.insert(name, k);
+        }
+    }
+    out
 }
 
 /// A `List[String]` is built owned (`+s`): a container owns its elements (SPEC «Memoria»), so
@@ -2769,10 +2940,21 @@ impl Ctx<'_> {
             }
             _ => None,
         };
+        if let Some(k) = self.mixed.get(name) {
+            let lost = self.facts.moved.as_ref().is_some_and(|m| m.contains(name)) && !self.facts.soft.contains(name);
+            let kept = !self.facts.escaped.contains(name) && !lost;
+            return (ty.is_none() && kept).then_some((*k, true));
+        }
         // `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one,
         // or a local released with `enum_free` whose flag that branch clears), so `r` owns it.
-        let if_enum = matches!(init, Expr::If { .. }) && self.hands_owned_enum(init);
-        let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_enum.then_some("enum_free")) {
+        let if_kind = if matches!(init, Expr::If { .. }) { self.hands_owned(init, &[]) } else { None };
+        // `x = Null` of a rebound local: a tag its release ignores.
+        let unit = if self.rebound.contains(name) && matches!(init, Expr::Ident { .. }) {
+            rebind_kind(init, &self.facts.variants)
+        } else {
+            None
+        };
+        let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_kind).or(unit) {
             Some(k) => (k, false),
             None => match fresh_kind(init, &self.facts.variants)
                 .or_else(|| self.moved_field_kind(init))
@@ -2806,18 +2988,39 @@ impl Ctx<'_> {
         ok.then_some((kind, self.facts.soft.contains(name)))
     }
 
-    /// `e` hands over an enum box the fn owns: a fresh one (`fresh_kind`), a local released with
-    /// `enum_free`, or an `if` (with `else`) or block whose every branch ends in one of those.
-    fn hands_owned_enum(&self, e: &Expr) -> bool {
-        let block = |b: &Block| b.tail.as_ref().is_some_and(|t| self.hands_owned_enum(t));
-        match e {
+    /// The release of the value `e` hands over when the fn owns it on every path: a fresh value
+    /// (`fresh_kind`), a local the pass releases, or an `if` (with `else`) or block whose every
+    /// branch ends in one of those. `inner` holds the locals of the enclosing branches that are
+    /// bound once to a fresh value: the tail of the branch moves them out.
+    fn hands_owned(&self, e: &Expr, inner: &[(String, &'static str)]) -> Option<&'static str> {
+        let block = |b: &Block| {
+            let mut inner = inner.to_vec();
+            for st in &b.stmts {
+                if let Stmt::Let { name, init, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, value: init, .. } = st {
+                    if self.facts.bindings.get(name) == Some(&1) {
+                        if let Some((k, _)) = fresh_kind(init, &self.facts.variants) {
+                            inner.push((name.clone(), k));
+                        }
+                    }
+                }
+            }
+            b.tail.as_ref().and_then(|t| self.hands_owned(t, &inner))
+        };
+        let kind = match e {
             Expr::If { then_block, elsifs, else_block: Some(eb), .. } => {
-                block(then_block) && elsifs.iter().all(|a| block(&a.body)) && block(eb)
+                let k = block(then_block)?;
+                (elsifs.iter().all(|a| block(&a.body) == Some(k)) && block(eb) == Some(k)).then_some(k)
             }
             Expr::Block(b) => block(b),
-            Expr::Ident { name, .. } => self.live.iter().rev().find(|(l, _, _)| l == name).is_some_and(|(_, k, _)| *k == "enum_free"),
-            _ => fresh_kind(e, &self.facts.variants).is_some_and(|(k, _)| k == "enum_free"),
-        }
+            Expr::Ident { name, .. } => inner
+                .iter()
+                .rev()
+                .find(|(l, _)| l == name)
+                .map(|(_, k)| *k)
+                .or_else(|| self.live.iter().rev().find(|(l, _, _)| l == name).map(|(_, k, _)| *k)),
+            _ => fresh_kind(e, &self.facts.variants).map(|(k, _)| k),
+        };
+        kind.filter(|k| matches!(*k, "free" | "list_free" | "dict_free" | "bytes_free" | "enum_free"))
     }
 
     /// `y = to p e` hands `y` a tensor it owns when `e` is one: a literal, a user fn's tensor
@@ -3478,8 +3681,13 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         shell_freed: HashSet::new(),
         rebound: rebound_locals(&f.body, variants),
         any_locals: any_locals(&f.body),
+        mixed: HashMap::new(),
         owned_structs: owned_struct_locals(f),
     };
+    // A name bound first to references and then once to its owned value has its own rule.
+    let mixed = mixed_locals(f, variants);
+    cx.mixed = mixed.into_iter().filter(|(n, _)| !cx.binds_once(n)).collect();
+    cx.rebound.extend(cx.mixed.keys().cloned());
     {
         let mut inits = HashMap::new();
         binding_inits(&f.body, &mut inits);
@@ -3652,6 +3860,7 @@ fn rebind(name: &str, value: Expr, span: Span, cx: &mut Ctx, stmts: &mut Vec<Stm
     };
     cx.tmp += 1;
     let t = format!("__new{}", cx.tmp);
+    let borrowed = cx.mixed.contains_key(name) && expr_is_ref(&value);
     let value = xform_expr(value, cx);
     stmts.push(Stmt::Let { name: t.clone(), ty: None, init: value, frozen: false, stack: false, span });
     clear_moved(cx, stmt_key(span), span, stmts);
@@ -3664,7 +3873,7 @@ fn rebind(name: &str, value: Expr, span: Span, cx: &mut Ctx, stmts: &mut Vec<Stm
         span,
     });
     if fl {
-        stmts.push(flag_set(name, span));
+        stmts.push(if borrowed { flag_clear(name, span) } else { flag_set(name, span) });
     }
     drop_escaped_from_live(cx);
     true
@@ -3947,6 +4156,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                         init = o;
                     }
                 }
+                let borrowed = cx.mixed.contains_key(&name) && expr_is_ref(&init);
                 let mut init = xform_expr(init, cx);
                 fill_try(&mut init, &try_releases(cx, stmt_key(span), span));
                 stmts.push(Stmt::Let { name: name.clone(), ty, init, frozen, stack, span });
@@ -3955,6 +4165,9 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 if let Some((k, flagged)) = cand {
                     if flagged {
                         stmts.push(flag_init(&name, span));
+                    }
+                    if borrowed {
+                        stmts.push(flag_clear(&name, span));
                     }
                     cx.live.push((name, k, flagged));
                 }
@@ -3993,6 +4206,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                         }
                     }
                 }
+                let borrowed = decl.as_ref().is_some_and(|(n, _, _)| cx.mixed.contains_key(n)) && expr_is_ref(&value);
                 let mut value = xform_expr(value, cx);
                 fill_try(&mut value, &try_releases(cx, stmt_key(span), span));
                 stmts.push(Stmt::Assign { target, value, span });
@@ -4001,6 +4215,9 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 if let Some(d) = decl {
                     if d.2 {
                         stmts.push(flag_init(&d.0, span));
+                    }
+                    if borrowed {
+                        stmts.push(flag_clear(&d.0, span));
                     }
                     cx.live.push(d);
                 }
@@ -4069,7 +4286,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
     }
     if let Some(t) = &b.tail {
         // A call tail, or a local moved as the tail of a branch (the facts keyed only those).
-        if is_moving_tail(t) || matches!(t.as_ref(), Expr::Ident { .. }) {
+        if is_moving_tail(t) || matches!(t.as_ref(), Expr::Ident { .. } | Expr::Call { .. }) {
             clear_moved(cx, stmt_key(t.span()), t.span(), &mut stmts);
         }
     }
@@ -4156,12 +4373,20 @@ fn owned_enum_locals(f: &FnDef, variants: &Variants) -> HashMap<String, bool> {
         if f.params.iter().any(|p| p.name == name) {
             continue;
         }
-        let [Expr::Call { func, .. }] = es.as_slice() else { continue };
-        let Expr::Ident { name: callee, .. } = func.as_ref() else { continue };
-        if variants.get(callee.as_str()).is_some_and(|v| !v.is_empty()) {
-            out.insert(name, false);
-        } else if FRESH_ENUM_FNS.with(|s| s.borrow().contains(callee)) && USER_FNS.with(|u| u.borrow().contains(callee)) {
-            out.insert(name, true);
+        // Each binding hands over a box: bound more than once (sibling branches, a loop), the
+        // local owns the last one.
+        let hands = |e: &&Expr| -> Option<bool> {
+            let Expr::Call { func, .. } = e else { return None };
+            let Expr::Ident { name: callee, .. } = func.as_ref() else { return None };
+            if variants.get(callee.as_str()).is_some_and(|v| !v.is_empty()) {
+                Some(false)
+            } else {
+                let fresh = FRESH_ENUM_FNS.with(|s| s.borrow().contains(callee)) && USER_FNS.with(|u| u.borrow().contains(callee));
+                fresh.then_some(true)
+            }
+        };
+        if let Some(known) = es.iter().map(hands).collect::<Option<Vec<bool>>>() {
+            out.insert(name, known.iter().all(|k| *k));
         }
     }
     out
@@ -4219,6 +4444,7 @@ fn take_expr(e: &mut Expr, owned: &HashMap<String, bool>, variants: &Variants, d
                         continue;
                     }
                     take_moved_binder(a, t, *tsp, variants, defs, *known);
+                    take_moved_structs(a, t, *tsp, variants, defs, *known);
                 }
                 take_expr(&mut a.body, owned, variants, defs);
             }
@@ -4308,6 +4534,148 @@ fn take_moved_binder(a: &mut MatchArm, t: &str, tsp: Span, variants: &Variants, 
     a.body = Expr::Block(body);
 }
 
+/// `V(.., e, ..) => … F(e) …` with `e` a struct the box owns: each place the arm moves it from (an
+/// argument of a call that does not only read it, a `return`, the arm's tail) takes it out of `t`
+/// there (`enum_take(t, i)`). On a path that does not move it the box still owns it, and the scope
+/// end releases it with `t` (SPEC «Memoria»). A binder moved to another local keeps the old rule.
+fn take_moved_structs(a: &mut MatchArm, t: &str, tsp: Span, variants: &Variants, defs: &VariantDefs, known: bool) {
+    let Pattern::Variant { name: v, args, .. } = &a.pattern else { return };
+    let Some((tparams, fields)) = defs.get(v) else { return };
+    let owned = variants.get(v.as_str());
+    for (i, p) in args.clone().iter().enumerate() {
+        let Pattern::Ident(s, _) = p else { continue };
+        if !owned.and_then(|o| o.get(i)).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some(Type::Named { name: ty, args: targs, .. }) = fields.get(i) else { continue };
+        let generic = targs.is_empty() && tparams.contains(ty);
+        if generic && !known || !generic && !STRUCT_NAMES.with(|n| n.borrow().contains(ty)) {
+            continue;
+        }
+        let body = arm_block(&a.body);
+        let mut scan = BinderScan { name: s, moved: None, rebound: false };
+        scan.block(&body, true);
+        if scan.rebound || block_rebinds_to(&body, s) {
+            continue;
+        }
+        let take = TakeStruct { name: s, t, tsp, i };
+        take.tail(&mut a.body);
+    }
+}
+
+/// `u = name` (or `u = name.f`) anywhere in `b`.
+fn block_rebinds_to(b: &Block, name: &str) -> bool {
+    let mut inits = HashMap::new();
+    binding_inits(b, &mut inits);
+    inits.values().flatten().any(|e| matches!(e, Expr::Ident { name: n, .. } if n == name))
+}
+
+/// Rewrites the moves of the struct binder `name` to `enum_take(t, i)` (`take_moved_structs`).
+struct TakeStruct<'a> {
+    name: &'a str,
+    t: &'a str,
+    tsp: Span,
+    i: usize,
+}
+
+impl TakeStruct<'_> {
+    /// `e` is where a value moves out: the name itself is taken.
+    fn mv(&self, e: &mut Expr) {
+        match e {
+            Expr::Ident { name, span } if name == self.name && is_struct_value(&Expr::Ident { name: name.clone(), span: *span }) => {
+                let sp = *span;
+                *e = Expr::Call {
+                    func: Box::new(Expr::Ident { name: "enum_take".into(), span: sp }),
+                    type_args: vec![],
+                    args: vec![Expr::Ident { name: self.t.into(), span: self.tsp }, Expr::Int { value: self.i as i64, span: sp }],
+                    span: sp,
+                };
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    /// The value of the arm: a name there is moved to whoever reads the `match`.
+    fn tail(&self, e: &mut Expr) {
+        match e {
+            Expr::Block(b) => self.block(b, true),
+            Expr::If { cond, then_block, elsifs, else_block, .. } => {
+                self.expr(cond);
+                self.block(then_block, true);
+                for a in elsifs {
+                    self.expr(&mut a.cond);
+                    self.block(&mut a.body, true);
+                }
+                if let Some(b) = else_block {
+                    self.block(b, true);
+                }
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                self.expr(scrutinee);
+                arms.iter_mut().for_each(|a| self.tail(&mut a.body));
+            }
+            _ => self.mv(e),
+        }
+    }
+
+    fn block(&self, b: &mut Block, tail: bool) {
+        for st in &mut b.stmts {
+            match st {
+                Stmt::Let { init: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr(e) => self.expr(e),
+                Stmt::Return { value: Some(e), .. } => self.tail(e),
+                Stmt::While { cond, body, .. } => {
+                    self.expr(cond);
+                    self.block(body, false);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &mut b.tail {
+            if tail {
+                self.tail(t);
+            } else {
+                self.expr(t);
+            }
+        }
+    }
+
+    fn expr(&self, e: &mut Expr) {
+        match e {
+            Expr::Call { func, args, .. } => {
+                for (i, a) in args.iter_mut().enumerate() {
+                    if only_reads(func, i) {
+                        self.expr(a);
+                    } else {
+                        self.mv(a);
+                    }
+                }
+            }
+            Expr::If { cond, then_block, elsifs, else_block, .. } => {
+                self.expr(cond);
+                self.block(then_block, false);
+                for a in elsifs {
+                    self.expr(&mut a.cond);
+                    self.block(&mut a.body, false);
+                }
+                if let Some(b) = else_block {
+                    self.block(b, false);
+                }
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                self.expr(scrutinee);
+                arms.iter_mut().for_each(|a| self.expr(&mut a.body));
+            }
+            Expr::Block(b) | Expr::On { body: b, .. } => self.block(b, false),
+            Expr::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => self.expr(expr),
+            _ => {}
+        }
+    }
+}
+
 /// Where an arm moves the name `name` (`take_moved_binder`): the first `u = name` or call argument
 /// outside `borrows_args` at any depth, or `name` as the tail of the arm's block. `rebound` is set when the arm binds `name` again (a
 /// `name = …`, or a pattern of a nested `match`).
@@ -4386,9 +4754,8 @@ impl BinderScan<'_> {
             }
             // An argument of a call that does not only read it (`eat(s)`, `xs.push(s)`, `Some(s)`).
             Expr::Call { func, args, .. } => {
-                let reads = matches!(func.as_ref(), Expr::Ident { name, .. } if borrows_args(name));
-                for a in args {
-                    if !reads {
+                for (i, a) in args.iter().enumerate() {
+                    if !only_reads(func, i) {
                         self.mv(a);
                     }
                     self.expr(a);
