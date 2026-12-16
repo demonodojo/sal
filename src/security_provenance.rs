@@ -112,3 +112,64 @@ mod tests {
         assert!(p.derive("decode__Int", "decode__Int").is_err());
     }
 }
+
+ 
+/// Check the known sensitive operations in the transformed graph against
+/// the declaration of their lexical owner. The supplied declarations must
+/// already have passed independent owner-policy and import validation.
+/// This is an experimental inventory check, not full semantic enforcement.
+pub fn verify_transformed_operations(
+    graph: &crate::modules::ModuleGraph,
+    provenance: &Provenance,
+    declarations: &BTreeMap<PathBuf, ScopedSet>,
+) -> Result<(), Vec<crate::diag::Diagnostic>> {
+    use crate::ast::Item;
+    use crate::diag::{Diagnostic, ErrorCode};
+    let mut errors = Vec::new();
+    for module in &graph.order {
+        for item in &module.program.items {
+            let Item::Fn(f) = item else { continue };
+            for capability in crate::security_scan::function_capabilities(f).iter() {
+                let request = ScopedCapability::unrestricted(capability);
+                if let Err(message) = provenance.authorize(&f.name, &request, declarations) {
+                    errors.push(Diagnostic::new(ErrorCode::EEffect,
+                        format!("{}: transformed function {}: {message}", module.path.display(), f.name),
+                        f.span));
+                }
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+#[cfg(test)]
+mod graph_tests {
+    use super::*;
+    use crate::capabilities::Capability;
+    use crate::modules::{LoadedModule, ModuleGraph};
+
+    #[test]
+    fn checks_transformed_code_against_original_not_emission_module() {
+        let root = PathBuf::from("main.sal");
+        let leaf = PathBuf::from("library.sal");
+        let program = crate::parser::parse("fn decode_copy() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
+        let graph = ModuleGraph {
+            root: root.clone(), project_root: ".".into(),
+            order: vec![LoadedModule { path: root.clone(), program, has_methods: false }],
+        };
+        let mut provenance = Provenance::default();
+        provenance.register("decode", FunctionOrigin {
+            module: leaf.clone(), original_symbol: "decode".into(),
+        }).unwrap();
+        provenance.derive("decode", "decode_copy").unwrap();
+        let mut allowed = ScopedSet::default();
+        allowed.insert(ScopedCapability::unrestricted(Capability::FsRead));
+        let mut declarations = BTreeMap::from([(root, allowed.clone())]);
+        let errors = verify_transformed_operations(&graph, &provenance, &declarations).unwrap_err();
+        assert!(errors.iter().any(|d| d.message.contains("library.sal") && d.message.contains("fs.read")));
+        declarations.insert(leaf, allowed);
+        assert!(verify_transformed_operations(&graph, &provenance, &declarations).is_ok());
+        provenance.invalidate("decode_copy");
+        assert!(verify_transformed_operations(&graph, &provenance, &declarations).is_err());
+    }
+}
