@@ -1,6 +1,6 @@
 # SAL module security capabilities (SCS)
 
-Status: proposal, not implemented.
+Status: implementation in progress in [PR #25](https://github.com/demonodojo/sal/pull/25). Experimental audit and provenance only; mandatory security enforcement is not available. Tracking updated 2026-12-16 against `b02a61e`.
 
 ## Motivation and prior art
 
@@ -77,7 +77,7 @@ Start with coarse sets (bitsets), then add canonical resource scopes with explic
 
 ## Implementation roadmap
 
-Both Rust bootstrap (src/) and SAL selfhost (selfhost/) are first-class; maintain parity and test both at every relevant stage. LLVM IR/Clang pipeline must preserve module provenance and trusted boundaries. Inspect existing AST, resolver, effect checker, stdlib, runtime and build/cache paths before selecting concrete files. Keep each PR independently testable; feature-gate incomplete enforcement and never advertise it as secure before all mandatory gates are complete.
+Both Rust bootstrap (src/) and SAL selfhost (selfhost/) are first-class; maintain parity and test both at every relevant stage. LLVM IR/Clang pipeline must preserve module provenance and trusted boundaries. Inspect existing AST, resolver, effect checker, stdlib, runtime and build/cache paths before selecting concrete files. Keep implementation commits independently reviewable within PR #25; feature-gate incomplete enforcement and never advertise it as secure before all mandatory gates are complete.
 
 - [ ] SCS01: agree specification, threat model, trusted computing base, inventory of all sensitive builtins/externs/runtime paths and compatibility strategy (this document).
 - [ ] SCS02: canonical capability registry, bitsets, subset checks, error codes, unit tests.
@@ -95,6 +95,41 @@ Both Rust bootstrap (src/) and SAL selfhost (selfhost/) are first-class; maintai
 - [ ] SCS14: explicit capability delegation design and implementation where safe; FFI/native/unsafe/dynamic loading and subprocess trust boundaries; prohibit unverified escape paths.
 - [ ] SCS15: adversarial testing, fuzzing, optimized/unoptimized parity, audit all backends, compiler-time execution/build hooks, and runtime entry points. Verify that code generation cannot bypass enforcement.
 - [ ] SCS16: migrate stdlib, examples, tests and tooling, enable strict enforcement by default on both compilers, document migration and security guarantees. No silent legacy bypass in secure mode.
+
+## Implementation tracking (PR #25)
+
+The roadmap checkboxes above are **completion gates**, not markers of activity. None is checked until its entire acceptance scope, including relevant bootstrap/selfhost validation, is satisfied. Status below records implementation present in the branch, not verified security.
+
+| Block | Status | Landed in PR | Remaining acceptance work |
+| --- | --- | --- | --- |
+| SCS01 | Specification drafted | Threat model, syntax and acceptance matrix documented | Complete primitive inventory and threat-model review |
+| SCS02 | Partial | Rust registry and bitsets; initial selfhost registry; unit tests | Selfhost parity, diagnostics, CI |
+| SCS03 | Partial | Experimental indentation parser, source spans, scoped literals | Main AST/parser integration, formatter, linter, selfhost fixtures |
+| SCS04 | Partial | Name-based intrinsic inventory; unclassified runtime reference report | Resolved identities, complete native inventory, prelude separation, fail closed |
+| SCS05 | Experimental | Source scan of known sensitive operations and protocol bodies | Semantic checks on resolved operations, generated code and initializers; compile-fail tests |
+| SCS06 | Experimental | Canonical import graph, coarse and scoped subset checks, file-based tests | Compiler integration, alias/reexport/cycle coverage and dependency-chain diagnostics |
+| SCS07 | Partial | Generic and lambda derivation tracking; mixed-origin bodies invalidated | Security effects, indirect calls, dynamic dispatch, safe callbacks and parity |
+| SCS08 | Partial | Provenance of qualified functions, generic copies, simple lambdas and unambiguous protocol defaults | Complete provenance through transformations, IR, linking, metadata and caches |
+| SCS09 | Experimental | Owner TOML policy, independent canonical module grants and scoped ceilings | Package/version identity, trusted compiler integration, policy integrity |
+| SCS10 | Experimental | SHA-256 source/policy snapshots, scoped permission diffs, explicit candidate and verify commands | Artifact provenance, portable identity, approval and locked CI |
+| SCS11 | Experimental | CLI list (text/JSON), audit, snapshot, verify-lock | Tree/explain/diff/export, inferred effects, stable diagnostics |
+| SCS12 | Experimental | Scoped grammar and algebra; filesystem, endpoint, environment and executable scopes; audit/policy/lock integration | Selfhost parity, runtime canonicalization, complete resource semantics |
+| SCS13 | Not started | None | Mandatory runtime guards, safe filesystem/network mediation, unsupported platform denial |
+| SCS14 | Not started | Preliminary FFI/unsafe vocabulary only (SCS02/04) | Delegation, native/unsafe escape-path controls, process isolation |
+| SCS15 | Partial | Unit tests and import/policy/lock/provenance regression cases added | Run tests, adversarial/fuzz suite, all backends, build-time execution, optimized parity |
+| SCS16 | Not started | None | Migrate stdlib and tools; enforce by default in both compilers only after acceptance gates |
+
+### Immediate next steps
+
+- [ ] Verify current CI and fix compilation/test regressions before adding enforcement.
+- [ ] Add end-to-end provenance regression tests (imported generics, lifted lambdas, forwarded callbacks and protocol defaults).
+- [ ] Integrate declarations into the main compiler AST and preserve them in formatting/serialization.
+- [ ] Resolve operation identities and enforce local/import/policy checks on the actual compiler graph; reject unknown or mixed provenance in secure mode.
+- [ ] Implement resource mediation and native trust boundaries, then complete selfhost parity and migration.
+
+### Validation status
+
+Unit and integration test cases have been added but their execution has not been confirmed. No claim is made that the branch builds, that native operations are isolated, or that ordinary compilation enforces SCS. Do not merge as a completed security feature until all acceptance gates pass. Scoped descriptors are lexical policy comparisons, not safe filesystem or socket authorization. Current lock identities are canonical absolute paths, not portable package identities.
 
 ## Acceptance matrix
 
