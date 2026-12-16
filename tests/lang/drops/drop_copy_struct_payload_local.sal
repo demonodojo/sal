@@ -1,0 +1,17 @@
+# exit: 7
+# A `Copy` struct local named as a payload (`Err(x)`) is copied into it, as Rust copies it: the
+# enum owns a box of its own and the local keeps its own, each released once (SPEC «Memoria»).
+struct E
+    code: Int
+    off: Int
+
+fn f(n: Int) -> Result[Int, E] ! alloc
+    x = E(1, n)
+    y = x.code
+    Err(x)
+
+fn main() -> Int ! alloc
+    r = f(6)
+    match r
+        Ok(v) => v
+        Err(e) => e.off + e.code

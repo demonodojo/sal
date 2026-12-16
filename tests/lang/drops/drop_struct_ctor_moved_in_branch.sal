@@ -1,0 +1,32 @@
+# exit: 3
+# A value moved into a struct inside a branch is moved on that path only: the early `return`
+# releases it (SPEC «Memoria»).
+struct N
+    v: Int
+    key: String
+
+fn keep(xs: &mut List[N], key: String) -> Result[Int, String] ! alloc
+    xs.push(N(0, key))
+    Ok(0)
+
+fn put(xs: &mut List[N], n: Int, key: String) -> Result[Int, String] ! alloc
+    if n < 0
+        return Err("neg")
+    if n > 3
+        if n > 5
+            xs.push(N(n, key))
+            Ok(n)
+        else
+            keep(xs, key)
+    elsif n == 3
+        Ok(3)
+    else
+        keep(xs, key)
+
+fn main() -> Int ! alloc
+    xs = List.new[N]()
+    _ = put(&mut xs, -1, "abc".clone())
+    _ = put(&mut xs, 7, "de".clone())
+    _ = put(&mut xs, 1, "f".clone())
+    _ = put(&mut xs, 3, "g".clone())
+    xs.len() + xs.get(0).key.len() - 1

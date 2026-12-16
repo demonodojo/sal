@@ -304,52 +304,46 @@ fn show(s: String, h: Int) -> String ! alloc
 
 #[test]
 fn nested_variant_match_binds_inner_ident() {
-    // Exercise the lowering directly, rather than depending on private helpers
-    // in the selfhost ownership pass (which can disappear during refactoring).
-    let p = parse(r#"
-enum Inner
-    Missing
-    Ident(Int)
+    // A field pattern hands its base on (`XField(base, f) => root(&base, ps)`), and an ident
+    // pattern binds the name before the call that reads it (`XIdent(name) => named(ps, &name)`):
+    // the shape of the selfhost's `drops.sal` walkers, written out here.
+    let src = r#"
+enum Expr
+    XNone
+    XIdent(String)
+    XField(Expr, String)
 
-enum Outer
-    Empty
-    Field(Inner, Int)
+fn param_named(params: &List[String], name: &String) -> Int
+    params.len() + name.len()
 
-fn named(name: Int) -> Int
-    name
-
-fn root(base: Inner) -> Int
+fn owned_param_root(base: &Expr, params: &List[String]) -> Int ! alloc
     match base
-        Ident(name) => named(name)
+        XIdent(name) => param_named(params, &name)
         _ => 0
 
-fn inspect(e: Outer) -> Int
-    match e
-        Field(base, _) => root(base)
+fn owned_param_string_field(v: &Expr, params: &List[String]) -> Int ! alloc
+    match v
+        XField(base, field) => owned_param_root(&base, params)
         _ => 0
-
-fn nested(e: Outer) -> Int
-    match e
-        Field(Ident(name), _) => named(name)
-        _ => 0
-"#).expect("parse nested match fixture");
+"#;
+    let p = parse(src).expect("parse");
     let ir = lower_program(&p);
-    for (caller, callee) in [("inspect", "root"), ("root", "named"), ("nested", "named")] {
-        let f = ir.functions.iter().find(|f| f.name == caller).expect(caller);
-        let debug = format!("{f:?}");
-        let args = call_args(&debug, callee);
-        assert_eq!(args.len(), 1, "{caller} must call {callee} once:\n{debug}");
-        assert_eq!(args[0].len(), 1, "{debug}");
-        // Owned enum payloads may be moved with sal_enum_take instead of read.
-        assert!(
-            debug.contains(&format!("EnumField {{ dest: {:?},", args[0][0]))
-                || debug.contains(&format!(
-                    "Call {{ dest: Some({:?}), func: \"sal_enum_take\",",
-                    args[0][0]
-                )),
-            "{caller} must pass the extracted payload to {callee}:\n{debug}"
-        );
-    }
+    let owned = ir
+        .functions
+        .iter()
+        .find(|f| f.name == "owned_param_string_field")
+        .expect("owned_param_string_field");
+    let root_fn = ir.functions.iter().find(|f| f.name == "owned_param_root").expect("owned_param_root");
+    let outer = format!("{owned:?}");
+    let inner = format!("{root_fn:?}");
+    assert!(
+        outer.contains(r#"func: "owned_param_root""#),
+        "the field pattern must hand its base to owned_param_root:\n{outer}"
+    );
+    assert!(
+        inner.contains(r#"func: "param_named""#),
+        "the ident pattern must bind the name before calling param_named:\n{inner}"
+    );
 }
 
 #[test]

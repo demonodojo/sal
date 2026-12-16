@@ -1,0 +1,29 @@
+# exit: 5
+# A method call in tail position moves its arguments on that path only: an earlier `return`
+# still releases the parameter (SPEC «Memoria»).
+struct Parser
+    n: Int
+
+method Parser.take(&mut self, key: String) -> Result[Int, Int] ! alloc
+    self.n = self.n + key.len()
+    Ok(self.n)
+
+method Parser.value(&mut self, key: String, c: Int) -> Result[Int, Int] ! alloc
+    if c < 0
+        return Err(c)
+    if c == 1
+        self.take(key)
+    else
+        Err(c)
+
+fn code(r: Result[Int, Int]) -> Int
+    match r
+        Ok(v) => v
+        Err(e) => e
+
+fn main() -> Int ! alloc
+    p = Parser(0)
+    a = code(p.value("abc".clone(), -1))
+    b = code(p.value("abcd".clone(), 1))
+    c = code(p.value("x".clone(), 2))
+    a + b + c

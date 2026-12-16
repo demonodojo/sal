@@ -1,0 +1,16 @@
+# exit: 21
+# `q = p` copies a `Copy` struct (SPEC «Memoria»): `bump(&mut q)` changes `q` only, and each
+# name releases its own box at the end of the scope.
+struct P
+    x: Int
+    y: Int
+
+fn bump(p: &mut P) -> Int
+    p.x = p.x + 1
+    0
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    q = p
+    _ = bump(&mut q)
+    q.x * 10 + p.x

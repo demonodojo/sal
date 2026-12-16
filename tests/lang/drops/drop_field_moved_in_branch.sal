@@ -1,0 +1,25 @@
+# exit: 5
+# A field moved out on one path only keeps a drop flag (Rust's drop flags for a partial move,
+# SPEC «Memoria»): the path that does not move it releases it at the end of the scope.
+struct Lex
+    status: Int
+    kinds: List[Int]
+    names: List[String]
+
+struct Out
+    status: Int
+    kinds: List[Int]
+
+fn lex(n: Int) -> Out ! alloc
+    out = Lex(0, List.new[Int](), List.new[String]())
+    out.kinds.push(n)
+    out.names.push("a".clone())
+    if n > 3
+        Out(1, List.new[Int]())
+    else
+        Out(0, out.kinds)
+
+fn main() -> Int ! alloc
+    a = lex(2)
+    b = lex(7)
+    a.kinds.len() + a.kinds.get(0) + b.status * 2

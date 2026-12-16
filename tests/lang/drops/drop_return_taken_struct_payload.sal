@@ -1,0 +1,24 @@
+# exit: 8
+# A struct payload handed on whole by an arm (`Err(e) => e`) keeps its box until the value
+# leaves the function: the caller reads the fields it was built with (SPEC «Memoria»).
+struct E
+    code: Int
+    msg: String
+
+fn f(n: Int) -> Result[String, E] ! alloc
+    if n > 0
+        Ok("ok".clone())
+    else
+        Err(E(n + 5, "bad".clone()))
+
+fn g(n: Int) -> E ! alloc
+    vr = f(n)
+    match vr
+        Ok(s) =>
+            E(2, s)
+        Err(e) =>
+            e
+
+fn main() -> Int ! alloc
+    b = g(0)
+    b.code + b.msg.len()

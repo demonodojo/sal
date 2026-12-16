@@ -1,0 +1,8 @@
+# exit: 1
+# A fn hands back the tensor literal of its tail: the largest of [1, 3, 2] is at index 1
+fn make() -> Tensor[F32, 1, 3] on cpu ! alloc
+    tensor[[1.0, 3.0, 2.0]]
+
+fn main() -> Int ! alloc
+    a = make()
+    argmax(a, 3)
