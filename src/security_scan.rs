@@ -8,8 +8,7 @@ pub fn source_capabilities(program: &Program) -> CapabilitySet {
     for item in &program.items {
         match item {
             Item::Fn(f) => {
-                if f.is_extern() { used = used.union(extern_capabilities()); }
-                block(&f.body, &mut used);
+                used = used.union(function_capabilities(f));
             }
             Item::Const(c) => expr(&c.value, &mut used),
             Item::Protocol(p) => {
@@ -20,6 +19,15 @@ pub fn source_capabilities(program: &Program) -> CapabilitySet {
             _ => {}
         }
     }
+    used
+}
+
+/// Conservative operation inventory for a single transformed function.
+/// This is deliberately not a substitute for resolved call/effect checking.
+pub fn function_capabilities(f: &crate::ast::FnDef) -> CapabilitySet {
+    let mut used = CapabilitySet::empty();
+    if f.is_extern() { used = used.union(extern_capabilities()); }
+    block(&f.body, &mut used);
     used
 }
 
