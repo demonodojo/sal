@@ -12,6 +12,7 @@ pub mod security_lock;
 pub mod security_scopes;
 pub mod security_provenance;
 pub mod security_boundary;
+pub mod security_effects;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;
