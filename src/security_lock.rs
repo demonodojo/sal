@@ -1,5 +1,5 @@
 //! Reviewable source snapshot lock for the experimental auditor.
-use crate::security_graph::SecurityModule;
+use crate::security_graph::ScopedSecurityModule;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +21,7 @@ pub struct SecurityLock {
 }
 
 impl SecurityLock {
-    pub fn from_snapshot(graph: &BTreeMap<String, SecurityModule>,
+    pub fn from_snapshot(graph: &BTreeMap<String, ScopedSecurityModule>,
         hashes: &BTreeMap<String, String>, policy: &str) -> Result<Self, String>
     {
         if graph.keys().ne(hashes.keys()) {
@@ -29,7 +29,7 @@ impl SecurityLock {
         }
         let modules = graph.iter().map(|(key, m)| (key.clone(), LockedModule {
             sha256: hashes[key].clone(),
-            capabilities: m.declared.iter().map(|c| c.name().to_owned()).collect(),
+            capabilities: m.declared.iter().map(|c| c.to_string()).collect(),
             imports: m.imports.iter().cloned().collect(),
         })).collect();
         Ok(Self { version: 1, policy_sha256: hex::encode(Sha256::digest(policy.as_bytes())), modules })
@@ -80,10 +80,11 @@ impl SecurityLock {
 mod tests {
     use super::*;
     use crate::capabilities::Capability;
+    use crate::security_scopes::{ScopedSet, ScopedCapability};
     #[test]
     fn rejects_changes_even_when_capabilities_are_unchanged() {
-        let mut graph = BTreeMap::from([("app".into(), SecurityModule {
-            declared: [Capability::FsRead].into_iter().collect(), imports: vec![],
+        let mut graph = BTreeMap::from([("app".into(), ScopedSecurityModule {
+            declared: { let mut s = ScopedSet::default(); s.insert(ScopedCapability::unrestricted(Capability::FsRead)); s }, imports: vec![],
         })]);
         let mut hashes = BTreeMap::from([("app".into(), "hash1".into())]);
         let old = SecurityLock::from_snapshot(&graph, &hashes, "policy").unwrap();
@@ -92,7 +93,7 @@ mod tests {
         hashes.insert("app".into(), "hash2".into());
         let new = SecurityLock::from_snapshot(&graph, &hashes, "policy").unwrap();
         assert!(old.verify(&new).unwrap_err().contains("source changed"));
-        graph.get_mut("app").unwrap().declared.insert(Capability::NetConnect);
+        graph.get_mut("app").unwrap().declared.insert(ScopedCapability::unrestricted(Capability::NetConnect));
         let new = SecurityLock::from_snapshot(&graph, &hashes, "policy2").unwrap();
         let error = old.verify(&new).unwrap_err();
         assert!(error.contains("+ net.connect"));
@@ -101,7 +102,7 @@ mod tests {
     }
     #[test]
     fn rejects_incomplete_snapshot() {
-        let graph = BTreeMap::from([("app".into(), SecurityModule {
+        let graph = BTreeMap::from([("app".into(), ScopedSecurityModule {
             declared: Default::default(), imports: vec![],
         })]);
         assert!(SecurityLock::from_snapshot(&graph, &BTreeMap::new(), "").is_err());
