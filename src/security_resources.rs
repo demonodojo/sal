@@ -16,6 +16,16 @@ impl<'a> ResourceGuard<'a> {
         if self.grants.covers(&request) { Ok(()) }
         else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("denied: {request}"))) }
     }
+    /// Attenuate authority explicitly. Delegation cannot invent permissions,
+    /// and the returned guard is tied to both the original and requested grants.
+    pub fn delegate<'b>(&'b self, requested: &'b ScopedSet) -> io::Result<ResourceGuard<'b>> {
+        if !requested.is_subset_of(self.grants) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "delegation would expand resource authority"));
+        }
+        Ok(ResourceGuard::new(requested))
+    }
+
     /// Opens a regular file for reading. No check-then-reopen by pathname.
     pub fn open_read(&self, path: &str) -> io::Result<File> {
         let request = ScopedCapability::path(Capability::FsRead, path)
@@ -117,6 +127,21 @@ fn create_no_links(_: &str) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delegation_can_only_attenuate_authority() {
+        let mut parent = ScopedSet::default();
+        parent.insert(ScopedCapability::path(Capability::FsRead, "/data/").unwrap());
+        let guard = ResourceGuard::new(&parent);
+        let mut narrower = ScopedSet::default();
+        narrower.insert(ScopedCapability::path(Capability::FsRead, "/data/sub/").unwrap());
+        let child = guard.delegate(&narrower).unwrap();
+        assert!(child.authorize(ScopedCapability::path(Capability::FsRead, "/data/sub/file").unwrap()).is_ok());
+        assert!(child.authorize(ScopedCapability::path(Capability::FsRead, "/data/other").unwrap()).is_err());
+        assert!(child.delegate(&parent).is_err());
+        let mut writes = ScopedSet::default();
+        writes.insert(ScopedCapability::path(Capability::FsWrite, "/data/sub/").unwrap());
+        assert!(guard.delegate(&writes).is_err());
+    }
     #[test]
     fn missing_grants_fail_before_resource_access() {
         let grants = ScopedSet::default();
