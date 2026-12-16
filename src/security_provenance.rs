@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use crate::security_scopes::{ScopedCapability, ScopedSet};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct FunctionOrigin {
     pub module: PathBuf,
     pub original_symbol: String,
@@ -45,6 +45,12 @@ impl Provenance {
                 self.ambiguous.insert(generated.to_owned());
             }
         }
+    }
+
+    pub fn fingerprint(&self) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&(&self.origins, &self.ambiguous)).map_err(|e| e.to_string())?;
+        Ok(hex::encode(Sha256::digest(bytes)))
     }
 
     pub fn origin(&self, symbol: &str) -> Result<&FunctionOrigin, String> {
