@@ -139,6 +139,8 @@ struct DC
     # Locals bound to another that holds a struct (`u = r`), or to a struct payload `enum_take`
     # moved out: name -> handle of the struct's name (`dr_struct_named`).
     alst: NM
+    # The moves of whole locals `check_borrows` published: `name@id` -> 1 (cell 12).
+    pubm: NM
     # Names a pattern binds to a struct, and no other way: name -> handle of the struct's name
     # (`dr_binder_structs`).
     bst: NM
@@ -174,7 +176,11 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # (`tail_move` in src/drops.rs). 11: the fn has a `return`.
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    # 12: 1 when `check_borrows` published the moves of this fn (`pubm`). 13: the id of the
+    # innermost statement or block tail being walked, as `bk_enter_id` keys the moves.
+    cells.push(0)
+    cells.push(0)
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -2210,6 +2216,20 @@ fn dr_arg_ident(c: &mut DC, n: &String, mov: Int) -> Int ! alloc
     else
         0
 
+# The use of `name` being walked would key a move (a statement's, or a tail's that moves), but
+# `check_borrows` publishes no move of `name` at the innermost statement or block (cell 13).
+fn dr_unpublished_move(c: &DC, name: &String) -> Int ! alloc
+    keyed = if dr_cell(c, 1) == 0
+        dr_tail_moves(c, name) == 1
+    else
+        nm_get(&c.born, name) == dr_cell(c, 3) + 1
+    if dr_cell(c, 12) == 0 || !keyed
+        0
+    elsif nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
+        0
+    else
+        1
+
 fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
     tail_move = dr_cell(c, 10) == 1
     # A struct is left to the glue of the lowering: `dr_clear_moved` frees its box, which the tail
@@ -2218,6 +2238,9 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
+    elsif dr_unpublished_move(c, name) == 1
+        # A use the borrow checker does not publish as a move does not move it (`pub_moves`).
+        0
     elsif dr_cell(c, 1) == 0
         if dr_tail_moves(c, name) == 1
             # A plain call tail is a statement of its own for the moves it makes.
@@ -3079,6 +3102,8 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) 
 # Statements whose escapes a transform step can follow up with a flag clear.
 fn dr_stmt(c: &mut DC, st: &TStmt) -> Int ! alloc
     outer = dr_cell(c, 1)
+    outer_id = dr_cell(c, 13)
+    dr_set(c, 13, st.id)
     if dr_cell(c, 2) == 0
         _s = dr_set(c, 1, st.id)
         0
@@ -3087,6 +3112,7 @@ fn dr_stmt(c: &mut DC, st: &TStmt) -> Int ! alloc
         0
     r = dr_stmt_go(c, st)
     _t = dr_set(c, 1, outer)
+    dr_set(c, 13, outer_id)
     r
 
 fn dr_stmt_go(c: &mut DC, st: &TStmt) -> Int ! alloc
@@ -3293,7 +3319,11 @@ fn dr_block(c: &mut DC, b: &TBlock) -> Int ! alloc
 # `discard` 1: the block is a branch of an `if` statement and its tail is a statement.
 fn dr_block_with(c: &mut DC, b: &TBlock, discard: Int) -> Int ! alloc
     _a = dr_stmts(c, &b.stmts, 0, list_len(&b.stmts))
-    dr_tail_with(c, &b.tail, discard)
+    outer_id = dr_cell(c, 13)
+    dr_set(c, 13, b.id)
+    r = dr_tail_with(c, &b.tail, discard)
+    dr_set(c, 13, outer_id)
+    r
 
 # The tail of a block (`dr_block_with`), or the body of a `match` arm without a block.
 fn dr_tail_with(c: &mut DC, tail: &Expr, discard: Int) -> Int ! alloc
@@ -4732,8 +4762,9 @@ fn dr_seed_params(c: &mut DC, i: Int, n: Int) -> Int ! alloc
         dr_seed_params(c, i + 1, n)
 
 # Escape facts of a fn body under the read-only assumptions `ro`.
-fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists: NM, scalars: List[String], copy_ok: List[Int], pst: NM) -> DC ! alloc
+fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists: NM, scalars: List[String], copy_ok: List[Int], pst: NM, pubv: Int) -> DC ! alloc
     c = dr_new(variants, ro, lists, params, scalars, copy_ok, pst)
+    dr_note_published(&mut c, pubv)
     dr_ref_then_owned(params, body, &mut c.rto, &mut c.rtop)
     dr_any_locals(&body.stmts, &mut c.anyl)
     dr_note_spawns(&mut c.spawned, &body.stmts, 0)
@@ -5743,7 +5774,11 @@ fn drops_body(f: &mut TFn, denv: Int) -> TBlock ! alloc
     body = tc_block(&f.body)
     claimed = dr_claim_fn(f, &mut body, vec_get(denv, 0), &lists, vec_get(denv, 3))
     pst = dr_pm_owned(vec_get(denv, 0), &f.params, &claimed)
-    c = dr_facts(&f.params, &claimed, vec_get(denv, 0), vec_get(denv, 2), lists, List.new[String](), List.new[Int](), pst)
+    pubs = if vec_len(denv) > 5 && vec_get(denv, 5) != 0
+        map_get_str(vec_get(denv, 5), &f.name)
+    else
+        0
+    c = dr_facts(&f.params, &claimed, vec_get(denv, 0), vec_get(denv, 2), lists, List.new[String](), List.new[Int](), pst, pubs)
     _sp = dr_set(&mut c, 6, 1)
     res = dr_xform_block(&mut c, &mut claimed)
     _pp = dr_pin_params(&c.ps)
@@ -5756,6 +5791,20 @@ fn drops_body_t(f: &mut TFn, denv: Int) -> TBlock ! alloc
 
 fn drops_body_tc(f: &mut TFn, denv: Int) -> TBlock ! alloc
     drops_body(f, denv)
+
+# The whole-local moves `bk_publish` gives for the fn (pairs of place and id; 0 when none was
+# published) into `pubm`, and cell 12 on.
+fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
+    if pubv == 0
+        return 0
+    dr_set(c, 12, 1)
+    i = 0
+    while i + 1 < vec_len(pubv)
+        place = str_from_int(vec_get(pubv, i))
+        if place.index_of(".") < 0
+            nm_put(&mut c.pubm, &(place + "@" + vec_get(pubv, i + 1).to_str()), 1)
+        i = i + 2
+    0
 
 # ---- legacy handle helpers (callers in fuse.sal and emit.sal) ----
 # Builtins whose String arguments are only read.

@@ -1570,6 +1570,13 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         param_tys: HashMap::new(),
         box_shell: HashSet::new(),
         taken: HashSet::new(),
+        pub_moves: crate::borrowck::published_moved_locals(&f.name).map(|_| {
+            crate::borrowck::published_moves(&f.name)
+                .into_iter()
+                .filter(|m| !m.place.contains('.'))
+                .map(|m| (m.place, m.start, m.end))
+                .collect()
+        }),
         moved: crate::borrowck::published_moved_locals(&f.name),
         branch_depth: 0,
         tail_move: false,
@@ -1934,6 +1941,9 @@ struct Facts<'a> {
     /// Locals bound to a payload `enum_take` moved out of an enum (or moved from one): the box is
     /// theirs, and a move hands it on whole, never its shell apart.
     taken: HashSet<String>,
+    /// The uses that move a whole local, as `check_borrows` publishes them: (name, span). `None`
+    /// when no program was checked.
+    pub_moves: Option<HashSet<(String, u32, u32)>>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
     moved: Option<HashSet<String>>,
 }
@@ -2005,7 +2015,11 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                 f.escaped.insert(name.clone());
                 f.soft.remove(name);
             } else {
+                let sp = a.span();
+                let published = f.pub_moves.as_ref().is_none_or(|m| m.contains(&(name.clone(), sp.start, sp.end)));
                 match f.cur {
+                    // A use the borrow checker does not publish as a move does not move it.
+                    Some(_) if !published && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth) => {}
                     Some(key) if f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth) => {
                         f.soft.insert(name.clone());
                         // Moved in a branch below the one that bound it: on that path only.

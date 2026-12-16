@@ -1993,6 +1993,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_struct_payload_moved_in_branch.sal",
     "tests/lang/drops/drop_struct_payload_rebound.sal",
     "tests/lang/drops/drop_struct_alias_moved_in_branch.sal",
+    "tests/lang/drops/drop_read_only_builtin_arg.sal",
     "tests/lang/tensors/tensor_literal_returned.sal",
 ];
 

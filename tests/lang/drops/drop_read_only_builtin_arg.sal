@@ -1,0 +1,13 @@
+# exit: 34
+# A builtin that only reads its argument (`exec_capture(bin, arg)`) does not move it: the local
+# stays its owner's and is released at the end of its scope, on every path (SPEC «Memoria»).
+fn probe(name: &String, c: Bool) -> Int ! io, alloc
+    dir = "/nonexistent/".clone()
+    if c
+        dir = "/nonexistent/other/".clone()
+    manifest = dir + name
+    out = exec_capture("true", manifest)
+    out.len() + manifest.len()
+
+fn main() -> Int ! io, alloc
+    probe(&"x", true) + probe(&"y", false)
