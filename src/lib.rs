@@ -6,6 +6,7 @@ pub mod security_requirements;
 pub mod security_graph;
 pub mod security_audit;
 pub mod security_intrinsics;
+pub mod security_scan;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;
