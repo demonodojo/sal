@@ -38,10 +38,11 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Scoped
     let source = std::fs::read_to_string(&path).map_err(|e| fail(format!("{key}: {e}")))?;
     use sha2::{Digest, Sha256};
     hashes.insert(key.clone(), hex::encode(Sha256::digest(source.as_bytes())));
-    let (requirements, body) = crate::security_requirements::audit_source(&source)
+    let (requirements, _) = crate::security_requirements::audit_source(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
-    let program = crate::parser::parse(&body)
+    let program = crate::parser::parse_source_module(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
+    let program = program.program;
     let used = crate::security_scan::source_capabilities(&program);
     let missing = used.difference(requirements.capabilities());
     if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
