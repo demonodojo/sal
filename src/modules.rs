@@ -149,11 +149,18 @@ pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
 pub fn restricted_graph_snapshot(root: &Path, project_root: &Path, policy: &str)
     -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
 {
+    audited_graph_snapshot(root, project_root, policy, true).map(|(_, lock, _)| lock)
+}
+
+/// The verified graph is returned by value: callers must not resolve the source again.
+pub(crate) fn restricted_compile_graph(root: &Path, project_root: &Path, policy: &str)
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String), Vec<Diagnostic>>
+{
     audited_graph_snapshot(root, project_root, policy, true)
 }
 
 fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restricted: bool)
-    -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String), Vec<Diagnostic>>
 {
     let mut audit = SecurityGraphInput::default();
     let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
@@ -167,9 +174,12 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
     crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)?;
     if restricted {
         crate::security_provenance::verify_restricted_graph(&graph, &provenance)?;
+        crate::security_effects::verify_effects(&graph, &provenance, &declarations)?;
     }
-    crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
-        .map_err(|message| vec![fail(message)])
+    let lock = crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
+        .map_err(|message| vec![fail(message)])?;
+    let digest = provenance.fingerprint().map_err(|message| vec![fail(message)])?;
+    Ok((graph, lock, digest))
 }
 
 #[derive(Default)]
