@@ -431,7 +431,7 @@ fn load_module_recursive(
     let (src, requirements) = if audit.is_some() {
         let (requirements, body) = crate::security_requirements::audit_source(&src)
             .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
-        let original = parse(&body).map_err(|d| vec![d])?;
+        let original = crate::parser::parse_source_module(&src).map_err(|d| vec![d])?.program;
         let missing = crate::security_scan::source_capabilities(&original)
             .difference(requirements.capabilities());
         if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
