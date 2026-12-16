@@ -191,6 +191,13 @@ struct Cx['a]
     # Locals whose mutable reference is kept: names and their cell SSA values.
     local_cell_names: List[String]
     local_cell_values: List[String]
+    # Drop flags of the fields moved on some path (`FIELD_MOVES` in src/ir.rs): the id of the
+    # statement or block tail of each move and its place, the id being lowered (0 in one a pass
+    # created), and the flag values that are the constant 0.
+    fmv_ids: List[Int]
+    fmv_places: List[String]
+    cur_id: Int
+    fzero: List[Int]
 
 fn cx_new['a](fm: &'a HT, env: TEnv, enums: &List[TEnum], fns: &List[TFn], protocols: &List[TProtocol]) -> Cx['a] ! alloc
     ctr = list_new[Int]()
@@ -208,7 +215,7 @@ fn cx_new['a](fm: &'a HT, env: TEnv, enums: &List[TEnum], fns: &List[TFn], proto
     regions.push(List.new[Region]())
     lits = List.new[List[Lit]]()
     lits.push(List.new[Lit]())
-    Cx(ctr, bodies, acc, List.new[Bind](), List.new[Bind](), dps, regions, HT.new(16), fm, lits, vs, vids, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String]())
+    Cx(ctr, bodies, acc, List.new[Bind](), List.new[Bind](), dps, regions, HT.new(16), fm, lits, vs, vids, env, enums.clone(), fns.clone(), protocols.clone(), List.new[Lam](), 0, 0, 0, 0, List.new[TFn](), List.new[TBlock](), List.new[TBlock](), List.new[Int](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), List.new[String](), 0, List.new[Int]())
 
 # Every variant of `enums`, by name; the first definition wins.
 fn variants_fill(vs: &mut List[VariantRec], ids: &mut HT, enums: &List[TEnum]) -> Int ! alloc

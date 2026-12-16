@@ -1989,7 +1989,12 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
     if let Expr::Ident { name, .. } = a {
         if !safe && !expr_is_copy_scalar(a) {
             f.kept.insert(name.clone());
-            if f.hard_move > 0 && !f.tail_move || f.tail_move && is_struct_value(a) {
+            // A value moved into a struct inside a branch below the one that bound it is moved
+            // on that path only: it takes a flag like any other move (Rust's drop flags).
+            let branch_move = f.cur.is_some()
+                && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth)
+                && f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth);
+            if (f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) {
                 f.escaped.insert(name.clone());
                 f.soft.remove(name);
             } else {
@@ -2636,9 +2641,10 @@ fn is_moving_tail(e: &Expr) -> bool {
 /// A tail that calls a function: the arguments it moves are its own statement's moves.
 fn is_call_tail(e: &Expr) -> bool {
     // Struct and variant constructors are calls too, but they build a value, not a call that
-    // moves its arguments: their names start with an uppercase letter.
+    // moves its arguments: their names start with an uppercase letter. A method or `static`
+    // (`Type__name`) is a call although its type starts with one.
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. }
-        if name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')))
+        if name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') || name.contains("__")))
 }
 
 /// `x = x + …` with `x` the leftmost leaf: the same binding, which the `+` consumes and

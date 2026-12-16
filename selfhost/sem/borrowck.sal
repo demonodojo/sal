@@ -1227,6 +1227,14 @@ fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     out = map_new()
     c = bk_new(tp)
     c.cells.set(3, 1)
+    # The structs of the other modules too (`set_extern_structs` in src/borrowck.rs): a field of
+    # an imported struct is `Copy` or not by its type, not unknown.
+    i = 0
+    while i < structs.len()
+        sd = structs.get(i)
+        if tt_struct_find(&c.env.structs, &sd.name) < 0
+            c.env.structs.push(sd.clone())
+        i = i + 1
     bk_ref_fns(&mut c, &tp.fns)
     own_ctor_structs(&mut c.ctors, structs, 0, structs.len())
     own_ctor_enums(&mut c.ctors, enums, 0, enums.len())

@@ -950,6 +950,18 @@ pub fn graph_sigs(graph: &ModuleGraph) -> HashMap<String, Vec<crate::ast::Type>>
     sigs
 }
 
+pub fn graph_structs(graph: &ModuleGraph) -> Vec<crate::ast::StructDef> {
+    let mut out = Vec::new();
+    for m in &graph.order {
+        for item in &m.program.items {
+            if let Item::Struct(s) = item {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
+}
+
 pub fn graph_enums(graph: &ModuleGraph) -> Vec<crate::ast::EnumDef> {
     let mut out = Vec::new();
     for m in &graph.order {
@@ -988,6 +1000,7 @@ pub fn check_module_semantics_with_infer(
     crate::effects::check_effects_with_graph(&module.program, out, &programs)?;
     crate::borrowck::set_extern_sigs(graph_sigs(graph));
     crate::borrowck::set_extern_enums(graph_enums(graph));
+    crate::borrowck::set_extern_structs(graph_structs(graph));
     crate::ownership::check_ownership(&module.program, out)?;
     crate::device::check_devices(&module.program)?;
     Ok(())

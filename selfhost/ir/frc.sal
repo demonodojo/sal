@@ -694,25 +694,56 @@ fn drop_fields(cx: &mut Cx, base: Int, sd: &TStruct, fields: &List[TField], i: I
                 ir_push(cx, ir_call(0, "sal_struct_free_box".to_int(), args, 0))
         elsif str_eq(fnm, "sal_free") == 1
             if fr_sm_has(fr, root, &path) == 1
-                _z = 0
+                _z = drop_field_flagged(cx, base, sd, i, &fnm, root, &path)
             else
                 ssa = drop_field_ssa(cx, base, sd, i)
                 _c = ir_push(cx, ir_call_named(ssa, str_own(&fnm)))
         elsif str_eq(fnm, "sal_enum_free") == 1
             if fr_sm_has(fr, root, &path) == 1
-                _z = 0
+                _z = drop_field_flagged(cx, base, sd, i, &fnm, root, &path)
             else
                 ssa = drop_field_ssa(cx, base, sd, i)
                 _c = ir_push(cx, ir_call_named(ssa, str_own(&fnm)))
         elsif str_eq(fnm, "struct") == 1
             _n = drop_nested(cx, base, sd, i, &fld.ty, depth, g, fr, root, &path)
         elsif fr_sm_has(fr, root, &path) == 1
-            # A container moved out (`xs = b.xs`): the new owner releases it.
-            _z = 0
+            # A container moved out (`xs = b.xs`): the new owner releases it, unless the move
+            # was on some path only (its drop flag).
+            _z = drop_field_flagged(cx, base, sd, i, &fnm, root, &path)
         else
             ssa = drop_field_ssa(cx, base, sd, i)
             _c = ir_push(cx, ir_call_named(ssa, str_own(&fnm)))
         drop_fields(cx, base, sd, fields, i + 1, n, depth, g, fr, root, path_p)
+
+# A field moved on some path: released here when its drop flag (`__fmv:root.path`) says it was
+# not moved (`release_if_flag` in src/ir.rs). Nothing when the flag is the constant 0.
+fn drop_field_flagged(cx: &mut Cx, base: Int, sd: &TStruct, i: Int, fnm: &String, root: &String, path: &String) -> Int ! alloc
+    b = cx_find_s(cx, &("__fmv:" + root + "." + path))
+    if b == 0 || sd.fields.len() < 2
+        return 0
+    flag = bind_ssa(cx, b)
+    k = 0
+    while k < cx.fzero.len()
+        if cx.fzero.get(k) == flag
+            return 0
+        k = k + 1
+    one = fresh(cx)
+    cond = fresh(cx)
+    field = fresh(cx)
+    then_val = fresh(cx)
+    else_val = fresh(cx)
+    dest = fresh(cx)
+    push_const_int(cx, one, 1)
+    ir_push(cx, ir_bin(cond, (&"eq").to_int(), flag, one))
+    cx_begin_body(cx)
+    ir_push(cx, ir_extract(field, base, str_own(&sd.name), i))
+    ir_push(cx, ir_call_named(field, str_own(fnm)))
+    push_const_int(cx, then_val, 0)
+    then_body = cx_end_body(cx)
+    cx_begin_body(cx)
+    push_const_int(cx, else_val, 0)
+    else_body = cx_end_body(cx)
+    ir_push(cx, ir_if(dest, cond, then_body, else_body, then_val, else_val, List.new[Inst]()))
 
 fn drop_field_ssa(cx: &mut Cx, base: Int, sd: &TStruct, i: Int) -> Int ! alloc
     if list_len(&sd.fields) == 1

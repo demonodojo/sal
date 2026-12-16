@@ -900,10 +900,15 @@ impl<'a> Pass<'a> {
                 // The struct every arm hands over in a box made here for the merge (an arm that
                 // returns does not count); `None` once an arm gives anything else.
                 let mut merged: Option<Option<String>> = Some(None);
+                // Whether every arm hands over a box of its own (`arm_owns_box`), and the arms
+                // that release the shell of the box they hand over.
+                let mut owned = Some(false);
+                let mut shells: Vec<usize> = Vec::new();
                 for arm in arms {
                     let mut sc = scope.clone();
                     let mut body = self.list(&arm.body, &mut sc);
                     merged = merge_switch_arm(merged, &arm.value, &sc, &body);
+                    owned = self.arm_owns_box(owned, &arm.value, &sc, &body, new_arms.len(), &mut shells);
                     let value = self.plain_in_body(&arm.value, &mut sc, &mut body);
                     new_arms.push(SwitchArm {
                         tag: arm.tag,
@@ -914,7 +919,22 @@ impl<'a> Pass<'a> {
                 let mut sc = scope.clone();
                 let mut dbody = self.list(default_body, &mut sc);
                 merged = merge_switch_arm(merged, default_val, &sc, &dbody);
+                owned = self.arm_owns_box(owned, default_val, &sc, &dbody, usize::MAX, &mut shells);
                 let dval = self.plain_in_body(default_val, &mut sc, &mut dbody);
+                // A struct in a box each arm owns crosses the merge in that box: it is the value's
+                // own (a copy), released where the value moves into slots (a `return`), not
+                // before the merge, where the shell release would leave the value dangling.
+                if merged.is_none() && owned == Some(true) {
+                    for i in shells {
+                        if i == usize::MAX {
+                            drop_shell_release(&mut dbody, &dval);
+                        } else if let Some(arm) = new_arms.get_mut(i) {
+                            let v = arm.value.clone();
+                            drop_shell_release(&mut arm.body, &v);
+                        }
+                    }
+                    self.copies.insert(dest.clone());
+                }
                 out.push(IrInst::Switch {
                     scrut,
                     arms: new_arms,
@@ -1165,6 +1185,35 @@ impl<'a> Pass<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Folds one arm into `acc`: `Some(true)` while every arm that reaches the merge hands over
+    /// a struct box of its own: slots boxed here for the merge, a copy (`copies`), or a box whose
+    /// shell the arm releases (`shells` gets the arm). `None` once an arm hands over anything else.
+    fn arm_owns_box(
+        &self,
+        acc: Option<bool>,
+        value: &str,
+        sc: &Scope,
+        body: &[IrInst],
+        index: usize,
+        shells: &mut Vec<usize>,
+    ) -> Option<bool> {
+        let acc = acc?;
+        if matches!(body.last(), Some(IrInst::Return { .. })) || (body.is_empty() && value == "0") {
+            return Some(acc);
+        }
+        if sc.vals.contains_key(value) && !sc.boxed.contains_key(value) {
+            return Some(true);
+        }
+        if self.copies.contains(value) {
+            return Some(true);
+        }
+        if releases_shell(body, value) {
+            shells.push(index);
+            return Some(true);
+        }
+        None
+    }
+
     fn if_inst(
         &mut self,
         cond: &str,
@@ -1345,6 +1394,20 @@ impl<'a> Pass<'a> {
 /// yet (so the box `plain_in_body` makes is the arm's own), of the same struct as the other arms.
 /// An arm that ends in `Return`, and the empty default of an exhaustive `match`, never reach the
 /// merge.
+/// Removes the top-level `sal_struct_free_box(value)` of an arm: the box goes with the value.
+fn drop_shell_release(body: &mut Vec<IrInst>, value: &str) {
+    body.retain(|i| {
+        !matches!(i, IrInst::Call { func, args, .. } if func == "sal_struct_free_box" && args.len() == 1 && args[0] == value)
+    });
+}
+
+/// The arm releases the shell of the box it hands over (`sal_struct_free_box(value)`).
+fn releases_shell(body: &[IrInst], value: &str) -> bool {
+    body.iter().any(|i| {
+        matches!(i, IrInst::Call { func, args, .. } if func == "sal_struct_free_box" && args.len() == 1 && args[0] == value)
+    })
+}
+
 fn merge_switch_arm(acc: Option<Option<String>>, value: &str, sc: &Scope, body: &[IrInst]) -> Option<Option<String>> {
     let acc = acc?;
     // The `0` of an empty default is the arm an exhaustive `match` never takes.

@@ -137,6 +137,16 @@ pub fn set_extern_enums(enums: Vec<EnumDef>) {
     EXTERN_ENUMS.with(|s| *s.borrow_mut() = enums);
 }
 
+thread_local! {
+    /// The structs of every module of the graph: whether an imported struct is `Copy`.
+    static EXTERN_STRUCTS: std::cell::RefCell<Vec<StructDef>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The structs of every module of the graph (a local struct of the same name wins).
+pub fn set_extern_structs(structs: Vec<StructDef>) {
+    EXTERN_STRUCTS.with(|s| *s.borrow_mut() = structs);
+}
+
 /// A pattern name that is a variant without payload (`None`), not a binding.
 fn is_variant_name(n: &str) -> bool {
     let last = n.rsplit("__").next().unwrap_or(n);
@@ -144,6 +154,29 @@ fn is_variant_name(n: &str) -> bool {
         enums.iter().any(|e| e.variants.iter().any(|v| v.name.rsplit("__").next().unwrap_or(&v.name) == last))
     };
     LOCAL_ENUMS.with(|s| has(&s.borrow())) || EXTERN_ENUMS.with(|s| has(&s.borrow()))
+}
+
+/// The type of field `index` of variant `name` in a scrutinee of type `scrut`, with the enum's
+/// type parameters replaced by the scrutinee's arguments; `None` when it is not known.
+fn payload_type(name: &str, index: usize, scrut: &Type) -> Option<Type> {
+    let last = name.rsplit("__").next().unwrap_or(name);
+    let (sname, sargs) = match scrut {
+        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name.as_str(), args.as_slice()),
+        _ => return None,
+    };
+    let slast = sname.rsplit("__").next().unwrap_or(sname);
+    let find = |enums: &Vec<EnumDef>| -> Option<Option<Type>> {
+        let e = enums.iter().find(|e| e.name.rsplit("__").next().unwrap_or(&e.name) == slast)?;
+        let v = e.variants.iter().find(|v| v.name.rsplit("__").next().unwrap_or(&v.name) == last)?;
+        let ft = v.fields.get(index)?;
+        if let Type::Named { name: tn, args, .. } = ft {
+            if let Some(i) = e.type_params.iter().position(|p| p == tn).filter(|_| args.is_empty()) {
+                return Some(sargs.get(i).filter(|a| !is_unknown(a)).cloned());
+            }
+        }
+        Some(Some(ft.clone()))
+    };
+    LOCAL_ENUMS.with(|s| find(&s.borrow())).or_else(|| EXTERN_ENUMS.with(|s| find(&s.borrow()))).flatten()
 }
 
 /// Whether binding field `index` of variant `name` moves a non-`Copy` value out of a scrutinee
@@ -226,7 +259,8 @@ pub fn check_borrows(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
 fn collect_structs(prog: &Program) -> HashMap<String, StructDef> {
     let enums = prog.items.iter().filter_map(|i| if let Item::Enum(e) = i { Some(e.clone()) } else { None }).collect();
     LOCAL_ENUMS.with(|s| *s.borrow_mut() = enums);
-    let mut structs = HashMap::new();
+    let mut structs: HashMap<String, StructDef> =
+        EXTERN_STRUCTS.with(|s| s.borrow().iter().map(|d| (d.name.clone(), d.clone())).collect());
     let mut frames = HashSet::new();
     for item in &prog.items {
         if let Item::Struct(s) = item {
@@ -272,6 +306,11 @@ pub fn published_moved_places(fn_name: &str) -> Option<HashSet<String>> {
     PUBLISHED.with(|p| {
         p.borrow().as_ref().map(|m| m.get(fn_name).map(|v| v.iter().map(|m| m.place.clone()).collect()).unwrap_or_default())
     })
+}
+
+/// The moves `fn_name` makes, each with the span of the use that moves it, as published.
+pub fn published_moves(fn_name: &str) -> Vec<PublishedMove> {
+    PUBLISHED.with(|p| p.borrow().as_ref().and_then(|m| m.get(fn_name)).cloned().unwrap_or_default())
 }
 
 /// The places `fn_name` moves by a use inside `start..end` (a block of the fn), as published.
@@ -1111,7 +1150,17 @@ impl Cx<'_> {
                     let mut names = Vec::new();
                     pattern_names(&arm.pattern, &mut names);
                     for n in names {
-                        self.bind(&n, named("Unknown", arm.span), false, held.clone());
+                        // A binder of a `Copy` payload (`Err(e)` of a `Result[Int, E]` with `E` of
+                        // scalars) is a copy: it gets its type, so handing it on publishes no move.
+                        let copy_ty = match (&arm.pattern, &sty) {
+                            (Pattern::Variant { name: vn, args, .. }, Some(t)) if !by_ref => args
+                                .iter()
+                                .position(|p| matches!(p, Pattern::Ident(b, _) if *b == n))
+                                .and_then(|i| payload_type(vn, i, t))
+                                .filter(|ft| is_copy(ft, &self.structs)),
+                            _ => None,
+                        };
+                        self.bind(&n, copy_ty.unwrap_or_else(|| named("Unknown", arm.span)), false, held.clone());
                         if by_ref && !is_variant_name(&n) {
                             if let Some(b) = self.scopes.last_mut().and_then(|s| s.vars.get_mut(&n)) {
                                 b.from_ref = true;

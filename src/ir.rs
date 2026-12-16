@@ -677,6 +677,16 @@ pub fn struct_glue_externs(strings: &StringEnv, program: &Program) -> HashMap<St
 }
 
 thread_local! {
+    /// The uses that move a field of a struct local (`p.src` handed out): span -> `p.src`.
+    /// The field's drop flag (`__fmv:p.src` in the lowering env) goes to 0 there.
+    static FIELD_MOVES: std::cell::RefCell<HashMap<(u32, u32), String>> = std::cell::RefCell::new(HashMap::new());
+    /// The flag values that are the constant 0: the field is moved on every path to here.
+    static FIELD_FLAG_ZERO: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// The drop flag of each moved field (`p.src` -> SSA name) where the scope tail runs.
+    static FIELD_FLAGS_AT: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+}
+
+thread_local! {
     /// Per lowering: whether each struct has glue. `None` while the struct is being decided, so
     /// a struct that holds a list of itself (a tree) does not recurse forever.
     static GLUE_HAS: std::cell::RefCell<HashMap<String, Option<bool>>> = std::cell::RefCell::new(HashMap::new());
@@ -1870,6 +1880,35 @@ fn lower_fn(
         }
     }
 
+    // Rust's drop flags for a partial move: a field of a struct local moved on some path is
+    // released at the scope end only where it was not moved (`__fmv:p.f`, 1 until a move).
+    FIELD_FLAG_ZERO.with(|z| z.borrow_mut().clear());
+    FIELD_MOVES.with(|m| {
+        let mut m = m.borrow_mut();
+        m.clear();
+        let locals = fn_struct_bindings(f, &strings);
+        let moves = crate::borrowck::published_moves(&f.name);
+        // A local moved whole on some path is not released by the tail: its fields need no flag.
+        let whole: HashSet<&str> = moves.iter().filter(|m| !m.place.contains('.')).map(|m| m.place.as_str()).collect();
+        // Only a field moved inside a branch or a loop body is moved on some paths only.
+        let nested = nested_field_spans(&f.body);
+        let flagged: HashSet<&str> =
+            moves.iter().filter(|m| nested.contains(&(m.start, m.end))).map(|m| m.place.as_str()).collect();
+        for mv in &moves {
+            let Some((root, _)) = mv.place.split_once('.') else { continue };
+            if !locals.contains_key(root) || whole.contains(root) || !flagged.contains(mv.place.as_str()) {
+                continue;
+            }
+            let key = format!("__fmv:{}", mv.place);
+            if !env.contains_key(&key) {
+                counter += 1;
+                let one = format!("t{counter}");
+                instructions.push(IrInst::ConstInt { dest: one.clone(), value: 1 });
+                env.insert(key, one);
+            }
+            m.insert((mv.start, mv.end), mv.place.clone());
+        }
+    });
     let mut fn_diverged = false;
     for st in &f.body.stmts {
         if lower_stmt(
@@ -2263,9 +2302,10 @@ fn scan_struct_box_shell(
                         copies.remove(v);
                         shell.remove(v);
                     }
-                } else if func.starts_with("drop.") || func == "sal_struct_free" {
+                } else if func.starts_with("drop.") || func == "sal_struct_free" || func == "sal_struct_free_box" {
                     // The glue releases the fields and the box (`p = xs.pop()` at scope end),
-                    // and so does `sal_struct_free` through the descriptor (`c = s.clone()`).
+                    // and so does `sal_struct_free` through the descriptor (`c = s.clone()`);
+                    // the struct tail releases the box of a local copy (`q = p`).
                     if let Some(v) = args.first() {
                         copies.remove(v);
                         shell.remove(v);
@@ -2572,6 +2612,12 @@ fn emit_struct_string_drops(
     let moved = moved_in_scope(f);
     let alias = list_alias_locals(f, strings);
     let reads = field_reads(f, strings);
+    FIELD_FLAGS_AT.with(|fl| {
+        *fl.borrow_mut() = env
+            .iter()
+            .filter_map(|(k, v)| k.strip_prefix("__fmv:").map(|p| (p.to_string(), v.clone())))
+            .collect();
+    });
     let effective_modes = param_modes
         .get(&f.name)
         .cloned()
@@ -2852,6 +2898,13 @@ fn free_struct_strings(
             continue;
         };
         if matches!(action, FieldDrop::Call(_)) && strings_moved.is_some_and(|s| s.contains(&path)) {
+            // Moved on some path: released here when its drop flag says it was not moved.
+            let flag = FIELD_FLAGS_AT.with(|fl| fl.borrow().get(&format!("{root}.{path}")).cloned());
+            if let (Some(flag), FieldDrop::Call(func)) = (flag, &action) {
+                if !FIELD_FLAG_ZERO.with(|z| z.borrow().contains(&flag)) && !transparent {
+                    release_if_flag(&flag, base, sdef, i, func, counter, instructions);
+                }
+            }
             continue;
         }
         let ssa = if transparent {
@@ -2899,6 +2952,138 @@ fn free_struct_strings(
             }
         }
     }
+}
+
+/// `q = p` with `p` a `Copy` struct in a box of its own (no heap fields): `q` gets a copy, as
+/// Rust copies it, so each name owns (and releases) its own box, and a field store writes
+/// that box in place (`BOX_PLACE`).
+fn copy_flat_struct_ident(
+    name: &str,
+    value: &Expr,
+    v: String,
+    strings: &StringEnv,
+    counter: &mut u32,
+    instructions: &mut Vec<IrInst>,
+) -> String {
+    let Expr::Ident { span, .. } = value else { return v };
+    let Some(ty) = strings.types.get(&(span.start, span.end)) else { return v };
+    if enum_struct_flat_fields(ty, strings).is_none() {
+        return v;
+    }
+    let Type::Named { name: sn, .. } = ty else { return v };
+    let Some(desc) = struct_desc(sn, &strings.structs, &strings.enums) else { return v };
+    *counter += 1;
+    let ds = format!("t{counter}");
+    instructions.push(IrInst::ConstString { dest: ds.clone(), value: desc });
+    *counter += 1;
+    let copy = format!("t{counter}");
+    instructions.push(IrInst::Call { dest: Some(copy.clone()), func: "sal_desc_copy".into(), args: vec![ds, v] });
+    BOX_PLACE.with(|b| b.borrow_mut().insert(name.to_string()));
+    copy
+}
+
+/// The locals bound to a fresh struct box (`struct_clone`, `desc_copy`): the local owns the box,
+/// so a payload takes it as it is.
+fn owned_copy_locals(b: &Block) -> HashSet<String> {
+    let out = std::cell::RefCell::new(HashSet::new());
+    let mut body = b.clone();
+    let is_copy = |e: &Expr| {
+        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "struct_clone" || name == "desc_copy"))
+    };
+    crate::specialize::walk_block(&mut body, &mut |_| {}, &mut |st| match st {
+        Stmt::Let { name, init, .. } if is_copy(init) => {
+            out.borrow_mut().insert(name.clone());
+        }
+        Stmt::Assign { target: Expr::Ident { name, .. }, value, .. } if is_copy(value) => {
+            out.borrow_mut().insert(name.clone());
+        }
+        _ => {}
+    });
+    out.into_inner()
+}
+
+/// The spans of the field uses inside a branch (`if`, `match` arm) or a loop body of `b`.
+fn nested_field_spans(b: &Block) -> HashSet<(u32, u32)> {
+    fn spans_in(e: &mut Expr, out: &mut HashSet<(u32, u32)>) {
+        let cell = std::cell::RefCell::new(std::mem::take(out));
+        crate::specialize::walk_expr(
+            e,
+            &mut |x| {
+                if let Expr::Field { span, .. } = x {
+                    cell.borrow_mut().insert((span.start, span.end));
+                }
+            },
+            &mut |_| {},
+        );
+        *out = cell.into_inner();
+    }
+    let out = std::cell::RefCell::new(HashSet::new());
+    let mut body = b.clone();
+    crate::specialize::walk_block(
+        &mut body,
+        &mut |e| match e {
+            Expr::If { then_block, elsifs, else_block, .. } => {
+                let mut o = out.borrow_mut();
+                spans_in(&mut Expr::Block(then_block.clone()), &mut o);
+                for el in elsifs.iter() {
+                    spans_in(&mut Expr::Block(el.body.clone()), &mut o);
+                }
+                if let Some(eb) = else_block {
+                    spans_in(&mut Expr::Block(eb.clone()), &mut o);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                let mut o = out.borrow_mut();
+                for a in arms.iter() {
+                    spans_in(&mut a.body.clone(), &mut o);
+                }
+            }
+            _ => {}
+        },
+        &mut |st| {
+            if let Stmt::While { body, .. } = st {
+                spans_in(&mut Expr::Block(body.clone()), &mut out.borrow_mut());
+            }
+        },
+    );
+    out.into_inner()
+}
+
+/// `if flag == 1 { func(base.i) }`: the release of a field behind its drop flag.
+fn release_if_flag(
+    flag: &str,
+    base: &str,
+    sdef: &crate::ast::StructDef,
+    i: usize,
+    func: &str,
+    counter: &mut u32,
+    instructions: &mut Vec<IrInst>,
+) {
+    let mut t = || {
+        *counter += 1;
+        format!("t{counter}")
+    };
+    let one = t();
+    let cond = t();
+    let field = t();
+    let then_val = t();
+    let else_val = t();
+    let dest = t();
+    instructions.push(IrInst::ConstInt { dest: one.clone(), value: 1 });
+    instructions.push(IrInst::Binary { dest: cond.clone(), op: "eq".into(), left: flag.to_string(), right: one });
+    instructions.push(IrInst::If {
+        cond,
+        then_body: vec![
+            IrInst::Extract { dest: field.clone(), base: base.to_string(), struct_name: sdef.name.clone(), field_index: i as u32 },
+            IrInst::Call { dest: None, func: func.to_string(), args: vec![field] },
+            IrInst::ConstInt { dest: then_val.clone(), value: 0 },
+        ],
+        else_body: vec![IrInst::ConstInt { dest: else_val.clone(), value: 0 }],
+        then_val,
+        else_val,
+        dest,
+        carried: Vec::new(),
+    });
 }
 
 /// A field of a multi-field owner whose type is a multi-field struct without heap fields.
@@ -3281,6 +3466,7 @@ fn lower_stmt(
                 host_literals,
                 strings,
             ) };
+            let v = if ref_cell { v } else { copy_flat_struct_ident(name, init, v, strings, counter, instructions) };
             register_let_tensor(name, ty.as_ref(), init, &v, strings, tensors);
             cell_write_back(name, &v, instructions);
             env.insert(name.clone(), v);
@@ -3517,6 +3703,7 @@ fn lower_stmt(
                     strings,
                 ) };
                 strings.accumulate = None;
+                let v = if ref_cell { v } else { copy_flat_struct_ident(name, value, v, strings, counter, instructions) };
                 // Rebinding a struct local releases its previous value first (SPEC «Memoria»:
                 // the new value is computed first, then the old one is released).
                 if let Some(old) = env.get(name).cloned() {
@@ -4408,6 +4595,18 @@ fn lower_expr(
     strings: &mut StringEnv,
 ) -> String {
     let shells = strings.any_shells.len();
+    if let Expr::Field { span, .. } = e {
+        if let Some(place) = FIELD_MOVES.with(|m| m.borrow().get(&(span.start, span.end)).cloned()) {
+            let key = format!("__fmv:{place}");
+            if env.contains_key(&key) {
+                *counter += 1;
+                let zero = format!("t{counter}");
+                instructions.push(IrInst::ConstInt { dest: zero.clone(), value: 0 });
+                FIELD_FLAG_ZERO.with(|z| z.borrow_mut().insert(zero.clone()));
+                env.insert(key, zero);
+            }
+        }
+    }
     let v = lower_expr_inner(
         e,
         instructions,
@@ -5260,6 +5459,40 @@ fn lower_expr_inner(
             }
             if let Some((edef, vdef)) = find_variant_in_enums(&fname, &strings.enums) {
                 let vidx = enum_variant_index(edef, &vdef.name).unwrap_or(0) as u32;
+                let mut arg_names = arg_names;
+                for (i, a) in args.iter().enumerate().take(28) {
+                    // A `Copy` struct named by value (a local, a pattern's binder) is copied into the
+                    // payload, as Rust copies it: the enum owns its own box, and the name keeps its
+                    // own (released at its scope's end, or with the box it was bound from).
+                    let Expr::Ident { name: an, .. } = a else { continue };
+                    // A local `insert_drops` releases (behind its flag), or the box of a copy
+                    // (`x.clone()`) the local owns, is moved here.
+                    let fname = SCOPE_CTX.with(|c| c.borrow().as_ref().map(|x| x.f.name.clone())).unwrap_or_default();
+                    if crate::drops::released_locals(&fname).contains(an) {
+                        continue;
+                    }
+                    let copies = SCOPE_CTX.with(|c| c.borrow().as_ref().map(|x| owned_copy_locals(&x.f.body)));
+                    if copies.is_some_and(|c| c.contains(an)) {
+                        continue;
+                    }
+                    let Some(field) = payload_field_type(a, edef, vdef.fields.get(i), strings) else { continue };
+                    if enum_struct_flat_fields(&field, strings).is_none() {
+                        continue;
+                    }
+                    let Type::Named { name: sn, .. } = &field else { continue };
+                    let Some(desc) = struct_desc(sn, &strings.structs, &strings.enums) else { continue };
+                    *counter += 1;
+                    let ds = format!("t{counter}");
+                    instructions.push(IrInst::ConstString { dest: ds.clone(), value: desc });
+                    *counter += 1;
+                    let copy = format!("t{counter}");
+                    instructions.push(IrInst::Call {
+                        dest: Some(copy.clone()),
+                        func: "sal_desc_copy".into(),
+                        args: vec![ds, arg_names[i].clone()],
+                    });
+                    arg_names[i] = copy;
+                }
                 instructions.push(IrInst::EnumMake {
                     dest: dest.clone(),
                     enum_name: edef.name.clone(),
@@ -6835,7 +7068,29 @@ fn arms_assign_outer(arms: &[MatchArm], env: &HashMap<String, String>) -> bool {
     for arm in arms {
         collect_assigned_expr(&arm.body, &mut assigned);
     }
-    assigned.iter().any(|n| env.contains_key(n))
+    assigned.iter().any(|n| env.contains_key(n)) || arms.iter().any(|a| moves_flagged_field(&a.body, env))
+}
+
+/// Some field use in `e` moves a field that has a drop flag (`__fmv:p.f`): the flag is a local
+/// the arm assigns, so the arms join like the branches of an `if`.
+fn moves_flagged_field(e: &Expr, env: &HashMap<String, String>) -> bool {
+    let found = std::cell::Cell::new(false);
+    let mut c = e.clone();
+    crate::specialize::walk_expr(
+        &mut c,
+        &mut |x| {
+            if let Expr::Field { span, .. } = x {
+                let hit = FIELD_MOVES.with(|m| {
+                    m.borrow().get(&(span.start, span.end)).is_some_and(|p| env.contains_key(&format!("__fmv:{p}")))
+                });
+                if hit {
+                    found.set(true);
+                }
+            }
+        },
+        &mut |_| {},
+    );
+    found.get()
 }
 
 fn lower_match_switch(

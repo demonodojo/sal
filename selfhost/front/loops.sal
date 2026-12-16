@@ -240,7 +240,7 @@ fn lp_unit_arms(xs: &mut List[TElsif], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        a = (&mut xs).get(i)
+        a = (&mut xs).get_mut(i)
         nb = lp_unit(a.body.clone())
         a.body = nb
         lp_unit_arms(xs, i + 1, n)
@@ -251,7 +251,7 @@ fn lp_elsifs(xs: &mut List[TElsif], i: Int, n: Int, flag: &String, cx: &mut List
         _s = cx.set(1, 0)
         0
     else
-        a = (&mut xs).get(i)
+        a = (&mut xs).get_mut(i)
         lp_expr(&a.cond, cx, errs)
         nb = lp_block(&a.body, flag, cx, errs)
         a.body = nb
@@ -313,7 +313,7 @@ fn lp_arms(xs: &mut List[TArm], i: Int, n: Int, cx: &mut List[Int], errs: &mut L
     if i >= n
         0
     else
-        a = (&mut xs).get(i)
+        a = (&mut xs).get_mut(i)
         if a.has_suite == 1
             a.suite = lp_block(&a.suite, &"", cx, errs)
             0
@@ -334,7 +334,7 @@ fn lp_fns(xs: &mut List[TFn], i: Int, n: Int, errs: &mut List[String]) -> Int ! 
     if i >= n
         0
     else
-        f = (&mut xs).get(i)
+        f = (&mut xs).get_mut(i)
         cx = List.new[Int]()
         cx.push(0)
         cx.push(0)

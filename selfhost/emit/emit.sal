@@ -1948,7 +1948,7 @@ fn drops_desugar_graph(order: &mut Graph) -> Int ! alloc
     seen = graph_fns(order)
     i = 0
     while i < order.progs.len()
-        tp = (&mut order.progs).get(i)
+        tp = (&mut order.progs).get_mut(i)
         enums = List.new[TEnum]()
         enums_push(&mut enums, &genums, 0, genums.len())
         enums_push(&mut enums, &tp.enums, 0, tp.enums.len())

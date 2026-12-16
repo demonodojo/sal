@@ -121,7 +121,7 @@ fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
         XTo(place, inner) => lower_to(cx, &place, &inner)
         XOn(place, body, is_kern, has_index) => lower_on(cx, &place, &body)
         XCall(name, args, targs, xp) => lower_call(cx, &name, &args, &targs)
-        XField(base, field) => lower_field(cx, &base, &field)
+        XField(base, field) => lower_field_moved(cx, e, &base, &field)
         XBlock(body) => lower_block_value(cx, &body)
         XIf(cond, then_b, else_b, has_else, elsifs) => lower_if(cx, &cond, &then_b, &else_b, &elsifs)
         XWhile(cond, body) => lower_while(cx, &cond, &body)
@@ -261,6 +261,18 @@ fn tt_field_index(fields: &List[TField], field: &String, i: Int, n: Int) -> Int 
         i
     else
         tt_field_index(fields, field, i + 1, n)
+
+# A use that moves a field with a drop flag sets the flag to 0 first (`FIELD_MOVES`).
+fn lower_field_moved(cx: &mut Cx, e: &Expr, base: &Expr, field: &String) -> Int ! alloc
+    path = fmv_path(e)
+    if path.len() > 0 && fmv_moves_here(cx, &path) == 1
+        b = cx_find_s(cx, &("__fmv:" + path))
+        if b != 0
+            zero = fresh(cx)
+            push_const_int(cx, zero, 0)
+            cx.fzero.push(zero)
+            bind_set_ssa(cx, b, zero)
+    lower_field(cx, base, field)
 
 fn lower_field(cx: &mut Cx, base: &Expr, field: &String) -> Int ! alloc
     b = lower_expr(cx, base)
@@ -1294,10 +1306,127 @@ fn lower_variant_ctor(cx: &mut Cx, fname: Int, args: &List[Expr]) -> Int ! alloc
     arg_names = lower_args(cx, args, 0, args.len(), vec_new())
     box_payloads(cx, &str_from_int(fname), args, arg_names, 0)
     d = fresh(cx)
+    copy_flat_payloads(cx, &str_from_int(fname), args, arg_names)
     mask = enum_owned_mask(cx, &str_from_int(fname), args, 0, args.len(), 1, 0)
     ir_push(cx, ir_emake(d, vrec_enum(cx, rec), vrec_index(cx, rec), arg_names, mask))
     enum_set_struct_glues(cx, &str_from_int(fname), args, d, 0, args.len())
     d
+
+# A `Copy` struct named by value (a local, a pattern's binder) is copied into the payload, as
+# Rust copies it: the enum owns its own box, and the name keeps its own. A local the drops pass
+# releases (`mv_created_block`, `released_locals` in src/drops.rs) is moved instead.
+fn copy_flat_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
+    released = 0
+    i = 0
+    while i < args.len() && i < 28
+        a = args.get(i)
+        if dx_is_ident(&a) == 1
+            fty = payload_field_text(cx, vname, i, &a)
+            if field_struct_flat(cx, &fty) > 0
+                if released == 0
+                    released = vec_new()
+                    if cx.fn_self.len() > 0
+                        rl_block(&cx.fn_self.get(0).body, released)
+                if assigned_has(released, str_own(&dx_ident(&a)), 0, vec_len(released)) == 0
+                    ds = fresh(cx)
+                    ir_push(cx, ir_cs(ds, str_own(&desc_struct_or_i(&cx.env.structs, &cx.enums, &fty))))
+                    copy = fresh(cx)
+                    argv = vec_new()
+                    vec_push(argv, ds)
+                    vec_push(argv, vec_get(arg_names, i))
+                    ir_push(cx, ir_call(copy, (&"sal_desc_copy").to_int(), argv, 1))
+                    vec_set(arg_names, i, copy)
+        i = i + 1
+    0
+
+# The locals the drops pass releases (`released_locals` in src/drops.rs): the first argument
+# of each release it writes (`dr_free_fn`), and the temporaries it binds.
+fn rl_block(b: &TBlock, out: Int) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.id == 0 && st.kind == 1 && st.name.index_of("__") == 0
+            assigned_add(out, str_own(&st.name))
+        elsif st.kind == 1 && rl_is_copy(&st.expr) == 1
+            # A local bound to a fresh struct box (`x.clone()`) owns it: the payload takes it.
+            assigned_add(out, str_own(&st.name))
+        rl_expr(&st.expr, out)
+        rl_expr(&st.target, out)
+        i = i + 1
+    rl_expr(&b.tail, out)
+
+fn rl_is_copy(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => rl_is_copy_name(&name)
+        _ => 0
+
+fn rl_is_copy_name(name: &String) -> Int ! alloc
+    if name.eq("struct_clone") == 1 || name.eq("desc_copy") == 1
+        1
+    else
+        0
+
+fn rl_list(xs: &List[Expr], out: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        rl_expr(&xs.get(i), out)
+        i = i + 1
+    0
+
+fn rl_expr(e: &Expr, out: Int) -> Int ! alloc
+    match e
+        XBin(op, l, r) => rl_expr(&l, out) + rl_expr(&r, out)
+        XCall(name, args, targs, xp) => rl_call(&name, &args, out)
+        XTo(place, inner) => rl_expr(&inner, out)
+        XOn(place, body, kern, idx) => rl_block(&body, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => rl_if(&cond, &then_b, &else_b, &elsifs, out)
+        XWhile(cond, body) => rl_expr(&cond, out) + rl_block(&body, out)
+        XField(base, field) => rl_expr(&base, out)
+        XUnary(op, inner) => rl_expr(&inner, out)
+        XMatch(scrut, arms) => rl_expr(&scrut, out) + rl_arms(&arms, out)
+        XBlock(body) => rl_block(&body, out)
+        XTry(inner) => rl_expr(&inner, out)
+        _ => 0
+
+fn rl_call(name: &String, args: &List[Expr], out: Int) -> Int ! alloc
+    if args.len() > 0 && dx_is_ident(&args.get(0)) == 1 && rl_is_release(name) == 1
+        assigned_add(out, str_own(&dx_ident(&args.get(0))))
+    rl_list(args, out)
+
+fn rl_is_release(name: &String) -> Int ! alloc
+    if name.index_of("drop.") == 0
+        1
+    elsif name.eq("free") == 1 || name.eq("list_free") == 1 || name.eq("dict_free") == 1
+        1
+    elsif name.eq("bytes_free") == 1 || name.eq("enum_free") == 1 || name.eq("tensor_free") == 1
+        1
+    elsif name.eq("struct_free") == 1 || name.eq("struct_free_box") == 1
+        1
+    else
+        0
+
+fn rl_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: Int) -> Int ! alloc
+    rl_expr(cond, out)
+    rl_block(then_b, out)
+    rl_block(else_b, out)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        rl_expr(&a.cond, out)
+        rl_block(&a.body, out)
+        i = i + 1
+    0
+
+fn rl_arms(xs: &List[TArm], out: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            rl_block(&a.suite, out)
+        else
+            rl_expr(&a.body, out)
+        i = i + 1
+    0
 
 # A payload declared `any[P]` takes its value in a box.
 fn box_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names: Int, i: Int) -> Int ! alloc
@@ -2107,7 +2236,7 @@ fn lower_if_branch(cx: &mut Cx, b: &TBlock) -> Int ! alloc
     v = if stopped == 1
         fresh(cx)
     else
-        lower_value_tail(cx, &b.tail)
+        lower_value_tail_of(cx, b)
     if tracked == 1
         cx.open_idx.pop()
         _l = cx.open_len.pop()
@@ -2609,7 +2738,10 @@ fn assigned_match_arms(cx: &Cx, arms: &List[TArm], i: Int, n: Int, names: Int) -
 fn arms_assign_outer(cx: &Cx, arms: &List[TArm], start: Int) -> Int ! alloc
     names = vec_new()
     assigned_match_arms(cx, arms, start, arms.len(), names)
-    assigned_any_bound(cx, names, 0, vec_len(names))
+    if assigned_any_bound(cx, names, 0, vec_len(names)) == 1
+        1
+    else
+        arms_move_flagged(cx, arms, start)
 
 fn assigned_any_bound(cx: &Cx, names: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -2709,7 +2841,7 @@ fn lower_loop_body(cx: &mut Cx, b: &TBlock, slen: Int) -> Int ! alloc
         cx.open_len.push(slen)
     stopped = lower_stmts(cx, &b.stmts, 0, b.stmts.len())
     if stopped == 0
-        lower_effect_tail(cx, &b.tail)
+        lower_effect_tail_of(cx, b)
     if tracked == 1
         cx.open_idx.pop()
         cx.open_len.pop()
@@ -2723,7 +2855,22 @@ fn lower_block_effects(cx: &mut Cx, b: &TBlock) -> Int ! alloc
     if stopped == 1
         0
     else
-        lower_effect_tail(cx, &b.tail)
+        lower_effect_tail_of(cx, b)
+
+# The tail of `b`, under its id (the moves `check_borrows` published for it).
+fn lower_effect_tail_of(cx: &mut Cx, b: &TBlock) -> Int ! alloc
+    saved = cx.cur_id
+    cx.cur_id = b.id
+    r = lower_effect_tail(cx, &b.tail)
+    cx.cur_id = saved
+    r
+
+fn lower_value_tail_of(cx: &mut Cx, b: &TBlock) -> Int ! alloc
+    saved = cx.cur_id
+    cx.cur_id = b.id
+    r = lower_value_tail(cx, &b.tail)
+    cx.cur_id = saved
+    r
 
 fn lower_effect_tail(cx: &mut Cx, tail: &Expr) -> Int ! alloc
     match tail
@@ -2736,7 +2883,7 @@ fn lower_block_value(cx: &mut Cx, b: &TBlock) -> Int ! alloc
         d = fresh(cx)
         d
     else
-        lower_value_tail(cx, &b.tail)
+        lower_value_tail_of(cx, b)
 
 fn lower_value_tail(cx: &mut Cx, tail: &Expr) -> Int ! alloc
     match tail
@@ -2855,6 +3002,9 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         param_cell.dup().into_raw()
     else
         lower_expr(cx, &st.expr)
+    v_low = v0
+    if param_cell.len() == 0 && is_local_cell_ref(cx, &st.expr) == 0
+        v0 = copy_flat_struct_ident(cx, &st.expr, v0)
     # A reassignment of a local declared `any[P]` boxes the new value too.
     want = if st.ty.len() == 0 && st.is_let == 0
         tenv_type(&cx.env, &st.name)
@@ -2883,7 +3033,27 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     tenv_bind(&mut cx.env, &("refcell:" + st.name), &marker)
     local_cell_set(cx, &st.name, v)
     mark_box_place(cx, &st.name, &st.expr)
+    if v0 != v_low && param_cell.len() == 0
+        # A copy of a `Copy` struct (`copy_flat_struct_ident`): a field store writes its box.
+        tenv_bind(&mut cx.env, &("box:" + st.name), &"box")
     lower_assign_shape(cx, name, st)
+
+# `q = p` with `p` a `Copy` struct in a box of its own (no heap fields): `q` gets a copy, as
+# Rust copies it, so each name owns (and releases) its own box (`copy_flat_struct_ident`).
+fn copy_flat_struct_ident(cx: &mut Cx, e: &Expr, v: Int) -> Int ! alloc
+    if dx_is_ident(e) == 0
+        return v
+    ty = texpr_type(&cx.env, e)
+    if field_struct_flat(cx, &ty) == 0
+        return v
+    ds = fresh(cx)
+    ir_push(cx, ir_cs(ds, str_own(&desc_struct_or_i(&cx.env.structs, &cx.enums, &ty))))
+    copy = fresh(cx)
+    argv = vec_new()
+    vec_push(argv, ds)
+    vec_push(argv, v)
+    ir_push(cx, ir_call(copy, (&"sal_desc_copy").to_int(), argv, 1))
+    copy
 
 # `f = x => body`: later calls of `f` inline the body.
 fn note_lambda(cx: &mut Cx, name: &String, value: &Expr) -> Int ! alloc
@@ -3687,18 +3857,29 @@ fn lower_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
         0
     else
         st = stmts.get(i)
-        if st.kind == 1
-            lower_stmt_assign(cx, &st)
-            lower_stmts(cx, stmts, i + 1, n)
-        elsif st.kind == 2
-            _c = lower_stmt_return(cx, &st)
+        saved = cx.cur_id
+        cx.cur_id = st.id
+        r = lower_stmt_one(cx, &st)
+        cx.cur_id = saved
+        if r == 1
             1
-        elsif st.kind == 3
-            lower_stmt_field_assign(cx, &st)
-            lower_stmts(cx, stmts, i + 1, n)
         else
-            lower_expr(cx, &st.expr)
             lower_stmts(cx, stmts, i + 1, n)
+
+# One statement: 1 when it is a `return`.
+fn lower_stmt_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
+    if st.kind == 1
+        lower_stmt_assign(cx, st)
+        0
+    elsif st.kind == 2
+        lower_stmt_return(cx, st)
+        1
+    elsif st.kind == 3
+        lower_stmt_field_assign(cx, st)
+        0
+    else
+        lower_expr(cx, &st.expr)
+        0
 
 # ---- struct drops ----
 # ---- escapes: bare identifiers bound, returned, in a tail, or passed to a user fn parameter
@@ -3962,6 +4143,7 @@ fn lower_fn_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! all
     else
         st = stmts.get(i)
         if st.kind == 2
+            cx.cur_id = st.id
             lower_return_value(cx, &st)
         else
             lower_stmts(cx, stmts, i, i + 1)
@@ -3988,8 +4170,10 @@ fn lower_fn(f: &TFn, fm: &HT, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, pr
     local_cells_init(&mut cx, f, prog_fns)
     lower_params(&mut cx, &f.params, 0, (&f.params).len())
     lower_cell_params(&mut cx, &f.params)
+    fmv_setup(&mut cx, f)
     stopped = lower_fn_stmts(&mut cx, &f.body.stmts, 0, f.body.stmts.len())
     ret = if stopped == 0 - 1
+        cx.cur_id = f.body.id
         tv = lower_fn_tail(&mut cx, &f.body.tail)
         if tv == 0 - 1
             tv
@@ -5262,7 +5446,7 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
     if i >= n
         0
     else
-        f = (&mut fns).get(i)
+        f = (&mut fns).get_mut(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
         if f.extern_sym.len() == 0
             # `drops_body` builds the new body out of copies; the overwrite releases the old one.
@@ -5356,6 +5540,211 @@ fn published_places_in(pubs: Int, fname: &String, b: &TBlock) -> List[String] ! 
                 out.push(place.dup())
             i = i + 2
     out
+
+# ---- drop flags of fields (Rust's drop flags for a partial move, `FIELD_MOVES` in src/ir.rs) ----
+# A field of a struct local moved inside a branch or a loop body is released at the scope end
+# only where it was not moved: its flag (`__fmv:p.f`, a binding) is 1 until a move sets it to 0.
+fn fmv_setup(cx: &mut Cx, f: &TFn) -> Int ! alloc
+    v = published_of(cx.pub, &f.name)
+    if v == 0
+        return 0
+    locals = vec_new()
+    tys = List.new[String]()
+    i = 0
+    while i < f.params.len()
+        vec_push(locals, str_own(&f.params.get(i).name))
+        tys.push(f.params.get(i).ty.dup())
+        i = i + 1
+    fmv_locals(cx, &f.body, locals, &mut tys)
+    nested = List.new[Int]()
+    fmv_nested_block(&f.body, 0, &mut nested)
+    i = 0
+    while i < vec_len(v)
+        place = str_from_int(vec_get(v, i))
+        dot = place.index_of(".")
+        if dot > 0 && fmv_flagged(v, &place, &nested) == 1
+            root = place.slice(0, dot)
+            if fmv_owned_field(cx, locals, &tys, &place, dot) == 1 && fmv_whole(v, &root) == 0
+                key = "__fmv:" + place
+                if cx_find_s(cx, &key) == 0
+                    one = fresh(cx)
+                    push_const_int(cx, one, 1)
+                    cx_bind(cx, str_own(&key), one)
+                cx.fmv_ids.push(vec_get(v, i + 1))
+                cx.fmv_places.push(place.dup())
+        i = i + 2
+    0
+
+# The locals `fn_struct_bindings` sees, bound in the body or in a `while` body, with the type
+# of their first binding.
+fn fmv_locals(cx: &Cx, b: &TBlock, out: Int, tys: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 1
+            if assigned_has(out, str_own(&st.name), 0, vec_len(out)) == 0
+                vec_push(out, str_own(&st.name))
+                if st.ty.len() > 0
+                    tys.push(st.ty.dup())
+                else
+                    tys.push(texpr_type(&cx.env, &st.expr))
+        else
+            _w = fmv_locals_while(cx, &st.expr, out, tys)
+        i = i + 1
+    0
+
+fn fmv_locals_while(cx: &Cx, e: &Expr, out: Int, tys: &mut List[String]) -> Int ! alloc
+    match e
+        XWhile(cond, body) => fmv_locals(cx, &body, out, tys)
+        _ => 0
+
+# `place` is a field of one of `locals` whose type is known and not `Copy` (`check_borrows`
+# publishes no move of a `Copy` place).
+fn fmv_owned_field(cx: &Cx, locals: Int, tys: &List[String], place: &String, dot: Int) -> Int ! alloc
+    root = place.slice(0, dot)
+    k = 0
+    while k < vec_len(locals) && str_from_int(vec_get(locals, k)).eq(&root) == 0
+        k = k + 1
+    if k >= vec_len(locals)
+        return 0
+    ty = ty_deref(&tys.get(k))
+    rest = place.slice(dot + 1, place.len())
+    while ty.len() > 0 && rest.len() > 0
+        d = rest.index_of(".")
+        field = if d < 0
+            rest.dup()
+        else
+            rest.slice(0, d)
+        ty = tt_field_type(&cx.env.structs, &ty, &field)
+        rest = if d < 0
+            d""
+        else
+            rest.slice(d + 1, rest.len())
+    if ty.len() == 0
+        0
+    elsif own_is_copy_ext(&ty, &cx.env.structs, 0) == 1
+        0
+    else
+        1
+
+# Some move of `place` is in a branch or a loop body (`nested_field_spans`).
+fn fmv_flagged(v: Int, place: &String, nested: &List[Int]) -> Int ! alloc
+    i = 0
+    while i < vec_len(v)
+        if str_from_int(vec_get(v, i)).eq(place) == 1 && pm_has_id(nested, vec_get(v, i + 1)) == 1
+            return 1
+        i = i + 2
+    0
+
+# `root` is moved whole on some path: the tail does not release it.
+fn fmv_whole(v: Int, root: &String) -> Int ! alloc
+    i = 0
+    while i < vec_len(v)
+        if str_from_int(vec_get(v, i)).eq(root) == 1
+            return 1
+        i = i + 2
+    0
+
+# The ids inside a branch, an arm or a loop body of `b` (`inner` 1 when `b` is one of them).
+fn fmv_nested_block(b: &TBlock, inner: Int, out: &mut List[Int]) -> Int ! alloc
+    if inner == 1
+        ti_ids_of(b, out)
+    else
+        i = 0
+        while i < b.stmts.len()
+            st = b.stmts.get(i)
+            fmv_nested_expr(&st.expr, out)
+            fmv_nested_expr(&st.target, out)
+            i = i + 1
+        fmv_nested_expr(&b.tail, out)
+
+fn fmv_nested_expr(e: &Expr, out: &mut List[Int]) -> Int ! alloc
+    match e
+        XBin(op, l, r) => fmv_nested_expr(&l, out) + fmv_nested_expr(&r, out)
+        XCall(name, args, targs, xp) => fmv_nested_list(&args, out)
+        XTo(place, inner) => fmv_nested_expr(&inner, out)
+        XOn(place, body, kern, idx) => fmv_nested_block(&body, 0, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fmv_nested_if(&cond, &then_b, &else_b, &elsifs, out)
+        XWhile(cond, body) => fmv_nested_expr(&cond, out) + fmv_nested_block(&body, 1, out)
+        XField(base, field) => fmv_nested_expr(&base, out)
+        XUnary(op, inner) => fmv_nested_expr(&inner, out)
+        XMatch(scrut, arms) => fmv_nested_expr(&scrut, out) + fmv_nested_arms(&arms, out)
+        XBlock(body) => fmv_nested_block(&body, 0, out)
+        XTry(inner) => fmv_nested_expr(&inner, out)
+        _ => 0
+
+fn fmv_nested_list(xs: &List[Expr], out: &mut List[Int]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        fmv_nested_expr(&xs.get(i), out)
+        i = i + 1
+    0
+
+fn fmv_nested_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: &mut List[Int]) -> Int ! alloc
+    fmv_nested_expr(cond, out)
+    ti_ids_of(then_b, out)
+    ti_ids_of(else_b, out)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        ti_ids_of(&a.body, out)
+        i = i + 1
+    0
+
+fn fmv_nested_arms(xs: &List[TArm], out: &mut List[Int]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        ti_ids_expr(&a.body, out)
+        if a.has_suite == 1
+            ti_ids_of(&a.suite, out)
+        i = i + 1
+    0
+
+# `p.f.g` for a field chain over a local, "" otherwise.
+fn fmv_path(e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => name.dup()
+        XField(base, field) => fmv_path_field(&fmv_path(&base), &field)
+        _ => d""
+
+fn fmv_path_field(base: &String, field: &String) -> String ! alloc
+    if base.len() == 0
+        d""
+    else
+        base + "." + field
+
+# The statement or tail being lowered moves `path` (any move of it in one a pass created).
+fn fmv_moves_here(cx: &Cx, path: &String) -> Int ! alloc
+    i = 0
+    while i < cx.fmv_places.len()
+        if cx.fmv_places.get(i).eq(path) == 1
+            if cx.cur_id == 0 || cx.fmv_ids.get(i) == cx.cur_id
+                return 1
+        i = i + 1
+    0
+
+# Some arm from `start` moves a field that has a drop flag: the flag is a binding the arm
+# assigns, so the arms join like the branches of an `if` (`moves_flagged_field`).
+fn arms_move_flagged(cx: &Cx, arms: &List[TArm], start: Int) -> Int ! alloc
+    if cx.fmv_places.len() == 0
+        return 0
+    i = start
+    while i < arms.len()
+        a = arms.get(i)
+        ids = List.new[Int]()
+        ti_ids_expr(&a.body, &mut ids)
+        if a.has_suite == 1
+            ti_ids_of(&a.suite, &mut ids)
+        j = 0
+        while j < cx.fmv_places.len()
+            place = cx.fmv_places.get(j)
+            if cx_find_s(cx, &("__fmv:" + place)) != 0
+                if pm_has_id(&ids, cx.fmv_ids.get(j)) == 1
+                    return 1
+            j = j + 1
+        i = i + 1
+    0
 
 fn published_of(pubs: Int, fname: &String) -> Int ! alloc
     if pubs == 0

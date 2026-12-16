@@ -1179,6 +1179,10 @@ struct TensorEmitCtx<'a> {
 fn collect_tensor_ptr_names(insts: &[IrInst], out: &mut HashSet<String>) {
     for inst in insts {
         match inst {
+            // A tensor the fn hands back (`fn make() -> Tensor[..]` with a literal tail).
+            IrInst::Return { value } => {
+                out.insert(value.clone());
+            }
             IrInst::TensorBin { dest, left, right, .. } => {
                 out.insert(dest.clone());
                 out.insert(left.clone());

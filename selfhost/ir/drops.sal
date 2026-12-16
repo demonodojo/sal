@@ -2204,7 +2204,7 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
     tail_move = dr_cell(c, 10) == 1
     # A struct is left to the glue of the lowering: `dr_clear_moved` frees its box, which the tail
     # still has to read.
-    if dr_cell(c, 4) > 0 && !tail_move || tail_move && dr_struct_named(c, name).len() > 0
+    if (dr_cell(c, 4) > 0 && !tail_move || tail_move && dr_struct_named(c, name).len() > 0) && dr_branch_move(c, name) == 0
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
@@ -2232,6 +2232,15 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
         c.take(name)
         dr_escape(c, name)
 
+# A value moved into a struct inside a branch below the one that bound it is moved on that
+# path only: it takes a flag like any other move (`branch_move` in src/drops.rs).
+fn dr_branch_move(c: &DC, name: &String) -> Int ! alloc
+    bound_at = nm_get(&c.bbr, name)
+    if dr_cell(c, 1) != 0 && nm_get(&c.born, name) == dr_cell(c, 3) + 1 && bound_at > 0 && bound_at - 1 < dr_cell(c, 8)
+        1
+    else
+        0
+
 # The walk is in a call tail (cell 7) outside an opaque region, and `name` was bound at this
 # loop depth: the tail moves it behind its flag (`is_call_tail` in src/drops.rs).
 fn dr_tail_moves(c: &DC, name: &String) -> Int ! alloc
@@ -2252,14 +2261,17 @@ fn dr_is_moving_tail(e: &Expr) -> Int ! alloc
         XUnary(op, x) => 1
         _ => dr_is_call_tail(e)
 
-# A tail that is a call of a fn (not a struct or variant constructor, whose names start with an
-# uppercase letter).
+# A tail that is a call of a fn or a method (not a struct or variant constructor, whose names
+# start with an uppercase letter).
 fn dr_is_call_tail(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) =>
             if name.len() == 0
                 0
             elsif name.char(0) == 95
+                1
+            elsif name.index_of("__") >= 0
+                # A method or `static` (`Type__name`) is a call although its type is uppercase.
                 1
             elsif name.char(0) < 97
                 0
@@ -3833,7 +3845,7 @@ fn dr_xform_if_arms(c: &mut DC, arms: &mut List[TElsif], i: Int, n: Int) -> Int 
     if i >= n
         0
     else
-        arm = (&mut arms).get(i)
+        arm = (&mut arms).get_mut(i)
         # The block `dr_hoist_arms` makes of the condition gets its own scope (`xform_expr` in
         # src/drops.rs).
         if dr_is_block_expr(&arm.cond) == 1
@@ -3927,7 +3939,7 @@ fn dr_xform_branch_arms(c: &mut DC, arms: &mut List[TArm], i: Int, n: Int) -> In
     if i >= n
         0
     else
-        arm = (&mut arms).get(i)
+        arm = (&mut arms).get_mut(i)
         name = dr_arm_moved_local(&arm)
         if name.len() > 0
             _z = 0
@@ -5063,7 +5075,7 @@ fn dr_hoist_match_arms(h: &mut HC, arms: &mut List[TArm], i: Int, n: Int) -> Int
     if i >= n
         0
     else
-        arm = (&mut arms).get(i)
+        arm = (&mut arms).get_mut(i)
         if arm.has_suite == 1
             nb = dr_hoist_block(h, &mut arm.suite)
             arm.suite = nb
@@ -5655,7 +5667,7 @@ fn drops_desugar_fns(fns: &mut List[TFn], vm: Int, i: Int, n: Int) -> Int ! allo
     if i >= n
         0
     else
-        f = (&mut fns).get(i)
+        f = (&mut fns).get_mut(i)
         # An `extern fn` has no body (SPEC «Enlace con Rust»).
         if f.extern_sym.len() == 0
             # The hoisted body is built out of copies; the overwrite releases the old one.
@@ -6402,7 +6414,7 @@ fn dr_ts_arms(k: &StructTake, arms: &mut List[TArm], tail: Int) -> Int ! alloc
 fn dr_ts_block(k: &StructTake, b: &mut TBlock, tail: Int) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
-        st = (&mut b.stmts).get(i)
+        st = (&mut b.stmts).get_mut(i)
         if st.kind != 2
             dr_ts_expr(k, &mut st.expr)
         elsif dr_bs_is(&st.expr, &k.name) == 1
@@ -6598,7 +6610,7 @@ fn dr_bs_pat_binds(p: &TPat, s: &String) -> Int ! alloc
 # `s = enum_take(t, i)`. The statement's id is its own (from 2^51), so the moves the drops pass
 # ties to it do not mix with a parsed statement's.
 fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: Int, own: &mut NM) -> Int ! alloc
-    pa = (&mut arm.pat.args).get(i)
+    pa = (&mut arm.pat.args).get_mut(i)
     s = pa.name.dup()
     pa.kind = 0
     args = List.new[Expr]()
