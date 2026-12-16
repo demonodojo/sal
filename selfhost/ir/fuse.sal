@@ -1355,9 +1355,9 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
     if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0
         ft
-    elsif dx_is_ident(a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
-        # Besides a local, only a constructor of a struct that holds a `Drop` fills it, whose box
-        # must run it (subplan 20).
+    elsif dx_is_ident(a) + pft_struct_ctor(cx, a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
+        # Besides a local or a constructor of a struct (a new box, `Err(P(..))`), only a value of
+        # a struct that holds a `Drop` fills it, whose box must run it (subplan 20).
         ft
     else
         at0 = trim_spaces(texpr_type(&cx.env, a))
@@ -1371,6 +1371,19 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
             ft
         else
             at
+
+# `P(..)` of a struct without type parameters (`is_struct_ctor` in src/ir.rs).
+fn pft_struct_ctor(cx: &Cx, a: &Expr) -> Int ! alloc
+    match a
+        XCall(name, args, targs, xp) =>
+            si = tt_struct_find(&cx.env.structs, &name)
+            if si < 0
+                0
+            elsif cx.env.structs.get(si).tparams.len() > 0
+                0
+            else
+                1
+        _ => 0
 
 # The enum built by a unit variant written as a value (`Some(Dot)`), else "": its payload is an
 # owned enum in src/ir.rs too, where `payload_field_type` reads the argument's inferred type.

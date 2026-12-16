@@ -6177,18 +6177,24 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
     if !generic {
         return Some(declared.clone());
     }
-    // The payload's own type fills `T`: a local (`Some(p)`), or a constructor (`Some(F(3))`) of a
-    // struct that holds a `Drop`, whose box must run it (subplan 20). Other constructors keep
-    // the declared `T` for now (the selfhost lowers them alike).
+    // The payload's own type fills `T`: a local (`Some(p)`), a struct constructor (`Err(P(1, 2))`,
+    // a new box the enum owns), or a value of a struct that holds a `Drop`, whose box must run it
+    // (subplan 20). Other values keep the declared `T` (the selfhost lowers them alike).
     let span = a.span();
     match strings.types.get(&(span.start, span.end)) {
         Some(t @ Type::Named { name, .. })
-            if matches!(a, Expr::Ident { .. }) || struct_holds_drop(name, strings) =>
+            if matches!(a, Expr::Ident { .. }) || struct_holds_drop(name, strings) || is_struct_ctor(a, strings) =>
         {
             Some(t.clone())
         }
         _ => Some(declared.clone()),
     }
+}
+
+/// `P(..)` of a non-generic struct: the payload is a new box of that struct.
+fn is_struct_ctor(a: &Expr, strings: &StringEnv) -> bool {
+    matches!(a, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. }
+        if strings.structs.get(name).is_some_and(|sd| sd.type_params.is_empty())))
 }
 
 fn enum_owned_mask(

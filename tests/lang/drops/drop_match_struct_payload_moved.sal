@@ -1,0 +1,40 @@
+# exit: 12
+# A struct payload that owns a `String` moves out of the `Result` when the arm hands it on
+# (`Err(e) => Err(e)`, `return Err(e)`): the new value owns it, and the old box is released
+# with what it still owns, as Rust's partial move (SPEC «Memoria»).
+struct Fail
+    code: Int
+    msg: String
+
+fn parse(n: Int) -> Result[Int, Fail] ! alloc
+    if n > 0
+        Ok(n)
+    else
+        Err(Fail(n, "bad input".clone()))
+
+fn pass_on(n: Int) -> Result[Int, Fail] ! alloc
+    r = parse(n)
+    match r
+        Ok(x) => Ok(x + 1)
+        Err(e) => Err(e)
+
+fn early(n: Int) -> Result[Int, Fail] ! alloc
+    r = parse(n)
+    match r
+        Ok(_) => 0
+        Err(e) =>
+            return Err(e)
+    Ok(2)
+
+fn score(r: Result[Int, Fail]) -> Int ! alloc
+    match r
+        Ok(x) => x
+        Err(e) => e.msg.len() - e.code
+
+# pass_on(1) = 2, pass_on(0) = 9, early(3) = 2, early(-1) = 10 - (-1)... see below
+fn main() -> Int ! alloc
+    a = score(pass_on(1))
+    b = score(pass_on(0))
+    c = score(early(3))
+    d = score(early(0))
+    a + b + c + d - 10

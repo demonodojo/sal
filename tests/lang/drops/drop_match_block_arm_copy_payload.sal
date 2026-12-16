@@ -1,0 +1,36 @@
+# exit: 17
+# A `match` arm with a block of its own that hands out a `Copy` payload (`Ok(x) => … x`) or
+# reads a field of one (`Err(e) => … e.code`) copies it: the `Result` keeps its box and is
+# released at the end of the scope (SPEC «Memoria»).
+struct Fail
+    code: Int
+    off: Int
+
+fn parse(n: Int) -> Result[Int, Fail] ! alloc
+    if n > 0
+        Ok(n)
+    else
+        Err(Fail(5, n))
+
+fn value(n: Int) -> Int ! alloc
+    r = parse(n)
+    match r
+        Ok(x) =>
+            twice = x + x
+            twice - x
+        Err(e) =>
+            base = 1
+            e.code + base
+
+fn first(n: Int) -> Int ! alloc
+    r = parse(n)
+    match r
+        Ok(x) =>
+            if x > 5
+                return x
+            0
+        Err(_) => 1
+
+# value(4) = 4, value(0) = 6, first(7) = 7, first(2) = 0
+fn main() -> Int ! alloc
+    value(4) + value(0) + first(7) + first(2)

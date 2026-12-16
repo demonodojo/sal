@@ -2080,7 +2080,8 @@ fn expr(e: &Expr, f: &mut Facts) {
                     ArgMove::TransferBox
                 } else if stores || enum_set_borrow || dict_key || borrow || reads {
                     ArgMove::Read
-                } else if hard || callee_transfers_struct_box(callee) {
+                } else if hard || callee_transfers_struct_box(callee) || f.variants.contains_key(callee) {
+                    // A variant keeps the struct's whole box as its payload (`sal_enum_set_struct_glue`).
                     ArgMove::TransferBox
                 } else {
                     ArgMove::TakeFields
@@ -2421,12 +2422,15 @@ fn bound_names(p: &Pattern, variants: &Variants, out: &mut Vec<String>) {
 }
 
 /// A payload bound by a pattern aliases a field of the box; if that name escapes,
-/// the box can no longer be freed (nor the box of a scrutinee it came from).
+/// the box can no longer be freed (nor the box of a scrutinee it came from). Only a payload the
+/// borrow checker says this fn moves leaves the box: a `Copy` payload handed out as a block
+/// arm's tail, or read through a field (`e.code`), is a copy, and the box is still released.
 fn propagate_payload_escapes(f: &mut Facts) {
     loop {
         let mut changed = false;
         for (scrut, bound) in &f.matches {
-            if !f.escaped.contains(scrut) && bound.iter().any(|b| f.escapes(b)) {
+            let moved = |b: &String| f.moved.as_ref().is_none_or(|m| m.contains(b));
+            if !f.escaped.contains(scrut) && bound.iter().any(|b| f.escapes(b) && moved(b)) {
                 f.escaped.insert(scrut.clone());
                 changed = true;
             }
@@ -4463,6 +4467,14 @@ fn taken_kind(e: &Expr) -> Option<&'static str> {
             "Dict" => Some("dict_free"),
             "Bytes" => Some("bytes_free"),
             _ if is_ownable_enum(&name) => Some("enum_free"),
+            // A struct payload leaves the box with its fields (`Err(e) => Err(e)`), as Rust's
+            // partial move: the binder releases it with the struct's glue, as a `clone` does.
+            // Only a struct that owns a `String` or an enum (`s`, `E` in its descriptor): a
+            // `Copy` struct is not moved (the borrow checker publishes no move of it).
+            _ if args.is_empty() && is_ownable_struct(&name) => {
+                let desc = STRUCT_DESC.with(|t| t.borrow().get(&name).cloned())?;
+                (desc.contains('s') || desc.contains('E')).then(|| &*Box::leak(format!("struct:{desc}").into_boxed_str()))
+            }
             _ => None,
         },
         _ => None,
