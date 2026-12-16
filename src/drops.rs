@@ -42,6 +42,9 @@ thread_local! {
     static EXPR_TYPES: std::cell::RefCell<HashMap<(u32, u32), Type>> = std::cell::RefCell::new(HashMap::new());
     /// The descriptor of each ownable struct (`ir::struct_desc`), for copies released at scope end.
     static STRUCT_DESC: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+    /// `Copy` structs kept in slots (`ir::copy_value_struct`): `x.clone()` of one reads its fields
+    /// into a new value, with no box to release.
+    static COPY_VALUE_STRUCTS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Field name and type of every struct, so a borrowed field can be copied when it takes ownership.
     static FIELDS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> = std::cell::RefCell::new(HashMap::new());
     /// Structs a list can own (see `ir::struct_desc`): name -> the class of each field.
@@ -372,6 +375,16 @@ fn collect_ownable(structs: &HashMap<String, StructDef>, enums: &HashMap<String,
         .filter_map(|n| crate::ir::struct_desc(n, &structs, &enums).map(|d| (n.clone(), d)))
         .collect();
     STRUCT_DESC.with(|f| *f.borrow_mut() = descs);
+    let copy_values = structs
+        .keys()
+        .filter(|n| {
+            let named = Type::Named { name: (*n).clone(), args: vec![], span: Default::default() };
+            crate::scalarize::agg_struct(&named, structs).as_deref() == Some(n.as_str())
+                && crate::ownership::is_copy_type_ext(&named, structs)
+        })
+        .cloned()
+        .collect();
+    COPY_VALUE_STRUCTS.with(|f| *f.borrow_mut() = copy_values);
 }
 
 /// `list_get` borrows. Only an explicit `desc_copy` (inserted where the borrow takes
@@ -386,7 +399,7 @@ fn struct_copy_kind(local: &str, init: &Expr) -> Option<&'static str> {
         let Some(Type::Named { name: sn, args: targs, .. }) = type_at(init) else {
             return None;
         };
-        if !targs.is_empty() || !is_ownable_struct(&sn) {
+        if !targs.is_empty() || !is_ownable_struct(&sn) || COPY_VALUE_STRUCTS.with(|c| c.borrow().contains(&sn)) {
             return None;
         }
         let desc = STRUCT_DESC.with(|t| t.borrow().get(&sn).cloned())?;

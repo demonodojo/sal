@@ -310,7 +310,12 @@ fn own_expr_ty(c: &OC, e: &Expr) -> String ! alloc
         XStr(s) => "String"
         XIdent(name) => own_ident_ty(c, &name)
         XBin(op, l, r) => own_binary_ty(c, &op, &l)
-        XUnary(op, inner) => own_expr_ty(c, &inner)
+        XUnary(op, inner) =>
+            # `*r` is the referent (`Copy` when it is: `c = *q` of a `Copy` struct).
+            if op.eq("deref") == 1
+                ty_deref(&own_expr_ty(c, &inner))
+            else
+                own_expr_ty(c, &inner)
         XTo(place, inner) => own_expr_ty(c, &inner)
         XTensor(nr, nc, data) => "Tensor"
         XIf(cond, then_b, else_b, has_else, elsifs) => "Int"
@@ -654,7 +659,11 @@ fn track_expr_go(c: &mut OC, e: &Expr) -> String ! alloc
         XIdent(name) => track_use(c, e, &name)
         XCall(name, args, targs, xp) => track_call(c, &name, &args, e)
         XBin(op, l, r) => track_binary(c, &op, &l, &r)
-        XUnary(op, inner) => track_expr(c, &inner)
+        XUnary(op, inner) =>
+            if op.eq("deref") == 1
+                ty_deref(&track_expr(c, &inner))
+            else
+                track_expr(c, &inner)
         XTry(inner) => track_expr(c, &inner)
         XTo(place, inner) => track_to(c, &inner)
         XOn(place, body, is_kern, has_index) => track_on(c, &body)

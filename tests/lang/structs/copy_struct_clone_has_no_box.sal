@@ -1,0 +1,27 @@
+# exit: 19
+# `p.clone()` of a `Copy` struct copies its fields (SPEC «Memoria»): the copy is a value like any
+# other, which a call, a list and an enum each take a copy of, with nothing left to release twice.
+# `suma(c) + c.y` = 7 + 4 = 11; the list holds two copies, the second with `x` = 3; `Ok(c)` of a
+# clone gives back `z.x` = 3: 11 + 2 + 3 + 3 = 19.
+struct Punto
+    x: Int
+    y: Int
+
+fn suma(p: Punto) -> Int
+    p.x + p.y
+
+fn envuelve(p: &Punto) -> Result[Punto, String] ! alloc
+    c = p.clone()
+    Ok(c)
+
+fn main() -> Int ! alloc
+    p = Punto(3, 4)
+    c = p.clone()
+    n = suma(c) + c.y
+    xs = List.new[Punto]()
+    xs.push(c)
+    xs.push(c)
+    m = match envuelve(&p)
+        Ok(z) => z.x
+        Err(_) => 0
+    n + xs.len() + xs.get(1).x + m

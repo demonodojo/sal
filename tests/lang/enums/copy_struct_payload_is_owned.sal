@@ -1,0 +1,33 @@
+# exit: 69
+# A `Copy` struct that fills a generic payload owns its copy in the enum (SPEC «Memoria»), whether
+# it comes from a field (`Some(c.p)`), a call (`Some(mk(a))`) or a clone (`Some(q.clone())`):
+# the enum releases it with itself. (1, 2) + (2, 3) + (3, 4) as `x * 10 + y`: 12 + 23 + 34 = 69.
+struct Punto
+    x: Int
+    y: Int
+
+struct Caja
+    p: Punto
+    k: Int
+
+fn mk(a: Int) -> Punto
+    Punto(a, a + 1)
+
+fn de_campo(a: Int) -> Option[Punto] ! alloc
+    c = Caja(Punto(a, 2), 5)
+    Some(c.p)
+
+fn de_llamada(a: Int) -> Option[Punto] ! alloc
+    Some(mk(a))
+
+fn de_clon(q: &Punto) -> Option[Punto] ! alloc
+    Some(q.clone())
+
+fn cifra(o: Option[Punto]) -> Int
+    match o
+        Some(z) => z.x * 10 + z.y
+        None => 0
+
+fn main() -> Int ! alloc
+    p = Punto(3, 4)
+    cifra(de_campo(1)) + cifra(de_llamada(2)) + cifra(de_clon(&p))

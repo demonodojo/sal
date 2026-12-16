@@ -1,0 +1,1339 @@
+# Struct values without the heap: the mirror of src/scalarize.rs, run on each function just
+# before the C emitter (the printed IR stays the bootstrap's, which already counts on it).
+#
+# The IR keeps a struct of several fields as one SSA name (`Aggregate` / `Extract`). This pass
+# rewrites every struct value it can type into one scalar SSA name per leaf field:
+#
+# - `Aggregate` becomes bookkeeping (the field operands are the slots) and `Extract` a copy of
+#   one slot;
+# - parameters are flattened, and a function returning a struct gets a hidden first parameter
+#   `sret` pointing at a caller-side buffer (`CallSret` / `SretStore`);
+# - `if` / `while` / `match` carry one phi per slot.
+#
+# A struct is boxed back into the heap form (`Aggregate`) only where it flows into something
+# that holds plain `i64` values: runtime builtins, containers, enum payloads. The inverse (a
+# handle read from a container, used as a struct argument) unboxes with `Extract`.
+#
+# `aggs` maps a struct to the struct it is passed as ("" when it stays a box, `agg_struct`);
+# `kinds` maps it to its field kinds, each followed by `;` and the whole after a `#` (a kind is
+# the struct a field is scalarised as, or "": `field_kinds`); `sigs` maps a fn to its signature
+# (`sc_sig_text`). The rest is the state of the function being rewritten: `ret` the struct it
+# returns, `fresh` the counter of `sv` names, `strs` the string constants, `copies` the fresh
+# heap copies of a struct (freed once their fields move into slots), `released` the copies
+# `slots_of_moved` already freed, and `carriers` the `any` boxes holding a scalarised local
+# (`any box -> local|struct|carrier|fresh`).
+import "../ast/tast.sal"
+import "../ast/thash.sal"
+import "../ast/ttypes.sal"
+import "../ast/tytext.sal"
+import "../ast/tshape.sal"
+import ir
+import sc_scope
+
+# `CallSret { dests, func, args }`: s1=func, s2=dests (comma-separated), strs=args. The callee
+# writes the slots of the struct it returns through the buffer passed first.
+II_CSRET = 22
+
+# `SretStore { values }`: strs=values, written through the `sret` parameter.
+II_SRETST = 23
+
+struct Scalarize
+    aggs: HT
+    kinds: HT
+    sigs: HT
+    ret: String
+    fresh: Int
+    strs: HT
+    copies: HT
+    released: HT
+    carriers: HT
+
+# The tables of a module: `structs` are the graph's, `fns` the graph's functions (the first one
+# of a name wins, as `sigs_for_programs`).
+static Scalarize.new(structs: &List[TStruct], fns: &List[TFn]) -> Scalarize ! alloc
+    aggs = HT.new(structs.len() + 8)
+    kinds = HT.new(structs.len() + 8)
+    i = 0
+    while i < structs.len()
+        sd = structs.get(i)
+        seen = kinds.get(&sd.name)
+        if seen.len() == 0
+            agg = sc_agg_named(structs, &sd.name, 0)
+            aggs.put(&sd.name, &agg)
+            ks = "#".dup() + sc_field_kinds(structs, &sd)
+            kinds.put(&sd.name, &ks)
+        i = i + 1
+    sc = Scalarize(aggs, kinds, HT.new(fns.len() + 8), "", 0, HT.new(8), HT.new(8), HT.new(8), HT.new(8))
+    j = 0
+    while j < fns.len()
+        f = fns.get(j)
+        have = sc.sigs.get(&f.name)
+        if have.len() == 0
+            text = sc.sig_text(f)
+            sc.sigs.put(&f.name, &text)
+        j = j + 1
+    sc
+
+# The struct a value of type `ty` is passed as ("" when it is not scalarised): a named type
+# without arguments, so neither a reference nor a generic instance.
+method Scalarize.agg_of(&self, ty: &String) -> String ! alloc
+    t = ts_trim(ty)
+    if t.len() == 0 || t.char(0) == 38
+        ""
+    else
+        n = tt_strip_lifetimes(&t)
+        if tt_find_byte(&n, 91, 0) >= 0
+            ""
+        else
+            self.aggs.get(&n)
+
+# `ret|p0;p1;|flags`: the struct the fn returns, the struct of each by-value parameter (""
+# when it is not scalarised), and one flag per parameter: `m` for `&mut`, `s` for `&`, `-` else.
+method Scalarize.sig_text(&self, f: &TFn) -> String ! alloc
+    ps = ""
+    fl = ""
+    i = 0
+    while i < f.params.len()
+        pty = f.params.get(i).ty.clone()
+        ps = ps + self.agg_of(&pty) + ";"
+        if ty_is_mut_ref(&pty) == 1
+            fl = fl + "m"
+        elsif tt_is_ref(&pty) == 1
+            fl = fl + "s"
+        else
+            fl = fl + "-"
+        i = i + 1
+    self.agg_of(&f.ret) + "|" + ps + "|" + fl
+
+# The struct name is one of the graph's.
+method Scalarize.is_struct(&self, sn: &String) -> Int ! alloc
+    k = self.kinds.get(sn)
+    k.len() > 0
+
+# Slot layout of a struct's fields: the struct a field is scalarised as, or "".
+method Scalarize.field_kinds(&self, sn: &String) -> List[String] ! alloc
+    k = self.kinds.get(sn)
+    if k.len() == 0
+        List.new[String]()
+    else
+        sc_split_ended(&k.slice(1, k.len()), 59)
+
+# Number of leaf slots of a scalarised struct.
+method Scalarize.slot_count(&self, sn: &String) -> Int ! alloc
+    if self.is_struct(sn) == 0
+        1
+    else
+        kinds = self.field_kinds(sn)
+        n = 0
+        i = 0
+        while i < kinds.len()
+            k = kinds.get(i)
+            if k.len() > 0
+                n = n + self.slot_count(&k)
+            else
+                n = n + 1
+            i = i + 1
+        n
+
+# The parameter names of the flattened signature of `f` (`sret` first when it returns a
+# struct): a scalarised parameter `p` becomes `p_s0`, `p_s1`, ….
+method Scalarize.flat_params(&self, f: &TFn) -> List[String] ! alloc
+    out = List.new[String]()
+    sig = self.sigs.get(&f.name)
+    params = sc_sig_params(&sig)
+    if sc_sig_ret(&sig).len() > 0
+        out.push("sret")
+    i = 0
+    while i < f.params.len()
+        name = f.params.get(i).name.clone()
+        sn = sc_nth(&params, i)
+        if sn.len() > 0
+            n = self.slot_count(&sn)
+            j = 0
+            while j < n
+                out.push(name.dup() + "_s" + j.to_str())
+                j = j + 1
+        else
+            out.push(name)
+        i = i + 1
+    out
+
+# Parameter count of the flattened signature of `name`, which takes `arity` parameters.
+method Scalarize.flat_arity(&self, name: &String, arity: Int) -> Int ! alloc
+    sig = self.sigs.get(name)
+    if sig.len() == 0
+        arity
+    else
+        n = 0
+        if sc_sig_ret(&sig).len() > 0
+            n = 1
+        params = sc_sig_params(&sig)
+        i = 0
+        while i < arity
+            sn = sc_nth(&params, i)
+            if sn.len() > 0
+                n = n + self.slot_count(&sn)
+            else
+                n = n + 1
+            i = i + 1
+        n
+
+# Rewrites the body of the function `name` whose parameters are `params`.
+method Scalarize.run(&mut self, name: &String, params: &List[String], insts: &List[Inst]) -> List[Inst] ! alloc
+    sig = self.sigs.get(name)
+    self.ret = sc_sig_ret(&sig)
+    self.fresh = 0
+    self.strs = HT.new(8)
+    self.copies = HT.new(8)
+    self.released = HT.new(8)
+    self.carriers = HT.new(8)
+    kinds = sc_sig_params(&sig)
+    scope = ScScope.new()
+    i = 0
+    while i < params.len()
+        p = params.get(i)
+        sn = sc_nth(&kinds, i)
+        if sn.len() > 0
+            n = self.slot_count(&sn)
+            slots = List.new[String]()
+            j = 0
+            while j < n
+                slots.push(p.dup() + "_s" + j.to_str())
+                j = j + 1
+            v = sc_val(&sn, &slots)
+            scope.vals.put(&p, &v)
+        i = i + 1
+    self.list(insts, &mut scope)
+
+method Scalarize.new_name(&mut self) -> String ! alloc
+    self.fresh = self.fresh + 1
+    "sv" + self.fresh.to_str()
+
+# Heap form of a scalarised value; the instructions that build it go to `out`.
+method Scalarize.box_val(&mut self, v: &String, scope: &mut ScScope, out: &mut List[Inst]) -> String ! alloc
+    sn = sc_val_struct(v)
+    b = scope.boxed.get(&sn)
+    if b.len() > 0
+        b
+    else
+        slots = sc_val_slots(v)
+        self.box_slots(&sn, &slots, out)
+
+method Scalarize.box_slots(&mut self, sn: &String, slots: &List[String], out: &mut List[Inst]) -> String ! alloc
+    kinds = self.field_kinds(sn)
+    fields = List.new[String]()
+    at = 0
+    i = 0
+    while i < kinds.len()
+        k = kinds.get(i)
+        if k.len() > 0
+            n = self.slot_count(&k)
+            part = sc_sub(slots, at, n)
+            h = self.box_slots(&k, &part, out)
+            fields.push(h)
+            at = at + n
+        else
+            fields.push(sc_nth(slots, at))
+            at = at + 1
+        i = i + 1
+    dest = self.new_name()
+    out.push(sc_mk(II_AGG(), &dest, sn, &"", 0, fields))
+    dest
+
+# Operand in plain `i64` form: a scalarised value is boxed first.
+method Scalarize.plain(&mut self, name: &String, scope: &mut ScScope, out: &mut List[Inst]) -> String ! alloc
+    v = scope.vals.get(name)
+    if v.len() > 0
+        h = self.box_val(&v, scope, out)
+        scope.boxed.put(name, &h)
+        h
+    else
+        name.dup()
+
+method Scalarize.plain_all(&mut self, names: &List[String], scope: &mut ScScope, out: &mut List[Inst]) -> List[String] ! alloc
+    res = List.new[String]()
+    i = 0
+    while i < names.len()
+        n = names.get(i)
+        res.push(self.plain(&n, scope, out))
+        i = i + 1
+    res
+
+# Slots of `name` as a value of struct `sn`, unboxing a handle if needed.
+method Scalarize.slots_of(&mut self, name: &String, sn: &String, scope: &mut ScScope, out: &mut List[Inst]) -> List[String] ! alloc
+    v = scope.vals.get(name)
+    vs = sc_val_struct(&v)
+    if v.len() > 0 && vs.eq(sn) == 1
+        sc_val_slots(&v)
+    else
+        p = self.plain(name, scope, out)
+        self.unbox(&p, sn, out)
+
+# `slots_of` for a value moved into the slots (a field of a struct being built, a by-value
+# argument): when it is a fresh copy in heap form (`clone.<S>`, `sal_desc_copy` of a struct), its
+# contents now live in the slots and its boxes go.
+method Scalarize.slots_of_moved(&mut self, name: &String, sn: &String, scope: &mut ScScope, out: &mut List[Inst]) -> List[String] ! alloc
+    copy = 0
+    if scope.has_val(name) == 0 && sc_has(&self.copies, name) == 1
+        copy = 1
+    slots = self.slots_of(name, sn, scope, out)
+    if copy == 1
+        self.free_carrier(sn, name, 1, out)
+        self.copies.put(name, &"")
+        self.released.put(name, &"1")
+    slots
+
+method Scalarize.unbox(&mut self, handle: &String, sn: &String, out: &mut List[Inst]) -> List[String] ! alloc
+    kinds = self.field_kinds(sn)
+    slots = List.new[String]()
+    i = 0
+    while i < kinds.len()
+        d = self.new_name()
+        out.push(sc_mk(II_EXTRACT(), &d, handle, sn, i, List.new[String]()))
+        k = kinds.get(i)
+        if k.len() > 0
+            inner = self.unbox(&d, &k, out)
+            sc_extend(&mut slots, &inner)
+        else
+            slots.push(d)
+        i = i + 1
+    slots
+
+# The arguments the calls of `insts` (nested bodies included) pass to an `&mut` parameter that
+# takes a box, in order of first use.
+method Scalarize.mut_borrowed(&self, insts: &List[Inst], found: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < insts.len()
+        inst = insts.get(i)
+        self.mut_borrowed_one(&inst, found)
+        i = i + 1
+    0
+
+method Scalarize.mut_borrowed_one(&self, inst: &Inst, found: &mut List[String]) -> Int ! alloc
+    k = inst.kind
+    if k == II_CALL()
+        sig = self.sigs.get(&inst.s1)
+        if sig.len() > 0
+            params = sc_sig_params(&sig)
+            flags = sc_sig_flags(&sig)
+            j = 0
+            while j < inst.strs.len()
+                a = inst.strs.get(j)
+                if j < params.len() && j < flags.len()
+                    pk = params.get(j)
+                    if pk.len() == 0 && flags.char(j) == 109 && sc_in(found, &a) == 0
+                        found.push(a.clone())
+                j = j + 1
+        0
+    elsif k == II_IF() || k == II_WHILE()
+        self.mut_borrowed(&inst.b1, found)
+        self.mut_borrowed(&inst.b2, found)
+    elsif k == II_SWITCH()
+        r = 0
+        while r < inst.rows.len()
+            arm = inst.rows.get(r)
+            self.mut_borrowed(&arm.b1, found)
+            r = r + 1
+        self.mut_borrowed(&inst.b1, found)
+    else
+        0
+
+# Before an instruction with nested bodies (`if`, `while`, `match`): every scalarised local one
+# of those bodies passes as `&mut` moves into a carrier box for the whole instruction. The callee
+# writes the box, and the box is the one place the value lives until `unpin`. A pin is
+# `local|struct|box|owner` (owner 1 when this instruction made the box).
+method Scalarize.pin(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> List[String] ! alloc
+    names = List.new[String]()
+    self.mut_borrowed_one(inst, &mut names)
+    pins = List.new[String]()
+    i = 0
+    while i < names.len()
+        local = names.get(i)
+        v = scope.vals.get(&local)
+        if v.len() > 0
+            pn = scope.pinned.get(&local)
+            if pn.len() > 0
+                pins.push(local.dup() + "|" + pn + "|0")
+            else
+                sn = sc_val_struct(&v)
+                slots = sc_val_slots(&v)
+                handle = self.box_slots(&sn, &slots, out)
+                pv = sn.dup() + "|" + handle
+                scope.pinned.put(&local, &pv)
+                pins.push(local.dup() + "|" + pv + "|1")
+        i = i + 1
+    pins
+
+# Reads a pinned local back from its box into fresh slots of `scope`.
+method Scalarize.reload(&mut self, local: &String, sn: &String, handle: &String, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    slots = self.unbox(handle, sn, out)
+    v = sc_val(sn, &slots)
+    scope.vals.put(local, &v)
+    scope.boxed.put(local, &"")
+
+# After the instruction: the locals read their slots back from the box, and the box made by
+# `pin` for this instruction is released.
+method Scalarize.unpin(&mut self, pins: &List[String], scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    i = 0
+    while i < pins.len()
+        p = pins.get(i)
+        parts = sc_split(&p, 124)
+        local = parts.get(0)
+        sn = parts.get(1)
+        handle = parts.get(2)
+        owner = parts.get(3)
+        self.reload(&local, &sn, &handle, scope, out)
+        if owner.eq("1") == 1
+            self.free_carrier(&sn, &handle, 1, out)
+            scope.pinned.put(&local, &"")
+        i = i + 1
+    0
+
+# A `return` leaves every nested body at once: the carrier boxes still pinned go first.
+method Scalarize.free_pinned(&mut self, scope: &ScScope, out: &mut List[Inst]) -> Int ! alloc
+    i = 0
+    while i < scope.pinned.keys.len()
+        k = scope.pinned.keys.get(i)
+        v = scope.pinned.vals.get(i)
+        if k.len() > 0 && v.len() > 0
+            parts = sc_split(&v, 124)
+            sn = parts.get(0)
+            handle = parts.get(1)
+            self.free_carrier(&sn, &handle, 1, out)
+        i = i + 1
+    0
+
+method Scalarize.list(&mut self, insts: &List[Inst], scope: &mut ScScope) -> List[Inst] ! alloc
+    out = List.new[Inst]()
+    i = 0
+    while i < insts.len()
+        inst = insts.get(i)
+        self.rewrite(&inst, scope, &mut out)
+        i = i + 1
+    out
+
+method Scalarize.rewrite(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    k = inst.kind
+    if k == II_CS()
+        self.strs.put(&inst.dest, &inst.s1)
+        out.push(inst.clone())
+        0
+    elsif k == II_BIN()
+        ni = inst.clone()
+        ni.s2 = self.plain(&inst.s2, scope, out)
+        ni.s3 = self.plain(&inst.s3, scope, out)
+        out.push(ni)
+        0
+    elsif k == II_ETAG() || k == II_EFIELD() || k == II_PLACE() || k == II_REBIND()
+        ni = inst.clone()
+        ni.s1 = self.plain(&inst.s1, scope, out)
+        out.push(ni)
+        0
+    elsif k == II_TBIN()
+        ni = inst.clone()
+        ni.s3 = self.plain(&inst.s3, scope, out)
+        ni.s4 = self.plain(&inst.s4, scope, out)
+        out.push(ni)
+        0
+    elsif k == II_TUN()
+        ni = inst.clone()
+        ni.s3 = self.plain(&inst.s3, scope, out)
+        out.push(ni)
+        0
+    elsif k == II_EMAKE()
+        ni = inst.clone()
+        ni.strs = self.plain_all(&inst.strs, scope, out)
+        out.push(ni)
+        0
+    elsif k == II_AGG()
+        self.aggregate(inst, scope, out)
+    elsif k == II_EXTRACT()
+        self.extract(inst, scope, out)
+    elsif k == II_CALL()
+        if self.is_carrier_release(inst) == 1
+            self.carrier_release(inst, scope, out)
+        else
+            self.call(inst, scope, out)
+    elsif k == II_ANYBOX()
+        self.any_box(inst, scope, out)
+    elsif k == II_ANYCALL()
+        self.any_call(inst, scope, out)
+    elsif k == II_RET()
+        self.ret_inst(inst, scope, out)
+    elsif k == II_IF()
+        pins = self.pin(inst, scope, out)
+        self.if_inst(inst, scope, out)
+        self.unpin(&pins, scope, out)
+    elsif k == II_WHILE()
+        pins = self.pin(inst, scope, out)
+        self.while_inst(inst, &pins, scope, out)
+        self.unpin(&pins, scope, out)
+    elsif k == II_SWITCH()
+        self.switch_inst(inst, scope, out)
+    else
+        out.push(inst.clone())
+        0
+
+method Scalarize.aggregate(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    sn = inst.s1.clone()
+    agg = self.aggs.get(&sn)
+    kinds = self.field_kinds(&sn)
+    if agg.eq(&sn) == 1 && kinds.len() == inst.strs.len()
+        slots = List.new[String]()
+        i = 0
+        while i < kinds.len()
+            f = inst.strs.get(i)
+            kd = kinds.get(i)
+            if kd.len() > 0
+                part = self.slots_of_moved(&f, &kd, scope, out)
+                sc_extend(&mut slots, &part)
+            else
+                slots.push(self.plain(&f, scope, out))
+            i = i + 1
+        v = sc_val(&sn, &slots)
+        scope.vals.put(&inst.dest, &v)
+    else
+        ni = inst.clone()
+        ni.strs = self.plain_all(&inst.strs, scope, out)
+        out.push(ni)
+        0
+
+method Scalarize.extract(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    v = scope.vals.get(&inst.s1)
+    done = 0
+    if v.len() > 0
+        vs = sc_val_struct(&v)
+        kinds = self.field_kinds(&vs)
+        idx = inst.n1
+        if idx < kinds.len()
+            slots = sc_val_slots(&v)
+            at = 0
+            j = 0
+            while j < idx
+                kj = kinds.get(j)
+                if kj.len() > 0
+                    at = at + self.slot_count(&kj)
+                else
+                    at = at + 1
+                j = j + 1
+            kd = kinds.get(idx)
+            if kd.len() > 0
+                n = self.slot_count(&kd)
+                part = sc_sub(&slots, at, n)
+                pv = sc_val(&kd, &part)
+                scope.vals.put(&inst.dest, &pv)
+            else
+                s = sc_nth(&slots, at)
+                out.push(ir_bin_s(&inst.dest, &"add", &s, &"0"))
+                0
+            done = 1
+    if done == 0
+        out.push(inst.clone())
+    0
+
+# `sal_any_free_shell(b)` of a box that carries a scalarised local (`any_box`).
+method Scalarize.is_carrier_release(&self, inst: &Inst) -> Int ! alloc
+    if inst.n1 != 0 || inst.strs.len() == 0 || inst.s1.eq("sal_any_free_shell") == 0
+        0
+    else
+        a = inst.strs.get(0)
+        sc_has(&self.carriers, &a)
+
+# The callee may have written through `&mut self`: the slots come back from the box.
+method Scalarize.carrier_release(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    out.push(inst.clone())
+    a = inst.strs.get(0)
+    c = self.carriers.get(&a)
+    self.carriers.put(&a, &"")
+    parts = sc_split(&c, 124)
+    local = parts.get(0)
+    sn = parts.get(1)
+    handle = parts.get(2)
+    fresh_box = parts.get(3)
+    slots = self.unbox(&handle, &sn, out)
+    v = sc_val(&sn, &slots)
+    scope.vals.put(&local, &v)
+    scope.boxed.put(&local, &"")
+    self.free_carrier(&sn, &handle, fresh_box.eq("1"), out)
+
+# The box holds the value in heap form: a scalarised one goes into a carrier.
+method Scalarize.any_box(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    payload = inst.s2.clone()
+    local = scope.vals.get(&payload)
+    fresh_box = 1 - scope.has_box(&payload)
+    p = self.plain(&payload, scope, out)
+    if local.len() > 0
+        c = payload.dup() + "|" + sc_val_struct(&local) + "|" + p.dup() + "|" + fresh_box.to_str()
+        self.carriers.put(&inst.dest, &c)
+    ni = inst.clone()
+    ni.s2 = p
+    out.push(ni)
+    0
+
+# A scalarised argument goes in a carrier for the call; the slots are read back from it
+# afterwards (the method may take `&mut`) and the carrier goes.
+method Scalarize.any_call(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    receiver = self.plain(&inst.s1, scope, out)
+    carried = List.new[String]()
+    flat = List.new[String]()
+    i = 0
+    while i < inst.strs.len()
+        a = inst.strs.get(i)
+        v = scope.vals.get(&a)
+        if v.len() > 0
+            fresh_box = 1 - scope.has_box(&a)
+            h = self.plain(&a, scope, out)
+            carried.push(a.dup() + "|" + sc_val_struct(&v) + "|" + h.dup() + "|" + fresh_box.to_str())
+            flat.push(h)
+        else
+            flat.push(self.plain(&a, scope, out))
+        i = i + 1
+    ni = inst.clone()
+    ni.s1 = receiver
+    ni.strs = flat
+    out.push(ni)
+    j = 0
+    while j < carried.len()
+        c = carried.get(j)
+        parts = sc_split(&c, 124)
+        local = parts.get(0)
+        sn = parts.get(1)
+        handle = parts.get(2)
+        fresh_box = parts.get(3)
+        slots = self.unbox(&handle, &sn, out)
+        v = sc_val(&sn, &slots)
+        scope.vals.put(&local, &v)
+        scope.boxed.put(&local, &"")
+        self.free_carrier(&sn, &handle, fresh_box.eq("1"), out)
+        j = j + 1
+    0
+
+method Scalarize.ret_inst(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    value = inst.s1.clone()
+    copy = sc_has(&self.copies, &value)
+    if self.ret.len() > 0
+        rs = self.ret.clone()
+        slots = self.slots_of(&value, &rs, scope, out)
+        if copy == 1
+            args = List.new[String]()
+            args.push(value.dup())
+            out.push(ir_call_s(&"", &"sal_struct_free_box", &args, 0))
+            self.copies.put(&value, &"")
+        self.free_pinned(scope, out)
+        out.push(sc_mk(II_SRETST, &"", &"", &"", 0, slots))
+        out.push(sc_mk(II_RET(), &"", &"0", &"", 0, List.new[String]()))
+        0
+    else
+        v = self.plain(&value, scope, out)
+        self.free_pinned(scope, out)
+        out.push(sc_mk(II_RET(), &"", &v, &"", 0, List.new[String]()))
+        0
+
+# `plain` for a value that leaves a nested body: the boxing goes at its end, unless the body
+# already ended in a `Return`.
+method Scalarize.plain_in_body(&mut self, name: &String, scope: &mut ScScope, body: &mut List[Inst]) -> String ! alloc
+    if scope.has_val(name) == 0
+        name.dup()
+    elsif sc_ends_in_ret(body) == 1
+        "0"
+    else
+        self.plain(name, scope, body)
+
+method Scalarize.call(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    sig = self.sigs.get(&inst.s1)
+    if sig.len() == 0
+        self.call_plain(inst, scope, out)
+    else
+        self.call_sig(inst, &sig, scope, out)
+
+# A call of a runtime builtin or glue: its operands are plain.
+method Scalarize.call_plain(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    func = inst.s1.clone()
+    dest = inst.dest.clone()
+    has_dest = inst.n1
+    a0 = sc_nth(&inst.strs, 0)
+    # A scalarised value has no heap shell: field releases already ran on its slots.
+    if func.eq("sal_struct_free_box") == 1 && inst.strs.len() > 0 && (scope.has_val(&a0) == 1 || sc_has(&self.released, &a0) == 1)
+        return 0
+    # Boxing a scalarised alias for `desc_copy` allocates a shallow block. The deep copy is what
+    # the second owner keeps; the shallow block is freed here. `clone.<S>` reads its receiver:
+    # the box made for a scalarised one is shallow too.
+    clone_sn = ""
+    head = ""
+    if func.len() > 6
+        head = func.slice(0, 6)
+    if head.eq("clone.") == 1
+        clone_sn = func.slice(6, func.len())
+    src = 1
+    if clone_sn.len() > 0 && self.is_struct(&clone_sn) == 1
+        src = 0
+    shallow = 0
+    shallow_name = ""
+    shallow_struct = ""
+    if src < inst.strs.len()
+        shallow_name = inst.strs.get(src).clone()
+        sv = scope.vals.get(&shallow_name)
+        if sv.len() > 0
+            shallow_struct = sc_val_struct(&sv)
+            if func.eq("sal_desc_copy") == 1 || src == 0
+                shallow = 1
+    args = self.plain_all(&inst.strs, scope, out)
+    if func.eq("sal_desc_copy") == 1 && has_dest == 1 && args.len() > 0
+        desc = args.get(0)
+        text = self.strs.get(&desc)
+        if text.len() > 0 && text.char(0) == 83
+            self.copies.put(&dest, &"1")
+    # `xs.pop()` hands its element's box over, and `enum_take(t, i)` moves the payload out of
+    # the enum: the box goes where the value moves into slots, as a copy's.
+    if has_dest == 1 && (func.eq("sal_list_pop") == 1 || func.eq("sal_enum_take") == 1)
+        self.copies.put(&dest, &"1")
+    # `clone.<S>` is glue: it hands back a new box the caller owns.
+    if has_dest == 1 && clone_sn.len() > 0 && self.is_struct(&clone_sn) == 1
+        self.copies.put(&dest, &"1")
+    ni = inst.clone()
+    ni.strs = args.clone()
+    out.push(ni)
+    if shallow == 1
+        scope.boxed.put(&shallow_name, &"")
+        # The carrier holds the slots of nested structs in boxes of their own: those go with it.
+        if src < args.len()
+            b = args.get(src)
+            self.free_carrier(&shallow_struct, &b, 1, out)
+    # The clone of a struct that lives in slots goes into slots at once, and its box goes: a later
+    # field write rebuilds the value from the slots and would leave the box behind.
+    if has_dest == 1 && clone_sn.len() > 0
+        agg = self.aggs.get(&clone_sn)
+        if agg.eq(&clone_sn) == 1
+            slots = self.unbox(&dest, &clone_sn, out)
+            self.free_carrier(&clone_sn, &dest, 1, out)
+            self.copies.put(&dest, &"")
+            v = sc_val(&clone_sn, &slots)
+            scope.vals.put(&dest, &v)
+    0
+
+# A call of a user fn: a scalarised parameter takes the slots of its argument, and a struct
+# result comes back through `sret`.
+method Scalarize.call_sig(&mut self, inst: &Inst, sig: &String, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    params = sc_sig_params(sig)
+    flags = sc_sig_flags(sig)
+    rs = sc_sig_ret(sig)
+    flat = List.new[String]()
+    # Scalarised locals boxed for an `&mut` param share that heap box with the callee: their
+    # slots are reloaded after the call (`local|struct|box|fresh`). A borrow only frees the
+    # temporary carrier after the call (`box|struct|fresh`). Pinned locals a callee may have
+    # written are read back from their box (`local|struct|box`).
+    sync_back = List.new[String]()
+    free_temp = List.new[String]()
+    reloads = List.new[String]()
+    i = 0
+    while i < inst.strs.len()
+        a = inst.strs.get(i)
+        pk = sc_nth(&params, i)
+        fl = 45
+        if i < flags.len()
+            fl = flags.char(i)
+        mutr = 0
+        if fl == 109
+            mutr = 1
+        shr = 0
+        if fl == 115
+            shr = 1
+        if pk.len() > 0 && mutr == 0 && shr == 0
+            part = self.slots_of_moved(&a, &pk, scope, out)
+            sc_extend(&mut flat, &part)
+        elsif pk.len() > 0
+            part = self.slots_of(&a, &pk, scope, out)
+            sc_extend(&mut flat, &part)
+        else
+            pn = scope.pinned.get(&a)
+            if (mutr == 1 || shr == 1) && pn.len() > 0 && scope.has_val(&a) == 1
+                # A pinned local already lives in its box: a borrow passes that box.
+                parts = sc_split(&pn, 124)
+                handle = parts.get(1)
+                if mutr == 1
+                    reloads.push(a.dup() + "|" + pn)
+                flat.push(handle.clone())
+            else
+                v = scope.vals.get(&a)
+                if v.len() > 0
+                    fresh_box = 1 - scope.has_box(&a)
+                    p = self.plain(&a, scope, out)
+                    vs = sc_val_struct(&v)
+                    if mutr == 1
+                        sync_back.push(a.dup() + "|" + vs + "|" + p.dup() + "|" + fresh_box.to_str())
+                        0
+                    elsif shr == 1
+                        # Drop the cached handle too, or a later use of `a` passes the freed box.
+                        scope.boxed.put(&a, &"")
+                        free_temp.push(p.dup() + "|" + vs + "|" + fresh_box.to_str())
+                        0
+                    else
+                        # By-value move: ownership left with the callee (or its return).
+                        scope.vals.put(&a, &"")
+                        scope.boxed.put(&a, &"")
+                    flat.push(p)
+                else
+                    flat.push(self.plain(&a, scope, out))
+        i = i + 1
+    if rs.len() > 0
+        n = self.slot_count(&rs)
+        dests = List.new[String]()
+        j = 0
+        while j < n
+            dests.push(self.new_name())
+            j = j + 1
+        joined = sc_join(&dests, &",")
+        out.push(sc_mk(II_CSRET, &"", &inst.s1, &joined, 0, flat))
+        if inst.n1 == 1
+            v = sc_val(&rs, &dests)
+            scope.vals.put(&inst.dest, &v)
+    else
+        ni = inst.clone()
+        ni.strs = flat
+        out.push(ni)
+    j = 0
+    while j < sync_back.len()
+        c = sync_back.get(j)
+        parts = sc_split(&c, 124)
+        local = parts.get(0)
+        sn = parts.get(1)
+        handle = parts.get(2)
+        fresh_box = parts.get(3)
+        slots = self.unbox(&handle, &sn, out)
+        v = sc_val(&sn, &slots)
+        scope.vals.put(&local, &v)
+        # The box was only a carrier for the call (`&mut`); fields live in slots again.
+        scope.boxed.put(&local, &"")
+        self.free_carrier(&sn, &handle, fresh_box.eq("1"), out)
+        j = j + 1
+    j = 0
+    while j < free_temp.len()
+        c = free_temp.get(j)
+        parts = sc_split(&c, 124)
+        handle = parts.get(0)
+        sn = parts.get(1)
+        fresh_box = parts.get(2)
+        self.free_carrier(&sn, &handle, fresh_box.eq("1"), out)
+        j = j + 1
+    j = 0
+    while j < reloads.len()
+        c = reloads.get(j)
+        parts = sc_split(&c, 124)
+        local = parts.get(0)
+        sn = parts.get(1)
+        handle = parts.get(2)
+        self.reload(&local, &sn, &handle, scope, out)
+        j = j + 1
+    0
+
+# Releases a carrier box built by `box_slots`; when it was made for one call (`nested`), the
+# boxes of its nested structs go with it.
+method Scalarize.free_carrier(&mut self, sn: &String, handle: &String, nested: Int, out: &mut List[Inst]) -> Int ! alloc
+    if nested == 1
+        kinds = self.field_kinds(sn)
+        i = 0
+        while i < kinds.len()
+            k = kinds.get(i)
+            if k.len() > 0
+                d = self.new_name()
+                out.push(sc_mk(II_EXTRACT(), &d, handle, sn, i, List.new[String]()))
+                self.free_carrier(&k, &d, 1, out)
+            i = i + 1
+    args = List.new[String]()
+    args.push(handle.dup())
+    out.push(ir_call_s(&"", &"sal_struct_free_box", &args, 0))
+    0
+
+# Struct both branches agree on, if any ("" else).
+method Scalarize.merge_ty(&self, a: &String, sa: &ScScope, b: &String, sb: &ScScope) -> String ! alloc
+    x = sa.vals.get(a)
+    y = sb.vals.get(b)
+    if x.len() == 0 || y.len() == 0
+        ""
+    else
+        xs = sc_val_struct(&x)
+        ys = sc_val_struct(&y)
+        if xs.eq(&ys) == 1
+            xs
+        else
+            ""
+
+# Folds one arm into `acc` (-1 none, 0 not yet, 1 yes): 1 while every arm that reaches the merge
+# hands over a struct box of its own: slots boxed here for the merge, a copy (`copies`), or a
+# box whose shell the arm releases (`shells` gets the arm, -1 for the default).
+method Scalarize.arm_owns_box(&self, acc: Int, value: &String, sc: &ScScope, body: &List[Inst], index: Int, shells: &mut List[Int]) -> Int ! alloc
+    if acc < 0
+        acc
+    elsif sc_ends_in_ret(body) == 1 || (body.len() == 0 && value.eq("0") == 1)
+        acc
+    elsif sc.has_val(value) == 1 && sc.has_box(value) == 0
+        1
+    elsif sc_has(&self.copies, value) == 1
+        1
+    elsif sc_releases_shell(body, value) == 1
+        shells.push(index)
+        1
+    else
+        0 - 1
+
+# The branch hands over a struct box of its own: its slots (boxed at its end), a copy, or
+# nothing at all (it returns, or it is the empty default of an exhaustive `match`).
+method Scalarize.branch_owns_box(&self, value: &String, sc: &ScScope, body: &List[Inst]) -> Int ! alloc
+    if sc_ends_in_ret(body) == 1 || (body.len() == 0 && value.eq("0") == 1)
+        1
+    elsif sc.has_val(value) == 1 && sc.has_box(value) == 0
+        1
+    else
+        sc_has(&self.copies, value)
+
+method Scalarize.if_inst(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    cond = self.plain(&inst.s1, scope, out)
+    ts = scope.copy()
+    es = scope.copy()
+    tb = self.list(&inst.b1, &mut ts)
+    eb = self.list(&inst.b2, &mut es)
+    pd = List.new[String]()
+    pt = List.new[String]()
+    pe = List.new[String]()
+    pd.push(inst.dest.clone())
+    pt.push(inst.s2.clone())
+    pe.push(inst.s3.clone())
+    r = 0
+    while r < inst.rows.len()
+        row = inst.rows.get(r)
+        pd.push(row.dest.clone())
+        pt.push(row.s1.clone())
+        pe.push(row.s2.clone())
+        r = r + 1
+    phis = List.new[Inst]()
+    prod_d = List.new[String]()
+    prod_v = List.new[String]()
+    j = 0
+    while j < pd.len()
+        d = pd.get(j)
+        tv = pt.get(j)
+        ev = pe.get(j)
+        sn = self.merge_ty(&tv, &ts, &ev, &es)
+        if sn.len() > 0
+            tval = ts.vals.get(&tv)
+            eval = es.vals.get(&ev)
+            ta = sc_val_slots(&tval)
+            ea = sc_val_slots(&eval)
+            slots = List.new[String]()
+            s = 0
+            while s < ta.len()
+                nm = self.new_name()
+                ti = ta.get(s)
+                ei = sc_nth(&ea, s)
+                phis.push(sc_carry(&nm, &ti, &ei))
+                slots.push(nm)
+                s = s + 1
+            prod_d.push(d.clone())
+            prod_v.push(sc_val(&sn, &slots))
+        else
+            # A struct that each branch boxes only to cross the merge (or a copy, or the `0` of
+            # a branch that never comes back) is the value's own box: it goes where the value
+            # moves into slots (`copies`), as for a `match` (`arm_owns_box`).
+            owned = 0
+            if d.eq(&inst.dest) == 1 && self.branch_owns_box(&tv, &ts, &tb) == 1 && self.branch_owns_box(&ev, &es, &eb) == 1
+                if ts.has_val(&tv) == 1 || sc_has(&self.copies, &tv) == 1 || es.has_val(&ev) == 1 || sc_has(&self.copies, &ev) == 1
+                    owned = 1
+            t = self.plain_in_body(&tv, &mut ts, &mut tb)
+            e = self.plain_in_body(&ev, &mut es, &mut eb)
+            if owned == 1
+                self.copies.put(&inst.dest, &"1")
+            phis.push(sc_carry(&d, &t, &e))
+        j = j + 1
+    # The primary phi must stay first and plain; a struct phi has no primary slot, so the
+    # primary position gets a dummy plain phi.
+    primary_is_struct = sc_in(&prod_d, &inst.dest)
+    pdest = ""
+    pthen = ""
+    pelse = ""
+    rest = List.new[Inst]()
+    if primary_is_struct == 1
+        pdest = self.new_name()
+        pthen = "0"
+        pelse = "0"
+        q = 0
+        while q < phis.len()
+            rest.push(phis.get(q).clone())
+            q = q + 1
+    else
+        first = phis.get(0)
+        pdest = first.dest.clone()
+        pthen = first.s1.clone()
+        pelse = first.s2.clone()
+        q = 1
+        while q < phis.len()
+            rest.push(phis.get(q).clone())
+            q = q + 1
+    out.push(ir_mk(II_IF(), pdest, cond, pthen, pelse, "".dup(), "".dup(), 0, 0, 0, List.new[String](), tb, eb, rest))
+    p = 0
+    while p < prod_d.len()
+        pdn = prod_d.get(p)
+        pvv = prod_v.get(p)
+        scope.vals.put(&pdn, &pvv)
+        p = p + 1
+    0
+
+method Scalarize.while_inst(&mut self, inst: &Inst, pins: &List[String], scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    inner = scope.copy()
+    # Per carry, whether the loop variable is scalarised (by its incoming value): its struct, its
+    # slots in the loop, and its incoming slots (or its plain incoming value).
+    plan_struct = List.new[String]()
+    plan_slots = List.new[String]()
+    plan_in = List.new[String]()
+    r = 0
+    while r < inst.rows.len()
+        c = inst.rows.get(r)
+        v = scope.vals.get(&c.s1)
+        if v.len() > 0
+            vs = sc_val_struct(&v)
+            vslots = sc_val_slots(&v)
+            slots = List.new[String]()
+            s = 0
+            while s < vslots.len()
+                slots.push(self.new_name())
+                s = s + 1
+            nv = sc_val(&vs, &slots)
+            inner.vals.put(&c.dest, &nv)
+            plan_struct.push(vs)
+            plan_slots.push(sc_join(&slots, &","))
+            plan_in.push(sc_join(&vslots, &","))
+        else
+            # The loop variable is a plain value inside the loop.
+            inner.vals.put(&c.dest, &"")
+            plan_struct.push("")
+            plan_slots.push("")
+            plan_in.push(c.s1.clone())
+        r = r + 1
+    # Each iteration starts from what the previous one left in the box.
+    new_cond = List.new[Inst]()
+    i = 0
+    while i < pins.len()
+        pv = pins.get(i)
+        parts = sc_split(&pv, 124)
+        local = parts.get(0)
+        sn = parts.get(1)
+        handle = parts.get(2)
+        self.reload(&local, &sn, &handle, &mut inner, &mut new_cond)
+        i = i + 1
+    lc = self.list(&inst.b1, &mut inner)
+    q = 0
+    while q < lc.len()
+        new_cond.push(lc.get(q).clone())
+        q = q + 1
+    scratch = List.new[Inst]()
+    cond = self.plain(&inst.s1, &mut inner, &mut scratch)
+    new_body = self.list(&inst.b2, &mut inner)
+    new_carried = List.new[Inst]()
+    r = 0
+    while r < inst.rows.len()
+        c = inst.rows.get(r)
+        sn = plan_struct.get(r)
+        if sn.len() > 0
+            upd = self.slots_of(&c.s2, &sn, &mut inner, &mut new_body)
+            ps_text = plan_slots.get(r)
+            pi_text = plan_in.get(r)
+            pslots = sc_split(&ps_text, 44)
+            pin_ = sc_split(&pi_text, 44)
+            s = 0
+            while s < pslots.len()
+                d = pslots.get(s)
+                iv = sc_nth(&pin_, s)
+                uv = sc_nth(&upd, s)
+                new_carried.push(sc_carry(&d, &iv, &uv))
+                s = s + 1
+        else
+            upd = self.plain_in_body(&c.s2, &mut inner, &mut new_body)
+            iv = plan_in.get(r)
+            new_carried.push(sc_carry(&c.dest, &iv, &upd))
+        r = r + 1
+    out.push(ir_mk(II_WHILE(), "".dup(), cond, "".dup(), "".dup(), "".dup(), "".dup(), 0, 0, 0, List.new[String](), new_cond, new_body, new_carried))
+    r = 0
+    while r < inst.rows.len()
+        c = inst.rows.get(r)
+        sn = plan_struct.get(r)
+        if sn.len() > 0
+            ps_text = plan_slots.get(r)
+            slots = sc_split(&ps_text, 44)
+            nv = sc_val(&sn, &slots)
+            scope.vals.put(&c.dest, &nv)
+        r = r + 1
+    0
+
+method Scalarize.switch_inst(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    pins = self.pin(inst, scope, out)
+    scrut = self.plain(&inst.s1, scope, out)
+    new_arms = List.new[Inst]()
+    # The struct every arm hands over in a box made here for the merge (an arm that returns does
+    # not count): "" while none yet, "!" once an arm gives anything else.
+    merged = ""
+    # Whether every arm hands over a box of its own (`arm_owns_box`), and the arms that release
+    # the shell of the box they hand over.
+    owned = 0
+    shells = List.new[Int]()
+    i = 0
+    while i < inst.rows.len()
+        arm = inst.rows.get(i)
+        sc = scope.copy()
+        body = self.list(&arm.b1, &mut sc)
+        merged = sc_merge_arm(&merged, &arm.s1, &sc, &body)
+        owned = self.arm_owns_box(owned, &arm.s1, &sc, &body, new_arms.len(), &mut shells)
+        value = self.plain_in_body(&arm.s1, &mut sc, &mut body)
+        na = arm.clone()
+        na.b1 = body
+        na.s1 = value
+        new_arms.push(na)
+        i = i + 1
+    dsc = scope.copy()
+    dbody = self.list(&inst.b1, &mut dsc)
+    merged = sc_merge_arm(&merged, &inst.s2, &dsc, &dbody)
+    owned = self.arm_owns_box(owned, &inst.s2, &dsc, &dbody, 0 - 1, &mut shells)
+    dval = self.plain_in_body(&inst.s2, &mut dsc, &mut dbody)
+    # A struct in a box each arm owns crosses the merge in that box: it is the value's own (a
+    # copy), released where the value moves into slots (a `return`), not before the merge.
+    if merged.eq("!") == 1 && owned == 1
+        s = 0
+        while s < shells.len()
+            at = shells.get(s)
+            if at < 0
+                dbody = sc_without_shell_release(&dbody, &dval)
+            else
+                arm = new_arms.get(at).clone()
+                nb = sc_without_shell_release(&arm.b1, &arm.s1)
+                arm.b1 = nb
+                new_arms.set(at, arm)
+            s = s + 1
+        self.copies.put(&inst.dest, &"1")
+    ni = inst.clone()
+    ni.s1 = scrut
+    ni.rows = new_arms
+    ni.b1 = dbody
+    ni.s2 = dval
+    out.push(ni)
+    # Each arm boxed its struct only to cross the merge: the slots come back out and the box goes,
+    # as an `if` keeps the slots of both branches without a box.
+    if merged.len() > 0 && merged.eq("!") == 0
+        slots = self.unbox(&inst.dest, &merged, out)
+        self.free_carrier(&merged, &inst.dest, 1, out)
+        v = sc_val(&merged, &slots)
+        scope.vals.put(&inst.dest, &v)
+    self.unpin(&pins, scope, out)
+
+# Whether the struct `name` is scalarised, and as which struct (`agg_struct` in
+# src/scalarize.rs): a non-generic struct of at least two fields, none of them a tensor or a
+# struct that stays a heap block; a one-field struct is its field.
+fn sc_agg_named(structs: &List[TStruct], name: &String, depth: Int) -> String ! alloc
+    si = tt_struct_find(structs, name)
+    if depth > 16 || si < 0
+        return ""
+    sd = structs.get(si)
+    if sd.tparams.len() > 0 || sd.stays == 1 || sd.is_frame == 1 || sd.fields.len() == 0
+        ""
+    elsif sd.fields.len() == 1
+        sc_agg_ty(structs, &sd.fields.get(0).ty, depth + 1)
+    else
+        ok = 1
+        i = 0
+        while i < sd.fields.len()
+            fty = ts_trim(&sd.fields.get(i).ty)
+            if fty.contains("Tensor") == 1
+                ok = 0
+            elsif fty.len() > 0 && fty.char(0) != 38 && tt_find_byte(&fty, 91, 0) < 0
+                fi = tt_struct_find(structs, &fty)
+                if fi >= 0 && structs.get(fi).stays == 1
+                    ok = 0
+            i = i + 1
+        if ok == 1
+            sd.name.clone()
+        else
+            ""
+
+fn sc_agg_ty(structs: &List[TStruct], ty: &String, depth: Int) -> String ! alloc
+    t = ts_trim(ty)
+    if t.len() == 0 || t.char(0) == 38
+        ""
+    else
+        n = tt_strip_lifetimes(&t)
+        if tt_find_byte(&n, 91, 0) >= 0
+            ""
+        else
+            sc_agg_named(structs, &n, depth)
+
+# The field kinds of `sd`, each followed by `;`.
+fn sc_field_kinds(structs: &List[TStruct], sd: &TStruct) -> String ! alloc
+    acc = ""
+    i = 0
+    while i < sd.fields.len()
+        k = sc_agg_ty(structs, &sd.fields.get(i).ty, 0)
+        acc = acc + k + ";"
+        i = i + 1
+    acc
+
+fn sc_sig_ret(sig: &String) -> String ! alloc
+    parts = sc_split(sig, 124)
+    sc_nth(&parts, 0)
+
+fn sc_sig_params(sig: &String) -> List[String] ! alloc
+    parts = sc_split(sig, 124)
+    if parts.len() < 2
+        List.new[String]()
+    else
+        sc_split_ended(&parts.get(1), 59)
+
+fn sc_sig_flags(sig: &String) -> String ! alloc
+    parts = sc_split(sig, 124)
+    sc_nth(&parts, 2)
+
+# `S:a,b`: a value of struct `S` in the slots `a`, `b`.
+fn sc_val(sn: &String, slots: &List[String]) -> String ! alloc
+    sn.dup() + ":" + sc_join(slots, &",")
+
+fn sc_val_struct(v: &String) -> String ! alloc
+    at = tt_find_byte(v, 58, 0)
+    if at < 0
+        ""
+    else
+        v.slice(0, at)
+
+fn sc_val_slots(v: &String) -> List[String] ! alloc
+    at = tt_find_byte(v, 58, 0)
+    if at < 0
+        List.new[String]()
+    else
+        sc_split(&v.slice(at + 1, v.len()), 44)
+
+# The pieces of `s` between the separator `sep` (a byte); "" gives no piece.
+fn sc_split(s: &String, sep: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    if s.len() > 0
+        start = 0
+        i = 0
+        while i < s.len()
+            if s.char(i) == sep
+                out.push(s.slice(start, i))
+                start = i + 1
+            i = i + 1
+        out.push(s.slice(start, s.len()))
+    out
+
+# The pieces of `s`, each one ended by `sep` (a byte).
+fn sc_split_ended(s: &String, sep: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    start = 0
+    i = 0
+    while i < s.len()
+        if s.char(i) == sep
+            out.push(s.slice(start, i))
+            start = i + 1
+        i = i + 1
+    out
+
+fn sc_join(xs: &List[String], sep: &String) -> String ! alloc
+    acc = ""
+    i = 0
+    while i < xs.len()
+        if i > 0
+            acc = acc + sep.dup()
+        acc = acc + xs.get(i).clone()
+        i = i + 1
+    acc
+
+# `xs[i]`, or "" past the end.
+fn sc_nth(xs: &List[String], i: Int) -> String ! alloc
+    if i < xs.len()
+        xs.get(i).clone()
+    else
+        ""
+
+fn sc_sub(xs: &List[String], at: Int, n: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    i = at
+    while i < at + n
+        out.push(sc_nth(xs, i))
+        i = i + 1
+    out
+
+fn sc_extend(out: &mut List[String], xs: &List[String]) -> Unit ! alloc
+    i = 0
+    while i < xs.len()
+        out.push(xs.get(i).clone())
+        i = i + 1
+
+fn sc_in(xs: &List[String], name: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < xs.len() && found == 0
+        x = xs.get(i)
+        if x.eq(name) == 1
+            found = 1
+        i = i + 1
+    found
+
+# `name` is in the set `t` (a value of "1").
+fn sc_has(t: &HT, name: &String) -> Int ! alloc
+    v = t.get(name)
+    v.len() > 0
+
+fn sc_mk(kind: Int, dest: &String, s1: &String, s2: &String, n1: Int, strs: List[String]) -> Inst ! alloc
+    ir_mk(kind, dest.dup(), s1.dup(), s2.dup(), "".dup(), "".dup(), "".dup(), n1, 0, 0, strs, List.new[Inst](), List.new[Inst](), List.new[Inst]())
+
+# A carried value: `dest` takes `a` (then / incoming) or `b` (else / updated).
+fn sc_carry(dest: &String, a: &String, b: &String) -> Inst ! alloc
+    ir_mk(0, dest.dup(), a.dup(), b.dup(), "".dup(), "".dup(), "".dup(), 0, 0, 0, List.new[String](), List.new[Inst](), List.new[Inst](), List.new[Inst]())
+
+fn sc_ends_in_ret(body: &List[Inst]) -> Int ! alloc
+    if body.len() == 0
+        0
+    else
+        last = body.get(body.len() - 1)
+        last.kind == II_RET()
+
+# The body releases the shell of the box it hands over (`sal_struct_free_box(value)`).
+fn sc_is_shell_release(inst: &Inst, value: &String) -> Int ! alloc
+    if inst.kind != II_CALL() || inst.strs.len() != 1 || inst.s1.eq("sal_struct_free_box") == 0
+        0
+    else
+        a = inst.strs.get(0)
+        a.eq(value)
+
+fn sc_releases_shell(body: &List[Inst], value: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < body.len() && found == 0
+        inst = body.get(i)
+        found = sc_is_shell_release(&inst, value)
+        i = i + 1
+    found
+
+# `body` without its top-level `sal_struct_free_box(value)`: the box goes with the value.
+fn sc_without_shell_release(body: &List[Inst], value: &String) -> List[Inst] ! alloc
+    out = List.new[Inst]()
+    i = 0
+    while i < body.len()
+        inst = body.get(i)
+        if sc_is_shell_release(&inst, value) == 0
+            out.push(inst.clone())
+        i = i + 1
+    out
+
+# Folds one arm of a `Switch` into the struct the merge carries (`merge_switch_arm`): a
+# scalarised value with no box yet, of the same struct as the other arms. An arm that ends in
+# `Return`, and the empty default of an exhaustive `match`, never reach the merge.
+fn sc_merge_arm(acc: &String, value: &String, sc: &ScScope, body: &List[Inst]) -> String ! alloc
+    if acc.eq("!") == 1
+        "!"
+    elsif sc_ends_in_ret(body) == 1 || (body.len() == 0 && value.eq("0") == 1)
+        acc.dup()
+    else
+        v = sc.vals.get(value)
+        if v.len() == 0 || sc.has_box(value) == 1
+            "!"
+        else
+            vs = sc_val_struct(&v)
+            if acc.len() > 0 && acc.eq(&vs) == 0
+                "!"
+            else
+                vs

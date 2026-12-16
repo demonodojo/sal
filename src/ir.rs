@@ -4975,9 +4975,22 @@ fn lower_expr_inner(
                     }
                 }
             }
+            // `&*r` / `&mut *r` of a `Copy` struct is the same pointer, not a copy (below).
+            if let (UnOp::Ref | UnOp::RefMut, Expr::Unary { op: UnOp::Deref, expr: r, .. }) = (op, expr.as_ref()) {
+                if strings.expr_type(r).is_some_and(|t| copy_value_struct(&t, strings).is_some()) {
+                    return lower_expr_simple(r, instructions, env, counter, tensors, fn_names, host_literals, strings);
+                }
+            }
             let inner = lower_expr_simple(expr, instructions, env, counter, tensors, fn_names, host_literals, strings);
             if matches!(op, UnOp::Deref) && is_cell_handle(expr, strings) {
                 return cell_get(&inner, counter, instructions);
+            }
+            // `*r` of a `Copy` struct copies it (SPEC «Memoria»): its fields read into a new value,
+            // which lives in slots. The referent's block stays its owner's.
+            if matches!(op, UnOp::Deref) {
+                if let Some((sn, n)) = strings.expr_type(expr).and_then(|t| copy_value_struct(&t, strings)) {
+                    return copy_struct_fields(&inner, &sn, n, counter, instructions);
+                }
             }
             if matches!(op, UnOp::Ref | UnOp::RefMut | UnOp::Deref) {
                 // A reference to a heap value, including a tensor, is the same pointer.
@@ -5492,6 +5505,13 @@ fn lower_expr_inner(
                     }
                 }
                 let recv_ty = strings.expr_type(&args[0]);
+                // The copy of a `Copy` struct is its fields read into a new value, with no box of
+                // its own (SPEC «Memoria»): it lives in slots like any other struct value.
+                if let Some((sn, n)) = recv_ty.as_ref().and_then(|t| copy_value_struct(t, strings)) {
+                    let fields = extract_fields(&arg_names[0], &sn, n, counter, instructions);
+                    instructions.push(IrInst::Aggregate { dest: dest.clone(), struct_name: sn, fields });
+                    return dest;
+                }
                 let by_glue = recv_ty.as_ref().and_then(|t| match peel(t) {
                     Type::Named { name, .. } | Type::Qualified { name, .. } => {
                         struct_clone_glue(name, strings).then(|| name.clone())
@@ -6497,14 +6517,17 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
     // The payload's own type fills `T`: a local (`Some(p)`), a struct constructor (`Err(P(1, 2))`,
     // a new box the enum owns), a payload taken out of another enum (`Err(e) => Err(e)`, whose
     // box moves to the new one), or a value of a struct that holds a `Drop`, whose box must run
-    // it (subplan 20). Other values keep the declared `T` (the selfhost lowers them alike).
+    // it (subplan 20), or a `Copy` struct in slots (`Some(f())`, `Ok(*q)`), which reaches the
+    // payload as a new box of its fields. Other values keep the declared `T` (the selfhost
+    // lowers them alike).
     let span = a.span();
     match strings.types.get(&(span.start, span.end)) {
         Some(t @ Type::Named { name, .. })
             if matches!(a, Expr::Ident { .. })
                 || struct_holds_drop(name, strings)
                 || is_struct_ctor(a, strings)
-                || is_enum_take(a) =>
+                || is_enum_take(a)
+                || copy_value_struct(t, strings).is_some() =>
         {
             Some(t.clone())
         }
@@ -6880,6 +6903,48 @@ fn print_arg_is_int(arg: &Expr, strings: &StringEnv) -> bool {
         Some(Type::Named { name, args, .. }) => args.is_empty() && matches!(name.as_str(), "Int" | "Bool" | "I8"),
         _ => false,
     }
+}
+
+/// A `Copy` struct (SPEC «Memoria») that `scalarize` keeps in slots, with its field count: its
+/// copy is a read of its fields (`x.clone()`), not a box.
+pub(crate) fn copy_value_struct(ty: &Type, strings: &StringEnv) -> Option<(String, usize)> {
+    let Type::Named { name, args, .. } = peel_ref_ty(ty) else { return None };
+    if !args.is_empty() {
+        return None;
+    }
+    let named = Type::Named { name: name.clone(), args: vec![], span: Default::default() };
+    if crate::scalarize::agg_struct(&named, &strings.structs).as_deref() != Some(name.as_str())
+        || !crate::ownership::is_copy_type_ext(&named, &strings.structs)
+    {
+        return None;
+    }
+    Some((name.clone(), strings.structs.get(name)?.fields.len()))
+}
+
+/// The fields of the struct value `src` of `sn`, one `Extract` each.
+fn extract_fields(src: &str, sn: &str, n: usize, counter: &mut u32, instructions: &mut Vec<IrInst>) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            *counter += 1;
+            let f = format!("t{counter}");
+            instructions.push(IrInst::Extract {
+                dest: f.clone(),
+                base: src.to_string(),
+                struct_name: sn.to_string(),
+                field_index: i as u32,
+            });
+            f
+        })
+        .collect()
+}
+
+/// A new value of `sn` with the fields of `src` (the copy of a `Copy` struct).
+fn copy_struct_fields(src: &str, sn: &str, n: usize, counter: &mut u32, instructions: &mut Vec<IrInst>) -> String {
+    let fields = extract_fields(src, sn, n, counter, instructions);
+    *counter += 1;
+    let dest = format!("t{counter}");
+    instructions.push(IrInst::Aggregate { dest: dest.clone(), struct_name: sn.to_string(), fields });
+    dest
 }
 
 fn peel_ref_ty(ty: &Type) -> &Type {

@@ -30,6 +30,7 @@ import "../ir/desc.sal"
 import "../ir/frc.sal"
 import "../ir/stradd.sal"
 import "../ir/extern_fns.sal"
+import "../ir/scalarize.sal"
 import "../pkg/rust_link.sal"
 
 fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &mut Graph) -> Result[Int, String] ! io, alloc
@@ -469,7 +470,7 @@ fn emit_vtable_cells(syms: &List[String], i: Int, n: Int, acc: String) -> String
 fn emit_one_vtable(type_name: &String, protocol_name: &String, p: &TProtocol, all: &List[TStruct], enums: &List[TEnum], done: &String) -> String ! alloc
     global = proto_vtable_global(type_name, protocol_name)
     drop = any_drop_thunk(type_name)
-    syms = vtable_entry_symbols(type_name, p)
+    syms = vtable_entry_symbols_c(type_name, p, all)
     head = "static void " + drop + "(int64_t p) {\n"
     acc = if done.contains(&head) == 1
         ""
@@ -477,6 +478,48 @@ fn emit_one_vtable(type_name: &String, protocol_name: &String, p: &TProtocol, al
         head + any_drop_body(type_name, all, enums) + "  (void)p;\n}\n"
     acc = acc + "static int64_t " + global + "[] = {\n"
     emit_vtable_cells(&syms, 0, list_len(&syms), acc.clone())
+
+# The vtable entries of `type_name` for `p`: a struct passed in its slots (`any_agg_struct`)
+# goes to `T__m` through the thunk `T__m__any` (`emit_any_thunks`), which takes it in its box.
+fn vtable_entry_symbols_c(type_name: &String, p: &TProtocol, all: &List[TStruct]) -> List[String] ! alloc
+    syms = vtable_entry_symbols(type_name, p)
+    if any_agg_struct(all, type_name, 0) == 0 || any_dispatchable(p) == 0
+        syms
+    else
+        thunked = List.new[String]()
+        i = 0
+        while i < p.methods.len()
+            m = p.methods.get(i)
+            if m.tparams.len() == 0 && m.is_static == 0
+                thunked.push(type_name + "__" + m.name)
+            i = i + 1
+        out = List.new[String]()
+        j = 0
+        while j < syms.len()
+            sym = syms.get(j)
+            if sc_in(&thunked, &sym) == 1
+                out.push(sym.dup() + "__any")
+            else
+                out.push(sym.clone())
+            j = j + 1
+        out
+
+# The `any` thunks of the module's vtables (`any_glue_all`), before the vtables that name them.
+fn emit_any_thunks(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], user: &List[String], pool: &mut LitPool, sc: &mut Scalarize) -> String ! alloc
+    out = List.new[IrFn]()
+    any_glue_all(tp, all, enums, &mut out)
+    acc = ""
+    i = 0
+    while i < out.len()
+        irf = out.get(i)
+        n = irf.name.len()
+        tail = ""
+        if n > 5
+            tail = irf.name.slice(n - 5, n)
+        if tail.eq("__any") == 1
+            acc = acc + cir_thunk(&irf, user, pool, sc)
+        i = i + 1
+    acc
 
 # What `sal_any_free` runs on the payload (`any_glue_fns` in src/ir.rs): the struct's glue, or
 # the heap block of a struct of several fields without glue, or the enum value.
@@ -1757,43 +1800,55 @@ fn emit_forward_params(params: &List[TParam]) -> String ! alloc
     else
         emit_params_c(params, 0, list_len(params), "")
 
-fn emit_forward_decls(fns: &List[TFn], i: Int, n: Int, acc: String, allow_main: Int, linkable: Int) -> String ! alloc
+# The prototypes of the module's fns, with their flattened parameters (`Scalarize.flat_params`).
+fn emit_forward_decls(fns: &List[TFn], i: Int, n: Int, acc: String, allow_main: Int, linkable: Int, sc: &Scalarize) -> String ! alloc
     if i >= n
         acc
     else
         f = list_get(fns, i)
         if str_eq(f.name, "main") == 1
-            emit_forward_decls(fns, i + 1, n, acc, allow_main, linkable)
+            emit_forward_decls(fns, i + 1, n, acc, allow_main, linkable, sc)
         else
-            emit_forward_decls(fns, i + 1, n, emit_forward_one(&f, acc.clone(), linkable), allow_main, linkable)
+            emit_forward_decls(fns, i + 1, n, emit_forward_one(&f, acc.clone(), linkable, sc), allow_main, linkable, sc)
 
-fn emit_forward_one(f: &TFn, acc: String, linkable: Int) -> String ! alloc
+fn emit_forward_one(f: &TFn, acc: String, linkable: Int, sc: &Scalarize) -> String ! alloc
     m = mangled(&f.name)
     pref = select_str(linkable, "int64_t ", "static int64_t ")
     acc = acc + pref
     acc = acc + m
     acc = acc + "("
-    ps = emit_forward_params(&f.params)
-    acc = acc + ps
+    names = sc.flat_params(f)
+    ps = cir_tparams(&names)
+    acc = acc + emit_forward_params(&ps)
     acc + ");\n"
 
-fn emit_c_one_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+# The fns of other modules with their flattened parameter counts (`Scalarize.flat_arity`).
+fn flat_externs(externs: &ModuleExterns, sc: &Scalarize) -> ModuleExterns ! alloc
+    out = ModuleExterns.new()
+    i = 0
+    while i < externs.len()
+        name = externs.names.get(i)
+        out.add(&name, sc.flat_arity(&name, externs.arities.get(i)))
+        i = i + 1
+    out
+
+fn emit_c_one_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum], sc: &mut Scalarize) -> String ! alloc
     if irf.name.len() == 0
         emit_c_fn(tf, user, linkable, allow_main, pool, env, enums)
     else
-        emit_c_one_ir_fn(tf, irf, user, linkable, allow_main, pool, env, enums)
+        emit_c_one_ir_fn(tf, irf, user, linkable, allow_main, pool, env, enums, sc)
 
-fn emit_c_one_ir_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
+fn emit_c_one_ir_fn(tf: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum], sc: &mut Scalarize) -> String ! alloc
     text = ""
     if cir_use_ir_path(&irf.insts) == 1
-        text = cir_fn(tf, irf, user, linkable, allow_main, pool)
+        text = cir_fn(tf, irf, user, linkable, allow_main, pool, sc)
     else
         text = emit_c_fn(tf, user, linkable, allow_main, pool, env, enums)
     text
 
 # One function at a time. The IR copies the strings it keeps, then C is emitted
 # (tensor C reads that IR), then the body is freed before the next function.
-fn emit_c_owned(tp: &mut TProgram, user: &List[String], denv: Int, fm: &HT, env: &mut TEnv, enums: &List[TEnum], seen: &List[TFn], allow_main: Int, linkable: Int, pool: &mut LitPool, i: Int, n: Int, acc: String) -> String ! alloc
+fn emit_c_owned(tp: &mut TProgram, user: &List[String], denv: Int, fm: &HT, env: &mut TEnv, enums: &List[TEnum], seen: &List[TFn], allow_main: Int, linkable: Int, pool: &mut LitPool, sc: &mut Scalarize, i: Int, n: Int, acc: String) -> String ! alloc
     if i >= n
         acc
     else
@@ -1807,8 +1862,8 @@ fn emit_c_owned(tp: &mut TProgram, user: &List[String], denv: Int, fm: &HT, env:
             nb = drops_body(&mut f, denv)
             f.body = nb
             irf = lower_fn(&f, fm, env, enums, denv, seen, &tp.protocols)
-            emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums)
-        emit_c_owned(tp, user, denv, fm, env, enums, seen, allow_main, linkable, pool, i + 1, n, (acc + piece))
+            emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums, sc)
+        emit_c_owned(tp, user, denv, fm, env, enums, seen, allow_main, linkable, pool, sc, i + 1, n, (acc + piece))
 
 # The per-type glue of the module's structs, emitted after the user fns. `all` are the module
 # graph's structs, which the glue of a field reads.
@@ -1837,18 +1892,22 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: &List[String], externs: 
     pool.set_drop_env(denv)
     _cs = pool.add_cell_sigs(&env.structs, &tp.fns)
     _cz = pool.add_cell_sigs(&env.structs, seen)
+    # Struct values travel in their slots (`scalarize.sal`): the signatures of the graph's fns.
+    sc = Scalarize.new(&env.structs, seen)
     acc = runtime_decls()
     acc = acc + "#include <stdint.h>\n"
-    acc = emit_extern_decls(externs, acc)
-    acc = emit_forward_decls(&tp.fns, 0, list_len(&tp.fns), acc, allow_main, linkable)
+    fx = flat_externs(externs, &sc)
+    acc = emit_extern_decls(&fx, acc)
+    acc = emit_forward_decls(&tp.fns, 0, list_len(&tp.fns), acc, allow_main, linkable, &sc)
     acc = acc + "\n"
+    acc = acc + emit_any_thunks(tp, &env.structs, &enums, callables, &mut pool, &mut sc)
     acc = emit_any_vtables_module(tp, &env.structs, &enums, acc)
     names = List.new[String]()
     collect_fn_names_t(&tp.fns, &mut names)
     merge_callable_names(callables, &mut names)
     fm = fn_map_of(&names)
     denv = pool.drop_env
-    body = emit_c_owned(tp, callables, denv, &fm, env, &enums, seen, allow_main, linkable, &mut pool, 0, list_len(&tp.fns), "")
+    body = emit_c_owned(tp, callables, denv, &fm, env, &enums, seen, allow_main, linkable, &mut pool, &mut sc, 0, list_len(&tp.fns), "")
     body = emit_c_glue(tp, &env.structs, &enums, callables, &mut pool, 0, body)
     # The list owns its elements (clones from `enums_push`): they go with it.
     _fe = list_free(enums)

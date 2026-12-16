@@ -1,0 +1,26 @@
+# exit: 13
+# `*q` of a `&Punto` copies the referent, since `Punto` is `Copy` (SPEC «Memoria»): `c = *q` is a
+# value the list takes twice, `xs.push(*q)` a third copy, and `Ok(*q)` a payload the enum owns;
+# `p` stays its owner's. 3 elements + `xs.get(2).x` = 3 + `z.y` = 4 + `p.x` = 3: 13.
+struct Punto
+    x: Int
+    y: Int
+
+fn copia(q: &Punto) -> List[Punto] ! alloc
+    c = *q
+    xs = List.new[Punto]()
+    xs.push(c)
+    xs.push(c)
+    xs.push(*q)
+    xs
+
+fn envuelve(q: &Punto) -> Result[Punto, String] ! alloc
+    Ok(*q)
+
+fn main() -> Int ! alloc
+    p = Punto(3, 4)
+    xs = copia(&p)
+    r = match envuelve(&p)
+        Ok(z) => z.y
+        Err(_) => 0
+    xs.len() + xs.get(2).x + r + p.x

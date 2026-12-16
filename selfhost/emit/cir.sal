@@ -1,6 +1,7 @@
 # IR → C for functions that touch tensors.
 import "../ast/tast.sal"
 import "../ir/ir.sal"
+import "../ir/scalarize.sal"
 import cenv
 import lit_pool
 import "../ir/tensorops.sal"
@@ -738,8 +739,39 @@ fn cir_inst(cc: &mut Cc, inst: &Inst) -> Int ! alloc
         cir_anybox(&mut cc, &dest, inst)
     elsif k == II_ANYCALL()
         cir_anycall(&mut cc, &dest, inst)
+    elsif k == II_CSRET
+        cir_call_sret(&mut cc, inst)
+    elsif k == II_SRETST
+        cir_sret_store(&mut cc, inst)
     else
         0
+
+# `CallSret`: the callee writes the struct it returns into a buffer of the caller, whose words
+# are the slots `dests`.
+fn cir_call_sret(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    ops = List.new[String]()
+    ops.push("(int64_t)(uintptr_t)__sr")
+    cir_ops(&mut cc, &inst.strs, &mut ops)
+    dests = sc_split(&inst.s2, 44)
+    call = cir_call_expr(&mut cc, &inst.s1, &ops)
+    line = "  { int64_t __sr[" + dests.len().to_str() + "]; " + call + ";"
+    i = 0
+    while i < dests.len()
+        d = dests.get(i)
+        line = line + " " + d.dup() + " = __sr[" + i.to_str() + "];"
+        i = i + 1
+    cc_line(&mut cc, &(line + " }\n"))
+
+# `SretStore`: the slots of the returned struct go through the hidden `sret` parameter.
+fn cir_sret_store(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    ops = List.new[String]()
+    cir_ops(&mut cc, &inst.strs, &mut ops)
+    i = 0
+    while i < ops.len()
+        op = ops.get(i)
+        cc_line(&mut cc, &("  ((int64_t *)(uintptr_t)sret)[" + i.to_str() + "] = " + op.dup() + ";\n"))
+        i = i + 1
+    0
 
 fn cir_anybox(cc: &mut Cc, dest: &String, inst: &Inst) -> Int ! alloc
     vt = "(int64_t)(uintptr_t)" + inst.s1
@@ -936,6 +968,12 @@ fn cir_collect(cc: &mut Cc, insts: &List[Inst]) -> Int ! alloc
         elsif k == II_CALL()
             if inst.n1 == 1
                 _i = cir_add_local(&mut cc, &inst.dest)
+        elsif k == II_CSRET
+            ds = sc_split(&inst.s2, 44)
+            q = 0
+            while q < ds.len()
+                cir_add_local(&mut cc, &ds.get(q))
+                q = q + 1
         else
             _j = cir_add_local(&mut cc, &inst.dest)
         idx = idx + 1
@@ -967,28 +1005,66 @@ fn cir_decl_locals(cc: &mut Cc, params: &List[String], acc: String) -> String ! 
         idx = idx + 1
     out
 
-# An IR function `[name, dim_params, insts, regions]` as C; params come from the AST fn.
-fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool) -> String ! alloc
-    header = emit_c_fn_header(f, linkable, allow_main)
+# An IR function `[name, dim_params, insts, regions]` as C; params come from the AST fn. The body
+# is scalarised first (`scalarize.sal`), so a struct parameter arrives as its slots and a struct
+# result leaves through `sret`.
+fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, sc: &mut Scalarize) -> String ! alloc
+    pnames = sc.flat_params(f)
+    header = cir_fn_header(f, &pnames, linkable, allow_main)
     if header.len() == 0
         ""
     else
-        pnames = tparam_names_list(&f.params)
         is_main = select_main(f, allow_main)
         cc = cc_new(pool, user, is_main)
         cir_seed_params(&mut cc, &pnames)
         rp = cir_region_places(&irf.regions)
         cc.places = rp
         cir_dim_params(&mut cc, f, &irf.dps)
-        cir_collect(&mut cc, &irf.insts)
+        orig = tparam_names_list(&f.params)
+        insts = sc.run(&f.name, &orig, &irf.insts)
+        cir_collect(&mut cc, &insts)
         cir_collect_lits(&mut cc, &irf.lits)
         cir_literals(&mut cc, &irf.lits, 0, irf.lits.len())
-        cir_insts(&mut cc, &irf.insts, 0, irf.insts.len())
+        cir_insts(&mut cc, &insts, 0, insts.len())
         acc = cir_decl_locals(&mut cc, &pnames, header)
         nlines = cc.lines.len()
         acc = append_stmt_strings_list(acc, &cc.lines, 0, nlines)
         cir_commit_lits(&mut cc, pool)
         acc + "  return 0;\n}\n\n"
+
+# The C header of `f` with the flattened parameters `pnames` (`main` keeps its own).
+fn cir_fn_header(f: &TFn, pnames: &List[String], linkable: Int, allow_main: Int) -> String ! alloc
+    if f.name.eq("main") == 1
+        emit_c_fn_header(f, linkable, allow_main)
+    else
+        ps = cir_tparams(pnames)
+        emit_c_fn_header_body(&f.name, &ps, linkable)
+
+fn cir_tparams(names: &List[String]) -> List[TParam] ! alloc
+    out = List.new[TParam]()
+    i = 0
+    while i < names.len()
+        out.push(TParam(names.get(i).clone(), "".dup(), 0))
+        i = i + 1
+    out
+
+# An `any` thunk (`<T>__<m>__any`, `any_glue_fns` in src/ir.rs) as a static C function: the
+# vtable hands it the struct in its box, and it calls `T__m` with the struct's slots.
+fn cir_thunk(irf: &IrFn, user: &List[String], pool: &mut LitPool, sc: &mut Scalarize) -> String ! alloc
+    first = irf.insts.get(0)
+    params = first.strs.clone()
+    cc = cc_new(pool, user, 0)
+    cir_seed_params(&mut cc, &params)
+    insts = sc.run(&irf.name, &params, &irf.insts)
+    cir_collect(&mut cc, &insts)
+    cir_insts(&mut cc, &insts, 0, insts.len())
+    ps = cir_tparams(&params)
+    header = emit_c_fn_header_body(&irf.name, &ps, 0)
+    acc = cir_decl_locals(&mut cc, &params, header)
+    nlines = cc.lines.len()
+    acc = append_stmt_strings_list(acc, &cc.lines, 0, nlines)
+    cir_commit_lits(&mut cc, pool)
+    acc + "  return 0;\n}\n\n"
 
 # A glue function (`drop.<Struct>`, `drop.elem.<Struct>`) as C: one `v` parameter, symbol
 # `drop.<...>` set by an asm label (the name is not a C identifier).

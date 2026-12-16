@@ -844,7 +844,7 @@ fn is_copy_type(ty: &Type) -> bool {
     }
 }
 
-fn is_copy_type_ext(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
+pub(crate) fn is_copy_type_ext(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     is_copy_type_ext_rec(ty, structs, &mut HashSet::new())
 }
 

@@ -2210,8 +2210,10 @@ fn dr_field_root(e: &Expr) -> String ! alloc
         XIdent(name) => name.dup()
         _ => ""
 
+# A Copy scalar handed out aliases nothing on the heap: it does not escape (`!expr_is_copy_scalar`
+# in `arg` of src/drops.rs).
 fn dr_arg_ident(c: &mut DC, n: &String, mov: Int) -> Int ! alloc
-    if mov != 1
+    if mov != 1 && nm_get(&c.cvals, n) == 0
         dr_arg_escape(c, n, mov)
     else
         0
@@ -2598,12 +2600,20 @@ fn dr_propagate_once(c: &mut DC, i: Int, n: Int, changed: Int) -> Int ! alloc
         else
             dr_propagate_once(c, i + 1, n, changed)
 
-# Whether some name of the comma-terminated list `s` escapes.
+# `check_borrows` publishes a move of the local `name` somewhere in the fn (always, when it
+# published nothing): only such a payload leaves the box (`propagate_payload_escapes`).
+fn dr_published_moved(c: &DC, name: &String) -> Int ! alloc
+    if dr_cell(c, 12) == 0 || nm_get(&c.pubm, &(name + "@*")) != 0
+        1
+    else
+        0
+
+# Whether some name of the comma-terminated list `s` escapes and is published as moved.
 fn dr_any_escaped(c: &DC, s: &String, from: Int, i: Int) -> Int ! alloc
     if i >= str_len(s)
         0
     elsif str_char(s, i) == 44
-        if dr_escapes(c, &str_slice(s, from, i)) == 1
+        if dr_escapes(c, &str_slice(s, from, i)) == 1 && dr_published_moved(c, &s.slice(from, i)) == 1
             1
         else
             dr_any_escaped(c, s, i + 1, i + 1)
@@ -3716,7 +3726,8 @@ fn dx_struct_copy(c: &DC, e: &Expr) -> Int ! alloc
         _ => 0
 
 # `x.clone()` of a describable struct: the descriptor handle of the fresh box, 0 otherwise.
-# The pass has no types: it knows the struct of a parameter and of an element of a struct list.
+# The pass has no types: it knows the struct of a parameter, of a local or a field whose struct
+# it follows (`dr_value_struct`), and of an element of a struct list.
 fn dx_clone_desc(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
     if name.eq("struct_clone") == 0
         0
@@ -3724,13 +3735,46 @@ fn dx_clone_desc(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
         0
     else
         match args.get(0)
-            XIdent(p) => dx_param_desc(c, &p, 0, c.ps.len())
+            XIdent(p) => dx_ident_desc(c, &p)
+            XField(base, fld) => dx_struct_desc(c, &dr_value_struct(c, &args.get(0)))
             XCall(n2, a2, t2, x2) =>
-                if n2.eq("list_get") == 1
+                if n2.eq("list_get") == 1 && dx_list_elem_copy(c, &a2) == 0
                     dx_struct_copy_call(c, &n2, &a2)
                 else
                     0
             _ => 0
+
+# `xs.get(i)` of a list of `Copy` structs in slots (`cagg:`): its clone has no box.
+fn dx_list_elem_copy(c: &DC, args: &List[Expr]) -> Int ! alloc
+    if args.len() == 0
+        0
+    else
+        first = args.get(0)
+        if dx_is_ident(&first) == 0
+            0
+        else
+            s = nm_get(&c.lists, &dx_ident(&first))
+            if s == 0
+                0
+            else
+                map_get_str(c.variants, &("cagg:" + str_from_int(s)))
+
+fn dx_ident_desc(c: &DC, name: &String) -> Int ! alloc
+    pty = ty_deref(&dr_param_ty(&c.ps, name, 0, c.ps.len()))
+    if pty.len() > 0
+        dx_struct_desc(c, &pty)
+    else
+        dx_struct_desc(c, &dr_struct_named(c, name))
+
+# The descriptor handle of the struct `sn` (0 for none, for no struct, or for a `Copy` struct in
+# slots, whose copy has no box: `cagg:`).
+fn dx_struct_desc(c: &DC, sn: &String) -> Int ! alloc
+    if sn.len() == 0
+        0
+    elsif map_get_str(c.variants, &("cagg:" + sn)) != 0
+        0
+    else
+        map_get_str(c.variants, &("desc:" + sn))
 
 fn dx_param_desc(c: &DC, name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -5803,6 +5847,7 @@ fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
         place = str_from_int(vec_get(pubv, i))
         if place.index_of(".") < 0
             nm_put(&mut c.pubm, &(place + "@" + vec_get(pubv, i + 1).to_str()), 1)
+            nm_put(&mut c.pubm, &(place + "@*"), 1)
         i = i + 2
     0
 

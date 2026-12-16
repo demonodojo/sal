@@ -215,12 +215,28 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
         cell = local_cell_operand(cx, operand)
         if cell != 0
             return cell
+    if str_eq(op, "ref") + str_eq(op, "refmut") > 0
+        # `&*r` / `&mut *r` of a `Copy` struct is the same pointer, not a copy (below).
+        match operand
+            XUnary(op2, r) =>
+                if op2.eq("deref") == 1 && copy_value_struct_t(&cx.env.structs, &ty_deref(&texpr_type(&cx.env, &r))) == 1
+                    return lower_expr(cx, &r)
+                0
+            _ => 0
     inner = lower_expr(cx, operand)
+    copy_ty = ty_deref(&texpr_type(&cx.env, operand))
     if op.eq("deref") == 1 && is_local_cell_ref(cx, operand) == 1
         d = fresh(cx)
         argv = vec_new()
         vec_push(argv, inner)
         ir_push(cx, ir_call(d, "sal_cell_get".to_int(), argv, 1))
+        d
+    elsif op.eq("deref") == 1 && copy_value_struct_t(&cx.env.structs, &copy_ty) == 1
+        # `*r` of a `Copy` struct copies it (SPEC «Memoria»): its fields read into a new value,
+        # which lives in slots. The referent's block stays its owner's.
+        fields = copy_struct_fields(cx, inner, &copy_ty)
+        d = fresh(cx)
+        ir_push(cx, ir_agg(d, str_own(&copy_ty), fields))
         d
     elsif str_eq(op, "ref") + str_eq(op, "refmut") + str_eq(op, "deref") > 0
         inner
@@ -1109,6 +1125,11 @@ fn lower_struct_clone(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) ->
         # A struct with a `List`/`Dict` field has no descriptor: its glue copies it.
         _b = vec_push(argv, vec_get(arg_names, 0))
         _p = ir_push(cx, ir_call(d, str_own(&("clone." + tname)), argv, 1))
+    elsif copy_value_struct_t(&cx.env.structs, &tname) == 1
+        # The copy of a `Copy` struct is its fields read into a new value, with no box of its own
+        # (SPEC «Memoria»): it lives in slots like any other struct value.
+        fields = copy_struct_fields(cx, vec_get(arg_names, 0), &tname)
+        ir_push(cx, ir_agg(d, str_own(&tname), fields))
     else
         desc = desc_struct_or_i(&cx.env.structs, &cx.enums, &tname)
         ds = fresh(cx)
@@ -1484,10 +1505,11 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
     if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0
         ft
-    elsif dx_is_ident(a) + pft_struct_ctor(cx, a) + pft_taken(a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
+    elsif dx_is_ident(a) + pft_struct_ctor(cx, a) + pft_taken(a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0 && copy_value_struct_t(&cx.env.structs, &trim_spaces(texpr_type(&cx.env, a))) == 0
         # Besides a local, a constructor of a struct (a new box, `Err(P(..))`) or a payload taken
         # out of another enum (`enum_take`), only a value of a struct that holds a `Drop` fills
-        # it, whose box must run it (subplan 20).
+        # it, whose box must run it (subplan 20), or a `Copy` struct in slots, which reaches the
+        # payload as a new box of its fields.
         ft
     else
         at0 = trim_spaces(texpr_type(&cx.env, a))
@@ -4565,6 +4587,55 @@ fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
             i = i + 1
         ok
 
+# The fields of the struct value `src` of `tname`, one `Extract` each (`extract_fields`).
+fn copy_struct_fields(cx: &mut Cx, src: Int, tname: &String) -> Int ! alloc
+    fields = vec_new()
+    nf = cx.env.structs.get(tt_struct_find(&cx.env.structs, tname)).fields.len()
+    k = 0
+    while k < nf
+        f = fresh(cx)
+        ir_push(cx, ir_extract(f, src, str_own(tname), k))
+        vec_push(fields, f)
+        k = k + 1
+    fields
+
+# A `Copy` struct kept in slots (`copy_value_struct` in src/ir.rs): scalarised as itself (two or
+# more fields) and `Copy` (SPEC «Memoria»: no `Drop`, every field `Copy`).
+fn copy_value_struct_t(all: &List[TStruct], name: &String) -> Int ! alloc
+    si = tt_struct_find(all, name)
+    if si < 0
+        0
+    elsif all.get(si).fields.len() < 2 || any_agg_struct(all, name, 0) == 0
+        0
+    else
+        ty_is_copy_t(all, name, 0)
+
+# `ty` is `Copy` (`is_copy_type_ext` in src/ownership.rs): a scalar, a shared reference, or a
+# struct without `Drop` whose fields all are.
+fn ty_is_copy_t(all: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
+    t = ts_trim(ty)
+    if depth > 16 || t.len() == 0
+        0
+    elsif t.char(0) == 38
+        1 - ty_is_mut_ref(&t)
+    elsif t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("Unit") == 1 || t.eq("Symbol") == 1
+        1
+    else
+        si = tt_struct_find(all, &t)
+        if si < 0
+            0
+        else
+            sd = all.get(si)
+            if tt_struct_has_drop(&sd) == 1
+                0
+            else
+                ok = 1
+                k = 0
+                while k < sd.fields.len() && ok == 1
+                    ok = ty_is_copy_t(all, &sd.fields.get(k).ty, depth + 1)
+                    k = k + 1
+                ok
+
 # Per-type glue (`struct_glue_fns` in src/ir.rs): one `drop.<Struct>` per non-generic struct of
 # this module with a `String` or `List` field, after the user fns, in name order. It releases those fields
 # in declaration order. The text is the bootstrap's, so the two IRs stay identical.
@@ -5436,6 +5507,9 @@ fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TSt
         0
     else
         map_put(m, str_own(&("sname:" + sd.name)), 1)
+        if copy_value_struct_t(sts, &sd.name) == 1
+            # `cagg:<S>`: a `Copy` struct in slots, whose `x.clone()` has no box to release.
+            map_put(m, str_own(&("cagg:" + sd.name)), 1)
         # `sdesc:<S>`: the descriptor and name of a struct that owns a `String` or an enum
         # (`8:<desc>|<S>`, as `vfd:`), for a generic payload that holds one.
         d = desc_struct_text(sts, enums, &sd.name, 0)

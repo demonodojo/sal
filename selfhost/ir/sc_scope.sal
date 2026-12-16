@@ -1,0 +1,32 @@
+# The scalarised view of one body (`Scope` in src/scalarize.rs). `vals` maps an IR name to the
+# struct it holds and its slots (`S:a,b`, see `sc_val`); `boxed` maps it to the heap form made for
+# it; `pinned` maps a local to the carrier box it lives in while a nested body borrows it `&mut`
+# (`S|box`). A missing entry, or one set to "", is absent.
+import "../ast/thash.sal"
+
+struct ScScope
+    vals: HT
+    boxed: HT
+    pinned: HT
+
+static ScScope.new() -> ScScope ! alloc
+    ScScope(HT.new(16), HT.new(8), HT.new(8))
+
+# `name` holds a scalarised value.
+method ScScope.has_val(&self, name: &String) -> Int ! alloc
+    v = self.vals.get(name)
+    v.len() > 0
+
+# `name` has a heap form made for it.
+method ScScope.has_box(&self, name: &String) -> Int ! alloc
+    b = self.boxed.get(name)
+    b.len() > 0
+
+# A copy whose tables the original does not see (a branch scope).
+method ScScope.copy(&self) -> ScScope ! alloc
+    ScScope(sc_ht_copy(&self.vals), sc_ht_copy(&self.boxed), sc_ht_copy(&self.pinned))
+
+fn sc_ht_copy(t: &HT) -> HT ! alloc
+    fill = List.new[Int]()
+    fill.push(t.fill.get(0))
+    HT(t.keys.clone(), t.vals.clone(), fill)

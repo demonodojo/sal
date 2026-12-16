@@ -1,0 +1,18 @@
+# exit: 48
+# `c.x = v` on a struct local builds a new value from the old one's fields and the old block goes
+# (SPEC «Memoria»): ten writes in a loop leave one block, released at the end of scope.
+# `c.x` ends at 1 + (0 + 1 + … + 9) = 46, plus `c.y` = 2.
+struct Punto
+    x: Int
+    y: Int
+
+fn sum(n: Int) -> Int ! alloc
+    c = Punto(1, 2)
+    i = 0
+    while i < n
+        c.x = c.x + i
+        i = i + 1
+    c.x + c.y
+
+fn main() -> Int ! alloc
+    sum(10)
