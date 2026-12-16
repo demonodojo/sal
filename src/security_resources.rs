@@ -30,6 +30,27 @@ impl<'a> ResourceGuard<'a> {
         }
         Ok(file)
     }
+    /// Create a new regular file, exclusively; never truncate an existing
+    /// inode or follow a link. Existing-file mutation needs a stronger model.
+    pub fn create_file(&self, path: &str) -> io::Result<File> {
+        let request = ScopedCapability::path(Capability::FsWrite, path)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.authorize(request)?;
+        if path.ends_with('/') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected file"));
+        }
+        create_no_links(path)
+    }
+
+    /// Bind exactly the authorized literal IP and port, without DNS.
+    pub fn listen(&self, address: std::net::SocketAddr) -> io::Result<std::net::TcpListener> {
+        let request = ScopedCapability::endpoint(Capability::NetListen, &address.ip().to_string(), address.port())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.authorize(request)?;
+        reject_ipv6_scope(address)?;
+        std::net::TcpListener::bind(address)
+    }
+
     pub fn read_env(&self, name: &str) -> io::Result<Option<std::ffi::OsString>> {
         let request = ScopedCapability::environment(Capability::EnvRead, name)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -41,11 +62,30 @@ impl<'a> ResourceGuard<'a> {
         let request = ScopedCapability::endpoint(Capability::NetConnect, &address.ip().to_string(), address.port())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         self.authorize(request)?;
+        reject_ipv6_scope(address)?;
         std::net::TcpStream::connect(address)
     }
 }
+fn reject_ipv6_scope(address: std::net::SocketAddr) -> io::Result<()> {
+    if let std::net::SocketAddr::V6(v6) = address {
+        if v6.scope_id() != 0 || v6.flowinfo() != 0 || v6.ip().to_ipv4_mapped().is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "scoped or IPv4-mapped IPv6 addresses are not supported"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn open_no_links(path: &str) -> io::Result<File> {
+    open_linux(path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, 0)
+}
+#[cfg(target_os = "linux")]
+fn create_no_links(path: &str) -> io::Result<File> {
+    open_linux(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOCTTY, 0o600)
+}
+#[cfg(target_os = "linux")]
+fn open_linux(path: &str, flags: i32, mode: u64) -> io::Result<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // openat2 uses a stable Linux UAPI structure. Do not fall back to open().
     #[repr(C)]
@@ -54,8 +94,8 @@ fn open_no_links(path: &str) -> io::Result<File> {
     let relative = std::ffi::CString::new(path.trim_start_matches('/'))
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "embedded NUL"))?;
     let how = OpenHow {
-        flags: (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY) as u64,
-        mode: 0,
+        flags: (flags | libc::O_CLOEXEC) as u64,
+        mode,
         // RESOLVE_NO_XDEV | NO_MAGICLINKS | NO_SYMLINKS | BENEATH
         resolve: 0x01 | 0x02 | 0x04 | 0x08,
     };
@@ -69,6 +109,11 @@ fn open_no_links(_: &str) -> io::Result<File> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "safe path mediation unavailable"))
 }
 
+#[cfg(not(target_os = "linux"))]
+fn create_no_links(_: &str) -> io::Result<File> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "safe path mediation unavailable"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,8 +122,28 @@ mod tests {
         let grants = ScopedSet::default();
         let guard = ResourceGuard::new(&grants);
         assert_eq!(guard.open_read("/etc/passwd").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(guard.create_file("/tmp/sal-denied").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(guard.listen("127.0.0.1:12345".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.read_env("PATH").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.connect("127.0.0.1:9".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    #[test]
+    fn rejects_mapped_and_scoped_ipv6() {
+        assert!(reject_ipv6_scope("[::ffff:127.0.0.1]:80".parse().unwrap()).is_err());
+        let addr = std::net::SocketAddrV6::new("fe80::1".parse().unwrap(), 80, 0, 1);
+        assert!(reject_ipv6_scope(addr.into()).is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn existing_files_cannot_be_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing");
+        std::fs::write(&path, "unchanged").unwrap();
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsWrite,
+            &format!("{}/", dir.path().display())).unwrap());
+        assert!(ResourceGuard::new(&grants).create_file(path.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
     }
     #[cfg(target_os = "linux")]
     #[test]
