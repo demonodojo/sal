@@ -45,7 +45,11 @@ fn host_name(host: &str) -> Result<String, String> {
         return Err("expected literal IP or ASCII DNS hostname".into());
     }
     // Disallow ambiguous numeric host spellings interpreted differently by resolvers.
-    if name.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    if name.split('.').all(|label| {
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label.strip_prefix("0x").is_some_and(|hex|
+                !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) {
         return Err("ambiguous numeric hostname".into());
     }
     Ok(name)
@@ -174,6 +178,8 @@ mod tests {
         assert!(!ScopedCapability::endpoint(NetConnect, "sub.example.com", 443).unwrap().is_subset_of(&grant));
         assert!(ScopedCapability::endpoint(NetConnect, "*.example.com", 443).is_err());
         assert!(ScopedCapability::endpoint(NetConnect, "127.1", 443).is_err());
+        assert!(ScopedCapability::endpoint(NetConnect, "0x7f000001", 443).is_err());
+        assert!(ScopedCapability::endpoint(NetConnect, "0x7f.0.0.1", 443).is_err());
     }
 
     #[test]
