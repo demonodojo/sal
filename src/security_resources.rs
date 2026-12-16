@@ -35,7 +35,7 @@ impl<'a> ResourceGuard<'a> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected file"));
         }
         let file = open_no_links(path)?;
-        if !file.metadata()?.is_file() {
+        if !safe_regular_file(&file)? {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a regular file"));
         }
         Ok(file)
@@ -76,6 +76,17 @@ impl<'a> ResourceGuard<'a> {
         std::net::TcpStream::connect(address)
     }
 }
+#[cfg(target_os = "linux")]
+fn safe_regular_file(file: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    // Refuse existing multiply-linked inodes: a pathname grant must not
+    // authorize reading through an obvious hard-link alias.
+    Ok(meta.is_file() && meta.nlink() == 1)
+}
+#[cfg(not(target_os = "linux"))]
+fn safe_regular_file(_: &File) -> io::Result<bool> { Ok(false) }
+
 fn reject_ipv6_scope(address: std::net::SocketAddr) -> io::Result<()> {
     if let std::net::SocketAddr::V6(v6) = address {
         if v6.scope_id() != 0 || v6.flowinfo() != 0 || v6.ip().to_ipv4_mapped().is_some() {
@@ -169,6 +180,18 @@ mod tests {
             &format!("{}/", dir.path().display())).unwrap());
         assert!(ResourceGuard::new(&grants).create_file(path.to_str().unwrap()).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_existing_hard_link_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let alias = dir.path().join("alias");
+        std::fs::write(&original, "private").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsRead, alias.to_str().unwrap()).unwrap());
+        assert!(ResourceGuard::new(&grants).open_read(alias.to_str().unwrap()).is_err());
     }
     #[cfg(target_os = "linux")]
     #[test]
