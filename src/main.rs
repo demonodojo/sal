@@ -145,6 +145,12 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum CapabilityCommands {
+    /// Generate a candidate lock from the restricted compiler graph.
+    SnapshotRestricted {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Audit the actual transformed compiler graph without emitting code.
     AuditTransformed {
         file: PathBuf,
@@ -213,6 +219,17 @@ fn main() {
     };
     match cli.command {
         Commands::Capabilities { command } => {
+            if let CapabilityCommands::SnapshotRestricted { file, policy } = &command {
+                let source = std::fs::read_to_string(policy).unwrap_or_else(|e| {
+                    eprintln!("{}: {e}", policy.display());
+                    std::process::exit(1);
+                });
+                match sal_compiler::modules::restricted_graph_snapshot(file, &root, &source) {
+                    Ok(lock) => println!("{}", serde_json::to_string_pretty(&lock).expect("json")),
+                    Err(diags) => { print_diags(&diags, "human"); std::process::exit(1); }
+                }
+                return;
+            }
             if let CapabilityCommands::AuditTransformed { file, policy } = &command {
                 eprintln!("experimental transformed graph audit; not a compiler security guarantee");
                 let source = std::fs::read_to_string(policy).unwrap_or_else(|e| {
@@ -228,7 +245,7 @@ fn main() {
             }
             eprintln!("experimental source audit only; not a compiler security guarantee");
             let (file, policy, json, snapshot, lock) = match command {
-                CapabilityCommands::AuditTransformed { .. } => unreachable!("handled above"),
+                CapabilityCommands::AuditTransformed { .. } | CapabilityCommands::SnapshotRestricted { .. } => unreachable!("handled above"),
                 CapabilityCommands::Audit { file, policy } => (file, Some(policy), false, false, None),
                 CapabilityCommands::List { file, json } => (file, None, json, false, None),
                 CapabilityCommands::Snapshot { file, policy } => (file, Some(policy), false, true, None),
