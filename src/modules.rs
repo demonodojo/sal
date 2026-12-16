@@ -134,6 +134,34 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
 pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
     -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
 {
+    resolve_graph_impl(root, project_root, None)
+}
+
+/// Experimental audit of the actual compiler graph, using the same source
+/// bytes for declarations, hashes and transformations. Does not emit code.
+pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
+    -> Result<(), Vec<Diagnostic>>
+{
+    let mut audit = SecurityGraphInput::default();
+    let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
+    let fail = |message: String| Diagnostic::new(ErrorCode::EEffect, message, Default::default());
+    crate::security_graph::verify_scoped_imports(&audit.modules)
+        .map_err(|errors| errors.into_iter().map(fail).collect::<Vec<_>>())?;
+    crate::security_policy::check_policy(policy, root, project_root, &audit.modules)
+        .map_err(|message| vec![fail(message)])?;
+    let declarations = audit.modules.into_iter()
+        .map(|(key, module)| (PathBuf::from(key), module.declared)).collect();
+    crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)
+}
+
+#[derive(Default)]
+struct SecurityGraphInput {
+    modules: std::collections::BTreeMap<String, crate::security_graph::ScopedSecurityModule>,
+}
+
+fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut SecurityGraphInput>)
+    -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
+{
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut order: Vec<LoadedModule> = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -145,6 +173,7 @@ pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
         &mut visited,
         &mut stack,
         None,
+        audit,
     )?;
     let mut graph = ModuleGraph {
         root: root.clone(),
@@ -378,6 +407,7 @@ fn load_module_recursive(
     visited: &mut HashSet<PathBuf>,
     stack: &mut Vec<PathBuf>,
     cycle_span: Option<Span>,
+    mut audit: Option<&mut SecurityGraphInput>,
 ) -> Result<(), Vec<Diagnostic>> {
     let key = path_key(path);
     if stack.iter().any(|p| path_key(p) == key) {
@@ -398,6 +428,20 @@ fn load_module_recursive(
             Default::default(),
         )]
     })?;
+    let (src, requirements) = if audit.is_some() {
+        let (requirements, body) = crate::security_requirements::audit_source(&src)
+            .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
+        let original = parse(&body).map_err(|d| vec![d])?;
+        let missing = crate::security_scan::source_capabilities(&original)
+            .difference(requirements.capabilities());
+        if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
+            return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: undeclared source operations: {}", path.display(),
+                    missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ")),
+                Default::default())]);
+        }
+        (body, Some(requirements))
+    } else { (src, None) };
     let src = crate::reflect::with_reflect(&src).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&src)).map_err(|d| vec![d])?;
     crate::interp::expand_interpolation(&mut program);
@@ -409,6 +453,7 @@ fn load_module_recursive(
     let has_methods = crate::methods::has_methods(&program);
     crate::methods::desugar_method_defs(&mut program)?;
 
+    let mut security_imports = Vec::new();
     for item in &program.items {
         let Item::Import(imp) = item else {
             continue;
@@ -422,6 +467,11 @@ fn load_module_recursive(
                 imp.span,
             )]);
         };
+        if audit.is_some() {
+            let dep_key = path_key(&dep_path);
+            security_imports.push(dep_key.to_str().ok_or_else(|| vec![Diagnostic::new(
+                ErrorCode::EEffect, "non-UTF-8 import identity", imp.span)])?.to_owned());
+        }
         load_module_recursive(
             &dep_path,
             project_root,
@@ -429,9 +479,17 @@ fn load_module_recursive(
             visited,
             stack,
             Some(imp.span),
+            audit.as_deref_mut(),
         )?;
     }
 
+    if let (Some(audit), Some(requirements)) = (audit, requirements) {
+        let name = key.to_str().ok_or_else(|| vec![Diagnostic::new(
+            ErrorCode::EEffect, "non-UTF-8 module identity", Default::default())])?.to_owned();
+        audit.modules.insert(name, crate::security_graph::ScopedSecurityModule {
+            declared: requirements.scoped, imports: security_imports,
+        });
+    }
     stack.pop();
     visited.insert(key);
     order.push(LoadedModule {
