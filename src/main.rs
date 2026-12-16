@@ -25,6 +25,12 @@ struct Cli {
     /// Build and link with ASan + UBSan (leaks, double free, use-after-free).
     #[arg(long, global = true)]
     sanitize: bool,
+    /// Owner-controlled policy for experimental restricted compilation.
+    #[arg(long, global = true, requires = "security_lock")]
+    security_policy: Option<PathBuf>,
+    /// Reviewed security lock; required together with --security-policy.
+    #[arg(long, global = true, requires = "security_policy")]
+    security_lock: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -186,6 +192,25 @@ fn main() {
     }
     let toolchain = Toolchain::new(cli.target.unwrap_or_else(Target::host));
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let security = match (&cli.security_policy, &cli.security_lock) {
+        (Some(policy), Some(lock)) => {
+            if !matches!(&cli.command, Commands::Check { .. } | Commands::Build { .. } | Commands::Run { .. }) {
+                eprintln!("restricted compilation supports check, build and run only");
+                std::process::exit(1);
+            }
+            let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or_else(|e| {
+                eprintln!("{}: {e}", p.display()); std::process::exit(1);
+            });
+            let policy = read(policy);
+            let lock = sal_compiler::security_lock::SecurityLock::parse(&read(lock)).unwrap_or_else(|e| {
+                eprintln!("{e}"); std::process::exit(1);
+            });
+            eprintln!("experimental restricted compilation; not a runtime sandbox");
+            Some((policy, lock))
+        }
+        (None, None) => None,
+        _ => { eprintln!("both security policy and reviewed lock are required"); std::process::exit(1); }
+    };
     match cli.command {
         Commands::Capabilities { command } => {
             if let CapabilityCommands::AuditTransformed { file, policy } = &command {
@@ -260,7 +285,7 @@ fn main() {
             device,
             error_format,
         } => {
-            if let Err(diags) = compile_file(&file, &configured_opts(&root, false, false, &device, true, &toolchain, None)).map(|_| ()) {
+            if let Err(diags) = compile_with_security(&file, &configured_opts(&root, false, false, &device, true, &toolchain, None), security.as_ref()).map(|_| ()) {
                 print_diags(&diags, &error_format);
                 std::process::exit(1);
             }
@@ -272,7 +297,7 @@ fn main() {
             device,
             instrument_out: _,
             error_format,
-        } => match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone()) {
+        } => match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone(), security.as_ref()) {
             Ok(path) => println!("{}", path.display()),
             Err(diags) => {
                 print_diags(&diags, &error_format);
@@ -292,7 +317,7 @@ fn main() {
                 eprintln!("sal run: el destino no se puede ejecutar en este sistema; usa sal build");
                 std::process::exit(1);
             }
-            let bin = match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone()) {
+            let bin = match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone(), security.as_ref()) {
                 Ok(p) => p,
                 Err(diags) => {
                     print_diags(&diags, &error_format);
@@ -747,8 +772,19 @@ fn configured_opts(root: &PathBuf, release: bool, instrument: bool, device: &str
 }
 
 fn build_configured(file: &PathBuf, root: &PathBuf, release: bool, instrument: bool,
-    device: &str, toolchain: &Toolchain, output: Option<PathBuf>) -> Result<PathBuf, Vec<Diagnostic>> {
-    compile_file(file, &configured_opts(root, release, instrument, device, false, toolchain, output))?
+    device: &str, toolchain: &Toolchain, output: Option<PathBuf>,
+    security: Option<&(String, sal_compiler::security_lock::SecurityLock)>) -> Result<PathBuf, Vec<Diagnostic>> {
+    compile_with_security(file, &configured_opts(root, release, instrument, device, false, toolchain, output), security)?
         .binary.ok_or_else(|| vec![Diagnostic::new(sal_compiler::diag::ErrorCode::EInternal,
             "no binary produced", Default::default())])
+}
+
+fn compile_with_security(file: &std::path::Path, opts: &CompileOptions,
+    security: Option<&(String, sal_compiler::security_lock::SecurityLock)>)
+    -> Result<sal_compiler::compile::CompileArtifacts, Vec<Diagnostic>>
+{
+    match security {
+        Some((policy, lock)) => sal_compiler::compile::compile_restricted_file(file, opts, policy, lock),
+        None => compile_file(file, opts),
+    }
 }
