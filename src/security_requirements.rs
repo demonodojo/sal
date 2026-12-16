@@ -30,7 +30,7 @@ pub fn parse_requirements(source: &str) -> Result<(Requirements, usize), Diagnos
     parse_requirement_tokens(&tokens)
 }
 
-fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requirements, usize), Diagnostic> {
+pub(crate) fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requirements, usize), Diagnostic> {
     let mut i = 0;
     let mut result = Requirements::default();
     let mut seen = CapabilitySet::empty();
@@ -195,4 +195,14 @@ pub fn parse_policy_scope(text: &str) -> Result<ScopedCapability, String> {
     }
     let cap = requirements.scoped.iter().next().cloned().ok_or_else(|| "missing descriptor".to_owned())?;
     Ok(cap)
+}
+
+/// Parse the declaration separately but preserve its exact source prefix for
+/// tools that cannot yet represent it in their AST (including selfhost).
+pub fn split_for_formatting(source: &str) -> Result<Option<(&str, &str)>, Diagnostic> {
+    let tokens = lex(source)?;
+    let (requirements, end) = parse_requirement_tokens(&tokens)?;
+    if requirements.entries.is_empty() { return Ok(None); }
+    let stop = tokens[end].span.start as usize;
+    Ok(Some(source.split_at(stop)))
 }
