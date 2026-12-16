@@ -149,7 +149,7 @@ mod tests {
         assert!(r.has_restricted);
         assert!(r.capabilities().is_subset(CapabilitySet::empty()));
         assert!(r.scoped.covers(&ScopedCapability::path(Capability::FsRead, "/tmp/a").unwrap()));
-        assert!(audit_source(source).is_err());
+        assert!(audit_source(source).is_ok());
     }
     #[test]
     fn malformed_or_unknown_rejected() {
@@ -166,11 +166,6 @@ mod tests {
 pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagnostic> {
     let tokens = lex(source)?;
     let (requirements, end) = parse_requirement_tokens(&tokens)?;
-    if requirements.has_restricted {
-        return Err(Diagnostic::new(ErrorCode::EParse,
-            "restricted capabilities are parsed but not supported by the coarse audit yet",
-            requirements.entries[0].1));
-    }
     if requirements.entries.is_empty() {
         return Ok((requirements, source.to_owned()));
     }
@@ -184,4 +179,20 @@ pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagn
         }
     }
     Ok((requirements, String::from_utf8(bytes).expect("blanked UTF-8 bytes")))
+}
+
+/// Parse exactly one policy descriptor using the same grammar as source declarations.
+/// Reject layout and comments so a manifest entry cannot smuggle another declaration.
+pub fn parse_policy_scope(text: &str) -> Result<ScopedCapability, String> {
+    if text.contains('\n') || text.contains('\r') || text.contains('#') {
+        return Err("expected one capability descriptor".into());
+    }
+    let source = format!("requires\n    {text}\n");
+    let (requirements, end) = parse_requirements(&source).map_err(|d| d.message)?;
+    let tokens = lex(&source).map_err(|d| d.message)?;
+    if requirements.entries.len() != 1 || !matches!(tokens.get(end).map(|t| &t.kind), Some(TokenKind::Eof)) {
+        return Err("expected exactly one capability descriptor".into());
+    }
+    let cap = requirements.scoped.iter().next().cloned().ok_or_else(|| "missing descriptor".to_owned())?;
+    Ok(cap)
 }
