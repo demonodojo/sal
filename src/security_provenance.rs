@@ -32,6 +32,11 @@ impl Provenance {
         }
     }
 
+    pub(crate) fn invalidate(&mut self, symbol: &str) {
+        self.origins.remove(symbol);
+        self.ambiguous.insert(symbol.to_owned());
+    }
+
     pub(crate) fn derive_observed(&mut self, original: &str, generated: &str) {
         match self.origin(original).cloned() {
             Ok(origin) => self.register_observed(generated, origin),
@@ -75,6 +80,20 @@ impl Provenance {
 mod tests {
     use super::*;
     use crate::capabilities::Capability;
+    #[test]
+    fn mixed_or_ambiguous_origins_never_authorize() {
+        let mut p = Provenance::default();
+        let original = FunctionOrigin { module: "a.sal".into(), original_symbol: "f".into() };
+        p.register_observed("f", original.clone());
+        p.register_observed("f", original.clone());
+        assert!(p.origin("f").is_err());
+        p.derive_observed("f", "copy");
+        assert!(p.origin("copy").is_err());
+        assert!(p.register("copy", original.clone()).is_err());
+        p.register("mixed", original).unwrap();
+        p.invalidate("mixed");
+        assert!(p.origin("mixed").is_err());
+    }
     #[test]
     fn specialization_keeps_defining_module_authority() {
         let mut p = Provenance::default();
