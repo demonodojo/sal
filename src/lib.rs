@@ -9,6 +9,7 @@ pub mod security_intrinsics;
 pub mod security_scan;
 pub mod security_policy;
 pub mod security_lock;
+pub mod security_scopes;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;
