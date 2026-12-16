@@ -1,0 +1,99 @@
+//! Independent, deliberately small post-lowering executable gate.
+//! The AST verifier cannot establish that lowering or fusion introduced no
+//! privileged operations. Until the runtime bridge exists, admit only the
+//! scalar IR subset below. This is not a verifier of final machine code.
+use crate::diag::{Diagnostic, ErrorCode};
+use crate::ir::{IrInst, IrModule};
+use std::collections::BTreeSet;
+
+pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>)
+    -> Result<(), Vec<Diagnostic>>
+{
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
+    if !ir.extern_fns.is_empty() || !ir.any_vtables.is_empty() {
+        errors.push(denied("module", "native declarations or dynamic dispatch"));
+    }
+    for f in &ir.functions {
+        if !seen.insert(f.name.as_str()) || !source_functions.contains(f.name.as_str())
+            || f.name.starts_with("sal_") {
+            errors.push(denied(&f.name, "unknown, duplicate or reserved function identity"));
+        }
+        if !f.regions.is_empty() || !f.host_literals.is_empty() || !f.dim_params.is_empty() {
+            errors.push(denied(&f.name, "tensor or device execution"));
+        }
+        verify_block(&f.name, &f.instructions, source_functions, &mut errors);
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn denied(owner: &str, operation: &str) -> Diagnostic {
+    Diagnostic::new(ErrorCode::EEffect,
+        format!("{owner}: restricted IR denies {operation}"), Default::default())
+}
+
+fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSet<&str>,
+    errors: &mut Vec<Diagnostic>)
+{
+    for instruction in instructions {
+        match instruction {
+            IrInst::ConstInt { .. } | IrInst::ConstFloat { .. } | IrInst::Return { .. } => {}
+            IrInst::Binary { op, .. } if matches!(op.as_str(),
+                "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+                "&&" | "||" | "&" | "|" | "^" | "<<" | ">>") => {}
+            IrInst::Call { func, .. } if source_functions.contains(func.as_str())
+                && !func.starts_with("sal_")
+                && !crate::infer::is_runtime_builtin(func)
+                && crate::security_intrinsics::known_builtin_capabilities(func).is_none() => {}
+            IrInst::Call { func, .. } => errors.push(denied(owner, &format!("call to {func}"))),
+            IrInst::If { then_body, else_body, .. } => {
+                verify_block(owner, then_body, source_functions, errors);
+                verify_block(owner, else_body, source_functions, errors);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                verify_block(owner, cond_insts, source_functions, errors);
+                verify_block(owner, body, source_functions, errors);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { verify_block(owner, &arm.body, source_functions, errors); }
+                verify_block(owner, default_body, source_functions, errors);
+            }
+            // New IR variants must be reviewed before admission.
+            _ => errors.push(denied(owner, "unclassified instruction")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_native_call_hidden_in_nested_control_flow() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let mut errors = Vec::new();
+        let body = vec![IrInst::While {
+            cond_insts: vec![], cond: "c".into(), carried: vec![],
+            body: vec![IrInst::Call { dest: None, func: "sal_read_file".into(), args: vec![] }],
+        }];
+        verify_block("main", &body, &known, &mut errors);
+        assert!(errors.iter().any(|e| e.message.contains("sal_read_file")));
+    }
+    #[test]
+    fn accepts_scalar_and_known_direct_call() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let mut errors = Vec::new();
+        verify_block("main", &[
+            IrInst::ConstInt { dest: "v".into(), value: 42 },
+            IrInst::Call { dest: Some("r".into()), func: "helper".into(), args: vec!["v".into()] },
+            IrInst::Return { value: "r".into() },
+        ], &known, &mut errors);
+        assert!(errors.is_empty());
+    }
+    #[test]
+    fn rejects_reserved_symbol_even_if_present_in_source() {
+        let mut errors = Vec::new();
+        verify_block("main", &[IrInst::Call { dest: None, func: "sal_syscall".into(), args: vec![] }],
+            &BTreeSet::from(["sal_syscall"]), &mut errors);
+        assert!(!errors.is_empty());
+    }
+}
