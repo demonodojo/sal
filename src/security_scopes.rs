@@ -51,6 +51,24 @@ fn host_name(host: &str) -> Result<String, String> {
     Ok(name)
 }
 
+impl std::fmt::Display for ScopedCapability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.capability.name())?;
+        match &self.scope {
+            Scope::All => Ok(()),
+            Scope::Directory(parts) => {
+                let path = if parts.is_empty() { "/".to_owned() } else { format!("/{}/", parts.join("/")) };
+                write!(f, "({})", serde_json::to_string(&path).map_err(|_| std::fmt::Error)?)
+            }
+            Scope::File(parts) | Scope::Executable(parts) => {
+                write!(f, "({})", serde_json::to_string(&format!("/{}", parts.join("/"))).map_err(|_| std::fmt::Error)?)
+            }
+            Scope::Host(host, port) => write!(f, "({}, {})", serde_json::to_string(host).map_err(|_| std::fmt::Error)?, port),
+            Scope::Environment(name) => write!(f, "({})", serde_json::to_string(name).map_err(|_| std::fmt::Error)?),
+        }
+    }
+}
+
 impl ScopedCapability {
     pub fn unrestricted(capability: Capability) -> Self {
         Self { capability, scope: Scope::All }
@@ -107,6 +125,10 @@ impl ScopedSet {
         if self.0.contains(&cap) { return false; }
         self.0.push(cap);
         true
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ScopedCapability> {
+        self.0.iter()
     }
 
     pub fn covers(&self, request: &ScopedCapability) -> bool {
