@@ -451,6 +451,10 @@ fn compile_single_module(
 
     let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
     fuse_module(&mut ir);
+    if security_identity.is_some() && !opts.skip_link {
+        let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
+        crate::security_ir::verify(&ir, &source_functions)?;
+    }
     let ir_text = ir_to_text(&ir);
 
     let (llvm, llvm_writes) = if cache_hit && ll_path.is_file() {
