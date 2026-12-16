@@ -3,35 +3,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use crate::ast::Item;
 use crate::diag::{Diagnostic, ErrorCode};
-use crate::security_graph::{SecurityModule, SecurityViolation, verify_imports};
+use crate::security_graph::{ScopedSecurityModule, verify_scoped_imports};
 
 pub fn audit_imports(root: &Path, project_root: &Path) -> Result<(), Vec<Diagnostic>> {
     audited_graph(root, project_root).map(|_| ())
 }
 
-pub fn audited_graph(root: &Path, project_root: &Path) -> Result<BTreeMap<String, SecurityModule>, Vec<Diagnostic>> {
+pub fn audited_graph(root: &Path, project_root: &Path) -> Result<BTreeMap<String, ScopedSecurityModule>, Vec<Diagnostic>> {
     audited_snapshot(root, project_root).map(|(graph, _)| graph)
 }
 
-pub fn audited_snapshot(root: &Path, project_root: &Path) -> Result<(BTreeMap<String, SecurityModule>, BTreeMap<String, String>), Vec<Diagnostic>> {
+pub fn audited_snapshot(root: &Path, project_root: &Path) -> Result<(BTreeMap<String, ScopedSecurityModule>, BTreeMap<String, String>), Vec<Diagnostic>> {
     let mut modules = BTreeMap::new();
     let mut hashes = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     visit(root, project_root, &mut modules, &mut hashes, &mut visiting)?;
-    verify_imports(&modules).map_err(|violations| violations.into_iter().map(|v| {
-        let message = match v {
-            SecurityViolation::MissingCapabilities { importer, imported, missing } => {
-                let names = missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
-                format!("{importer} imports {imported} without declaring: {names}")
-            }
-            other => format!("{other:?}"),
-        };
+    verify_scoped_imports(&modules).map_err(|errors| errors.into_iter().map(|message| {
         Diagnostic::new(ErrorCode::EEffect, message, Default::default())
     }).collect::<Vec<_>>())?;
     Ok((modules, hashes))
 }
 
-fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, SecurityModule>,
+fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, ScopedSecurityModule>,
     hashes: &mut BTreeMap<String, String>, visiting: &mut BTreeSet<PathBuf>) -> Result<String, Vec<Diagnostic>>
 {
     let fail = |message: String| vec![Diagnostic::new(ErrorCode::EEffect, message, Default::default())];
@@ -65,7 +58,7 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Securi
         }
     }
     visiting.remove(&path);
-    modules.insert(key.clone(), SecurityModule { declared: requirements.capabilities(), imports });
+    modules.insert(key.clone(), ScopedSecurityModule { declared: requirements.scoped, imports });
     Ok(key)
 }
 
@@ -94,6 +87,23 @@ mod tests {
         assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("fs.read")));
         std::fs::write(p.join("leaf.sal"), "requires\n    fs.read\nfn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_ok());
+    }
+    #[test]
+    fn scoped_imports_preserve_resource_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("leaf.sal"), "requires\n    fs.read(\"/data/private/\")\nfn leaf() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/images/\")\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_err());
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_ok());
+    }
+    #[test]
+    fn scoped_grant_does_not_authorize_unresolved_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_err());
     }
     #[test]
     fn unresolved_import_fails_closed() {
