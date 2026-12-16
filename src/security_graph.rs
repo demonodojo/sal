@@ -127,3 +127,75 @@ mod tests {
         assert!(verify_grants(&graph, ceiling, &BTreeMap::new()).is_err());
     }
 }
+
+/// Resource-aware graph used by the scoped audit. Do not project it onto the
+/// coarse bitset: that would silently lose restrictions.
+#[derive(Clone, Debug)]
+pub struct ScopedSecurityModule {
+    pub declared: crate::security_scopes::ScopedSet,
+    pub imports: Vec<String>,
+}
+
+pub fn verify_scoped_imports(modules: &BTreeMap<String, ScopedSecurityModule>) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    for (name, module) in modules {
+        for imported in &module.imports {
+            match modules.get(imported) {
+                None => errors.push(format!("{name}: unknown import {imported}")),
+                Some(child) => {
+                    for cap in child.declared.missing_from(&module.declared) {
+                        errors.push(format!("{name} imports {imported} without declaring: {cap}"));
+                    }
+                }
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+pub fn verify_scoped_grants(modules: &BTreeMap<String, ScopedSecurityModule>,
+    root_ceiling: &crate::security_scopes::ScopedSet,
+    grants: &BTreeMap<String, crate::security_scopes::ScopedSet>) -> Result<(), Vec<String>>
+{
+    let empty = crate::security_scopes::ScopedSet::default();
+    let mut errors = Vec::new();
+    for (name, module) in modules {
+        let grant = grants.get(name).unwrap_or(&empty);
+        for cap in module.declared.iter() {
+            if !grant.covers(cap) || !root_ceiling.covers(cap) {
+                errors.push(format!("{name}: owner policy denies {cap}"));
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+    use crate::capabilities::Capability;
+    use crate::security_scopes::{ScopedCapability, ScopedSet};
+
+    fn set(path: &str) -> ScopedSet {
+        let mut set = ScopedSet::default();
+        set.insert(ScopedCapability::path(Capability::FsRead, path).unwrap());
+        set
+    }
+
+    #[test]
+    fn intermediate_scope_cannot_expand() {
+        let mut graph = BTreeMap::from([
+            ("app".into(), ScopedSecurityModule { declared: set("/data/"), imports: vec!["middle".into()] }),
+            ("middle".into(), ScopedSecurityModule { declared: set("/data/images/"), imports: vec!["leaf".into()] }),
+            ("leaf".into(), ScopedSecurityModule { declared: set("/data/private/"), imports: vec![] }),
+        ]);
+        assert!(verify_scoped_imports(&graph).unwrap_err()[0].contains("middle"));
+        graph.get_mut("leaf").unwrap().declared = set("/data/images/a.png");
+        assert!(verify_scoped_imports(&graph).is_ok());
+        let grants = BTreeMap::from([
+            ("app".into(), set("/data/")),
+            ("middle".into(), set("/data/images/")),
+        ]);
+        assert!(verify_scoped_grants(&graph, &set("/data/"), &grants).unwrap_err()[0].contains("leaf"));
+    }
+}
