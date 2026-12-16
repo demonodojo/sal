@@ -224,13 +224,13 @@ fn main() {
             } else if json {
                 let rows = graph.iter().map(|(name, module)| serde_json::json!({
                     "module": name,
-                    "declared": module.declared.iter().map(|c| c.name()).collect::<Vec<_>>(),
+                    "declared": module.declared.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
                     "imports": &module.imports,
                 })).collect::<Vec<_>>();
                 println!("{}", serde_json::to_string_pretty(&rows).expect("json"));
             } else {
                 for (name, module) in graph {
-                    let caps = module.declared.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
+                    let caps = module.declared.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
                     println!("{name}: {}", if caps.is_empty() { "none" } else { &caps });
                 }
             }
