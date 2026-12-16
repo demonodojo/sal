@@ -10,9 +10,14 @@ pub fn audit_imports(root: &Path, project_root: &Path) -> Result<(), Vec<Diagnos
 }
 
 pub fn audited_graph(root: &Path, project_root: &Path) -> Result<BTreeMap<String, SecurityModule>, Vec<Diagnostic>> {
+    audited_snapshot(root, project_root).map(|(graph, _)| graph)
+}
+
+pub fn audited_snapshot(root: &Path, project_root: &Path) -> Result<(BTreeMap<String, SecurityModule>, BTreeMap<String, String>), Vec<Diagnostic>> {
     let mut modules = BTreeMap::new();
+    let mut hashes = BTreeMap::new();
     let mut visiting = BTreeSet::new();
-    visit(root, project_root, &mut modules, &mut visiting)?;
+    visit(root, project_root, &mut modules, &mut hashes, &mut visiting)?;
     verify_imports(&modules).map_err(|violations| violations.into_iter().map(|v| {
         let message = match v {
             SecurityViolation::MissingCapabilities { importer, imported, missing } => {
@@ -23,11 +28,11 @@ pub fn audited_graph(root: &Path, project_root: &Path) -> Result<BTreeMap<String
         };
         Diagnostic::new(ErrorCode::EEffect, message, Default::default())
     }).collect::<Vec<_>>())?;
-    Ok(modules)
+    Ok((modules, hashes))
 }
 
 fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, SecurityModule>,
-    visiting: &mut BTreeSet<PathBuf>) -> Result<String, Vec<Diagnostic>>
+    hashes: &mut BTreeMap<String, String>, visiting: &mut BTreeSet<PathBuf>) -> Result<String, Vec<Diagnostic>>
 {
     let fail = |message: String| vec![Diagnostic::new(ErrorCode::EEffect, message, Default::default())];
     let path = std::fs::canonicalize(path).map_err(|e| fail(format!("{}: {e}", path.display())))?;
@@ -38,6 +43,8 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Securi
     if modules.contains_key(&key) { return Ok(key); }
     visiting.insert(path.clone());
     let source = std::fs::read_to_string(&path).map_err(|e| fail(format!("{key}: {e}")))?;
+    use sha2::{Digest, Sha256};
+    hashes.insert(key.clone(), hex::encode(Sha256::digest(source.as_bytes())));
     let (requirements, body) = crate::security_requirements::audit_source(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
     let program = crate::parser::parse(&body)
@@ -54,7 +61,7 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Securi
             let resolved = crate::modules::resolve_import_path_with_manifest(&imp.path, &path, project_root)
                 .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType,
                     format!("{key}: import not found: {}", imp.path), imp.span)])?;
-            imports.push(visit(&resolved, project_root, modules, visiting)?);
+            imports.push(visit(&resolved, project_root, modules, hashes, visiting)?);
         }
     }
     visiting.remove(&path);
