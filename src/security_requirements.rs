@@ -5,15 +5,21 @@ use crate::capabilities::{Capability, CapabilitySet};
 use crate::diag::{Diagnostic, ErrorCode};
 use crate::lexer::{lex, TokenKind};
 use crate::span::Span;
+use crate::security_scopes::{ScopedCapability, ScopedSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct Requirements {
     pub entries: Vec<(Capability, Span)>,
+    pub scoped: ScopedSet,
+    pub has_restricted: bool,
 }
 
 impl Requirements {
     pub fn capabilities(&self) -> CapabilitySet {
-        self.entries.iter().map(|(cap, _)| *cap).collect()
+        // Restricted requests must never become unrestricted grants.
+        self.entries.iter().filter_map(|(cap, _)| {
+            self.scoped.covers(&ScopedCapability::unrestricted(*cap)).then_some(*cap)
+        }).collect()
     }
 }
 
@@ -76,8 +82,43 @@ fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requireme
         let cap = name.parse::<Capability>().map_err(|e| {
             Diagnostic::new(ErrorCode::EParse, e.to_string(), tokens[start].span)
         })?;
-        if !seen.insert(cap) {
-            return Err(error(start, "duplicate capability"));
+        let restricted = matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen));
+        let scope = if restricted {
+            i += 1;
+            let Some(TokenKind::String(value)) = tokens.get(i).map(|t| &t.kind) else {
+                return Err(error(i, "expected literal resource string"));
+            };
+            i += 1;
+            let parsed = match cap {
+                Capability::NetConnect | Capability::NetListen => {
+                    if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Comma)) {
+                        return Err(error(i, "expected endpoint port"));
+                    }
+                    i += 1;
+                    let Some(TokenKind::Int(port)) = tokens.get(i).map(|t| &t.kind) else {
+                        return Err(error(i, "expected literal port"));
+                    };
+                    let port = u16::try_from(*port).map_err(|_| error(i, "port out of range"))?;
+                    i += 1;
+                    ScopedCapability::endpoint(cap, value, port)
+                }
+                Capability::EnvRead | Capability::EnvWrite => ScopedCapability::environment(cap, value),
+                _ => ScopedCapability::path(cap, value),
+            }.map_err(|message| error(start, &message))?;
+            if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RParen)) {
+                return Err(error(i, "expected closing parenthesis"));
+            }
+            i += 1;
+            result.has_restricted = true;
+            parsed
+        } else {
+            if !seen.insert(cap) {
+                return Err(error(start, "duplicate capability"));
+            }
+            ScopedCapability::unrestricted(cap)
+        };
+        if !result.scoped.insert(scope) {
+            return Err(error(start, "duplicate scoped capability"));
         }
         if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Newline | TokenKind::Dedent)) {
             return Err(error(i, "expected one capability per line"));
@@ -102,6 +143,15 @@ mod tests {
         assert_eq!(r.entries.len(), 2);
     }
     #[test]
+    fn restricted_declarations_do_not_grant_coarse_authority() {
+        let source = "requires\n    fs.read(\"/tmp/\")\n    fs.read(\"/var/\")\n    net.connect(\"example.com\", 443)\nfn main() -> Int\n    0\n";
+        let (r, _) = parse_requirements(source).unwrap();
+        assert!(r.has_restricted);
+        assert!(r.capabilities().is_subset(CapabilitySet::empty()));
+        assert!(r.scoped.covers(&ScopedCapability::path(Capability::FsRead, "/tmp/a").unwrap()));
+        assert!(audit_source(source).is_err());
+    }
+    #[test]
     fn malformed_or_unknown_rejected() {
         for source in ["requires\n", "requires\nfs.read\n", "requires\n    fs.nope\n",
                        "requires\n    fs.read\n    fs.read\n", "requires\n    fs.read, net.connect\n",
@@ -116,6 +166,11 @@ mod tests {
 pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagnostic> {
     let tokens = lex(source)?;
     let (requirements, end) = parse_requirement_tokens(&tokens)?;
+    if requirements.has_restricted {
+        return Err(Diagnostic::new(ErrorCode::EParse,
+            "restricted capabilities are parsed but not supported by the coarse audit yet",
+            requirements.entries[0].1));
+    }
     if requirements.entries.is_empty() {
         return Ok((requirements, source.to_owned()));
     }
