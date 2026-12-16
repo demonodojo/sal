@@ -70,6 +70,19 @@ impl Provenance {
         Ok(())
     }
 
+    /// Resolve a resource guard through compiler-owned provenance, never
+    /// through the caller's module or a module name supplied by SAL code.
+    /// The declarations must have passed independent owner-policy checks.
+    pub(crate) fn resource_guard<'a>(&self, symbol: &str,
+        declarations: &'a BTreeMap<PathBuf, ScopedSet>)
+        -> Result<crate::security_resources::ResourceGuard<'a>, String>
+    {
+        let origin = self.origin(symbol)?;
+        let grant = declarations.get(&origin.module)
+            .ok_or_else(|| format!("no validated declaration for {}", origin.module.display()))?;
+        Ok(crate::security_resources::ResourceGuard::new(grant))
+    }
+
     pub fn authorize(&self, symbol: &str, request: &ScopedCapability,
         grants: &BTreeMap<PathBuf, ScopedSet>) -> Result<(), String>
     {
@@ -99,6 +112,29 @@ mod tests {
         p.register("mixed", original).unwrap();
         p.invalidate("mixed");
         assert!(p.origin("mixed").is_err());
+    }
+    #[test]
+    fn runtime_guard_uses_lexical_owner_even_for_specializations() {
+        let mut p = Provenance::default();
+        p.register("main", FunctionOrigin {
+            module: "main.sal".into(), original_symbol: "main".into(),
+        }).unwrap();
+        p.register("decode", FunctionOrigin {
+            module: "lib.sal".into(), original_symbol: "decode".into(),
+        }).unwrap();
+        p.derive("decode", "decode__Int").unwrap();
+        let mut root = ScopedSet::default();
+        root.insert(ScopedCapability::environment(Capability::EnvRead, "PATH").unwrap());
+        let grants = BTreeMap::from([
+            (PathBuf::from("main.sal"), root),
+            (PathBuf::from("lib.sal"), ScopedSet::default()),
+        ]);
+        assert!(p.resource_guard("main", &grants).unwrap().read_env("PATH").is_ok());
+        assert_eq!(p.resource_guard("decode__Int", &grants).unwrap().read_env("PATH").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied);
+        assert!(p.resource_guard("unknown", &grants).is_err());
+        p.invalidate("decode__Int");
+        assert!(p.resource_guard("decode__Int", &grants).is_err());
     }
     #[test]
     fn specialization_keeps_defining_module_authority() {
