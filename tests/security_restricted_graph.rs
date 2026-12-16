@@ -49,3 +49,17 @@ fn raw_memory_grant_is_not_native_isolation() {
     let policy = "[application]\nallow = [\"unsafe.memory\"]\n";
     assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
 }
+
+#[test]
+fn executable_boundary_denies_even_declared_unmediated_io() {
+    use sal_compiler::modules::{LoadedModule, ModuleGraph};
+    use sal_compiler::security_boundary::verify_executable_boundary;
+    let path = std::path::PathBuf::from("leaf.sal");
+    let program = sal_compiler::parser::parse("fn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
+    let graph = ModuleGraph {
+        root: path.clone(), project_root: ".".into(),
+        order: vec![LoadedModule { path, program, has_methods: false }],
+    };
+    let errors = verify_executable_boundary(&graph).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("fs.read") && d.message.contains("runtime mediation")));
+}
