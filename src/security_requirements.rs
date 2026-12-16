@@ -21,6 +21,10 @@ impl Requirements {
 /// Returns the token index at which the remainder of the module begins.
 pub fn parse_requirements(source: &str) -> Result<(Requirements, usize), Diagnostic> {
     let tokens = lex(source)?;
+    parse_requirement_tokens(&tokens)
+}
+
+fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requirements, usize), Diagnostic> {
     let mut i = 0;
     let mut result = Requirements::default();
     let mut seen = CapabilitySet::empty();
@@ -105,4 +109,24 @@ mod tests {
             assert!(parse_requirements(source).is_err(), "{source}");
         }
     }
+}
+
+/// Blank the declaration without moving source offsets. For audit only:
+/// this must never be used to bypass enforcement in a compilation path.
+pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagnostic> {
+    let tokens = lex(source)?;
+    let (requirements, end) = parse_requirement_tokens(&tokens)?;
+    if requirements.entries.is_empty() {
+        return Ok((requirements, source.to_owned()));
+    }
+    let start = tokens.iter().find(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "requires"))
+        .expect("parsed declaration").span.start as usize;
+    let stop = tokens[end].span.start as usize;
+    let mut bytes = source.as_bytes().to_vec();
+    for byte in &mut bytes[start..stop] {
+        if *byte != b'\n' && *byte != b'\r' {
+            *byte = b' ';
+        }
+    }
+    Ok((requirements, String::from_utf8(bytes).expect("blanked UTF-8 bytes")))
 }
