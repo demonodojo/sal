@@ -1,0 +1,23 @@
+# exit: 8
+# A struct moved to another local (`u = r`) belongs to that local: when one path moves it into a
+# call, the other releases it at the end of its scope (SPEC «Memoria»).
+struct Rec
+    code: Int
+    msg: String
+
+fn make(n: Int) -> Rec ! alloc
+    Rec(n, "ok".clone())
+
+fn eat(r: Rec) -> Int ! alloc
+    r.code + r.msg.len()
+
+fn pick(n: Int, c: Bool) -> Int ! alloc
+    r = make(n)
+    u = r
+    if c
+        eat(u)
+    else
+        u.code
+
+fn main() -> Int ! alloc
+    pick(3, true) + pick(3, false)

@@ -1,0 +1,29 @@
+# exit: 8
+# A struct payload that only one branch of an arm hands on (`Err(e) => if c { e } else { .. }`)
+# leaves the box on that path only; on the other the enum still owns it and releases it, and the
+# value each branch gives is the caller's (SPEC «Memoria»).
+struct Fault
+    code: Int
+    msg: String
+
+fn obtain(n: Int) -> Result[String, Fault] ! alloc
+    if n > 0
+        Ok("ok".clone())
+    else
+        Err(Fault(n + 5, "bad".clone()))
+
+fn pick(n: Int, c: Bool) -> Fault ! alloc
+    vr = obtain(n)
+    match vr
+        Ok(s) =>
+            Fault(2, s)
+        Err(e) =>
+            if c
+                e
+            else
+                Fault(1, "zz".clone())
+
+fn main() -> Int ! alloc
+    b = pick(0, false)
+    d = pick(0, true)
+    b.code + b.msg.len() + d.code

@@ -1017,7 +1017,9 @@ impl<'a> Pass<'a> {
             }
             // `xs.pop()` hands its element's box over (SPEC «Memoria»): moved into the slots of a
             // by-value argument, the box goes, as the box of a copy does (`slots_of_moved`).
-            if func == "sal_list_pop" {
+            // `enum_take(t, i)` moves the payload out of the enum: a struct payload is a box the
+            // fn now owns, which goes where the value moves into slots, as a copy's.
+            if func == "sal_list_pop" || func == "sal_enum_take" {
                 if let Some(d) = dest {
                     self.copies.insert(d.clone());
                 }

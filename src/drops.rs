@@ -1569,6 +1569,7 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         hard_move: 0,
         param_tys: HashMap::new(),
         box_shell: HashSet::new(),
+        taken: HashSet::new(),
         moved: crate::borrowck::published_moved_locals(&f.name),
         branch_depth: 0,
         tail_move: false,
@@ -1930,6 +1931,9 @@ struct Facts<'a> {
     param_tys: HashMap<String, Type>,
     /// Struct copies (`list_get`) passed to a user fn: only the fields move; the malloc box stays.
     box_shell: HashSet<String>,
+    /// Locals bound to a payload `enum_take` moved out of an enum (or moved from one): the box is
+    /// theirs, and a move hands it on whole, never its shell apart.
+    taken: HashSet<String>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
     moved: Option<HashSet<String>>,
 }
@@ -2008,7 +2012,7 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                         if f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth) {
                             f.branch_moved.insert(name.clone());
                         }
-                        if mov == ArgMove::TakeFields {
+                        if mov == ArgMove::TakeFields && !f.taken.contains(name) {
                             f.box_shell.insert(name.clone());
                         }
                         let v = f.sites.entry(key).or_default();
@@ -2018,7 +2022,7 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                     }
                     _ => {
                         f.escaped.insert(name.clone());
-                        if mov == ArgMove::TakeFields {
+                        if mov == ArgMove::TakeFields && !f.taken.contains(name) {
                             f.box_shell.insert(name.clone());
                         }
                     }
@@ -2542,6 +2546,7 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
             Stmt::Let { name, init, span, .. } => {
                 f.cur = live.then(|| stmt_key(*span));
                 f.bind(name);
+                note_taken(name, init, f);
                 if !push_stmt(init, f) {
                     // A local keeps the handle as a plain `Int`: it owns no text (SPEC «Frontera
                     // de asas»), so the String is released in its scope.
@@ -2559,6 +2564,7 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                     if !is_accumulate(name, value) {
                         f.bind(name);
                     }
+                    note_taken(name, value, f);
                 } else {
                     expr(target, f);
                 }
@@ -2615,12 +2621,33 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
         };
         f.cur = (live && (keyed || moved_out)).then(|| stmt_key(t.span()));
         let outer_tail = std::mem::replace(&mut f.tail_move, live && !keyed && moved_out);
+        // A struct a branch hands over whole crosses the merge in its box, as Rust moves it: no
+        // shell of it is released on that path (`box_shell` is for fields a call takes).
+        let shell_before = match t.as_ref() {
+            Expr::Ident { name, .. } => f.box_shell.contains(name),
+            _ => true,
+        };
         top(t, ArgMove::TakeFields, f);
         if let (true, Expr::Ident { name, .. }) = (branch_local && live, t.as_ref()) {
             f.branch_moved.insert(name.clone());
+            if !shell_before {
+                f.box_shell.remove(name);
+            }
         }
         f.tail_move = outer_tail;
         f.cur = outer;
+    }
+}
+
+/// `name = enum_take(t, i)`, or `name = s` with `s` such a local (`Facts::taken`).
+fn note_taken(name: &str, init: &Expr, f: &mut Facts) {
+    let taken = match init {
+        Expr::Call { func, .. } => matches!(func.as_ref(), Expr::Ident { name, .. } if name == "enum_take"),
+        Expr::Ident { name: src, .. } => f.taken.contains(src),
+        _ => false,
+    };
+    if taken {
+        f.taken.insert(name.to_string());
     }
 }
 
@@ -4602,7 +4629,12 @@ fn take_expr(e: &mut Expr, owned: &HashMap<String, bool>, variants: &Variants, d
 
 /// The arm is `V(.., s, ..) => s` with `s` an owned field the release kinds cover: its index.
 fn taken_field(a: &MatchArm, variants: &Variants, defs: &VariantDefs, known: bool) -> Option<usize> {
-    let Expr::Ident { name: s, .. } = &a.body else { return None };
+    // An arm whose block holds only the name is the same arm (`arm_block`).
+    let body = match &a.body {
+        Expr::Block(b) if b.stmts.is_empty() => b.tail.as_deref()?,
+        e => e,
+    };
+    let Expr::Ident { name: s, .. } = body else { return None };
     let Pattern::Variant { name: v, args, .. } = &a.pattern else { return None };
     let i = args.iter().position(|p| matches!(p, Pattern::Ident(n, _) if n == s))?;
     if !variants.get(v.as_str()).and_then(|o| o.get(i)).copied().unwrap_or(false) {
@@ -4613,7 +4645,7 @@ fn taken_field(a: &MatchArm, variants: &Variants, defs: &VariantDefs, known: boo
     if generic && !known {
         return None;
     }
-    taken_kind(&a.body)?;
+    taken_kind(body)?;
     Some(i)
 }
 
@@ -4642,8 +4674,13 @@ fn take_moved_binder(a: &mut MatchArm, t: &str, tsp: Span, variants: &Variants, 
         let mut scan = BinderScan { name: s, moved: None, rebound: false };
         scan.block(&body, true);
         let Some(occ) = scan.moved.filter(|_| !scan.rebound) else { continue };
-        if taken_kind(&occ).is_none() {
-            continue;
+        // A struct goes out of the box where it moves (`take_moved_structs`): taken here, a call
+        // that takes it would get the box while this binder still answers for it. Only one bound
+        // to another local (`u = e`) is taken here.
+        match taken_kind(&occ) {
+            None => continue,
+            Some(k) if k.starts_with("struct:") && !block_rebinds_to(&body, s) => continue,
+            _ => {}
         }
         found = Some((i, s.clone(), *psp, occ.span()));
         break;

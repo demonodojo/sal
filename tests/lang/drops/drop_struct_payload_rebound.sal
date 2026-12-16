@@ -1,0 +1,53 @@
+# exit: 22
+# A struct payload bound to another local (`u = r`) that one path moves into a call: the local
+# owns the box and releases it, behind its flag, on the path that did not move it (SPEC
+# «Memoria»), for a payload of a generic enum as for one of a plain enum.
+struct Rec
+    code: Int
+    msg: String
+
+enum Res
+    Good(String)
+    Bad(Rec)
+
+fn obtain(n: Int) -> Result[Rec, String] ! alloc
+    if n > 0
+        Ok(Rec(n, "ok".clone()))
+    else
+        Err("bad".clone())
+
+fn obtain_res(n: Int) -> Res ! alloc
+    if n > 0
+        Bad(Rec(n, "ok".clone()))
+    else
+        Good("bad".clone())
+
+fn eat(r: Rec) -> Int ! alloc
+    r.code + r.msg.len()
+
+fn generic(n: Int, c: Bool) -> Int ! alloc
+    vr = obtain(n)
+    match vr
+        Ok(r) =>
+            u = r
+            if c
+                eat(u)
+            else
+                u.code
+        Err(s) =>
+            s.len()
+
+fn plain(n: Int, c: Bool) -> Int ! alloc
+    vr = obtain_res(n)
+    match vr
+        Bad(r) =>
+            u = r
+            if c
+                eat(u)
+            else
+                u.code
+        Good(s) =>
+            s.len()
+
+fn main() -> Int ! alloc
+    generic(3, true) + generic(3, false) + generic(0, true) + plain(3, true) + plain(3, false) + plain(0, true)

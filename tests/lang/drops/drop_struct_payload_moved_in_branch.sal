@@ -1,0 +1,51 @@
+# exit: 18
+# A struct payload moved into a call on one path only (`Bad(r) => if c { eat(r) } else { 1 }`)
+# leaves the box where it moves; on the other path the enum still owns it and releases it, for
+# a payload of a generic enum (`Result[Rec, String]`) as for one of a plain enum (SPEC «Memoria»).
+struct Rec
+    code: Int
+    msg: String
+
+enum Res
+    Good(String)
+    Bad(Rec)
+
+fn obtain(n: Int) -> Result[Rec, String] ! alloc
+    if n > 0
+        Ok(Rec(n, "ok".clone()))
+    else
+        Err("bad".clone())
+
+fn obtain_res(n: Int) -> Res ! alloc
+    if n > 0
+        Bad(Rec(n, "ok".clone()))
+    else
+        Good("bad".clone())
+
+fn eat(r: Rec) -> Int ! alloc
+    r.code + r.msg.len()
+
+fn generic(n: Int, c: Bool) -> Int ! alloc
+    vr = obtain(n)
+    match vr
+        Ok(r) =>
+            if c
+                eat(r)
+            else
+                1
+        Err(s) =>
+            s.len()
+
+fn plain(n: Int, c: Bool) -> Int ! alloc
+    vr = obtain_res(n)
+    match vr
+        Bad(r) =>
+            if c
+                eat(r)
+            else
+                1
+        Good(s) =>
+            s.len()
+
+fn main() -> Int ! alloc
+    generic(3, true) + generic(3, false) + generic(0, true) + plain(3, true) + plain(3, false) + plain(0, true)

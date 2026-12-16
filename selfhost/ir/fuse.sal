@@ -5436,6 +5436,11 @@ fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TSt
         0
     else
         map_put(m, str_own(&("sname:" + sd.name)), 1)
+        # `sdesc:<S>`: the descriptor and name of a struct that owns a `String` or an enum
+        # (`8:<desc>|<S>`, as `vfd:`), for a generic payload that holds one.
+        d = desc_struct_text(sts, enums, &sd.name, 0)
+        if d.contains("s") + d.contains("E") > 0
+            map_put(m, str_own(&("sdesc:" + sd.name)), str_own(&(d + "|" + sd.name)))
         k = 0
         while k < sd.fields.len()
             f = sd.fields.get(k)
