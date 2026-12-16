@@ -1,6 +1,7 @@
 //! Owner-supplied policy for the experimental source audit.
-use crate::capabilities::{Capability, CapabilitySet};
-use crate::security_graph::{SecurityModule, verify_grants};
+use crate::security_scopes::ScopedSet;
+use crate::security_requirements::parse_policy_scope;
+use crate::security_graph::{ScopedSecurityModule, verify_scoped_grants};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,10 +20,10 @@ struct Policy {
     dependencies: BTreeMap<String, Grant>,
 }
 
-fn parse_grant(grant: Grant) -> Result<CapabilitySet, String> {
-    let mut set = CapabilitySet::empty();
+fn parse_grant(grant: Grant) -> Result<ScopedSet, String> {
+    let mut set = ScopedSet::default();
     for name in grant.allow {
-        let cap = name.parse::<Capability>().map_err(|e| e.to_string())?;
+        let cap = parse_policy_scope(&name)?;
         if !set.insert(cap) { return Err(format!("duplicate grant: {name}")); }
     }
     Ok(set)
@@ -31,7 +32,7 @@ fn parse_grant(grant: Grant) -> Result<CapabilitySet, String> {
 /// Keys are canonical file paths, or paths relative to the explicit project root.
 /// Package/version identity is not yet implemented. Never use basename matching.
 pub fn check_policy(source: &str, root: &Path, project_root: &Path,
-    modules: &BTreeMap<String, SecurityModule>) -> Result<(), String>
+    modules: &BTreeMap<String, ScopedSecurityModule>) -> Result<(), String>
 {
     let policy: Policy = toml::from_str(source).map_err(|e| e.to_string())?;
     let ceiling = parse_grant(policy.application)?;
@@ -41,7 +42,7 @@ pub fn check_policy(source: &str, root: &Path, project_root: &Path,
     };
     let root_key = canonical(root)?;
     if !modules.contains_key(&root_key) { return Err("root missing from audited graph".into()); }
-    let mut grants = BTreeMap::from([(root_key, ceiling)]);
+    let mut grants = BTreeMap::from([(root_key, ceiling.clone())]);
     for (name, grant) in policy.dependencies {
         let key = canonical(&project_root.join(name))?;
         if !modules.contains_key(&key) { return Err(format!("grant for unaudited module: {key}")); }
@@ -49,15 +50,7 @@ pub fn check_policy(source: &str, root: &Path, project_root: &Path,
             return Err(format!("duplicate canonical module grant: {key}"));
         }
     }
-    verify_grants(modules, ceiling, &grants).map_err(|errors| {
-        errors.into_iter().map(|error| match error {
-            crate::security_graph::SecurityViolation::PolicyDenied { module, missing } => {
-                let caps = missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
-                format!("{module}: owner policy denies {caps}")
-            }
-            other => format!("{other:?}"),
-        }).collect::<Vec<_>>().join("\n")
-    })
+    verify_scoped_grants(modules, &ceiling, &grants).map_err(|errors| errors.join("\n"))
 }
 
 #[cfg(test)]
@@ -71,10 +64,10 @@ mod tests {
         std::fs::write(&root, "").unwrap();
         std::fs::write(&leaf, "").unwrap();
         let key = |p: &Path| std::fs::canonicalize(p).unwrap().to_str().unwrap().to_owned();
-        let caps = [Capability::NetConnect].into_iter().collect();
+        let caps = parse_grant(Grant { allow: vec!["net.connect".into()] }).unwrap();
         let graph = BTreeMap::from([
-            (key(&root), SecurityModule { declared: caps, imports: vec![key(&leaf)] }),
-            (key(&leaf), SecurityModule { declared: caps, imports: vec![] }),
+            (key(&root), ScopedSecurityModule { declared: caps.clone(), imports: vec![key(&leaf)] }),
+            (key(&leaf), ScopedSecurityModule { declared: caps.clone(), imports: vec![] }),
         ]);
         let policy = "[application]\nallow = [\"net.connect\"]\n";
         assert!(check_policy(policy, &root, d.path(), &graph).unwrap_err().contains("net.connect"));
