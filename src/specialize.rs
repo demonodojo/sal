@@ -197,6 +197,8 @@ pub struct MonoCtx {
     /// Remove the generic originals at the end (a single file); a graph sweeps them later
     /// (`sweep_generics`), once every module had its calls renamed.
     pub remove_originals: bool,
+    /// Successful generic copies, including copies of imported definitions.
+    pub security_derivations: Vec<(String, String)>,
 }
 
 /// Single-file entry (`methods::prepare_program`).
@@ -237,7 +239,8 @@ pub fn monomorphize(
         let mut p = prog.clone();
         let mut taken = ctx.taken.clone();
         match run(&mut p, &erased, ctx, &mut taken, make_env)? {
-            Outcome::Done(made) => {
+            Outcome::Done(made, derivations) => {
+                ctx.security_derivations.extend(derivations);
                 *prog = p;
                 ctx.taken = taken;
                 return Ok(made);
@@ -598,7 +601,7 @@ fn rename_forwarded_params(block: &mut Block, names: &HashMap<String, String>) {
 
 enum Outcome {
     /// The copies made of this module's own generics.
-    Done(Vec<((String, Vec<String>), String)>),
+    Done(Vec<((String, Vec<String>), String)>, Vec<(String, String)>),
     /// This generic has a call that cannot be specialized: start over with it erased.
     Erase(String),
     Abort,
@@ -628,7 +631,7 @@ fn run(
         }
     }
     if generics.is_empty() {
-        return Ok(Outcome::Done(Vec::new()));
+        return Ok(Outcome::Done(Vec::new(), Vec::new()));
     }
     let mut copies: HashMap<(String, Vec<String>), String> = HashMap::new();
     let mut made: Vec<((String, Vec<String>), String)> = Vec::new();
@@ -643,6 +646,7 @@ fn run(
     let ext_end = ctx.externals.values().map(max_span_end_fn).max().unwrap_or(0);
     let stride = max_span_end(p).max(ext_end) as u64 + 1;
     let mut copy_count: u64 = 0;
+    let mut security_derivations = Vec::new();
     for _round in 0..256 {
         let Some(env) = make_env(p) else { return Ok(Outcome::Abort) };
         env.generic_calls.borrow_mut().clear();
@@ -680,6 +684,7 @@ fn run(
                 let mut copy = instantiate(g, &n, &args);
                 copy_count += 1;
                 shift_spans(&mut copy, span_base(stride, copy_count));
+                security_derivations.push((callee.clone(), n.clone()));
                 new_fns.push((callee.clone(), copy));
                 n
             };
@@ -689,7 +694,7 @@ fn run(
             if ctx.remove_originals {
                 p.items.retain(|i| !matches!(i, Item::Fn(f) if own.contains_key(&f.name)));
             }
-            return Ok(Outcome::Done(made));
+            return Ok(Outcome::Done(made, security_derivations));
         }
         for item in &mut p.items {
             if let Item::Fn(f) = item {
