@@ -12,6 +12,11 @@ pub fn source_capabilities(program: &Program) -> CapabilitySet {
                 block(&f.body, &mut used);
             }
             Item::Const(c) => expr(&c.value, &mut used),
+            Item::Protocol(p) => {
+                for method in &p.methods {
+                    if let Some(body) = &method.body { block(body, &mut used); }
+                }
+            }
             _ => {}
         }
     }
@@ -113,4 +118,42 @@ mod tests {
         assert!(used.contains(Capability::StdioWrite));
         assert!(!used.contains(Capability::FsWrite));
     }
+}
+
+/// Inventory runtime entry points without a security classification.
+/// A name appearing here must be reviewed before mandatory enforcement.
+/// This is intentionally not an allowlist of pure operations.
+pub fn unclassified_runtime_references(program: &Program) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut note = |e: &Expr| {
+        if let Expr::Ident { name, .. } = e {
+            if crate::infer::is_runtime_builtin(name)
+                && known_builtin_capabilities(name).is_none()
+            {
+                names.insert(name.clone());
+            }
+        }
+    };
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                let mut b = f.body.clone();
+                crate::specialize::walk_block(&mut b, &mut note, &mut |_| {});
+            }
+            Item::Protocol(p) => {
+                for m in &p.methods {
+                    if let Some(b) = &m.body {
+                        let mut b = b.clone();
+                        crate::specialize::walk_block(&mut b, &mut note, &mut |_| {});
+                    }
+                }
+            }
+            Item::Const(c) => {
+                let mut e = c.value.clone();
+                crate::specialize::walk_expr(&mut e, &mut note, &mut |_| {});
+            }
+            _ => {}
+        }
+    }
+    names
 }
