@@ -322,8 +322,23 @@ fn main() {
         }
         Commands::Fmt { file } => {
             let src = std::fs::read_to_string(&file).expect("read");
-            let prog = parse(&src).expect("parse");
-            print!("{}", sal_compiler::fmt::format_program_with_comments(&prog, &src));
+            match sal_compiler::security_requirements::split_for_formatting(&src) {
+                Ok(Some((header, body))) => {
+                    let prog = parse(body).unwrap_or_else(|d| {
+                        print_diags(&[d], "human");
+                        std::process::exit(1);
+                    });
+                    print!("{header}{}", sal_compiler::fmt::format_program_with_comments(&prog, body));
+                }
+                Ok(None) => {
+                    let prog = parse(&src).expect("parse");
+                    print!("{}", sal_compiler::fmt::format_program_with_comments(&prog, &src));
+                }
+                Err(d) => {
+                    print_diags(&[d], "human");
+                    std::process::exit(1);
+                }
+            }
         }
         Commands::Emit { kind, file } => {
             if kind == "ir" {
