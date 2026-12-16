@@ -153,6 +153,7 @@ fn compile_program_at(
         true,
         &[],
         &crate::symbols::program_symbols(&[program]),
+        None,
     )?;
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
@@ -176,6 +177,36 @@ fn compile_file_with_imports(
     opts: &CompileOptions,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let mut graph = resolve_module_graph(path, &opts.project_root)?;
+    compile_resolved_graph(program, &mut graph, opts, None)
+}
+
+/// Experimental restricted compilation. The policy must be supplied by the
+/// trusted application owner. Runtime isolation and complete semantic
+/// classification are still required before treating the binary as sandboxed.
+pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
+    reviewed_lock: &crate::security_lock::SecurityLock)
+    -> Result<CompileArtifacts, Vec<Diagnostic>>
+{
+    if opts.instrument || opts.device != "cpu" || sanitize_enabled() {
+        return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+            "restricted compilation currently supports only uninstrumented CPU builds", Default::default())]);
+    }
+    let (mut graph, lock, provenance) =
+        crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
+    reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
+        ErrorCode::EEffect, e, Default::default())])?;
+    let identity = crate::security_lock::compilation_identity(&lock, &provenance)
+        .map_err(|e| vec![internal_diag(e)])?;
+    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?.program.clone();
+    compile_resolved_graph(&root, &mut graph, opts, Some(&identity))
+}
+
+fn compile_resolved_graph(
+    program: &Program,
+    graph: &mut ModuleGraph,
+    opts: &CompileOptions,
+    security_identity: Option<&str>,
+) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let modules: Vec<(std::path::PathBuf, &Program)> =
         graph.order.iter().map(|m| (m.path.clone(), &m.program)).collect();
     print_warnings(&crate::deprecation::check_deprecations(&modules));
@@ -234,6 +265,7 @@ fn compile_file_with_imports(
     };
 
     let mut all_objs = Vec::new();
+    let mut object_keys = Vec::new();
     let mut all_cache_hit = true;
     let mut root_artifacts: Option<CompileArtifacts> = None;
     let callees = graph_fns(&graph);
@@ -253,8 +285,13 @@ fn compile_file_with_imports(
         crate::borrowck::publish_moved_locals(&m.program, infer_m);
         let strings_env = graph_strings.clone().with_infer(&infer_m);
         let typed_m = TypedProgram::from_program(m.program.clone(), infer_m.expr_types_by_fn.clone());
-        let mut deps_m =
-            import_graph_digest_with(&m.program, &m.path, &graph.project_root, &mut digest_cache);
+        let mut deps_m = if let Some(identity) = security_identity {
+            // The snapshot includes all exact source hashes and import edges.
+            // Do not re-read mutable source files to calculate secure keys.
+            format!("sal-scs-v1:{identity}").into_bytes()
+        } else {
+            import_graph_digest_with(&m.program, &m.path, &graph.project_root, &mut digest_cache)
+        };
         // The layout of this module's structs also depends on modules that import it (a field
         // `&'a mut Pool` there keeps `Pool` a heap block): the key carries those facts too.
         deps_m.extend(crate::scalarize::layout_digest(&strings_env.structs));
@@ -280,12 +317,14 @@ fn compile_file_with_imports(
             is_root,
             &callees,
             &graph_symbols,
+            security_identity,
         )?;
         all_cache_hit &= artifacts.cache_hit;
         if is_root {
             root_artifacts = Some(artifacts);
         }
         let obj = module_obj_path(opts, &key_m);
+        object_keys.push(key_m);
         all_objs.push(obj);
     }
 
@@ -299,6 +338,12 @@ fn compile_file_with_imports(
         None
     } else {
         require_device_toolchain(&opts.device)?;
+        if let Some(identity) = security_identity {
+            for (obj, key) in all_objs.iter().zip(&object_keys) {
+                crate::security_lock::ObjectSecurityMeta::verify(obj, identity, key)
+                    .map_err(|e| vec![Diagnostic::new(ErrorCode::EEffect, e, Default::default())])?;
+            }
+        }
         let externs = extern_decls(graph.order.iter().flat_map(|m| m.program.items.iter()));
         Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
     };
@@ -376,6 +421,7 @@ fn compile_single_module(
     emit_entry_main: bool,
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
+    security_identity: Option<&str>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     if opts.toolchain.target == crate::target::Target::Soso {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
@@ -395,6 +441,9 @@ fn compile_single_module(
     let ll_path = ll_cache_path(&opts.project_root, key);
     let obj_path = module_obj_path(opts, key);
     let cache_hit = is_cache_hit(&meta_file, key);
+    // Until LLVM cache metadata is authenticated, always regenerate restricted
+    // LLVM and objects from the verified graph. Never bless existing bytes.
+    let cache_hit = cache_hit && security_identity.is_none();
     let prev_meta = load_cached_meta(&meta_file);
 
     let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
@@ -447,6 +496,11 @@ fn compile_single_module(
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
         compile_obj_from_ll(&ll_path, &obj_path, cache_hit, opts)?;
+        if let Some(identity) = security_identity {
+            let metadata = crate::security_lock::ObjectSecurityMeta::capture(&obj_path, identity, key)
+                .map_err(|e| vec![internal_diag(e)])?;
+            metadata.store(&obj_path).map_err(|e| vec![internal_diag(e)])?;
+        }
     }
 
     let meta = CacheMeta {
