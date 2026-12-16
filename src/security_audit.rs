@@ -37,6 +37,12 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Securi
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
     let program = crate::parser::parse(&body)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
+    let used = crate::security_scan::source_capabilities(&program);
+    let missing = used.difference(requirements.capabilities());
+    if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
+        let names = missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
+        return Err(fail(format!("{key}: sensitive source operations without declaration: {names}")));
+    }
     let mut imports = Vec::new();
     for item in &program.items {
         if let Item::Import(imp) = item {
@@ -64,6 +70,17 @@ mod tests {
         let errors = audit_imports(&p.join("main.sal"), p).unwrap_err();
         assert!(errors.iter().any(|d| d.message.contains("middle.sal") && d.message.contains("net.connect")));
         std::fs::write(p.join("middle.sal"), "requires\n    net.connect\nimport \"leaf.sal\"\nfn middle() -> Int\n    0\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_ok());
+    }
+    #[test]
+    fn privileged_parent_does_not_authorize_child_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("leaf.sal"), "fn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        let errors = audit_imports(&p.join("main.sal"), p).unwrap_err();
+        assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("fs.read")));
+        std::fs::write(p.join("leaf.sal"), "requires\n    fs.read\nfn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_ok());
     }
     #[test]
