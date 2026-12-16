@@ -285,18 +285,24 @@ pub fn attach_local_impl_claims(prog: &mut Program) {
 }
 
 pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashMap<String, ProtocolDef>) {
+    let _ = instantiate_provided_with_origins(prog, protocols);
+}
+
+/// Record the exact protocol and method selected by instantiation.
+pub(crate) fn instantiate_provided_with_origins(prog: &mut Program, protocols: &HashMap<String, ProtocolDef>) -> Vec<(String, String, String)> {
     let own_methods: HashSet<String> = prog.items.iter().filter_map(|item| match item {
         Item::Fn(f) => Some(f.name.clone()),
         _ => None,
     }).collect();
     let mut generated = Vec::new();
+    let mut origins = Vec::new();
     for item in &prog.items {
         let (type_name, claims): (&str, &[ProtocolClaim]) = match item {
             Item::Struct(s) => (&s.name, &s.protocols),
             Item::Enum(e) => (&e.name, &e.protocols),
             Item::Impl(imp) => {
                 if impl_type_params(&imp.target).is_some() {
-                    instantiate_builtin_provided(imp, protocols, &own_methods, &mut generated);
+                    instantiate_builtin_provided(imp, protocols, &own_methods, &mut generated, &mut origins);
                     continue;
                 }
                 let Type::Named { name, args, .. } = &imp.target else { continue };
@@ -336,6 +342,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                 let mut body = body.clone();
                 crate::specialize::subst_block(&mut body, &sub);
                 rename_self(&mut body, type_name);
+                origins.push((claim.name.clone(), method.name.clone(), name.clone()));
                 generated.push(Item::Fn(FnDef {
                     name,
                     receiver: None,
@@ -364,6 +371,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
         }
     }
     prog.items.extend(generated);
+    origins
 }
 
 fn impl_type_params(target: &Type) -> Option<Vec<String>> {
@@ -454,7 +462,7 @@ fn check_builtin_impl(prog: &Program, imp: &ImplDef, protocols: &HashMap<String,
     Ok(())
 }
 
-fn instantiate_builtin_provided(imp: &ImplDef, protocols: &HashMap<String, ProtocolDef>, own: &HashSet<String>, generated: &mut Vec<Item>) {
+fn instantiate_builtin_provided(imp: &ImplDef, protocols: &HashMap<String, ProtocolDef>, own: &HashSet<String>, generated: &mut Vec<Item>, origins: &mut Vec<(String, String, String)>) {
     let Some(type_params) = impl_type_params(&imp.target) else { return };
     let Type::Named { name: target_name, .. } = &imp.target else { return };
     for claim in &imp.protocols {
@@ -476,6 +484,7 @@ fn instantiate_builtin_provided(imp: &ImplDef, protocols: &HashMap<String, Proto
             params.extend(method.params.iter().cloned().map(|mut p| { p.ty = crate::specialize::subst(&p.ty, &sub); p }));
             let mut body = body.clone();
             crate::specialize::subst_block(&mut body, &sub);
+            origins.push((claim.name.clone(), method.name.clone(), name.clone()));
             generated.push(Item::Fn(FnDef {
                 name, receiver: None, self_mode: method.self_mode, self_ref: method.self_ref,
                 method_kind: MethodKind::Method,
