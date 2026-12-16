@@ -537,6 +537,9 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
         "String"
     elsif name.eq("int_to_float") + tt_is_float_math(name) == 1
         "Float"
+    elsif name.eq("bytes_new") + name.eq("bytes_view") + name.eq("bytes_view_mem") > 0
+        # `Bytes.new(n)` and the views (`infer_typed_builtin` in selfhost/sem/infer.sal).
+        "Bytes"
     elsif name.eq("struct_clone") + name.eq("enum_copy") + name.eq("clone") == 1
         # A copy has the type of the value it copies; the copy of a `&T` is an owned `T`.
         ty_deref(&texpr_type(env, &args.get(0)))

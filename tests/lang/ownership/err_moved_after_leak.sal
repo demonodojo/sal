@@ -1,0 +1,6 @@
+# error: E_MOVED
+# `b.leak()` consumes `b` and hands over its buffer (SPEC «Frontera de asas»): `b` is moved.
+fn main() -> Int ! alloc
+    b = Bytes.new(8)
+    p = b.leak()
+    b.len() + p * 0

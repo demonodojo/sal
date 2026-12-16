@@ -1,0 +1,9 @@
+# error: E_MOVED
+# A `Bytes` is not `Copy`: passing it to a by-value parameter moves it (SPEC «Memoria»).
+fn take(b: Bytes) -> Int
+    b.len()
+
+fn main() -> Int ! alloc
+    b = Bytes.new(8)
+    n = take(b)
+    b.len() + n

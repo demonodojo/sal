@@ -419,6 +419,9 @@ fn is_move_fn(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "to_gpu") == 1
         1
+    elsif name.eq("str_into_raw") + name.eq("bytes_leak") > 0
+        # SPEC «Frontera de asas»: `s.into_raw()` and `b.leak()` consume their receiver.
+        1
     else
         0
 

@@ -1,0 +1,6 @@
+# error: E_MOVED
+# `s.into_raw()` consumes `s` and hands over its block (SPEC «Frontera de asas»): `s` is moved.
+fn main() -> Int ! alloc
+    s = d"abc"
+    h = s.into_raw()
+    s.len() + h * 0

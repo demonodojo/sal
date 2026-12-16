@@ -878,7 +878,8 @@ fn is_copy_type_ext_rec(
 }
 
 fn is_move_fn(name: &str) -> bool {
-    matches!(name, "save" | "reshape" | "transpose" | "to_cpu" | "to_gpu")
+    // SPEC «Frontera de asas»: `s.into_raw()` and `b.leak()` consume their receiver.
+    matches!(name, "save" | "reshape" | "transpose" | "to_cpu" | "to_gpu" | "str_into_raw" | "bytes_leak")
 }
 
 /// A builtin that releases its argument takes it by value (SPEC «Memoria»: `free` consumes), so
