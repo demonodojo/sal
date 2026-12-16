@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod attrs;
 pub mod borrowck;
+pub mod capabilities;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;
