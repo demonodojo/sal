@@ -128,9 +128,9 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
     resolve_module_graph_with_provenance(root, project_root).map(|(graph, _)| graph)
 }
 
-/// Transitional provenance report: original functions and generic copies only.
-/// Generated protocol and lambda functions remain unregistered, not attributed
-/// to the importing module. This report is not an enforcement mechanism.
+/// Transitional provenance report for original functions, generic copies and
+/// simple lambda specializations. Mixed-origin bodies and generated protocol
+/// methods remain unregistered. This report is not an enforcement mechanism.
 pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
     -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
 {
@@ -240,12 +240,18 @@ fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_
         let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
         let env = type_env_for_module(&current, graph)?;
         crate::methods::resolve_methods(&mut prog, &env);
-        crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
+        let lambda_origins = crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
         })?;
         for (original, generated) in ctx.security_derivations.drain(..) {
             provenance.derive_observed(&original, &generated);
+        }
+        for (original, generated) in lambda_origins {
+            match original {
+                Some(original) => provenance.derive_observed(&original, &generated),
+                None => provenance.invalidate(&generated),
+            }
         }
         existing.extend(made);
         graph.order[i].program = prog;
