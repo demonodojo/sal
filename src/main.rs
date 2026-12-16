@@ -139,6 +139,12 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum CapabilityCommands {
+    /// Audit the actual transformed compiler graph without emitting code.
+    AuditTransformed {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Audit declarations, known source operations and owner grants.
     Audit {
         file: PathBuf,
@@ -182,8 +188,22 @@ fn main() {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match cli.command {
         Commands::Capabilities { command } => {
+            if let CapabilityCommands::AuditTransformed { file, policy } = &command {
+                eprintln!("experimental transformed graph audit; not a compiler security guarantee");
+                let source = std::fs::read_to_string(policy).unwrap_or_else(|e| {
+                    eprintln!("{}: {e}", policy.display());
+                    std::process::exit(1);
+                });
+                if let Err(diags) = sal_compiler::modules::audit_transformed_graph(file, &root, &source) {
+                    print_diags(&diags, "human");
+                    std::process::exit(1);
+                }
+                println!("experimental transformed graph audit passed");
+                return;
+            }
             eprintln!("experimental source audit only; not a compiler security guarantee");
             let (file, policy, json, snapshot, lock) = match command {
+                CapabilityCommands::AuditTransformed { .. } => unreachable!("handled above"),
                 CapabilityCommands::Audit { file, policy } => (file, Some(policy), false, false, None),
                 CapabilityCommands::List { file, json } => (file, None, json, false, None),
                 CapabilityCommands::Snapshot { file, policy } => (file, Some(policy), false, true, None),
