@@ -140,3 +140,12 @@ Compile-pass: pure module with omitted requires; declared direct operations with
 A temporary migration diagnostic or explicit experimental flag may assist adoption, but the final default is mandatory rejection, not warnings. Never silently approve inferred permissions. The guarantee is restricted to verified safe SAL and mediated resources within the trusted compiler/runtime/OS boundary; no claim to prevent misuse of granted resources, denial of service, side channels, or arbitrary native memory corruption. Build-time code execution also needs separate sandboxing if supported.
 
 Optional future integration: export process-level aggregate capabilities for Soso or Linux isolation (Landlock/seccomp where suitable). Process-level policy complements but cannot replace module-level enforcement. Resource scope semantics, delegation and native isolation require design review before stabilization.
+
+
+## Continuation tracking (PR #26)
+
+The Rust bootstrap now has an experimental restricted compilation path, explicit owner policy and reviewed lock, transitive conservative effects, provenance-bound cache identities, and object metadata checks before linking. These are not validated security guarantees. The default compiler and selfhost do not yet enforce this mode.
+
+SCS13 resource mediation primitives now cover regular-file reading, exclusive creation, literal-IP TCP connect/listen and environment reads. Linux path opening rejects symbolic links and mount crossing without a fallback. SCS14 has initial explicit attenuation of resource authority. Generated code is not yet connected to these primitives; file deletion and existing-file mutation, DNS, hard-link and device boundaries, subprocess isolation, runtime provenance, and cross-platform enforcement remain open.
+
+All original acceptance checkboxes remain open. CI and end-to-end validation are deferred until the accumulated implementation is ready for stabilization.
