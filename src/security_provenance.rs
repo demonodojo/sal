@@ -173,3 +173,34 @@ mod graph_tests {
         assert!(verify_transformed_operations(&graph, &provenance, &declarations).is_err());
     }
 }
+
+/// Additional conservative checks for a restricted compilation experiment.
+/// No unknown runtime references, mixed-origin functions or native escape
+/// paths are accepted. This does not yet verify all lowering-introduced calls.
+pub fn verify_restricted_graph(
+    graph: &crate::modules::ModuleGraph,
+    provenance: &Provenance,
+) -> Result<(), Vec<crate::diag::Diagnostic>> {
+    use crate::ast::Item;
+    use crate::diag::{Diagnostic, ErrorCode};
+    let mut errors = Vec::new();
+    for module in &graph.order {
+        for name in crate::security_scan::unclassified_runtime_references(&module.program) {
+            errors.push(Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: unclassified runtime operation {name}", module.path.display()),
+                Default::default()));
+        }
+        for item in &module.program.items {
+            let Item::Fn(f) = item else { continue };
+            if let Err(message) = provenance.origin(&f.name) {
+                errors.push(Diagnostic::new(ErrorCode::EEffect, message, f.span));
+            }
+            for cap in crate::security_scan::function_capabilities(f).iter() {
+                if let Err(message) = crate::security_boundary::check_native_boundary(cap) {
+                    errors.push(Diagnostic::new(ErrorCode::EEffect, message, f.span));
+                }
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
