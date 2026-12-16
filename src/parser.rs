@@ -5,9 +5,24 @@ use crate::span::Span;
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
+    parse_tokens(tokens, 0)
+}
+
+/// Parse a complete source module while retaining capability descriptors and spans.
+pub fn parse_source_module(source: &str) -> Result<SourceModule, Diagnostic> {
+    let tokens = crate::lexer::lex(source)?;
+    let (requirements, end) = crate::security_requirements::parse_requirement_tokens(&tokens)?;
+    let declarations = requirements.scoped.iter().zip(requirements.entries.iter())
+        .map(|(cap, (_, span))| ModuleRequirement { descriptor: cap.to_string(), span: *span })
+        .collect();
+    let program = parse_tokens(tokens, end)?;
+    Ok(SourceModule { program, requirements: declarations })
+}
+
+fn parse_tokens(tokens: Vec<Token>, start: usize) -> Result<Program, Diagnostic> {
     let mut p = Parser {
         tokens,
-        pos: 0,
+        pos: start,
         group: 0,
         deprecated: None,
     };
@@ -2460,5 +2475,20 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (FatArrow, FatArrow)
         | (DotDot, DotDot) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod security_module_tests {
+    #[test]
+    fn preserves_requirements_in_source_ast_and_json() {
+        let source = "requires\n    fs.read\n    net.connect(\"example.com\", 443)\nfn main() -> Int\n    0\n";
+        let m = super::parse_source_module(source).unwrap();
+        assert_eq!(m.requirements.len(), 2);
+        assert_eq!(m.requirements[0].descriptor, "fs.read");
+        assert_eq!(m.requirements[0].span.line, 2);
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<crate::ast::SourceModule>(&json).unwrap(), m);
+        assert!(super::parse(source).is_err());
     }
 }
