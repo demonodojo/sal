@@ -142,6 +142,19 @@ pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
 pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
     -> Result<(), Vec<Diagnostic>>
 {
+    audited_graph_snapshot(root, project_root, policy, false).map(|_| ())
+}
+
+/// Restrictive validation only: no code generation and no runtime guarantee.
+pub fn restricted_graph_snapshot(root: &Path, project_root: &Path, policy: &str)
+    -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
+{
+    audited_graph_snapshot(root, project_root, policy, true)
+}
+
+fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restricted: bool)
+    -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
+{
     let mut audit = SecurityGraphInput::default();
     let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
     let fail = |message: String| Diagnostic::new(ErrorCode::EEffect, message, Default::default());
@@ -149,14 +162,20 @@ pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
         .map_err(|errors| errors.into_iter().map(fail).collect::<Vec<_>>())?;
     crate::security_policy::check_policy(policy, root, project_root, &audit.modules)
         .map_err(|message| vec![fail(message)])?;
-    let declarations = audit.modules.into_iter()
-        .map(|(key, module)| (PathBuf::from(key), module.declared)).collect();
-    crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)
+    let declarations = audit.modules.iter()
+        .map(|(key, module)| (PathBuf::from(key), module.declared.clone())).collect();
+    crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)?;
+    if restricted {
+        crate::security_provenance::verify_restricted_graph(&graph, &provenance)?;
+    }
+    crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
+        .map_err(|message| vec![fail(message)])
 }
 
 #[derive(Default)]
 struct SecurityGraphInput {
     modules: std::collections::BTreeMap<String, crate::security_graph::ScopedSecurityModule>,
+    hashes: std::collections::BTreeMap<String, String>,
 }
 
 fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut SecurityGraphInput>)
@@ -428,6 +447,12 @@ fn load_module_recursive(
             Default::default(),
         )]
     })?;
+    if let Some(state) = audit.as_deref_mut() {
+        use sha2::{Digest, Sha256};
+        let identity = key.to_str().ok_or_else(|| vec![Diagnostic::new(
+            ErrorCode::EEffect, "non-UTF-8 module identity", Default::default())])?;
+        state.hashes.insert(identity.to_owned(), hex::encode(Sha256::digest(src.as_bytes())));
+    }
     let (src, requirements) = if audit.is_some() {
         let (requirements, body) = crate::security_requirements::audit_source(&src)
             .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
