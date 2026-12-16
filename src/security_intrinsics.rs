@@ -15,10 +15,10 @@ pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
         "exec_capture" | "exec_compile" | "gated_exec_compile"
         | "clang" | "clang_obj" | "link_objs" => &[ProcessSpawn, FsRead, FsWrite],
         "getenv" => &[EnvRead],
-        "argv" => &[SystemInfo],
+        "argv" | "argc" => &[SystemInfo],
         "now_ns" => &[Clock],
         "syscall" => &[UnsafeSyscall],
-        "bytes_view_mem" | "str_into_raw" => &[UnsafeMemory],
+        "bytes_view_mem" | "str_into_raw" | "bytes_ptr" | "bytes_leak" | "bytes_view" | "bytes_copy" => &[UnsafeMemory],
         _ => return None,
     };
     Some(caps.iter().copied().collect())
