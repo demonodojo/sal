@@ -6,6 +6,10 @@ use crate::diag::{Diagnostic, ErrorCode};
 use crate::security_graph::{SecurityModule, SecurityViolation, verify_imports};
 
 pub fn audit_imports(root: &Path, project_root: &Path) -> Result<(), Vec<Diagnostic>> {
+    audited_graph(root, project_root).map(|_| ())
+}
+
+pub fn audited_graph(root: &Path, project_root: &Path) -> Result<BTreeMap<String, SecurityModule>, Vec<Diagnostic>> {
     let mut modules = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     visit(root, project_root, &mut modules, &mut visiting)?;
@@ -18,7 +22,8 @@ pub fn audit_imports(root: &Path, project_root: &Path) -> Result<(), Vec<Diagnos
             other => format!("{other:?}"),
         };
         Diagnostic::new(ErrorCode::EEffect, message, Default::default())
-    }).collect())
+    }).collect::<Vec<_>>())?;
+    Ok(modules)
 }
 
 fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, SecurityModule>,
