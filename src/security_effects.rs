@@ -17,6 +17,8 @@ pub struct FunctionEffects {
 pub fn infer_security_effects(graph: &ModuleGraph) -> BTreeMap<String, FunctionEffects> {
     let names: BTreeSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
         .filter_map(|item| match item { Item::Fn(f) => Some(f.name.clone()), _ => None }).collect();
+    let constructors: BTreeSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
+        .filter_map(|item| match item { Item::Struct(s) => Some(s.name.clone()), _ => None }).collect();
     let mut effects = BTreeMap::new();
     for m in &graph.order {
         for item in &m.program.items {
@@ -28,8 +30,9 @@ pub fn infer_security_effects(graph: &ModuleGraph) -> BTreeMap<String, FunctionE
                     match func.as_ref() {
                         Expr::Ident { name, .. } => {
                             if names.contains(name) { effect.calls.insert(name.clone()); }
-                            if crate::infer::is_runtime_builtin(name)
-                                && crate::security_intrinsics::known_builtin_capabilities(name).is_none() {
+                            if !names.contains(name)
+                                && crate::security_intrinsics::known_builtin_capabilities(name).is_none()
+                                && !constructors.contains(name) {
                                 effect.unresolved.insert(name.clone());
                             }
                         }
