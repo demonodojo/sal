@@ -1683,6 +1683,7 @@ const PARITY_FILES: &[&str] = &[
     "std/io/time.sal",
     "std/io/util.sal",
     "std/json/build.sal",
+    "std/json/parse.sal",
     "std/prelude.sal",
     "std/text/glob.sal",
     "std/text/pattern.sal",
@@ -1976,6 +1977,18 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/try/try_string_payload.sal",
     "tests/lang/try/try_propagates_err.sal",
     "tests/lang/drop_impl/try_failure_releases.sal",
+    "tests/lang/drops/drop_copy_struct_assign.sal",
+    "tests/lang/drops/drop_copy_struct_payload_local.sal",
+    "tests/lang/drops/drop_field_moved_in_branch.sal",
+    "tests/lang/drops/drop_method_tail_moves_param.sal",
+    "tests/lang/drops/drop_struct_ctor_moved_in_branch.sal",
+    "tests/lang/drops/drop_argv_owned.sal",
+    "tests/lang/drops/drop_struct_from_string_match.sal",
+    "tests/lang/drops/drop_field_moved_in_branch_local.sal",
+    "tests/lang/drops/drop_struct_if_value.sal",
+    "tests/lang/drops/drop_taken_payload_rewrapped.sal",
+    "tests/lang/drops/drop_field_moved_in_expr_arm.sal",
+    "tests/lang/tensors/tensor_literal_returned.sal",
 ];
 
 #[test]

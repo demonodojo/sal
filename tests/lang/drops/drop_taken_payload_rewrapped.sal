@@ -1,0 +1,26 @@
+# exit: 16
+# A struct payload taken out of a `Result` and handed on whole (`Err(e) => Err(e)`) moves its
+# box to the new value, which releases it (SPEC «Memoria»).
+struct JErr
+    code: Int
+    off: Int
+
+fn pv(n: Int) -> Result[Int, JErr] ! alloc
+    if n > 5
+        return Err(JErr(1, n))
+    Ok(n)
+
+fn run(n: Int) -> Result[Int, JErr] ! alloc
+    r = pv(n)
+    match r
+        Ok(root) => Ok(root + 1)
+        Err(e) => Err(e)
+
+fn main() -> Int ! alloc
+    a = match run(7)
+        Ok(v) => v
+        Err(e) => e.code * 10 + e.off - 7
+    b = match run(5)
+        Ok(v) => v
+        Err(e) => e.code
+    a + b

@@ -1214,6 +1214,15 @@ impl<'a> Pass<'a> {
         None
     }
 
+    /// The branch hands over a struct box of its own: its slots (boxed at its end), a copy, or
+    /// nothing at all (it returns, or it is the empty default of an exhaustive `match`).
+    fn branch_owns_box(&self, value: &str, sc: &Scope, body: &[IrInst]) -> bool {
+        matches!(body.last(), Some(IrInst::Return { .. }))
+            || (body.is_empty() && value == "0")
+            || (sc.vals.contains_key(value) && !sc.boxed.contains_key(value))
+            || self.copies.contains(value)
+    }
+
     fn if_inst(
         &mut self,
         cond: &str,
@@ -1251,8 +1260,17 @@ impl<'a> Pass<'a> {
                 }
                 produced.push((d.clone(), Val { name: sn, slots }));
             } else {
+                // A struct that each branch boxes only to cross the merge (or a copy, or the `0`
+                // of a branch that never comes back) is the value's own box: it goes where the
+                // value moves into slots (`copies`), as for a `match` (`arm_owns_box`).
+                let owned = d == dest
+                    && [(tv, &ts, &tb), (ev, &es, &eb)].iter().all(|(v, sc, b)| self.branch_owns_box(v, sc, b))
+                    && [(tv, &ts), (ev, &es)].iter().any(|(v, sc)| sc.vals.contains_key(v.as_str()) || self.copies.contains(v.as_str()));
                 let t = self.plain_in_body(tv, &mut ts, &mut tb);
                 let e = self.plain_in_body(ev, &mut es, &mut eb);
+                if owned {
+                    self.copies.insert(dest.to_string());
+                }
                 new_phis.push(IfCarry {
                     dest: d.clone(),
                     then_val: t,

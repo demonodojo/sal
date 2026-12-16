@@ -2370,6 +2370,9 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             2
         elsif dr_transfers_box(c, callee) == 1
             2
+        elsif dr_variant_has_fields(c, callee) == 1
+            # A variant keeps the struct's whole box as its payload (`sal_enum_set_struct_glue`).
+            2
         else
             3
         _a = dr_arg(c, &list_get(args, i), mov)
@@ -3641,7 +3644,7 @@ fn dx_struct_copy(c: &DC, e: &Expr) -> Int ! alloc
     # `list_get` borrows. A released struct box is `list_pop` (see `dx_owned_struct_desc`) or the
     # fresh box of `x.clone()`.
     match e
-        XCall(name, args, targs, xp) => dx_clone_desc(c, &name, &args)
+        XCall(name, args, targs, xp) => dx_clone_desc(c, &name, &args) + dr_tk_desc(e)
         _ => 0
 
 # `x.clone()` of a describable struct: the descriptor handle of the fresh box, 0 otherwise.
@@ -5842,6 +5845,9 @@ fn dr_returns_fresh(name: &String) -> Int ! alloc
     elsif name.eq("f64_bits_to_str") + name.eq("bytes_to_str") == 1
         # `Float.to_str` and `Bytes.to_str` build a new String too (SPEC «String», «Bytes»).
         1
+    elsif name.eq("argv") + name.eq("getenv") == 1
+        # `argv(i)` and `getenv(name)` copy the text into a new String (SPEC «String»).
+        1
     else
         0
 
@@ -6056,6 +6062,32 @@ fn dr_take_payloads(vm: Int, params: &List[TParam], body: &TBlock) -> Int ! allo
 fn dr_tk_kind_of(targs: &String) -> Int ! alloc
     if targs.len() == 1
         targs.char(0) - 48
+    elsif targs.index_of("8:") == 0
+        8
+    else
+        0
+
+# The type arguments of `enum_take` for field `i` of `variant`: its release kind, and for a
+# struct (kind 8) its descriptor and its name after it (`8:S(si)|Fault`): the binder's release
+# reads the first, the lowering the second.
+fn dr_tk_targs(vm: Int, variant: &String, i: Int, sv: Int) -> String ! alloc
+    k = dr_tk_field_kind(vm, variant, i, sv)
+    if k == 8
+        "8:" + str_from_int(map_get_str(vm, &("vfd:" + variant + ":" + i.to_str())))
+    else
+        k.to_str()
+
+# The descriptor `enum_take` carries for a struct payload (`8:S(si)|Fault`), as a handle; 0
+# otherwise.
+fn dr_tk_desc(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dr_tk_desc_targs(&name, &targs)
+        _ => 0
+
+fn dr_tk_desc_targs(name: &String, targs: &String) -> Int ! alloc
+    bar = targs.index_of("|")
+    if name.eq("enum_take") == 1 && targs.index_of("8:") == 0 && bar > 2
+        str_own(&targs.slice(2, bar))
     else
         0
 
@@ -6234,8 +6266,8 @@ fn dr_tk_match(vm: Int, scrut: &Expr, arms: &mut List[TArm], own: &mut NM) -> In
         if f >= 0
             args = List.new[Expr]()
             args.push(XIdent(t.dup()))
-            args.push(XInt(f / 8))
-            arm.body = XCall("enum_take".dup(), args, (f % 8).to_str(), 0)
+            args.push(XInt(f / 16))
+            arm.body = XCall("enum_take".dup(), args, dr_tk_targs(vm, &arm.pat.name, f / 16, sv), 0)
             0
         else
             dr_tk_moved_binder(vm, &mut arm, &t, sv, own)
@@ -6261,7 +6293,7 @@ fn dr_tk_moved_binder(vm: Int, arm: &mut TArm, t: &String, sv: Int, own: &mut NM
     else
         i = dr_tk_moved_index(vm, arm, rec, sv, 0)
         if i >= 0
-            dr_tk_take_binder(arm, t, i, dr_tk_field_kind(vm, &arm.pat.name, i, sv), own)
+            dr_tk_take_binder(arm, t, i, dr_tk_targs(vm, &arm.pat.name, i, sv), own)
         0
 
 # The first binder of the arm's pattern that the arm moves and whose release is known, or -1.
@@ -6609,7 +6641,7 @@ fn dr_bs_pat_binds(p: &TPat, s: &String) -> Int ! alloc
 # Rewrites the arm: field `i` of the pattern becomes `_` and the arm's block starts with
 # `s = enum_take(t, i)`. The statement's id is its own (from 2^51), so the moves the drops pass
 # ties to it do not mix with a parsed statement's.
-fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: Int, own: &mut NM) -> Int ! alloc
+fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: String, own: &mut NM) -> Int ! alloc
     pa = (&mut arm.pat.args).get_mut(i)
     s = pa.name.dup()
     pa.kind = 0
@@ -6619,7 +6651,7 @@ fn dr_tk_take_binder(arm: &mut TArm, t: &String, i: Int, k: Int, own: &mut NM) -
     n = nm_get(own, &"#tk")
     nm_put(own, &"#tk", n + 1)
     stmts = List.new[TStmt]()
-    stmts.push(TStmt(1, s, XCall("enum_take".dup(), args, k.to_str(), 0), "", 1, XNone, 0, 0, 2251799813685248 + n))
+    stmts.push(TStmt(1, s, XCall("enum_take".dup(), args, k, 0), "", 1, XNone, 0, 0, 2251799813685248 + n))
     if arm.has_suite == 1
         j = 0
         while j < arm.suite.stmts.len()
@@ -6638,7 +6670,7 @@ fn dr_tk_scrut_name(e: &Expr) -> String ! alloc
         XIdent(name) => name.dup()
         _ => ""
 
-# The arm is `V(.., s, ..) => s` with `s` an owned field whose release is known: `8·i + kind`,
+# The arm is `V(.., s, ..) => s` with `s` an owned field whose release is known: `16·i + kind`,
 # or -1 (`taken_field` in src/drops.rs). A generic field needs the scrutinee's type arguments.
 fn dr_tk_field(vm: Int, a: &TArm, sv: Int) -> Int ! alloc
     s = dr_tk_scrut_name(&a.body)
@@ -6656,7 +6688,7 @@ fn dr_tk_field(vm: Int, a: &TArm, sv: Int) -> Int ! alloc
             if k == 0
                 0 - 1
             else
-                8 * i + k
+                16 * i + k
 
 fn dr_tk_field_kind(vm: Int, variant: &String, i: Int, sv: Int) -> Int ! alloc
     j = map_get_str(vm, &("gvf:" + variant + ":" + i.to_str()))

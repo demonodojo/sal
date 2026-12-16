@@ -1,0 +1,9 @@
+# exit: 3
+# `argv(i)` copies the argument into a new String the local owns: it is released at the end
+# of the scope, as any owned value (SPEC «Memoria»).
+fn main() -> Int ! io, alloc
+    cmd = argv(0)
+    if cmd.len() > 0
+        3
+    else
+        4

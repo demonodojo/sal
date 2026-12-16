@@ -622,7 +622,7 @@ Un programa que solo usa el resto del lenguaje no puede crear dos dueños de un 
 
 ### `String`
 
-Un `String` es inmutable: una vez construido, su contenido no cambia. Reasignar la variable está permitido (liga el nombre a otro valor y suelta el viejo); ninguna operación fuera de la «Frontera de asas» escribe en los bytes de un `String` que alguien puede leer. Un `String` se construye entero en un bloque que todavía no tiene dueño (`+`, `strdup`, `str_slice`, `int_to_str`, `bytes_to_str`, `read_file`…) y solo después se entrega. Un préstamo `&String` ve siempre el mismo contenido mientras vive.
+Un `String` es inmutable: una vez construido, su contenido no cambia. Reasignar la variable está permitido (liga el nombre a otro valor y suelta el viejo); ninguna operación fuera de la «Frontera de asas» escribe en los bytes de un `String` que alguien puede leer. Un `String` se construye entero en un bloque que todavía no tiene dueño (`+`, `strdup`, `str_slice`, `int_to_str`, `bytes_to_str`, `read_file`, `argv`, `getenv`…) y solo después se entrega. Un préstamo `&String` ve siempre el mismo contenido mientras vive.
 
 Bloque alineado a 16: `[cap: i64][len: i64][bytes…][0]`. El valor `String` es un puntero a `bytes` (terminado en NUL, como `char*` en C).
 

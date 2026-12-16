@@ -1484,9 +1484,10 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
     if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0
         ft
-    elsif dx_is_ident(a) + pft_struct_ctor(cx, a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
-        # Besides a local or a constructor of a struct (a new box, `Err(P(..))`), only a value of
-        # a struct that holds a `Drop` fills it, whose box must run it (subplan 20).
+    elsif dx_is_ident(a) + pft_struct_ctor(cx, a) + pft_taken(a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0
+        # Besides a local, a constructor of a struct (a new box, `Err(P(..))`) or a payload taken
+        # out of another enum (`enum_take`), only a value of a struct that holds a `Drop` fills
+        # it, whose box must run it (subplan 20).
         ft
     else
         at0 = trim_spaces(texpr_type(&cx.env, a))
@@ -1495,11 +1496,39 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
         else
             match a
                 XIdent(n) => tenv_type(&cx.env, &("vty:" + n))
+                XCall(name, args, targs, xp) => pft_taken_type(cx, &args, &ft, en)
                 _ => d""
         if at.len() == 0 || ascii_upper(at.char(0)) == 0 || at.eq("Unknown") == 1 || ty_base(&at).eq("Tensor") == 1
             ft
         else
             at
+
+# `enum_take(t, i)`: a payload taken out of another enum (`is_enum_take` in src/ir.rs).
+fn pft_taken(a: &Expr) -> Int ! alloc
+    match a
+        XCall(name, args, targs, xp) => name.eq("enum_take")
+        _ => 0
+
+# The type `enum_take(t, i)` gives for the type parameter `ft` of the enum `en`: the argument
+# of `t`'s type in that place, when `t` is of the same enum (`Err(e) => Err(e)`).
+fn pft_taken_type(cx: &Cx, args: &List[Expr], ft: &String, en: Int) -> String ! alloc
+    if args.len() < 1
+        return d""
+    e0 = args.get(0)
+    t0 = trim_spaces(texpr_type(&cx.env, &e0))
+    t = if t0.len() > 0
+        t0
+    else
+        match e0
+            XIdent(n) => tenv_type(&cx.env, &("vty:" + n))
+            _ => d""
+    t = ty_deref(&t)
+    edef = cx.enums.get(en)
+    k = tparam_index(&edef.tparams, ft, 0)
+    if k < 0 || ty_base(&t).eq(&edef.name) == 0
+        d""
+    else
+        trim_spaces(tt_arg(&t, k))
 
 # `P(..)` of a struct without type parameters (`is_struct_ctor` in src/ir.rs).
 fn pft_struct_ctor(cx: &Cx, a: &Expr) -> Int ! alloc
@@ -2141,7 +2170,24 @@ fn vs_value_struct(cx: &Cx, e: &Expr, vs: &VS) -> String ! alloc
         XCall(name, args, targs, xp) => vs_call_struct(cx, &name, &args, vs)
         XIdent(src) => vs.get(&src)
         XField(base, field) => vs_field_struct(cx, &base, &field, vs)
+        XIf(cond, then_b, else_b, has_else, elsifs) => vs_if_struct(cx, &then_b, &else_b, has_else, &elsifs, vs)
         _ => ""
+
+# `p = if c { f() } else { g() }`: every branch ends in a struct value of the same type
+# (`value_struct` in src/ir.rs).
+fn vs_if_struct(cx: &Cx, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], vs: &VS) -> String ! alloc
+    if has_else == 0
+        return d""
+    sn = vs_value_struct(cx, &then_b.tail, vs)
+    if sn.len() == 0 || vs_value_struct(cx, &else_b.tail, vs).eq(&sn) == 0
+        return d""
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        if vs_value_struct(cx, &a.body.tail, vs).eq(&sn) == 0
+            return d""
+        i = i + 1
+    sn
 
 fn vs_call_struct(cx: &Cx, name: &String, args: &List[Expr], vs: &VS) -> String ! alloc
     ret = vs_fn_ret(cx, name)
@@ -3023,6 +3069,10 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         want.clone()
     else
         texpr_type(&cx.env, &st.expr)
+    if h1574_2.len() == 0
+        # `s = enum_take(t, i)` of a struct payload: the drops pass names its struct
+        # (`8:<desc>|<struct>`).
+        h1574_2 = taken_struct_type(&st.expr)
     tenv_bind(&mut cx.env, &st.name, &h1574_2)
     vty = variant_enum_type(cx, &st.expr)
     tenv_bind(&mut cx.env, &("vty:" + st.name), &vty)
@@ -3037,6 +3087,18 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         # A copy of a `Copy` struct (`copy_flat_struct_ident`): a field store writes its box.
         tenv_bind(&mut cx.env, &("box:" + st.name), &"box")
     lower_assign_shape(cx, name, st)
+
+fn taken_struct_type(e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) => taken_struct_type_targs(&name, &targs)
+        _ => d""
+
+fn taken_struct_type_targs(name: &String, targs: &String) -> String ! alloc
+    bar = targs.index_of("|")
+    if name.eq("enum_take") == 0 || targs.index_of("8:") != 0 || bar < 0
+        d""
+    else
+        targs.slice(bar + 1, targs.len())
 
 # `q = p` with `p` a `Copy` struct in a box of its own (no heap fields): `q` gets a copy, as
 # Rust copies it, so each name owns (and releases) its own box (`copy_flat_struct_ident`).
@@ -5169,7 +5231,7 @@ fn variant_map_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], se
     variant_map_enums_t(m, enums, 0, enums.len())
     variant_map_enums_t(m, &tp.enums, 0, (&tp.enums).len())
     enum_keys_t(m, enums, 0, enums.len())
-    graph_variant_keys_t(m, enums, 0, enums.len())
+    graph_variant_keys_t(m, structs, enums, 0, enums.len())
     flat_map_structs_t(m, structs, enums, 0, structs.len())
     ret_desc_keys(m, seen, 0, seen.len())
     refp_keys(m, &tp.fns, 0, tp.fns.len())
@@ -5216,21 +5278,22 @@ fn ret_desc_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
 # `gv:<variant>` is 1 for a variant with fields and 2 for a unit one, for every enum of the
 # module graph: the drops pass classifies the enum a fn returns by it, even when the enum is
 # declared in another module (`fresh_enum_return_fns` in src/drops.rs).
-fn graph_variant_keys_t(m: Int, enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
+fn graph_variant_keys_t(m: Int, structs: &List[TStruct], enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         ed = enums.get(i)
         graph_variant_keys_go(m, &ed.variants, 0, ed.variants.len())
         graph_variant_tparams(m, &ed.variants, &ed.tparams, 0)
-        graph_variant_field_kinds(m, enums, &ed.variants, &ed.tparams, 0)
-        graph_variant_keys_t(m, enums, i + 1, n)
+        graph_variant_field_kinds(m, structs, enums, &ed.variants, &ed.tparams, 0)
+        graph_variant_keys_t(m, structs, enums, i + 1, n)
 
 # `vfk:<variant>:<k>`: how field `k` is released when a `match` moves it out (`taken_kind` in
-# src/drops.rs): 1 `String`, 2 `List`, 3 `Bytes`, 4 `Dict`, 5 an enum. A type parameter has none
-# here (`gvf:` and the scrutinee's type say it). `vst:<variant>:<k>` is the declared type of the
-# field, for the binders that hold a struct (`dr_binder_structs`).
-fn graph_variant_field_kinds(m: Int, enums: &List[TEnum], vs: &List[TVariant], tps: &List[String], i: Int) -> Int ! alloc
+# src/drops.rs): 1 `String`, 2 `List`, 3 `Bytes`, 4 `Dict`, 5 an enum, 8 a struct that owns a
+# `String` or an enum (`struct_free` under its descriptor, which `vfd:<variant>:<k>` holds). A type
+# parameter has none here (`gvf:` and the scrutinee's type say it). `vst:<variant>:<k>` is the
+# declared type of the field, for the binders that hold a struct (`dr_binder_structs`).
+fn graph_variant_field_kinds(m: Int, structs: &List[TStruct], enums: &List[TEnum], vs: &List[TVariant], tps: &List[String], i: Int) -> Int ! alloc
     if i >= vs.len()
         0
     else
@@ -5242,6 +5305,13 @@ fn graph_variant_field_kinds(m: Int, enums: &List[TEnum], vs: &List[TVariant], t
                 0
             else
                 field_take_kind(enums, &t)
+            if fk == 0 && tparam_index(tps, &t, 0) < 0
+                d = desc_struct_text(structs, enums, &t, 0)
+                if d.contains("s") + d.contains("E") > 0
+                    fk = 8
+                    dkey = str_own(&("vfd:" + v.name + ":" + k.to_str()))
+                    if map_get(m, dkey) == 0
+                        map_put(m, dkey, str_own(&(d + "|" + t)))
             key = str_own(&("vfk:" + v.name + ":" + k.to_str()))
             if fk > 0 && map_get(m, key) == 0
                 map_put(m, key, fk)
@@ -5249,7 +5319,7 @@ fn graph_variant_field_kinds(m: Int, enums: &List[TEnum], vs: &List[TVariant], t
             if tparam_index(tps, &t, 0) < 0 && map_get(m, tkey) == 0
                 map_put(m, tkey, str_own(&t))
             k = k + 1
-        graph_variant_field_kinds(m, enums, vs, tps, i + 1)
+        graph_variant_field_kinds(m, structs, enums, vs, tps, i + 1)
 
 fn field_take_kind(enums: &List[TEnum], t: &String) -> Int ! alloc
     base = ty_base(t)
@@ -5556,13 +5626,16 @@ fn fmv_setup(cx: &mut Cx, f: &TFn) -> Int ! alloc
         tys.push(f.params.get(i).ty.dup())
         i = i + 1
     fmv_locals(cx, &f.body, locals, &mut tys)
+    fmv_branch_locals(cx, &f.body, locals, &mut tys)
     nested = List.new[Int]()
     fmv_nested_block(&f.body, 0, &mut nested)
+    arms = List.new[String]()
+    fmv_arm_block(&f.body, 0, &mut arms)
     i = 0
     while i < vec_len(v)
         place = str_from_int(vec_get(v, i))
         dot = place.index_of(".")
-        if dot > 0 && fmv_flagged(v, &place, &nested) == 1
+        if dot > 0 && fmv_flagged(v, &place, &nested, &arms) == 1
             root = place.slice(0, dot)
             if fmv_owned_field(cx, locals, &tys, &place, dot) == 1 && fmv_whole(v, &root) == 0
                 key = "__fmv:" + place
@@ -5598,6 +5671,116 @@ fn fmv_locals_while(cx: &Cx, e: &Expr, out: Int, tys: &mut List[String]) -> Int 
         XWhile(cond, body) => fmv_locals(cx, &body, out, tys)
         _ => 0
 
+# The locals bound in a branch (`if`, `match` arm) and in no loop body, with the type of their
+# binding (`field_flag_locals` in the bootstrap): the branch releases them at its end. A name
+# bound to two types gets no flag.
+fn fmv_branch_locals(cx: &Cx, b: &TBlock, out: Int, tys: &mut List[String]) -> Int ! alloc
+    loops = vec_new()
+    fmv_loop_block(b, 0, loops)
+    names = vec_new()
+    btys = List.new[String]()
+    fmv_br_block(cx, b, 0, names, &mut btys)
+    i = 0
+    while i < vec_len(names)
+        nm = vec_get(names, i)
+        if btys.get(i).len() > 0 && assigned_has(out, nm, 0, vec_len(out)) == 0 && assigned_has(loops, nm, 0, vec_len(loops)) == 0
+            vec_push(out, str_own(&str_from_int(nm)))
+            tys.push(btys.get(i).dup())
+        i = i + 1
+    0
+
+fn fmv_br_block(cx: &Cx, b: &TBlock, inb: Int, names: Int, tys: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if inb == 1 && st.kind == 1
+            ty = if st.ty.len() > 0
+                st.ty.dup()
+            else
+                texpr_type(&cx.env, &st.expr)
+            fmv_br_note(names, tys, &st.name, &ty)
+        fmv_br_expr(cx, &st.expr, names, tys)
+        i = i + 1
+    fmv_br_expr(cx, &b.tail, names, tys)
+
+fn fmv_br_expr(cx: &Cx, e: &Expr, names: Int, tys: &mut List[String]) -> Int ! alloc
+    match e
+        XIf(cond, then_b, else_b, has_else, elsifs) => fmv_br_if(cx, &then_b, &else_b, &elsifs, names, tys)
+        XMatch(scrut, arms) => fmv_br_arms(cx, &arms, names, tys)
+        XBlock(body) => fmv_br_block(cx, &body, 0, names, tys)
+        _ => 0
+
+fn fmv_br_if(cx: &Cx, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], names: Int, tys: &mut List[String]) -> Int ! alloc
+    fmv_br_block(cx, then_b, 1, names, tys)
+    fmv_br_block(cx, else_b, 1, names, tys)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        fmv_br_block(cx, &a.body, 1, names, tys)
+        i = i + 1
+    0
+
+fn fmv_br_arms(cx: &Cx, xs: &List[TArm], names: Int, tys: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            fmv_br_block(cx, &a.suite, 1, names, tys)
+        fmv_br_expr(cx, &a.body, names, tys)
+        i = i + 1
+    0
+
+# Records `name: ty`; a second binding to another type leaves the name without a type.
+fn fmv_br_note(names: Int, tys: &mut List[String], name: &String, ty: &String) -> Int ! alloc
+    i = 0
+    while i < vec_len(names) && str_from_int(vec_get(names, i)).eq(name) == 0
+        i = i + 1
+    if i >= vec_len(names)
+        vec_push(names, str_own(name))
+        tys.push(ty.dup())
+    elsif tys.get(i).eq(ty) == 0
+        tys.set(i, d"")
+    0
+
+# The names bound in a loop body, at any depth.
+fn fmv_loop_block(b: &TBlock, inl: Int, out: Int) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if inl == 1 && st.kind == 1
+            vec_push(out, str_own(&st.name))
+        fmv_loop_expr(&st.expr, inl, out)
+        i = i + 1
+    fmv_loop_expr(&b.tail, inl, out)
+
+fn fmv_loop_expr(e: &Expr, inl: Int, out: Int) -> Int ! alloc
+    match e
+        XWhile(cond, body) => fmv_loop_block(&body, 1, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fmv_loop_if(&then_b, &else_b, &elsifs, inl, out)
+        XMatch(scrut, arms) => fmv_loop_arms(&arms, inl, out)
+        XBlock(body) => fmv_loop_block(&body, inl, out)
+        _ => 0
+
+fn fmv_loop_if(then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], inl: Int, out: Int) -> Int ! alloc
+    fmv_loop_block(then_b, inl, out)
+    fmv_loop_block(else_b, inl, out)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        fmv_loop_block(&a.body, inl, out)
+        i = i + 1
+    0
+
+fn fmv_loop_arms(xs: &List[TArm], inl: Int, out: Int) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            fmv_loop_block(&a.suite, inl, out)
+        fmv_loop_expr(&a.body, inl, out)
+        i = i + 1
+    0
+
 # `place` is a field of one of `locals` whose type is known and not `Copy` (`check_borrows`
 # publishes no move of a `Copy` place).
 fn fmv_owned_field(cx: &Cx, locals: Int, tys: &List[String], place: &String, dot: Int) -> Int ! alloc
@@ -5628,12 +5811,99 @@ fn fmv_owned_field(cx: &Cx, locals: Int, tys: &List[String], place: &String, dot
         1
 
 # Some move of `place` is in a branch or a loop body (`nested_field_spans`).
-fn fmv_flagged(v: Int, place: &String, nested: &List[Int]) -> Int ! alloc
+fn fmv_flagged(v: Int, place: &String, nested: &List[Int], arms: &List[String]) -> Int ! alloc
     i = 0
     while i < vec_len(v)
-        if str_from_int(vec_get(v, i)).eq(place) == 1 && pm_has_id(nested, vec_get(v, i + 1)) == 1
-            return 1
+        if str_from_int(vec_get(v, i)).eq(place) == 1
+            if pm_has_id(nested, vec_get(v, i + 1)) == 1 || fmv_in_arm(arms, vec_get(v, i + 1), place) == 1
+                return 1
         i = i + 2
+    0
+
+fn fmv_in_arm(arms: &List[String], id: Int, place: &String) -> Int ! alloc
+    key = id.to_str() + ":" + place
+    i = 0
+    while i < arms.len()
+        if arms.get(i).eq(&key) == 1
+            return 1
+        i = i + 1
+    0
+
+# A `match` arm without a block of its own has no id: a move in it is published under the id of
+# the statement or tail around the `match`. `out` gets `id:p.f` for each field chain such an arm
+# names, so the move counts as one in a branch (`nested_field_spans` in the bootstrap). A
+# statement or block a later pass made (id 0) stands where the borrow checker saw its
+# container: it takes that id (`outer`).
+fn fmv_arm_block(b: &TBlock, outer: Int, out: &mut List[String]) -> Int ! alloc
+    bid = if b.id == 0
+        outer
+    else
+        b.id
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        sid = if st.id == 0
+            bid
+        else
+            st.id
+        fmv_arm_expr(&st.expr, sid, 0, out)
+        fmv_arm_expr(&st.target, sid, 0, out)
+        i = i + 1
+    fmv_arm_expr(&b.tail, bid, 0, out)
+
+# `inarm`: `e` is inside the body of an arm without a block, published under `id`.
+fn fmv_arm_expr(e: &Expr, id: Int, inarm: Int, out: &mut List[String]) -> Int ! alloc
+    match e
+        XBin(op, l, r) => fmv_arm_expr(&l, id, inarm, out) + fmv_arm_expr(&r, id, inarm, out)
+        XCall(name, args, targs, xp) => fmv_arm_list(&args, id, inarm, out)
+        XTo(place, inner) => fmv_arm_expr(&inner, id, inarm, out)
+        XOn(place, body, kern, idx) => fmv_arm_block(&body, id, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fmv_arm_if(&cond, &then_b, &else_b, &elsifs, id, inarm, out)
+        XWhile(cond, body) => fmv_arm_expr(&cond, id, inarm, out) + fmv_arm_block(&body, id, out)
+        XField(base, field) => fmv_arm_field(e, id, inarm, out)
+        XUnary(op, inner) => fmv_arm_expr(&inner, id, inarm, out)
+        XMatch(scrut, arms) => fmv_arm_expr(&scrut, id, inarm, out) + fmv_arm_arms(&arms, id, out)
+        XBlock(body) => fmv_arm_block(&body, id, out)
+        XTry(inner) => fmv_arm_expr(&inner, id, inarm, out)
+        _ => 0
+
+fn fmv_arm_field(e: &Expr, id: Int, inarm: Int, out: &mut List[String]) -> Int ! alloc
+    path = fmv_path(e)
+    if inarm == 1 && path.len() > 0
+        out.push(id.to_str() + ":" + path)
+        return 0
+    match e
+        XField(base, field) => fmv_arm_expr(&base, id, inarm, out)
+        _ => 0
+
+fn fmv_arm_list(xs: &List[Expr], id: Int, inarm: Int, out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        fmv_arm_expr(&xs.get(i), id, inarm, out)
+        i = i + 1
+    0
+
+fn fmv_arm_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], id: Int, inarm: Int, out: &mut List[String]) -> Int ! alloc
+    fmv_arm_expr(cond, id, inarm, out)
+    fmv_arm_block(then_b, id, out)
+    fmv_arm_block(else_b, id, out)
+    i = 0
+    while i < elsifs.len()
+        a = elsifs.get(i)
+        fmv_arm_expr(&a.cond, id, inarm, out)
+        fmv_arm_block(&a.body, id, out)
+        i = i + 1
+    0
+
+fn fmv_arm_arms(xs: &List[TArm], id: Int, out: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            fmv_arm_block(&a.suite, id, out)
+        else
+            fmv_arm_expr(&a.body, id, 1, out)
+        i = i + 1
     0
 
 # `root` is moved whole on some path: the tail does not release it.
@@ -5736,11 +6006,18 @@ fn arms_move_flagged(cx: &Cx, arms: &List[TArm], start: Int) -> Int ! alloc
         ti_ids_expr(&a.body, &mut ids)
         if a.has_suite == 1
             ti_ids_of(&a.suite, &mut ids)
+        # An arm without a block publishes its moves under the id around the `match`
+        # (`fmv_arm_block`): the field chains it names say which.
+        paths = List.new[String]()
+        if a.has_suite == 0
+            fmv_arm_expr(&a.body, 0, 1, &mut paths)
         j = 0
         while j < cx.fmv_places.len()
             place = cx.fmv_places.get(j)
             if cx_find_s(cx, &("__fmv:" + place)) != 0
                 if pm_has_id(&ids, cx.fmv_ids.get(j)) == 1
+                    return 1
+                if fmv_in_arm(&paths, 0, &place) == 1 && fmv_moves_here(cx, &place) == 1
                     return 1
             j = j + 1
         i = i + 1

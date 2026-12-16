@@ -1,0 +1,41 @@
+# exit: 17
+# A field moved in a `match` arm without a block is moved on that path only: the other arm
+# releases it at the end of the scope (SPEC «Memoria»).
+struct E
+    code: Int
+    off: Int
+
+struct Parser
+    src: String
+    nodes: List[Int]
+    i: Int
+
+struct Doc
+    src: String
+    nodes: List[Int]
+    root: Int
+
+static Parser.new(src: String) -> Parser ! alloc
+    Parser(src, List.new[Int](), 0)
+
+method Parser.run(&mut self) -> Result[Int, E] ! alloc
+    if self.src.len() > 3
+        Err(E(1, 2))
+    else
+        Ok(5)
+
+fn parse(src: String) -> Result[Doc, E] ! alloc
+    p = Parser.new(src)
+    r = p.run()
+    match r
+        Ok(root) => Ok(Doc(p.src, p.nodes, root))
+        Err(e) => Err(e)
+
+fn main() -> Int ! alloc
+    a = match parse("abcdef".clone())
+        Ok(d) => d.root
+        Err(e) => e.code
+    b = match parse("ab".clone())
+        Ok(d) => d.root + d.src.len()
+        Err(e) => e.code
+    a * 10 + b

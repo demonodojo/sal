@@ -1,0 +1,26 @@
+# exit: 7
+# A fn that hands back a struct from a `match` on a String: the struct each arm builds is the
+# caller's, and every return path releases it (SPEC «Memoria»).
+struct Spec
+    mode: Int
+    method: String
+
+fn mk(name: &String) -> Spec ! alloc
+    match name
+        "a" => Spec(1, "x".clone())
+        _ => Spec(0, "".clone())
+
+fn ok(s: &Spec) -> Int
+    s.mode
+
+fn consider(n: Int) -> Int ! alloc
+    name = "a".clone()
+    spec = mk(&name)
+    if ok(&spec) == 0
+        return 0
+    if n > 3
+        return 1
+    spec.method.len() + 5
+
+fn main() -> Int ! alloc
+    consider(1) + consider(7)

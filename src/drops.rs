@@ -1690,6 +1690,9 @@ fn returns_fresh(name: &str) -> bool {
             // `Float.to_str` and `Bytes.to_str` build a new String too (SPEC «String», «Bytes»).
             | "f64_bits_to_str"
             | "bytes_to_str"
+            // `argv(i)` and `getenv(name)` copy the text into a new String (SPEC «String»).
+            | "argv"
+            | "getenv"
     )
 }
 

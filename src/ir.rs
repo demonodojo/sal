@@ -1886,7 +1886,7 @@ fn lower_fn(
     FIELD_MOVES.with(|m| {
         let mut m = m.borrow_mut();
         m.clear();
-        let locals = fn_struct_bindings(f, &strings);
+        let locals = field_flag_locals(f, &strings);
         let moves = crate::borrowck::published_moves(&f.name);
         // A local moved whole on some path is not released by the tail: its fields need no flag.
         let whole: HashSet<&str> = moves.iter().filter(|m| !m.place.contains('.')).map(|m| m.place.as_str()).collect();
@@ -2466,6 +2466,22 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             let sn = struct_of_type(&fd.ty)?;
             strings.structs.contains_key(&sn).then_some(sn)
         }
+        // `p = if c { f() } else { g() }`: every branch ends in a struct value of the same type,
+        // and the local owns the one its path made.
+        Expr::If { then_block, elsifs, else_block: Some(else_block), .. } => {
+            let mut blocks = vec![then_block];
+            blocks.extend(elsifs.iter().map(|e| &e.body));
+            blocks.push(else_block);
+            let mut sn: Option<String> = None;
+            for b in blocks {
+                let s = value_struct(b.tail.as_deref()?, strings, out)?;
+                if sn.as_ref().is_some_and(|x| *x != s) {
+                    return None;
+                }
+                sn = Some(s);
+            }
+            sn
+        }
         _ => None,
     }
 }
@@ -3000,6 +3016,74 @@ fn owned_copy_locals(b: &Block) -> HashSet<String> {
         _ => {}
     });
     out.into_inner()
+}
+
+/// The struct locals whose fields may carry a drop flag: those of the fn body (and its loop
+/// bodies, `fn_struct_bindings`) and those bound in a branch (`if`, `match` arm), which the
+/// branch releases at its end (`block_struct_drops`). A local bound inside a loop body at any
+/// depth below the top level is left out: its flag would have to start again on each turn.
+fn field_flag_locals(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> {
+    let mut out = fn_struct_bindings(f, strings);
+    let blocks = std::cell::RefCell::new(Vec::<Block>::new());
+    let in_loops = std::cell::RefCell::new(HashSet::<String>::new());
+    let mut body = f.body.clone();
+    crate::specialize::walk_block(
+        &mut body,
+        &mut |e| match e {
+            Expr::If { then_block, elsifs, else_block, .. } => {
+                let mut b = blocks.borrow_mut();
+                b.push(then_block.clone());
+                for el in elsifs.iter() {
+                    b.push(el.body.clone());
+                }
+                if let Some(eb) = else_block {
+                    b.push(eb.clone());
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for a in arms.iter() {
+                    if let Expr::Block(b) = &a.body {
+                        blocks.borrow_mut().push(b.clone());
+                    }
+                }
+            }
+            _ => {}
+        },
+        &mut |st| {
+            if let Stmt::While { body, .. } = st {
+                let mut inner = body.clone();
+                crate::specialize::walk_block(&mut inner, &mut |_| {}, &mut |s| match s {
+                    Stmt::Let { name, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, .. } => {
+                        in_loops.borrow_mut().insert(name.clone());
+                    }
+                    _ => {}
+                });
+            }
+        },
+    );
+    let in_loops = in_loops.into_inner();
+    let mut seen: HashMap<String, Option<String>> = HashMap::new();
+    for b in blocks.into_inner() {
+        let mut synth = f.signature();
+        synth.params = Vec::new();
+        synth.body = b;
+        for (name, sn) in fn_struct_bindings(&synth, strings) {
+            if out.contains_key(&name) || in_loops.contains(&name) {
+                continue;
+            }
+            // A name bound to structs of two types in two branches gets no flag.
+            let e = seen.entry(name).or_insert_with(|| Some(sn.clone()));
+            if e.as_deref() != Some(sn.as_str()) {
+                *e = None;
+            }
+        }
+    }
+    for (name, sn) in seen {
+        if let Some(sn) = sn {
+            out.insert(name, sn);
+        }
+    }
+    out
 }
 
 /// The spans of the field uses inside a branch (`if`, `match` arm) or a loop body of `b`.
@@ -6411,17 +6495,26 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
         return Some(declared.clone());
     }
     // The payload's own type fills `T`: a local (`Some(p)`), a struct constructor (`Err(P(1, 2))`,
-    // a new box the enum owns), or a value of a struct that holds a `Drop`, whose box must run it
-    // (subplan 20). Other values keep the declared `T` (the selfhost lowers them alike).
+    // a new box the enum owns), a payload taken out of another enum (`Err(e) => Err(e)`, whose
+    // box moves to the new one), or a value of a struct that holds a `Drop`, whose box must run
+    // it (subplan 20). Other values keep the declared `T` (the selfhost lowers them alike).
     let span = a.span();
     match strings.types.get(&(span.start, span.end)) {
         Some(t @ Type::Named { name, .. })
-            if matches!(a, Expr::Ident { .. }) || struct_holds_drop(name, strings) || is_struct_ctor(a, strings) =>
+            if matches!(a, Expr::Ident { .. })
+                || struct_holds_drop(name, strings)
+                || is_struct_ctor(a, strings)
+                || is_enum_take(a) =>
         {
             Some(t.clone())
         }
         _ => Some(declared.clone()),
     }
+}
+
+/// `enum_take(t, i)`: the payload a `match` arm took out of `t` (`take_moved_binder`).
+fn is_enum_take(a: &Expr) -> bool {
+    matches!(a, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "enum_take"))
 }
 
 /// `P(..)` of a non-generic struct: the payload is a new box of that struct.

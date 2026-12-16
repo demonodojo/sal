@@ -1,0 +1,36 @@
+# exit: 11
+# A local bound to an `if` whose branches all end in a struct owns the one its path built:
+# every return path releases it (SPEC «Memoria»).
+struct Arm
+    pat: String
+
+struct Pack
+    ok: Int
+    scrut: String
+    arms: List[Arm]
+
+fn fail() -> Pack ! alloc
+    Pack(0, "".clone(), List.new[Arm]())
+
+fn good() -> Pack ! alloc
+    xs = List.new[Arm]()
+    xs.push(Arm("p".clone()))
+    Pack(1, "s".clone(), xs)
+
+fn go(offs: &mut List[String], i: Int, n: Int) -> Int ! alloc
+    if i < n
+        pack = if i == 2
+            good()
+        else
+            fail()
+        if pack.ok == 1
+            offs.push(pack.scrut.clone())
+            return go(offs, i + 1, n)
+        go(offs, i + 1, n)
+    else
+        0
+
+fn main() -> Int ! alloc
+    offs = List.new[String]()
+    _ = go(&mut offs, 0, 4)
+    offs.len() * 10 + offs.get(0).len()

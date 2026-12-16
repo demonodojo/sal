@@ -1,0 +1,28 @@
+# exit: 4
+# A struct local bound in a branch whose field moves on one path only keeps a drop flag: the
+# branch releases the field at its end where it was not moved (SPEC «Memoria»).
+struct ChainFix
+    ok: Int
+    fix: String
+
+fn mk(i: Int) -> ChainFix ! alloc
+    if i > 2
+        ChainFix(1, "fix".clone())
+    else
+        ChainFix(0, "".clone())
+
+fn go(offs: &mut List[String], i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    else
+        ch = mk(i)
+        if ch.ok == 1
+            offs.push(ch.fix)
+            go(offs, i + 1, n)
+        else
+            go(offs, i + 1, n)
+
+fn main() -> Int ! alloc
+    offs = List.new[String]()
+    _ = go(&mut offs, 0, 4)
+    offs.len() + offs.get(0).len()

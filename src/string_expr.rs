@@ -355,7 +355,15 @@ pub fn add_chain_leftmost(e: &Expr) -> &Expr {
 pub fn call_allocates_fresh_string(name: &str) -> bool {
     matches!(
         name,
-        "int_to_str" | "char_to_str" | "str_slice" | "strdup" | "read_file" | "f64_bits_to_str" | "bytes_to_str"
+        "int_to_str"
+            | "char_to_str"
+            | "str_slice"
+            | "strdup"
+            | "read_file"
+            | "f64_bits_to_str"
+            | "bytes_to_str"
+            | "argv"
+            | "getenv"
     )
 }
 
