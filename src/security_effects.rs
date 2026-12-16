@@ -81,3 +81,26 @@ mod tests {
         assert!(effects["a"].unresolved.contains("unknown"));
     }
 }
+
+pub fn verify_effects(
+    graph: &ModuleGraph,
+    provenance: &crate::security_provenance::Provenance,
+    declarations: &BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
+) -> Result<(), Vec<crate::diag::Diagnostic>> {
+    use crate::diag::{Diagnostic, ErrorCode};
+    let effects = infer_security_effects(graph);
+    let mut errors = Vec::new();
+    for (symbol, effect) in effects {
+        for name in &effect.unresolved {
+            errors.push(Diagnostic::new(ErrorCode::EEffect,
+                format!("{symbol}: unresolved security effect: {name}"), Default::default()));
+        }
+        for cap in effect.total.iter() {
+            if let Err(message) = provenance.authorize(&symbol,
+                &crate::security_scopes::ScopedCapability::unrestricted(cap), declarations) {
+                errors.push(Diagnostic::new(ErrorCode::EEffect, message, Default::default()));
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
