@@ -146,6 +146,20 @@ enum CapabilityCommands {
         #[arg(long)]
         policy: PathBuf,
     },
+    /// Print a candidate lock to stdout for explicit owner review.
+    Snapshot {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Compare a reviewed lock with the current source and policy.
+    VerifyLock {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        lock: PathBuf,
+    },
     /// List declared capabilities after checking the source import graph.
     List {
         file: PathBuf,
@@ -169,11 +183,13 @@ fn main() {
     match cli.command {
         Commands::Capabilities { command } => {
             eprintln!("experimental source audit only; not a compiler security guarantee");
-            let (file, policy, json) = match command {
-                CapabilityCommands::Audit { file, policy } => (file, Some(policy), false),
-                CapabilityCommands::List { file, json } => (file, None, json),
+            let (file, policy, json, snapshot, lock) = match command {
+                CapabilityCommands::Audit { file, policy } => (file, Some(policy), false, false, None),
+                CapabilityCommands::List { file, json } => (file, None, json, false, None),
+                CapabilityCommands::Snapshot { file, policy } => (file, Some(policy), false, true, None),
+                CapabilityCommands::VerifyLock { file, policy, lock } => (file, Some(policy), false, false, Some(lock)),
             };
-            let graph = match sal_compiler::security_audit::audited_graph(&file, &root) {
+            let (graph, hashes) = match sal_compiler::security_audit::audited_snapshot(&file, &root) {
                 Ok(graph) => graph,
                 Err(diags) => {
                     print_diags(&diags, "human");
@@ -181,14 +197,30 @@ fn main() {
                 }
             };
             if let Some(policy) = policy {
-                let result = std::fs::read_to_string(&policy)
-                    .map_err(|e| format!("{}: {e}", policy.display()))
-                    .and_then(|source| sal_compiler::security_policy::check_policy(&source, &file, &root, &graph));
+                let result = (|| -> Result<(), String> {
+                    let source = std::fs::read_to_string(&policy)
+                        .map_err(|e| format!("{}: {e}", policy.display()))?;
+                    sal_compiler::security_policy::check_policy(&source, &file, &root, &graph)?;
+                    if snapshot || lock.is_some() {
+                        use sal_compiler::security_lock::SecurityLock;
+                        let current = SecurityLock::from_snapshot(&graph, &hashes, &source)?;
+                        if let Some(path) = lock {
+                            let old = std::fs::read_to_string(&path)
+                                .map_err(|e| format!("{}: {e}", path.display()))?;
+                            SecurityLock::parse(&old)?.verify(&current)?;
+                            println!("experimental security lock matches");
+                        } else {
+                            println!("{}", serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?);
+                        }
+                    } else {
+                        println!("experimental source and policy audit passed");
+                    }
+                    Ok(())
+                })();
                 if let Err(message) = result {
                     eprintln!("{message}");
                     std::process::exit(1);
                 }
-                println!("experimental source and policy audit passed");
             } else if json {
                 let rows = graph.iter().map(|(name, module)| serde_json::json!({
                     "module": name,
