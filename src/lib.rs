@@ -2,6 +2,7 @@ pub mod ast;
 pub mod attrs;
 pub mod borrowck;
 pub mod capabilities;
+pub mod security_requirements;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;
