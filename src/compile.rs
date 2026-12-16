@@ -195,6 +195,9 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
         crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
     reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
         ErrorCode::EEffect, e, Default::default())])?;
+    if !opts.skip_link {
+        crate::security_boundary::verify_executable_boundary(&graph)?;
+    }
     let identity = crate::security_lock::compilation_identity(&lock, &provenance)
         .map_err(|e| vec![internal_diag(e)])?;
     let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?.program.clone();
