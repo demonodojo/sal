@@ -125,6 +125,15 @@ pub(crate) fn forget_path_keys() {
 }
 
 pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGraph, Vec<Diagnostic>> {
+    resolve_module_graph_with_provenance(root, project_root).map(|(graph, _)| graph)
+}
+
+/// Transitional provenance report: original functions and generic copies only.
+/// Generated protocol and lambda functions remain unregistered, not attributed
+/// to the importing module. This report is not an enforcement mechanism.
+pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
+    -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
+{
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut order: Vec<LoadedModule> = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -142,12 +151,31 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
         project_root: project_root.to_path_buf(),
         order,
     };
+    let original_names: Vec<Vec<Option<String>>> = graph.order.iter().map(|module|
+        module.program.items.iter().map(|item| match item {
+            Item::Fn(f) => Some(f.name.clone()),
+            _ => None,
+        }).collect()
+    ).collect();
     crate::qualify::qualify_module_graph(&mut graph)?;
+    let mut provenance = crate::security_provenance::Provenance::default();
+    for (module, names) in graph.order.iter().zip(original_names) {
+        for (item, original) in module.program.items.iter().zip(names) {
+            if let (Item::Fn(f), Some(original_symbol)) = (item, original) {
+                let origin = crate::security_provenance::FunctionOrigin {
+                    module: path_key(&module.path), original_symbol,
+                };
+                // Ordinary compilation retains its existing diagnostics. A
+                // conflicting symbol must never have a usable provenance entry.
+                provenance.register_observed(&f.name, origin);
+            }
+        }
+    }
     prepare_graph_protocols(&mut graph)?;
     resolve_graph_methods(&mut graph)?;
-    monomorphize_graph(&mut graph)?;
+    monomorphize_graph(&mut graph, &mut provenance)?;
     resolve_graph_for(&mut graph)?;
-    Ok(graph)
+    Ok((graph, provenance))
 }
 
 fn prepare_graph_protocols(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
@@ -175,7 +203,7 @@ fn prepare_graph_protocols(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic
 /// generics and those of other modules that it calls: it calls the copy the defining module
 /// already made, or makes its own (SPEC «Genéricos»). The originals nobody calls any more go at
 /// the end.
-fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
+fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance) -> Result<(), Vec<Diagnostic>> {
     let mut ctx = crate::specialize::MonoCtx::default();
     for m in &graph.order {
         for item in &m.program.items {
@@ -216,6 +244,9 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
         })?;
+        for (original, generated) in ctx.security_derivations.drain(..) {
+            provenance.derive_observed(&original, &generated);
+        }
         existing.extend(made);
         graph.order[i].program = prog;
     }
