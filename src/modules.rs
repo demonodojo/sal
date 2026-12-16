@@ -129,8 +129,8 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
 }
 
 /// Transitional provenance report for original functions, generic copies and
-/// simple lambda specializations. Mixed-origin bodies and generated protocol
-/// methods remain unregistered. This report is not an enforcement mechanism.
+/// simple lambda specializations and unambiguous provided protocol methods.
+/// Mixed-origin bodies remain unregistered. This is not enforcement.
 pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
     -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
 {
@@ -171,21 +171,32 @@ pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
             }
         }
     }
-    prepare_graph_protocols(&mut graph)?;
+    prepare_graph_protocols(&mut graph, &mut provenance)?;
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph, &mut provenance)?;
     resolve_graph_for(&mut graph)?;
     Ok((graph, provenance))
 }
 
-fn prepare_graph_protocols(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
+fn prepare_graph_protocols(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance) -> Result<(), Vec<Diagnostic>> {
+    // Protocol names are not globally qualified in all compiler paths. Only
+    // a unique definition in the graph can provide an unambiguous origin.
+    let mut owners: HashMap<String, Option<PathBuf>> = HashMap::new();
+    for module in &graph.order {
+        for item in &module.program.items {
+            if let Item::Protocol(p) = item {
+                owners.entry(p.name.clone()).and_modify(|owner| *owner = None)
+                    .or_insert_with(|| Some(path_key(&module.path)));
+            }
+        }
+    }
     for i in 0..graph.order.len() {
         if !crate::protocols::has_protocols(&graph.order[i].program) {
             continue;
         }
         let env = type_env_for_module(&graph.order[i], graph)?;
         let mut program = graph.order[i].program.clone();
-        crate::protocols::instantiate_provided_with_protocols(&mut program, &env.protocols);
+        let origins = crate::protocols::instantiate_provided_with_origins(&mut program, &env.protocols);
         crate::protocols::attach_local_impl_claims(&mut program);
         let module = LoadedModule {
             path: graph.order[i].path.clone(),
@@ -194,6 +205,15 @@ fn prepare_graph_protocols(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic
         };
         let types = type_env_for_module(&module, graph)?;
         crate::protocols::check_program_protocols(&module.program, &types)?;
+        for (protocol, method, generated) in origins {
+            match owners.get(&protocol).and_then(|owner| owner.as_ref()) {
+                Some(owner) => provenance.register_observed(&generated,
+                    crate::security_provenance::FunctionOrigin {
+                        module: owner.clone(), original_symbol: format!("{protocol}.{method}"),
+                    }),
+                None => provenance.invalidate(&generated),
+            }
+        }
         graph.order[i].program = module.program;
     }
     Ok(())
