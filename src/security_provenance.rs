@@ -13,15 +13,33 @@ pub struct FunctionOrigin {
 #[derive(Default)]
 pub struct Provenance {
     origins: BTreeMap<String, FunctionOrigin>,
+    ambiguous: std::collections::BTreeSet<String>,
 }
 
 impl Provenance {
     pub fn register(&mut self, symbol: &str, origin: FunctionOrigin) -> Result<(), String> {
-        if self.origins.contains_key(symbol) {
+        if self.origins.contains_key(symbol) || self.ambiguous.contains(symbol) {
             return Err(format!("duplicate provenance for {symbol}"));
         }
         self.origins.insert(symbol.to_owned(), origin);
         Ok(())
+    }
+
+    pub(crate) fn register_observed(&mut self, symbol: &str, origin: FunctionOrigin) {
+        if self.register(symbol, origin).is_err() {
+            self.origins.remove(symbol);
+            self.ambiguous.insert(symbol.to_owned());
+        }
+    }
+
+    pub(crate) fn derive_observed(&mut self, original: &str, generated: &str) {
+        match self.origin(original).cloned() {
+            Ok(origin) => self.register_observed(generated, origin),
+            Err(_) => {
+                self.origins.remove(generated);
+                self.ambiguous.insert(generated.to_owned());
+            }
+        }
     }
 
     pub fn origin(&self, symbol: &str) -> Result<&FunctionOrigin, String> {
