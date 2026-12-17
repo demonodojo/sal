@@ -65,58 +65,11 @@ pub(crate) fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result
             return Ok((result, i + 1));
         }
         let start = i;
-        let Some(TokenKind::Ident(first)) = tokens.get(i).map(|t| &t.kind) else {
-            return Err(error(i, "expected capability name"));
-        };
-        let mut name = first.clone();
-        i += 1;
-        while matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Dot)) {
-            i += 1;
-            let Some(TokenKind::Ident(part)) = tokens.get(i).map(|t| &t.kind) else {
-                return Err(error(i, "expected capability name component"));
-            };
-            name.push('.');
-            name.push_str(part);
-            i += 1;
-        }
-        let cap = name.parse::<Capability>().map_err(|e| {
-            Diagnostic::new(ErrorCode::EParse, e.to_string(), tokens[start].span)
-        })?;
-        let restricted = matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen));
-        let scope = if restricted {
-            i += 1;
-            let Some(TokenKind::String(value)) = tokens.get(i).map(|t| &t.kind) else {
-                return Err(error(i, "expected literal resource string"));
-            };
-            i += 1;
-            let parsed = match cap {
-                Capability::NetConnect | Capability::NetListen => {
-                    if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Comma)) {
-                        return Err(error(i, "expected endpoint port"));
-                    }
-                    i += 1;
-                    let Some(TokenKind::Int(port)) = tokens.get(i).map(|t| &t.kind) else {
-                        return Err(error(i, "expected literal port"));
-                    };
-                    let port = u16::try_from(*port).map_err(|_| error(i, "port out of range"))?;
-                    i += 1;
-                    ScopedCapability::endpoint(cap, value, port)
-                }
-                Capability::EnvRead | Capability::EnvWrite => ScopedCapability::environment(cap, value),
-                _ => ScopedCapability::path(cap, value),
-            }.map_err(|message| error(start, &message))?;
-            if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RParen)) {
-                return Err(error(i, "expected closing parenthesis"));
-            }
-            i += 1;
-            result.has_restricted = true;
-            parsed
-        } else {
-            if !seen.insert(cap) {
-                return Err(error(start, "duplicate capability"));
-            }
-            ScopedCapability::unrestricted(cap)
-        };
+        let (scope, next, restricted) = parse_descriptor_tokens(tokens, i)?;
+        i = next;
+        let cap = scope.capability();
+        if restricted { result.has_restricted = true; }
+        else if !seen.insert(cap) { return Err(error(start, "duplicate capability")); }
         if !result.scoped.insert(scope) {
             return Err(error(start, "duplicate scoped capability"));
         }
@@ -125,6 +78,66 @@ pub(crate) fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result
         }
         result.entries.push((cap, tokens[start].span));
     }
+}
+
+/// Parse a single capability descriptor using the same token grammar in
+/// requires and import allow clauses. Returns its end without consuming a
+/// list separator.
+pub(crate) fn parse_descriptor_tokens(tokens: &[crate::lexer::Token], mut i: usize)
+    -> Result<(ScopedCapability, usize, bool), Diagnostic>
+{
+    let error = |i: usize, msg: &str| Diagnostic::new(ErrorCode::EParse, msg,
+        tokens[i.min(tokens.len() - 1)].span);
+    let start = i;
+    let Some(TokenKind::Ident(first)) = tokens.get(i).map(|t| &t.kind) else {
+        return Err(error(i, "expected capability name"));
+    };
+    let mut name = first.clone();
+    i += 1;
+    while matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Dot)) {
+        i += 1;
+        let Some(TokenKind::Ident(part)) = tokens.get(i).map(|t| &t.kind) else {
+            return Err(error(i, "expected capability name component"));
+        };
+        name.push('.');
+        name.push_str(part);
+        i += 1;
+    }
+    let cap = name.parse::<Capability>().map_err(|e| {
+        Diagnostic::new(ErrorCode::EParse, e.to_string(), tokens[start].span)
+    })?;
+    let restricted = matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen));
+    let scope = if restricted {
+        i += 1;
+        let Some(TokenKind::String(value)) = tokens.get(i).map(|t| &t.kind) else {
+            return Err(error(i, "expected literal resource string"));
+        };
+        i += 1;
+        let parsed = match cap {
+            Capability::NetConnect | Capability::NetListen => {
+                if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Comma)) {
+                    return Err(error(i, "expected endpoint port"));
+                }
+                i += 1;
+                let Some(TokenKind::Int(port)) = tokens.get(i).map(|t| &t.kind) else {
+                    return Err(error(i, "expected literal port"));
+                };
+                let port = u16::try_from(*port).map_err(|_| error(i, "port out of range"))?;
+                i += 1;
+                ScopedCapability::endpoint(cap, value, port)
+            }
+            Capability::EnvRead | Capability::EnvWrite => ScopedCapability::environment(cap, value),
+            _ => ScopedCapability::path(cap, value),
+        }.map_err(|message| error(start, &message))?;
+        if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RParen)) {
+            return Err(error(i, "expected closing parenthesis"));
+        }
+        i += 1;
+        parsed
+    } else {
+        ScopedCapability::unrestricted(cap)
+    };
+    Ok((scope, i, restricted))
 }
 
 #[cfg(test)]
