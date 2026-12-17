@@ -157,6 +157,12 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
 {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
+    // A source declaration is not proof that its implementation survived
+    // lowering. Calls must resolve to an emitted, verified IR definition.
+    let emitted: BTreeSet<&str> = ir.functions.iter()
+        .map(|f| f.name.as_str())
+        .filter(|name| source_functions.contains(name))
+        .collect();
     if !ir.extern_fns.is_empty() || !ir.any_vtables.is_empty() {
         errors.push(denied("module", "native declarations or dynamic dispatch"));
     }
@@ -168,7 +174,7 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
         if !f.regions.is_empty() || !f.host_literals.is_empty() || !f.dim_params.is_empty() {
             errors.push(denied(&f.name, "tensor or device execution"));
         }
-        verify_block(&f.name, &f.instructions, source_functions, authority, &mut errors);
+        verify_block(&f.name, &f.instructions, &emitted, authority, &mut errors);
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
