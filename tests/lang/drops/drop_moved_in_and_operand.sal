@@ -1,0 +1,17 @@
+# exit: 3
+# El operando derecho de `&&` solo corre si el izquierdo lo deja: un local que mueve se mueve en
+# ese camino y no en el otro, que lo suelta (SPEC «Memoria», «Expresiones»).
+# `pick(0)`: no llama a `keep` y da 2; `pick(1)`: `keep(s)` toma `s` y da 1.
+fn keep(s: String) -> Int
+    s.len()
+
+fn pick(n: Int) -> Int ! alloc
+    s = d"hello"
+    t = if n > 0 && keep(s) > 0
+        1
+    else
+        2
+    t
+
+fn main() -> Int ! alloc
+    pick(0) + pick(1)

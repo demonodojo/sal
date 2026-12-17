@@ -430,21 +430,6 @@ fn is_move_fn(name: &String) -> Int ! alloc
     else
         0
 
-# ---- expressions ----
-fn track_args(c: &mut OC, args: &List[Expr], i: Int, n: Int, tys: &mut List[String]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _t = list_push(tys, strdup(track_expr(c, &list_get(args, i))))
-        track_args(c, args, i + 1, n, tys)
-
-fn consume_args(c: &mut OC, args: &List[Expr], tys: &List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _a = consume_if_unique(c, &list_get(args, i), &list_get(tys, i))
-        consume_args(c, args, tys, i + 1, n)
-
 # Runs `b` from the moved set `base` and the env scope, then restores both. What a branch that
 # falls through moved is added to `acc`; the caller applies it after the whole `if` (later
 # conditions must not see it).
@@ -497,15 +482,11 @@ fn track_else(c: &mut OC, else_b: &TBlock, has_else: Int, base: &List[String], a
     else
         0
 
+# The arguments run left to right, and one the call moves moves before the next runs: a later
+# argument that reads it is `E_MOVED`, as in Rust (`move_flow.rs`).
 fn track_call(c: &mut OC, name: &String, args: &List[Expr], e: &Expr) -> String ! alloc
-    tys = list_new[String]()
-    _a = track_args(c, args, 0, list_len(args), &mut tys)
     modes = c.table.get(name)
-    if is_move_fn(name) == 1
-        _b = consume_args(c, args, &tys, 0, list_len(args))
-    else
-        _b = consume_moved_args(c, name, args, &tys, 0, list_len(args), &modes)
-    _f = list_free(tys)
+    _a = track_call_args(c, name, args, 0, args.len(), &modes)
     if returns_owned_string(name) == 1
         "String"
     else
@@ -593,15 +574,14 @@ fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &Strin
     else
         0
 
-fn consume_moved_args(c: &mut OC, name: &String, args: &List[Expr], tys: &List[String], i: Int, n: Int, modes: &String) -> Int ! alloc
+fn track_call_args(c: &mut OC, name: &String, args: &List[Expr], i: Int, n: Int, modes: &String) -> Int ! alloc
     if i >= n
         0
     else
+        ty = track_expr(c, &args.get(i))
         if call_moves_arg(c, name, i, modes) == 1
-            _a = consume_if_unique(c, &list_get(args, i), &list_get(tys, i))
-            consume_moved_args(c, name, args, tys, i + 1, n, modes)
-        else
-            consume_moved_args(c, name, args, tys, i + 1, n, modes)
+            _a = consume_if_unique(c, &args.get(i), &ty)
+        track_call_args(c, name, args, i + 1, n, modes)
 
 # Builtins whose result is a fresh heap String (moved on use).
 fn returns_owned_string(name: &String) -> Int ! alloc

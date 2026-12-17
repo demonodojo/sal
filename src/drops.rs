@@ -1213,6 +1213,9 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         },
         branch_moved: HashSet::new(),
         branch_matches: HashSet::new(),
+        cond: 0,
+        lambda: 0,
+        expr_moves: HashSet::new(),
     };
     for p in &f.params {
         facts.bind(&p.name);
@@ -1541,6 +1544,15 @@ struct Facts<'a> {
     pub_moves: Option<HashSet<(String, u32, u32)>>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
     moved: Option<HashSet<String>>,
+    /// Inside a part of the current statement that may not run every time the statement does
+    /// (an arm of a `match`, a branch of an `if` inside an expression, the right of `&&`/`||`).
+    cond: u32,
+    /// Inside a lambda: its body runs elsewhere.
+    lambda: u32,
+    /// The published moves whose flag is cleared at the use itself (`name`, span), as Rust
+    /// clears a drop flag at the move: one that only some paths through its statement reach,
+    /// or one in a loop below the binding (`clear_at_moves`).
+    expr_moves: HashSet<(String, u32, u32)>,
 }
 
 impl Facts<'_> {
@@ -1643,6 +1655,27 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
     }
 }
 
+/// A local passed to a call that takes it, where `check_borrows` publishes the move, in a part
+/// of its statement that only some runs reach (`cond`) or in a loop below the binding: its flag
+/// is cleared at the argument itself (`expr_moves`, `clear_at_moves`), as Rust clears a drop
+/// flag at the move, and the local is released behind it on the other paths. A struct keeps the
+/// statement's rule (its box and fields go apart).
+fn move_at_use(a: &Expr, f: &mut Facts) -> bool {
+    let Expr::Ident { name, span: sp } = a else { return false };
+    if expr_is_copy_scalar(a) {
+        return false;
+    }
+    let published = f.pub_moves.as_ref().is_some_and(|m| m.contains(&(name.to_string(), sp.start, sp.end)));
+    let deeper = f.bind_depth.get(name).is_some_and(|d| *d < f.loop_depth);
+    if !published || f.lambda > 0 || is_struct_value(a) || !(f.cond > 0 || deeper) {
+        return false;
+    }
+    f.kept.insert(name.clone());
+    f.soft.insert(name.clone());
+    f.expr_moves.insert((name.clone(), sp.start, sp.end));
+    true
+}
+
 fn expr(e: &Expr, f: &mut Facts) {
     match e {
         Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } => {}
@@ -1707,6 +1740,9 @@ fn expr(e: &Expr, f: &mut Facts) {
                 } else {
                     ArgMove::TakeFields
                 };
+                if mov != ArgMove::Read && move_at_use(a, f) {
+                    continue;
+                }
                 arg(a, mov, f);
             }
             if hard {
@@ -1718,12 +1754,18 @@ fn expr(e: &Expr, f: &mut Facts) {
                 f.bind(p);
             }
             f.opaque += 1;
+            f.lambda += 1;
             expr(body, f);
+            f.lambda -= 1;
             f.opaque -= 1;
         }
-        Expr::Binary { left, right, .. } => {
+        Expr::Binary { op, left, right, .. } => {
             arg(left, ArgMove::Read, f);
+            // The right of `&&` / `||` runs only when the left lets it (SPEC «Expresiones»).
+            let short = matches!(op, BinOp::And | BinOp::Or);
+            f.cond += short as u32;
             arg(right, ArgMove::Read, f);
+            f.cond -= short as u32;
         }
         Expr::Unary { expr: x, .. } => arg(x, ArgMove::Read, f),
         Expr::Block(b) => {
@@ -1768,15 +1810,19 @@ fn expr(e: &Expr, f: &mut Facts) {
                 f,
             );
             f.opaque += 1;
+            f.cond += 1;
             for a in arms {
                 pattern(&a.pattern, f);
                 expr(&a.body, f);
             }
+            f.cond -= 1;
             f.opaque -= 1;
         }
         Expr::If { .. } => {
             f.opaque += 1;
+            f.cond += 1;
             walk_if(e, false, f);
+            f.cond -= 1;
             f.opaque -= 1;
         }
         Expr::Try { expr: x, .. } => arg(x, ArgMove::TakeFields, f),
@@ -1907,7 +1953,9 @@ fn walk_match_top(e: &Expr, discard: bool, f: &mut Facts) {
             f.branch_depth -= 1;
         } else {
             f.opaque += 1;
+            f.cond += 1;
             expr(&a.body, f);
+            f.cond -= 1;
             f.opaque -= 1;
         }
         if let Some(p) = paths.as_mut() {
@@ -3499,12 +3547,142 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
     let span = f.body.span;
     let body = std::mem::replace(&mut f.body, Block { stmts: vec![], tail: None, span });
     let mut body = xform_block_scope(body, &mut cx, mark);
+    if !cx.facts.expr_moves.is_empty() {
+        let mut declared = HashSet::new();
+        flags_declared(&body, &mut declared);
+        declared.extend(flags.iter().map(|n| flag_name(n)));
+        clear_at_moves_block(&mut body, &cx.facts.expr_moves, &declared);
+    }
     if !flags.is_empty() {
         let mut init: Vec<Stmt> = flags.iter().map(|n| flag_init(n, span)).collect();
         init.append(&mut body.stmts);
         body.stmts = init;
     }
     f.body = body;
+}
+
+/// The flags `xform` declared in `b` (`__live_x = 1` after a binding).
+fn flags_declared(b: &Block, out: &mut HashSet<String>) {
+    let ex = |e: &Expr, out: &mut HashSet<String>| flags_declared_expr(e, out);
+    for st in &b.stmts {
+        match st {
+            Stmt::Let { name, init, .. } => {
+                if name.starts_with("__live_") {
+                    out.insert(name.clone());
+                }
+                ex(init, out);
+            }
+            Stmt::Expr(e) | Stmt::Assign { value: e, .. } | Stmt::Return { value: Some(e), .. } => ex(e, out),
+            Stmt::While { cond, body, .. } => {
+                ex(cond, out);
+                flags_declared(body, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &b.tail {
+        ex(t, out);
+    }
+}
+
+fn flags_declared_expr(e: &Expr, out: &mut HashSet<String>) {
+    match e {
+        Expr::Block(b) | Expr::On { body: b, .. } => flags_declared(b, out),
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            flags_declared(then_block, out);
+            for el in elsifs {
+                flags_declared(&el.body, out);
+            }
+            if let Some(b) = else_block {
+                flags_declared(b, out);
+            }
+        }
+        Expr::Match { arms, .. } => {
+            for a in arms {
+                flags_declared_expr(&a.body, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Clears the flag of a local at each use `expr_moves` keyed: `s` becomes `{ __live_s = 0; s }`.
+fn clear_at_moves_block(b: &mut Block, moves: &HashSet<(String, u32, u32)>, declared: &HashSet<String>) {
+    for st in &mut b.stmts {
+        match st {
+            Stmt::Let { init: e, .. } | Stmt::Expr(e) | Stmt::Assign { value: e, .. } | Stmt::Return { value: Some(e), .. } => {
+                clear_at_moves(e, moves, declared)
+            }
+            Stmt::While { cond, body, .. } => {
+                clear_at_moves(cond, moves, declared);
+                clear_at_moves_block(body, moves, declared);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut b.tail {
+        clear_at_moves(t, moves, declared);
+    }
+}
+
+fn clear_at_moves(e: &mut Expr, moves: &HashSet<(String, u32, u32)>, declared: &HashSet<String>) {
+    let go = |e: &mut Expr| clear_at_moves(e, moves, declared);
+    match e {
+        Expr::Ident { name, span } => {
+            if moves.contains(&(name.clone(), span.start, span.end)) && declared.contains(&flag_name(name)) {
+                let sp = *span;
+                let id = std::mem::replace(e, Expr::Unit { span: sp });
+                *e = Expr::Block(Block { stmts: vec![flag_clear(name_of(&id), sp)], tail: Some(Box::new(id)), span: sp });
+            }
+        }
+        Expr::Call { func, args, .. } => {
+            // A release the pass inserted names the local itself: it is not a move.
+            let release = matches!(func.as_ref(), Expr::Ident { name, .. } if crate::ownership::is_free_fn(name) || name == "list_free_strings" || name == "dict_free_values");
+            if !release {
+                for a in args {
+                    go(a);
+                }
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            go(left);
+            go(right);
+        }
+        Expr::Unary { expr: x, .. } | Expr::To { expr: x, .. } | Expr::Field { base: x, .. } | Expr::Try { expr: x, .. } => go(x),
+        Expr::Block(b) | Expr::On { body: b, .. } => clear_at_moves_block(b, moves, declared),
+        Expr::TensorLit { rows, .. } => {
+            for row in rows {
+                for c in row {
+                    go(c);
+                }
+            }
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            go(scrutinee);
+            for a in arms {
+                go(&mut a.body);
+            }
+        }
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            go(cond);
+            clear_at_moves_block(then_block, moves, declared);
+            for el in elsifs {
+                go(&mut el.cond);
+                clear_at_moves_block(&mut el.body, moves, declared);
+            }
+            if let Some(b) = else_block {
+                clear_at_moves_block(b, moves, declared);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn name_of(e: &Expr) -> &str {
+    match e {
+        Expr::Ident { name, .. } => name,
+        _ => "",
+    }
 }
 
 /// The structs whose values `drop.<S>` releases (the lowering knows which have glue).
@@ -4567,6 +4745,3 @@ fn is_recv_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_get" || name == "chan_recv"))
 }
 
-fn is_control_expr(e: &Expr) -> bool {
-    matches!(e, Expr::If { .. } | Expr::Match { .. })
-}

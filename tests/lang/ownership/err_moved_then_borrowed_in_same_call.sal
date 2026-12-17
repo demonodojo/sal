@@ -1,0 +1,14 @@
+# error: E_MOVED
+# Los argumentos se evalúan de izquierda a derecha: `nonce` se mueve al primer campo y el segundo
+# argumento lo presta después, como E0382 en Rust (SPEC «Memoria»). Se calcula antes lo que lo lee.
+struct Sealed
+    nonce: String
+    n: Int
+
+fn tag(s: &String) -> Int
+    s.len()
+
+fn main() -> Int ! alloc
+    nonce = d"abc"
+    r = Sealed(nonce, tag(&nonce))
+    r.n

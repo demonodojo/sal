@@ -1,0 +1,16 @@
+# exit: 5
+# Un brazo de `match` que mueve un local solo lo mueve en ese camino: como en Rust, la bandera del
+# local se limpia en el movimiento mismo, y los demás brazos lo sueltan al salir de su ámbito
+# (SPEC «Memoria»). `pick(0)` no mueve `s` (0) y lo suelta; `pick(1)` lo entrega a `keep` (5).
+fn keep(s: String) -> Int
+    s.len()
+
+fn pick(n: Int) -> Int ! alloc
+    s = d"hello"
+    t = match n
+        1 => keep(s)
+        _ => 0
+    t
+
+fn main() -> Int ! alloc
+    pick(0) + pick(1)

@@ -1,0 +1,14 @@
+# error: E_MOVED
+# El operando derecho de `&&` puede mover `s`: después del `if`, `s` puede estar movido, y usarlo
+# es `E_MOVED`, como en Rust, aunque en alguna ejecución no se haya movido (SPEC «Memoria»).
+fn keep(s: String) -> Int
+    s.len()
+
+fn main() -> Int ! alloc
+    s = d"abc"
+    n = 1
+    t = if n > 5 && keep(s) > 0
+        1
+    else
+        2
+    t + s.len()

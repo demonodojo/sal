@@ -158,6 +158,17 @@ fn is_variant_name(n: &str) -> bool {
 
 /// The type of field `index` of variant `name` in a scrutinee of type `scrut`, with the enum's
 /// type parameters replaced by the scrutinee's arguments; `None` when it is not known.
+/// The type of the binder `n` in `pat` matched against a value of type `ty`, through nested
+/// variant patterns (`Some(Line(n))`).
+fn binder_type(pat: &Pattern, ty: &Type, n: &str) -> Option<Type> {
+    let Pattern::Variant { name, args, .. } = pat else { return None };
+    args.iter().enumerate().find_map(|(i, p)| match p {
+        Pattern::Ident(b, _) if b == n => payload_type(name, i, ty),
+        Pattern::Variant { .. } => payload_type(name, i, ty).and_then(|ft| binder_type(p, &ft, n)),
+        _ => None,
+    })
+}
+
 fn payload_type(name: &str, index: usize, scrut: &Type) -> Option<Type> {
     let last = name.rsplit("__").next().unwrap_or(name);
     let (sname, sargs) = match scrut {
@@ -370,7 +381,19 @@ fn check_fn(
     structs: &HashMap<String, StructDef>,
     sigs: &HashMap<String, Vec<Type>>,
 ) -> Vec<Diagnostic> {
-    check_fn_with_moves_policy(f, entries, structs, sigs, false).0
+    let cx = run_fn(f, entries, structs, sigs, false);
+    let mut uses: crate::move_flow::Uses = HashMap::new();
+    for e in &cx.events {
+        let kind = match e.kind {
+            EventKind::Move => crate::move_flow::UseKind::Move,
+            EventKind::Read => crate::move_flow::UseKind::Read,
+            EventKind::Mutation => crate::move_flow::UseKind::Mutation,
+        };
+        uses.entry((e.span.start, e.span.end)).or_default().push((e.place.clone(), kind));
+    }
+    let mut diags = cx.diags;
+    diags.extend(crate::move_flow::check(f, &uses));
+    diags
 }
 
 /// `publish_moves`: for the drops pass a local of unknown type counts as owned, so a move of it
@@ -1186,15 +1209,16 @@ impl Cx<'_> {
                     pattern_names(&arm.pattern, &mut names);
                     for n in names {
                         // A binder of a `Copy` payload (`Err(e)` of a `Result[Int, E]` with `E` of
-                        // scalars) is a copy: it gets its type, so handing it on publishes no move.
-                        let copy_ty = match (&arm.pattern, &sty) {
-                            (Pattern::Variant { name: vn, args, .. }, Some(t)) if !by_ref => args
-                                .iter()
-                                .position(|p| matches!(p, Pattern::Ident(b, _) if *b == n))
-                                .and_then(|i| payload_type(vn, i, t))
-                                .filter(|ft| is_copy(ft, &self.structs)),
-                            _ => None,
+                        // scalars) is a copy, also through a reference (`match k` with `k: &K`
+                        // reads the `Int` out): it gets its type, so handing it on publishes no move.
+                        let sty_val = match &sty {
+                            Some(Type::Ref { inner, .. }) => Some(inner.as_ref().clone()),
+                            t => t.clone(),
                         };
+                        let copy_ty = sty_val
+                            .as_ref()
+                            .and_then(|t| binder_type(&arm.pattern, t, &n))
+                            .filter(|ft| is_copy(ft, &self.structs));
                         self.bind(&n, copy_ty.unwrap_or_else(|| named("Unknown", arm.span)), false, held.clone());
                         if by_ref && !is_variant_name(&n) {
                             if let Some(b) = self.scopes.last_mut().and_then(|s| s.vars.get_mut(&n)) {

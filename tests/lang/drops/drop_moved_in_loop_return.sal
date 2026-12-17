@@ -1,0 +1,18 @@
+# exit: 5
+# Un local movido dentro de un bucle más profundo que su ligadura (y que sale con `return`) solo
+# se mueve si se llega a ese `return`; si el bucle termina, el ámbito lo suelta (SPEC «Memoria»).
+# `go(9)`: el bucle acaba sin mover `s` (0); `go(1)`: `keep(s)` lo toma (5).
+fn keep(s: String) -> Int
+    s.len()
+
+fn go(n: Int) -> Int ! alloc
+    s = d"hello"
+    i = 0
+    while i < 3
+        if i == n
+            return keep(s)
+        i = i + 1
+    0
+
+fn main() -> Int ! alloc
+    go(9) + go(1)

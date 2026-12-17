@@ -2001,6 +2001,11 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/structs/copy_struct_assign_is_a_value.sal",
     "tests/lang/drops/drop_pop_through_reference.sal",
     "tests/lang/drops/drop_enum_returned_from_owned_field.sal",
+    "tests/lang/drops/drop_moved_in_match_arm_value.sal",
+    "tests/lang/drops/drop_moved_in_and_operand.sal",
+    "tests/lang/drops/drop_moved_in_if_expression.sal",
+    "tests/lang/drops/drop_moved_in_loop_return.sal",
+    "tests/lang/drops/drop_unit_arm_beside_moving_arm.sal",
     "tests/lang/ownership/borrow_field_of_get_ok.sal",
     "tests/lang/tensors/tensor_literal_returned.sal",
 ];

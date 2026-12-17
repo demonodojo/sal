@@ -66,7 +66,8 @@ static Aes256Gcm.new(key: &Bytes) -> Aes256Gcm ! alloc
 
 method Aes256Gcm.seal(&self, plaintext: &Bytes, aad: &Bytes) -> AeadSealed ! io, alloc
     nonce = rand_bytes(AES_NONCE_BYTES)
-    AeadSealed(nonce, self.seal_with_nonce(&nonce, plaintext, aad))
+    sealed = self.seal_with_nonce(&nonce, plaintext, aad)
+    AeadSealed(nonce, sealed)
 
 method Aes256Gcm.seal_with_nonce(&self, nonce: &Bytes, plaintext: &Bytes, aad: &Bytes) -> Bytes ! alloc
     if !self.ok || nonce.len() != AES_NONCE_BYTES

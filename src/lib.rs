@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod attrs;
 pub mod borrowck;
+pub mod move_flow;
 pub mod compile;
 pub mod consteval;
 pub mod symbols;

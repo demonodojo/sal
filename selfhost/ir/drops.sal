@@ -145,6 +145,9 @@ struct DC
     # Names a pattern binds to a struct, and no other way: name -> handle of the struct's name
     # (`dr_binder_structs`).
     bst: NM
+    # The arguments whose move clears the local's flag at the argument itself: `<xp>:<i>:<name>`
+    # of the call at `xp` (`expr_moves` in src/drops.rs, `dr_move_at_use`).
+    xmv: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -181,7 +184,12 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # innermost statement or block tail being walked, as `bk_enter_id` keys the moves.
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    # 14: inside a part of the statement that only some runs reach (an arm of a `match`, a branch
+    # of an `if` inside an expression, the right of `&&` / `||`; `cond` in src/drops.rs).
+    # 15: inside a lambda.
+    cells.push(0)
+    cells.push(0)
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -1920,7 +1928,7 @@ fn dr_path_finish(c: &mut DC, most: &NM) -> Int ! alloc
 
 # Arguments of a call: bare identifiers are only read when the callee borrows them
 # (`safe`) or its parameter at that position is read-only (`ro`, 0 when not a user fn).
-fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, borrow: Int, ro: Int, hard: Int) -> Int ! alloc
+fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, borrow: Int, ro: Int, hard: Int, xp: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -1956,8 +1964,31 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             2
         else
             3
-        _a = dr_arg(c, &list_get(args, i), mov)
-        dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard)
+        if mov == 1 || dr_move_at_use(c, &args.get(i), xp, i) == 0
+            _a = dr_arg(c, &list_get(args, i), mov)
+        dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard, xp)
+
+# A local passed to a call that takes it, where `check_borrows` publishes the move, in a part of
+# its statement that only some runs reach (cell 14) or in a loop below the binding: its flag is
+# cleared at the argument itself (`xmv`, `dr_clear_at_moves`), as Rust clears a drop flag at the
+# move, and the local is released behind it on the other paths (`move_at_use` in src/drops.rs).
+# A struct keeps the statement's rule; a call the source does not name (`xp` 0) too.
+fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int) -> Int ! alloc
+    match a
+        XIdent(name) =>
+            born = nm_get(&c.born, &name)
+            deeper = born > 0 && born - 1 < dr_cell(c, 3)
+            published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
+            if xp == 0 || nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
+                0
+            elsif dr_struct_named(c, &name).len() > 0 || dr_cell(c, 14) == 0 && !deeper
+                0
+            else
+                c.take(&name)
+                nm_put(&mut c.soft, &name, 1)
+                nm_put(&mut c.xmv, &(xp.to_str() + ":" + i.to_str() + ":" + name), 1)
+                1
+        _ => 0
 
 # Whether parameter `i` of `callee` is a reference parameter (`&T`/`&mut T`, `self` receivers
 # included; `refp:` keys in the variants map, `takes_by_value` in src/drops.rs). A read-only
@@ -2208,9 +2239,9 @@ fn dr_ident_out(c: &mut DC, name: &String) -> Int ! alloc
 fn dr_expr(c: &mut DC, e: &Expr) -> Int ! alloc
     match e
         XIdent(n) => dr_ident_out(c, &n)
-        XCall(name, args, targs, xp) => dr_call(c, &name, &args)
+        XCall(name, args, targs, xp) => dr_call(c, &name, &args, xp)
         XLambda(param, body) => dr_lambda(c, &param, &body)
-        XBin(op, l, r) => dr_binary(c, &l, &r)
+        XBin(op, l, r) => dr_binary(c, &op, &l, &r)
         XUnary(op, inner) => dr_arg(c, &inner, 1)
         XOn(place, body, kern, idx) => dr_on(c, &body)
         XTo(place, inner) => dr_arg(c, &inner, 3)
@@ -2222,7 +2253,7 @@ fn dr_expr(c: &mut DC, e: &Expr) -> Int ! alloc
         XTry(inner) => dr_arg(c, &inner, 3)
         _ => 0
 
-fn dr_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
+fn dr_call(c: &mut DC, name: &String, args: &List[Expr], xp: Int) -> Int ! alloc
     hard = dr_flat_rec(c, name)
     if hard != 0
         _h = dr_set(c, 4, dr_cell(c, 4) + 1)
@@ -2238,7 +2269,7 @@ fn dr_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
         1
     else
         dr_borrows(name)
-    dr_call_args(c, name, args, 0, args.len(), borrow, ro, hflag)
+    dr_call_args(c, name, args, 0, args.len(), borrow, ro, hflag, xp)
     if hard != 0
         dr_set(c, 4, dr_cell(c, 4) - 1)
     else
@@ -2247,12 +2278,18 @@ fn dr_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
 fn dr_lambda(c: &mut DC, param: &String, body: &Expr) -> Int ! alloc
     _b = dr_bind(c, param)
     _o = dr_set(c, 2, dr_cell(c, 2) + 1)
+    dr_set(c, 15, dr_cell(c, 15) + 1)
     _x = dr_expr(c, body)
+    dr_set(c, 15, dr_cell(c, 15) - 1)
     dr_set(c, 2, dr_cell(c, 2) - 1)
 
-fn dr_binary(c: &mut DC, l: &Expr, r: &Expr) -> Int ! alloc
+# The right of `&&` / `||` runs only when the left lets it (cell 14).
+fn dr_binary(c: &mut DC, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
     _l = dr_arg(c, l, 1)
+    short = op.eq("and") + op.eq("or")
+    dr_set(c, 14, dr_cell(c, 14) + short)
     dr_arg(c, r, 1)
+    dr_set(c, 14, dr_cell(c, 14) - short)
 
 fn dr_on(c: &mut DC, body: &TBlock) -> Int ! alloc
     _o = dr_set(c, 2, dr_cell(c, 2) + 1)
@@ -2261,7 +2298,9 @@ fn dr_on(c: &mut DC, body: &TBlock) -> Int ! alloc
 
 fn dr_if_nested(c: &mut DC, e: &Expr) -> Int ! alloc
     _o = dr_set(c, 2, dr_cell(c, 2) + 1)
+    dr_set(c, 14, dr_cell(c, 14) + 1)
     _x = dr_walk_if(c, e)
+    dr_set(c, 14, dr_cell(c, 14) - 1)
     dr_set(c, 2, dr_cell(c, 2) - 1)
 
 fn dr_while(c: &mut DC, cond: &Expr, body: &TBlock) -> Int ! alloc
@@ -2281,7 +2320,9 @@ fn dr_match(c: &mut DC, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
     dr_match_scrut(c, scrut, arms)
     _o = dr_set(c, 2, dr_cell(c, 2) + 1)
     dr_mark_match_moved(c, arms, 0, arms.len())
+    dr_set(c, 14, dr_cell(c, 14) + 1)
     _x = dr_match_arms(c, arms, 0, list_len(arms))
+    dr_set(c, 14, dr_cell(c, 14) - 1)
     dr_set(c, 2, dr_cell(c, 2) - 1)
 
 # A `match` in a position `dr_xform_expr` rewrites, with an arm that has a block of its own and
@@ -2366,10 +2407,12 @@ fn dr_match_branch_arms(c: &mut DC, arms: &List[TArm], i: Int, n: Int, discard: 
             dr_set(c, 1, outer)
         elsif block == 0
             dr_set(c, 2, dr_cell(c, 2) + 1)
+            dr_set(c, 14, dr_cell(c, 14) + 1)
             if arm.has_suite == 1
                 _b = dr_block(c, &arm.suite)
             else
                 _b = dr_expr(c, &arm.body)
+            dr_set(c, 14, dr_cell(c, 14) - 1)
             dr_set(c, 2, dr_cell(c, 2) - 1)
         else
             dr_set(c, 8, dr_cell(c, 8) + 1)
@@ -5459,10 +5502,112 @@ fn elaborate_drops(f: &mut TFn, denv: Int) -> TBlock ! alloc
     c = dr_facts(&f.params, &claimed, vec_get(denv, 0), vec_get(denv, 2), lists, List.new[String](), List.new[Int](), pst, pubs)
     _sp = dr_set(&mut c, 6, 1)
     res = dr_xform_block(&mut c, &mut claimed)
+    if c.xmv.names.len() > 0
+        declared = nm_new()
+        dr_flags_declared(&res, &mut declared)
+        dr_clear_at_moves_block(&res, &c.xmv, &declared)
     _pp = dr_pin_params(&c.ps)
     _pc = dr_pin_list(&claimed.stmts)
     _pe = dr_pin_expr(&claimed.tail)
     res
+
+# The flags the xform declared in `b` (`__live_x = 1` after a binding): name -> 1.
+fn dr_flags_declared(b: &TBlock, out: &mut NM) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 1 && st.is_let == 1 && st.name.index_of("__live_") == 0
+            nm_put(out, &st.name, 1)
+        dr_flags_declared_expr(&st.expr, out)
+        i = i + 1
+    dr_flags_declared_expr(&b.tail, out)
+
+fn dr_flags_declared_expr(e: &Expr, out: &mut NM) -> Int ! alloc
+    match e
+        XBlock(b) => dr_flags_declared(&b, out)
+        XOn(place, b, kern, idx) => dr_flags_declared(&b, out)
+        XWhile(cond, b) => dr_flags_declared(&b, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_flags_declared(&then_b, out)
+            i = 0
+            while i < elsifs.len()
+                dr_flags_declared(&elsifs.get(i).body, out)
+                i = i + 1
+            dr_flags_declared(&else_b, out)
+        XMatch(scrut, arms) =>
+            i = 0
+            while i < arms.len()
+                a = arms.get(i)
+                if a.has_suite == 1
+                    dr_flags_declared(&a.suite, out)
+                else
+                    dr_flags_declared_expr(&a.body, out)
+                i = i + 1
+            0
+        _ => 0
+
+# Clears the flag of a local at each argument `xmv` keyed: `s` becomes `{ __live_s = 0; s }`
+# (`clear_at_moves` in src/drops.rs).
+fn dr_clear_at_moves_block(b: &TBlock, xmv: &NM, declared: &NM) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        dr_clear_at_moves(&st.expr, xmv, declared)
+        dr_clear_at_moves(&st.target, xmv, declared)
+        i = i + 1
+    dr_clear_at_moves(&b.tail, xmv, declared)
+
+fn dr_clear_at_moves(e: &Expr, xmv: &NM, declared: &NM) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => dr_clear_at_args(&mut args, xp, xmv, declared)
+        XBin(op, l, r) =>
+            dr_clear_at_moves(&l, xmv, declared)
+            dr_clear_at_moves(&r, xmv, declared)
+        XUnary(op, x) => dr_clear_at_moves(&x, xmv, declared)
+        XTo(place, x) => dr_clear_at_moves(&x, xmv, declared)
+        XField(x, f) => dr_clear_at_moves(&x, xmv, declared)
+        XTry(x) => dr_clear_at_moves(&x, xmv, declared)
+        XBlock(b) => dr_clear_at_moves_block(&b, xmv, declared)
+        XOn(place, b, kern, idx) => dr_clear_at_moves_block(&b, xmv, declared)
+        XWhile(cond, b) =>
+            dr_clear_at_moves(&cond, xmv, declared)
+            dr_clear_at_moves_block(&b, xmv, declared)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_clear_at_moves(&cond, xmv, declared)
+            dr_clear_at_moves_block(&then_b, xmv, declared)
+            i = 0
+            while i < elsifs.len()
+                el = elsifs.get(i)
+                dr_clear_at_moves(&el.cond, xmv, declared)
+                dr_clear_at_moves_block(&el.body, xmv, declared)
+                i = i + 1
+            dr_clear_at_moves_block(&else_b, xmv, declared)
+        XMatch(scrut, arms) =>
+            dr_clear_at_moves(&scrut, xmv, declared)
+            i = 0
+            while i < arms.len()
+                a = arms.get(i)
+                if a.has_suite == 1
+                    dr_clear_at_moves_block(&a.suite, xmv, declared)
+                else
+                    dr_clear_at_moves(&a.body, xmv, declared)
+                i = i + 1
+            0
+        _ => 0
+
+fn dr_clear_at_args(args: &mut List[Expr], xp: Int, xmv: &NM, declared: &NM) -> Int ! alloc
+    i = 0
+    while i < args.len()
+        name = dx_ident(&args.get(i))
+        hit = xp > 0 && name.len() > 0 && nm_get(xmv, &(xp.to_str() + ":" + i.to_str() + ":" + name)) != 0
+        if hit && nm_get(declared, &("__live_" + name)) != 0
+            stmts = List.new[TStmt]()
+            stmts.push(dr_flag_clear(&name))
+            args.set(i, XBlock(TBlock(stmts, XIdent(name.dup()), 0)))
+        else
+            _c = dr_clear_at_moves(&args.get(i), xmv, declared)
+        i = i + 1
+    0
 
 # The whole-local moves `bk_publish` gives for the fn (pairs of place and id; 0 when none was
 # published) into `pubm`, and cell 12 on. `<root>@root` marks a local moved whole or in part.

@@ -1,0 +1,16 @@
+# exit: 7
+# Un brazo mueve `s` y lo vuelve a ligar antes de salir: tras el `match`, `s` tiene valor en todos
+# los caminos y leerlo es válido (SPEC «Memoria»). "abc" o "wxyz" + 3.
+fn keep(s: String) -> Int
+    s.len()
+
+fn main() -> Int ! alloc
+    s = d"abc"
+    n = 2
+    k = match n
+        2 =>
+            x = keep(s)
+            s = d"wxyz"
+            x
+        _ => 0
+    s.len() + k

@@ -1,0 +1,25 @@
+# exit: 3
+# `ret` recibe `v` por valor: el brazo `Nada => Nada` construye un `Nada` nuevo y suelta `v` al
+# salir; el otro brazo mueve `v` a `take`. Un patrón de variante unitaria no liga ningún nombre,
+# así que `Nada` en el cuerpo es la variante, no el escrutinio. "hey" (3) + `Nada` (0).
+enum E
+    Nada
+    Txt(String)
+
+fn take(c: Int, v: E) -> E
+    v
+
+fn ret(c: Int, v: E) -> E ! alloc
+    match v
+        Nada => Nada
+        _ => take(c, v)
+
+fn size(e: &E) -> Int
+    match e
+        Txt(s) => s.len()
+        Nada => 0
+
+fn main() -> Int ! alloc
+    a = ret(1, Txt(d"hey"))
+    b = ret(2, Nada)
+    size(&a) + size(&b)

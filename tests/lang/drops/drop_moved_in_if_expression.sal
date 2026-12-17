@@ -1,0 +1,16 @@
+# exit: 13
+# Una rama de un `if` dentro de una expresión que mueve un local: la otra rama lo deja vivo y el
+# ámbito lo suelta (SPEC «Memoria»). `pick(0)`: 3 + 2; `pick(1)`: 3 + 5.
+fn keep(s: String) -> Int
+    s.len()
+
+fn pick(n: Int) -> Int ! alloc
+    s = d"hello"
+    t = 3 + if n > 0
+        keep(s)
+    else
+        2
+    t
+
+fn main() -> Int ! alloc
+    pick(0) + pick(1)

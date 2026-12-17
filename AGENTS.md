@@ -30,7 +30,7 @@ Las guías detalladas por área están en `.cursor/skills/`, con enlaces en `.cl
 | `corpus/`, `examples/` | Programas de paridad y ejemplos |
 | `tests/` | Tests de Rust; `tests/lang/<área>/*.sal` (conformidad, un subdirectorio por área), `tests/sal/` (tests de `std`) |
 
-Orden de pases (subplan 13): `parse` → `expand_interpolation` → `infer_program` → `attrs` → `check_effects` → `check_borrows` → `check_devices` → `TypedProgram` → `elaborate_drops` → `lower_program` → `fuse_module` → LLVM → Clang. `check_borrows` comprueba primero los movimientos (`E_MOVED`, `check_moves`, aún en `src/ownership.rs` / `selfhost/sem/ownership.sal`) y después los préstamos (`E_BORROW`). Lo que queda del modelo viejo dentro de `elaborate_drops` (el barrido `escaped`/`soft`, `fresh_kind`) se está retirando en el subplan 13: no le añadas lógica de memoria nueva. No saltes un pase ni compruebes en uno posterior lo que ya tiene dueño.
+Orden de pases (subplan 13): `parse` → `expand_interpolation` → `infer_program` → `attrs` → `check_effects` → `check_borrows` → `check_devices` → `TypedProgram` → `elaborate_drops` → `lower_program` → `fuse_module` → LLVM → Clang. `check_borrows` fija primero los modos y `@frozen` (`check_moves`) y después comprueba los préstamos (`E_BORROW`) y, en el arranque, los movimientos (`E_MOVED`, `src/move_flow.rs`, sobre los usos del borrow checker; en el selfhost aún el recorrido de `selfhost/sem/ownership.sal`). Lo que queda del modelo viejo dentro de `elaborate_drops` (el barrido `escaped`/`soft`) se está retirando en el subplan 13: no le añadas lógica de memoria nueva. No saltes un pase ni compruebes en uno posterior lo que ya tiene dueño.
 
 ## Reglas de cambio
 
