@@ -189,6 +189,14 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
                 authority.grant(&f.name, capability);
             }
         }
+        for request in crate::security_scan::function_requests(f).iter() {
+            if request.capability() == crate::capabilities::Capability::FsMetadata
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(path) = request.exact_file_path() {
+                    authority.grant_metadata(&f.name, path);
+                }
+            }
+        }
     }
     Ok((graph, lock, digest, authority))
 }
