@@ -167,7 +167,7 @@ impl SnapshotDelegationRule {
     fn permits(&self, sender: &std::path::Path, recipient: &std::path::Path,
         start: usize, len: usize) -> bool {
         self.sender == sender && self.recipient == recipient
-            && sender != recipient && start >= self.start && len <= self.max_len
+            && sender != recipient && start >= self.start && len > 0 && len <= self.max_len
             && start.checked_add(len).is_some_and(|end| end <= self.end)
     }
 }
@@ -191,6 +191,14 @@ impl<'a> SnapshotBroker<'a> {
 
     /// Construct only from rules validated by the trusted policy loader.
     pub(crate) fn with_reviewed_rules(mut self, rules: Vec<SnapshotDelegationRule>) -> Self {
+        // Replacing a reviewed policy must not leave views authorized by
+        // the previous policy live. Root snapshots remain independently owned.
+        let views: Vec<_> = self.table.entries.iter()
+            .filter(|(_, entry)| entry.delegated_from.is_some())
+            .map(|(id, entry)| (*id, entry.owner.clone())).collect();
+        for (id, owner) in views {
+            self.table.release(&owner, id).expect("live delegated view");
+        }
         self.delegation_rules = rules;
         self
     }
@@ -507,5 +515,36 @@ mod reviewed_delegation_tests {
         assert!(broker.revoke("send", root, child).is_err());
         broker.revoke("read", root, child).unwrap();
         assert!(broker.len("send", child).is_err());
+    }
+}
+
+#[cfg(test)]
+mod delegation_policy_replacement_tests {
+    use super::*;
+    use crate::security_provenance::{FunctionOrigin, Provenance};
+    use crate::security_scopes::ScopedSet;
+    use std::path::PathBuf;
+    #[test]
+    fn replacing_rules_revokes_all_existing_views_but_not_originals() {
+        let mut provenance = Provenance::default();
+        for (symbol, module) in [("read", "files.sal"), ("send", "net.sal")] {
+            provenance.register(symbol, FunctionOrigin { module: module.into(), original_symbol: symbol.into() }).unwrap();
+        }
+        let declarations = ["files.sal", "net.sal"].into_iter()
+            .map(|name| (PathBuf::from(name), ScopedSet::default())).collect();
+        let rule = SnapshotDelegationRule { sender: "files.sal".into(), recipient: "net.sal".into(),
+            start: 0, end: 3, max_len: 2 };
+        let mut broker = SnapshotBroker::new(&provenance, &declarations).with_reviewed_rules(vec![rule]);
+        let root = broker.table.insert("files.sal", ResourceBytes::new(vec![1, 2, 3]).unwrap()).unwrap();
+        assert!(broker.delegate_reviewed("read", root, "send", 0, 0).is_err());
+        let a = broker.delegate_reviewed("read", root, "send", 0, 2).unwrap();
+        let b = broker.delegate_reviewed("read", root, "send", 1, 2).unwrap();
+        let mut broker = broker.with_reviewed_rules(vec![]);
+        assert!(broker.len("send", a).is_err());
+        assert!(broker.len("send", b).is_err());
+        assert!(broker.delegate_reviewed("read", root, "send", 0, 1).is_err());
+        assert_eq!(broker.len("read", root).unwrap(), 3);
+        assert_eq!(broker.table.bytes, 3);
+        assert!(!broker.table.owner_usage.contains_key("net.sal"));
     }
 }
