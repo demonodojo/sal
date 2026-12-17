@@ -611,6 +611,31 @@ static int64_t sal_env_scalar(const char *name, int64_t index, int byte) {
 int64_t sal_env_len(const char *name) { return sal_env_scalar(name, 0, 0); }
 int64_t sal_env_byte(const char *name, int64_t index) { return sal_env_scalar(name, index, 1); }
 
+/* Ordinary runtime projections. The restricted backend instead uses
+ * compiler-owned, literal-only, pinned-inode mediation. */
+static int64_t sal_file_projection(const char *path, int64_t index, int byte) {
+    if (!path || (byte && (index < 0 || index >= 1048576))) return -1;
+    size_t n = (size_t)sal_str_len_raw(path);
+    if (!n || n >= 4096 || memchr(path, '\0', n)) return -1;
+    FILE *file = fopen(path, "rb");
+    if (!file) return -1;
+    int64_t result = -1;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        long size = ftell(file);
+        if (size >= 0 && size <= 1048576) {
+            if (!byte) result = size;
+            else if (index < size && fseek(file, (long)index, SEEK_SET) == 0) {
+                int value = fgetc(file);
+                if (value != EOF) result = value;
+            }
+        }
+    }
+    fclose(file);
+    return result;
+}
+int64_t sal_file_len(const char *path) { return sal_file_projection(path, 0, 0); }
+int64_t sal_file_byte(const char *path, int64_t index) { return sal_file_projection(path, index, 1); }
+
 int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
         return 1;
