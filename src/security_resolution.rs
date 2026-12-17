@@ -1,0 +1,83 @@
+//! Resolution observations emitted by the actual type checker, rather than a
+//! second implementation of builtin and lexical name lookup. Capture is
+//! scoped to one inference invocation, including nested calls.
+use crate::span::Span;
+use std::cell::RefCell;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Callee {
+    Builtin(String),
+    User(String),
+    Native(String),
+    Callback(String),
+    Constructor(String),
+    Method(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Call {
+    pub owner: String,
+    pub span: Span,
+    pub callee: Callee,
+}
+
+thread_local! {
+    static TRACE: RefCell<Option<Vec<Call>>> = const { RefCell::new(None) };
+}
+
+struct Capture {
+    previous: Option<Vec<Call>>,
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        TRACE.with(|trace| { trace.replace(self.previous.take()); });
+    }
+}
+
+pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<Call>) {
+    let _scope = Capture { previous: TRACE.with(|trace| trace.replace(Some(Vec::new()))) };
+    let result = f();
+    let calls = TRACE.with(|trace| trace.take().unwrap_or_default());
+    (result, calls)
+}
+
+/// The inference branch chooses the final kind. Drop records even early
+/// returns from that branch; callers must discard observations on errors.
+pub(crate) struct Observation(Option<Call>);
+impl Observation {
+    pub(crate) fn new(owner: &RefCell<String>, span: Span, callee: impl FnOnce() -> Callee) -> Self {
+        let active = TRACE.with(|trace| trace.borrow().is_some());
+        Self(active.then(|| Call { owner: owner.borrow().clone(), span, callee: callee() }))
+    }
+    pub(crate) fn set(&mut self, callee: impl FnOnce() -> Callee) {
+        if let Some(call) = &mut self.0 { call.callee = callee(); }
+    }
+}
+impl Drop for Observation {
+    fn drop(&mut self) {
+        if let Some(call) = self.0.take() {
+            TRACE.with(|trace| {
+                if let Some(calls) = trace.borrow_mut().as_mut() { calls.push(call); }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nested_capture_does_not_leak_into_outer_trace() {
+        let owner = RefCell::new("main".to_owned());
+        let (_, outer) = capture(|| {
+            let _a = Observation::new(&owner, Span::default(), || Callee::Builtin("print".into()));
+            let (_, inner) = capture(|| {
+                let _b = Observation::new(&owner, Span::default(), || Callee::Callback("cb".into()));
+            });
+            assert_eq!(inner.len(), 1);
+            assert!(matches!(&inner[0].callee, Callee::Callback(n) if n == "cb"));
+        });
+        assert_eq!(outer.len(), 1);
+        assert!(matches!(&outer[0].callee, Callee::Builtin(n) if n == "print"));
+    }
+}
