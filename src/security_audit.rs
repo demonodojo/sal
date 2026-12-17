@@ -43,10 +43,10 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Scoped
     let program = crate::parser::parse_source_module(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
     let program = program.program;
-    let used = crate::security_scan::source_capabilities(&program);
-    let missing = used.difference(requirements.capabilities());
-    if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
-        let names = missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
+    let used = crate::security_scan::source_requests(&program);
+    let missing = used.missing_from(&requirements.scoped);
+    if !missing.is_empty() {
+        let names = missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
         return Err(fail(format!("{key}: sensitive source operations without declaration: {names}")));
     }
     let mut imports = Vec::new();
@@ -100,10 +100,12 @@ mod tests {
         assert!(audit_imports(&p.join("main.sal"), p).is_ok());
     }
     #[test]
-    fn scoped_grant_does_not_authorize_unresolved_operation() {
+    fn scoped_grant_covers_only_matching_literal_operation() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_ok());
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/outside/a\")\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_err());
     }
     #[test]
