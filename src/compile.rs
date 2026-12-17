@@ -521,6 +521,12 @@ fn compile_single_module(
             restricted_externs = externs.clone();
             let metadata = security.authority.metadata_wrappers();
             let output = security.authority.output_wrappers();
+            let environment = security.authority.environment_wrappers();
+            for (symbol, (byte, _)) in &environment {
+                if restricted_externs.insert(symbol.clone(), usize::from(*byte)).is_some() {
+                    return Err(vec![internal_diag("restricted environment wrapper symbol collision".into())]);
+                }
+            }
             for symbol in metadata.keys().chain(output.keys()) {
                 if restricted_externs.insert(symbol.clone(), 0).is_some() {
                     return Err(vec![internal_diag("restricted runtime wrapper symbol collision".into())]);
@@ -818,9 +824,11 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     // The only syscall in this compiler-owned stub is exit.
     let asm = concat!(
         ".text\n.globl _start\n.type _start,@function\n_start:\n",
+        "mov (%rsp),%rax\nlea 16(%rsp,%rax,8),%rax\nmov %rax,.Lscs_envp(%rip)\n",
         "xor %ebp,%ebp\nandq $-16,%rsp\nxor %edi,%edi\nxor %esi,%esi\n",
         "call main\nmov %rax,%rdi\nmov $60,%eax\nsyscall\nud2\n",
         ".globl sal_runtime_init\n.type sal_runtime_init,@function\nsal_runtime_init:\nret\n",
+        ".bss\n.balign 8\n.Lscs_envp:\n.quad 0\n",
         ".section .note.GNU-stack,\"\",@progbits\n"
     );
     let mut asm = asm.to_owned();
@@ -857,6 +865,9 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     for (symbol, (stderr, value)) in authority.output_wrappers() {
         append_output_wrapper(&mut asm, &symbol, stderr, &value);
     }
+    for (symbol, (byte, name)) in authority.environment_wrappers() {
+        append_environment_wrapper(&mut asm, &symbol, byte, &name);
+    }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     let mut link = Command::new(&opts.toolchain.cc);
     link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
@@ -886,6 +897,33 @@ fn append_output_wrapper(asm: &mut String, symbol: &str, stderr: bool, value: &s
     let _ = writeln!(asm, "lea .L{symbol}_data(%rip),%rsi\nmov ${},%edx", value.len());
     let _ = writeln!(asm, ".L{symbol}_loop:\ntest %rdx,%rdx\njz .L{symbol}_ok\nmov $1,%eax\nmov ${fd},%edi\nsyscall\ncmp $-4,%rax\nje .L{symbol}_loop\ntest %rax,%rax\njle .L{symbol}_error\nadd %rax,%rsi\nsub %rax,%rdx\njmp .L{symbol}_loop");
     let _ = writeln!(asm, ".L{symbol}_ok:\nxor %eax,%eax\nret\n.L{symbol}_error:\nmov $1,%eax\nret");
+}
+
+/// Read the initial process environment without exposing its addresses.
+/// A fixed name is embedded as bytes. Results are length or unsigned byte,
+/// with -1 for absence, invalid index, or the bounded scan being exceeded.
+fn append_environment_wrapper(asm: &mut String, symbol: &str, byte: bool, name: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_name:");
+    for chunk in name.as_bytes().chunks(32) {
+        let bytes = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {bytes}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    if byte {
+        let _ = writeln!(asm, "mov %rdi,%rsi\ntest %rsi,%rsi\njs .L{symbol}_fail\ncmp $1048576,%rsi\njae .L{symbol}_fail");
+    }
+    let _ = writeln!(asm, "mov .Lscs_envp(%rip),%r8\ntest %r8,%r8\njz .L{symbol}_fail\nlea .L{symbol}_name(%rip),%r10\nmov $65536,%r11d");
+    let _ = writeln!(asm, ".L{symbol}_next:\ntest %r11d,%r11d\njz .L{symbol}_fail\ndec %r11d\nmov (%r8),%r9\ntest %r9,%r9\njz .L{symbol}_fail\nadd $8,%r8\nxor %ecx,%ecx");
+    let _ = writeln!(asm, ".L{symbol}_match:\ncmp ${},%rcx\nje .L{symbol}_equals\nmovzbl (%r9,%rcx),%edx\ncmpb (%r10,%rcx),%dl\njne .L{symbol}_next\ninc %rcx\njmp .L{symbol}_match", name.len());
+    let _ = writeln!(asm, ".L{symbol}_equals:\ncmpb $61,(%r9,%rcx)\njne .L{symbol}_next\nlea 1(%r9,%rcx),%r9\nxor %ecx,%ecx");
+    let _ = writeln!(asm, ".L{symbol}_length:\ncmp $1048576,%rcx\nja .L{symbol}_fail\ncmpb $0,(%r9,%rcx)\nje .L{symbol}_found\ninc %rcx\njmp .L{symbol}_length\n.L{symbol}_found:");
+    if byte {
+        let _ = writeln!(asm, "cmp %rcx,%rsi\njae .L{symbol}_fail\nmovzbl (%r9,%rsi),%eax\nret");
+    } else {
+        let _ = writeln!(asm, "mov %rcx,%rax\nret");
+    }
+    let _ = writeln!(asm, ".L{symbol}_fail:\nmov $-1,%rax\nret");
 }
 
 fn append_metadata_wrapper(asm: &mut String, symbol: &str, path: &str) {
