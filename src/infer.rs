@@ -2339,7 +2339,9 @@ fn infer_call(
     entries: &mut Vec<ExprTypeEntry>,
     span: Span,
 ) -> DiagResult<Type> {
+    use crate::security_resolution::{Callee, Observation};
     if let Expr::Field { base, field, .. } = func {
+        let _resolution = Observation::new(&types.current_fn, span, || Callee::Method(field.clone()));
         return infer_method_call(base, field, type_args, args, env, ctx, types, entries, span);
     }
     // Only direct named calls; lambdas are `Expr::Lambda`, not calls.
@@ -2353,6 +2355,7 @@ fn infer_call(
             )])
         }
     };
+    let mut resolution = Observation::new(&types.current_fn, span, || Callee::Builtin(name.to_owned()));
     for a in type_args {
         if let TypeArg::Type(ty) = a {
             check_type_well_formed(ty, types)?;
@@ -2360,9 +2363,11 @@ fn infer_call(
     }
     if type_args.is_empty() {
         if let Some(def) = types.structs.get(name) {
+            resolution.set(|| Callee::Constructor(name.to_owned()));
             return infer_struct_constructor(def, args, env, ctx, types, entries, span);
         }
         if let Some(vinfo) = find_enum_variant_call(name, types) {
+            resolution.set(|| Callee::Constructor(name.to_owned()));
             return infer_enum_variant_constructor(
                 &vinfo.0, &vinfo.1, args, env, ctx, types, entries, span,
             );
@@ -3129,6 +3134,9 @@ fn infer_call(
         }
         _ => {
             if let Some((params, ret)) = types.fns.get(name) {
+                resolution.set(|| if types.fn_defs.get(name).is_some_and(|f| f.is_extern()) {
+                    Callee::Native(name.to_owned())
+                } else { Callee::User(name.to_owned()) });
                 if args.len() != params.len() {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
@@ -3193,6 +3201,7 @@ fn infer_call(
                 }
                 Ok(ret.clone())
             } else if let Some(Type::Fn { ret, params, .. }) = env.get(name).cloned() {
+                resolution.set(|| Callee::Callback(name.to_owned()));
                 if args.len() != params.len() {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
@@ -3209,6 +3218,7 @@ fn infer_call(
                 }
                 Ok(*ret)
             } else {
+                resolution.set(|| Callee::Builtin(name.to_owned()));
                 if !is_runtime_builtin(name) {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
