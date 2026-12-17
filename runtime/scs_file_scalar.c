@@ -115,7 +115,7 @@ done:
  * No DNS, caller-owned descriptor, or arbitrary socket options.
  */
 struct scs_pollfd { int fd; short events, revents; };
-i64 scs_tcp_probe(const unsigned char *address, i64 family, i64 length) {
+static i64 tcp_connect_fd(const unsigned char *address, i64 family, i64 length) {
     if (!((family == 2 && length == 16) || (family == 10 && length == 28))) return -1;
     /* SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP */
     i64 fd = sc(41, family, 0x80801, 6, 0, 0, 0);
@@ -134,6 +134,115 @@ i64 scs_tcp_probe(const unsigned char *address, i64 family, i64 length) {
                 && size == sizeof(error) && error == 0) result = 0;
         }
     }
+    if (result == 0) return fd;
     close_fd(fd);
-    return result;
+    return -1;
+}
+
+i64 scs_tcp_probe(const unsigned char *address, i64 family, i64 length) {
+    i64 fd = tcp_connect_fd(address, family, length);
+    if (fd < 0) return -1;
+    close_fd(fd);
+    return 0;
+}
+
+
+/* Private session table. The restricted backend currently runs one thread.
+ * IDs are never descriptor numbers, never reused and never authorize a
+ * different module or endpoint. All endpoint data comes from read-only
+ * compiler-owned wrappers, not SAL memory.
+ */
+struct scs_endpoint {
+    u64 owner;
+    u32 length;
+    unsigned char address[28];
+};
+_Static_assert(sizeof(struct scs_endpoint) == 40, "endpoint ABI");
+struct scs_session {
+    i64 id;
+    i64 fd;
+    const struct scs_endpoint *endpoint;
+    u64 sent, received;
+};
+static struct scs_session sessions[64];
+static u64 next_session = 1;
+
+static int same_endpoint(const struct scs_endpoint *a, const struct scs_endpoint *b) {
+    if (a->owner != b->owner || a->length != b->length) return 0;
+    for (u32 i = 0; i < a->length; ++i)
+        if (a->address[i] != b->address[i]) return 0;
+    return 1;
+}
+
+static struct scs_session *session_lookup(const struct scs_endpoint *endpoint, i64 id) {
+    if (id <= 0) return 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        struct scs_session *s = &sessions[i];
+        if (s->id == id && same_endpoint(s->endpoint, endpoint)) return s;
+    }
+    return 0;
+}
+
+static i64 session_open(const struct scs_endpoint *endpoint) {
+    unsigned used = 0;
+    struct scs_session *free_slot = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        struct scs_session *s = &sessions[i];
+        if (!s->id) { if (!free_slot) free_slot = s; }
+        else if (s->endpoint->owner == endpoint->owner) ++used;
+    }
+    if (!free_slot || used >= 8 || next_session > 0x7fffffffffffffffUL) return -1;
+    i64 fd = tcp_connect_fd(endpoint->address, endpoint->address[0], endpoint->length);
+    if (fd < 0) return -1;
+    free_slot->id = (i64)next_session++;
+    free_slot->fd = fd;
+    free_slot->endpoint = endpoint;
+    free_slot->sent = free_slot->received = 0;
+    return free_slot->id;
+}
+
+static int session_ready(i64 fd, short events) {
+    struct scs_pollfd p = {(int)fd, events, 0};
+    return sc(7, (long)&p, 1, 1000, 0, 0, 0) == 1
+        && (p.revents & (events | 8 | 16)); /* include error/hangup for EOF */
+}
+
+/* op 0=open, 1=send byte, 2=receive byte, 3=close.
+ * -1 error/timeout/quota, -2 orderly EOF (receive only).
+ */
+i64 scs_tcp_session(const struct scs_endpoint *endpoint, i64 op, i64 id, i64 value) {
+    if (!endpoint->owner || !((endpoint->address[0] == 2 && endpoint->length == 16)
+        || (endpoint->address[0] == 10 && endpoint->length == 28))) return -1;
+    if (op == 0) return session_open(endpoint);
+    struct scs_session *s = session_lookup(endpoint, id);
+    if (!s) return -1;
+    if (op == 3) {
+        i64 fd = s->fd;
+        s->id = 0; s->endpoint = 0; s->fd = -1;
+        s->sent = s->received = 0;
+        return sc(3, fd, 0, 0, 0, 0, 0) == 0 ? 0 : -1;
+    }
+    if (op == 1) {
+        if (value < 0 || value > 255 || s->sent >= 1048576) return -1;
+        unsigned char byte = (unsigned char)value;
+        /* MSG_NOSIGNAL avoids terminating the process on a closed peer. */
+        i64 n = sc(44, s->fd, (long)&byte, 1, 0x4000, 0, 0);
+        if (n == -11 && session_ready(s->fd, 4))
+            n = sc(44, s->fd, (long)&byte, 1, 0x4000, 0, 0);
+        if (n != 1) return -1;
+        ++s->sent;
+        return 0;
+    }
+    if (op == 2) {
+        if (s->received >= 1048576) return -1;
+        unsigned char byte;
+        i64 n = sc(45, s->fd, (long)&byte, 1, 0, 0, 0);
+        if (n == -11 && session_ready(s->fd, 1))
+            n = sc(45, s->fd, (long)&byte, 1, 0, 0, 0);
+        if (n == 0) return -2;
+        if (n != 1) return -1;
+        ++s->received;
+        return byte;
+    }
+    return -1;
 }
