@@ -594,7 +594,10 @@ fn bk_visit_go(c: &mut BK, e: &Expr, mode: Int, pos: Int) -> Int ! alloc
         XWhile(cond, body) => bk_visit_while(c, &cond, &body, mode, pos)
         XMatch(scrut, arms) => bk_visit_match(c, &scrut, &arms, mode)
         XTo(place, inner) => bk_visit(c, &inner, bk_move_mode(mode))
-        XTry(inner) => bk_visit(c, &inner, bk_move_mode(mode))
+        XTry(inner) =>
+            p = bk_visit(c, &inner, bk_move_mode(mode))
+            c.fl.try_exit()
+            p
         XLambda(param, body) => bk_visit_lambda(c, &body, mode)
         XOn(place, body, is_kern, has_index) => bk_block(c, &body, 0, mode)
         _ => 0
@@ -854,7 +857,9 @@ fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc
 
 fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int) -> Int ! alloc
     n0 = c.l_place.len()
+    mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
+    c.fl.pend_reset(mark)
     bk_recv_loan(c, name, args, mode, bk_tick(c))
     if mode == 0
         0
@@ -867,6 +872,7 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
     else
         a = list_get(args, i)
         apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, mode))
+        c.fl.pend_arg(&a)
         _l = bk_call_arg_loan(c, &a, mode, apos)
         bk_call_args(c, name, args, i + 1, n, mode)
 

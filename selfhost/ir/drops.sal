@@ -3851,26 +3851,48 @@ fn dr_xform_stmts(c: &mut DC, stmts: &mut List[TStmt], i: Int, n: Int, out: &mut
         before = out.len()
         if st.kind == 2
             dr_xform_return(c, &st, out)
-            dr_fill_try_out(out, before, &rel)
+            dr_fill_try_out(c, out, before, &rel)
             1
         else
             dr_xform_stmt(c, &mut st, out)
-            dr_fill_try_out(out, before, &rel)
+            dr_fill_try_out(c, out, before, &rel)
             dr_xform_stmts(c, stmts, i + 1, n, out)
 
-# What a failing `try` in the statement `st` releases before it returns: what a `return` there
-# would, less the locals the statement moves (`try_releases` in src/drops.rs). Only in a program
-# with `Drop`, as the bootstrap.
-fn dr_try_rel(c: &DC, st: Int) -> List[TStmt] ! alloc
-    out = List.new[TStmt]()
-    if map_get_str(c.variants, &"hasdrop:") != 0
-        i = c.live.len() - 1
-        while i >= 0
-            name = c.live.get(i)
-            if nm_get(&c.esc, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
-                out.push(dr_release_stmt(c, &name))
-            i = i - 1
+# The locals a failing `try` in the statement `st` may release: what a `return` there would
+# (SPEC «Liberación de locales»), less the locals the statement moves after it ends (`sites`);
+# one moved at its use clears its flag there (`try_releases` in src/drops.rs).
+fn dr_try_rel(c: &DC, st: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    i = c.live.len() - 1
+    while i >= 0
+        name = c.live.get(i)
+        if nm_get(&c.esc, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
+            out.push(name.clone())
+        i = i - 1
     out
+
+# The releases of one `try`: a local moved into an argument of a call around it is held by that
+# argument, and the call does not run, so it goes whatever its flag says; the rest go behind
+# their flag, which a move that already ran cleared (`TryRel::at` in src/drops.rs).
+fn dr_try_rel_at(c: &DC, names: &List[String], pending: &List[String]) -> List[TStmt] ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < names.len()
+        name = names.get(i)
+        if dr_has_name(pending, &name)
+            out.push(dr_free_stmt(c, &name))
+        else
+            out.push(dr_release_stmt(c, &name))
+        i = i + 1
+    out
+
+fn dr_has_name(xs: &List[String], name: &String) -> Bool ! alloc
+    i = 0
+    while i < xs.len()
+        if xs.get(i).eq(name) == 1
+            return true
+        i = i + 1
+    false
 
 fn dr_moved_at(c: &DC, st: Int, name: &String, i: Int) -> Int ! alloc
     if i >= c.site_ids.len()
@@ -3880,31 +3902,45 @@ fn dr_moved_at(c: &DC, st: Int, name: &String, i: Int) -> Int ! alloc
     else
         dr_moved_at(c, st, name, i + 1)
 
-fn dr_fill_try_out(out: &mut List[TStmt], i: Int, rel: &List[TStmt]) -> Int ! alloc
+fn dr_fill_try_out(c: &DC, out: &mut List[TStmt], i: Int, rel: &List[String]) -> Int ! alloc
     if rel.len() == 0 || i >= out.len()
         0
     else
-        dr_fill_try(&out.get(i).expr, rel)
-        dr_fill_try_out(out, i + 1, rel)
+        pending = List.new[String]()
+        dr_fill_try(c, &out.get(i).expr, rel, &mut pending)
+        dr_fill_try_out(c, out, i + 1, rel)
 
 # Gives each `try` of `e` that runs as part of the statement (not inside a nested block) the
 # releases of its failing path, as `__try_rel(inner, { releases })` (`fill_try` in src/drops.rs).
-fn dr_fill_try(e: &Expr, rel: &List[TStmt]) -> Int ! alloc
+# `pending`: the locals moved into arguments of the calls around, already evaluated.
+fn dr_fill_try(c: &DC, e: &Expr, rel: &List[String], pending: &mut List[String]) -> Int ! alloc
     match e
         XTry(inner) =>
-            dr_fill_try(&inner, rel)
+            dr_fill_try(c, &inner, rel, pending)
             if dx_is_call_named(&inner, &"__try_rel") == 0
-                dr_wrap_try(e, &inner, rel)
+                dr_wrap_try(e, &inner, &dr_try_rel_at(c, rel, pending))
             0
-        XCall(_, args, _, _) => dr_fill_try_list(&args, rel, 0)
+        XCall(_, args, _, xp) =>
+            mark = pending.len()
+            i = 0
+            while i < args.len()
+                dr_fill_try(c, &args.get(i), rel, pending)
+                # A move at the use (`xmv`) hands the local to this call's argument.
+                name = dx_ident(&args.get(i))
+                if xp > 0 && name.len() > 0 && nm_get(&c.xmv, &(xp.to_str() + ":" + i.to_str() + ":" + name)) != 0
+                    pending.push(name.clone())
+                i = i + 1
+            while pending.len() > mark
+                _p = pending.pop()
+            0
         XBin(_, l, r) =>
-            dr_fill_try(&l, rel)
-            dr_fill_try(&r, rel)
-        XUnary(_, inner) => dr_fill_try(&inner, rel)
-        XTo(_, inner) => dr_fill_try(&inner, rel)
-        XField(base, _) => dr_fill_try(&base, rel)
-        XMatch(scrut, _) => dr_fill_try(&scrut, rel)
-        XIf(cond, _, _, _, _) => dr_fill_try(&cond, rel)
+            dr_fill_try(c, &l, rel, pending)
+            dr_fill_try(c, &r, rel, pending)
+        XUnary(_, inner) => dr_fill_try(c, &inner, rel, pending)
+        XTo(_, inner) => dr_fill_try(c, &inner, rel, pending)
+        XField(base, _) => dr_fill_try(c, &base, rel, pending)
+        XMatch(scrut, _) => dr_fill_try(c, &scrut, rel, pending)
+        XIf(cond, _, _, _, _) => dr_fill_try(c, &cond, rel, pending)
         _ => 0
 
 # `try inner` becomes `try __try_rel(inner, { rel })`, as `th_rewrite` rewrites a spawn.
@@ -3917,13 +3953,6 @@ fn dr_wrap_try(e: &Expr, inner: &Expr, rel: &List[TStmt]) -> Int ! alloc
     call = XCall("__try_rel".dup(), args, "".dup(), 0)
     enum_set(e, 0, call)
     0
-
-fn dr_fill_try_list(xs: &List[Expr], rel: &List[TStmt], i: Int) -> Int ! alloc
-    if i >= xs.len()
-        0
-    else
-        dr_fill_try(&xs.get(i), rel)
-        dr_fill_try_list(xs, rel, i + 1)
 
 fn dr_xform_stmt(c: &mut DC, st: &mut TStmt, out: &mut List[TStmt]) -> Int ! alloc
     if st.kind == 1
@@ -4320,7 +4349,8 @@ fn dr_xform_block(c: &mut DC, b: &mut TBlock) -> TBlock ! alloc
         trel = dr_try_rel(c, dr_tail_key(&b.tail))
         _m = dr_clear_tail_moved(c, b, &mut out)
         tail = dr_xform_expr(c, &b.tail)
-        dr_fill_try(&tail, &trel)
+        tail_pending = List.new[String]()
+        dr_fill_try(c, &tail, &trel, &mut tail_pending)
         _f = dr_free_stmts(&b.stmts)
         if list_len(&c.live) > mark
             t2 = dr_finish_block(c, &mut out, tail, mark)

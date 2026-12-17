@@ -1154,14 +1154,13 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         param_tys: HashMap::new(),
         box_shell: HashSet::new(),
         taken: HashSet::new(),
-        pub_moves: crate::borrowck::published_moved_locals(&f.name).map(|_| {
-            crate::borrowck::published_moves(&f.name)
-                .into_iter()
-                .filter(|m| !m.place.contains('.'))
-                .map(|m| (m.place, m.start, m.end))
-                .collect()
-        }),
-        moved: crate::borrowck::published_moved_locals(&f.name),
+        // What `check_borrows` publishes; a program it did not check moves nothing.
+        pub_moves: crate::borrowck::published_moves(&f.name)
+            .into_iter()
+            .filter(|m| !m.place.contains('.'))
+            .map(|m| (m.place, m.start, m.end))
+            .collect(),
+        moved: crate::borrowck::published_moved_locals(&f.name).unwrap_or_default(),
         cond_moved: crate::borrowck::published_cond_moved(&f.name),
         branch_depth: 0,
         tail_move: false,
@@ -1185,9 +1184,8 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
     // A local escapes only if the borrow checker moves it somewhere (SPEC «Memoria»): a use the
     // sweep takes for an escape and `check_borrows` does not publish as a move (an argument of
     // a builtin that only reads it, like `clang(cpath, out)`) leaves it to be released.
-    if let Some(m) = &facts.moved {
-        facts.escaped.retain(|n| m.contains(n));
-    }
+    let moved = facts.moved.clone();
+    facts.escaped.retain(|n| moved.contains(n));
     facts
 }
 
@@ -1471,9 +1469,9 @@ struct Facts<'a> {
     taken: HashSet<String>,
     /// The uses that move a whole local, as `check_borrows` publishes them: (name, span). `None`
     /// when no program was checked.
-    pub_moves: Option<HashSet<(String, u32, u32)>>,
+    pub_moves: HashSet<(String, u32, u32)>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
-    moved: Option<HashSet<String>>,
+    moved: HashSet<String>,
     /// The locals the borrow checker says leave their scope moved on some paths only.
     cond_moved: HashSet<String>,
     /// Inside a part of the current statement that may not run every time the statement does
@@ -1551,7 +1549,7 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                 && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth)
                 && f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth);
             let sp = a.span();
-            let published = f.pub_moves.as_ref().is_none_or(|m| m.contains(&(name.clone(), sp.start, sp.end)));
+            let published = f.pub_moves.contains(&(name.clone(), sp.start, sp.end));
             // A local the borrow checker says leaves its scope moved on some paths only keeps its
             // release behind a flag cleared at this move (`cond_moved`), as Rust elaborates it.
             let flagged = published && f.lambda == 0 && f.cond_moved.contains(name);
@@ -1581,7 +1579,9 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                         // A published move clears the flag at the use (`expr_moves`), as Rust does. A
                         // struct whose fields alone move leaves its box, which the end of the
                         // statement releases like a temporary (`shells`).
-                        let to = if published && f.lambda == 0 {
+                        // Only a capture by a lambda keeps `sites`: it moves when the lambda is built,
+                        // at its statement. (`published` holds here: the arm above took the rest.)
+                        let to = if f.lambda == 0 {
                             f.expr_moves.insert((name.clone(), sp.start, sp.end));
                             (mov == ArgMove::TakeFields && is_struct_value(a) && !f.taken.contains(name)).then_some(&mut f.shells)
                         } else {
@@ -1618,7 +1618,7 @@ fn move_at_use(a: &Expr, mov: ArgMove, f: &mut Facts) -> bool {
     if expr_is_copy_scalar(a) {
         return false;
     }
-    let published = f.pub_moves.as_ref().is_some_and(|m| m.contains(&(name.to_string(), sp.start, sp.end)));
+    let published = f.pub_moves.contains(&(name.to_string(), sp.start, sp.end));
     let deeper = f.bind_depth.get(name).is_some_and(|d| *d < f.loop_depth);
     // A move of the statement itself, which `sites` cleared after it.
     // A constructor argument keeps its hard move (no flag), unless it moves on one path only:
@@ -2064,7 +2064,7 @@ fn propagate_payload_escapes(f: &mut Facts) {
     loop {
         let mut changed = false;
         for (scrut, bound) in &f.matches {
-            let moved = |b: &String| f.moved.as_ref().is_none_or(|m| m.contains(b));
+            let moved = |b: &String| f.moved.contains(b);
             if !f.escaped.contains(scrut) && bound.iter().any(|b| f.escapes(b) && moved(b)) {
                 f.escaped.insert(scrut.clone());
                 changed = true;
@@ -2649,7 +2649,7 @@ impl Ctx<'_> {
     /// takes it, or by `return`): the new owner releases its elements (SPEC «Memoria»: a `List[String]` owns its strings),
     /// so the list is built owned (`own_inline_string_list`).
     fn moved_clean_list(&self, name: &str) -> bool {
-        self.facts.moved.as_ref().is_some_and(|m| m.contains(name))
+        self.facts.moved.contains(name)
             && !self.params.contains(name)
             && self.facts.bindings.get(name) == Some(&1)
     }
@@ -2694,7 +2694,7 @@ impl Ctx<'_> {
                 if !ok {
                     return None;
                 }
-                if self.facts.moved.as_ref().is_some_and(|m| m.contains(name)) && !self.facts.soft.contains(name) {
+                if self.facts.moved.contains(name) && !self.facts.soft.contains(name) {
                     return None;
                 }
                 return Some((*k, self.facts.soft.contains(name)));
@@ -2746,7 +2746,7 @@ impl Ctx<'_> {
             _ => None,
         };
         if let Some(k) = self.mixed.get(name) {
-            let lost = self.facts.moved.as_ref().is_some_and(|m| m.contains(name)) && !self.facts.soft.contains(name);
+            let lost = self.facts.moved.contains(name) && !self.facts.soft.contains(name);
             let kept = !self.facts.escaped.contains(name) && !lost;
             return (ty.is_none() && kept).then_some((*k, true));
         }
@@ -2772,7 +2772,7 @@ impl Ctx<'_> {
         // SPEC «Memoria»: a moved local is never released at scope end (the new owner has it).
         // A local moved on some path is released only where its liveness flag says it still owns
         // the value (`soft`, SPEC «Liberación de locales»: the move clears the flag).
-        if self.facts.moved.as_ref().is_some_and(|m| m.contains(name)) && !self.facts.soft.contains(name) {
+        if self.facts.moved.contains(name) && !self.facts.soft.contains(name) {
             return None;
         }
         // An annotation that names the type of the value released here (`let o: Option[P]`,
@@ -2871,7 +2871,7 @@ impl Ctx<'_> {
         let sp = init.span();
         let t = ty.clone().or_else(|| EXPR_TYPES.with(|m| m.borrow().get(&(sp.start, sp.end)).cloned()))?;
         let kind = struct_glue_release(&t)?;
-        let moved = self.facts.moved.as_ref().is_some_and(|m| m.contains(name));
+        let moved = self.facts.moved.contains(name);
         if is_drop_struct(&t) {
             // Moved on every path: the new owner releases it. Otherwise it is released here,
             // behind its flag only when some statement moves it (Rust's drop flags): each such
@@ -3065,7 +3065,6 @@ fn struct_copy_from_list(init: &Expr, elems: &HashMap<String, String>) -> Option
 
 #[derive(Clone)]
 struct Borr {
-    desc: String,
     /// Struct name when the borrowed value is a struct; empty for `String` and enum.
     sn: String,
 }
@@ -3083,13 +3082,10 @@ fn desc_of_type(t: &Type) -> Option<Borr> {
         return None;
     }
     match name.as_str() {
-        "String" => Some(Borr { desc: "s".into(), sn: String::new() }),
+        "String" => Some(Borr { sn: String::new() }),
         "Int" | "Float" | "Bool" | "Unit" | "Symbol" => None,
-        n if is_ownable_struct(n) => {
-            let desc = STRUCT_DESC.with(|t| t.borrow().get(n).cloned())?;
-            Some(Borr { desc, sn: n.to_string() })
-        }
-        n if is_enum_type(n) => Some(Borr { desc: "E".into(), sn: String::new() }),
+        n if is_ownable_struct(n) => STRUCT_DESC.with(|t| t.borrow().contains_key(n)).then(|| Borr { sn: n.to_string() }),
+        n if is_enum_type(n) => Some(Borr { sn: String::new() }),
         _ => None,
     }
 }
@@ -3144,8 +3140,7 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
                 return desc_of_type(&type_at(e)?);
             }
             if ctor_is_alias(name, args, borrows) {
-                let desc = STRUCT_DESC.with(|t| t.borrow().get(name).cloned())?;
-                return Some(Borr { desc, sn: name.clone() });
+                return STRUCT_DESC.with(|t| t.borrow().contains_key(name)).then(|| Borr { sn: name.clone() });
             }
             if borrows_args(name) || is_ownable_struct(name) || is_variant_ctor(name) {
                 return None;
@@ -3466,11 +3461,12 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         }
     }
     // A by-value `String`/`List`/`Dict`/`Bytes`/tensor parameter moves into the fn: the fn releases it at
-    // scope end unless it moved it. Without the moved set there is nothing to decide by.
+    // scope end unless it moved it.
     let mark = cx.live.len();
     // A parameter moved on some path is released behind its flag, set on entry (see `soft`).
     let mut flags: Vec<String> = Vec::new();
-    if let Some(moved) = cx.facts.moved.clone() {
+    {
+        let moved = cx.facts.moved.clone();
         for p in &f.params {
             if p.mode != ParamMode::Take {
                 continue;
@@ -3848,50 +3844,80 @@ fn note_popped(name: &str, init: &Expr, cx: &mut Ctx) {
     }
 }
 
-/// Clears the flag of every flagged live local the statement at `key` moved.
 /// What a failing `try` in the statement `key` releases before it returns: what a `return` there
-/// would, except the locals that statement moves (the call may already own them).
-fn try_releases(cx: &Ctx, key: (u32, u32), span: Span) -> Vec<Stmt> {
-    // For now only in a program with `Drop`, where a skipped release is observable; the selfhost
-    // lowers the others without it (subplan 20).
-    if DROP_STRUCTS.with(|g| g.borrow().is_empty()) {
-        return Vec::new();
-    }
+/// would (SPEC «Liberación de locales»). A local the statement moves at a use clears its flag
+/// there, so its release checks whether the move already ran; one cleared after the statement
+/// (`sites`, a lambda capture) is left to the call that may own it.
+fn try_releases<'a>(cx: &'a Ctx, key: (u32, u32), span: Span) -> TryRel<'a> {
     let moved = cx.facts.sites.get(&key);
-    cx.live
+    let live = cx
+        .live
         .iter()
         .rev()
         .filter(|(n, _, _)| !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) && !moved.is_some_and(|m| m.contains(n)))
-        .map(|(n, k, fl)| release(n, k, *fl, shell_box(cx, n), span))
-        .collect()
+        .map(|(n, k, fl)| (n.clone(), *k, *fl, shell_box(cx, n)))
+        .collect();
+    TryRel { live, span, moves: &cx.facts.expr_moves }
+}
+
+/// The locals a failing `try` of a statement may release: name, release kind, flagged, box apart.
+struct TryRel<'a> {
+    live: Vec<(String, &'static str, bool, bool)>,
+    span: Span,
+    /// The moves that clear their flag at the use (`expr_moves`).
+    moves: &'a HashSet<(String, u32, u32)>,
+}
+
+impl TryRel<'_> {
+    /// The releases of one `try`: a local moved into an argument of a call around it is held by
+    /// that argument, and the call does not run, so it goes whatever its flag says (Rust drops
+    /// the evaluated arguments); the rest go behind their flag, which a move that already ran
+    /// cleared.
+    fn at(&self, pending: &[String]) -> Vec<Stmt> {
+        self.live
+            .iter()
+            .map(|(n, k, fl, shell)| release(n, k, *fl && !pending.contains(n), *shell, self.span))
+            .collect()
+    }
 }
 
 /// Gives each `try` of `e` that runs as part of this statement (not inside a nested block, whose
 /// statements get their own) the releases of its failing path.
-fn fill_try(e: &mut Expr, rel: &[Stmt]) {
-    if rel.is_empty() {
-        return;
+fn fill_try(e: &mut Expr, rel: &TryRel) {
+    if !rel.live.is_empty() {
+        fill_try_at(e, rel, &mut Vec::new());
     }
+}
+
+fn fill_try_at(e: &mut Expr, rel: &TryRel, pending: &mut Vec<String>) {
     match e {
         Expr::Try { expr, on_err, .. } => {
-            fill_try(expr, rel);
+            fill_try_at(expr, rel, pending);
             if on_err.is_empty() {
-                *on_err = rel.to_vec();
+                *on_err = rel.at(pending);
             }
         }
         Expr::Call { func, args, .. } => {
-            fill_try(func, rel);
-            for a in args {
-                fill_try(a, rel);
+            fill_try_at(func, rel, pending);
+            let mark = pending.len();
+            for a in args.iter_mut() {
+                fill_try_at(a, rel, pending);
+                // A move at the use (`expr_moves`) hands `x` to this call's argument.
+                if let Expr::Ident { name, span } = &*a {
+                    if rel.moves.contains(&(name.clone(), span.start, span.end)) {
+                        pending.push(name.clone());
+                    }
+                }
             }
+            pending.truncate(mark);
         }
         Expr::Binary { left, right, .. } => {
-            fill_try(left, rel);
-            fill_try(right, rel);
+            fill_try_at(left, rel, pending);
+            fill_try_at(right, rel, pending);
         }
-        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Field { base: expr, .. } => fill_try(expr, rel),
-        Expr::Match { scrutinee, .. } => fill_try(scrutinee, rel),
-        Expr::If { cond, .. } => fill_try(cond, rel),
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Field { base: expr, .. } => fill_try_at(expr, rel, pending),
+        Expr::Match { scrutinee, .. } => fill_try_at(scrutinee, rel, pending),
+        Expr::If { cond, .. } => fill_try_at(cond, rel, pending),
         _ => {}
     }
 }

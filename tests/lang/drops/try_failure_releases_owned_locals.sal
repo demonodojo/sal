@@ -1,0 +1,85 @@
+# exit: 39
+# A failing `try` releases what a `return` there would (SPEC «Liberación de locales»): a local
+# not moved yet, one the statement moves after the `try`, and one moved into an argument of a
+# call that the failure leaves unrun; not one a call that already ran owns.
+fn fail(n: Int) -> Result[Int, String] ! alloc
+    if n > 0
+        Err(d"no")
+    else
+        Ok(n)
+
+fn keep(n: Int, s: String) -> Int ! alloc
+    n + s.len()
+
+fn keep_first(s: String, n: Int) -> Int ! alloc
+    s.len() + n
+
+# `s` is not moved: the failure releases it.
+fn unmoved(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    v = try fail(n)
+    Ok(v + s.len())
+
+# `s` moves after the `try` in the same statement: the failure still owns it.
+fn moved_after(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    r = keep(try fail(n), s)
+    Ok(r)
+
+# `s` moves before the `try`: the callee's argument already holds it.
+fn moved_before(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    r = keep_first(s, try fail(n))
+    Ok(r)
+
+fn in_return(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    if n > 5
+        return Ok(0)
+    return Ok(keep(try fail(n), s))
+
+fn in_tail(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    Ok(keep(try fail(n), s))
+
+# `keep_first` already ran and owns `s` when the `try` fails.
+fn completed_before(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    r = keep_first(s, 1) + (try fail(n))
+    Ok(r)
+
+struct Pair
+    s: String
+    n: Int
+
+# A struct built from `s` and the `try`: the constructor does not run.
+fn into_struct(n: Int) -> Result[Int, String] ! alloc
+    s = (12345).to_str()
+    p = Pair(s, try fail(n))
+    Ok(p.s.len() + p.n)
+
+# A `try` in a loop, with `s` bound in each iteration and moved after it.
+fn in_loop(n: Int) -> Result[Int, String] ! alloc
+    t = 0
+    i = 0
+    while i < 3
+        s = i.to_str()
+        t = t + keep(try fail(n * i), s)
+        i = i + 1
+    Ok(t)
+
+fn or_zero(r: Result[Int, String]) -> Int
+    match r
+        Ok(v) => v
+        Err(e) => 100
+
+fn main() -> Int ! alloc
+    a = or_zero(unmoved(0)) + or_zero(unmoved(1))
+    b = or_zero(moved_after(0)) + or_zero(moved_after(1))
+    c = or_zero(moved_before(0)) + or_zero(moved_before(1))
+    d = or_zero(in_return(0)) + or_zero(in_return(1))
+    e = or_zero(in_tail(0)) + or_zero(in_tail(1))
+    f = or_zero(completed_before(0)) + or_zero(completed_before(1))
+    g = or_zero(into_struct(0)) + or_zero(into_struct(1))
+    h = or_zero(in_loop(0)) + or_zero(in_loop(1))
+    a + b + c + d + e + f + g + h - 800

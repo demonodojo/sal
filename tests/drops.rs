@@ -647,15 +647,10 @@ fn struct_string_field_return_frees_callee_tag_and_caller_result() {
 
 #[test]
 fn list_get_struct_passed_to_fn_frees_box_shell_not_full_struct() {
-    let src = "struct P\n    name: String\n    n: Int\n\nfn read_n(p: P) -> Int ! alloc\n    p.n\n\nfn main() -> Int ! alloc\n    xs = list_new[P]()\n    list_push(xs, P(\"a\", 1))\n    o = list_get(xs, 0)\n    read_n(o)\n";
-    let p = sal_compiler::parser::parse(src).expect("parse");
-    let mut ir_mod = sal_compiler::ir::lower_program(&p);
-    sal_compiler::fuse::fuse_module(&mut ir_mod);
-    let ir = sal_compiler::ir::ir_to_text(&ir_mod);
-    assert!(
-        !ir.contains("func: \"sal_desc_copy\""),
-        "a borrow of list_get is not copied:\n{ir}"
-    );
+    // `list_get` lends the element (`&P`): passing it where `P` is taken is `E_TYPE`, as in Rust,
+    // so the callee borrows it too.
+    let src = "struct P\n    name: String\n    n: Int\n\nfn read_n(p: &P) -> Int ! alloc\n    p.n\n\nfn main() -> Int ! alloc\n    xs = list_new[P]()\n    list_push(xs, P(\"a\", 1))\n    o = list_get(xs, 0)\n    read_n(o)\n";
+    let ir = ir_full("list_get_struct_borrowed", src);
     // The list owns its element: its block is freed by the list's glue, never by these fns.
     assert!(
         !strip_glue(&ir).contains("func: \"sal_struct_free_box\""),
@@ -683,6 +678,8 @@ fn bootstrap_module_ir_frees_list_get_struct_box() {
     let strings = sal_compiler::string_expr::StringEnv::from_module_graph(&graph_progs)
         .with_infer(&infer_out);
     let callees = fns_in_graph(&graph);
+    // The moves `check_borrows` publishes for the drops pass, as `compile_file_with_imports` does.
+    sal_compiler::borrowck::publish_moved_locals(&root_mod.program, &infer_out);
     let mut ir = sal_compiler::ir::lower_program_with_callables_env(
         &root_mod.program,
         &callables,
@@ -1391,4 +1388,24 @@ fn struct_moved_into_variant_on_one_branch_is_released_on_the_other() {
     let body = fn_ir(&ir, "pick");
     let rel = body.find("func: \"drop.Blk\"").expect("block is released on the path that keeps it");
     assert!(body[..rel].contains("op: \"eq\""), "{body}");
+}
+
+// A failing `try` releases what a `return` there would. `s` moved into an argument before the
+// `try` is held by that argument and the call does not run: released whatever its flag says,
+// as Rust drops the evaluated arguments. Moved after the `try`, it goes behind its flag, which
+// the move has not cleared yet on the failing path.
+#[test]
+fn try_failure_releases_an_argument_of_the_call_it_leaves_unrun() {
+    let src = "fn fail(n: Int) -> Result[Int, String] ! alloc\n    if n > 0\n        Err(d\"no\")\n    else\n        Ok(n)\n\nfn keep_first(s: String, n: Int) -> Int ! alloc\n    s.len() + n\n\nfn keep(n: Int, s: String) -> Int ! alloc\n    n + s.len()\n\nfn before(n: Int) -> Result[Int, String] ! alloc\n    s = (5).to_str()\n    Ok(keep_first(s, try fail(n)))\n\nfn after(n: Int) -> Result[Int, String] ! alloc\n    s = (5).to_str()\n    Ok(keep(try fail(n), s))\n\nfn main() -> Int ! alloc\n    0\n";
+    let ir = ir_of("try_pending_arg", src);
+    // The failing branch is the `If` line that holds the first `Return`.
+    let fail_path = |body: &str| body.lines().find(|l| l.contains("Return {")).unwrap_or("").to_string();
+    // `before` frees `s` there with no flag test.
+    let body = fn_ir(&ir, "before");
+    let fail = fail_path(&body);
+    assert!(fail.contains("func: \"sal_free\"") && !fail.contains("op: \"eq\""), "{body}");
+    // `after` tests the flag first.
+    let body = fn_ir(&ir, "after");
+    let fail = fail_path(&body);
+    assert!(fail.contains("func: \"sal_free\"") && fail.contains("op: \"eq\""), "{body}");
 }

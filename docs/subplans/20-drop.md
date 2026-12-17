@@ -166,7 +166,7 @@ Cada fase pasa los tests de su pase (tabla de AGENTS.md), `memory_asan` desde la
 - `Dict[K, V]` con `V` que contiene un `Drop`: `sal_dict_set_drop` guarda la glue del valor en el runtime (`val_drop`), que la usa en `put` sobre una clave y al soltar el `Dict`; el local lo posee (`dict_args`).
 - La caja de un enum (`Some(F(3))`) toma el tipo del payload de la expresión cuando contiene un `Drop`, y registra la glue aunque el struct sea de un campo (`enum_struct_glue_type`).
 - `let o: Option[F] = …` anotado se suelta cuando el tipo contiene un `Drop` (`annotation_matches_release`).
-- `try`: el pase de drops guarda en el nodo (`Expr::Try.on_err`) lo que un `return` soltaría en ese punto, y la bajada lo emite en el camino del fallo antes de volver. Solo en programas con `Drop`.
+- `try`: el pase de drops guarda en el nodo (`Expr::Try.on_err`) lo que un `return` soltaría en ese punto, y la bajada lo emite en el camino del fallo antes de volver. En todo programa desde el subplan 13 (antes, solo con `Drop`).
 - `drop(x)` se reescribe tras parsear a `__sal_drop(x)`, una genérica `fn __sal_drop[T](x: T) -> Unit` que se añade al módulo (`desugar_drop_calls`); el efecto no se comprueba en ella.
 
 ## Huecos anteriores encontrados (fuera de este subplan)
@@ -175,7 +175,7 @@ Con tipos sin `Drop` siguen como estaban, porque el selfhost los baja igual y ca
 
 - `Some(P(1, s))` con el constructor dentro no suelta el struct del payload (`payload_field_type` solo mira un `Ident`).
 - Un `let` anotado de tipo distinto de `String` (`let xs: List[Int] = …`) no se suelta.
-- El fallo de `try` no suelta los locales vivos.
+- ~~El fallo de `try` no suelta los locales vivos.~~ Cerrado en el subplan 13 (2026-12-17): suelta lo que un `return` en ese punto, también lo movido a un argumento de una llamada que no corre.
 - Un `Dict[K, V]` con `V` un struct sin descriptor (con una `List`, por ejemplo) no suelta sus valores.
 - `1.to_str()`: el lexer toma `1.` como FLOAT; `1.5.to_str()` sí funciona.
 

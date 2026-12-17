@@ -418,25 +418,6 @@ fn check_fn(
     diags
 }
 
-/// `publish_moves`: for the drops pass a local of unknown type counts as owned, so a move of it
-/// is recorded (a missed move would be a double release; a recorded one is only a leak).
-fn check_fn_with_moves_policy(
-    f: &FnDef,
-    entries: &[ExprTypeEntry],
-    structs: &HashMap<String, StructDef>,
-    sigs: &HashMap<String, Vec<Type>>,
-    publish_moves: bool,
-) -> (Vec<Diagnostic>, Vec<PublishedMove>) {
-    let cx = run_fn(f, entries, structs, sigs, publish_moves);
-    let moves = cx
-        .events
-        .iter()
-        .filter(|m| m.kind == EventKind::Move)
-        .map(|m| PublishedMove { place: m.place.clone(), start: m.span.start, end: m.span.end })
-        .collect();
-    (cx.diags, moves)
-}
-
 fn run_fn<'a>(
     f: &FnDef,
     entries: &[ExprTypeEntry],
@@ -1458,10 +1439,6 @@ fn shortest<'b>(a: &'b str, b: &'b str) -> &'b str {
 
 fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}.")) || b.starts_with(&format!("{a}."))
-}
-
-fn ranges_overlap(a0: u32, a1: u32, b0: u32, b1: u32) -> bool {
-    a0 < b1 && b0 < a1
 }
 
 fn named(name: &str, span: Span) -> Type {

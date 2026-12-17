@@ -11,6 +11,9 @@
 //! records the locals that leave their scope moved on some paths only (`cond_moved`): those are
 //! the ones `elaborate_drops` releases behind a drop flag; a local moved on every path that
 //! reaches the end of its scope is not released there at all, as Rust elaborates its drops.
+//! The failure of a `try` is one more way out: a local that still holds its value there (not
+//! moved yet, or moved into an argument of a call that will not run) and is moved on the way
+//! that goes on is moved on some paths only too.
 
 use std::collections::{HashMap, HashSet};
 
@@ -100,6 +103,11 @@ struct Flow<'a> {
     cond_moved: HashSet<String>,
     /// The locals each open block binds, innermost last.
     scopes: Vec<Vec<String>>,
+    /// Whole locals moved into an argument of a call whose arguments are still being evaluated:
+    /// the call has not run, so a `try` that fails there leaves them with their owner.
+    pending: Vec<String>,
+    /// Locals that hold their value where a `try` fails, since their last binding.
+    exit_alive: HashSet<String>,
 }
 
 /// The `E_MOVED` diagnostics of `f`, given the uses the borrow checker recorded.
@@ -121,6 +129,8 @@ fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
         cursor: HashMap::new(),
         cond_moved: HashSet::new(),
         scopes: Vec::new(),
+        pending: Vec::new(),
+        exit_alive: HashSet::new(),
     };
     fl.block(&f.body);
     fl.exit_all();
@@ -173,7 +183,7 @@ impl Flow<'_> {
             return;
         }
         for (m, _) in &self.st.moved {
-            if !m.contains('.') && !self.st.must.contains(m) {
+            if !m.contains('.') && (!self.st.must.contains(m) || self.exit_alive.contains(m)) {
                 self.cond_moved.insert(m.clone());
             }
         }
@@ -181,9 +191,32 @@ impl Flow<'_> {
 
     /// `name` goes out of scope, or is bound again, here.
     fn exit(&mut self, name: &str) {
-        if self.st.maybe_only(name) {
+        let moved = !self.st.dead && self.st.moved.iter().any(|(m, _)| m == name);
+        if self.st.maybe_only(name) || moved && self.exit_alive.contains(name) {
             self.cond_moved.insert(name.to_string());
         }
+        self.exit_alive.remove(name);
+    }
+
+    /// Where a `try` fails: a way out of the fn, with the locals moved into the arguments of the
+    /// calls around it still owned (the calls do not run).
+    fn try_exit(&mut self) {
+        if self.st.dead {
+            return;
+        }
+        let saved = self.st.clone();
+        for n in &self.pending {
+            self.st.init(n);
+        }
+        self.exit_all();
+        for s in &self.scopes {
+            for n in s {
+                if !self.st.moved.iter().any(|(m, _)| m == n) {
+                    self.exit_alive.insert(n.clone());
+                }
+            }
+        }
+        self.st = saved;
     }
 
     fn block(&mut self, b: &Block) {
@@ -311,9 +344,16 @@ impl Flow<'_> {
                 if !matches!(func.as_ref(), Expr::Ident { .. }) {
                     self.expr(func);
                 }
+                let mark = self.pending.len();
                 for a in args {
                     self.expr(a);
+                    if let Expr::Ident { name, .. } = a {
+                        if self.st.must.contains(name) && !self.pending.contains(name) {
+                            self.pending.push(name.clone());
+                        }
+                    }
                 }
+                self.pending.truncate(mark);
                 // The receiver an autoref call mutates (`xs.push(v)`), after the arguments.
                 self.apply(Span { start: span.end, end: span.end, ..*span });
             }
@@ -389,7 +429,11 @@ impl Flow<'_> {
                 self.branches(&before, outs);
             }
             Expr::Block(b) | Expr::On { body: b, .. } => self.block(b),
-            Expr::To { expr, .. } | Expr::Try { expr, .. } => self.expr(expr),
+            Expr::To { expr, .. } => self.expr(expr),
+            Expr::Try { expr, .. } => {
+                self.expr(expr);
+                self.try_exit();
+            }
             Expr::TensorLit { rows, .. } => {
                 for row in rows {
                     for c in row {

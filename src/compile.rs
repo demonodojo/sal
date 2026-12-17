@@ -17,7 +17,7 @@ use crate::ir::{ir_to_text, lower_program_with_callables_env};
 use crate::string_expr::StringEnv;
 use crate::llvm::{host_tensors_for_module, emit_llvm_with_externs, take_unknown_callees, LlvmOptions};
 use crate::modules::{
-    callable_fn_names, check_module_semantics, check_module_semantics_with_infer, infer_module,
+    callable_fn_names, check_module_semantics_with_infer, infer_module,
     resolve_module_graph, LoadedModule,
     ModuleGraph,
 };
