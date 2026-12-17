@@ -263,7 +263,7 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     }
                 }
                 match name.as_str() {
-                    "env_len" | "env_byte" | "file_len" | "file_byte" | "file_create" | "tcp_probe" => { used.io = true; }
+                    "env_len" | "env_byte" | "file_len" | "file_byte" | "file_create" | "tcp_probe" | "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" => { used.io = true; }
                     "load" | "read_file" | "path_readable" => {
                         used.io = true;
                         used.alloc = true;
