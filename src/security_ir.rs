@@ -528,6 +528,34 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 mod tests {
     use super::*;
     #[test]
+    fn tcp_probe_requires_exact_owner_ip_and_port() {
+        let mut authority = RuntimeAuthority::default();
+        let address: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        authority.grant_tcp_probe("client", address);
+        let make = |host: &str, port: i64| vec![
+            IrInst::ConstString { dest: "t1".into(), value: host.into() },
+            IrInst::ConstInt { dest: "t2".into(), value: port },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_tcp_probe".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]);
+        for (owner, host, port) in [
+            ("foreign", "127.0.0.1", 8080), ("client", "127.0.0.1", 8081),
+            ("client", "127.0.0.2", 8080), ("client", "localhost", 8080),
+            ("client", "::ffff:127.0.0.1", 8080), ("client", "127.0.0.1", 65536),
+        ] {
+            let mut body = make(host, port);
+            lower_tcp_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make(host, port));
+        }
+        let mut body = make("127.0.0.1", 8080);
+        lower_tcp_block("client", &mut body, &authority, &counts);
+        let symbol = tcp_symbol(&address);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &symbol && args.is_empty()));
+        assert!(authority.allows_tcp_wrapper("client", &symbol));
+        assert!(!authority.allows_tcp_wrapper("foreign", &symbol));
+    }
+
+    #[test]
     fn exclusive_creation_requires_owner_path_and_payload_pair() {
         let mut authority = RuntimeAuthority::default();
         authority.grant_creation("writer", "/data/new".into(), "approved".into());
