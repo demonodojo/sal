@@ -90,7 +90,19 @@ pub(crate) fn resolved_security_effects(graph: &ModuleGraph, target: crate::targ
             ])?;
             match call.callee {
                 Callee::User(name) if known_user => { effect.calls.insert(name); }
-                Callee::Builtin(name) if crate::security_intrinsics::known_builtin_capabilities(&name).is_some() => {}
+                Callee::Builtin(name) => {
+                    // Inference can synthesize calls not present in the scanned
+                    // AST. Include their exact requests independently.
+                    match call.requests {
+                        Some(requests) => for request in requests.iter() {
+                            effect.direct.insert(request.capability());
+                            effect.total.insert(request.capability());
+                            effect.direct_requests.insert(request.clone());
+                            effect.total_requests.insert(request.clone());
+                        },
+                        None => { effect.unresolved.insert(format!("unclassified builtin {name}")); }
+                    }
+                }
                 Callee::Constructor(_) => {}
                 other => { effect.unresolved.insert(format!("{other:?}")); }
             }
@@ -128,6 +140,23 @@ mod tests {
     use super::*;
     use crate::capabilities::Capability;
     #[test]
+    fn inferred_builtin_requests_preserve_literal_scope() {
+        use crate::security_scopes::ScopedCapability;
+        use crate::modules::LoadedModule;
+        let path = std::path::PathBuf::from("main.sal");
+        let program = crate::parser::parse("fn helper() -> String ! io, alloc\n    read_file(\"/data/a\")\nfn main() -> String ! io, alloc\n    helper()\n").unwrap();
+        let graph = ModuleGraph {
+            root: path.clone(), project_root: ".".into(),
+            order: vec![LoadedModule { path, program, has_methods: false }],
+        };
+        let effects = resolved_security_effects(&graph, crate::target::Target::Linux).unwrap();
+        let exact = ScopedCapability::path(Capability::FsRead, "/data/a").unwrap();
+        assert!(effects["helper"].direct_requests.covers(&exact));
+        assert!(effects["main"].total_requests.covers(&exact));
+        assert!(!effects["main"].total_requests.covers(&ScopedCapability::unrestricted(Capability::FsRead)));
+        assert!(effects["main"].unresolved.is_empty());
+    }
+    #[test]
     fn scoped_effects_propagate_without_widening() {
         use crate::security_scopes::ScopedCapability;
         let request = ScopedCapability::path(Capability::FsRead, "/data/a").unwrap();
@@ -147,7 +176,7 @@ mod tests {
         let fs: CapabilitySet = [Capability::FsRead].into_iter().collect();
         let mut effects = BTreeMap::from([
             ("a".into(), FunctionEffects { calls: BTreeSet::from(["b".into()]), ..Default::default() }),
-            ("b".into(), FunctionEffects { calls: BTreeSet::from(["a".into()]), direct: fs, total: fs, unresolved: BTreeSet::from(["unknown".into()]) }),
+            ("b".into(), FunctionEffects { calls: BTreeSet::from(["a".into()]), direct: fs, total: fs, unresolved: BTreeSet::from(["unknown".into()]), ..Default::default() }),
         ]);
         propagate(&mut effects);
         assert!(effects["a"].total.contains(Capability::FsRead));
