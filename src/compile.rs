@@ -191,6 +191,11 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
         return Err(vec![Diagnostic::new(ErrorCode::EEffect,
             "restricted compilation currently supports only uninstrumented CPU builds", Default::default())]);
     }
+    crate::security_boundary::verify_native_manifest(&opts.project_root)?;
+    if !opts.skip_link && opts.toolchain.target != crate::target::Target::Linux {
+        return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+            "restricted executable linking is currently supported only for Linux", Default::default())]);
+    }
     let (mut graph, lock, provenance) =
         crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
     reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
@@ -348,7 +353,14 @@ fn compile_resolved_graph(
             }
         }
         let externs = extern_decls(graph.order.iter().flat_map(|m| m.program.items.iter()));
-        Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
+        if security_identity.is_some() {
+            if !externs.is_empty() {
+                return Err(vec![internal_diag("native externs in restricted link".into())]);
+            }
+            Some(link_restricted_scalar(&all_objs, opts)?)
+        } else {
+            Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
+        }
     };
 
     Ok(CompileArtifacts {
@@ -730,6 +742,40 @@ fn extern_decls<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<crate::rust_li
         }
     }
     out
+}
+
+/// Link the verified scalar subset without project runtime sources, Rust
+/// crates, libc, dynamic loader or SDK libraries. The fixed entry stub is
+/// compiler-owned, and has no access to the initial argv/environment.
+fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions)
+    -> Result<PathBuf, Vec<Diagnostic>>
+{
+    let out_dir = opts.project_root.join("target").join("sal-out");
+    fs::create_dir_all(&out_dir).map_err(|e| vec![internal_diag(e.to_string())])?;
+    let bin = opts.output.clone().unwrap_or_else(|| out_dir.join("restricted-a.out"));
+    if let Some(parent) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| vec![internal_diag(e.to_string())])?;
+    }
+    let entry = crate::incremental::scratch_path(&out_dir.join("restricted-entry.S"));
+    // Linux x86-64 process entry, stack aligned for the System V ABI.
+    // The only syscall in this compiler-owned stub is exit.
+    let asm = concat!(
+        ".text\n.globl _start\n.type _start,@function\n_start:\n",
+        "xor %ebp,%ebp\nandq $-16,%rsp\nxor %edi,%edi\nxor %esi,%esi\n",
+        "call main\nmov %rax,%rdi\nmov $60,%eax\nsyscall\nud2\n",
+        ".globl sal_runtime_init\n.type sal_runtime_init,@function\nsal_runtime_init:\nret\n",
+        ".section .note.GNU-stack,\\"\\",@progbits\n"
+    );
+    fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
+    let mut link = Command::new(&opts.toolchain.cc);
+    link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
+        "-Wl,-e,_start", "-Wl,--no-undefined"]);
+    if lto_enabled(opts) { link.arg("-flto"); }
+    link.args(objects).args(["-x", "assembler"]).arg(&entry).arg("-o").arg(&bin);
+    let result = run_cmd(link);
+    let _ = fs::remove_file(&entry);
+    result?;
+    Ok(bin)
 }
 
 fn link_binary_multi(
