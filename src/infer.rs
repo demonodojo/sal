@@ -2671,6 +2671,18 @@ fn infer_call(
                 span,
             })
         }
+        "file_create" => {
+            if args.len() != 2 || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "file_create expects a path and contents", span)]);
+            }
+            for arg in args {
+                let ty = check_expr(arg, env, ctx, types, entries)?;
+                if !is_string_type(&ty) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "file_create expects two Strings", arg.span())]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
         "env_len" | "env_byte" | "file_len" | "file_byte" => {
             let arity = if matches!(name, "env_byte" | "file_byte") { 2 } else { 1 };
             if args.len() != arity || !type_args.is_empty() {
