@@ -2889,13 +2889,13 @@ fn copy_flat_struct_ident(
     copy
 }
 
-/// The locals bound to a fresh struct box (`struct_clone`, `desc_copy`): the local owns the box,
+/// The locals bound to a fresh struct box (`struct_clone`): the local owns the box,
 /// so a payload takes it as it is.
 fn owned_copy_locals(b: &Block) -> HashSet<String> {
     let out = std::cell::RefCell::new(HashSet::new());
     let mut body = b.clone();
     let is_copy = |e: &Expr| {
-        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "struct_clone" || name == "desc_copy"))
+        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "struct_clone"))
     };
     crate::specialize::walk_block(&mut body, &mut |_| {}, &mut |st| match st {
         Stmt::Let { name, init, .. } if is_copy(init) => {
@@ -3149,7 +3149,7 @@ fn field_reads(f: &FnDef, strings: &StringEnv) -> FieldReads {
                 return;
             }
             if let (Some((root, path)), Some(v)) = (container_field_path(&args[0]), args.last()) {
-                if !crate::drops::is_fresh_value(v) && !crate::drops::is_desc_copy(v) {
+                if !crate::drops::is_fresh_value(v) {
                     out.container_tainted.entry(root).or_default().insert(path);
                 }
             }

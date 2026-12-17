@@ -230,11 +230,11 @@ fn collect_ownable(structs: &HashMap<String, StructDef>, enums: &HashMap<String,
     COPY_VALUE_STRUCTS.with(|f| *f.borrow_mut() = copy_values);
 }
 
-/// `list_get` borrows. Only an explicit `desc_copy` (inserted where the borrow takes
-/// ownership) is a fresh struct box. `struct:<desc>` names the release.
+/// `list_get` borrows. Only an explicit `x.clone()` of a describable struct is a fresh struct
+/// box (SPEC «Memoria»). `struct:<desc>` names the release.
 fn struct_copy_kind(local: &str, init: &Expr) -> Option<&'static str> {
     let _ = local;
-    let Expr::Call { func, args, .. } = init else {
+    let Expr::Call { func, .. } = init else {
         return None;
     };
     // `x.clone()` of a describable struct is a fresh box too (SPEC «Memoria»).
@@ -248,14 +248,7 @@ fn struct_copy_kind(local: &str, init: &Expr) -> Option<&'static str> {
         let desc = STRUCT_DESC.with(|t| t.borrow().get(&sn).cloned())?;
         return Some(Box::leak(format!("struct:{desc}").into_boxed_str()));
     }
-    if !matches!(func.as_ref(), Expr::Ident { name, .. } if name == "desc_copy") {
-        return None;
-    }
-    let desc = match args.first() {
-        Some(Expr::String { value, .. }) if value.starts_with('S') => value.clone(),
-        _ => return None,
-    };
-    Some(Box::leak(format!("struct:{desc}").into_boxed_str()))
+    None
 }
 
 fn is_ownable_struct(name: &str) -> bool {
@@ -1274,7 +1267,6 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "list_get"
             | "list_pop"
             | "list_reverse"
-            | "desc_copy"
             | "dict_get"
             | "dict_has"
             | "dict_len"
@@ -1333,16 +1325,6 @@ fn is_field_chain(e: &Expr) -> bool {
 /// `String`, not a reference nor another type.
 fn is_plain_string(t: &Option<Type>) -> bool {
     matches!(t, Some(Type::Named { name, args, .. }) if name == "String" && args.is_empty())
-}
-
-/// How a fresh local is released: `free` (String), `list_free`, `bytes_free`,
-/// `dict_free`, or `enum_free` (the box of a variant with fields; `variants`
-/// maps every variant name to whether it has fields).
-///
-/// The flag says the container owns its elements: it is only released when every
-/// value stored in it is a fresh owned value (see `is_fresh_value`).
-fn fresh_kind(init: &Expr, _variants: &Variants) -> Option<(&'static str, bool)> {
-    value_kind(init)
 }
 
 /// The release of the new value `init` hands over, by its type (SPEC «Memoria»), or `None` when
@@ -1441,7 +1423,7 @@ fn list_flat_desc(type_args: &[TypeArg]) -> Option<String> {
 }
 
 /// Whether every element is certainly owned by the list, so the local is released behind a
-/// liveness flag. A `String` list, an enum list or a flat-struct list (`fresh_kind`).
+/// liveness flag. A `String` list, an enum list or a flat-struct list (`value_kind`).
 fn list_owns_elements(type_args: &[TypeArg]) -> bool {
     list_string_arg(type_args) || list_enum_arg(type_args) || list_flat_arg(type_args)
 }
@@ -1479,10 +1461,6 @@ fn is_owned_param(e: &Expr, f: &Facts) -> bool {
     args.is_empty() && (ty == "String" || is_ownable_struct(ty) || is_ownable_enum(ty))
 }
 
-/// `desc_copy` builds a value the destination owns. Storing it does not alias the source.
-pub(crate) fn is_desc_copy(e: &Expr) -> bool {
-    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "desc_copy"))
-}
 
 /// A new `String` the destination owns (`value_kind`): a literal, a `+` chain, or a call that
 /// returns `String` by value and is not a handle cast.
@@ -2179,7 +2157,6 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
     if let (Expr::Ident { name: container, .. }, Some(v)) = (&args[0], args.last()) {
         if args.len() >= 2
             && !is_fresh_value(v)
-            && !is_desc_copy(v)
             && !is_fresh_struct_ctor(v, &f.variants)
             && !is_fresh_variant_ctor(v, &f.variants)
             && !is_owned_param(v, f)
@@ -2583,7 +2560,7 @@ fn any_locals(body: &Block) -> HashSet<String> {
     out
 }
 
-fn rebound_locals(body: &Block, variants: &Variants) -> HashSet<String> {
+fn rebound_locals(body: &Block) -> HashSet<String> {
     let mut inits = HashMap::new();
     binding_inits(body, &mut inits);
     inits
@@ -2592,33 +2569,33 @@ fn rebound_locals(body: &Block, variants: &Variants) -> HashSet<String> {
             if es.len() < 2 {
                 return false;
             }
-            let Some(k) = rebind_kind(es[0], variants) else { return false };
+            let Some(k) = rebind_kind(es[0]) else { return false };
             matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "tensor_free" | "enum_free")
                 && es.iter().all(|e| {
                     struct_copy_kind(name, e).is_none()
                         && !matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"))
-                        && rebind_kind(e, variants) == Some(k)
+                        && rebind_kind(e) == Some(k)
                 })
         })
         .map(|(n, _)| n)
         .collect()
 }
 
-/// The release of a value a rebound local takes: a fresh one (`fresh_kind`), or a variant
+/// The release of a value a rebound local takes: a fresh one (`value_kind`), or a variant
 /// without payload (`x = Null`), a tag `sal_enum_free` ignores.
-fn rebind_kind(e: &Expr, variants: &Variants) -> Option<&'static str> {
+fn rebind_kind(e: &Expr) -> Option<&'static str> {
     match e {
         Expr::Ident { name, .. } if is_variant_ctor(name) => {
             matches!(type_at(e), Some(Type::Named { name: ty, .. }) if is_ownable_enum(&ty)).then_some("enum_free")
         }
-        _ => fresh_kind(e, variants).map(|(k, _)| k),
+        _ => value_kind(e).map(|(k, _)| k),
     }
 }
 
 /// Locals bound both to fresh values of one kind and to references to the same type
 /// (`v = x.clone()`, then `v = xs.get(0)` on some path): the local owns its value only while its
 /// flag says so, and each binding releases the value it replaces (SPEC «Memoria»).
-fn mixed_locals(f: &FnDef, variants: &Variants) -> HashMap<String, &'static str> {
+fn mixed_locals(f: &FnDef) -> HashMap<String, &'static str> {
     let mut inits = HashMap::new();
     binding_inits(&f.body, &mut inits);
     let mut out = HashMap::new();
@@ -2628,13 +2605,13 @@ fn mixed_locals(f: &FnDef, variants: &Variants) -> HashMap<String, &'static str>
         }
         let (refs, owned): (Vec<&Expr>, Vec<&Expr>) = es.iter().copied().partition(|e| expr_is_ref(e));
         let Some(first) = owned.first() else { continue };
-        let Some(k) = rebind_kind(first, variants) else { continue };
+        let Some(k) = rebind_kind(first) else { continue };
         let ty = type_at(first).map(|t| crate::fmt::type_text(&t));
         let same_type = |e: &Expr| matches!(type_at(e), Some(Type::Ref { inner, .. }) if Some(crate::fmt::type_text(&inner)) == ty);
         if !refs.is_empty()
             && ty.is_some()
             && matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "enum_free")
-            && owned.iter().all(|e| struct_copy_kind(&name, e).is_none() && rebind_kind(e, variants) == Some(k))
+            && owned.iter().all(|e| struct_copy_kind(&name, e).is_none() && rebind_kind(e) == Some(k))
             && refs.iter().all(|e| same_type(e) && !mentions(e, &name))
         {
             out.insert(name, k);
@@ -2737,7 +2714,7 @@ impl Ctx<'_> {
     }
 
     /// The release of a value an expression statement discards: a fresh value (see
-    /// `fresh_kind`), a copy `list_get` hands out, or an element an owned list gives up
+    /// `value_kind`), a copy `list_get` hands out, or an element an owned list gives up
     /// (`list_pop`). `None` when the statement keeps nothing to release.
     fn discard_kind(&self, e: &Expr) -> Option<&'static str> {
         if let Expr::Call { func, args, .. } = e {
@@ -2759,7 +2736,7 @@ impl Ctx<'_> {
                 return Some("enum_free");
             }
         }
-        fresh_kind(e, &self.facts.variants).map(|(k, _)| k)
+        value_kind(e).map(|(k, _)| k)
     }
 }
 
@@ -2837,13 +2814,13 @@ impl Ctx<'_> {
         let if_kind = if matches!(init, Expr::If { .. }) { self.hands_owned(init, &[]) } else { None };
         // `x = Null` of a rebound local: a tag its release ignores.
         let unit = if self.rebound.contains(name) && matches!(init, Expr::Ident { .. }) {
-            rebind_kind(init, &self.facts.variants)
+            rebind_kind(init)
         } else {
             None
         };
         let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_kind).or(unit) {
             Some(k) => (k, false),
-            None => match fresh_kind(init, &self.facts.variants)
+            None => match value_kind(init)
                 .or_else(|| self.moved_field_kind(init))
                 .or_else(|| self.to_tensor_kind(init).then_some(("tensor_free", false)))
             {
@@ -2876,7 +2853,7 @@ impl Ctx<'_> {
     }
 
     /// The release of the value `e` hands over when the fn owns it on every path: a fresh value
-    /// (`fresh_kind`), a local the pass releases, or an `if` (with `else`) or block whose every
+    /// (`value_kind`), a local the pass releases, or an `if` (with `else`) or block whose every
     /// branch ends in one of those. `inner` holds the locals of the enclosing branches that are
     /// bound once to a fresh value: the tail of the branch moves them out.
     fn hands_owned(&self, e: &Expr, inner: &[(String, &'static str)]) -> Option<&'static str> {
@@ -2885,7 +2862,7 @@ impl Ctx<'_> {
             for st in &b.stmts {
                 if let Stmt::Let { name, init, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, value: init, .. } = st {
                     if self.facts.bindings.get(name) == Some(&1) {
-                        if let Some((k, _)) = fresh_kind(init, &self.facts.variants) {
+                        if let Some((k, _)) = value_kind(init) {
                             inner.push((name.clone(), k));
                         }
                     }
@@ -2905,7 +2882,7 @@ impl Ctx<'_> {
                 .find(|(l, _)| l == name)
                 .map(|(_, k)| *k)
                 .or_else(|| self.live.iter().rev().find(|(l, _, _)| l == name).map(|(_, k, _)| *k)),
-            _ => fresh_kind(e, &self.facts.variants).map(|(k, _)| k),
+            _ => value_kind(e).map(|(k, _)| k),
         };
         kind.filter(|k| matches!(*k, "free" | "list_free" | "dict_free" | "bytes_free" | "enum_free"))
     }
@@ -3237,7 +3214,7 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
                 return None;
             }
             // An explicit copy is a fresh value: it owns everything it holds.
-            if matches!(name.as_str(), "strdup" | "struct_clone" | "enum_copy" | "list_clone" | "dict_clone" | "bytes_clone" | "clone_copy" | "desc_copy") {
+            if matches!(name.as_str(), "strdup" | "struct_clone" | "enum_copy" | "list_clone" | "dict_clone" | "bytes_clone" | "clone_copy") {
                 return None;
             }
             let shares = args.iter().enumerate().any(|(i, a)| {
@@ -3533,13 +3510,13 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         owned_elems: HashMap::new(),
         popped: HashSet::new(),
         shell_freed: HashSet::new(),
-        rebound: rebound_locals(&f.body, variants),
+        rebound: rebound_locals(&f.body),
         any_locals: any_locals(&f.body),
         mixed: HashMap::new(),
         owned_structs: owned_struct_locals(f),
     };
     // A name bound first to references and then once to its owned value has its own rule.
-    let mixed = mixed_locals(f, variants);
+    let mixed = mixed_locals(f);
     cx.mixed = mixed.into_iter().filter(|(n, _)| !cx.binds_once(n)).collect();
     cx.rebound.extend(cx.mixed.keys().cloned());
     {

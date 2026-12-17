@@ -1387,7 +1387,7 @@ fn rl_is_copy(e: &Expr) -> Int ! alloc
         _ => 0
 
 fn rl_is_copy_name(name: &String) -> Int ! alloc
-    if name.eq("struct_clone") == 1 || name.eq("desc_copy") == 1
+    if name.eq("struct_clone") == 1
         1
     else
         0
@@ -4097,7 +4097,6 @@ fn mv_is_clone(name: &String) -> Int
         "dict_clone" => 1
         "bytes_clone" => 1
         "clone_copy" => 1
-        "desc_copy" => 1
         _ => 0
 
 fn mv_pair(l: &Expr, r: &Expr, names: Int, md: Int) -> Int ! alloc

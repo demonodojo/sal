@@ -2524,16 +2524,8 @@ fn dr_taint_unless_flat(c: &mut DC, name: &String, v: &Expr) -> Int ! alloc
         0
     elsif dx_is_fresh_variant(c, v) == 1
         0
-    elsif dx_is_desc_copy(v) == 1
-        0
     else
         nm_put(&mut c.tainted, name, 1)
-
-# `desc_copy` builds a value the destination owns.
-fn dx_is_desc_copy(e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => str_eq(name, "desc_copy")
-        _ => 0
 
 # A variant constructor call `V(..)` builds a new box, and a unit variant `V` is a tag: both
 # are fresh values for a list to own (see `is_fresh_variant_ctor` in src/drops.rs).
@@ -5217,7 +5209,7 @@ fn dr_hoist_block(h: &mut HC, b: &mut TBlock) -> TBlock ! alloc
     _f = dr_free_stmts(&b.stmts)
     TBlock(out, tail, b.id)
 
-# `list_get` borrows. Copy the element only where it takes ownership (`desc_copy`).
+# The text a name maps to in `m` ("" when none).
 fn br_text(m: &NM, name: &String) -> String ! alloc
     h = nm_get(m, name)
     if h == 0
@@ -5805,8 +5797,6 @@ fn dr_borrows(name: &String) -> Int ! alloc
     elsif str_eq(name, "list_box_id") == 1
         1
     elsif str_eq(name, "list_get") == 1
-        1
-    elsif str_eq(name, "desc_copy") == 1
         1
     elsif str_eq(name, "list_pop") == 1
         1
