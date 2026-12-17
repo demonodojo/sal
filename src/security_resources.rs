@@ -40,6 +40,22 @@ impl<'a> ResourceGuard<'a> {
         }
         Ok(file)
     }
+    /// Metadata-only access uses an O_PATH descriptor, so checking a FIFO
+    /// or device never opens it for data I/O. No path is reopened.
+    pub fn file_metadata(&self, path: &str) -> io::Result<std::fs::Metadata> {
+        let request = ScopedCapability::path(Capability::FsMetadata, path)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        self.authorize(request)?;
+        if path.ends_with('/') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected file"));
+        }
+        let file = open_metadata_no_links(path)?;
+        if !safe_regular_file(&file)? {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a single-link regular file"));
+        }
+        file.metadata()
+    }
+
     /// Create a new regular file, exclusively; never truncate an existing
     /// inode or follow a link. Existing-file mutation needs a stronger model.
     pub fn create_file(&self, path: &str) -> io::Result<File> {
@@ -102,6 +118,15 @@ fn open_no_links(path: &str) -> io::Result<File> {
     open_linux(path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, 0)
 }
 #[cfg(target_os = "linux")]
+fn open_metadata_no_links(path: &str) -> io::Result<File> {
+    open_linux(path, libc::O_PATH, 0)
+}
+#[cfg(not(target_os = "linux"))]
+fn open_metadata_no_links(_: &str) -> io::Result<File> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "safe metadata mediation unavailable"))
+}
+
+#[cfg(target_os = "linux")]
 fn create_no_links(path: &str) -> io::Result<File> {
     open_linux(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOCTTY, 0o600)
 }
@@ -162,6 +187,33 @@ mod tests {
         assert_eq!(guard.listen("127.0.0.1:12345".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.read_env("PATH").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.connect("127.0.0.1:9".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    #[test]
+    fn metadata_permission_does_not_grant_read_or_write() {
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsMetadata, "/data/").unwrap());
+        let guard = ResourceGuard::new(&grants);
+        assert!(guard.authorize(ScopedCapability::path(Capability::FsMetadata, "/data/a").unwrap()).is_ok());
+        assert_eq!(guard.open_read("/data/a").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(guard.create_file("/data/a").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(guard.file_metadata("/other/a").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn metadata_guard_rejects_symlinks_and_special_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        let fifo = dir.path().join("fifo");
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsMetadata,
+            &format!("{}/", dir.path().display())).unwrap());
+        let guard = ResourceGuard::new(&grants);
+        assert!(guard.file_metadata(link.to_str().unwrap()).is_err());
+        assert!(guard.file_metadata(fifo.to_str().unwrap()).is_err());
     }
     #[test]
     fn rejects_mapped_and_scoped_ipv6() {
