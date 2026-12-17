@@ -19,6 +19,7 @@ pub(crate) struct Call {
     pub owner: String,
     pub span: Span,
     pub callee: Callee,
+    pub requests: Option<crate::security_scopes::ScopedSet>,
 }
 
 thread_local! {
@@ -47,10 +48,17 @@ pub(crate) struct Observation(Option<Call>);
 impl Observation {
     pub(crate) fn new(owner: &RefCell<String>, span: Span, callee: impl FnOnce() -> Callee) -> Self {
         let active = TRACE.with(|trace| trace.borrow().is_some());
-        Self(active.then(|| Call { owner: owner.borrow().clone(), span, callee: callee() }))
+        Self(active.then(|| Call { owner: owner.borrow().clone(), span, callee: callee(), requests: None }))
+    }
+    pub(crate) fn builtin_arguments(&mut self, args: &[crate::ast::Expr]) {
+        if let Some(call) = &mut self.0 {
+            if let Callee::Builtin(name) = &call.callee {
+                call.requests = crate::security_scan::resolved_builtin_requests(name, args);
+            }
+        }
     }
     pub(crate) fn set(&mut self, callee: impl FnOnce() -> Callee) {
-        if let Some(call) = &mut self.0 { call.callee = callee(); }
+        if let Some(call) = &mut self.0 { call.callee = callee(); call.requests = None; }
     }
 }
 impl Drop for Observation {
