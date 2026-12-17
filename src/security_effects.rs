@@ -140,6 +140,37 @@ mod tests {
     use super::*;
     use crate::capabilities::Capability;
     #[test]
+    fn resolved_method_propagates_security_effect_to_its_caller() {
+        use crate::modules::LoadedModule;
+        let path = std::path::PathBuf::from("main.sal");
+        let mut program = crate::parser::parse("struct Clock\n    marker: Int\nstatic Clock.sample() -> Int\n    now_ns()\nfn main() -> Int\n    Clock.sample()\n").unwrap();
+        crate::methods::desugar_method_defs(&mut program).unwrap();
+        let graph = ModuleGraph {
+            root: path.clone(), project_root: ".".into(),
+            order: vec![LoadedModule { path, program, has_methods: true }],
+        };
+        let effects = resolved_security_effects(&graph, crate::target::Target::Linux).unwrap();
+        assert!(effects["main"].calls.contains("Clock__sample"));
+        assert!(!effects["main"].direct.contains(Capability::Clock));
+        assert!(effects["main"].total.contains(Capability::Clock));
+        assert!(effects["main"].unresolved.is_empty());
+    }
+
+    #[test]
+    fn unresolved_callback_is_never_an_empty_effect() {
+        use crate::modules::LoadedModule;
+        let path = std::path::PathBuf::from("main.sal");
+        let program = crate::parser::parse("fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\n").unwrap();
+        let graph = ModuleGraph {
+            root: path.clone(), project_root: ".".into(),
+            order: vec![LoadedModule { path, program, has_methods: false }],
+        };
+        let effects = resolved_security_effects(&graph, crate::target::Target::Linux).unwrap();
+        assert!(effects["apply"].unresolved.iter().any(|name| name.contains("Callback")));
+        assert!(effects["apply"].calls.is_empty());
+    }
+
+    #[test]
     fn inferred_builtin_requests_preserve_literal_scope() {
         use crate::security_scopes::ScopedCapability;
         use crate::modules::LoadedModule;
