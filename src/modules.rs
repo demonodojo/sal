@@ -478,12 +478,12 @@ fn load_module_recursive(
         let (requirements, body) = crate::security_requirements::audit_source(&src)
             .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
         let original = crate::parser::parse_source_module(&src).map_err(|d| vec![d])?.program;
-        let missing = crate::security_scan::source_capabilities(&original)
-            .difference(requirements.capabilities());
-        if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
+        let used = crate::security_scan::source_requests(&original);
+        let missing = used.missing_from(&requirements.scoped);
+        if !missing.is_empty() {
             return Err(vec![Diagnostic::new(ErrorCode::EEffect,
                 format!("{}: undeclared source operations: {}", path.display(),
-                    missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ")),
+                    missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")),
                 Default::default())]);
         }
         (body, Some(requirements))
