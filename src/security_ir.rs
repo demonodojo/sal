@@ -9,17 +9,32 @@ use crate::capabilities::{Capability, CapabilitySet};
 
 /// Only constructed from compiler-validated lexical declarations.
 #[derive(Default)]
-pub(crate) struct RuntimeAuthority(BTreeMap<String, CapabilitySet>);
+pub(crate) struct RuntimeAuthority {
+    coarse: BTreeMap<String, CapabilitySet>,
+    metadata: BTreeMap<String, BTreeSet<String>>,
+}
 
 impl RuntimeAuthority {
     pub(crate) fn grant(&mut self, symbol: &str, cap: Capability) {
-        self.0.entry(symbol.to_owned()).or_default().insert(cap);
+        self.coarse.entry(symbol.to_owned()).or_default().insert(cap);
     }
     pub(crate) fn allows(&self, symbol: &str, cap: Capability) -> bool {
-        self.0.get(symbol).is_some_and(|caps| caps.contains(cap))
+        self.coarse.get(symbol).is_some_and(|caps| caps.contains(cap))
     }
+    pub(crate) fn grant_metadata(&mut self, symbol: &str, path: String) {
+        self.metadata.entry(symbol.to_owned()).or_default().insert(path);
+    }
+
+    fn allows_metadata(&self, owner: &str, path: &str) -> bool {
+        self.metadata.get(owner).is_some_and(|paths| paths.contains(path))
+    }
+
+    pub(crate) fn metadata_wrappers(&self) -> BTreeMap<String, String> {
+        self.metadata.values().flatten().map(|path| (metadata_symbol(path), path.clone())).collect()
+    }
+
     pub(crate) fn needs(&self, cap: Capability) -> bool {
-        self.0.values().any(|caps| caps.contains(cap))
+        self.coarse.values().any(|caps| caps.contains(cap))
     }
 }
 
@@ -44,8 +59,70 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+fn metadata_symbol(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("scs_meta_{}", hex::encode(Sha256::digest(path.as_bytes())))
+}
+
+/// Replace only a directly adjacent, uniquely consumed literal operand.
+/// No string pointer survives into the verified scalar IR. Unknown forms
+/// stay unchanged and are rejected by the ordinary IR allowlist.
+pub(crate) fn lower_literal_metadata(ir: &mut IrModule, authority: &RuntimeAuthority) {
+    for f in &mut ir.functions {
+        let Ok(serialized) = serde_json::to_value(&f.instructions) else { continue };
+        let mut occurrences = BTreeMap::new();
+        count_strings(&serialized, &mut occurrences);
+        lower_metadata_block(&f.name, &mut f.instructions, authority, &occurrences);
+    }
+}
+
+fn count_strings(value: &serde_json::Value, counts: &mut BTreeMap<String, usize>) {
+    match value {
+        serde_json::Value::String(s) => *counts.entry(s.clone()).or_default() += 1,
+        serde_json::Value::Array(a) => for v in a { count_strings(v, counts); },
+        serde_json::Value::Object(o) => for v in o.values() { count_strings(v, counts); },
+        _ => {}
+    }
+}
+
+fn lower_metadata_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAuthority,
+    occurrences: &BTreeMap<String, usize>) {
+    let mut i = 0;
+    while i < body.len() {
+        let replacement = match (body.get(i), body.get(i + 1)) {
+            (Some(IrInst::ConstString { dest: literal, value }),
+             Some(IrInst::Call { dest, func, args }))
+                if func == "sal_path_readable" && args.len() == 1 && args[0] == *literal
+                && occurrences.get(literal) == Some(&2)
+                && authority.allows_metadata(owner, value) =>
+                    Some(IrInst::Call { dest: dest.clone(), func: metadata_symbol(value), args: vec![] }),
+            _ => None,
+        };
+        if let Some(call) = replacement {
+            body.splice(i..i + 2, [call]);
+        } else {
+            match &mut body[i] {
+                IrInst::If { then_body, else_body, .. } => {
+                    lower_metadata_block(owner, then_body, authority, occurrences);
+                    lower_metadata_block(owner, else_body, authority, occurrences);
+                }
+                IrInst::While { cond_insts, body, .. } => {
+                    lower_metadata_block(owner, cond_insts, authority, occurrences);
+                    lower_metadata_block(owner, body, authority, occurrences);
+                }
+                IrInst::Switch { arms, default_body, .. } => {
+                    for arm in arms { lower_metadata_block(owner, &mut arm.body, authority, occurrences); }
+                    lower_metadata_block(owner, default_body, authority, occurrences);
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+}
+
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -67,6 +144,9 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
             IrInst::Call { func, args, .. } if func == "sal_print_i64"
                 && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_meta_")
+                && authority.metadata.get(owner).is_some_and(|paths|
+                    paths.iter().any(|path| metadata_symbol(path) == *func)) => {}
             IrInst::Call { func, .. } if source_functions.contains(func.as_str())
                 && !reserved_symbol(func)
                 && !crate::infer::is_runtime_builtin(func)
@@ -93,6 +173,29 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_rewrite_is_literal_and_owner_specific() {
+        let mut allowed = RuntimeAuthority::default();
+        allowed.grant_metadata("main", "/data/a".into());
+        let make = || vec![
+            IrInst::ConstString { dest: "t1".into(), value: "/data/a".into() },
+            IrInst::Call { dest: Some("t2".into()), func: "sal_path_readable".into(), args: vec!["t1".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".to_owned(), 2)]);
+        let mut body = make();
+        lower_metadata_block("main", &mut body, &allowed, &counts);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &metadata_symbol("/data/a") && args.is_empty()));
+        let mut errors = Vec::new();
+        verify_block("main", &body, &BTreeSet::from(["main"]), &allowed, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &BTreeSet::from(["library"]), &allowed, &mut errors);
+        assert_eq!(errors.len(), 1);
+        let mut body = make();
+        lower_metadata_block("library", &mut body, &allowed, &counts);
+        assert_eq!(body.len(), 2);
+        lower_metadata_block("main", &mut body, &allowed, &BTreeMap::from([("t1".into(), 3)]));
+        assert_eq!(body.len(), 2);
+    }
     #[test]
     fn clock_permission_belongs_to_defining_function() {
         let functions = BTreeSet::from(["main", "library"]);
