@@ -307,6 +307,14 @@ pub struct PublishedMove {
 thread_local! {
     /// The moves of each fn of the last checked program (`publish_moved_locals`).
     static PUBLISHED: std::cell::RefCell<Option<HashMap<String, Vec<PublishedMove>>>> = const { std::cell::RefCell::new(None) };
+    /// The locals of each fn that leave their scope moved on some paths only (`move_flow`).
+    static COND_MOVED: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The locals of `fn_name` that leave their scope moved on some paths only, as the last checked
+/// program published them: `elaborate_drops` releases them behind a drop flag.
+pub fn published_cond_moved(fn_name: &str) -> HashSet<String> {
+    COND_MOVED.with(|c| c.borrow().get(fn_name).cloned().unwrap_or_default())
 }
 
 /// Publishes the moves of `prog` for the drops pass and the lowering that come next.
@@ -360,6 +368,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
     let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
+    let mut cond: HashMap<String, HashSet<String>> = HashMap::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
         let entries = infer
@@ -369,10 +378,31 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        let (_, moves) = check_fn_with_moves_policy(f, entries, &structs, &sigs, true);
+        let cx = run_fn(f, entries, &structs, &sigs, true);
+        cond.entry(f.name.clone()).or_default().extend(crate::move_flow::cond_moved(f, &event_uses(&cx.events)));
+        let moves = cx
+            .events
+            .iter()
+            .filter(|m| m.kind == EventKind::Move)
+            .map(|m| PublishedMove { place: m.place.clone(), start: m.span.start, end: m.span.end });
         out.entry(f.name.clone()).or_default().extend(moves);
     }
+    COND_MOVED.with(|c| *c.borrow_mut() = cond);
     out
+}
+
+/// The events of a walk, by the span of the use, for `move_flow`.
+fn event_uses(events: &[Event]) -> crate::move_flow::Uses {
+    let mut uses: crate::move_flow::Uses = HashMap::new();
+    for e in events {
+        let kind = match e.kind {
+            EventKind::Move => crate::move_flow::UseKind::Move,
+            EventKind::Read => crate::move_flow::UseKind::Read,
+            EventKind::Mutation => crate::move_flow::UseKind::Mutation,
+        };
+        uses.entry((e.span.start, e.span.end)).or_default().push((e.place.clone(), kind));
+    }
+    uses
 }
 
 fn check_fn(
@@ -382,15 +412,7 @@ fn check_fn(
     sigs: &HashMap<String, Vec<Type>>,
 ) -> Vec<Diagnostic> {
     let cx = run_fn(f, entries, structs, sigs, false);
-    let mut uses: crate::move_flow::Uses = HashMap::new();
-    for e in &cx.events {
-        let kind = match e.kind {
-            EventKind::Move => crate::move_flow::UseKind::Move,
-            EventKind::Read => crate::move_flow::UseKind::Read,
-            EventKind::Mutation => crate::move_flow::UseKind::Mutation,
-        };
-        uses.entry((e.span.start, e.span.end)).or_default().push((e.place.clone(), kind));
-    }
+    let uses = event_uses(&cx.events);
     let mut diags = cx.diags;
     diags.extend(crate::move_flow::check(f, &uses));
     diags

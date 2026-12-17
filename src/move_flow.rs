@@ -6,8 +6,13 @@
 //! branches of an `if` / `match` and the right of `&&` / `||` join with a union, a `while` runs to a
 //! fixed point (a value moved in one iteration and used in the next is moved), a `return` or a
 //! `break` ends its path, and an assignment to a place initializes it again.
+//!
+//! The same walk keeps the places moved on every path (`must`, joined by intersection) and
+//! records the locals that leave their scope moved on some paths only (`cond_moved`): those are
+//! the ones `elaborate_drops` releases behind a drop flag; a local moved on every path that
+//! reaches the end of its scope is not released there at all, as Rust elaborates its drops.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, ErrorCode};
@@ -29,6 +34,8 @@ pub(crate) type Uses = HashMap<(u32, u32), Vec<(String, UseKind)>>;
 struct State {
     /// Places that may be moved here, with the span of a move.
     moved: Vec<(String, Span)>,
+    /// Places moved on every path that reaches this point.
+    must: Vec<String>,
     /// No path reaches this point (after a `return` or a `break`).
     dead: bool,
 }
@@ -47,12 +54,35 @@ impl State {
                 self.moved.push(m.clone());
             }
         }
+        self.must.retain(|m| o.must.contains(m));
+    }
+
+    fn dead() -> State {
+        State { moved: Vec::new(), must: Vec::new(), dead: true }
+    }
+
+    fn moves(&mut self, place: &str, span: Span) {
+        if self.dead {
+            return;
+        }
+        if !self.moved.iter().any(|(m, _)| m == place) {
+            self.moved.push((place.to_string(), span));
+        }
+        if !self.must.iter().any(|m| m == place) {
+            self.must.push(place.to_string());
+        }
+    }
+
+    /// The whole local `name` is moved on some path here but not on all of them.
+    fn maybe_only(&self, name: &str) -> bool {
+        !self.dead && self.moved.iter().any(|(m, _)| m == name) && !self.must.iter().any(|m| m == name)
     }
 
     /// The place is initialized again: it and every field of it hold a value.
     fn init(&mut self, place: &str) {
         let pre = format!("{place}.");
         self.moved.retain(|(m, _)| m != place && !m.starts_with(&pre));
+        self.must.retain(|m| m != place && !m.starts_with(&pre));
     }
 }
 
@@ -66,15 +96,37 @@ struct Flow<'a> {
     /// `enum_take(t, i)` of an arm has the scrutinee's), and each node takes the next one, in the
     /// order the borrow checker walked them.
     cursor: HashMap<(u32, u32), usize>,
+    /// Whole locals that leave their scope (or are bound again) moved on some paths only.
+    cond_moved: HashSet<String>,
+    /// The locals each open block binds, innermost last.
+    scopes: Vec<Vec<String>>,
 }
 
 /// The `E_MOVED` diagnostics of `f`, given the uses the borrow checker recorded.
 pub(crate) fn check(f: &FnDef, uses: &Uses) -> Vec<Diagnostic> {
-    let mut fl = Flow { uses, st: State::default(), breaks: Vec::new(), diags: Vec::new(), cursor: HashMap::new() };
+    run(f, uses).diags
+}
+
+/// The locals of `f` that leave their scope moved on some paths only (`cond_moved`).
+pub(crate) fn cond_moved(f: &FnDef, uses: &Uses) -> HashSet<String> {
+    run(f, uses).cond_moved
+}
+
+fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
+    let mut fl = Flow {
+        uses,
+        st: State::default(),
+        breaks: Vec::new(),
+        diags: Vec::new(),
+        cursor: HashMap::new(),
+        cond_moved: HashSet::new(),
+        scopes: Vec::new(),
+    };
     fl.block(&f.body);
+    fl.exit_all();
     fl.diags.sort_by_key(|d| (d.span.start, d.span.end));
     fl.diags.dedup_by_key(|d| (d.span.start, d.span.end));
-    fl.diags
+    fl
 }
 
 fn overlaps(a: &str, b: &str) -> bool {
@@ -109,17 +161,55 @@ impl Flow<'_> {
     fn apply(&mut self, span: Span) {
         let Some((place, kind)) = self.next_use(span) else { return };
         self.check_use(&place, span);
-        if kind == UseKind::Move && !self.st.dead && !self.st.moved.iter().any(|(m, _)| *m == place) {
-            self.st.moved.push((place, span));
+        if kind == UseKind::Move {
+            self.st.moves(&place, span);
+        }
+    }
+
+    /// Every whole local moved on some paths only, where the path leaves (`return`, `break`,
+    /// the end of the fn): it may still own its value there.
+    fn exit_all(&mut self) {
+        if self.st.dead {
+            return;
+        }
+        for (m, _) in &self.st.moved {
+            if !m.contains('.') && !self.st.must.contains(m) {
+                self.cond_moved.insert(m.clone());
+            }
+        }
+    }
+
+    /// `name` goes out of scope, or is bound again, here.
+    fn exit(&mut self, name: &str) {
+        if self.st.maybe_only(name) {
+            self.cond_moved.insert(name.to_string());
         }
     }
 
     fn block(&mut self, b: &Block) {
+        self.scopes.push(Vec::new());
         for st in &b.stmts {
             self.stmt(st);
         }
         if let Some(t) = &b.tail {
             self.expr(t);
+        }
+        // A local out of scope is gone: nothing after its block can move or use it.
+        for n in self.scopes.pop().unwrap_or_default() {
+            self.exit(&n);
+            self.st.init(&n);
+        }
+    }
+
+    fn bind(&mut self, name: &str) {
+        self.exit(name);
+        self.st.init(name);
+        // The local belongs to the block that bound it first: an assignment in an inner block
+        // writes the outer local.
+        if !self.scopes.iter().any(|s| s.iter().any(|n| n == name)) {
+            if let Some(s) = self.scopes.last_mut() {
+                s.push(name.to_string());
+            }
         }
     }
 
@@ -128,12 +218,12 @@ impl Flow<'_> {
             Stmt::InlineFor { .. } | Stmt::For { .. } | Stmt::Parallel { .. } => {}
             Stmt::Let { name, init, .. } => {
                 self.expr(init);
-                self.st.init(name);
+                self.bind(name);
             }
             Stmt::Assign { target, value, .. } => {
                 self.expr(value);
                 match target {
-                    Expr::Ident { name, .. } => self.st.init(name),
+                    Expr::Ident { name, .. } => self.bind(name),
                     Expr::Field { .. } => {
                         if let Some(p) = place_of(target) {
                             self.st.init(&p);
@@ -147,9 +237,11 @@ impl Flow<'_> {
                 if let Some(v) = value {
                     self.expr(v);
                 }
+                self.exit_all();
                 self.st.dead = true;
             }
             Stmt::Break { .. } => {
+                self.exit_all();
                 let s = self.st.clone();
                 if let Some(b) = self.breaks.last_mut() {
                     b.join(&s);
@@ -168,7 +260,7 @@ impl Flow<'_> {
                     self.st = entry.clone();
                     self.expr(cond);
                     exit = self.st.clone();
-                    self.breaks.push(State { moved: Vec::new(), dead: true });
+                    self.breaks.push(State::dead());
                     self.block(body);
                     let brk = self.breaks.pop().unwrap_or_default();
                     exit.join(&brk);
@@ -186,7 +278,7 @@ impl Flow<'_> {
     }
 
     fn branches(&mut self, before: &State, outs: Vec<State>) {
-        let mut acc = State { moved: Vec::new(), dead: true };
+        let mut acc = State::dead();
         for o in &outs {
             acc.join(o);
         }
@@ -283,11 +375,13 @@ impl Flow<'_> {
                         self.st.init(n);
                     }
                     self.expr(&a.body);
-                    if !names.is_empty() && !self.st.dead {
+                    for n in &names {
+                        self.exit(n);
+                        self.st.init(n);
+                    }
+                    if !names.is_empty() {
                         for p in &moving {
-                            if !self.st.moved.iter().any(|(m, _)| m == p) {
-                                self.st.moved.push((p.clone(), sp));
-                            }
+                            self.st.moves(p, sp);
                         }
                     }
                     outs.push(self.st.clone());

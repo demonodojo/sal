@@ -1998,18 +1998,23 @@ fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
             born = nm_get(&c.born, &name)
             deeper = born > 0 && born - 1 < dr_cell(c, 3)
             published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
+            # A struct clears its flag at the use only as its statement's own move: not in a
+            # tail nor in a loop below its binding (`arg` in src/drops.rs).
+            normal = if dr_is_struct_local(c, &name)
+                dr_cell(c, 1) != 0 && dr_same_move(c, &name) == 1
+            else
+                dr_cell(c, 14) != 0 || deeper || dr_same_move(c, &name) == 1
+            # A local the borrow checker says leaves its scope moved on some paths only keeps its
+            # release behind a flag cleared at this move (`cond_moved` in src/drops.rs).
+            route = !normal && nm_get(&c.pubm, &(name + "@cond")) != 0
             if nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
                 0
-            elsif dr_is_struct_local(c, &name) && (dr_cell(c, 1) == 0 || dr_same_move(c, &name) == 0)
-                # A struct clears its flag at the use only as its statement's own move: not in a
-                # tail nor in a loop below its binding (`arg` in src/drops.rs).
-                0
-            elsif dr_cell(c, 14) == 0 && !deeper && dr_same_move(c, &name) == 0
+            elsif !normal && !route
                 0
             else
                 c.take(&name)
                 bound_at = nm_get(&c.bbr, &name)
-                if bound_at > 0 && bound_at - 1 < dr_cell(c, 8)
+                if route || bound_at > 0 && bound_at - 1 < dr_cell(c, 8)
                     nm_put(&mut c.branch_moved, &name, 1)
                 if mov == 3 && nm_get(&c.taken, &name) == 0
                     nm_put(&mut c.box_shell, &name, 1)
@@ -2984,6 +2989,9 @@ fn dr_stmt_assign(c: &mut DC, st: &TStmt) -> Int ! alloc
         # A local keeps the handle as a plain `Int`: it owns no text (SPEC «Frontera de asas»),
         # so the String is released in its scope.
         dr_top(c, &st.expr, 1)
+    elsif dr_move_at_stmt(c, &st.expr, &"s:", 3) == 1
+        # A local bound to another (`t = s`) clears its flag at the value, like an argument.
+        0
     else
         dr_top(c, &st.expr, 3)
 
@@ -5581,7 +5589,7 @@ fn dr_clear_at_moves_block(b: &mut TBlock, xmv: &NM, declared: &NM) -> Int ! all
         st = b.stmts.get(i)
         name = dx_ident(&st.expr)
         key = "s:" + st.id.to_str() + ":" + name
-        if st.kind == 3 && name.len() > 0 && nm_get(xmv, &key) != 0 && nm_get(declared, &("__live_" + name)) != 0
+        if (st.kind == 1 || st.kind == 3) && name.len() > 0 && nm_get(xmv, &key) != 0 && nm_get(declared, &("__live_" + name)) != 0
             stmts = List.new[TStmt]()
             stmts.push(dr_flag_clear(&name))
             b.stmts.get_mut(i).expr = XBlock(TBlock(stmts, XIdent(name.dup()), 0))
@@ -5660,7 +5668,9 @@ fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
     while i + 1 < vec_len(pubv)
         place = str_from_int(vec_get(pubv, i))
         dot = place.index_of(".")
-        if dot < 0
+        if place.len() > 0 && place.char(0) == 63
+            nm_put(&mut c.pubm, &(place.slice(1, place.len()) + "@cond"), 1)
+        elsif dot < 0
             nm_put(&mut c.pubm, &(place + "@" + vec_get(pubv, i + 1).to_str()), 1)
             nm_put(&mut c.pubm, &(place + "@*"), 1)
             nm_put(&mut c.pubm, &(place + "@root"), 1)

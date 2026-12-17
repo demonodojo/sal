@@ -10,8 +10,13 @@
 # that path is exposed, and an exposed place that the back edge brings moved is `E_MOVED`, as
 # the second iteration of Rust's dataflow finds it.
 #
-# A state snapshot is a list of strings: "m:<place>" a moved place, "f:<depth>:<place>" a place
-# initialized in the current iteration of the loop at that depth, and "dead".
+# A state snapshot is a list of strings: "m:<place>" a moved place, "u:<place>" a place moved on
+# every path (`must`, which the join intersects), "f:<depth>:<place>" a place initialized in the
+# current iteration of the loop at that depth, and "dead".
+#
+# The walk also records the locals that leave their scope (or are bound again) moved on some
+# paths only (`cond`): `elaborate_drops` releases those behind a flag (`cond_moved` in
+# src/move_flow.rs).
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
 import "../ast/tytext.sal"
@@ -21,6 +26,7 @@ struct MoveFlow
     enums: List[TEnum]
     structs: List[TStruct]
     moved: List[String]
+    must: List[String]
     fresh: List[String]
     exposed: List[String]
     err: List[String]
@@ -34,16 +40,22 @@ struct MoveFlow
     fbase: Int
     # The number of enclosing loops.
     depth: Int
+    cond: List[String]
+    # The locals each open block binds, after a "|" for each block.
+    scopes: List[String]
 
 static MoveFlow.new(enums: &List[TEnum], structs: &List[TStruct]) -> MoveFlow ! alloc
-    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0)
+    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String]())
 
 # Starts the check walk of a fn.
 method MoveFlow.start(&mut self) -> Int ! alloc
     mf_clear(&mut self.moved)
+    mf_clear(&mut self.must)
     mf_clear(&mut self.fresh)
     mf_clear(&mut self.exposed)
     mf_clear(&mut self.err)
+    mf_clear(&mut self.cond)
+    mf_clear(&mut self.scopes)
     self.dead = 0
     self.lam = 0
     self.fbase = 0
@@ -52,8 +64,68 @@ method MoveFlow.start(&mut self) -> Int ! alloc
     0
 
 method MoveFlow.stop(&mut self) -> Int ! alloc
+    self.exit_all()
     self.active = 0
     0
+
+# Every whole local moved on some paths only, where the path leaves (a `return`, the end of the
+# fn): it may still own its value there.
+method MoveFlow.exit_all(&mut self) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0
+        i = 0
+        while i < self.moved.len()
+            m = self.moved.get(i)
+            if m.index_of(".") < 0 && mf_index(&self.must, &m) < 0 && mf_index(&self.cond, &m) < 0
+                self.cond.push(m.clone())
+            i = i + 1
+    0
+
+# `name` goes out of scope, or is bound again, here.
+method MoveFlow.exit(&mut self, name: &String) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0 && mf_index(&self.moved, name) >= 0 && mf_index(&self.must, name) < 0 && mf_index(&self.cond, name) < 0
+        self.cond.push(name.clone())
+    0
+
+# A binding of the local `name`: its old value leaves, and it holds a value again. It belongs to
+# the block that bound it first (an assignment in an inner block writes the outer local).
+method MoveFlow.bind(&mut self, name: &String) -> Int ! alloc
+    self.exit(name)
+    self.init(name)
+    if self.live() == 1 && mf_index(&self.scopes, name) < 0
+        self.scopes.push(name.clone())
+    0
+
+method MoveFlow.block_enter(&mut self) -> Int ! alloc
+    if self.live() == 1
+        self.scopes.push("|")
+    0
+
+# The locals of the block leave their scope: nothing after it can move or use them.
+method MoveFlow.block_exit(&mut self) -> Int ! alloc
+    if self.live() == 1
+        done = 0
+        while done == 0 && self.scopes.len() > 0
+            n = self.scopes.pop()
+            if n.eq("|") == 1
+                done = 1
+            else
+                self.exit(&n)
+                _i = self.init(&n)
+    0
+
+# The names an arm's pattern binds leave their scope at the end of the arm.
+method MoveFlow.exit_pattern(&mut self, p: &TPat) -> Int ! alloc
+    match p.kind
+        1 =>
+            self.exit(&p.name)
+            self.init(&p.name)
+        3 =>
+            i = 0
+            while i < p.args.len()
+                self.exit_pattern(&p.args.get(i))
+                i = i + 1
+            0
+        _ => 0
 
 # The state follows the walk: in the check walk, outside a lambda.
 method MoveFlow.live(&self) -> Int ! alloc
@@ -76,8 +148,11 @@ method MoveFlow.use_place(&mut self, place: &String) -> Int ! alloc
     0
 
 method MoveFlow.move_place(&mut self, place: &String) -> Int ! alloc
-    if self.live() == 1 && self.dead == 0 && place.len() > 0 && mf_index(&self.moved, place) < 0
-        self.moved.push(place.clone())
+    if self.live() == 1 && self.dead == 0 && place.len() > 0
+        if mf_index(&self.moved, place) < 0
+            self.moved.push(place.clone())
+        if mf_index(&self.must, place) < 0
+            self.must.push(place.clone())
     0
 
 # `place` holds a value again, and so does every field of it.
@@ -92,6 +167,14 @@ method MoveFlow.init(&mut self, place: &String) -> Int ! alloc
                 kept.push(m.clone())
             i = i + 1
         self.moved = kept
+        kept_must = List.new[String]()
+        j = 0
+        while j < self.must.len()
+            m = self.must.get(j)
+            if m.eq(place) == 0 && mf_starts(&m, &pre) == 0
+                kept_must.push(m.clone())
+            j = j + 1
+        self.must = kept_must
         d = 1
         while d <= self.depth
             self.fresh.push(d.to_str() + ":" + place.dup())
@@ -101,6 +184,7 @@ method MoveFlow.init(&mut self, place: &String) -> Int ! alloc
 # A `return`: no path goes on from here.
 method MoveFlow.kill(&mut self) -> Int ! alloc
     if self.live() == 1
+        self.exit_all()
         self.dead = 1
     0
 
@@ -112,6 +196,10 @@ method MoveFlow.snap(&self) -> List[String] ! alloc
     while i < self.moved.len()
         out.push("m:" + self.moved.get(i))
         i = i + 1
+    k = 0
+    while k < self.must.len()
+        out.push("u:" + self.must.get(k))
+        k = k + 1
     j = 0
     while j < self.fresh.len()
         out.push("f:" + self.fresh.get(j))
@@ -121,6 +209,7 @@ method MoveFlow.snap(&self) -> List[String] ! alloc
 method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
     if self.live() == 1
         mf_clear(&mut self.moved)
+        mf_clear(&mut self.must)
         mf_clear(&mut self.fresh)
         self.dead = 0
         i = 0
@@ -130,6 +219,8 @@ method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
                 self.dead = 1
             elsif mf_starts(&e, &"m:") == 1
                 self.moved.push(e.slice(2, e.len()))
+            elsif mf_starts(&e, &"u:") == 1
+                self.must.push(e.slice(2, e.len()))
             else
                 self.fresh.push(e.slice(2, e.len()))
             i = i + 1
@@ -163,6 +254,7 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
         d = self.depth
         pre = d.to_str() + ":"
         back = self.moved.clone()
+        back_must = self.must.clone()
         alive = 1 - self.dead
         if alive == 1
             i = 0
@@ -180,6 +272,14 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
                 if mf_index(&self.moved, &back.get(j)) < 0
                     self.moved.push(back.get(j).clone())
                 j = j + 1
+            # Moved on every path out of the loop: on the first exit and on the back edge.
+            kept = List.new[String]()
+            k = 0
+            while k < self.must.len()
+                if mf_index(&back_must, &self.must.get(k)) >= 0
+                    kept.push(self.must.get(k).clone())
+                k = k + 1
+            self.must = kept
         self.exposed = mf_without_depth(&self.exposed, &pre)
         self.fresh = mf_without_depth(&self.fresh, &pre)
         self.depth = d - 1

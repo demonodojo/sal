@@ -1162,6 +1162,7 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
                 .collect()
         }),
         moved: crate::borrowck::published_moved_locals(&f.name),
+        cond_moved: crate::borrowck::published_cond_moved(&f.name),
         branch_depth: 0,
         tail_move: false,
         returns: {
@@ -1473,6 +1474,8 @@ struct Facts<'a> {
     pub_moves: Option<HashSet<(String, u32, u32)>>,
     /// The locals the borrow checker says this fn moves (`None`: no program was checked).
     moved: Option<HashSet<String>>,
+    /// The locals the borrow checker says leave their scope moved on some paths only.
+    cond_moved: HashSet<String>,
     /// Inside a part of the current statement that may not run every time the statement does
     /// (an arm of a `match`, a branch of an `if` inside an expression, the right of `&&`/`||`).
     cond: u32,
@@ -1547,12 +1550,22 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
             let branch_move = f.cur.is_some()
                 && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth)
                 && f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth);
-            if (f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) {
+            let sp = a.span();
+            let published = f.pub_moves.as_ref().is_none_or(|m| m.contains(&(name.clone(), sp.start, sp.end)));
+            // A local the borrow checker says leaves its scope moved on some paths only keeps its
+            // release behind a flag cleared at this move (`cond_moved`), as Rust elaborates it.
+            let flagged = published && f.lambda == 0 && f.cond_moved.contains(name);
+            if flagged && ((f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) || f.cur.is_none() || f.bind_depth.get(name).is_some_and(|d| *d != f.loop_depth)) {
+                f.soft.insert(name.clone());
+                f.branch_moved.insert(name.clone());
+                if mov == ArgMove::TakeFields && !f.taken.contains(name) {
+                    f.box_shell.insert(name.clone());
+                }
+                f.expr_moves.insert((name.clone(), sp.start, sp.end));
+            } else if (f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) {
                 f.escaped.insert(name.clone());
                 f.soft.remove(name);
             } else {
-                let sp = a.span();
-                let published = f.pub_moves.as_ref().is_none_or(|m| m.contains(&(name.clone(), sp.start, sp.end)));
                 match f.cur {
                     // A use the borrow checker does not publish as a move does not move it.
                     Some(_) if !published && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth) => {}

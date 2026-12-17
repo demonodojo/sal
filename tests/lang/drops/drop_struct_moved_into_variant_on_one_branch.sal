@@ -1,0 +1,24 @@
+# exit: 1
+# A struct moved into a variant in the tail of one branch is moved on that path only (SPEC
+# «Memoria»): the other path releases it behind its flag, as Rust's drop elaboration does.
+struct Blk
+    xs: List[Int]
+    k: Int
+
+enum X
+    XNone
+    XB(Blk)
+
+fn pick(n: Int) -> X ! alloc
+    block = Blk(List.new[Int](), n)
+    if n > 5
+        XNone
+    else
+        XB(block)
+
+fn main() -> Int ! alloc
+    pick(9)
+    b = pick(1)
+    match b
+        XB(bb) => bb.k
+        XNone => 0

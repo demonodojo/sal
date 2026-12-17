@@ -1371,3 +1371,16 @@ fn payload_moved_at_the_use_is_owned_by_the_box() {
     let body = fn_ir(&ir, "get");
     assert!(body.contains("enum_name: \"Option\", variant_index: 1, payload: [\"t4\"], owned: 2 }"), "{body}");
 }
+
+// A local the borrow checker sees moved on one path only (`cond_moved`) is released behind its
+// flag on the others, also when the move is a constructor argument in a branch tail.
+#[test]
+fn struct_moved_into_variant_on_one_branch_is_released_on_the_other() {
+    let ir = ir_of(
+        "struct_moved_into_variant",
+        "struct Blk\n    xs: List[Int]\n    k: Int\n\nenum X\n    XNone\n    XB(Blk)\n\nfn pick(n: Int) -> X ! alloc\n    block = Blk(List.new[Int](), n)\n    if n > 5\n        XNone\n    else\n        XB(block)\n\nfn main() -> Int ! alloc\n    match pick(1)\n        XB(bb) => bb.k\n        XNone => 0\n",
+    );
+    let body = fn_ir(&ir, "pick");
+    let rel = body.find("func: \"drop.Blk\"").expect("block is released on the path that keeps it");
+    assert!(body[..rel].contains("op: \"eq\""), "{body}");
+}

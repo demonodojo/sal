@@ -840,6 +840,7 @@ fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, p
         s = bk_clock(c)
         _a = bk_arm(c, &arm, mode)
         bk_branch(c, mode, gid, s)
+        c.fl.exit_pattern(&arm.pat)
         if c.fl.pat_moves(&arm.pat, sty) == 1
             c.fl.move_place(place)
         c.fl.join_into(acc)
@@ -949,10 +950,12 @@ fn bk_extend_loans(c: &mut BK, i: Int, n: Int, end: Int) -> Int ! alloc
 
 fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     _p = bk_push(c)
+    c.fl.block_enter()
     _s = bk_stmts(c, &b.stmts, 0, list_len(&b.stmts), mode)
     saved = bk_enter_id(c, b.id)
     _t = bk_tail(c, &b.tail, fn_tail, mode)
     bk_leave_id(c, saved)
+    c.fl.block_exit()
     if mode == 0
         bk_keep_threads(c, b, c.scope_o.get(c.scope_o.len() - 1))
     bk_pop(c)
@@ -996,7 +999,7 @@ fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         r
     elsif st.kind == 1
         r = bk_stmt_bind(c, st, mode)
-        c.fl.init(&st.name)
+        c.fl.bind(&st.name)
         r
     elsif st.kind == 3
         r = bk_stmt_field(c, st, mode)
@@ -1402,6 +1405,13 @@ fn bk_published(c: &BK) -> Int ! alloc
             vec_push(v, str_own(&c.m_place.get(i)))
             vec_push(v, c.m_id.get(i))
         i = i + 1
+    # The locals that leave their scope moved on some paths only (`published_cond_moved` in
+    # src/borrowck.rs), as `?<name>` with id -1, which names no statement.
+    j = 0
+    while j < c.fl.cond.len()
+        vec_push(v, str_own(&("?" + c.fl.cond.get(j))))
+        vec_push(v, 0 - 1)
+        j = j + 1
     v
 
 # ---- Threads (SPEC «Hilos», `keep_threads_to_drop` in src/borrowck.rs) ----
