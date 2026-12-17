@@ -6,7 +6,7 @@ use crate::capabilities::{Capability, CapabilitySet};
 pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
     use Capability::*;
     let caps: &[Capability] = match name {
-        "load" | "read_file" => &[FsRead],
+        "load" | "read_file" | "file_len" | "file_byte" => &[FsRead],
         "path_readable" | "realpath" => &[FsMetadata],
         "write_file" | "write_png" | "mkdir_p" => &[FsWrite],
         "copy_file" | "copy_self" | "gated_copy_self" => &[FsRead, FsWrite],
