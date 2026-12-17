@@ -16,6 +16,8 @@ pub(crate) struct RuntimeAuthority {
     files: BTreeMap<String, BTreeSet<String>>,
     creations: BTreeMap<String, BTreeSet<(String, String)>>,
     tcp: BTreeMap<String, BTreeSet<std::net::SocketAddr>>,
+    tcp_modules: BTreeMap<std::path::PathBuf, u64>,
+    tcp_owners: BTreeMap<String, u64>,
     output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
 }
 
@@ -28,6 +30,34 @@ impl RuntimeAuthority {
     }
     pub(crate) fn grant_tcp_probe(&mut self, owner: &str, address: std::net::SocketAddr) {
         self.tcp.entry(owner.to_owned()).or_default().insert(address);
+    }
+
+    /// Assign a trusted process-local module ID, shared by its specialized
+    /// functions. Neither the ID nor the endpoint is a SAL operand.
+    pub(crate) fn bind_tcp_owner(&mut self, symbol: &str, module: &std::path::Path) {
+        let next = self.tcp_modules.len() as u64 + 1;
+        let id = *self.tcp_modules.entry(module.to_path_buf()).or_insert(next);
+        self.tcp_owners.insert(symbol.to_owned(), id);
+    }
+
+    pub(crate) fn tcp_session_wrappers(&self) -> BTreeMap<String, (u8, u64, std::net::SocketAddr)> {
+        let mut wrappers = BTreeMap::new();
+        for (symbol, addresses) in &self.tcp {
+            let Some(&owner) = self.tcp_owners.get(symbol) else { continue };
+            for address in addresses {
+                for op in 0..4 {
+                    wrappers.insert(tcp_session_symbol(op, owner, address), (op, owner, *address));
+                }
+            }
+        }
+        wrappers
+    }
+
+    fn allows_tcp_session_wrapper(&self, symbol: &str, wrapper: &str, arity: Option<usize>) -> bool {
+        let Some(&owner) = self.tcp_owners.get(symbol) else { return false };
+        self.tcp.get(symbol).is_some_and(|addresses| addresses.iter().any(|address|
+            (0..4).any(|op| arity.is_none_or(|n| n == tcp_session_arity(op))
+                && tcp_session_symbol(op, owner, address) == wrapper)))
     }
 
     pub(crate) fn tcp_wrappers(&self) -> BTreeMap<String, std::net::SocketAddr> {
@@ -134,6 +164,19 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+pub(crate) fn tcp_session_arity(op: u8) -> usize {
+    match op { 0 => 0, 1 => 2, 2 | 3 => 1, _ => usize::MAX }
+}
+
+fn tcp_session_symbol(op: u8, owner: u64, address: &std::net::SocketAddr) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update([op]);
+    hash.update(owner.to_le_bytes());
+    hash.update(address.to_string().as_bytes());
+    format!("scs_session_{}", hex::encode(hash.finalize()))
+}
+
 fn tcp_symbol(address: &std::net::SocketAddr) -> String {
     use sha2::{Digest, Sha256};
     format!("scs_tcp_{}", hex::encode(Sha256::digest(address.to_string().as_bytes())))
@@ -209,8 +252,13 @@ fn lower_tcp_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAutho
     let mut i = 0;
     while i < body.len() {
         let replacement = if let IrInst::Call { dest, func, args } = &body[i] {
-            if func == "sal_tcp_probe" && args.len() == 2 && args[0] != args[1]
-                && args.iter().all(|arg| occurrences.get(arg) == Some(&2)) {
+            let session_op = match func.as_str() {
+                "sal_tcp_open" => Some(0), "sal_tcp_send_byte" => Some(1),
+                "sal_tcp_recv_byte" => Some(2), "sal_tcp_close" => Some(3), _ => None,
+            };
+            let expected = session_op.map(|op| 2 + tcp_session_arity(op)).unwrap_or(2);
+            if (func == "sal_tcp_probe" || session_op.is_some()) && args.len() == expected
+                && args[0] != args[1] && args[..2].iter().all(|arg| occurrences.get(arg) == Some(&2)) {
                 let host = body[..i].iter().enumerate().find_map(|(j, inst)| match inst {
                     IrInst::ConstString { dest, value } if dest == &args[0] => Some((j, value.as_str())),
                     _ => None,
@@ -225,8 +273,14 @@ fn lower_tcp_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAutho
                             crate::security_scopes::ScopedCapability::endpoint(Capability::NetConnect, host, port).ok())
                             .and_then(|request| request.literal_socket_address())
                             .filter(|address| authority.tcp.get(owner).is_some_and(|allowed| allowed.contains(address)))
-                            .map(|address| (h.min(p), h.max(p), IrInst::Call { dest: dest.clone(),
-                                func: tcp_symbol(&address), args: vec![] }))
+                            .and_then(|address| {
+                                let wrapper = match session_op {
+                                    Some(op) => tcp_session_symbol(op, *authority.tcp_owners.get(owner)?, &address),
+                                    None => tcp_symbol(&address),
+                                };
+                                Some((h.min(p), h.max(p), IrInst::Call { dest: dest.clone(),
+                                    func: wrapper, args: args[2..].to_vec() }))
+                            })
                     }
                     _ => None,
                 }
@@ -433,6 +487,8 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
             "sal_runtime_init" => symbol == "main",
             "sal_now_ns" => authority.allows(symbol, Capability::Clock),
             "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_session_") =>
+                authority.allows_tcp_session_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
             name if name.starts_with("sal_u_scs_tcp_") =>
                 authority.allows_tcp_wrapper(symbol, name.strip_prefix("sal_u_").unwrap()),
             name if name.starts_with("sal_u_scs_create_") =>
@@ -464,7 +520,7 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
 }
 
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("scs_tcp_") || name.starts_with("scs_create_") || name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_session_") || name.starts_with("scs_tcp_") || name.starts_with("scs_create_") || name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -486,6 +542,8 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
             IrInst::Call { func, args, .. } if func == "sal_print_i64"
                 && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_session_")
+                && authority.allows_tcp_session_wrapper(owner, func, Some(args.len())) => {}
             IrInst::Call { func, args, .. } if func.starts_with("scs_tcp_")
                 && args.is_empty() && authority.allows_tcp_wrapper(owner, func) => {}
             IrInst::Call { func, args, .. } if func.starts_with("scs_create_")
