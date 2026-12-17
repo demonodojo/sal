@@ -6,7 +6,7 @@ use crate::diag::{Diagnostic, ErrorCode};
 use crate::ir::{IrInst, IrModule};
 use std::collections::BTreeSet;
 
-pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>)
+pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, clock_functions: &BTreeSet<String>)
     -> Result<(), Vec<Diagnostic>>
 {
     let mut errors = Vec::new();
@@ -22,7 +22,7 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>)
         if !f.regions.is_empty() || !f.host_literals.is_empty() || !f.dim_params.is_empty() {
             errors.push(denied(&f.name, "tensor or device execution"));
         }
-        verify_block(&f.name, &f.instructions, source_functions, &mut errors);
+        verify_block(&f.name, &f.instructions, source_functions, clock_functions, &mut errors);
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -38,7 +38,7 @@ fn denied(owner: &str, operation: &str) -> Diagnostic {
 }
 
 fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSet<&str>,
-    errors: &mut Vec<Diagnostic>)
+    clock_functions: &BTreeSet<String>, errors: &mut Vec<Diagnostic>)
 {
     for instruction in instructions {
         match instruction {
@@ -46,22 +46,24 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
             IrInst::Binary { op, .. } if matches!(op.as_str(),
                 "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
                 "&&" | "||" | "&" | "|" | "^" | "<<" | ">>") => {}
+            IrInst::Call { func, args, .. } if func == "sal_now_ns"
+                && args.is_empty() && clock_functions.contains(owner) => {}
             IrInst::Call { func, .. } if source_functions.contains(func.as_str())
                 && !reserved_symbol(func)
                 && !crate::infer::is_runtime_builtin(func)
                 && crate::security_intrinsics::known_builtin_capabilities(func).is_none() => {}
             IrInst::Call { func, .. } => errors.push(denied(owner, &format!("call to {func}"))),
             IrInst::If { then_body, else_body, .. } => {
-                verify_block(owner, then_body, source_functions, errors);
-                verify_block(owner, else_body, source_functions, errors);
+                verify_block(owner, then_body, source_functions, clock_functions, errors);
+                verify_block(owner, else_body, source_functions, clock_functions, errors);
             }
             IrInst::While { cond_insts, body, .. } => {
-                verify_block(owner, cond_insts, source_functions, errors);
-                verify_block(owner, body, source_functions, errors);
+                verify_block(owner, cond_insts, source_functions, clock_functions, errors);
+                verify_block(owner, body, source_functions, clock_functions, errors);
             }
             IrInst::Switch { arms, default_body, .. } => {
-                for arm in arms { verify_block(owner, &arm.body, source_functions, errors); }
-                verify_block(owner, default_body, source_functions, errors);
+                for arm in arms { verify_block(owner, &arm.body, source_functions, clock_functions, errors); }
+                verify_block(owner, default_body, source_functions, clock_functions, errors);
             }
             // New IR variants must be reviewed before admission.
             _ => errors.push(denied(owner, "unclassified instruction")),
@@ -73,6 +75,20 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 mod tests {
     use super::*;
     #[test]
+    fn clock_permission_belongs_to_defining_function() {
+        let functions = BTreeSet::from(["main", "library"]);
+        let allowed = BTreeSet::from(["main".to_owned()]);
+        let body = [IrInst::Call { dest: Some("t".into()), func: "sal_now_ns".into(), args: vec![] }];
+        let mut errors = Vec::new();
+        verify_block("main", &body, &functions, &allowed, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &functions, &allowed, &mut errors);
+        assert_eq!(errors.len(), 1);
+        let invalid = [IrInst::Call { dest: Some("t".into()), func: "sal_now_ns".into(), args: vec!["x".into()] }];
+        verify_block("main", &invalid, &functions, &allowed, &mut errors);
+        assert_eq!(errors.len(), 2);
+    }
+    #[test]
     fn rejects_native_call_hidden_in_nested_control_flow() {
         let known = BTreeSet::from(["main", "helper"]);
         let mut errors = Vec::new();
@@ -80,7 +96,7 @@ mod tests {
             cond_insts: vec![], cond: "c".into(), carried: vec![],
             body: vec![IrInst::Call { dest: None, func: "sal_read_file".into(), args: vec![] }],
         }];
-        verify_block("main", &body, &known, &mut errors);
+        verify_block("main", &body, &known, &BTreeSet::new(), &mut errors);
         assert!(errors.iter().any(|e| e.message.contains("sal_read_file")));
     }
     #[test]
@@ -91,7 +107,7 @@ mod tests {
             IrInst::ConstInt { dest: "v".into(), value: 42 },
             IrInst::Call { dest: Some("r".into()), func: "helper".into(), args: vec!["v".into()] },
             IrInst::Return { value: "r".into() },
-        ], &known, &mut errors);
+        ], &known, &BTreeSet::new(), &mut errors);
         assert!(errors.is_empty());
     }
     #[test]
@@ -99,7 +115,7 @@ mod tests {
         for name in ["_start", "_init", "__stack_chk_fail", "llvm.trap"] {
             let mut errors = Vec::new();
             verify_block("main", &[IrInst::Call { dest: None, func: name.into(), args: vec![] }],
-                &BTreeSet::from([name]), &mut errors);
+                &BTreeSet::from([name]), &BTreeSet::new(), &mut errors);
             assert!(!errors.is_empty(), "{name}");
         }
     }
@@ -107,7 +123,7 @@ mod tests {
     fn rejects_reserved_symbol_even_if_present_in_source() {
         let mut errors = Vec::new();
         verify_block("main", &[IrInst::Call { dest: None, func: "sal_syscall".into(), args: vec![] }],
-            &BTreeSet::from(["sal_syscall"]), &mut errors);
+            &BTreeSet::from(["sal_syscall"]), &BTreeSet::new(), &mut errors);
         assert!(!errors.is_empty());
     }
 }
