@@ -124,3 +124,61 @@ fn restricted_scalar_binary_ignores_project_runtime_and_returns_status() {
     let status = std::process::Command::new(artifacts.binary.unwrap()).status().unwrap();
     assert_eq!(status.code(), Some(42));
 }
+
+const CLOCK_POLICY: &str = "[application]\nallow = [\"clock\"]\n";
+
+#[test]
+fn application_clock_policy_does_not_replace_module_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    now_ns()\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("clock")), "{errors:?}");
+}
+
+#[test]
+fn library_clock_grant_is_independent_of_application_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let leaf = dir.path().join("leaf.sal");
+    fs::write(&main, "requires\n    clock\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&leaf, "fn sample() -> Int\n    now_ns()\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).is_err());
+    fs::write(&leaf, "requires\n    clock\nfn sample() -> Int\n    now_ns()\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).is_err());
+    let approved = format!("{CLOCK_POLICY}\n[dependencies.\"leaf.sal\"]\nallow = [\"clock\"]\n");
+    assert!(restricted_graph_snapshot(&main, dir.path(), &approved).is_ok());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_clock_binary_executes_with_reviewed_authority() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted clock execution: clang unavailable");
+        return;
+    }
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    clock\nfn main() -> Int\n    if now_ns() > 0\n        42\n    else\n        1\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, CLOCK_POLICY, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_now_ns()"));
+    let status = std::process::Command::new(artifacts.binary.unwrap()).status().unwrap();
+    assert_eq!(status.code(), Some(42));
+}
+
+#[test]
+fn clock_policy_change_requires_fresh_owner_review() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    clock\nfn main() -> Int\n    now_ns()\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).unwrap();
+    let changed = format!("{CLOCK_POLICY}# policy edited\n");
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), true), &changed, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("owner policy changed")), "{errors:?}");
+    assert!(!dir.path().join("target").exists());
+}
