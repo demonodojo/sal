@@ -522,6 +522,11 @@ fn compile_single_module(
             let metadata = security.authority.metadata_wrappers();
             let output = security.authority.output_wrappers();
             let environment = security.authority.environment_wrappers();
+            for (symbol, (op, _, _)) in security.authority.tcp_session_wrappers() {
+                if restricted_externs.insert(symbol, crate::security_ir::tcp_session_arity(op)).is_some() {
+                    return Err(vec![internal_diag("restricted TCP session wrapper symbol collision".into())]);
+                }
+            }
             for symbol in security.authority.tcp_wrappers().keys() {
                 if restricted_externs.insert(symbol.clone(), 0).is_some() {
                     return Err(vec![internal_diag("restricted TCP wrapper symbol collision".into())]);
@@ -886,6 +891,10 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     let files = authority.file_wrappers();
     let creations = authority.creation_wrappers();
     let tcp = authority.tcp_wrappers();
+    let sessions = authority.tcp_session_wrappers();
+    for (symbol, (op, owner, address)) in &sessions {
+        append_tcp_session_wrapper(&mut asm, symbol, *op, *owner, *address);
+    }
     for (symbol, address) in &tcp {
         append_tcp_wrapper(&mut asm, symbol, *address);
     }
@@ -898,7 +907,7 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     // The mediator is compiler-owned source embedded at build time. Do not
     // use a runtime C file, headers or build scripts from the SAL project.
-    let helper = if files.is_empty() && creations.is_empty() && tcp.is_empty() { None } else {
+    let helper = if files.is_empty() && creations.is_empty() && tcp.is_empty() && sessions.is_empty() { None } else {
         let source = crate::incremental::scratch_path(&out_dir.join("scs-file.c"));
         let object = crate::incremental::scratch_path(&out_dir.join("scs-file.o"));
         fs::write(&source, include_str!("../runtime/scs_file_scalar.c"))
@@ -982,9 +991,28 @@ fn append_environment_wrapper(asm: &mut String, symbol: &str, byte: bool, name: 
 /// Both operands and the exact byte count come from trusted read-only data.
 /// Encode the Linux sockaddr ABI from compiler-parsed IP bytes, not a
 /// user-supplied pointer or a hostname resolved at execution time.
-fn append_tcp_wrapper(asm: &mut String, symbol: &str, address: std::net::SocketAddr) {
+/// Session wrappers carry a private compiler-generated owner and endpoint.
+/// The only caller operands are the integer handle and optional byte.
+fn append_tcp_session_wrapper(asm: &mut String, symbol: &str, op: u8, owner: u64,
+    address: std::net::SocketAddr) {
     use std::fmt::Write as _;
-    let (family, bytes) = match address {
+    let (_, mut bytes) = tcp_sockaddr(address);
+    let len = bytes.len();
+    bytes.resize(28, 0);
+    let values = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+    let _ = writeln!(asm, ".section .rodata\n.balign 8\n.L{symbol}_endpoint:\n.quad {owner}\n.long {len}\n.byte {values}");
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    match op {
+        0 => { let _ = writeln!(asm, "xor %edx,%edx\nxor %ecx,%ecx"); }
+        1 => { let _ = writeln!(asm, "mov %rsi,%rcx\nmov %rdi,%rdx"); }
+        2 | 3 => { let _ = writeln!(asm, "mov %rdi,%rdx\nxor %ecx,%ecx"); }
+        _ => unreachable!("invalid compiler-owned TCP operation"),
+    }
+    let _ = writeln!(asm, "lea .L{symbol}_endpoint(%rip),%rdi\nmov ${op},%esi\njmp scs_tcp_session");
+}
+
+fn tcp_sockaddr(address: std::net::SocketAddr) -> (u8, Vec<u8>) {
+    match address {
         std::net::SocketAddr::V4(a) => {
             let mut bytes = vec![2, 0];
             bytes.extend(a.port().to_be_bytes());
@@ -1000,7 +1028,12 @@ fn append_tcp_wrapper(asm: &mut String, symbol: &str, address: std::net::SocketA
             bytes.extend([0; 4]);
             (10, bytes)
         }
-    };
+    }
+}
+
+fn append_tcp_wrapper(asm: &mut String, symbol: &str, address: std::net::SocketAddr) {
+    use std::fmt::Write as _;
+    let (family, bytes) = tcp_sockaddr(address);
     let values = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
     let _ = writeln!(asm, ".section .rodata\n.balign 8\n.L{symbol}_addr:\n.byte {values}");
     let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
