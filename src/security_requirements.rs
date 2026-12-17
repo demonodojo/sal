@@ -219,6 +219,16 @@ pub fn parse_policy_scope(text: &str) -> Result<ScopedCapability, String> {
 /// tools that cannot yet represent it in their AST (including selfhost).
 pub fn split_for_formatting(source: &str) -> Result<Option<(&str, &str)>, Diagnostic> {
     let tokens = lex(source)?;
+    // The legacy formatter cannot represent inline import grants. Refuse to
+    // rewrite these files until it can preserve the reviewed source syntax.
+    if tokens.iter().any(|t| matches!(&t.kind, TokenKind::Import)) {
+        if let Ok(reviewed) = crate::parser::parse_source_module(source) {
+            if let Some(clause) = reviewed.import_allowances.first() {
+                return Err(Diagnostic::new(ErrorCode::EParse,
+                    "formatting import allow clauses is not supported yet", clause.span));
+            }
+        }
+    }
     let (requirements, end) = parse_requirement_tokens(&tokens)?;
     if requirements.entries.is_empty() { return Ok(None); }
     let stop = tokens[end].span.start as usize;
