@@ -773,3 +773,44 @@ allow = ['net.connect("127.0.0.1", 8080)']
     fs::write(&network, net_ok).unwrap();
     assert!(approved.verify(&restricted_graph_snapshot(&main, dir.path(), policy).unwrap()).is_ok());
 }
+
+
+#[test]
+fn parent_import_grant_cannot_be_expanded_by_child_or_global_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let child = dir.path().join("files.sal");
+    let policy = r#"
+[application]
+allow = ['fs.read', 'net.connect']
+[dependencies."files.sal"]
+allow = ['fs.read', 'net.connect']
+"#;
+    let parent = "requires\n    fs.read\n    net.connect\nimport \"files.sal\" allow fs.read\nfn main() -> Int\n    0\n";
+    fs::write(&main, parent).unwrap();
+    fs::write(&child, "requires\n    fs.read\nfn leaf() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&child, "requires\n    fs.read\n    net.connect\nfn leaf() -> Int\n    0\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("import allow denies") && d.message.contains("net.connect")), "{errors:?}");
+    fs::write(&child, "requires\n    fs.read\nfn leaf() -> Int\n    0\n").unwrap();
+    fs::write(&main, parent.replace(" allow fs.read", "")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    // Each import is checked independently, even if a different alias
+    // references the same canonical child with a larger allowance.
+    fs::write(&main, parent.replace("import \"files.sal\" allow fs.read",
+        "import \"files.sal\" as a allow fs.read\nimport \"files.sal\" as b")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+}
+
+#[test]
+fn inline_import_grant_cannot_exceed_parent_requirements() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(dir.path().join("pure.sal"), "fn pure() -> Int\n    0\n").unwrap();
+    fs::write(&main, "import \"pure.sal\" allow net.connect\nfn main() -> Int\n    0\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("allow exceeds parent requires")), "{errors:?}");
+    fs::write(&main, "import \"pure.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).is_ok());
+}
