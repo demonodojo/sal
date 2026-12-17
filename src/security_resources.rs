@@ -153,7 +153,36 @@ fn reject_ipv6_scope(address: std::net::SocketAddr) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn open_no_links(path: &str) -> io::Result<File> {
-    open_linux(path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, 0)
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::MetadataExt;
+    // Pin and inspect the inode before opening it for data. In particular,
+    // a device's open handler must never run during the initial lookup.
+    let pinned = open_metadata_no_links(path)?;
+    let before = pinned.metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a single-link regular file"));
+    }
+    // This is a trusted procfs descriptor lookup, not a second lookup of
+    // the attacker-controlled pathname. Refuse non-procfs mounts.
+    let proc = File::open("/proc/self/fd")?;
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(proc.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { info.assume_init() }.f_type as u64 != 0x9fa0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "trusted procfs required"));
+    }
+    let name = std::ffi::CString::new(pinned.as_raw_fd().to_string()).unwrap();
+    let fd = unsafe { libc::openat(proc.as_raw_fd(), name.as_ptr(),
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY) };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let after = file.metadata()?;
+    if !after.is_file() || after.nlink() != 1
+        || before.dev() != after.dev() || before.ino() != after.ino() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "file identity changed"));
+    }
+    Ok(file)
 }
 #[cfg(target_os = "linux")]
 fn open_metadata_no_links(path: &str) -> io::Result<File> {
@@ -223,7 +252,7 @@ mod tests {
         let guard = ResourceGuard::new(&grants);
         let first = match guard.read_snapshot(file.to_str().unwrap()) {
             Ok(data) => data,
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOSYS)) => return,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV) | Some(libc::ENOSYS)) => return,
             Err(e) => panic!("read snapshot: {e}"),
         };
         assert_eq!(first.byte(2), Some(255));
@@ -267,6 +296,18 @@ mod tests {
         assert_eq!(guard.listen("127.0.0.1:12345".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.read_env("PATH").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(guard.connect("127.0.0.1:9".parse().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_guard_refuses_fifo_before_data_open() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsRead, path.to_str().unwrap()).unwrap());
+        assert!(ResourceGuard::new(&grants).open_read(path.to_str().unwrap()).is_err());
     }
     #[test]
     fn metadata_permission_does_not_grant_read_or_write() {
