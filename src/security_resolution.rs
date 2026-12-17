@@ -93,6 +93,30 @@ mod tests {
     }
 
     #[test]
+    fn inferred_literal_and_dynamic_resources_have_distinct_requests() {
+        use crate::capabilities::Capability;
+        use crate::security_scopes::ScopedCapability;
+        let p = crate::parser::parse("fn literal() -> String ! alloc\n    getenv(\"SAL_TEST_TOKEN\")\nfn dynamic(name: String) -> String ! alloc\n    getenv(name)\n").unwrap();
+        let (result, calls) = capture(|| crate::infer::infer_program(&p));
+        result.unwrap();
+        let literal = calls.iter().find(|c| c.owner == "literal").unwrap().requests.as_ref().unwrap();
+        let dynamic = calls.iter().find(|c| c.owner == "dynamic").unwrap().requests.as_ref().unwrap();
+        let exact = ScopedCapability::environment(Capability::EnvRead, "SAL_TEST_TOKEN").unwrap();
+        let global = ScopedCapability::unrestricted(Capability::EnvRead);
+        assert!(literal.covers(&exact));
+        assert!(!literal.covers(&global));
+        assert!(dynamic.covers(&global));
+    }
+
+    #[test]
+    fn callback_resolution_has_no_builtin_authority() {
+        let p = crate::parser::parse("fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\n").unwrap();
+        let (result, calls) = capture(|| crate::infer::infer_program(&p));
+        result.unwrap();
+        assert!(calls.iter().any(|c| c.owner == "apply" && c.callee == Callee::Callback("cb".into()) && c.requests.is_none()));
+    }
+
+    #[test]
     fn nested_capture_does_not_leak_into_outer_trace() {
         let owner = RefCell::new("main".to_owned());
         let (_, outer) = capture(|| {
