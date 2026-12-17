@@ -221,6 +221,15 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
             }
         }, &mut |_| {});
         for request in crate::security_scan::function_requests(f).iter() {
+            if request.capability() == crate::capabilities::Capability::NetListen
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(address) = request.literal_socket_address() {
+                    authority.grant_tcp_listen(&f.name, address);
+                    if let Ok(origin) = provenance.origin(&f.name) {
+                        authority.bind_tcp_owner(&f.name, &origin.module);
+                    }
+                }
+            }
             if request.capability() == crate::capabilities::Capability::NetConnect
                 && provenance.authorize(&f.name, request, &declarations).is_ok() {
                 if let Some(address) = request.literal_socket_address() {
