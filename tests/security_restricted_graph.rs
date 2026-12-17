@@ -530,3 +530,79 @@ fn restricted_file_projection_reads_bytes_and_rejects_replaced_inode() {
     fs::remove_file(&file).unwrap();
     assert_eq!(run(), denied);
 }
+
+#[test]
+fn exclusive_creation_requires_write_scope_not_read_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> Int ! io\n    file_create(\"/data/new\", \"hello\")\n").unwrap();
+    let policy = "[application]\nallow = ['fs.read(\"/data/\")']\n";
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    fs::write(&main, "requires\n    fs.write(\"/data/\")\nfn main() -> Int ! io\n    file_create(\"/outside/new\", \"hello\")\n").unwrap();
+    let policy = "[application]\nallow = ['fs.write(\"/data/\")']\n";
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_file_creation_does_not_replace_existing_files_or_links() {
+    use sal_compiler::compile::compile_restricted_file;
+    use sal_compiler::security_scopes::{ScopedCapability, ScopedSet};
+    use sal_compiler::capabilities::Capability;
+    use sal_compiler::security_resources::ResourceGuard;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted creation execution: clang unavailable");
+        return;
+    }
+    let file = dir.path().join("new");
+    let path = serde_json::to_string(file.to_str().unwrap()).unwrap();
+    let descriptor = format!("fs.write({path})");
+    let policy = format!("[application]\nallow = ['{descriptor}', 'stdio.write']\n");
+    let main = dir.path().join("main.sal");
+    fs::write(&main, format!("requires\n    {descriptor}\n    stdio.write\nfn main() -> Int ! io\n    print(file_create({path}, \"hola ñ\"))\n    0\n")).unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), &policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, &policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_create_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_file_create("));
+    let binary = artifacts.binary.unwrap();
+    let run = || {
+        let output = std::process::Command::new(&binary).output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let mut grants = ScopedSet::default();
+    grants.insert(ScopedCapability::path(Capability::FsWrite, file.to_str().unwrap()).unwrap());
+    // If the host cannot provide the required path-resolution guarantee,
+    // a restricted executable must likewise deny creation.
+    match ResourceGuard::new(&grants).create_file(file.to_str().unwrap()) {
+        Ok(probe) => {
+            drop(probe);
+            fs::remove_file(&file).unwrap();
+            assert_eq!(run(), "0\n");
+            assert_eq!(fs::read(&file).unwrap(), "hola ñ".as_bytes());
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+            assert_eq!(run(), "-1\n");
+            assert_eq!(fs::read(&file).unwrap(), "hola ñ".as_bytes());
+            fs::remove_file(&file).unwrap();
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV) | Some(libc::ENOSYS)) => {
+            assert_eq!(run(), "-1\n");
+            assert!(!file.exists());
+        }
+        Err(e) => panic!("reference create guard: {e}"),
+    }
+    let target = dir.path().join("target-data");
+    fs::write(&target, b"preserve").unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert_eq!(run(), "-1\n");
+    assert_eq!(fs::read(&target).unwrap(), b"preserve");
+    assert!(fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+    fs::remove_file(&file).unwrap();
+    fs::hard_link(&target, &file).unwrap();
+    assert_eq!(run(), "-1\n");
+    assert_eq!(fs::read(&target).unwrap(), b"preserve");
+}
