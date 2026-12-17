@@ -2671,8 +2671,8 @@ fn infer_call(
                 span,
             })
         }
-        "env_len" | "env_byte" => {
-            let arity = if name == "env_byte" { 2 } else { 1 };
+        "env_len" | "env_byte" | "file_len" | "file_byte" => {
+            let arity = if matches!(name, "env_byte" | "file_byte") { 2 } else { 1 };
             if args.len() != arity || !type_args.is_empty() {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} argument(s)"), span)]);
             }
@@ -2683,7 +2683,7 @@ fn infer_call(
             if arity == 2 {
                 let index = check_expr(&args[1], env, ctx, types, entries)?;
                 if !is_int_type(&index) {
-                    return Err(vec![Diagnostic::new(ErrorCode::EType, "env_byte expects an Int index", span)]);
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects an Int index"), span)]);
                 }
             }
             Ok(Type::Named { name: "Int".into(), args: vec![], span })
