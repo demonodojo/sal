@@ -196,7 +196,7 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
         return Err(vec![Diagnostic::new(ErrorCode::EEffect,
             "restricted executable linking is currently supported only for Linux", Default::default())]);
     }
-    let (mut graph, lock, provenance) =
+    let (graph, lock, provenance, clock_functions) =
         crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
     reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
         ErrorCode::EEffect, e, Default::default())])?;
@@ -205,16 +205,23 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
     }
     let identity = crate::security_lock::compilation_identity(&lock, &provenance)
         .map_err(|e| vec![internal_diag(e)])?;
-    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?.program.clone();
-    compile_resolved_graph(&root, &mut graph, opts, Some(&identity))
+    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
+    let security = RestrictedCodegen { identity: &identity, clock_functions: &clock_functions };
+    compile_resolved_graph(&root.program, &graph, opts, Some(&security))
+}
+
+struct RestrictedCodegen<'a> {
+    identity: &'a str,
+    clock_functions: &'a std::collections::BTreeSet<String>,
 }
 
 fn compile_resolved_graph(
     program: &Program,
     graph: &mut ModuleGraph,
     opts: &CompileOptions,
-    security_identity: Option<&str>,
+    security: Option<&RestrictedCodegen<'_>>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    let security_identity = security.map(|s| s.identity);
     let modules: Vec<(std::path::PathBuf, &Program)> =
         graph.order.iter().map(|m| (m.path.clone(), &m.program)).collect();
     print_warnings(&crate::deprecation::check_deprecations(&modules));
@@ -325,7 +332,7 @@ fn compile_resolved_graph(
             is_root,
             &callees,
             &graph_symbols,
-            security_identity,
+            security,
         )?;
         all_cache_hit &= artifacts.cache_hit;
         if is_root {
@@ -353,11 +360,11 @@ fn compile_resolved_graph(
             }
         }
         let externs = extern_decls(graph.order.iter().flat_map(|m| m.program.items.iter()));
-        if security_identity.is_some() {
+        if let Some(security) = security {
             if !externs.is_empty() {
                 return Err(vec![internal_diag("native externs in restricted link".into())]);
             }
-            Some(link_restricted_scalar(&all_objs, opts)?)
+            Some(link_restricted_scalar(&all_objs, opts, !security.clock_functions.is_empty())?)
         } else {
             Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
         }
@@ -436,7 +443,7 @@ fn compile_single_module(
     emit_entry_main: bool,
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
-    security_identity: Option<&str>,
+    security: Option<&RestrictedCodegen<'_>>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     if opts.toolchain.target == crate::target::Target::Soso {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
@@ -458,14 +465,15 @@ fn compile_single_module(
     let cache_hit = is_cache_hit(&meta_file, key);
     // Until LLVM cache metadata is authenticated, always regenerate restricted
     // LLVM and objects from the verified graph. Never bless existing bytes.
+    let security_identity = security.map(|s| s.identity);
     let cache_hit = cache_hit && security_identity.is_none();
     let prev_meta = load_cached_meta(&meta_file);
 
     let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
     fuse_module(&mut ir);
-    if security_identity.is_some() && !opts.skip_link {
+    if let Some(security) = security.filter(|_| !opts.skip_link) {
         let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
-        crate::security_ir::verify(&ir, &source_functions)?;
+        crate::security_ir::verify(&ir, &source_functions, security.clock_functions)?;
     }
     let ir_text = ir_to_text(&ir);
 
@@ -747,7 +755,7 @@ fn extern_decls<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<crate::rust_li
 /// Link the verified scalar subset without project runtime sources, Rust
 /// crates, libc, dynamic loader or SDK libraries. The fixed entry stub is
 /// compiler-owned, and has no access to the initial argv/environment.
-fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions)
+fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, clock: bool)
     -> Result<PathBuf, Vec<Diagnostic>>
 {
     let out_dir = opts.project_root.join("target").join("sal-out");
@@ -766,6 +774,18 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions)
         ".globl sal_runtime_init\n.type sal_runtime_init,@function\nsal_runtime_init:\nret\n",
         ".section .note.GNU-stack,\"\",@progbits\n"
     );
+    let mut asm = asm.to_owned();
+    if clock {
+        // Fixed CLOCK_MONOTONIC, private stack result, no caller-supplied
+        // syscall number, clock ID or pointer. Return zero on OS failure.
+        asm.push_str(concat!(
+            ".text\n.globl sal_now_ns\n.type sal_now_ns,@function\nsal_now_ns:\n",
+            "sub $16,%rsp\nmov $228,%eax\nmov $1,%edi\nmov %rsp,%rsi\nsyscall\n",
+            "test %rax,%rax\njnz .Lclock_failed\nmov (%rsp),%rax\n",
+            "imul $1000000000,%rax,%rax\nadd 8(%rsp),%rax\nadd $16,%rsp\nret\n",
+            ".Lclock_failed:\nxor %eax,%eax\nadd $16,%rsp\nret\n"
+        ));
+    }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     let mut link = Command::new(&opts.toolchain.cc);
     link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
