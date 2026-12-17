@@ -42,20 +42,24 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Scoped
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
     let program = crate::parser::parse_source_module(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
-    let program = program.program;
-    let used = crate::security_scan::source_requests(&program);
+    let used = crate::security_scan::source_requests(&program.program);
     let missing = used.missing_from(&requirements.scoped);
     if !missing.is_empty() {
         let names = missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
         return Err(fail(format!("{key}: sensitive source operations without declaration: {names}")));
     }
     let mut imports = Vec::new();
-    for item in &program.items {
+    for item in &program.program.items {
         if let Item::Import(imp) = item {
             let resolved = crate::modules::resolve_import_path_with_manifest(&imp.path, &path, project_root)
                 .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType,
                     format!("{key}: import not found: {}", imp.path), imp.span)])?;
-            imports.push(visit(&resolved, project_root, modules, hashes, visiting)?);
+            let child = visit(&resolved, project_root, modules, hashes, visiting)?;
+            let allowance = crate::security_requirements::import_grant(&program, imp).map_err(|d| vec![d])?;
+            crate::security_graph::verify_import_allowance(&key, &child,
+                &requirements.scoped, &modules[&child].declared, &allowance)
+                .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, imp.span)])?;
+            imports.push(child);
         }
     }
     visiting.remove(&path);
