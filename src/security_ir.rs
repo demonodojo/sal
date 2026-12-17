@@ -492,8 +492,12 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
             continue;
         }
         if opcode != "call" { continue; }
-        let target = instruction.split_once('@').and_then(|(_, rest)| rest.split_once('('))
-            .map(|(n, _)| n);
+        // The first @ may occur in an argument of an indirect call. Only
+        // accept the direct callee token immediately before the argument list.
+        let target = instruction.split_once('(').and_then(|(head, _)| {
+            let token = head.split_whitespace().last()?;
+            let name = token.strip_prefix('@')?;
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'
         let Some(target) = target else {
             errors.push(denied(symbol, "indirect or unrecognized LLVM call"));
             continue;
@@ -862,5 +866,400 @@ mod tests {
         verify_block("main", &[IrInst::Call { dest: None, func: "sal_syscall".into(), args: vec![] }],
             &BTreeSet::from(["sal_syscall"]), &RuntimeAuthority::default(), &mut errors);
         assert!(!errors.is_empty());
+    }
+}
+ | b'-')) {
+                return None;
+            }
+            Some(name)
+        });
+        let Some(target) = target else {
+            errors.push(denied(symbol, "indirect or unrecognized LLVM call"));
+            continue;
+        };
+        let allowed = match target {
+            "sal_runtime_init" => symbol == "main",
+            "sal_now_ns" => authority.allows(symbol, Capability::Clock),
+            "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_session_") =>
+                authority.allows_tcp_session_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
+            name if name.starts_with("sal_u_scs_tcp_") =>
+                authority.allows_tcp_wrapper(symbol, name.strip_prefix("sal_u_").unwrap()),
+            name if name.starts_with("sal_u_scs_create_") =>
+                authority.allows_creation_wrapper(symbol, name.strip_prefix("sal_u_").unwrap()),
+            name if name.starts_with("sal_u_scs_file_") =>
+                authority.allows_file_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
+            name if name.starts_with("sal_u_scs_env_") =>
+                authority.allows_environment_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
+            name if name.starts_with("sal_u_scs_meta_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                authority.metadata.get(symbol).is_some_and(|paths|
+                    paths.iter().any(|path| metadata_symbol(path) == name))
+            }
+            name if name.starts_with("sal_u_scs_out_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                authority.allows(symbol, Capability::StdioWrite)
+                    && authority.output_literals.get(symbol).is_some_and(|items|
+                        items.iter().any(|(stderr, value)| output_symbol(*stderr, value) == name))
+            }
+            name if name.starts_with("sal_u_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                source_functions.contains(name) && !reserved_symbol(name)
+            }
+            _ => false,
+        };
+        if !allowed { errors.push(denied(symbol, &format!("LLVM call to {target}"))); }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn reserved_symbol(name: &str) -> bool {
+    name.starts_with("scs_session_") || name.starts_with("scs_tcp_") || name.starts_with("scs_create_") || name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+        || matches!(name, "_start" | "_init" | "_fini")
+}
+
+fn denied(owner: &str, operation: &str) -> Diagnostic {
+    Diagnostic::new(ErrorCode::EEffect,
+        format!("{owner}: restricted IR denies {operation}"), Default::default())
+}
+
+fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSet<&str>,
+    authority: &RuntimeAuthority, errors: &mut Vec<Diagnostic>)
+{
+    for instruction in instructions {
+        match instruction {
+            IrInst::ConstInt { .. } | IrInst::ConstFloat { .. } | IrInst::Return { .. } => {}
+            IrInst::Binary { op, .. } if matches!(op.as_str(),
+                "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+                "&&" | "||" | "&" | "|" | "^" | "<<" | ">>") => {}
+            IrInst::Call { func, args, .. } if func == "sal_now_ns"
+                && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
+            IrInst::Call { func, args, .. } if func == "sal_print_i64"
+                && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_session_")
+                && authority.allows_tcp_session_wrapper(owner, func, Some(args.len())) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_tcp_")
+                && args.is_empty() && authority.allows_tcp_wrapper(owner, func) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_create_")
+                && args.is_empty() && authority.allows_creation_wrapper(owner, func) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_file_")
+                && authority.allows_file_wrapper(owner, func, Some(args.len())) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_env_")
+                && authority.allows_environment_wrapper(owner, func, Some(args.len())) => {}
+            IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_meta_")
+                && authority.metadata.get(owner).is_some_and(|paths|
+                    paths.iter().any(|path| metadata_symbol(path) == *func)) => {}
+            IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_out_")
+                && authority.allows(owner, Capability::StdioWrite)
+                && authority.output_literals.get(owner).is_some_and(|items|
+                    items.iter().any(|(stderr, value)| output_symbol(*stderr, value) == *func)) => {}
+            IrInst::Call { func, .. } if source_functions.contains(func.as_str())
+                && !reserved_symbol(func)
+                && !crate::infer::is_runtime_builtin(func)
+                && crate::security_intrinsics::known_builtin_capabilities(func).is_none() => {}
+            IrInst::Call { func, .. } => errors.push(denied(owner, &format!("call to {func}"))),
+            IrInst::If { then_body, else_body, .. } => {
+                verify_block(owner, then_body, source_functions, authority, errors);
+                verify_block(owner, else_body, source_functions, authority, errors);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                verify_block(owner, cond_insts, source_functions, authority, errors);
+                verify_block(owner, body, source_functions, authority, errors);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { verify_block(owner, &arm.body, source_functions, authority, errors); }
+                verify_block(owner, default_body, source_functions, authority, errors);
+            }
+            // New IR variants must be reviewed before admission.
+            _ => errors.push(denied(owner, "unclassified instruction")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tcp_sessions_are_bound_to_lexical_module_endpoint_and_operation() {
+        use std::path::Path;
+        let mut authority = RuntimeAuthority::default();
+        let address = "127.0.0.1:8080".parse().unwrap();
+        for (symbol, module) in [("open", "app.sal"), ("send", "app.sal"), ("foreign", "lib.sal")] {
+            authority.grant_tcp_probe(symbol, address);
+            authority.bind_tcp_owner(symbol, Path::new(module));
+        }
+        let owner = authority.tcp_owners["open"];
+        assert_eq!(owner, authority.tcp_owners["send"]);
+        assert_ne!(owner, authority.tcp_owners["foreign"]);
+        let send = tcp_session_symbol(1, owner, &address);
+        assert!(authority.allows_tcp_session_wrapper("send", &send, Some(2)));
+        assert!(!authority.allows_tcp_session_wrapper("foreign", &send, Some(2)));
+        assert!(!authority.allows_tcp_session_wrapper("send", &send, Some(1)));
+        assert!(!authority.allows_tcp_session_wrapper("send",
+            &tcp_session_symbol(1, owner, &"127.0.0.1:8081".parse().unwrap()), Some(2)));
+        let mut body = vec![
+            IrInst::ConstString { dest: "t1".into(), value: "127.0.0.1".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 8080 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_tcp_send_byte".into(),
+                args: vec!["t1".into(), "t2".into(), "handle".into(), "byte".into()] },
+        ];
+        lower_tcp_block("send", &mut body, &authority, &BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]));
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }]
+            if func == &send && args == &vec!["handle".to_owned(), "byte".to_owned()]));
+    }
+
+    #[test]
+    fn tcp_probe_requires_exact_owner_ip_and_port() {
+        let mut authority = RuntimeAuthority::default();
+        let address: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        authority.grant_tcp_probe("client", address);
+        let make = |host: &str, port: i64| vec![
+            IrInst::ConstString { dest: "t1".into(), value: host.into() },
+            IrInst::ConstInt { dest: "t2".into(), value: port },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_tcp_probe".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]);
+        for (owner, host, port) in [
+            ("foreign", "127.0.0.1", 8080), ("client", "127.0.0.1", 8081),
+            ("client", "127.0.0.2", 8080), ("client", "localhost", 8080),
+            ("client", "::ffff:127.0.0.1", 8080), ("client", "127.0.0.1", 65536),
+        ] {
+            let mut body = make(host, port);
+            lower_tcp_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make(host, port));
+        }
+        let mut body = make("127.0.0.1", 8080);
+        lower_tcp_block("client", &mut body, &authority, &counts);
+        let symbol = tcp_symbol(&address);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &symbol && args.is_empty()));
+        assert!(authority.allows_tcp_wrapper("client", &symbol));
+        assert!(!authority.allows_tcp_wrapper("foreign", &symbol));
+    }
+
+    #[test]
+    fn exclusive_creation_requires_owner_path_and_payload_pair() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_creation("writer", "/data/new".into(), "approved".into());
+        authority.grant_file("reader", "/data/new".into());
+        let make = |path: &str, data: &str| vec![
+            IrInst::ConstString { dest: "t1".into(), value: path.into() },
+            IrInst::ConstString { dest: "t2".into(), value: data.into() },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_file_create".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]);
+        for (owner, path, data) in [
+            ("reader", "/data/new", "approved"), ("writer", "/data/other", "approved"),
+            ("writer", "/data/new", "changed"),
+        ] {
+            let mut body = make(path, data);
+            lower_creation_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make(path, data));
+        }
+        let mut body = make("/data/new", "approved");
+        lower_creation_block("writer", &mut body, &authority, &counts);
+        let symbol = creation_symbol("/data/new", "approved");
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &symbol && args.is_empty()));
+        assert!(authority.allows_creation_wrapper("writer", &symbol));
+        assert!(!authority.allows_creation_wrapper("reader", &symbol));
+        assert_ne!(creation_symbol("/a", "bc"), creation_symbol("/ab", "c"));
+    }
+    #[test]
+    fn file_projection_does_not_inherit_metadata_or_environment_authority() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_file("reader", "/data/a".into());
+        authority.grant_metadata("metadata", "/data/a".into());
+        authority.grant_environment("environment", "/data/a".into());
+        let make = || vec![
+            IrInst::ConstString { dest: "t1".into(), value: "/data/a".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 0 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_file_byte".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2)]);
+        for owner in ["metadata", "environment", "other"] {
+            let mut body = make();
+            lower_environment_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make());
+        }
+        let mut body = make();
+        lower_environment_block("reader", &mut body, &authority, &counts);
+        let symbol = file_symbol(true, "/data/a");
+        assert_eq!(body.len(), 2);
+        assert!(authority.allows_file_wrapper("reader", &symbol, Some(1)));
+        assert!(!authority.allows_file_wrapper("reader", &symbol, Some(0)));
+        assert!(!authority.allows_file_wrapper("metadata", &symbol, Some(1)));
+        assert!(!authority.allows_file_wrapper("reader", &file_symbol(true, "/data/b"), Some(1)));
+    }
+    #[test]
+    fn environment_wrapper_is_bound_to_owner_name_and_arity() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_environment("main", "TOKEN".into());
+        let mut body = vec![
+            IrInst::ConstString { dest: "t1".into(), value: "TOKEN".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 1 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_env_byte".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2)]);
+        let mut foreign = body.clone();
+        lower_environment_block("library", &mut foreign, &authority, &counts);
+        assert_eq!(foreign, body);
+        lower_environment_block("main", &mut body, &authority, &counts);
+        assert_eq!(body.len(), 2);
+        let symbol = environment_symbol(true, "TOKEN");
+        assert!(matches!(&body[1], IrInst::Call { func, args, .. } if func == &symbol && args == &vec!["t2".to_owned()]));
+        assert!(authority.allows_environment_wrapper("main", &symbol, Some(1)));
+        assert!(!authority.allows_environment_wrapper("main", &symbol, Some(0)));
+        assert!(!authority.allows_environment_wrapper("library", &symbol, Some(1)));
+        assert!(!authority.allows_environment_wrapper("main", &environment_symbol(true, "OTHER"), Some(1)));
+    }
+    #[test]
+    fn llvm_gate_checks_owner_after_emission() {
+        let known = BTreeSet::from(["main", "library"]);
+        let mut authority = RuntimeAuthority::default();
+        authority.grant("main", Capability::Clock);
+        let good = "define i64 @main() {\n %t = call i64 @sal_now_ns()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(good, &known, &authority).is_ok());
+        let bad = "define i64 @sal_u_library() {\n %t = tail call i64 @sal_now_ns()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(bad, &known, &authority).is_err());
+        let indirect = "define i64 @main() {\n %t = call i64 %ptr()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(indirect, &known, &authority).is_err());
+        let native = "define i64 @main() {\n %t = call i64 @sal_read_file()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(native, &known, &authority).is_err());
+    }
+    #[test]
+    fn literal_output_is_bound_to_owner_stream_and_exact_bytes() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant("main", Capability::StdioWrite);
+        authority.grant_output_literal("main", false, "hello\n".into());
+        let make = |func: &str, value: &str| vec![
+            IrInst::ConstString { dest: "t1".into(), value: value.into() },
+            IrInst::Call { dest: Some("t2".into()), func: func.into(), args: vec!["t1".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".to_owned(), 2)]);
+        let mut body = make("sal_print_str", "hello\n");
+        lower_metadata_block("main", &mut body, &authority, &counts);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }]
+            if func == &output_symbol(false, "hello\n") && args.is_empty()));
+        let mut errors = Vec::new();
+        verify_block("main", &body, &BTreeSet::from(["main"]), &authority, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &BTreeSet::from(["library"]), &authority, &mut errors);
+        assert_eq!(errors.len(), 1);
+        for (func, value) in [("sal_eprint_str", "hello\n"), ("sal_print_str", "changed")] {
+            let mut body = make(func, value);
+            lower_metadata_block("main", &mut body, &authority, &counts);
+            assert_eq!(body.len(), 2);
+        }
+    }
+    #[test]
+    fn metadata_rewrite_is_literal_and_owner_specific() {
+        let mut allowed = RuntimeAuthority::default();
+        allowed.grant_metadata("main", "/data/a".into());
+        let make = || vec![
+            IrInst::ConstString { dest: "t1".into(), value: "/data/a".into() },
+            IrInst::Call { dest: Some("t2".into()), func: "sal_path_readable".into(), args: vec!["t1".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".to_owned(), 2)]);
+        let mut body = make();
+        lower_metadata_block("main", &mut body, &allowed, &counts);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &metadata_symbol("/data/a") && args.is_empty()));
+        let mut errors = Vec::new();
+        verify_block("main", &body, &BTreeSet::from(["main"]), &allowed, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &BTreeSet::from(["library"]), &allowed, &mut errors);
+        assert_eq!(errors.len(), 1);
+        let mut body = make();
+        lower_metadata_block("library", &mut body, &allowed, &counts);
+        assert_eq!(body.len(), 2);
+        lower_metadata_block("main", &mut body, &allowed, &BTreeMap::from([("t1".into(), 3)]));
+        assert_eq!(body.len(), 2);
+    }
+    #[test]
+    fn clock_permission_belongs_to_defining_function() {
+        let functions = BTreeSet::from(["main", "library"]);
+        let mut allowed = RuntimeAuthority::default();
+        allowed.grant("main", Capability::Clock);
+        let body = [IrInst::Call { dest: Some("t".into()), func: "sal_now_ns".into(), args: vec![] }];
+        let mut errors = Vec::new();
+        verify_block("main", &body, &functions, &allowed, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &functions, &allowed, &mut errors);
+        assert_eq!(errors.len(), 1);
+        let invalid = [IrInst::Call { dest: Some("t".into()), func: "sal_now_ns".into(), args: vec!["x".into()] }];
+        verify_block("main", &invalid, &functions, &allowed, &mut errors);
+        assert_eq!(errors.len(), 2);
+    }
+    #[test]
+    fn integer_output_does_not_authorize_pointer_output_or_other_modules() {
+        let known = BTreeSet::from(["main", "library"]);
+        let mut allowed = RuntimeAuthority::default();
+        allowed.grant("main", Capability::StdioWrite);
+        let mut errors = Vec::new();
+        let body = [IrInst::Call { dest: None, func: "sal_print_i64".into(), args: vec!["x".into()] }];
+        verify_block("main", &body, &known, &allowed, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &known, &allowed, &mut errors);
+        for func in ["sal_print", "sal_print_str", "sal_eprint_str"] {
+            verify_block("main", &[IrInst::Call { dest: None, func: func.into(), args: vec!["x".into()] }],
+                &known, &allowed, &mut errors);
+        }
+        assert_eq!(errors.len(), 4);
+    }
+    #[test]
+    fn rejects_native_call_hidden_in_nested_control_flow() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let mut errors = Vec::new();
+        let body = vec![IrInst::While {
+            cond_insts: vec![], cond: "c".into(), carried: vec![],
+            body: vec![IrInst::Call { dest: None, func: "sal_read_file".into(), args: vec![] }],
+        }];
+        verify_block("main", &body, &known, &RuntimeAuthority::default(), &mut errors);
+        assert!(errors.iter().any(|e| e.message.contains("sal_read_file")));
+    }
+    #[test]
+    fn accepts_scalar_and_known_direct_call() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let mut errors = Vec::new();
+        verify_block("main", &[
+            IrInst::ConstInt { dest: "v".into(), value: 42 },
+            IrInst::Call { dest: Some("r".into()), func: "helper".into(), args: vec!["v".into()] },
+            IrInst::Return { value: "r".into() },
+        ], &known, &RuntimeAuthority::default(), &mut errors);
+        assert!(errors.is_empty());
+    }
+    #[test]
+    fn rejects_entry_and_internal_symbols_as_user_calls() {
+        for name in ["_start", "_init", "__stack_chk_fail", "llvm.trap"] {
+            let mut errors = Vec::new();
+            verify_block("main", &[IrInst::Call { dest: None, func: name.into(), args: vec![] }],
+                &BTreeSet::from([name]), &RuntimeAuthority::default(), &mut errors);
+            assert!(!errors.is_empty(), "{name}");
+        }
+    }
+    #[test]
+    fn rejects_reserved_symbol_even_if_present_in_source() {
+        let mut errors = Vec::new();
+        verify_block("main", &[IrInst::Call { dest: None, func: "sal_syscall".into(), args: vec![] }],
+            &BTreeSet::from(["sal_syscall"]), &RuntimeAuthority::default(), &mut errors);
+        assert!(!errors.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod llvm_indirect_tests {
+    use super::*;
+    #[test]
+    fn indirect_call_cannot_borrow_a_symbol_from_its_arguments() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let authority = RuntimeAuthority::default();
+        for call in [
+            "call i64 %ptr(ptr @sal_u_helper)",
+            "call i64 asm sideeffect \"\", \"\"()",
+            "call i64 bitcast (ptr @sal_u_helper to ptr)()",
+        ] {
+            let llvm = format!("define i64 @main() {{\n %t = {call}\n ret i64 %t\n}}\n");
+            assert!(verify_llvm_calls(&llvm, &known, &authority).is_err(), "{call}");
+        }
+        let direct = "define i64 @main() {\n %t = call i64 @sal_u_helper(i64 1)\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(direct, &known, &authority).is_ok());
     }
 }
