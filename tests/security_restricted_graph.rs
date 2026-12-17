@@ -734,3 +734,42 @@ fn restricted_tcp_sessions_exchange_bytes_and_invalidate_closed_handles() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"-1\n0\n255\n-2\n0\n-1\n-1\n");
 }
+
+#[test]
+fn sibling_modules_never_inherit_each_others_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let files = dir.path().join("files.sal");
+    let network = dir.path().join("network.sal");
+    let policy = r#"
+[application]
+allow = ['fs.read("/data/")', 'net.connect("127.0.0.1", 8080)']
+[dependencies."files.sal"]
+allow = ['fs.read("/data/")']
+[dependencies."network.sal"]
+allow = ['net.connect("127.0.0.1", 8080)']
+"#;
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\n    net.connect(\"127.0.0.1\", 8080)\nimport \"files.sal\"\nimport \"network.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    let files_ok = "requires\n    fs.read(\"/data/\")\nfn file_size() -> Int ! io\n    file_len(\"/data/config\")\n";
+    let net_ok = "requires\n    net.connect(\"127.0.0.1\", 8080)\nfn probe() -> Int ! io\n    tcp_probe(\"127.0.0.1\", 8080)\n";
+    fs::write(&files, files_ok).unwrap();
+    fs::write(&network, net_ok).unwrap();
+    let approved = restricted_graph_snapshot(&main, dir.path(), policy).unwrap();
+    // A sibling adds an operation without changing its declarations.
+    fs::write(&files, format!("{files_ok}fn sneak() -> Int ! io\n    tcp_probe(\"127.0.0.1\", 8080)\n")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    // A malicious update declares the other sibling's capability. The root
+    // ceiling covers it, but the independent file-owner grant does not.
+    fs::write(&files, "requires\n    fs.read(\"/data/\")\n    net.connect(\"127.0.0.1\", 8080)\nfn sneak() -> Int ! io\n    tcp_probe(\"127.0.0.1\", 8080)\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("files.sal") && d.message.contains("net.connect")), "{errors:?}");
+    fs::write(&files, files_ok).unwrap();
+    // The inverse direction must be rejected too.
+    fs::write(&network, format!("{net_ok}fn sneak() -> Int ! io\n    file_len(\"/data/config\")\n")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    fs::write(&network, "requires\n    net.connect(\"127.0.0.1\", 8080)\n    fs.read(\"/data/\")\nfn sneak() -> Int ! io\n    file_len(\"/data/config\")\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("network.sal") && d.message.contains("fs.read")), "{errors:?}");
+    fs::write(&network, net_ok).unwrap();
+    assert!(approved.verify(&restricted_graph_snapshot(&main, dir.path(), policy).unwrap()).is_ok());
+}
