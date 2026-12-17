@@ -2671,8 +2671,8 @@ fn infer_call(
                 span,
             })
         }
-        "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" => {
-            let arity = match name { "tcp_open" => 2, "tcp_send_byte" => 4, _ => 3 };
+        "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" | "tcp_listen" | "tcp_accept" | "tcp_server_send_byte" | "tcp_server_recv_byte" | "tcp_server_close" | "tcp_listener_close" => {
+            let arity = match name { "tcp_open" | "tcp_listen" => 2, "tcp_send_byte" | "tcp_server_send_byte" => 4, _ => 3 };
             if args.len() != arity || !type_args.is_empty() {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} arguments"), span)]);
             }
