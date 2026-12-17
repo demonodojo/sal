@@ -1,0 +1,20 @@
+# exit: 2
+# A local enum moved into `Some(v)` on one path is owned by the `Option` box (SPEC «Memoria»):
+# its flag is cleared at the move and releasing the result releases `v` with it.
+enum V
+    VInt(Int)
+    VStr(String)
+
+fn get(k: Int, s: &String) -> Option[V] ! alloc
+    if k > 0
+        v = VStr(s.clone())
+        Some(v)
+    else
+        None
+
+fn main() -> Int ! alloc
+    t = d"ab"
+    let a: Int = match get(30, &t)
+        Some(VStr(n)) => n.len()
+        _ => 0
+    a

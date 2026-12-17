@@ -5454,6 +5454,7 @@ fn lower_expr_inner(
                     // A `Copy` struct named by value (a local, a pattern's binder) is copied into the
                     // payload, as Rust copies it: the enum owns its own box, and the name keeps its
                     // own (released at its scope's end, or with the box it was bound from).
+                    let a = crate::drops::moved_operand(a);
                     let Expr::Ident { name: an, .. } = a else { continue };
                     // A local `elaborate_drops` releases (behind its flag), or the box of a copy
                     // (`x.clone()`) the local owns, is moved here.
@@ -6401,6 +6402,7 @@ fn lower_expr_inner(
 /// `out: List[Value]`), so the box owns it like a field declared with that type (SPEC «Memoria»).
 fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Type>, strings: &StringEnv) -> Option<Type> {
     let declared = declared?;
+    let a = crate::drops::moved_operand(a);
     let generic = matches!(declared, Type::Named { name, args, .. } if args.is_empty() && edef.type_params.contains(name));
     if !generic {
         return Some(declared.clone());
@@ -6445,6 +6447,7 @@ fn enum_owned_mask(
 ) -> u64 {
     let mut mask = 0u64;
     for (i, a) in args.iter().enumerate().take(28) {
+        let a = crate::drops::moved_operand(a);
         let field_owned = payload_field_type(a, edef, vdef.fields.get(i), strings);
         let field_ty = field_owned.as_ref();
         let is_string_field = matches!(

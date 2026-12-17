@@ -1359,3 +1359,15 @@ fn struct_flag_is_cleared_before_the_call_that_moves() {
     assert!(then.starts_with("ConstInt") && then[..then.find('}').unwrap()].contains("value: 0"), "{body}");
     assert!(then.find("func: \"keep\"").is_some(), "{body}");
 }
+
+// A local moved into an enum payload on one path is cleared at the use (`{__live_v = 0; v}`);
+// the lowering still sees the local, so the box owns it (`owned: 2`).
+#[test]
+fn payload_moved_at_the_use_is_owned_by_the_box() {
+    let ir = ir_of(
+        "payload_moved_at_use",
+        "enum V\n    VInt(Int)\n    VStr(String)\n\nfn get(k: Int, s: &String) -> Option[V] ! alloc\n    if k > 0\n        v = VStr(s.clone())\n        Some(v)\n    else\n        None\n\nfn main() -> Int ! alloc\n    t = d\"ab\"\n    match get(1, &t)\n        Some(_) => 1\n        None => 0\n",
+    );
+    let body = fn_ir(&ir, "get");
+    assert!(body.contains("enum_name: \"Option\", variant_index: 1, payload: [\"t4\"], owned: 2 }"), "{body}");
+}

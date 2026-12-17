@@ -1337,7 +1337,12 @@ fn copy_flat_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names:
     released = 0
     i = 0
     while i < args.len() && i < 28
-        a = args.get(i)
+        a0 = args.get(i)
+        ml = fu_moved_local(&a0)
+        a = if ml.len() > 0
+            XIdent(ml)
+        else
+            fu_alias(&a0)
         if dx_is_ident(&a) == 1
             fty = payload_field_text(cx, vname, i, &a)
             if field_struct_flat(cx, &fty) > 0
@@ -1473,29 +1478,52 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
         acc
     else
         a = args.get(i)
-        ty = payload_field_text(cx, vname, i, &a)
-        base = ty_base(&ty)
-        kind = if base.eq("List") + base.eq("Dict") + base.eq("Bytes") > 0 || field_struct_glue(cx, &ty).len() > 0
-            3
-        elsif ty_any_protocol(&ty).len() > 0
-            3
-        elsif field_struct_flat(cx, &ty) > 0
-            3
-        elsif dr_new_string(&cx.env, &a) == 1
-            1
-        elsif dx_is_ident(&a) == 1 && ty.eq("String") == 1
-            1
-        elsif enum_named_t(&cx.enums, &base, 0, cx.enums.len()) == 1
-            2
-        elsif unit_variant_enum(cx, &a).len() > 0
-            2
+        ml = fu_moved_local(&a)
+        kind = if ml.len() > 0
+            enum_owned_kind(cx, vname, i, &XIdent(ml))
         else
-            nested_variant_kind(cx, &a)
+            enum_owned_kind(cx, vname, i, &a)
         enum_owned_mask(cx, vname, args, i + 1, n, scale * 4, acc + kind * scale)
+
+# The two bits of payload `a` at field `i` (`enum_owned_mask`).
+fn enum_owned_kind(cx: &Cx, vname: &String, i: Int, a: &Expr) -> Int ! alloc
+    ty = payload_field_text(cx, vname, i, a)
+    base = ty_base(&ty)
+    if base.eq("List") + base.eq("Dict") + base.eq("Bytes") > 0 || field_struct_glue(cx, &ty).len() > 0
+        3
+    elsif ty_any_protocol(&ty).len() > 0
+        3
+    elsif field_struct_flat(cx, &ty) > 0
+        3
+    elsif dr_new_string(&cx.env, a) == 1
+        1
+    elsif dx_is_ident(a) == 1 && ty.eq("String") == 1
+        1
+    elsif enum_named_t(&cx.enums, &base, 0, cx.enums.len()) == 1
+        2
+    elsif unit_variant_enum(cx, a).len() > 0
+        2
+    else
+        nested_variant_kind(cx, a)
+
+# The local a move at the use hands on: `{__live_x = 0; x}` is `x` to whoever looks at the
+# payload (`moved_operand` in src/drops.rs). "" for anything else.
+fn fu_moved_local(e: &Expr) -> String ! alloc
+    match e
+        XBlock(b) =>
+            x = dx_ident(&b.tail)
+            if x.len() > 0 && b.stmts.len() == 1 && b.stmts.get(0).kind == 1 && b.stmts.get(0).name.eq("__live_" + x) == 1
+                x
+            else
+                ""
+        _ => ""
 
 # The declared type of field `i` of the variant `vname`; when it is a type parameter of the
 # enum and the argument is a local of a named type, that type (`payload_field_type` in src/ir.rs).
 fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! alloc
+    ml = fu_moved_local(a)
+    if ml.len() > 0
+        return payload_field_text(cx, vname, i, &XIdent(ml))
     rec = variant_rec(cx, vname)
     if rec == 0
         return d""

@@ -3869,6 +3869,21 @@ fn rebind(name: &str, value: Expr, span: Span, cx: &mut Ctx, stmts: &mut Vec<Stm
     true
 }
 
+/// The local a move at the use hands on: `{__live_x = 0; x}` (`clear_at_moves`) is `x` to
+/// whoever looks at what was passed (the lowering of an enum payload, for one).
+pub(crate) fn moved_operand(e: &Expr) -> &Expr {
+    if let Expr::Block(b) = e {
+        if let (Some(t), [Stmt::Assign { target: Expr::Ident { name, .. }, value: Expr::Int { value: 0, .. }, .. }]) =
+            (&b.tail, b.stmts.as_slice())
+        {
+            if matches!(t.as_ref(), Expr::Ident { name: x, .. } if *name == flag_name(x)) {
+                return t;
+            }
+        }
+    }
+    e
+}
+
 fn flag_clear(name: &str, span: Span) -> Stmt {
     Stmt::Assign {
         target: Expr::Ident { name: flag_name(name), span },
