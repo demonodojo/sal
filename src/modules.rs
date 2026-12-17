@@ -485,6 +485,15 @@ fn load_module_recursive(
     if visited.contains(&key) {
         return Ok(());
     }
+    if audit.is_none() {
+        let protected = crate::security_policy::discover_project(project_root, Some(path))
+            .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, cycle_span.unwrap_or_default())])?;
+        if protected.is_some() {
+            return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: protected module cannot be loaded by unreviewed compilation", path.display()),
+                cycle_span.unwrap_or_default())]);
+        }
+    }
     stack.push(path.to_path_buf());
     let src = fs::read_to_string(path).map_err(|e| {
         vec![Diagnostic::new(
