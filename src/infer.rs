@@ -2671,6 +2671,19 @@ fn infer_call(
                 span,
             })
         }
+        "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" => {
+            let arity = match name { "tcp_open" => 2, "tcp_send_byte" => 4, _ => 3 };
+            if args.len() != arity || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} arguments"), span)]);
+            }
+            for (i, arg) in args.iter().enumerate() {
+                let ty = check_expr(arg, env, ctx, types, entries)?;
+                if !(if i == 0 { is_string_type(&ty) } else { is_int_type(&ty) }) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name}: invalid argument type"), arg.span())]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
         "tcp_probe" => {
             if args.len() != 2 || !type_args.is_empty() {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "tcp_probe expects an IP and port", span)]);
