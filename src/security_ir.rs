@@ -476,12 +476,16 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
     authority: &RuntimeAuthority) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut owner: Option<String> = None;
+    let mut definitions = BTreeSet::new();
     for line in llvm.lines().map(str::trim) {
         if line.starts_with("define ") {
             let name = line.split_once('@').and_then(|(_, tail)| tail.split_once('(')).map(|(n, _)| n);
             owner = name.map(|n| n.strip_prefix("sal_u_").unwrap_or(n).to_owned());
-            if !owner.as_deref().is_some_and(|n| source_functions.contains(n) || n == "main") {
-                errors.push(denied("LLVM", "unrecognized function definition"));
+            let canonical = owner.as_deref().zip(name).is_some_and(|(n, raw)|
+                source_functions.contains(n) && !reserved_symbol(n)
+                    && (if n == "main" { raw == "main" } else { raw.starts_with("sal_u_") }));
+            if !canonical || !owner.as_deref().is_some_and(|n| definitions.insert(n.to_owned())) {
+                errors.push(denied("LLVM", "unrecognized or duplicate function definition"));
             }
             continue;
         }
@@ -1303,5 +1307,22 @@ mod emitted_definition_tests {
             dest: Some("r".into()), receiver: "object".into(), slot: 0, args: vec![],
         }], &BTreeSet::from(["main"]), &RuntimeAuthority::default(), &mut errors);
         assert_eq!(errors.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod llvm_definition_tests {
+    use super::*;
+    #[test]
+    fn definitions_cannot_alias_an_authorized_lexical_owner() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let authority = RuntimeAuthority::default();
+        for name in ["helper", "sal_u_main", "unknown", "sal_u_unknown"] {
+            let llvm = format!("define i64 @{name}() {{\n ret i64 0\n}}\n");
+            assert!(verify_llvm_calls(&llvm, &known, &authority).is_err(), "{name}");
+        }
+        let good = "define i64 @sal_u_helper() {\n ret i64 0\n}\n";
+        assert!(verify_llvm_calls(good, &known, &authority).is_ok());
+        assert!(verify_llvm_calls(&format!("{good}{good}"), &known, &authority).is_err());
     }
 }
