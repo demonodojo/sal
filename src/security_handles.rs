@@ -78,6 +78,56 @@ impl SnapshotTable {
     }
 }
 
+/// Trusted reference dispatch binds each operation to the defining module.
+/// The native ABI must not accept a function name supplied by SAL code.
+pub(crate) struct SnapshotBroker<'a> {
+    provenance: &'a crate::security_provenance::Provenance,
+    declarations: &'a BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
+    table: SnapshotTable,
+}
+
+impl<'a> SnapshotBroker<'a> {
+    pub(crate) fn new(
+        provenance: &'a crate::security_provenance::Provenance,
+        declarations: &'a BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
+    ) -> Self {
+        Self { provenance, declarations, table: SnapshotTable::default() }
+    }
+
+    fn owner(&self, symbol: &str) -> io::Result<String> {
+        let origin = self.provenance.origin(symbol).map_err(|_| denied())?;
+        if !self.declarations.contains_key(&origin.module) { return Err(denied()); }
+        origin.module.to_str().map(str::to_owned).ok_or_else(denied)
+    }
+
+    pub(crate) fn read_file(&mut self, symbol: &str, path: &str) -> io::Result<SnapshotHandle> {
+        let owner = self.owner(symbol)?;
+        let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
+        let data = guard.read_snapshot(path)?;
+        self.table.insert(&owner, data)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn read_env(&mut self, symbol: &str, name: &str) -> io::Result<Option<SnapshotHandle>> {
+        let owner = self.owner(symbol)?;
+        let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
+        guard.env_snapshot(name)?.map(|data| self.table.insert(&owner, data)).transpose()
+    }
+
+    pub(crate) fn len(&self, symbol: &str, handle: SnapshotHandle) -> io::Result<usize> {
+        self.table.len(&self.owner(symbol)?, handle)
+    }
+
+    pub(crate) fn byte(&self, symbol: &str, handle: SnapshotHandle, index: usize) -> io::Result<Option<u8>> {
+        self.table.byte(&self.owner(symbol)?, handle, index)
+    }
+
+    pub(crate) fn release(&mut self, symbol: &str, handle: SnapshotHandle) -> io::Result<()> {
+        let owner = self.owner(symbol)?;
+        self.table.release(&owner, handle)
+    }
+}
+
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "invalid or unauthorized snapshot handle")
 }
@@ -89,6 +139,35 @@ fn quota() -> io::Error {
 mod tests {
     use super::*;
     fn data() -> ResourceBytes { ResourceBytes::new(vec![10, 20, 255]).unwrap() }
+
+    #[test]
+    fn broker_checks_lexical_owner_and_specialization_not_caller() {
+        use crate::security_provenance::{FunctionOrigin, Provenance};
+        use crate::security_scopes::{ScopedCapability, ScopedSet};
+        use crate::capabilities::Capability;
+        use std::path::PathBuf;
+        let mut provenance = Provenance::default();
+        for (symbol, module) in [("main", "app.sal"), ("helper", "app.sal"), ("lib", "lib.sal")] {
+            provenance.register(symbol, FunctionOrigin { module: module.into(), original_symbol: symbol.into() }).unwrap();
+        }
+        provenance.derive("lib", "lib_specialized").unwrap();
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::environment(Capability::EnvRead, "PATH").unwrap());
+        let declarations = BTreeMap::from([(PathBuf::from("app.sal"), grants), (PathBuf::from("lib.sal"), ScopedSet::default())]);
+        let mut broker = SnapshotBroker::new(&provenance, &declarations);
+        // Insert a deterministic stand-in for an already authorized snapshot.
+        let handle = broker.table.insert("app.sal", data()).unwrap();
+        assert_eq!(broker.len("helper", handle).unwrap(), 3);
+        assert_eq!(broker.byte("main", handle, 1).unwrap(), Some(20));
+        for symbol in ["lib", "lib_specialized", "unknown"] {
+            assert!(broker.len(symbol, handle).is_err());
+            assert!(broker.release(symbol, handle).is_err());
+            #[cfg(unix)]
+            assert_eq!(broker.read_env(symbol, "PATH").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        broker.release("helper", handle).unwrap();
+        assert!(broker.len("main", handle).is_err());
+    }
 
     #[test]
     fn guessed_foreign_and_released_handles_do_not_grant_access() {
