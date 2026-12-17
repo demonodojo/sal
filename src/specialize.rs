@@ -261,21 +261,23 @@ pub fn specialize_lambdas_program(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
 ) -> DiagResult<()> {
-    specialize_lambdas_inner(prog, make_env, false).map(|_| ())
+    specialize_lambdas_inner(prog, make_env, false, false).map(|_| ())
 }
 
 pub(crate) fn specialize_lambdas_graph(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
-) -> DiagResult<Vec<(Option<String>, String)>> {
-    specialize_lambdas_inner(prog, make_env, true)
+    restricted: bool,
+) -> DiagResult<Vec<(Vec<String>, String)>> {
+    specialize_lambdas_inner(prog, make_env, true, restricted)
 }
 
 fn specialize_lambdas_inner(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
     preserve_originals: bool,
-) -> DiagResult<Vec<(Option<String>, String)>> {
+    restricted: bool,
+) -> DiagResult<Vec<(Vec<String>, String)>> {
     let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
     let Ok(inferred) = infer_program_with_env(prog, &env) else { return Ok(Vec::new()) };
     let entries: HashMap<String, Vec<crate::typed::ExprTypeEntry>> = inferred
@@ -285,6 +287,7 @@ fn specialize_lambdas_inner(
         .collect();
     let defs = env.fn_defs.clone();
     let mut calls = Vec::new();
+    let mut ambiguous_callback = None;
     for item in &prog.items {
         if let Item::Fn(f) = item {
             let mut local_lambdas = HashMap::new();
@@ -309,12 +312,23 @@ fn specialize_lambdas_inner(
                         Expr::Ident { name, .. } => local_lambdas.get(name).cloned(),
                         _ => None,
                     };
+                    if restricted && matches!(&param.ty, Type::Fn { .. })
+                        && matches!(arg, Expr::Ident { .. }) && callback.is_some() {
+                        // The legacy collection of local lambda assignments is
+                        // not flow-sensitive. Never authorize a guessed target.
+                        ambiguous_callback = Some(*span);
+                    }
                     if let (Some(callback), Type::Fn { .. }) = (callback, &param.ty) {
                         calls.push((f.name.clone(), *span, name.clone(), i, callback));
                     }
                 }
             }, &mut |_| {});
         }
+    }
+    if let Some(span) = ambiguous_callback {
+        return Err(vec![crate::diag::Diagnostic::new(crate::diag::ErrorCode::EEffect,
+            "restricted callback requires a directly supplied lambda; local callback target is not flow-verified",
+            span)]);
     }
     let callback_fns: HashSet<String> = defs.iter().filter_map(|(name, f)| {
         f.params.iter().any(|p| matches!(p.ty, Type::Fn { .. })).then(|| name.clone())
@@ -394,13 +408,14 @@ fn specialize_lambdas_inner(
         for fx in &helper_fx {
             if !copy.effects.contains(fx) { copy.effects.push(fx.clone()); }
         }
-        let mut forwarded = false;
+        let mut forwarded = Vec::new();
         inline_forwarded_callbacks(&mut copy.body, &callback_name, &lambda_name, &captures, &defs, &mut copy.effects, &mut used, 0, &mut forwarded);
-        // A body containing inlined code from another definition has no single
-        // proven origin. Leave it unavailable for authorization until per-region
-        // provenance is implemented.
-        provenance.push((Some(caller.clone()), lambda_name.clone()));
-        provenance.push((if forwarded { None } else { Some(callee.clone()) }, copy_name.clone()));
+        // Record every contributing definition. The graph verifier accepts
+        // a composite only if all origins belong to the same lexical module.
+        provenance.push((vec![caller.clone()], lambda_name.clone()));
+        let mut contributors = vec![callee.clone()];
+        contributors.extend(forwarded);
+        provenance.push((contributors, copy_name.clone()));
 
         let cap_args: Vec<Expr> = captures.iter().map(|c| {
             let id = Expr::Ident { name: c.source.clone(), span: c.span };
@@ -540,7 +555,7 @@ fn inline_forwarded_callbacks(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
-    mixed_origin: &mut bool,
+    mixed_origin: &mut Vec<String>,
 ) {
     if depth > 64 { return }
     walk_block(body, &mut |e| {
@@ -552,7 +567,7 @@ fn inline_forwarded_callbacks(
                 && matches!(args.get(*i), Some(Expr::Ident { name, .. }) if name == callback)
         });
         let Some((callback_i, _)) = forwarded else { return };
-        *mixed_origin = true;
+        mixed_origin.push(def.name.clone());
         let replacement = inline_forwarded_call(
             def, callback_i, args, *span, lifted, captures, defs, effects, used, depth + 1, mixed_origin,
         );
@@ -571,7 +586,7 @@ fn inline_forwarded_call(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
-    mixed_origin: &mut bool,
+    mixed_origin: &mut Vec<String>,
 ) -> Expr {
     for fx in &def.effects { if !effects.contains(fx) { effects.push(fx.clone()); } }
     let callback_name = def.params[callback_i].name.clone();
