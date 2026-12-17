@@ -417,3 +417,47 @@ fn legacy_import_cannot_enter_protected_project() {
     let errors = sal_compiler::compile::compile_file(&main, &compile_opts(dir.path(), true)).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("protected module cannot be loaded")));
 }
+
+#[test]
+fn scalar_environment_read_requires_the_exact_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['env.read(\"SAL_TEST_TOKEN\")']\n";
+    fs::write(&main, "requires\n    env.read(\"SAL_TEST_TOKEN\")\nfn main() -> Int ! io\n    env_byte(\"OTHER\", 0)\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("OTHER")), "{errors:?}");
+    fs::write(&main, "requires\n    env.read(\"SAL_TEST_TOKEN\")\nfn sample(name: String) -> Int ! io\n    env_len(name)\nfn main() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_scalar_environment_reads_actual_process_bytes() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted environment execution: clang unavailable");
+        return;
+    }
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['env.read(\"SAL_TEST_TOKEN\")', 'stdio.write']\n";
+    fs::write(&main, "requires\n    env.read(\"SAL_TEST_TOKEN\")\n    stdio.write\nfn main() -> Int ! io\n    print(env_len(\"SAL_TEST_TOKEN\"))\n    print(env_byte(\"SAL_TEST_TOKEN\", 0))\n    print(env_byte(\"SAL_TEST_TOKEN\", 1))\n    print(env_byte(\"SAL_TEST_TOKEN\", -1))\n    print(env_byte(\"SAL_TEST_TOKEN\", 2))\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_env_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_env_byte("));
+    let binary = artifacts.binary.unwrap();
+    let run = |value: Option<&str>| {
+        let mut cmd = std::process::Command::new(&binary);
+        cmd.env_clear().env("SAL_TEST_TOKEN_EXTRA", "do not match");
+        if let Some(value) = value { cmd.env("SAL_TEST_TOKEN", value); }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(Some("ñ")), "2\n195\n177\n-1\n-1\n");
+    assert_eq!(run(Some("")), "0\n-1\n-1\n-1\n-1\n");
+    assert_eq!(run(None), "-1\n-1\n-1\n-1\n-1\n");
+}
