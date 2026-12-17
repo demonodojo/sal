@@ -606,3 +606,59 @@ fn restricted_file_creation_does_not_replace_existing_files_or_links() {
     assert_eq!(run(), "-1\n");
     assert_eq!(fs::read(&target).unwrap(), b"preserve");
 }
+
+#[test]
+fn tcp_probe_requires_exact_endpoint_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['net.connect(\"127.0.0.1\", 8080)']\n";
+    for expression in ["tcp_probe(\"127.0.0.1\", 8081)", "tcp_probe(\"127.0.0.2\", 8080)", "tcp_probe(\"localhost\", 8080)"] {
+        fs::write(&main, format!("requires\n    net.connect(\"127.0.0.1\", 8080)\nfn main() -> Int ! io\n    {expression}\n")).unwrap();
+        assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    }
+    fs::write(&main, "requires\n    net.connect(\"127.0.0.1\", 8080)\nfn main() -> Int ! io\n    tcp_probe(\"127.0.0.1\", 8080)\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_tcp_probe_connects_only_to_reviewed_local_endpoint() {
+    use sal_compiler::compile::compile_restricted_file;
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted TCP execution: clang unavailable");
+        return;
+    }
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
+        Err(e) => panic!("local listener: {e}"),
+    };
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let main = dir.path().join("main.sal");
+    let descriptor = format!("net.connect(\"127.0.0.1\", {port})");
+    let policy = format!("[application]\nallow = ['{descriptor}', 'stdio.write']\n");
+    fs::write(&main, format!("requires\n    {descriptor}\n    stdio.write\nfn main() -> Int ! io\n    print(tcp_probe(\"127.0.0.1\", {port}))\n    0\n")).unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), &policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, &policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_tcp_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_tcp_probe("));
+    let binary = artifacts.binary.unwrap();
+    let output = std::process::Command::new(&binary).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"0\n");
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+    use std::io::Read;
+    assert_eq!((&stream).read(&mut [0u8; 1]).unwrap(), 0);
+    drop(stream);
+    // Keep the port allocated but do not listen would require a raw socket.
+    // Instead just close it; this check does not depend on external hosts.
+    drop(listener);
+    let output = std::process::Command::new(&binary).output().unwrap();
+    assert_eq!(output.stdout, b"-1\n");
+}
