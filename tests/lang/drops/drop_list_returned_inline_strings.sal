@@ -1,0 +1,11 @@
+# exit: 2
+# A `List.new[String]()` returned directly is built owned (`+s`), as a container owns its
+# elements (SPEC «Memoria»): the caller frees its strings (issue #23).
+fn fresh() -> List[String] ! alloc
+    List.new[String]()
+
+fn main() -> Int ! alloc
+    l = fresh()
+    l.push("a" + "b")
+    l.push("cd")
+    l.len()

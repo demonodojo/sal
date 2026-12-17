@@ -1429,3 +1429,28 @@ fn try_failure_releases_an_argument_of_the_call_it_leaves_unrun() {
     let fail = fail_path(&body);
     assert!(fail.contains("func: \"sal_free\"") && fail.contains("op: \"eq\""), "{body}");
 }
+
+// Issue #23: a `List.new[String]()` returned directly from a tail expression is built owned
+// (`+s`), as one bound to a local first; the caller frees its strings.
+#[test]
+fn returned_inline_string_list_is_built_owned() {
+    let src = "fn fresh() -> List[String] ! alloc\n    List.new[String]()\n\nfn main() -> Int ! alloc\n    for i in 0..4\n        l = fresh()\n        l.push(\"abcdef\".slice(0, 3))\n    0\n";
+    let ir = ir_of("returned_inline_string_list", src);
+    assert!(fn_ir(&ir, "fresh").contains("value: \"+s\""), "{ir}");
+    let dir = std::env::temp_dir().join(format!("sal-inline-str-list-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("inline_str_list.sal");
+    std::fs::write(&path, src).unwrap();
+    let bin = dir.join("inline_str_list_instr");
+    let build = Command::new(env!("CARGO_BIN_EXE_sal"))
+        .args(["build", "--instrument", "-o"])
+        .arg(&bin)
+        .arg(&path)
+        .output()
+        .expect("sal build");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(&bin).output().expect("run");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
+}
