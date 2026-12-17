@@ -248,3 +248,19 @@ The experimental restricted Linux x86-64 backend now admits tcp_probe(host, port
 ### Persistent native TCP sessions
 
 The restricted Linux x86-64 backend now supports tcp_open(host, port), tcp_send_byte(host, port, handle, byte), tcp_recv_byte(host, port, handle), and tcp_close(host, port, handle). Every operation requires an independently approved literal net.connect endpoint. Generated wrappers encode the canonical module identity from provenance, numeric endpoint and operation; only the integer handle and optional byte cross the restricted ABI. Functions within the same lexical module may use its sessions when they also have the endpoint scope. A private native table rejects foreign modules, different endpoints, invalid and stale IDs, and never recycles IDs. It limits live sessions to 64 per process and eight per module, with 1 MiB sent and 1 MiB received per session. Socket descriptors and pointers are never exposed. Nonblocking I/O has a single bounded 1000 ms poll; send suppresses SIGPIPE. Open returns a positive ID, successful send/close return 0, receive returns a byte 0–255, -2 for EOF, and -1 for errors, timeout or quota exhaustion. The reference ABI uses integer IDs (not yet a distinct SAL type); an ID is not a transferable capability. The native table assumes single-threaded execution, which the restricted executable gate currently enforces. Ordinary runtime session operations explicitly return -1 until verified module dispatch is available there. Tests cover IR owner/operation checks, a SAL-to-loopback exchange, and an independent C mediator harness testing cross-module/endpoint denial, stale IDs and per-module quota. DNS, listening, bulk data transfer, rate limits, explicit delegation, selfhost and mandatory enforcement remain open. All changes intentionally carry [skip ci]; no CI acceptance gate is closed.
+
+
+### Inline parent-to-child import authorization
+
+The reviewed Rust parser accepts inline import grants, after the optional alias:
+
+```sal
+requires
+    fs.read("/data/")
+    net.connect("127.0.0.1", 8080)
+
+import "files.sal" allow fs.read("/data/")
+import "network.sal" as net allow net.connect("127.0.0.1", 8080)
+```
+
+Multiple descriptors use commas on the same line, with no braces or nested allow blocks. A bare import grants no capabilities in reviewed compilation. For every resolved import edge, require child.declared ⊆ edge.allow ⊆ parent.declared, in addition to independent owner policy, the application ceiling and local/transitive operation checks. All incoming edges must pass separately; aliases do not merge grants. The full source hash in the lock covers the exact allowance text. A wider project policy cannot override a narrower parent grant. The reviewed source AST preserves the clauses and their spans; legacy AST parsing rejects them. Source audit and transformed graph loading verify grants before constructing runtime authority. Formatting of these files is temporarily refused until the formatter can retain the syntax. Existing protected projects must add explicit allowances to imports of capable modules and regenerate/review their lock; ordinary legacy projects are unaffected. Tests cover sibling isolation, parent ceilings, default-empty grants, aliases and malformed lists. Selfhost parity, structured lock reporting of edge grants, and CI validation remain outstanding. The interrupted native TCP listener implementation is not yet complete. All changes in this block use [skip ci].
