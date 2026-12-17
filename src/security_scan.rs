@@ -133,7 +133,7 @@ mod tests {
 /// This is intentionally not an allowlist of pure operations.
 pub fn unclassified_runtime_references(program: &Program) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
-    let mut note = |e: &Expr| {
+    let mut note = |e: &mut Expr| {
         if let Expr::Ident { name, .. } = e {
             if crate::infer::is_runtime_builtin(name)
                 && known_builtin_capabilities(name).is_none()
