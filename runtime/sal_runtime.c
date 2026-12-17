@@ -587,6 +587,30 @@ char *sal_getenv(const char *name) {
     return result;
 }
 
+/* Scalar projections keep the ordinary runtime ABI compatible with the
+ * restricted literal wrappers. -1 denotes absence or an invalid request. */
+static int64_t sal_env_scalar(const char *name, int64_t index, int byte) {
+    if (!name || (byte && (index < 0 || index >= 1048576))) return -1;
+    size_t n = (size_t)sal_str_len_raw(name);
+    if (!n || n > 1024 || memchr(name, '\0', n) || memchr(name, '=', n)) return -1;
+    const char *value = getenv(name);
+    if (!value) return -1;
+    size_t len = 0;
+    while (len <= 1048576 && value[len] != '\0') ++len;
+    int64_t result = -1;
+    if (len <= 1048576) {
+        if (!byte) result = (int64_t)len;
+        else if ((uint64_t)index < len) result = (unsigned char)value[index];
+    }
+#ifdef SAL_SOSO
+    free((void *)value);
+#endif
+    return result;
+}
+
+int64_t sal_env_len(const char *name) { return sal_env_scalar(name, 0, 0); }
+int64_t sal_env_byte(const char *name, int64_t index) { return sal_env_scalar(name, index, 1); }
+
 int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
         return 1;
