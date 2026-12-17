@@ -160,3 +160,8 @@ This is not a complete native sandbox: compiler/toolchain and build-directory in
 ### First restricted runtime operation: monotonic clock
 
 The Linux x86-64 experimental linker can now supply a fixed monotonic-clock operation. Only exact zero-argument `sal_now_ns` IR calls in functions whose original module has a validated `clock` declaration are admitted. The stub does not expose a generic syscall interface. The source verifier still checks import declarations and independent owner grants. Tests cover caller-authority noninheritance, invalid arguments at the IR boundary, stale policy and native execution. Filesystem, network, environment, standard I/O and other unmediated resources remain denied in restricted executable builds. Tests and independent backend review remain outstanding.
+
+
+### Scalar standard output
+
+Restricted code generation now uses a per-function authority map, derived from the validated lexical owner, instead of a clock-specific set. The exact one-argument `sal_print_i64` IR call is allowed with `stdio.write`; generic print dispatch, string output and arbitrary pointer/descriptor writes remain denied. The compiler-owned Linux x86-64 stub formats signed integers in a private bounded stack buffer and writes only to stdout (fd 1). Tests cover positive integer execution, module noninheritance and rejection of the string runtime. This is a partial implementation of stdio.write, not general I/O or a complete native sandbox. Validation is outstanding.
