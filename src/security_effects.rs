@@ -53,6 +53,53 @@ pub fn infer_security_effects(graph: &ModuleGraph) -> BTreeMap<String, FunctionE
     effects
 }
 
+/// Derive call edges from the actual inference branches. Direct resource
+/// requests still use the conservative scanner (including function values).
+/// Never interpret an unknown runtime builtin as pure.
+pub(crate) fn resolved_security_effects(graph: &ModuleGraph, target: crate::target::Target)
+    -> Result<BTreeMap<String, FunctionEffects>, Vec<crate::diag::Diagnostic>>
+{
+    use crate::security_resolution::{capture, Callee};
+    use crate::diag::{Diagnostic, ErrorCode};
+    let mut effects = BTreeMap::new();
+    for module in &graph.order {
+        for item in &module.program.items {
+            let Item::Fn(f) = item else { continue };
+            let direct = crate::security_scan::function_capabilities(f);
+            let direct_requests = crate::security_scan::function_requests(f);
+            let effect = FunctionEffects {
+                direct, total: direct, total_requests: direct_requests.clone(),
+                direct_requests, ..Default::default()
+            };
+            if effects.insert(f.name.clone(), effect).is_some() {
+                return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                    format!("duplicate security function identity: {}", f.name), f.span)]);
+            }
+        }
+    }
+    for module in &graph.order {
+        let (inferred, calls) = capture(|| crate::modules::infer_module(module, graph, target));
+        inferred?;
+        for call in calls {
+            let known_user = match &call.callee {
+                Callee::User(name) => effects.contains_key(name),
+                _ => false,
+            };
+            let effect = effects.get_mut(&call.owner).ok_or_else(|| vec![
+                Diagnostic::new(ErrorCode::EEffect, "call has no verified function owner", call.span)
+            ])?;
+            match call.callee {
+                Callee::User(name) if known_user => { effect.calls.insert(name); }
+                Callee::Builtin(name) if crate::security_intrinsics::known_builtin_capabilities(&name).is_some() => {}
+                Callee::Constructor(_) => {}
+                other => { effect.unresolved.insert(format!("{other:?}")); }
+            }
+        }
+    }
+    propagate(&mut effects);
+    Ok(effects)
+}
+
 fn propagate(effects: &mut BTreeMap<String, FunctionEffects>) {
     loop {
         let previous = effects.clone();
@@ -114,7 +161,7 @@ pub fn verify_effects(
     declarations: &BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
 ) -> Result<(), Vec<crate::diag::Diagnostic>> {
     use crate::diag::{Diagnostic, ErrorCode};
-    let effects = infer_security_effects(graph);
+    let effects = resolved_security_effects(graph, crate::target::Target::Linux)?;
     let mut errors = Vec::new();
     for (symbol, effect) in effects {
         for name in &effect.unresolved {
