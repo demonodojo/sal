@@ -227,6 +227,7 @@ struct SecurityGraphInput {
 fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut SecurityGraphInput>)
     -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
 {
+    let restricted = audit.is_some();
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut order: Vec<LoadedModule> = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -267,7 +268,7 @@ fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut Secur
     }
     prepare_graph_protocols(&mut graph, &mut provenance)?;
     resolve_graph_methods(&mut graph)?;
-    monomorphize_graph(&mut graph, &mut provenance)?;
+    monomorphize_graph(&mut graph, &mut provenance, restricted)?;
     resolve_graph_for(&mut graph)?;
     Ok((graph, provenance))
 }
@@ -317,7 +318,7 @@ fn prepare_graph_protocols(graph: &mut ModuleGraph, provenance: &mut crate::secu
 /// generics and those of other modules that it calls: it calls the copy the defining module
 /// already made, or makes its own (SPEC «Genéricos»). The originals nobody calls any more go at
 /// the end.
-fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance) -> Result<(), Vec<Diagnostic>> {
+fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance, restricted: bool) -> Result<(), Vec<Diagnostic>> {
     let mut ctx = crate::specialize::MonoCtx::default();
     for m in &graph.order {
         for item in &m.program.items {
@@ -357,15 +358,12 @@ fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_
         let lambda_origins = crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
-        })?;
+        }, restricted)?;
         for (original, generated) in ctx.security_derivations.drain(..) {
             provenance.derive_observed(&original, &generated);
         }
-        for (original, generated) in lambda_origins {
-            match original {
-                Some(original) => provenance.derive_observed(&original, &generated),
-                None => provenance.invalidate(&generated),
-            }
+        for (contributors, generated) in lambda_origins {
+            provenance.derive_composite(&contributors, &generated);
         }
         existing.extend(made);
         graph.order[i].program = prog;
