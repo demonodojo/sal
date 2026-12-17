@@ -3544,17 +3544,9 @@ fn lower_stmt(
                                     instructions.push(IrInst::Call { dest: None, func: "sal_cell_set".into(), args: vec![cell, v] });
                                     return false;
                                 }
-                                if let Some(old) = env.get(name).cloned() {
-                                    if let Some(fd) = sdef.fields.first() {
-                                        emit_owned_value_drop(
-                                            &old,
-                                            &fd.ty,
-                                            strings,
-                                            counter,
-                                            instructions,
-                                        );
-                                    }
-                                }
+                                // As in Rust, the new value is computed first, then the old
+                                // one is released (SPEC «Memoria»).
+                                let old = env.get(name).cloned();
                                 let v = lower_expr(
                                     value,
                                     instructions,
@@ -3567,6 +3559,9 @@ fn lower_stmt(
                                     host_literals,
                                     strings,
                                 );
+                                if let (Some(old), Some(fd)) = (old, sdef.fields.first()) {
+                                    emit_owned_value_drop(&old, &fd.ty, strings, counter, instructions);
+                                }
                                 cell_write_back(name, &v, instructions);
                                 env.insert(name.clone(), v);
                                 return false;

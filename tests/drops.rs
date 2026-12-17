@@ -1331,3 +1331,17 @@ fn flag_is_cleared_before_push_and_constructor_that_move() {
         assert!(body.contains("op: \"eq\"") && body.contains("func: \"sal_free\""), "{f}: {body}");
     }
 }
+
+// A local stored in a field on one path clears its flag at the value, before the store.
+#[test]
+fn flag_is_cleared_before_field_store_that_moves() {
+    let ir = ir_of(
+        "flag_at_field_store",
+        "struct R\n    ok: Int\n    msg: String\n\nfn fill(n: Int) -> Int ! alloc\n    r = R(0, \"a\".clone())\n    s = int_to_str(n)\n    if n > 2\n        r.msg = s\n    r.msg.len()\n\nfn main() -> Int ! alloc\n    fill(5)\n",
+    );
+    let body = fn_ir(&ir, "fill");
+    // The branch that stores `s` starts with the flag's `0`, before the old field is released.
+    let then = &body[body.find("then_body: [").expect("the branch") + 12..];
+    assert!(then.starts_with("ConstInt") && then[..then.find('}').unwrap()].contains("value: 0"), "{body}");
+    assert!(body.contains("op: \"eq\""), "{body}");
+}

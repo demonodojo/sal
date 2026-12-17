@@ -1796,7 +1796,12 @@ fn expr(e: &Expr, f: &mut Facts) {
             block(body, f);
             f.opaque -= 1;
         }
-        Expr::To { expr: x, .. } => arg(x, ArgMove::TakeFields, f),
+        // `to <place> x` moves `x`: its flag is cleared at the operand, like an argument.
+        Expr::To { expr: x, .. } => {
+            if !move_at_use(x, ArgMove::TakeFields, f) {
+                arg(x, ArgMove::TakeFields, f);
+            }
+        }
         Expr::TensorLit { rows, .. } => {
             for row in rows {
                 for c in row {
@@ -2242,7 +2247,9 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                     expr(target, f);
                 }
                 let bound = matches!(target, Expr::Ident { .. });
-                if !(bound && push_stmt(value, f)) {
+                // A local stored in a field clears its flag at the value itself, like an argument.
+                let stored = matches!(target, Expr::Field { .. }) && move_at_use(value, ArgMove::TakeFields, f);
+                if !stored && !(bound && push_stmt(value, f)) {
                     let mov = if bound && str_handle_local(value).is_some() { ArgMove::Read } else { ArgMove::TakeFields };
                     top(value, mov, f);
                 }

@@ -1978,12 +1978,29 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
 # move, and the local is released behind it on the other paths (`move_at_use` in src/drops.rs).
 # A struct keeps the statement's rule; a call the source does not name (`xp` 0) too.
 fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int, mov: Int) -> Int ! alloc
+    if xp == 0
+        0
+    else
+        dr_move_at(c, a, &(xp.to_str() + ":" + i.to_str() + ":"), mov)
+
+# The same for a local stored in a field (`p.f = s`, key `s:<statement id>:`) or moved by
+# `to <place> s` (key `to:`): neither is a call, so the key is the statement or the name.
+fn dr_move_at_stmt(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
+    if dr_cell(c, 13) == 0
+        0
+    elsif pre.eq("s:") == 1
+        dr_move_at(c, a, &("s:" + dr_cell(c, 13).to_str() + ":"), mov)
+    else
+        dr_move_at(c, a, pre, mov)
+
+# `xmv` gets `<pre><name>` when the move of the local `a` clears its flag at the use.
+fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
     match a
         XIdent(name) =>
             born = nm_get(&c.born, &name)
             deeper = born > 0 && born - 1 < dr_cell(c, 3)
             published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
-            if xp == 0 || nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
+            if nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
                 0
             elsif dr_struct_named(c, &name).len() > 0 || nm_get(&c.cst, &name) != 0 && str_from_int(nm_get(&c.cst, &name)).len() > 0
                 0
@@ -1997,7 +2014,7 @@ fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int, mov: Int) -> Int ! allo
                 if mov == 3 && nm_get(&c.taken, &name) == 0
                     nm_put(&mut c.box_shell, &name, 1)
                 nm_put(&mut c.soft, &name, 1)
-                nm_put(&mut c.xmv, &(xp.to_str() + ":" + i.to_str() + ":" + name), 1)
+                nm_put(&mut c.xmv, &(pre.dup() + name), 1)
                 1
         _ => 0
 
@@ -2269,7 +2286,11 @@ fn dr_expr(c: &mut DC, e: &Expr) -> Int ! alloc
         XBin(op, l, r) => dr_binary(c, &op, &l, &r)
         XUnary(op, inner) => dr_arg(c, &inner, 1)
         XOn(place, body, kern, idx) => dr_on(c, &body)
-        XTo(place, inner) => dr_arg(c, &inner, 3)
+        XTo(place, inner) =>
+            if dr_move_at_stmt(c, &inner, &"to:", 3) == 0
+                dr_arg(c, &inner, 3)
+            else
+                0
         XField(base, field) => dr_arg(c, &base, 1)
         XMatch(scrut, arms) => dr_match(c, &scrut, &arms)
         XBlock(body) => dr_on(c, &body)
@@ -2803,7 +2824,11 @@ fn dr_stmt_go(c: &mut DC, st: &TStmt) -> Int ! alloc
         dr_arg(c, &st.expr, 3)
     elsif st.kind == 3
         _a = dr_expr(c, &st.target)
-        dr_top(c, &st.expr, 3)
+        # A local stored in a field clears its flag at the value, like an argument.
+        if dr_move_at_stmt(c, &st.expr, &"s:", 3) == 0
+            dr_top(c, &st.expr, 3)
+        else
+            0
     else
         dr_stmt_expr(c, &st.expr)
 
@@ -5556,7 +5581,7 @@ fn elaborate_drops(f: &mut TFn, denv: Int) -> TBlock ! alloc
     if c.xmv.names.len() > 0
         declared = nm_new()
         dr_flags_declared(&res, &mut declared)
-        dr_clear_at_moves_block(&res, &c.xmv, &declared)
+        dr_clear_at_moves_block(&mut res, &c.xmv, &declared)
     _pp = dr_pin_params(&c.ps)
     _pc = dr_pin_list(&claimed.stmts)
     _pe = dr_pin_expr(&claimed.tail)
@@ -5599,11 +5624,18 @@ fn dr_flags_declared_expr(e: &Expr, out: &mut NM) -> Int ! alloc
 
 # Clears the flag of a local at each argument `xmv` keyed: `s` becomes `{ __live_s = 0; s }`
 # (`clear_at_moves` in src/drops.rs).
-fn dr_clear_at_moves_block(b: &TBlock, xmv: &NM, declared: &NM) -> Int ! alloc
+fn dr_clear_at_moves_block(b: &mut TBlock, xmv: &NM, declared: &NM) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
-        dr_clear_at_moves(&st.expr, xmv, declared)
+        name = dx_ident(&st.expr)
+        key = "s:" + st.id.to_str() + ":" + name
+        if st.kind == 3 && name.len() > 0 && nm_get(xmv, &key) != 0 && nm_get(declared, &("__live_" + name)) != 0
+            stmts = List.new[TStmt]()
+            stmts.push(dr_flag_clear(&name))
+            b.stmts.get_mut(i).expr = XBlock(TBlock(stmts, XIdent(name.dup()), 0))
+        else
+            _c = dr_clear_at_moves(&st.expr, xmv, declared)
         dr_clear_at_moves(&st.target, xmv, declared)
         i = i + 1
     dr_clear_at_moves(&b.tail, xmv, declared)
@@ -5615,31 +5647,38 @@ fn dr_clear_at_moves(e: &Expr, xmv: &NM, declared: &NM) -> Int ! alloc
             dr_clear_at_moves(&l, xmv, declared)
             dr_clear_at_moves(&r, xmv, declared)
         XUnary(op, x) => dr_clear_at_moves(&x, xmv, declared)
-        XTo(place, x) => dr_clear_at_moves(&x, xmv, declared)
+        XTo(place, x) =>
+            name = dx_ident(&x)
+            if name.len() > 0 && nm_get(xmv, &("to:" + name)) != 0 && nm_get(declared, &("__live_" + name)) != 0
+                stmts = List.new[TStmt]()
+                stmts.push(dr_flag_clear(&name))
+                enum_set(e, 1, XBlock(TBlock(stmts, XIdent(name.dup()), 0)))
+            else
+                dr_clear_at_moves(&x, xmv, declared)
         XField(x, f) => dr_clear_at_moves(&x, xmv, declared)
         XTry(x) => dr_clear_at_moves(&x, xmv, declared)
-        XBlock(b) => dr_clear_at_moves_block(&b, xmv, declared)
-        XOn(place, b, kern, idx) => dr_clear_at_moves_block(&b, xmv, declared)
+        XBlock(b) => dr_clear_at_moves_block(&mut b, xmv, declared)
+        XOn(place, b, kern, idx) => dr_clear_at_moves_block(&mut b, xmv, declared)
         XWhile(cond, b) =>
             dr_clear_at_moves(&cond, xmv, declared)
-            dr_clear_at_moves_block(&b, xmv, declared)
+            dr_clear_at_moves_block(&mut b, xmv, declared)
         XIf(cond, then_b, else_b, has_else, elsifs) =>
             dr_clear_at_moves(&cond, xmv, declared)
-            dr_clear_at_moves_block(&then_b, xmv, declared)
+            dr_clear_at_moves_block(&mut then_b, xmv, declared)
             i = 0
             while i < elsifs.len()
-                el = elsifs.get(i)
+                el = elsifs.get_mut(i)
                 dr_clear_at_moves(&el.cond, xmv, declared)
-                dr_clear_at_moves_block(&el.body, xmv, declared)
+                dr_clear_at_moves_block(&mut el.body, xmv, declared)
                 i = i + 1
-            dr_clear_at_moves_block(&else_b, xmv, declared)
+            dr_clear_at_moves_block(&mut else_b, xmv, declared)
         XMatch(scrut, arms) =>
             dr_clear_at_moves(&scrut, xmv, declared)
             i = 0
             while i < arms.len()
-                a = arms.get(i)
+                a = arms.get_mut(i)
                 if a.has_suite == 1
-                    dr_clear_at_moves_block(&a.suite, xmv, declared)
+                    dr_clear_at_moves_block(&mut a.suite, xmv, declared)
                 else
                     dr_clear_at_moves(&a.body, xmv, declared)
                 i = i + 1
