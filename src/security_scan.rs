@@ -22,7 +22,7 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
         "read_file" | "file_len" => (Capability::FsRead, 1),
         "file_byte" => (Capability::FsRead, 2),
         "path_readable" | "realpath" => (Capability::FsMetadata, 1),
-        "write_file" => (Capability::FsWrite, 2),
+        "write_file" | "file_create" => (Capability::FsWrite, 2),
         "getenv" | "env_len" => (Capability::EnvRead, 1),
         "env_byte" => (Capability::EnvRead, 2),
         _ => return None,
