@@ -723,6 +723,22 @@ int64_t sal_tcp_probe(const char *host, int64_t port) {
 #endif
 }
 
+/* Persistent session operations currently require restricted native
+ * dispatch: ordinary compilation has no verified lexical module identity.
+ * Keep the ABI linkable but fail closed rather than create raw handles. */
+int64_t sal_tcp_open(const char *host, int64_t port) {
+    (void)host; (void)port; return -1;
+}
+int64_t sal_tcp_send_byte(const char *host, int64_t port, int64_t handle, int64_t value) {
+    (void)host; (void)port; (void)handle; (void)value; return -1;
+}
+int64_t sal_tcp_recv_byte(const char *host, int64_t port, int64_t handle) {
+    (void)host; (void)port; (void)handle; return -1;
+}
+int64_t sal_tcp_close(const char *host, int64_t port, int64_t handle) {
+    (void)host; (void)port; (void)handle; return -1;
+}
+
 int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
         return 1;
