@@ -43,3 +43,41 @@ pub fn verify_executable_boundary(graph: &crate::modules::ModuleGraph)
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
+
+/// Reject project-controlled native build hooks even when the SAL graph never
+/// refers to them. Never invoke cargo to find out what a dependency would do.
+pub(crate) fn verify_native_manifest(root: &std::path::Path) -> Result<(), Vec<crate::diag::Diagnostic>> {
+    use crate::diag::{Diagnostic, ErrorCode};
+    let path = root.join("Sal.toml");
+    let fail = |message: String| vec![Diagnostic::new(ErrorCode::EEffect, message, Default::default())];
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(format!("{}: {e}", path.display()))),
+    };
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    if let Some(native) = value.get("rust") {
+        if !native.as_table().is_some_and(|table| table.is_empty()) {
+            return Err(fail("restricted compilation rejects project Rust build hooks".into()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+    #[test]
+    fn refuses_native_build_hooks_without_running_cargo() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(verify_native_manifest(dir.path()).is_ok());
+        let manifest = dir.path().join("Sal.toml");
+        std::fs::write(&manifest, "[rust.evil]\npath = \"evil\"\n").unwrap();
+        assert!(verify_native_manifest(dir.path()).is_err());
+        std::fs::write(&manifest, "[rust]\n").unwrap();
+        assert!(verify_native_manifest(dir.path()).is_ok());
+        std::fs::write(&manifest, "[rust\n").unwrap();
+        assert!(verify_native_manifest(dir.path()).is_err());
+    }
+}
