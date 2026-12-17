@@ -505,13 +505,21 @@ fn local_moved_in_one_branch_is_freed_behind_a_flag() {
     assert!(ir.contains("op: \"eq\""), "{ir}");
 }
 
+// A local moved inside a loop declared after it (and left by `return`, as Rust accepts it: the
+// loop may not run) is moved on some paths only: its flag is cleared at the move and both exits,
+// the `return` in the loop and the end of the fn, release it behind the flag (SPEC «Memoria»).
+// Moving it again on the next iteration would be `E_MOVED` (`err_moved_in_loop.sal`).
 #[test]
-fn local_moved_in_a_loop_it_was_declared_outside_stays_unfreed() {
+fn local_moved_in_a_loop_it_was_declared_outside_is_freed_behind_a_flag() {
     let ir = ir_of(
         "flag_loop",
-        "fn main() -> Int ! alloc\n    s = int_to_str(7)\n    xs = list_new[String]()\n    i = 0\n    while i < 1\n        _a = list_push(xs, s)\n        i = i + 1\n    _f = list_free(xs)\n    0\n",
+        "fn main() -> Int ! alloc\n    s = int_to_str(7)\n    xs = List.new[String]()\n    i = 0\n    while i < 1\n        xs.push(s)\n        return xs.len()\n    xs.len()\n",
     );
-    assert_eq!(frees(&ir), 0, "{ir}");
+    assert_eq!(frees(&ir), 2, "{ir}");
+    assert_eq!(ir.matches("op: \"eq\"").count(), 2, "{ir}");
+    let push = ir.find("func: \"sal_list_push\"").expect("the move");
+    let call = ir[..push].rfind("Call {").expect("the call");
+    assert!(ir[..call].trim_end().ends_with("value: 0 },"), "{ir}");
 }
 
 #[test]
