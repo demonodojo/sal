@@ -25,6 +25,7 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
         "write_file" | "file_create" => (Capability::FsWrite, 2),
         "getenv" | "env_len" => (Capability::EnvRead, 1),
         "env_byte" => (Capability::EnvRead, 2),
+        "tcp_probe" => (Capability::NetConnect, 2),
         _ => return None,
     };
     if args.len() != arity { return None; }
@@ -32,6 +33,10 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
     if !parts.is_empty() { return None; }
     match cap {
         Capability::EnvRead => ScopedCapability::environment(cap, value).ok(),
+        Capability::NetConnect => {
+            let Expr::Int { value: port, .. } = &args[1] else { return None };
+            ScopedCapability::endpoint(cap, value, u16::try_from(*port).ok()?).ok()
+        },
         _ => ScopedCapability::path(cap, value).ok(),
     }
 }
