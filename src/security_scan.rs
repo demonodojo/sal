@@ -19,7 +19,8 @@ fn literal_request(func: &Expr, args: &[Expr]) -> Option<ScopedCapability> {
 
 fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability> {
     let (cap, arity) = match name {
-        "read_file" => (Capability::FsRead, 1),
+        "read_file" | "file_len" => (Capability::FsRead, 1),
+        "file_byte" => (Capability::FsRead, 2),
         "path_readable" | "realpath" => (Capability::FsMetadata, 1),
         "write_file" => (Capability::FsWrite, 2),
         "getenv" | "env_len" => (Capability::EnvRead, 1),
