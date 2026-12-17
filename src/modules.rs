@@ -485,12 +485,21 @@ fn load_module_recursive(
     if visited.contains(&key) {
         return Ok(());
     }
-    if audit.is_none() {
-        let protected = crate::security_policy::discover_project(project_root, Some(path))
-            .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, cycle_span.unwrap_or_default())])?;
-        if protected.is_some() {
+    let protected = crate::security_policy::discover_project(project_root, Some(path))
+        .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, cycle_span.unwrap_or_default())])?;
+    if let Some(protected) = protected {
+        if audit.is_none() {
             return Err(vec![Diagnostic::new(ErrorCode::EEffect,
                 format!("{}: protected module cannot be loaded by unreviewed compilation", path.display()),
+                cycle_span.unwrap_or_default())]);
+        }
+        // A reviewed graph must not silently replace another project's policy.
+        // Independent protected projects need an explicit composition model.
+        let root = fs::canonicalize(project_root).map_err(|e| vec![Diagnostic::new(
+            ErrorCode::EEffect, e.to_string(), cycle_span.unwrap_or_default())])?;
+        if root != protected {
+            return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: protected module belongs to another security project", path.display()),
                 cycle_span.unwrap_or_default())]);
         }
     }
