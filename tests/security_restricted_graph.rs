@@ -662,3 +662,75 @@ fn restricted_tcp_probe_connects_only_to_reviewed_local_endpoint() {
     let output = std::process::Command::new(&binary).output().unwrap();
     assert_eq!(output.stdout, b"-1\n");
 }
+
+#[test]
+fn tcp_session_calls_require_literal_endpoint_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['net.connect(\"127.0.0.1\", 8080)']\n";
+    for expression in [
+        "tcp_open(\"127.0.0.1\", 8081)",
+        "tcp_send_byte(\"127.0.0.2\", 8080, 1, 42)",
+        "tcp_recv_byte(\"localhost\", 8080, 1)",
+        "tcp_close(\"127.0.0.1\", 8081, 1)",
+    ] {
+        fs::write(&main, format!("requires\n    net.connect(\"127.0.0.1\", 8080)\nfn main() -> Int ! io\n    {expression}\n")).unwrap();
+        assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_tcp_sessions_exchange_bytes_and_invalidate_closed_handles() {
+    use sal_compiler::compile::compile_restricted_file;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted TCP session execution: clang unavailable");
+        return;
+    }
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
+        Err(e) => panic!("local listener: {e}"),
+    };
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let main = dir.path().join("main.sal");
+    let descriptor = format!("net.connect(\"127.0.0.1\", {port})");
+    let policy = format!("[application]\nallow = ['{descriptor}', 'stdio.write']\n");
+    fs::write(&main, format!("requires\n    {descriptor}\n    stdio.write\nfn main() -> Int ! io\n    let h: Int = tcp_open(\"127.0.0.1\", {port})\n    print(tcp_send_byte(\"127.0.0.1\", {port}, h, 256))\n    print(tcp_send_byte(\"127.0.0.1\", {port}, h, 42))\n    print(tcp_recv_byte(\"127.0.0.1\", {port}, h))\n    print(tcp_recv_byte(\"127.0.0.1\", {port}, h))\n    print(tcp_close(\"127.0.0.1\", {port}, h))\n    print(tcp_close(\"127.0.0.1\", {port}, h))\n    print(tcp_send_byte(\"127.0.0.1\", {port}, h, 43))\n    0\n")).unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), &policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, &policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_session_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_tcp_open("));
+    let binary = artifacts.binary.unwrap();
+    let peer = std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+                    && start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [42]);
+        stream.write_all(&[255]).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(stream.read(&mut byte).unwrap(), 0);
+    });
+    let output = std::process::Command::new(&binary).output().unwrap();
+    peer.join().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"-1\n0\n255\n-2\n0\n-1\n-1\n");
+}
