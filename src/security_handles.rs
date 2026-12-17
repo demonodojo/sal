@@ -9,13 +9,20 @@ use std::io;
 pub struct SnapshotHandle(u64);
 
 impl SnapshotHandle {
-    pub fn from_word(word: u64) -> Self { Self(word) }
-    pub fn word(self) -> u64 { self.0 }
+    // Wire conversion is restricted to the trusted ABI, not ordinary clients.
+    pub(crate) fn from_word(word: u64) -> Self { Self(word) }
+    pub(crate) fn word(self) -> u64 { self.0 }
 }
 
 struct Entry {
     owner: String,
     data: ResourceBytes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Usage {
+    bytes: usize,
+    handles: usize,
 }
 
 pub struct SnapshotTable {
@@ -24,30 +31,53 @@ pub struct SnapshotTable {
     bytes: usize,
     max_bytes: usize,
     max_handles: usize,
+    owner_usage: BTreeMap<String, Usage>,
+    owner_max_bytes: usize,
+    owner_max_handles: usize,
 }
 
 impl Default for SnapshotTable {
-    fn default() -> Self { Self::new(16 * 1024 * 1024, 1024) }
+    fn default() -> Self { Self::with_owner_limits(16 * 1024 * 1024, 1024, 4 * 1024 * 1024, 256) }
 }
 
 impl SnapshotTable {
     pub fn new(max_bytes: usize, max_handles: usize) -> Self {
-        Self { entries: BTreeMap::new(), next: 1, bytes: 0, max_bytes, max_handles }
+        Self::with_owner_limits(max_bytes, max_handles, max_bytes, max_handles)
+    }
+
+    pub fn with_owner_limits(max_bytes: usize, max_handles: usize,
+        owner_max_bytes: usize, owner_max_handles: usize) -> Self {
+        Self { entries: BTreeMap::new(), next: 1, bytes: 0, max_bytes, max_handles,
+            owner_usage: BTreeMap::new(), owner_max_bytes: owner_max_bytes.min(max_bytes),
+            owner_max_handles: owner_max_handles.min(max_handles) }
+    }
+
+    fn check_capacity(&self, owner: &str, len: usize) -> io::Result<(usize, Usage)> {
+        if owner.is_empty() { return Err(denied()); }
+        let bytes = self.bytes.checked_add(len).ok_or_else(quota)?;
+        let previous = self.owner_usage.get(owner).copied().unwrap_or_default();
+        let usage = Usage {
+            bytes: previous.bytes.checked_add(len).ok_or_else(quota)?,
+            handles: previous.handles.checked_add(1).ok_or_else(quota)?,
+        };
+        if bytes > self.max_bytes || self.entries.len() >= self.max_handles
+            || usage.bytes > self.owner_max_bytes || usage.handles > self.owner_max_handles
+            || self.next == u64::MAX {
+            return Err(quota());
+        }
+        Ok((bytes, usage))
     }
 
     /// Insert only a snapshot already authorized by the resource mediator.
     /// No slot reuse, including after release: stale words never revive.
     pub(crate) fn insert(&mut self, owner: &str, data: ResourceBytes) -> io::Result<SnapshotHandle> {
-        if owner.is_empty() { return Err(denied()); }
-        let bytes = self.bytes.checked_add(data.len()).ok_or_else(quota)?;
-        if bytes > self.max_bytes || self.entries.len() >= self.max_handles {
-            return Err(quota());
-        }
+        let (bytes, usage) = self.check_capacity(owner, data.len())?;
         let id = SnapshotHandle(self.next);
         let next = self.next.checked_add(1).ok_or_else(quota)?;
         self.entries.insert(id, Entry { owner: owner.to_owned(), data });
         self.next = next;
         self.bytes = bytes;
+        self.owner_usage.insert(owner.to_owned(), usage);
         Ok(id)
     }
 
@@ -67,6 +97,10 @@ impl SnapshotTable {
         self.lookup(owner, handle)?;
         let entry = self.entries.remove(&handle).ok_or_else(denied)?;
         self.bytes -= entry.data.len();
+        let usage = self.owner_usage.get_mut(owner).expect("live handle has owner accounting");
+        usage.bytes -= entry.data.len();
+        usage.handles -= 1;
+        if usage.handles == 0 { self.owner_usage.remove(owner); }
         Ok(())
     }
 
@@ -103,6 +137,7 @@ impl<'a> SnapshotBroker<'a> {
     pub(crate) fn read_file(&mut self, symbol: &str, path: &str) -> io::Result<SnapshotHandle> {
         let owner = self.owner(symbol)?;
         let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
+        self.table.check_capacity(&owner, 0)?;
         let data = guard.read_snapshot(path)?;
         self.table.insert(&owner, data)
     }
@@ -111,6 +146,7 @@ impl<'a> SnapshotBroker<'a> {
     pub(crate) fn read_env(&mut self, symbol: &str, name: &str) -> io::Result<Option<SnapshotHandle>> {
         let owner = self.owner(symbol)?;
         let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
+        self.table.check_capacity(&owner, 0)?;
         guard.env_snapshot(name)?.map(|data| self.table.insert(&owner, data)).transpose()
     }
 
@@ -230,6 +266,34 @@ mod tests {
         assert!(table.insert("app", ResourceBytes::new(vec![]).unwrap()).is_err());
         table.release("app", a).unwrap();
         assert!(table.duplicate("app", b).is_ok());
+    }
+
+    #[test]
+    fn owner_quota_cannot_be_bypassed_by_clones_or_zero_length_values() {
+        let mut table = SnapshotTable::with_owner_limits(12, 4, 3, 2);
+        let a = table.insert("app", data()).unwrap();
+        assert!(table.duplicate("app", a).is_err());
+        let empty = table.insert("app", ResourceBytes::new(vec![]).unwrap()).unwrap();
+        assert!(table.insert("app", ResourceBytes::new(vec![]).unwrap()).is_err());
+        let b = table.insert("lib", data()).unwrap();
+        assert_eq!(table.bytes, 6);
+        assert!(table.release("lib", a).is_err());
+        assert_eq!(table.owner_usage["app"], Usage { bytes: 3, handles: 2 });
+        table.release("app", a).unwrap();
+        table.release("app", empty).unwrap();
+        assert!(!table.owner_usage.contains_key("app"));
+        assert!(table.insert("app", data()).is_ok());
+        assert_eq!(table.len("lib", b).unwrap(), 3);
+    }
+
+    #[test]
+    fn global_quota_applies_even_when_each_owner_is_under_limit() {
+        let mut table = SnapshotTable::with_owner_limits(6, 3, 6, 3);
+        table.insert("a", data()).unwrap();
+        table.insert("b", data()).unwrap();
+        assert!(table.insert("c", data()).is_err());
+        assert!(!table.owner_usage.contains_key("c"));
+        assert_eq!(table.bytes, 6);
     }
 
     #[test]
