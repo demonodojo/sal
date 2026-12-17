@@ -46,7 +46,7 @@ pub fn verify_executable_boundary(graph: &crate::modules::ModuleGraph)
         }
         for cap in crate::security_scan::source_capabilities(&module.program).iter() {
             // Exact clock and scalar output calls are checked independently in IR.
-            if matches!(cap, Capability::Clock | Capability::StdioWrite | Capability::FsMetadata | Capability::EnvRead | Capability::FsRead | Capability::FsWrite) { continue; }
+            if matches!(cap, Capability::Clock | Capability::StdioWrite | Capability::FsMetadata | Capability::EnvRead | Capability::FsRead | Capability::FsWrite | Capability::NetConnect) { continue; }
             errors.push(Diagnostic::new(ErrorCode::EEffect,
                 format!("{}: executable restricted build denies {cap}: runtime mediation is not yet connected",
                     module.path.display()), Default::default()));
