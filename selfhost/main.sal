@@ -56,7 +56,12 @@ fn run_model_package_tests() -> Int ! io, alloc
                 built = exec_capture(boot, "build selfhost/models.sal")
                 blen = built.len()
                 lastc = built.char(blen - 1)
-                binp = select_str(lastc == 10, str_slice(built, 0, blen - 1), built)
+                # `select_str` would release `built`, which its owner releases again at the end
+                # of the scope (SPEC «Frontera de asas»): each branch gives its own String.
+                binp = if lastc == 10
+                    built.slice(0, blen - 1)
+                else
+                    built.clone()
                 out = exec_capture(binp, "")
                 if out.contains("argmax=3") == 0
                     _e = eprint_str("Err(model package missing argmax=3)\n")
