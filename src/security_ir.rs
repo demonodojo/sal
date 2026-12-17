@@ -373,6 +373,32 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 mod tests {
     use super::*;
     #[test]
+    fn file_projection_does_not_inherit_metadata_or_environment_authority() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_file("reader", "/data/a".into());
+        authority.grant_metadata("metadata", "/data/a".into());
+        authority.grant_environment("environment", "/data/a".into());
+        let make = || vec![
+            IrInst::ConstString { dest: "t1".into(), value: "/data/a".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 0 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_file_byte".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2)]);
+        for owner in ["metadata", "environment", "other"] {
+            let mut body = make();
+            lower_environment_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make());
+        }
+        let mut body = make();
+        lower_environment_block("reader", &mut body, &authority, &counts);
+        let symbol = file_symbol(true, "/data/a");
+        assert_eq!(body.len(), 2);
+        assert!(authority.allows_file_wrapper("reader", &symbol, Some(1)));
+        assert!(!authority.allows_file_wrapper("reader", &symbol, Some(0)));
+        assert!(!authority.allows_file_wrapper("metadata", &symbol, Some(1)));
+        assert!(!authority.allows_file_wrapper("reader", &file_symbol(true, "/data/b"), Some(1)));
+    }
+    #[test]
     fn environment_wrapper_is_bound_to_owner_name_and_arity() {
         let mut authority = RuntimeAuthority::default();
         authority.grant_environment("main", "TOKEN".into());
