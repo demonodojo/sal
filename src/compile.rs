@@ -764,7 +764,7 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions)
         "xor %ebp,%ebp\nandq $-16,%rsp\nxor %edi,%edi\nxor %esi,%esi\n",
         "call main\nmov %rax,%rdi\nmov $60,%eax\nsyscall\nud2\n",
         ".globl sal_runtime_init\n.type sal_runtime_init,@function\nsal_runtime_init:\nret\n",
-        ".section .note.GNU-stack,\\"\\",@progbits\n"
+        ".section .note.GNU-stack,\"\",@progbits\n"
     );
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     let mut link = Command::new(&opts.toolchain.cc);
