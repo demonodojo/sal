@@ -279,7 +279,16 @@ fn specialize_lambdas_inner(
     restricted: bool,
 ) -> DiagResult<Vec<(Vec<String>, String)>> {
     let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
-    let Ok(inferred) = infer_program_with_env(prog, &env) else { return Ok(Vec::new()) };
+    let (inferred, resolved_calls) = if restricted {
+        crate::security_resolution::capture(|| infer_program_with_env(prog, &env))
+    } else {
+        (infer_program_with_env(prog, &env), Vec::new())
+    };
+    let inferred = match inferred {
+        Ok(inferred) => inferred,
+        Err(errors) if restricted => return Err(errors),
+        Err(_) => return Ok(Vec::new()),
+    };
     let entries: HashMap<String, Vec<crate::typed::ExprTypeEntry>> = inferred
         .expr_types_by_fn
         .into_iter()
@@ -306,6 +315,15 @@ fn specialize_lambdas_inner(
                 let Expr::Call { func, args, span, .. } = e else { return };
                 let Expr::Ident { name, .. } = func.as_ref() else { return };
                 let Some(def) = defs.get(name) else { return };
+                if restricted {
+                    let mut observations = resolved_calls.iter().filter(|c| c.owner == f.name && c.span == *span);
+                    if !observations.next().is_some_and(|c|
+                        matches!(&c.callee, crate::security_resolution::Callee::User(target) if target == name))
+                        || observations.any(|c| !matches!(&c.callee,
+                            crate::security_resolution::Callee::User(target) if target == name)) {
+                        return;
+                    }
+                }
                 for (i, (arg, param)) in args.iter().zip(&def.params).enumerate() {
                     let callback = match arg {
                         Expr::Lambda { .. } => Some(arg.clone()),
@@ -349,6 +367,14 @@ fn specialize_lambdas_inner(
     let mut provenance = Vec::new();
     let mut rewrites = Vec::new();
     for (caller, at, callee, callback_i, lambda) in calls {
+        if restricted {
+            if let Some(def) = defs.get(&callee) {
+                if def.params.iter().filter(|p| matches!(p.ty, Type::Fn { .. })).count() != 1 {
+                    return Err(vec![crate::diag::Diagnostic::new(crate::diag::ErrorCode::EEffect,
+                        "restricted specialization requires exactly one callback parameter", at)]);
+                }
+            }
+        }
         let Some(def) = defs.get(&callee) else { continue };
         let Some(Type::Fn { params: lambda_params, ret: lambda_ret, effects: declared_fx, .. }) =
             def.params.get(callback_i).map(|p| &p.ty) else { continue };
