@@ -150,6 +150,67 @@ fn lower_metadata_block(owner: &str, body: &mut Vec<IrInst>, authority: &Runtime
     }
 }
 
+/// Verify the call boundary once more on emitted LLVM. This is a conservative
+/// check of compiler-generated textual LLVM, not a general LLVM parser or
+/// a machine-code sandbox. Declarations alone do not grant call authority.
+pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
+    authority: &RuntimeAuthority) -> Result<(), Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut owner: Option<String> = None;
+    for line in llvm.lines().map(str::trim) {
+        if line.starts_with("define ") {
+            let name = line.split_once('@').and_then(|(_, tail)| tail.split_once('(')).map(|(n, _)| n);
+            owner = name.map(|n| n.strip_prefix("sal_u_").unwrap_or(n).to_owned());
+            if !owner.as_deref().is_some_and(|n| source_functions.contains(n) || n == "main") {
+                errors.push(denied("LLVM", "unrecognized function definition"));
+            }
+            continue;
+        }
+        if line == "}" { owner = None; continue; }
+        let Some(symbol) = owner.as_deref() else { continue };
+        let instruction = line.split_once(" = ").map(|(_, v)| v).unwrap_or(line);
+        let mut words = instruction.split_whitespace();
+        let first = words.next().unwrap_or("");
+        let opcode = if matches!(first, "tail" | "musttail" | "notail") {
+            words.next().unwrap_or("")
+        } else { first };
+        if matches!(opcode, "invoke" | "callbr" | "indirectbr") {
+            errors.push(denied(symbol, "indirect native control flow"));
+            continue;
+        }
+        if opcode != "call" { continue; }
+        let target = instruction.split_once('@').and_then(|(_, rest)| rest.split_once('('))
+            .map(|(n, _)| n);
+        let Some(target) = target else {
+            errors.push(denied(symbol, "indirect or unrecognized LLVM call"));
+            continue;
+        };
+        let allowed = match target {
+            "sal_runtime_init" => symbol == "main",
+            "sal_now_ns" => authority.allows(symbol, Capability::Clock),
+            "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_meta_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                authority.metadata.get(symbol).is_some_and(|paths|
+                    paths.iter().any(|path| metadata_symbol(path) == name))
+            }
+            name if name.starts_with("sal_u_scs_out_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                authority.allows(symbol, Capability::StdioWrite)
+                    && authority.output_literals.get(symbol).is_some_and(|items|
+                        items.iter().any(|(stderr, value)| output_symbol(*stderr, value) == name))
+            }
+            name if name.starts_with("sal_u_") => {
+                let name = name.strip_prefix("sal_u_").unwrap();
+                source_functions.contains(name) && !reserved_symbol(name)
+            }
+            _ => false,
+        };
+        if !allowed { errors.push(denied(symbol, &format!("LLVM call to {target}"))); }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 fn reserved_symbol(name: &str) -> bool {
     name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
@@ -206,6 +267,20 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn llvm_gate_checks_owner_after_emission() {
+        let known = BTreeSet::from(["main", "library"]);
+        let mut authority = RuntimeAuthority::default();
+        authority.grant("main", Capability::Clock);
+        let good = "define i64 @main() {\n %t = call i64 @sal_now_ns()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(good, &known, &authority).is_ok());
+        let bad = "define i64 @sal_u_library() {\n %t = tail call i64 @sal_now_ns()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(bad, &known, &authority).is_err());
+        let indirect = "define i64 @main() {\n %t = call i64 %ptr()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(indirect, &known, &authority).is_err());
+        let native = "define i64 @main() {\n %t = call i64 @sal_read_file()\n ret i64 %t\n}\n";
+        assert!(verify_llvm_calls(native, &known, &authority).is_err());
+    }
     #[test]
     fn literal_output_is_bound_to_owner_stream_and_exact_bytes() {
         let mut authority = RuntimeAuthority::default();
