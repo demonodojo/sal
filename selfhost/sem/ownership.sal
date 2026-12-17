@@ -1,6 +1,6 @@
-# Moves, the half of `check_borrows` that is `check_moves` in src/ownership.rs: a unique
-# value (String, tensor, struct) moves when it is bound, returned, passed to a
-# move fn or sent with `to`; using it afterwards is E_MOVED. It reads the typed AST
+# The first half of `check_borrows`, `check_moves` in src/ownership.rs: the parameter modes
+# (from the types), which builtin and call arguments move, and the `@arena` parameters. A use of
+# a moved value (E_MOVED) is the borrow checker's (`move_flow.sal`). It reads the typed AST
 # (`tast.sal`) and types names with the typed environment (`ttypes.sal`).
 import "../pkg/result.sal"
 import "../ast/tast.sal"
@@ -9,39 +9,19 @@ import "../ast/ttypes.sal"
 import "../ast/thash.sal"
 import "../ast/tygeneric.sal"
 
-# `moved` is the set of moved names and `name.field` keys; `err` is empty or holds the first
-# message; `params` are the names of the function's parameters, `taken` those moved out of and
-# `used` those read (for the parameter modes); `table` maps a fn name to "m" + one digit per
-# parameter mode and `ctors` holds the struct and enum-variant constructor names, whose
-# arguments move into the value; `enums` gives the payload types a `match` binds.
+# What the parameter modes read: the typed environment (its structs say what is `Copy`) and the
+# struct and enum-variant constructor names, whose arguments move into the value.
 struct OC
-    moved: List[String]
-    err: List[String]
     env: TEnv
-    params: List[String]
-    taken: List[String]
-    used: List[String]
-    table: HT
     ctors: List[String]
-    enums: List[TEnum]
 
-fn oc_new(tp: &TProgram, table: HT) -> OC ! alloc
-    ctors = own_ctor_names(tp)
-    OC(List.new[String](), List.new[String](), tenv_new(tp), List.new[String](), List.new[String](), List.new[String](), table, ctors, tp.enums.clone())
+fn oc_new(tp: &TProgram) -> OC ! alloc
+    OC(tenv_new(tp), own_ctor_names(tp))
 
 # `drop.OC` releases direct lists and nested `TEnv` fields. Manual `tenv_free` here
 # would double-free with that glue; keep this a no-op.
 fn oc_free(c: &OC) -> Int ! alloc
     0
-
-# Clears what a fn leaves behind, so the context serves the next one.
-fn oc_reset(c: &mut OC) -> Int ! alloc
-    _a = own_clear(&mut c.moved)
-    _b = own_clear(&mut c.err)
-    _c = own_clear(&mut c.params)
-    _d = own_clear(&mut c.taken)
-    _e = own_clear(&mut c.used)
-    tenv_truncate(&mut c.env, 0)
 
 # The struct and enum-variant constructors of `tp` (a `frame`'s does not move its columns).
 fn own_ctor_names(tp: &TProgram) -> List[String] ! alloc
@@ -80,55 +60,6 @@ fn own_ctor_variants(out: &mut List[String], vs: &List[TVariant], i: Int, n: Int
             _a = list_push(out, strdup(v.name))
             own_ctor_variants(out, vs, i + 1, n)
 
-# Adds `name` to `set` when it is a parameter and is not there yet.
-fn own_note_param(c: &OC, set: &mut List[String], name: &String) -> Int ! alloc
-    if own_has(&c.params, name, 0, list_len(&c.params)) == 1
-        if own_has(set, name, 0, list_len(set)) == 0
-            _a = list_push(set, strdup(name))
-            0
-        else
-            0
-    else
-        0
-
-fn oc_fail(c: &mut OC, msg: &String) -> Int ! alloc
-    if list_len(&c.err) == 0
-        _a = list_push(&mut c.err, strdup(msg))
-        0
-    else
-        0
-
-fn oc_failed(c: &OC) -> Int ! alloc
-    if list_len(&c.err) == 0
-        0
-    else
-        1
-
-# ---- name sets ----
-fn own_copy(src: &List[String]) -> List[String] ! alloc
-    out = list_new[String]()
-    _a = own_append(&mut out, src, 0, list_len(src))
-    out
-
-fn own_append(dst: &mut List[String], src: &List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _p = list_push(dst, strdup(list_get(src, i)))
-        own_append(dst, src, i + 1, n)
-
-fn own_clear(xs: &mut List[String]) -> Int ! alloc
-    if list_len(xs) > 0
-        _a = list_pop(xs)
-        own_clear(xs)
-    else
-        0
-
-# `c.moved` becomes a copy of `src`.
-fn oc_set_moved(c: &mut OC, src: &List[String]) -> Int ! alloc
-    _a = own_clear(&mut c.moved)
-    own_append(&mut c.moved, src, 0, list_len(src))
-
 fn own_has(set: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
@@ -136,114 +67,6 @@ fn own_has(set: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
         1
     else
         own_has(set, name, i + 1, n)
-
-fn is_moved(c: &OC, name: &String) -> Int ! alloc
-    own_has(&c.moved, name, 0, list_len(&c.moved))
-
-fn mark_moved(c: &mut OC, name: &String) -> Int ! alloc
-    if is_moved(c, name) == 0
-        _a = list_push(&mut c.moved, strdup(name))
-        0
-    else
-        0
-
-# Elements of `src` other than `name`, copied into `dst`.
-fn own_remove_go(src: &List[String], name: &String, dst: &mut List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif str_eq(list_get(src, i), name) == 1
-        own_remove_go(src, name, dst, i + 1, n)
-    else
-        _p = list_push(dst, strdup(list_get(src, i)))
-        own_remove_go(src, name, dst, i + 1, n)
-
-# `m` is `name.field`: a field of `name` that moved out.
-fn own_is_field_of(m: &String, name: &String) -> Int ! alloc
-    nl = str_len(name)
-    if str_len(m) <= nl
-        0
-    elsif str_char(m, nl) != 46
-        0
-    else
-        str_eq(str_slice(m, 0, nl), name)
-
-fn own_any_field_go(set: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif own_is_field_of(&list_get(set, i), name) == 1
-        1
-    else
-        own_any_field_go(set, name, i + 1, n)
-
-# The value, or any field of it, moved out.
-fn is_moved_any(c: &OC, name: &String) -> Int ! alloc
-    if is_moved(c, name) == 1
-        1
-    else
-        own_any_field_go(&c.moved, name, 0, list_len(&c.moved))
-
-fn own_revive_go(src: &List[String], name: &String, dst: &mut List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif str_eq(list_get(src, i), name) == 1
-        own_revive_go(src, name, dst, i + 1, n)
-    elsif own_is_field_of(&list_get(src, i), name) == 1
-        own_revive_go(src, name, dst, i + 1, n)
-    else
-        _p = list_push(dst, strdup(list_get(src, i)))
-        own_revive_go(src, name, dst, i + 1, n)
-
-fn unmove(c: &mut OC, name: &String) -> Int ! alloc
-    if is_moved_any(c, name) == 1
-        kept = list_new[String]()
-        _a = own_revive_go(&c.moved, name, &mut kept, 0, list_len(&c.moved))
-        _b = oc_set_moved(c, &kept)
-        list_free(kept)
-    else
-        0
-
-fn own_unmove_key(c: &mut OC, key: &String) -> Int ! alloc
-    kept = list_new[String]()
-    _a = own_remove_go(&c.moved, key, &mut kept, 0, list_len(&c.moved))
-    _b = oc_set_moved(c, &kept)
-    list_free(kept)
-
-# Adds the elements of `src` that `dst` lacks.
-fn own_union(dst: &mut List[String], src: &List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        nm = list_get(src, i)
-        if own_has(dst, &nm, 0, list_len(dst)) == 0
-            _p = list_push(dst, strdup(nm))
-            own_union(dst, src, i + 1, n)
-        else
-            own_union(dst, src, i + 1, n)
-
-# `base.field` with a plain local as base: the moved-set key, else "".
-fn own_field_key(e: &Expr) -> String ! alloc
-    match e
-        XField(base, field) => own_field_key_of(&base, &field)
-        _ => ""
-
-fn own_field_key_of(base: &Expr, field: &String) -> String ! alloc
-    match base
-        XIdent(name) => own_join(&name, field)
-        _ => ""
-
-fn own_join(a: &String, b: &String) -> String ! alloc
-    a + "." + b
-
-# The local a field expression reads from, "" when its base is not a plain local.
-fn own_field_base(e: &Expr) -> String ! alloc
-    match e
-        XField(base, field) => own_ident_name(&base)
-        _ => ""
-
-fn own_ident_name(e: &Expr) -> String ! alloc
-    match e
-        XIdent(name) => name.dup()
-        _ => ""
 
 # ---- types: only what moves care about ----
 fn own_is_copy(ty: &String) -> Int ! alloc
@@ -302,77 +125,6 @@ fn ty_name_end(s: &String, i: Int, n: Int) -> Int ! alloc
     else
         ty_name_end(s, i + 1, n)
 
-fn own_expr_ty(c: &OC, e: &Expr) -> String ! alloc
-    match e
-        XInt(v) => "Int"
-        XFloat(bits, txt) => "Float"
-        XBool(v) => "Bool"
-        XStr(s) => "String"
-        XIdent(name) => own_ident_ty(c, &name)
-        XBin(op, l, r) => own_binary_ty(c, &op, &l)
-        XUnary(op, inner) =>
-            # `*r` is the referent (`Copy` when it is: `c = *q` of a `Copy` struct).
-            if op.eq("deref") == 1
-                ty_deref(&own_expr_ty(c, &inner))
-            else
-                own_expr_ty(c, &inner)
-        XTo(place, inner) => own_expr_ty(c, &inner)
-        XTensor(nr, nc, data) => "Tensor"
-        XIf(cond, then_b, else_b, has_else, elsifs) => "Int"
-        _ => "Unknown"
-
-fn own_ident_ty(c: &OC, name: &String) -> String ! alloc
-    t = tenv_type(&c.env, name)
-    if str_len(t) == 0
-        "Unknown"
-    else
-        t
-
-fn own_binary_ty(c: &OC, op: &String, l: &Expr) -> String ! alloc
-    if str_eq(op, "add") == 1
-        if tt_is_string(&own_expr_ty(c, l)) == 1
-            "String"
-        else
-            "Int"
-    else
-        "Int"
-
-# ---- consuming ----
-fn consume_if_unique(c: &mut OC, e: &Expr, ty: &String) -> Int ! alloc
-    match e
-        XNone => 0
-        XField(base, field) => consume_field(c, e)
-        XIdent(name) => consume_ident(c, &name, ty)
-        _ => 0
-
-fn consume_ident(c: &mut OC, name: &String, ty: &String) -> Int ! alloc
-    if own_is_copy_ext(ty, &c.env.structs, 0) == 1
-        0
-    else
-        _t = own_note_param(c, &mut c.taken, name)
-        mark_moved(c, name)
-
-# Moving `p.f` out of `p` when the field is not Copy.
-# A field of a reference is still a copy of the handle.
-fn consume_field(c: &mut OC, e: &Expr) -> Int ! alloc
-    key = own_field_key(e)
-    if str_len(key) == 0
-        0
-    elsif own_base_is_ref(c, e) == 1
-        0
-    elsif own_is_copy_ext(&texpr_type(&c.env, e), &c.env.structs, 0) == 1
-        0
-    else
-        _t = own_note_param(c, &mut c.taken, &own_field_base(e))
-        mark_moved(c, &key)
-
-fn own_base_is_ref(c: &OC, e: &Expr) -> Int ! alloc
-    base = own_field_base(e)
-    if str_len(&base) == 0
-        0
-    else
-        own_ty_is_ref(&tenv_type(&c.env, &base))
-
 fn own_ty_is_ref(ty: &String) -> Int ! alloc
     if str_len(ty) == 0
         0
@@ -430,82 +182,6 @@ fn is_move_fn(name: &String) -> Int ! alloc
     else
         0
 
-# Runs `b` from the moved set `base` and the env scope, then restores both. What a branch that
-# falls through moved is added to `acc`; the caller applies it after the whole `if` (later
-# conditions must not see it).
-fn track_branch_block(c: &mut OC, b: &TBlock, base: &List[String], acc: &mut List[String]) -> Int ! alloc
-    saved = own_copy(&c.moved)
-    _s = oc_set_moved(c, base)
-    mark = tenv_len(&c.env)
-    div = track_block_tail(c, b, 0)
-    _m = tenv_truncate(&mut c.env, mark)
-    after = own_copy(&c.moved)
-    _r = oc_set_moved(c, &saved)
-    _fs = list_free(saved)
-    if div == 1
-        list_free(after)
-    else
-        _u = own_union(acc, &after, 0, list_len(&after))
-        list_free(after)
-
-# Statements and tail of a block, with its bindings dropped at the end.
-fn track_block_scoped(c: &mut OC, b: &TBlock) -> Int ! alloc
-    mark = tenv_len(&c.env)
-    r = track_block(c, b)
-    _s = tenv_truncate(&mut c.env, mark)
-    r
-
-fn track_elsifs(c: &mut OC, arms: &List[TElsif], i: Int, n: Int, base: &List[String], acc: &mut List[String]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        arm = list_get(arms, i)
-        _a = track_expr(c, &arm.cond)
-        _b = track_branch_block(c, &arm.body, base, acc)
-        track_elsifs(c, arms, i + 1, n, base, acc)
-
-fn track_if(c: &mut OC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> String ! alloc
-    _a = track_expr(c, cond)
-    base = own_copy(&c.moved)
-    acc = list_new[String]()
-    _b = track_branch_block(c, then_b, &base, &mut acc)
-    _c = track_elsifs(c, elsifs, 0, list_len(elsifs), &base, &mut acc)
-    _d = track_else(c, else_b, has_else, &base, &mut acc)
-    _u = own_union(&mut c.moved, &acc, 0, list_len(&acc))
-    _f1 = list_free(base)
-    _f2 = list_free(acc)
-    "Int"
-
-fn track_else(c: &mut OC, else_b: &TBlock, has_else: Int, base: &List[String], acc: &mut List[String]) -> Int ! alloc
-    if has_else != 0
-        track_branch_block(c, else_b, base, acc)
-    else
-        0
-
-# The arguments run left to right, and one the call moves moves before the next runs: a later
-# argument that reads it is `E_MOVED`, as in Rust (`move_flow.rs`).
-fn track_call(c: &mut OC, name: &String, args: &List[Expr], e: &Expr) -> String ! alloc
-    modes = c.table.get(name)
-    _a = track_call_args(c, name, args, 0, args.len(), &modes)
-    if returns_owned_string(name) == 1
-        "String"
-    else
-        own_call_ret(c, e)
-
-# Declared result type of a constructor or user fn call, Unknown otherwise.
-fn own_call_ret(c: &OC, e: &Expr) -> String ! alloc
-    t = texpr_type(&c.env, e)
-    if str_len(t) == 0
-        own_variant_enum(c, e)
-    else
-        t
-
-# The enum a variant constructor builds (`Yes(s)` is an `Opt`), Unknown for any other call.
-fn own_variant_enum(c: &OC, e: &Expr) -> String ! alloc
-    match e
-        XCall(name, args, targs, xp) => own_enum_of_variant(&c.enums, &own_last_seg(&name), 0)
-        _ => "Unknown"
-
 fn own_enum_of_variant(es: &List[TEnum], vname: &String, i: Int) -> String ! alloc
     if i >= es.len()
         "Unknown"
@@ -522,11 +198,8 @@ fn own_mode_at(modes: &String, i: Int) -> Int ! alloc
         0
 
 # 1 when the call moves its argument at position `i`: the value stored by `list_push`,
-# `list_set` and `dict_put`, any constructor argument, or an argument at a `take` parameter.
-fn call_moves_arg(c: &OC, name: &String, i: Int, modes: &String) -> Int ! alloc
-    own_call_moves_arg(&c.ctors, name, i, modes)
-
-# `call_moves_arg` given the constructor names (`operand_is_moved` in src/ownership.rs).
+# `list_set` and `dict_put`, any constructor argument (`ctors`), or an argument at a `take`
+# parameter (`operand_is_moved` in src/ownership.rs).
 fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &String) -> Int ! alloc
     if is_move_fn(name) + is_free_fn(name) > 0
         1
@@ -574,230 +247,6 @@ fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &Strin
     else
         0
 
-fn track_call_args(c: &mut OC, name: &String, args: &List[Expr], i: Int, n: Int, modes: &String) -> Int ! alloc
-    if i >= n
-        0
-    else
-        ty = track_expr(c, &args.get(i))
-        if call_moves_arg(c, name, i, modes) == 1
-            _a = consume_if_unique(c, &args.get(i), &ty)
-        track_call_args(c, name, args, i + 1, n, modes)
-
-# Builtins whose result is a fresh heap String (moved on use).
-fn returns_owned_string(name: &String) -> Int ! alloc
-    if str_eq(name, "strdup") == 1
-        1
-    elsif str_eq(name, "str_concat") == 1
-        1
-    elsif str_eq(name, "int_to_str") == 1
-        1
-    elsif str_eq(name, "char_to_str") == 1
-        1
-    elsif str_eq(name, "str_slice") == 1
-        1
-    elsif str_eq(name, "read_file") == 1
-        1
-    else
-        0
-
-fn track_use(c: &mut OC, e: &Expr, name: &String) -> String ! alloc
-    if is_moved_any(c, name) == 1
-        _f = oc_fail(c, &("use of moved value `" + name + "`"))
-        "Unknown"
-    else
-        _u = own_note_param(c, &mut c.used, name)
-        own_expr_ty(c, e)
-
-# Reading `p.f`: fine unless `p` or that field moved out.
-fn track_field(c: &mut OC, e: &Expr, base: &Expr) -> String ! alloc
-    key = own_field_key(e)
-    if str_len(key) == 0
-        _t = track_expr(c, base)
-        "Unknown"
-    else
-        who = own_ident_name(base)
-        if is_moved(c, &who) + is_moved(c, &key) > 0
-            _f = oc_fail(c, &("use of moved value `" + who + "`"))
-            "Unknown"
-        else
-            _u = own_note_param(c, &mut c.used, &who)
-            "Unknown"
-
-fn track_expr(c: &mut OC, e: &Expr) -> String ! alloc
-    match e
-        XNone => "Unit"
-        _ => track_expr_live(c, e)
-
-fn track_expr_live(c: &mut OC, e: &Expr) -> String ! alloc
-    if oc_failed(c) == 1
-        "Unknown"
-    else
-        track_expr_go(c, e)
-
-fn track_expr_go(c: &mut OC, e: &Expr) -> String ! alloc
-    match e
-        XIdent(name) => track_use(c, e, &name)
-        XCall(name, args, targs, xp) => track_call(c, &name, &args, e)
-        XBin(op, l, r) => track_binary(c, &op, &l, &r)
-        XUnary(op, inner) =>
-            if op.eq("deref") == 1
-                ty_deref(&track_expr(c, &inner))
-            else
-                track_expr(c, &inner)
-        XTry(inner) => track_expr(c, &inner)
-        XTo(place, inner) => track_to(c, &inner)
-        XOn(place, body, is_kern, has_index) => track_on(c, &body)
-        XField(base, field) => track_field(c, e, &base)
-        XBlock(body) => track_inline_block(c, &body)
-        XIf(cond, then_b, else_b, has_else, elsifs) => track_if(c, &cond, &then_b, &else_b, has_else, &elsifs)
-        XMatch(scrut, arms) => track_match(c, &scrut, &arms)
-        XWhile(cond, body) => track_while(c, &cond, &body)
-        XLambda(param, body) => track_lambda(c, &param, &body)
-        _ => own_expr_ty(c, e)
-
-fn track_binary(c: &mut OC, op: &String, l: &Expr, r: &Expr) -> String ! alloc
-    lt = track_expr(c, l)
-    _r = track_expr(c, r)
-    if str_eq(op, "add") == 1
-        if tt_is_string(&lt) == 1
-            "String"
-        else
-            "Int"
-    else
-        "Int"
-
-fn track_to(c: &mut OC, inner: &Expr) -> String ! alloc
-    ty = track_expr(c, inner)
-    _m = consume_if_unique(c, inner, &ty)
-    ty
-
-fn track_inline_block(c: &mut OC, body: &TBlock) -> String ! alloc
-    mark = tenv_len(&c.env)
-    track_block(c, body)
-    ty = own_expr_ty(c, &body.tail)
-    tenv_truncate(&mut c.env, mark)
-    ty
-fn track_on(c: &mut OC, body: &TBlock) -> String ! alloc
-    _t = track_block_scoped(c, body)
-    "Unit"
-
-fn track_lambda(c: &mut OC, param: &String, body: &Expr) -> String ! alloc
-    mark = tenv_len(&c.env)
-    _b = tenv_bind(&mut c.env, param, &"Float")
-    _t = track_expr(c, body)
-    _s = tenv_truncate(&mut c.env, mark)
-    "Unknown"
-
-# `match x`: the scrutinee is read. Each arm starts from that moved set; a move in
-# one arm does not move the value in another. What falls through is the union.
-fn track_match(c: &mut OC, scrut: &Expr, arms: &List[TArm]) -> String ! alloc
-    _s = track_expr(c, scrut)
-    sty = own_match_owned_ty(c, scrut)
-    base = own_copy(&c.moved)
-    acc = list_new[String]()
-    track_match_arms(c, scrut, &sty, arms, 0, arms.len(), &base, &mut acc)
-    _u = own_union(&mut c.moved, &acc, 0, list_len(&acc))
-    _f1 = list_free(base)
-    _f2 = list_free(acc)
-    "Unknown"
-
-fn track_match_arms(c: &mut OC, scrut: &Expr, sty: &String, arms: &List[TArm], i: Int, n: Int, base: &List[String], acc: &mut List[String]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        track_match_arm(c, scrut, sty, &arms.get(i), base, acc)
-        track_match_arms(c, scrut, sty, arms, i + 1, n, base, acc)
-
-# SPEC «Memoria»: an arm whose pattern binds a non-`Copy` payload of an owned scrutinee moves
-# it; only that arm sees it moved (`match_moves` in src/borrowck.rs).
-fn track_match_arm(c: &mut OC, scrut: &Expr, sty: &String, arm: &TArm, base: &List[String], acc: &mut List[String]) -> Int ! alloc
-    saved = own_copy(&c.moved)
-    _s = oc_set_moved(c, base)
-    mark = tenv_len(&c.env)
-    _b = own_bind_pattern(c, &arm.pat)
-    div = track_match_arm_body(c, arm)
-    # The move the pattern makes is recorded after the arm body: the body may be the
-    # `enum_take(scrut, i)` that takes the payload out (`dr_take_payloads`), and reading the
-    # scrutinee there is not a use of a moved value.
-    if sty.len() > 0 && own_pat_moves(c, &arm.pat, sty) == 1
-        _m = consume_if_unique(c, scrut, sty)
-    _r = tenv_truncate(&mut c.env, mark)
-    after = own_copy(&c.moved)
-    _t = oc_set_moved(c, &saved)
-    _fs = list_free(saved)
-    if div == 1
-        list_free(after)
-    else
-        _u = own_union(acc, &after, 0, list_len(&after))
-        list_free(after)
-
-fn track_match_arm_body(c: &mut OC, arm: &TArm) -> Int ! alloc
-    if arm.has_suite == 1
-        track_block_scoped(c, &arm.suite)
-    else
-        _t = track_expr(c, &arm.body)
-        0
-
-# The type of a scrutinee that is an owned place (a name or a field, not a reference), or "".
-fn own_match_owned_ty(c: &OC, scrut: &Expr) -> String ! alloc
-    match scrut
-        XIdent(name) => own_owned_or_empty(&own_ident_ty(c, &name))
-        XField(base, field) => own_owned_or_empty(&texpr_type(&c.env, scrut))
-        _ => ""
-
-fn own_owned_or_empty(ty: &String) -> String ! alloc
-    if ty.len() == 0 || own_ty_is_ref(ty) == 1
-        ""
-    else
-        ty.clone()
-
-# A variant pattern that binds a name to a payload that moves out of a value of type `sty`.
-fn own_pat_moves(c: &OC, p: &TPat, sty: &String) -> Int ! alloc
-    if p.kind == 3
-        own_pat_args_move(c, p, sty, 0, p.args.len())
-    else
-        0
-
-fn own_pat_args_move(c: &OC, p: &TPat, sty: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif p.args.get(i).kind == 1 && own_payload_moves(c, &p.name, i, sty) == 1
-        1
-    else
-        own_pat_args_move(c, p, sty, i + 1, n)
-
-# Whether field `i` of variant `vname` of the enum `sty` names is not `Copy` (with `sty`'s type
-# arguments for a type parameter). An unknown variant or an unresolved argument does not move.
-fn own_payload_moves(c: &OC, vname: &String, i: Int, sty: &String) -> Int ! alloc
-    ename = own_last_seg(&ty_base_name(sty))
-    ei = own_enum_at(&c.enums, &ename, 0)
-    if ei < 0
-        0
-    else
-        en = c.enums.get(ei)
-        vi = own_variant_at(&en.variants, &own_last_seg(vname), 0)
-        if vi < 0
-            0
-        else
-            fields = en.variants.get(vi).fields.clone()
-            if i >= fields.len()
-                0
-            else
-                own_field_moves(c, &fields.get(i), &en.tparams, sty)
-
-fn own_field_moves(c: &OC, ft: &String, tparams: &List[String], sty: &String) -> Int ! alloc
-    k = own_str_index(tparams, ft, 0)
-    if k < 0
-        1 - own_is_copy_ext(ft, &c.env.structs, 0)
-    else
-        sargs = tg_args(sty)
-        if k >= sargs.len()
-            0
-        elsif tt_matches(&sargs.get(k), &"Unknown") == 1
-            0
-        else
-            1 - own_is_copy_ext(&sargs.get(k), &c.env.structs, 0)
-
 fn own_enum_at(es: &List[TEnum], name: &String, i: Int) -> Int ! alloc
     if i >= es.len()
         0 - 1
@@ -834,235 +283,11 @@ fn own_last_seg_start(name: &String, i: Int, acc: Int) -> Int ! alloc
     else
         own_last_seg_start(name, i - 1, acc)
 
-fn own_bind_pattern(c: &mut OC, p: &TPat) -> Int ! alloc
-    if p.kind == 1
-        tenv_bind(&mut c.env, &p.name, &"Unknown")
-    elsif p.kind == 3
-        own_bind_patterns(c, &p.args, 0, list_len(&p.args))
-    else
-        0
-
-fn own_bind_patterns(c: &mut OC, ps: &List[TPat], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _a = own_bind_pattern(c, &list_get(ps, i))
-        own_bind_patterns(c, ps, i + 1, n)
-
-# The body moves persist when it does not diverge. A value still live on the
-# back edge is moved again on the next iteration: that use is E_MOVED.
-fn track_while(c: &mut OC, cond: &Expr, body: &TBlock) -> String ! alloc
-    _a = track_expr(c, cond)
-    saved = own_copy(&c.moved)
-    div = track_block_scoped(c, body)
-    if div == 1
-        _r = oc_set_moved(c, &saved)
-        _f = list_free(saved)
-        "Unit"
-    else
-        _g = track_while_again(c, cond, body)
-        _f = list_free(saved)
-        "Unit"
-
-fn track_while_again(c: &mut OC, cond: &Expr, body: &TBlock) -> Int ! alloc
-    body_moved = own_copy(&c.moved)
-    _c = track_expr(c, cond)
-    _b = track_block_scoped(c, body)
-    _r = oc_set_moved(c, &body_moved)
-    list_free(body_moved)
-
-# ---- statements ----
-# `name = name + ...` with a string chain starting at `name`.
-fn own_accumulates(value: &Expr, name: &String) -> Int ! alloc
-    match value
-        XBin(op, l, r) => own_accumulates_bin(&op, value, name)
-        _ => 0
-
-fn own_accumulates_bin(op: &String, value: &Expr, name: &String) -> Int ! alloc
-    if str_eq(op, "add") == 1
-        str_eq(own_leftmost(value), name)
-    else
-        0
-
-# Name at the left end of a `+` chain, "" when it is not a plain local.
-fn own_leftmost(e: &Expr) -> String ! alloc
-    match e
-        XBin(op, l, r) => own_leftmost_add(&op, &l)
-        XIdent(name) => name.dup()
-        _ => ""
-
-fn own_leftmost_add(op: &String, l: &Expr) -> String ! alloc
-    if str_eq(op, "add") == 1
-        own_leftmost(l)
-    else
-        ""
-
-# Consumes the left end of a chain when it is a plain local.
-fn own_consume_leftmost(c: &mut OC, e: &Expr, ty: &String) -> Int ! alloc
-    match e
-        XBin(op, l, r) => own_consume_leftmost_add(c, &op, &l, ty)
-        XIdent(name) => consume_ident(c, &name, ty)
-        _ => 0
-
-fn own_consume_leftmost_add(c: &mut OC, op: &String, l: &Expr, ty: &String) -> Int ! alloc
-    if str_eq(op, "add") == 1
-        own_consume_leftmost(c, l, ty)
-    else
-        0
-
-# Returns 1 when the statement diverges (return).
-fn track_stmt(c: &mut OC, st: &TStmt) -> Int ! alloc
-    if st.kind == 2
-        track_return(c, &st.expr)
-    elsif st.kind == 1
-        track_binding(c, st)
-    elsif st.kind == 3
-        track_field_assign(c, st)
-    else
-        _a = track_expr(c, &st.expr)
-        0
-
-fn track_return(c: &mut OC, ex: &Expr) -> Int ! alloc
-    ty = track_expr(c, ex)
-    _m = consume_if_unique(c, ex, &ty)
-    1
-
-fn track_binding(c: &mut OC, st: &TStmt) -> Int ! alloc
-    ty = track_expr(c, &st.expr)
-    _m = consume_if_unique(c, &st.expr, &ty)
-    _x = track_accumulate(c, st, &ty)
-    bound = if str_len(st.ty) > 0
-        st.ty.clone()
-    else
-        ty
-    _b = tenv_bind(&mut c.env, &st.name, &bound)
-    _u = unmove(c, &st.name)
-    0
-
-fn track_accumulate(c: &mut OC, st: &TStmt, ty: &String) -> Int ! alloc
-    if tt_is_string(ty) == 1
-        if own_accumulates(&st.expr, &st.name) == 1
-            own_consume_leftmost(c, &st.expr, ty)
-        else
-            0
-    else
-        0
-
-fn track_field_assign(c: &mut OC, st: &TStmt) -> Int ! alloc
-    ty = track_expr(c, &st.expr)
-    _m = consume_if_unique(c, &st.expr, &ty)
-    _b = track_assign_target(c, &st.target)
-    0
-
-# `p.f = v` puts a moved field back; any other target is read as usual.
-fn track_assign_target(c: &mut OC, t: &Expr) -> Int ! alloc
-    key = own_field_key(t)
-    if str_len(key) == 0
-        _a = track_expr(c, t)
-        0
-    else
-        who = own_field_base(t)
-        if is_moved(c, &who) == 1
-            oc_fail(c, &("use of moved value `" + who + "`"))
-        else
-            own_unmove_key(c, &key)
-
-fn track_stmts(c: &mut OC, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif oc_failed(c) == 1
-        0
-    else
-        if track_stmt(c, &list_get(stmts, i)) == 1
-            1
-        else
-            track_stmts(c, stmts, i + 1, n)
-
-# Returns 1 when the block diverges.
-fn track_block(c: &mut OC, b: &TBlock) -> Int ! alloc
-    track_block_tail(c, b, 1)
-
-# `consume` is 0 for the arm of an `if`, whose tail value is not moved (as in Rust).
-fn track_block_tail(c: &mut OC, b: &TBlock, consume: Int) -> Int ! alloc
-    if track_stmts(c, &b.stmts, 0, list_len(&b.stmts)) == 1
-        1
-    else
-        track_tail(c, &b.tail, consume)
-
-# One match: a later use of `tail` would see a moved expression.
-fn track_tail(c: &mut OC, tail: &Expr, consume: Int) -> Int ! alloc
-    match tail
-        XNone => 0
-        XIdent(name) => track_tail_name(c, &name, consume)
-        _ => track_tail_other(c, tail, consume)
-
-# `return t` moves that parameter. `own_param_mode` still leaves a Copy type inferred.
-fn track_tail_name(c: &mut OC, name: &String, consume: Int) -> Int ! alloc
-    if is_moved_any(c, name) == 1
-        _f = oc_fail(c, &("use of moved value `" + name + "`"))
-    _u = own_note_param(c, &mut c.used, name)
-    if consume == 1
-        own_note_param(c, &mut c.taken, name)
-    else
-        0
-
-fn track_tail_other(c: &mut OC, tail: &Expr, consume: Int) -> Int ! alloc
-    ty = track_expr(c, tail)
-    if consume == 1
-        consume_if_unique(c, tail, &ty)
-    else
-        0
-
-fn own_seed_params(c: &mut OC, params: &List[TParam], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        pm = list_get(params, i)
-        _b = tenv_bind(&mut c.env, &pm.name, &pm.ty)
-        own_seed_params(c, params, i + 1, n)
-
-fn own_seed_names(c: &mut OC, params: &List[TParam], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        _a = list_push(&mut c.params, strdup(list_get(params, i).name))
-        own_seed_names(c, params, i + 1, n)
-
-# ---- checking ----
-fn check_fn_moves(c: &mut OC, f: &TFn) -> Result[Int, String] ! alloc
-    _r = oc_reset(c)
-    _s = own_seed_params(c, &f.params, 0, list_len(&f.params))
-    _t = track_block(c, &f.body)
-    own_fn_result(c)
-
-fn own_fn_result(c: &OC) -> Result[Int, String] ! alloc
-    if oc_failed(c) == 1
-        result_err_str(&list_get(&c.err, 0))
-    else
-        result_ok(0)
-
-fn check_moves_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
-    if i >= n
-        result_ok(0)
-    else
-        r = check_fn_moves(c, &list_get(fns, i))
-        if result_is_err(&r) == 1
-            r
-        else
-            check_moves_go(c, fns, i + 1, n)
-
-# Ok(0), or Err(message) for the first use of a moved value or a parameter of an `@arena` fn
-# that it writes (`check_moves` and `check_arena_params` in src/ownership.rs).
+# Ok(0), or Err(message) for a parameter of an `@arena` fn that it writes (`check_arena_params`
+# in src/ownership.rs). A use of a moved value is the borrow checker's (`move_flow.sal`).
 fn check_moves(tp: &TProgram) -> Result[Int, String] ! alloc
     table = own_mode_table(tp)
-    c = oc_new(tp, table)
-    r = check_moves_go(&mut c, &tp.fns, 0, list_len(&tp.fns))
-    r2 = if result_is_err(&r) == 1
-        r
-    else
-        check_arena(tp, &c.table)
-    _f = oc_free(&c)
-    r2
+    check_arena(tp, &table)
 
 # ---- parameter modes (the mirror of `infer_param_modes` in src/ownership.rs) ----
 
@@ -1108,7 +333,7 @@ fn own_table_types(c: &OC, fns: &List[TFn], table: &mut HT, i: Int, n: Int) -> I
 # inferred from the body (`infer_param_modes` in src/ownership.rs).
 fn own_mode_table(tp: &TProgram) -> HT ! alloc
     table = HT.new(list_len(&tp.fns))
-    c = oc_new(tp, HT.new(1))
+    c = oc_new(tp)
     _t = own_table_types(&c, &tp.fns, &mut table, 0, list_len(&tp.fns))
     _f = oc_free(&c)
     table

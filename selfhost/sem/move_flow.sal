@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Use after move (`E_MOVED`) for `check_borrows`, the mirror of src/move_flow.rs: the places that
+# may be moved at each point of the fn. The check walk of borrowck.sal decides which use moves
+# (by type, parameter and builtin) and drives this state in evaluation order: the branches of an
+# `if` / `match` and the right of `&&` / `||` join with a union, a `return` ends its path, and a
+# binding or an assignment initializes its place again.
+#
+# A `while` has no `break` here (the parser rewrites it), so its fixed point is one iteration: a
+# use in the condition or the body of a place that the iteration has not initialized before it on
+# that path is exposed, and an exposed place that the back edge brings moved is `E_MOVED`, as
+# the second iteration of Rust's dataflow finds it.
+#
+# A state snapshot is a list of strings: "m:<place>" a moved place, "f:<depth>:<place>" a place
+# initialized in the current iteration of the loop at that depth, and "dead".
+import "../ast/tast.sal"
+import "../ast/ttypes.sal"
+import "../ast/tytext.sal"
+import ownership
+
+struct MoveFlow
+    enums: List[TEnum]
+    structs: List[TStruct]
+    moved: List[String]
+    fresh: List[String]
+    exposed: List[String]
+    err: List[String]
+    # 1 while the check walk of a fn runs (the scan does not move anything).
+    active: Int
+    # No path reaches this point (after a `return`).
+    dead: Int
+    # Inside a lambda, whose body runs where it is called.
+    lam: Int
+    # Inside the base of a field place, whose use is the field's.
+    fbase: Int
+    # The number of enclosing loops.
+    depth: Int
+
+static MoveFlow.new(enums: &List[TEnum], structs: &List[TStruct]) -> MoveFlow ! alloc
+    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0)
+
+# Starts the check walk of a fn.
+method MoveFlow.start(&mut self) -> Int ! alloc
+    mf_clear(&mut self.moved)
+    mf_clear(&mut self.fresh)
+    mf_clear(&mut self.exposed)
+    mf_clear(&mut self.err)
+    self.dead = 0
+    self.lam = 0
+    self.fbase = 0
+    self.depth = 0
+    self.active = 1
+    0
+
+method MoveFlow.stop(&mut self) -> Int ! alloc
+    self.active = 0
+    0
+
+# The state follows the walk: in the check walk, outside a lambda.
+method MoveFlow.live(&self) -> Int ! alloc
+    if self.active == 1 && self.lam == 0
+        1
+    else
+        0
+
+# A use of `place` (a read, a loan, a move): `E_MOVED` if it may be moved, and exposed in each
+# enclosing loop whose iteration has not initialized it yet.
+method MoveFlow.use_place(&mut self, place: &String) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0 && self.fbase == 0 && place.len() > 0
+        if mf_overlaps_any(&self.moved, place) == 1
+            self.err.push("use of moved value `" + place.dup() + "`")
+        d = 1
+        while d <= self.depth
+            if mf_fresh_covers(&self.fresh, d, place) == 0
+                self.exposed.push(d.to_str() + ":" + place.dup())
+            d = d + 1
+    0
+
+method MoveFlow.move_place(&mut self, place: &String) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0 && place.len() > 0 && mf_index(&self.moved, place) < 0
+        self.moved.push(place.clone())
+    0
+
+# `place` holds a value again, and so does every field of it.
+method MoveFlow.init(&mut self, place: &String) -> Int ! alloc
+    if self.live() == 1 && place.len() > 0
+        pre = place.dup() + "."
+        kept = List.new[String]()
+        i = 0
+        while i < self.moved.len()
+            m = self.moved.get(i)
+            if m.eq(place) == 0 && mf_starts(&m, &pre) == 0
+                kept.push(m.clone())
+            i = i + 1
+        self.moved = kept
+        d = 1
+        while d <= self.depth
+            self.fresh.push(d.to_str() + ":" + place.dup())
+            d = d + 1
+    0
+
+# A `return`: no path goes on from here.
+method MoveFlow.kill(&mut self) -> Int ! alloc
+    if self.live() == 1
+        self.dead = 1
+    0
+
+method MoveFlow.snap(&self) -> List[String] ! alloc
+    out = List.new[String]()
+    if self.dead == 1
+        out.push("dead")
+    i = 0
+    while i < self.moved.len()
+        out.push("m:" + self.moved.get(i))
+        i = i + 1
+    j = 0
+    while j < self.fresh.len()
+        out.push("f:" + self.fresh.get(j))
+        j = j + 1
+    out
+
+method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
+    if self.live() == 1
+        mf_clear(&mut self.moved)
+        mf_clear(&mut self.fresh)
+        self.dead = 0
+        i = 0
+        while i < s.len()
+            e = s.get(i)
+            if e.eq("dead") == 1
+                self.dead = 1
+            elsif mf_starts(&e, &"m:") == 1
+                self.moved.push(e.slice(2, e.len()))
+            else
+                self.fresh.push(e.slice(2, e.len()))
+            i = i + 1
+    0
+
+# `acc` joined with the current state: the moved places of both, the places both initialized.
+# An `acc` of a single "dead" is the empty join.
+method MoveFlow.join_into(&self, acc: &mut List[String]) -> Int ! alloc
+    if self.live() == 1
+        cur = self.snap()
+        out = mf_join(acc, &cur)
+        mf_clear(acc)
+        i = 0
+        while i < out.len()
+            acc.push(out.get(i).clone())
+            i = i + 1
+    0
+
+# Enters a loop: its iterations are tracked at the next depth.
+method MoveFlow.loop_enter(&mut self) -> Int ! alloc
+    if self.live() == 1
+        self.depth = self.depth + 1
+    0
+
+# Leaves the loop entered last. `after_cond` is the state after its condition on the first
+# iteration and the current state is the end of its body (the back edge): an exposed use of
+# a place the back edge brings moved is `E_MOVED`. The loop exits from its condition, on any
+# iteration: with what it moved on the first, plus what the back edge brings.
+method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
+    if self.live() == 1
+        d = self.depth
+        pre = d.to_str() + ":"
+        back = self.moved.clone()
+        alive = 1 - self.dead
+        if alive == 1
+            i = 0
+            while i < self.exposed.len()
+                x = self.exposed.get(i)
+                if mf_starts(&x, &pre) == 1
+                    p = x.slice(pre.len(), x.len())
+                    if mf_overlaps_any(&back, &p) == 1
+                        self.err.push("use of moved value `" + p + "`")
+                i = i + 1
+        self.restore(after_cond)
+        if alive == 1
+            j = 0
+            while j < back.len()
+                if mf_index(&self.moved, &back.get(j)) < 0
+                    self.moved.push(back.get(j).clone())
+                j = j + 1
+        self.exposed = mf_without_depth(&self.exposed, &pre)
+        self.fresh = mf_without_depth(&self.fresh, &pre)
+        self.depth = d - 1
+    0
+
+# The first `E_MOVED` the walk found, or "".
+method MoveFlow.first_err(&self) -> String ! alloc
+    if self.err.len() == 0
+        ""
+    else
+        self.err.get(0).clone()
+
+# An arm with pattern `p` of a `match` on a value of type `sty` moves the value: it binds a
+# name to a payload that is not `Copy` (SPEC «Memoria», `match_moves` in src/borrowck.rs).
+method MoveFlow.pat_moves(&self, p: &TPat, sty: &String) -> Int ! alloc
+    out = 0
+    if p.kind == 3 && sty.len() > 0
+        i = 0
+        while i < p.args.len()
+            if p.args.get(i).kind == 1 && self.payload_moves(&p.name, i, sty) == 1
+                out = 1
+            i = i + 1
+    out
+
+# Whether field `i` of variant `vname` of the enum `sty` names is not `Copy` (with `sty`'s type
+# arguments for a type parameter). An unknown variant or an unresolved argument does not move.
+method MoveFlow.payload_moves(&self, vname: &String, i: Int, sty: &String) -> Int ! alloc
+    ei = own_enum_at(&self.enums, &own_last_seg(&ty_base_name(sty)), 0)
+    if ei < 0
+        0
+    else
+        en = self.enums.get(ei)
+        vi = own_variant_at(&en.variants, &own_last_seg(vname), 0)
+        if vi < 0 || i >= en.variants.get(vi).fields.len()
+            0
+        else
+            self.field_moves(&en.variants.get(vi).fields.get(i), &en.tparams, sty)
+
+method MoveFlow.field_moves(&self, ft: &String, tparams: &List[String], sty: &String) -> Int ! alloc
+    k = own_str_index(tparams, ft, 0)
+    if k < 0
+        1 - own_is_copy_ext(ft, &self.structs, 0)
+    else
+        sargs = tg_args(sty)
+        if k >= sargs.len()
+            0
+        elsif tt_matches(&sargs.get(k), &"Unknown") == 1
+            0
+        else
+            1 - own_is_copy_ext(&sargs.get(k), &self.structs, 0)
+
+# The names a pattern binds (each initializes its place in the arm).
+method MoveFlow.init_pattern(&mut self, p: &TPat) -> Int ! alloc
+    match p.kind
+        1 => self.init(&p.name)
+        3 => self.init_patterns(&p.args)
+        _ => 0
+
+method MoveFlow.init_patterns(&mut self, ps: &List[TPat]) -> Int ! alloc
+    i = 0
+    while i < ps.len()
+        self.init_pattern(&ps.get(i))
+        i = i + 1
+    0
+
+fn mf_starts(s: &String, pre: &String) -> Int ! alloc
+    if s.len() >= pre.len() && s.slice(0, pre.len()).eq(pre) == 1
+        1
+    else
+        0
+
+fn mf_clear(xs: &mut List[String]) -> Int ! alloc
+    while xs.len() > 0
+        _p = xs.pop()
+    0
+
+fn mf_index(xs: &List[String], s: &String) -> Int ! alloc
+    out = 0 - 1
+    i = 0
+    while i < xs.len() && out < 0
+        if xs.get(i).eq(s) == 1
+            out = i
+        i = i + 1
+    out
+
+# `a` and `b` are the same place, or one is a field (at any depth) of the other.
+fn mf_overlaps(a: &String, b: &String) -> Int ! alloc
+    if a.eq(b) == 1 || mf_starts(a, &(b.dup() + ".")) == 1 || mf_starts(b, &(a.dup() + ".")) == 1
+        1
+    else
+        0
+
+fn mf_overlaps_any(xs: &List[String], place: &String) -> Int ! alloc
+    out = 0
+    i = 0
+    while i < xs.len()
+        out = out + mf_overlaps(&xs.get(i), place)
+        i = i + 1
+    if out > 0
+        1
+    else
+        0
+
+# The iteration of the loop at depth `d` initialized `place`, whole or through a prefix of it.
+fn mf_fresh_covers(fresh: &List[String], d: Int, place: &String) -> Int ! alloc
+    pre = d.to_str() + ":"
+    out = 0
+    i = 0
+    while i < fresh.len()
+        f = fresh.get(i)
+        if mf_starts(&f, &pre) == 1
+            q = f.slice(pre.len(), f.len())
+            if q.eq(place) == 1 || mf_starts(place, &(q.dup() + ".")) == 1
+                out = 1
+        i = i + 1
+    out
+
+fn mf_without_depth(xs: &List[String], pre: &String) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < xs.len()
+        if mf_starts(&xs.get(i), &pre) == 0
+            out.push(xs.get(i).clone())
+        i = i + 1
+    out
+
+# The join of two snapshots: a dead one is the other; else the moved places of either and the
+# places both initialized.
+fn mf_join(a: &List[String], b: &List[String]) -> List[String] ! alloc
+    if mf_index(a, &"dead") >= 0
+        b.clone()
+    elsif mf_index(b, &"dead") >= 0
+        a.clone()
+    else
+        out = List.new[String]()
+        i = 0
+        while i < a.len()
+            e = a.get(i)
+            if mf_starts(&e, &"m:") == 1 || mf_index(b, &e) >= 0
+                out.push(e.clone())
+            i = i + 1
+        j = 0
+        while j < b.len()
+            e = b.get(j)
+            if mf_starts(&e, &"m:") == 1 && mf_index(&out, &e) < 0
+                out.push(e.clone())
+            j = j + 1
+        out

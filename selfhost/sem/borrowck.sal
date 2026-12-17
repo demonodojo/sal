@@ -1,12 +1,13 @@
-# Borrow checker, the mirror of check_borrows in src/borrowck.rs. The moves
-# (E_MOVED) are `check_moves` in ownership.sal; the loans, here, are E_BORROW: a
-# loan that overlaps a mutation or another exclusive loan, a reference that
-# outlives its referent, and moving a non-Copy value out of a reference (`*r`).
+# Borrow checker, the mirror of check_borrows in src/borrowck.rs. The loans are E_BORROW: a
+# loan that overlaps a mutation or another exclusive loan, a reference that outlives its
+# referent, and moving a non-Copy value out of a reference (`*r`). The check walk also drives
+# the moved state of `move_flow.sal`: a use of a value that may be moved is E_MOVED.
 import "../pkg/result.sal"
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
 import "../ast/tytext.sal"
 import ownership
+import move_flow
 
 # Positions are a counter shared by the scan (last use of each loan) and the
 # walk (the loans and the moves). `cells[0]` is that counter.
@@ -57,6 +58,8 @@ struct BK
     # the innermost statement or block tail it is in (`cells[2]`, `tree_ids.sal`).
     m_kind: List[Int]
     m_id: List[Int]
+    # The places that may be moved along the check walk (E_MOVED).
+    fl: MoveFlow
 
 fn bk_new(tp: &TProgram) -> BK ! alloc
     cells = list_new[Int]()
@@ -66,7 +69,7 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     # (`bk_publish`).
     cells.push(0)
     cells.push(0)
-    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]())
+    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), MoveFlow.new(&tp.enums, &tp.structs))
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
@@ -537,6 +540,7 @@ fn bk_maybe_move(c: &mut BK, name: &String, at: Int) -> Int ! alloc
     if bk_copy(c, &ty) == 1
         0
     else
+        c.fl.move_place(name)
         bk_move(c, name, at)
 
 fn bk_check_deref(c: &mut BK, inner: &Expr) -> Int ! alloc
@@ -585,13 +589,13 @@ fn bk_visit_go(c: &mut BK, e: &Expr, mode: Int, pos: Int) -> Int ! alloc
         XUnary(op, inner) => bk_visit_unary(c, &op, &inner, mode)
         XCall(name, args, targs, xp) => bk_visit_call(c, &name, &args, mode)
         XField(base, field) => bk_visit_field(c, e, &base, mode, pos)
-        XBin(op, l, r) => bk_visit_bin(c, &l, &r, mode)
+        XBin(op, l, r) => bk_visit_bin(c, &op, &l, &r, mode)
         XIf(cond, then_b, else_b, has_else, elsifs) => bk_visit_if(c, &cond, &then_b, &else_b, has_else, &elsifs, mode)
         XWhile(cond, body) => bk_visit_while(c, &cond, &body, mode, pos)
         XMatch(scrut, arms) => bk_visit_match(c, &scrut, &arms, mode)
         XTo(place, inner) => bk_visit(c, &inner, bk_move_mode(mode))
         XTry(inner) => bk_visit(c, &inner, bk_move_mode(mode))
-        XLambda(param, body) => bk_visit(c, &body, bk_child(mode))
+        XLambda(param, body) => bk_visit_lambda(c, &body, mode)
         XOn(place, body, is_kern, has_index) => bk_block(c, &body, 0, mode)
         _ => 0
 
@@ -601,13 +605,21 @@ fn bk_move_mode(mode: Int) -> Int ! alloc
     else
         2
 
+# A lambda's body runs where it is called: its uses do not move here.
+fn bk_visit_lambda(c: &mut BK, body: &Expr, mode: Int) -> Int ! alloc
+    c.fl.lam = c.fl.lam + 1
+    r = bk_visit(c, body, bk_child(mode))
+    c.fl.lam = c.fl.lam - 1
+    r
+
 fn bk_visit_ident(c: &mut BK, name: &String, mode: Int, pos: Int) -> Int ! alloc
     if mode == 0
         bk_note(c, name, pos)
     elsif mode == 2
+        c.fl.use_place(name)
         bk_maybe_move(c, name, pos)
     else
-        0
+        c.fl.use_place(name)
 
 fn bk_visit_unary(c: &mut BK, op: &String, inner: &Expr, mode: Int) -> Int ! alloc
     # Only a use by value moves out of the reference: `*r + "x"` and `(*r).len()` read it.
@@ -620,7 +632,19 @@ fn bk_visit_unary(c: &mut BK, op: &String, inner: &Expr, mode: Int) -> Int ! all
     else
         bk_visit(c, inner, bk_child(mode))
 
+# A field place is used as a whole (`p.f` is not a use of `p`): its base is read under `fbase`.
 fn bk_visit_field(c: &mut BK, e: &Expr, base: &Expr, mode: Int, pos: Int) -> Int ! alloc
+    place = bk_place(e)
+    if mode != 0 && place.len() > 0 && c.fl.fbase == 0
+        c.fl.use_place(&place)
+        c.fl.fbase = 1
+        r = bk_visit_field_go(c, e, base, mode, pos)
+        c.fl.fbase = 0
+        r
+    else
+        bk_visit_field_go(c, e, base, mode, pos)
+
+fn bk_visit_field_go(c: &mut BK, e: &Expr, base: &Expr, mode: Int, pos: Int) -> Int ! alloc
     if mode == 2
         ty = texpr_type(&c.env, e)
         if bk_copy(c, &ty) == 0
@@ -631,6 +655,10 @@ fn bk_visit_field(c: &mut BK, e: &Expr, base: &Expr, mode: Int, pos: Int) -> Int
                 # SPEC «`Drop`»: `drop` needs the whole value.
                 _f = bk_fail(c, &("E_MOVED: cannot move `" + bk_place(e) + "` out of a value with `Drop`"))
             _m = bk_move(c, &bk_place(e), pos)
+            fb = c.fl.fbase
+            c.fl.fbase = 0
+            c.fl.move_place(&bk_place(e))
+            c.fl.fbase = fb
             bk_visit(c, base, bk_child(mode))
         else
             bk_visit(c, base, bk_child(mode))
@@ -686,21 +714,38 @@ fn bk_shared_ty(ty: &String) -> Int ! alloc
     else
         0
 
-fn bk_visit_bin(c: &mut BK, l: &Expr, r: &Expr, mode: Int) -> Int ! alloc
+# The right of `&&` / `||` may not run: after it, its moves join the path that skipped it.
+fn bk_visit_bin(c: &mut BK, op: &String, l: &Expr, r: &Expr, mode: Int) -> Int ! alloc
     _a = bk_visit(c, l, bk_child(mode))
-    bk_visit(c, r, bk_child(mode))
+    if op.eq("and") + op.eq("or") > 0
+        acc = c.fl.snap()
+        out = bk_visit(c, r, bk_child(mode))
+        c.fl.join_into(&mut acc)
+        c.fl.restore(&acc)
+        out
+    else
+        bk_visit(c, r, bk_child(mode))
 
 fn bk_visit_if(c: &mut BK, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], mode: Int) -> Int ! alloc
     _a = bk_visit(c, cond, bk_child(mode))
+    # The moved state: each branch starts after its condition, and they join after the `if`
+    # (without an `else`, with the path where every condition was false).
+    before = c.fl.snap()
+    acc = List.new[String]()
+    acc.push("dead")
     gid = bk_group(c)
     s = bk_clock(c)
     _b = bk_block(c, then_b, 0, mode)
     bk_branch(c, mode, gid, s)
-    _e = bk_elsifs(c, elsifs, 0, list_len(elsifs), mode, gid)
+    c.fl.join_into(&mut acc)
+    c.fl.restore(&before)
+    _e = bk_elsifs(c, elsifs, 0, list_len(elsifs), mode, gid, &mut acc)
     if has_else == 1
         s2 = bk_clock(c)
         bk_block(c, else_b, 0, mode)
         bk_branch(c, mode, gid, s2)
+    c.fl.join_into(&mut acc)
+    c.fl.restore(&acc)
     0
 
 # A new group of sibling branches (`groups` in src/borrowck.rs).
@@ -717,16 +762,20 @@ fn bk_branch(c: &mut BK, mode: Int, gid: Int, s: Int) -> Int ! alloc
         c.g_e.push(bk_clock(c))
     0
 
-fn bk_elsifs(c: &mut BK, elsifs: &List[TElsif], i: Int, n: Int, mode: Int, gid: Int) -> Int ! alloc
+fn bk_elsifs(c: &mut BK, elsifs: &List[TElsif], i: Int, n: Int, mode: Int, gid: Int, acc: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
         arm = list_get(elsifs, i)
         _a = bk_visit(c, &arm.cond, bk_child(mode))
+        # The next condition runs on the path where this one was false.
+        before = c.fl.snap()
         s = bk_clock(c)
         _b = bk_block(c, &arm.body, 0, mode)
         bk_branch(c, mode, gid, s)
-        bk_elsifs(c, elsifs, i + 1, n, mode, gid)
+        c.fl.join_into(acc)
+        c.fl.restore(&before)
+        bk_elsifs(c, elsifs, i + 1, n, mode, gid, acc)
 
 fn bk_visit_while(c: &mut BK, cond: &Expr, body: &TBlock, mode: Int, pos: Int) -> Int ! alloc
     if mode == 0
@@ -737,22 +786,64 @@ fn bk_visit_while(c: &mut BK, cond: &Expr, body: &TBlock, mode: Int, pos: Int) -
         _e = list_push(&mut c.w_end, h466_0)
         0
     else
+        c.fl.loop_enter()
         _a = bk_visit(c, cond, 1)
-        bk_block(c, body, 0, mode)
+        after = c.fl.snap()
+        r = bk_block(c, body, 0, mode)
+        c.fl.loop_exit(&after)
+        r
 
+# Each arm starts from the state after the scrutinee, with the names its pattern binds, and
+# they join after the `match`. An arm that binds a payload that is not `Copy` moves an owned
+# scrutinee place, at its end: after the `enum_take(scrut, i)` the desugaring left in it.
 fn bk_visit_match(c: &mut BK, scrut: &Expr, arms: &List[TArm], mode: Int) -> Int ! alloc
     _a = bk_visit(c, scrut, bk_child(mode))
-    bk_arms(c, arms, 0, list_len(arms), mode, bk_group(c))
+    place = bk_place(scrut)
+    sty = bk_scrut_ty(c, scrut, arms)
+    if place.len() == 0 || sty.len() == 0 || own_ty_is_ref(&sty) == 1 || bk_copy(c, &sty) == 1
+        sty = ""
+    before = c.fl.snap()
+    acc = List.new[String]()
+    acc.push("dead")
+    bk_arms(c, arms, 0, list_len(arms), mode, bk_group(c), &place, &sty, &before, &mut acc)
+    c.fl.restore(&acc)
+    0
 
-fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int) -> Int ! alloc
+# The type of a scrutinee: a local's from its binding, a field's from the typed tree.
+# Without one, the typed tree's, and else the enum of the first variant an arm names.
+fn bk_scrut_ty(c: &BK, scrut: &Expr, arms: &List[TArm]) -> String ! alloc
+    t = bk_local_ty(c, scrut)
+    if t.len() == 0 || tt_matches(&t, &"Unknown") == 1
+        t = texpr_type(&c.env, scrut)
+    i = 0
+    while (t.len() == 0 || tt_matches(&t, &"Unknown") == 1) && i < arms.len()
+        if arms.get(i).pat.kind == 3
+            t = own_enum_of_variant(&c.fl.enums, &own_last_seg(&arms.get(i).pat.name), 0)
+        i = i + 1
+    if tt_matches(&t, &"Unknown") == 1
+        ""
+    else
+        t
+
+fn bk_local_ty(c: &BK, e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => tenv_type(&c.env, &name)
+        _ => ""
+
+fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, place: &String, sty: &String, before: &List[String], acc: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
         arm = list_get(arms, i)
+        c.fl.restore(before)
+        c.fl.init_pattern(&arm.pat)
         s = bk_clock(c)
         _a = bk_arm(c, &arm, mode)
         bk_branch(c, mode, gid, s)
-        bk_arms(c, arms, i + 1, n, mode, gid)
+        if c.fl.pat_moves(&arm.pat, sty) == 1
+            c.fl.move_place(place)
+        c.fl.join_into(acc)
+        bk_arms(c, arms, i + 1, n, mode, gid, place, sty, before, acc)
 
 fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc
     if arm.has_suite == 1
@@ -900,11 +991,17 @@ fn bk_stmt(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
 fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     _t = bk_tick(c)
     if st.kind == 2
-        bk_stmt_return(c, &st.expr, mode)
+        r = bk_stmt_return(c, &st.expr, mode)
+        c.fl.kill()
+        r
     elsif st.kind == 1
-        bk_stmt_bind(c, st, mode)
+        r = bk_stmt_bind(c, st, mode)
+        c.fl.init(&st.name)
+        r
     elsif st.kind == 3
-        bk_stmt_field(c, st, mode)
+        r = bk_stmt_field(c, st, mode)
+        c.fl.init(&bk_place(&st.target))
+        r
     elsif st.kind == 0
         bk_visit(c, &st.expr, bk_child(mode))
     else
@@ -1063,8 +1160,15 @@ fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
     _p = bk_params(c, &f.params, 0, list_len(&f.params))
     _s = bk_block(c, &f.body, 1, 0)
     _r = bk_reset_clock(c)
+    c.fl.start()
     _w = bk_block(c, &f.body, 1, 1)
+    c.fl.stop()
     bk_finish(c)
+    # The loans first, then the moves, as `check_fn` orders them in src/borrowck.rs.
+    moved = c.fl.first_err()
+    if bk_failed(c) == 0 && moved.len() > 0
+        bk_fail(c, &moved)
+    0
 
 fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n

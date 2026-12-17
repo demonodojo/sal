@@ -1,0 +1,16 @@
+# exit: 7
+# Cada vuelta mueve `s` y lo vuelve a ligar antes de acabar: en el arco de vuelta `s` tiene valor y
+# leerlo en la condición y en la vuelta siguiente es válido, como en Rust (SPEC «Memoria»).
+# Las vueltas toman "a", "xy" y "xy" (1 + 2 + 2) y al final `s` es "xy" (2).
+fn keep(s: String) -> Int
+    s.len()
+
+fn main() -> Int ! alloc
+    s = d"a"
+    total = 0
+    i = 0
+    while i < 3 && s.len() > 0
+        total = total + keep(s)
+        s = d"xy"
+        i = i + 1
+    total + s.len()
