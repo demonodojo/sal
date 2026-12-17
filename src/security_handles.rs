@@ -17,6 +17,7 @@ impl SnapshotHandle {
 struct Entry {
     owner: String,
     data: ResourceBytes,
+    delegated_from: Option<SnapshotHandle>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +75,7 @@ impl SnapshotTable {
         let (bytes, usage) = self.check_capacity(owner, data.len())?;
         let id = SnapshotHandle(self.next);
         let next = self.next.checked_add(1).ok_or_else(quota)?;
-        self.entries.insert(id, Entry { owner: owner.to_owned(), data });
+        self.entries.insert(id, Entry { owner: owner.to_owned(), data, delegated_from: None });
         self.next = next;
         self.bytes = bytes;
         self.owner_usage.insert(owner.to_owned(), usage);
@@ -95,6 +96,13 @@ impl SnapshotTable {
 
     pub fn release(&mut self, owner: &str, handle: SnapshotHandle) -> io::Result<()> {
         self.lookup(owner, handle)?;
+        // Delegated views cannot be delegated again, so revocation is one level.
+        let children: Vec<_> = self.entries.iter()
+            .filter(|(_, entry)| entry.delegated_from == Some(handle))
+            .map(|(id, entry)| (*id, entry.owner.clone())).collect();
+        for (id, recipient) in children {
+            self.release(&recipient, id)?;
+        }
         let entry = self.entries.remove(&handle).ok_or_else(denied)?;
         self.bytes -= entry.data.len();
         let usage = self.owner_usage.get_mut(owner).expect("live handle has owner accounting");
@@ -108,11 +116,40 @@ impl SnapshotTable {
     /// Charge the full logical length to avoid a clone-based quota bypass.
     pub fn duplicate(&mut self, owner: &str, handle: SnapshotHandle) -> io::Result<SnapshotHandle> {
         let entry = self.lookup(owner, handle)?;
+        if entry.delegated_from.is_some() { return Err(denied()); }
         // Reject quota exhaustion before cloning potentially large data.
         self.check_capacity(owner, entry.data.len())?;
         let data = entry.data.clone();
         self.insert(owner, data)
     }
+
+    /// Reference-only primitive: caller must independently verify a reviewed
+    /// delegation contract before invoking this method. Not exposed to SAL.
+    /// The recipient receives only the selected immutable byte range.
+    pub(crate) fn delegate_range(&mut self, owner: &str, handle: SnapshotHandle,
+        recipient: &str, start: usize, len: usize) -> io::Result<SnapshotHandle> {
+        let entry = self.lookup(owner, handle)?;
+        if entry.delegated_from.is_some() || owner == recipient { return Err(denied()); }
+        let end = start.checked_add(len).ok_or_else(denied)?;
+        if end > entry.data.len() { return Err(denied()); }
+        self.check_capacity(recipient, len)?;
+        let bytes = (start..end).map(|i| entry.data.byte(i).ok_or_else(denied))
+            .collect::<io::Result<Vec<_>>>()?;
+        let child = self.insert(recipient, ResourceBytes::new(bytes)?)?;
+        self.entries.get_mut(&child).expect("just inserted").delegated_from = Some(handle);
+        Ok(child)
+    }
+
+    /// Only the original owner may revoke a delegated view.
+    pub(crate) fn revoke(&mut self, owner: &str, parent: SnapshotHandle,
+        child: SnapshotHandle) -> io::Result<()> {
+        self.lookup(owner, parent)?;
+        let entry = self.entries.get(&child).filter(|e| e.delegated_from == Some(parent))
+            .ok_or_else(denied)?;
+        let recipient = entry.owner.clone();
+        self.release(&recipient, child)
+    }
+
 }
 
 /// Trusted reference dispatch binds each operation to the defining module.
@@ -358,5 +395,32 @@ mod broker_duplication_tests {
         assert_eq!(broker.byte("reader", copy, 0).unwrap(), Some(42));
         assert!(broker.duplicate("reader", h).is_err());
         assert!(broker.byte("other", copy, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+    #[test]
+    fn delegated_range_is_attenuated_nontransferable_and_revocable() {
+        let mut table = SnapshotTable::new(32, 8);
+        let root = table.insert("files", ResourceBytes::new(vec![10, 20, 30, 40]).unwrap()).unwrap();
+        let child = table.delegate_range("files", root, "net", 1, 2).unwrap();
+        assert_eq!(table.len("net", child).unwrap(), 2);
+        assert_eq!(table.byte("net", child, 0).unwrap(), Some(20));
+        assert_eq!(table.byte("net", child, 2).unwrap(), None);
+        assert!(table.len("net", root).is_err());
+        assert!(table.duplicate("net", child).is_err());
+        assert!(table.delegate_range("net", child, "third", 0, 1).is_err());
+        assert!(table.revoke("net", root, child).is_err());
+        assert!(table.delegate_range("files", root, "net", usize::MAX, 2).is_err());
+        table.revoke("files", root, child).unwrap();
+        assert!(table.len("net", child).is_err());
+        let next = table.delegate_range("files", root, "net", 0, 1).unwrap();
+        assert_ne!(child, next);
+        table.release("files", root).unwrap();
+        assert!(table.len("net", next).is_err());
+        assert_eq!(table.bytes, 0);
+        assert!(table.owner_usage.is_empty());
     }
 }
