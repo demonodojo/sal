@@ -16,7 +16,7 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>)
     }
     for f in &ir.functions {
         if !seen.insert(f.name.as_str()) || !source_functions.contains(f.name.as_str())
-            || f.name.starts_with("sal_") {
+            || reserved_symbol(&f.name) {
             errors.push(denied(&f.name, "unknown, duplicate or reserved function identity"));
         }
         if !f.regions.is_empty() || !f.host_literals.is_empty() || !f.dim_params.is_empty() {
@@ -25,6 +25,11 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>)
         verify_block(&f.name, &f.instructions, source_functions, &mut errors);
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn reserved_symbol(name: &str) -> bool {
+    name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+        || matches!(name, "_start" | "_init" | "_fini")
 }
 
 fn denied(owner: &str, operation: &str) -> Diagnostic {
@@ -42,7 +47,7 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
                 "&&" | "||" | "&" | "|" | "^" | "<<" | ">>") => {}
             IrInst::Call { func, .. } if source_functions.contains(func.as_str())
-                && !func.starts_with("sal_")
+                && !reserved_symbol(func)
                 && !crate::infer::is_runtime_builtin(func)
                 && crate::security_intrinsics::known_builtin_capabilities(func).is_none() => {}
             IrInst::Call { func, .. } => errors.push(denied(owner, &format!("call to {func}"))),
@@ -88,6 +93,15 @@ mod tests {
             IrInst::Return { value: "r".into() },
         ], &known, &mut errors);
         assert!(errors.is_empty());
+    }
+    #[test]
+    fn rejects_entry_and_internal_symbols_as_user_calls() {
+        for name in ["_start", "_init", "__stack_chk_fail", "llvm.trap"] {
+            let mut errors = Vec::new();
+            verify_block("main", &[IrInst::Call { dest: None, func: name.into(), args: vec![] }],
+                &BTreeSet::from([name]), &mut errors);
+            assert!(!errors.is_empty(), "{name}");
+        }
     }
     #[test]
     fn rejects_reserved_symbol_even_if_present_in_source() {
