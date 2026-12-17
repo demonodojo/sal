@@ -667,6 +667,10 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_file_len(ptr)\n");
     s.push_str("declare i64 @sal_file_byte(ptr, i64)\n");
     s.push_str("declare i64 @sal_tcp_probe(ptr, i64)\n");
+    s.push_str("declare i64 @sal_tcp_open(ptr, i64)\n");
+    s.push_str("declare i64 @sal_tcp_send_byte(ptr, i64, i64, i64)\n");
+    s.push_str("declare i64 @sal_tcp_recv_byte(ptr, i64, i64)\n");
+    s.push_str("declare i64 @sal_tcp_close(ptr, i64, i64)\n");
     s.push_str("declare i64 @sal_file_create(ptr, ptr)\n");
     s.push_str("declare i64 @sal_mkdir_p(ptr)\n");
     s.push_str("declare i64 @sal_str_eq(ptr, ptr)\n");
@@ -3767,6 +3771,17 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = call i64 @sal_eprint_str(ptr {p})\n"));
             } else {
                 s.push_str(&format!("  call i64 @sal_eprint_str(ptr {p})\n"));
+            }
+        }
+        "sal_tcp_open" | "sal_tcp_send_byte" | "sal_tcp_recv_byte" | "sal_tcp_close" => {
+            let p = args.first().map(|a| ptr_arg(a, s, tmp)).unwrap_or_else(|| "null".into());
+            let mut operands = vec![format!("ptr {p}")];
+            for arg in args.iter().skip(1) { operands.push(format!("i64 {}", i64_operand(arg, consts))); }
+            let operands = operands.join(", ");
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{func}({operands})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @{func}({operands})\n"));
             }
         }
         "sal_env_len" | "sal_env_byte" | "sal_file_len" | "sal_file_byte" | "sal_tcp_probe" => {
