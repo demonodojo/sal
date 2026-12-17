@@ -12,6 +12,7 @@ use crate::capabilities::{Capability, CapabilitySet};
 pub(crate) struct RuntimeAuthority {
     coarse: BTreeMap<String, CapabilitySet>,
     metadata: BTreeMap<String, BTreeSet<String>>,
+    environment: BTreeMap<String, BTreeSet<String>>,
     output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
 }
 
@@ -22,6 +23,21 @@ impl RuntimeAuthority {
     pub(crate) fn allows(&self, symbol: &str, cap: Capability) -> bool {
         self.coarse.get(symbol).is_some_and(|caps| caps.contains(cap))
     }
+    pub(crate) fn grant_environment(&mut self, owner: &str, name: String) {
+        self.environment.entry(owner.to_owned()).or_default().insert(name);
+    }
+
+    pub(crate) fn environment_wrappers(&self) -> BTreeMap<String, (bool, String)> {
+        self.environment.values().flatten().flat_map(|name| [false, true].map(|byte|
+            (environment_symbol(byte, name), (byte, name.clone())))).collect()
+    }
+
+    fn allows_environment_wrapper(&self, owner: &str, symbol: &str, arity: Option<usize>) -> bool {
+        self.environment.get(owner).is_some_and(|names| names.iter().any(|name|
+            [false, true].into_iter().any(|byte| arity.is_none_or(|n| n == usize::from(byte))
+                && environment_symbol(byte, name) == symbol)))
+    }
+
     pub(crate) fn grant_metadata(&mut self, symbol: &str, path: String) {
         self.metadata.entry(symbol.to_owned()).or_default().insert(path);
     }
@@ -74,6 +90,14 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+fn environment_symbol(byte: bool, name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update([u8::from(byte)]);
+    hash.update(name.as_bytes());
+    format!("scs_env_{}", hex::encode(hash.finalize()))
+}
+
 fn output_symbol(stderr: bool, value: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -95,6 +119,7 @@ pub(crate) fn lower_literal_metadata(ir: &mut IrModule, authority: &RuntimeAutho
         let Ok(serialized) = serde_json::to_value(&f.instructions) else { continue };
         let mut occurrences = BTreeMap::new();
         count_strings(&serialized, &mut occurrences);
+        lower_environment_block(&f.name, &mut f.instructions, authority, &occurrences);
         lower_metadata_block(&f.name, &mut f.instructions, authority, &occurrences);
     }
 }
@@ -105,6 +130,52 @@ fn count_strings(value: &serde_json::Value, counts: &mut BTreeMap<String, usize>
         serde_json::Value::Array(a) => for v in a { count_strings(v, counts); },
         serde_json::Value::Object(o) => for v in o.values() { count_strings(v, counts); },
         _ => {}
+    }
+}
+
+/// Remove a uniquely consumed environment-name literal in the same basic
+/// block. The index remains a scalar; no string pointer reaches native code.
+fn lower_environment_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAuthority,
+    occurrences: &BTreeMap<String, usize>) {
+    let mut i = 0;
+    while i < body.len() {
+        let replacement = if let IrInst::Call { dest, func, args } = &body[i] {
+            let byte = func == "sal_env_byte";
+            if (byte || func == "sal_env_len") && args.len() == 1 + usize::from(byte)
+                && occurrences.get(&args[0]) == Some(&2) {
+                body[..i].iter().enumerate().rev().find_map(|(j, inst)| {
+                    if let IrInst::ConstString { dest: literal, value } = inst {
+                        if literal == &args[0] && authority.environment.get(owner).is_some_and(|names| names.contains(value)) {
+                            return Some((j, IrInst::Call { dest: dest.clone(),
+                                func: environment_symbol(byte, value), args: args[1..].to_vec() }));
+                        }
+                    }
+                    None
+                })
+            } else { None }
+        } else { None };
+        if let Some((j, call)) = replacement {
+            body[i] = call;
+            body.remove(j);
+            // The original following instruction is now at i.
+            continue;
+        }
+        match &mut body[i] {
+            IrInst::If { then_body, else_body, .. } => {
+                lower_environment_block(owner, then_body, authority, occurrences);
+                lower_environment_block(owner, else_body, authority, occurrences);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                lower_environment_block(owner, cond_insts, authority, occurrences);
+                lower_environment_block(owner, body, authority, occurrences);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { lower_environment_block(owner, &mut arm.body, authority, occurrences); }
+                lower_environment_block(owner, default_body, authority, occurrences);
+            }
+            _ => {}
+        }
+        i += 1;
     }
 }
 
@@ -189,6 +260,8 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
             "sal_runtime_init" => symbol == "main",
             "sal_now_ns" => authority.allows(symbol, Capability::Clock),
             "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_env_") =>
+                authority.allows_environment_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
             name if name.starts_with("sal_u_scs_meta_") => {
                 let name = name.strip_prefix("sal_u_").unwrap();
                 authority.metadata.get(symbol).is_some_and(|paths|
@@ -212,7 +285,7 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
 }
 
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -234,6 +307,8 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
             IrInst::Call { func, args, .. } if func == "sal_print_i64"
                 && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_env_")
+                && authority.allows_environment_wrapper(owner, func, Some(args.len())) => {}
             IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_meta_")
                 && authority.metadata.get(owner).is_some_and(|paths|
                     paths.iter().any(|path| metadata_symbol(path) == *func)) => {}
@@ -267,6 +342,28 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn environment_wrapper_is_bound_to_owner_name_and_arity() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_environment("main", "TOKEN".into());
+        let mut body = vec![
+            IrInst::ConstString { dest: "t1".into(), value: "TOKEN".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 1 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_env_byte".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2)]);
+        let mut foreign = body.clone();
+        lower_environment_block("library", &mut foreign, &authority, &counts);
+        assert_eq!(foreign, body);
+        lower_environment_block("main", &mut body, &authority, &counts);
+        assert_eq!(body.len(), 2);
+        let symbol = environment_symbol(true, "TOKEN");
+        assert!(matches!(&body[1], IrInst::Call { func, args, .. } if func == &symbol && args == &vec!["t2".to_owned()]));
+        assert!(authority.allows_environment_wrapper("main", &symbol, Some(1)));
+        assert!(!authority.allows_environment_wrapper("main", &symbol, Some(0)));
+        assert!(!authority.allows_environment_wrapper("library", &symbol, Some(1)));
+        assert!(!authority.allows_environment_wrapper("main", &environment_symbol(true, "OTHER"), Some(1)));
+    }
     #[test]
     fn llvm_gate_checks_owner_after_emission() {
         let known = BTreeSet::from(["main", "library"]);
