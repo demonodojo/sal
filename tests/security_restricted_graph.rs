@@ -814,3 +814,30 @@ fn inline_import_grant_cannot_exceed_parent_requirements() {
     fs::write(&main, "import \"pure.sal\"\nfn main() -> Int\n    0\n").unwrap();
     assert!(restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).is_ok());
 }
+
+
+#[test]
+fn inline_import_grants_cannot_escalate_through_a_grandchild() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let child = dir.path().join("files.sal");
+    let leaf = dir.path().join("leaf.sal");
+    let policy = r#"
+[application]
+allow = ['fs.read', 'net.connect']
+[dependencies."files.sal"]
+allow = ['fs.read', 'net.connect']
+[dependencies."leaf.sal"]
+allow = ['fs.read', 'net.connect']
+"#;
+    fs::write(&main, "requires\n    fs.read\n    net.connect\nimport \"files.sal\" allow fs.read\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&child, "requires\n    fs.read\nimport \"leaf.sal\" allow fs.read\nfn child() -> Int\n    0\n").unwrap();
+    fs::write(&leaf, "requires\n    fs.read\nfn leaf() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&leaf, "requires\n    net.connect\nfn leaf() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    fs::write(&child, "requires\n    fs.read\nimport \"leaf.sal\" allow net.connect\nfn child() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    fs::write(&child, "requires\n    fs.read\n    net.connect\nimport \"leaf.sal\" allow net.connect\nfn child() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+}
