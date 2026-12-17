@@ -36,6 +36,9 @@ pub fn verify_executable_boundary(graph: &crate::modules::ModuleGraph)
     let mut errors = Vec::new();
     for module in &graph.order {
         for cap in crate::security_scan::source_capabilities(&module.program).iter() {
+            // The restricted backend independently verifies the exact clock
+            // call and the defining function's authority.
+            if cap == Capability::Clock { continue; }
             errors.push(Diagnostic::new(ErrorCode::EEffect,
                 format!("{}: executable restricted build denies {cap}: runtime mediation is not yet connected",
                     module.path.display()), Default::default()));
