@@ -14,6 +14,7 @@ pub mod security_provenance;
 pub mod security_boundary;
 pub mod security_effects;
 pub mod security_resources;
+pub mod security_handles;
 mod security_ir;
 pub mod compile;
 pub mod consteval;
