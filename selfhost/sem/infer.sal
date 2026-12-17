@@ -335,7 +335,7 @@ fn infer_variant_ty(c: &IC, name: &String) -> String ! alloc
     elsif (&c.enums).get(ei).tparams.len() > 0
         "Unknown"
     else
-        (&c.enums).get(ei).name
+        (&c.enums).get(ei).name.clone()
 
 # The type of payload field `j` of that variant, matched against a value of type `sty` ("Unknown"
 # when it is not known). A generic enum's field takes the type arguments of `sty` (`Tree[String]`
@@ -347,7 +347,7 @@ fn infer_variant_field_ty(c: &IC, name: &String, j: Int, sty: &String) -> String
     else
         vi = ic_get(&c.vtab, &(name + "#")) - 1
         e = c.enums.get(ei)
-        fields = e.variants.get(vi).fields
+        fields = &e.variants.get(vi).fields
         if j >= fields.len()
             "Unknown"
         elsif fields.get(j).len() == 0
@@ -568,7 +568,7 @@ fn infer_user_args(c: &mut IC, name: &String, params: &List[TParam], tys: &List[
     elsif ic_failed(c) == 1
         0
     else
-        pt = params.get(i).ty
+        pt = &params.get(i).ty
         at = tys.get(i)
         if ty_compat_or_any(c, &at, &pt) == 0
             ic_fail(c, &("argument type mismatch calling `" + name + "`: expected " + ty_msg(&pt) + ", found " + ty_msg(&at)))
@@ -832,7 +832,7 @@ fn infer_any_method_args(c: &mut IC, params: &List[TParam], args: &List[Expr], a
         0
     else
         at = infer_expr(c, &args.get(ai))
-        pt = params.get(ai - 1).ty
+        pt = &params.get(ai - 1).ty
         if ty_compat(&at, &pt) == 0
             ic_fail(c, &("argument type mismatch calling protocol method: expected " + ty_msg(&pt) + ", found " + ty_msg(&at)))
             infer_any_method_args(c, params, args, ai + 1, an)
@@ -1792,10 +1792,10 @@ fn infer_variant_ctor_ty(c: &IC, name: &String, tys: &List[String]) -> String ! 
     if ei < 0
         "Unknown"
     elsif (&c.enums).get(ei).tparams.len() == 0
-        (&c.enums).get(ei).name
+        (&c.enums).get(ei).name.clone()
     else
         e = (&c.enums).get(ei)
-        fields = e.variants.get(ic_get(&c.vtab, &(name + "#")) - 1).fields
+        fields = &e.variants.get(ic_get(&c.vtab, &(name + "#")) - 1).fields
         vals = List.new[String]()
         ic_fill_text(&mut vals, (&e.tparams).len(), &"Unknown")
         infer_variant_bind_tparams(&fields, tys, 0, &e.tparams, &mut vals)
@@ -2526,7 +2526,9 @@ fn infer_check_rebind(c: &mut IC, name: &String, ty: &String) -> Int ! alloc
         ko = infer_bind_kind(c, &old)
         kn = infer_bind_kind(c, ty)
         plain = infer_scalar_kind(&old) != 0 && infer_scalar_kind(ty) != 0
-        if ko.len() == 0 || kn.len() == 0
+        if infer_owned_then_ref(&old, ty) == 1
+            ic_fail(c, &("cannot assign " + ty_msg(ty) + " to `" + name + "`, which holds " + ty_msg(&old) + "; clone it (`.clone()`) or bind it to another local"))
+        elsif ko.len() == 0 || kn.len() == 0
             0
         elsif ko.eq(kn) == 1
             0
@@ -2534,6 +2536,36 @@ fn infer_check_rebind(c: &mut IC, name: &String, ty: &String) -> Int ! alloc
             0
         else
             ic_fail(c, &("cannot assign " + ty_msg(ty) + " to `" + name + "`, which holds " + ty_msg(&old)))
+
+# The type `e` gives as a reference: `xs.get(i)` lends `&T` when `T` is not `Copy`, although this
+# typer gives it the element type (`list_get` in src/infer.rs).
+fn infer_lent_ty(c: &IC, e: &Expr, ty: &String) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) => infer_lent_call_ty(c, &name, ty)
+        _ => ty.clone()
+
+fn infer_lent_call_ty(c: &IC, name: &String, ty: &String) -> String ! alloc
+    t = ts_trim(ty)
+    if name.eq("list_get") == 0 || t.slice(0, 1).eq("&") == 1 || infer_is_copy(c, &t, 0) == 1
+        ty.clone()
+    else
+        "&" + t
+
+# A local that holds a value of its own does not take a reference later (`owned_then_ref` in
+# `src/infer.rs`): `v = s.clone()` then `v = xs.get(i)` is `E_TYPE`, as in Rust.
+fn infer_owned_then_ref(old: &String, ty: &String) -> Int ! alloc
+    o = ts_trim(old)
+    n = ts_trim(ty)
+    if o.len() == 0 || n.len() == 0
+        0
+    elsif o.char(0) == 38 || n.char(0) != 38
+        0
+    elsif o.eq("Unit") + o.eq("Unknown") + ty_base(&o).eq("any") > 0
+        0
+    elsif o.contains("fn ") + o.contains("fn(") > 0
+        0
+    else
+        1
 
 # `try x`: x must be a Result/Option and the fn must return the same enum.
 fn infer_try(c: &mut IC, inner: &Expr) -> String ! alloc
@@ -2999,7 +3031,7 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
             rty = infer_rebind_ty(&st.expr, &ty)
             # A `let` is a binding of its own: it shadows, it does not reassign (SPEC «Bloque»).
             if st.is_let == 0
-                infer_check_rebind(c, &st.name, &rty)
+                infer_check_rebind(c, &st.name, &infer_lent_ty(c, &st.expr, &rty))
             _b = tenv_bind(&mut c.env, &st.name, &rty)
             0
 
@@ -3401,7 +3433,7 @@ fn infer_spawn_params(c: &mut IC, ps: &List[TParam], i: Int) -> Int ! alloc
     if i >= ps.len()
         0
     else
-        t = ps.get(i).ty
+        t = &ps.get(i).ty
         if ty_is_mut_ref(&t) == 1
             ic_fail(c, &"E_TYPE: a thread cannot take a `&mut` argument: share it through a Mutex")
         elsif infer_t_wide_struct(c, &t) == 1

@@ -2242,119 +2242,6 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
     out
 }
 
-fn callee_transfers_struct_box_runtime(func: &str) -> bool {
-    matches!(func, "sal_list_push" | "sal_list_set" | "sal_dict_put")
-}
-
-fn collect_const_strings(insts: &[IrInst], out: &mut HashMap<String, String>) {
-    for inst in insts {
-        match inst {
-            IrInst::ConstString { dest, value } => {
-                out.insert(dest.clone(), value.clone());
-            }
-            IrInst::While { cond_insts, body, .. } => {
-                collect_const_strings(cond_insts, out);
-                collect_const_strings(body, out);
-            }
-            IrInst::If { then_body, else_body, .. } => {
-                collect_const_strings(then_body, out);
-                collect_const_strings(else_body, out);
-            }
-            IrInst::Switch { arms, default_body, .. } => {
-                for arm in arms {
-                    collect_const_strings(&arm.body, out);
-                }
-                collect_const_strings(default_body, out);
-            }
-            IrInst::KernelGrid { body, .. } => collect_const_strings(body, out),
-            _ => {}
-        }
-    }
-}
-
-fn scan_struct_box_shell(
-    insts: &[IrInst],
-    strs: &HashMap<String, String>,
-    copies: &mut HashMap<String, u32>,
-    shell: &mut HashSet<String>,
-    loop_depth: u32,
-) {
-    for inst in insts {
-        match inst {
-            IrInst::While { cond_insts, body, .. } => {
-                scan_struct_box_shell(cond_insts, strs, copies, shell, loop_depth + 1);
-                scan_struct_box_shell(body, strs, copies, shell, loop_depth + 1);
-            }
-            IrInst::If { then_body, else_body, .. } => {
-                // A copy inside a branch does not dominate the function return.
-                scan_struct_box_shell(then_body, strs, copies, shell, loop_depth + 1);
-                scan_struct_box_shell(else_body, strs, copies, shell, loop_depth + 1);
-            }
-            IrInst::Call { func, args, dest, .. } => {
-                let struct_copy = func == "sal_desc_copy"
-                    && args.first().is_some_and(|d| strs.get(d).is_some_and(|s| s.starts_with('S')));
-                if struct_copy || func == "sal_list_pop" {
-                    if let Some(d) = dest {
-                        copies.insert(d.clone(), loop_depth);
-                    }
-                } else if callee_transfers_struct_box_runtime(func) {
-                    if let Some(v) = args.get(1) {
-                        copies.remove(v);
-                        shell.remove(v);
-                    }
-                } else if func.starts_with("drop.") || func == "sal_struct_free" || func == "sal_struct_free_box" {
-                    // The glue releases the fields and the box (`p = xs.pop()` at scope end),
-                    // and so does `sal_struct_free` through the descriptor (`c = s.clone()`);
-                    // the struct tail releases the box of a local copy (`q = p`).
-                    if let Some(v) = args.first() {
-                        copies.remove(v);
-                        shell.remove(v);
-                    }
-                } else if !func.starts_with("sal_") {
-                    if let Some(v) = args.first() {
-                        if copies.get(v).is_some_and(|d| *d == 0) {
-                            shell.insert(v.clone());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// After fusion, free struct-copy boxes passed into scalarizing calls (see `emit_struct_box_shell_drops`).
-pub fn finish_module_box_shell_drops(m: &mut IrModule) {
-    for f in &mut m.functions {
-        emit_struct_box_shell_drops(&mut f.instructions);
-    }
-}
-
-/// After a scalarizing user call, free the `list_get` struct box once the local is done with.
-fn emit_struct_box_shell_drops(instructions: &mut Vec<IrInst>) {
-    let mut strs = HashMap::new();
-    collect_const_strings(instructions, &mut strs);
-    let mut copies: HashMap<String, u32> = HashMap::new();
-    let mut shell: HashSet<String> = HashSet::new();
-    scan_struct_box_shell(instructions, &strs, &mut copies, &mut shell, 0);
-    if shell.is_empty() {
-        return;
-    }
-    let drops: Vec<IrInst> = shell
-        .into_iter()
-        .map(|v| IrInst::Call {
-            dest: None,
-            func: "sal_struct_free_box".into(),
-            args: vec![v],
-        })
-        .collect();
-    if let Some(ret) = instructions.iter().rposition(|i| matches!(i, IrInst::Return { .. })) {
-        instructions.splice(ret..ret, drops);
-    } else {
-        instructions.extend(drops);
-    }
-}
-
 /// The struct type of each binding of `f`: its parameters and the `let`/assignment locals
 /// (also inside `while` bodies and `if` branches) whose type is a struct.
 fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> {
@@ -2987,6 +2874,10 @@ fn copy_flat_struct_ident(
         return v;
     }
     let Type::Named { name: sn, .. } = ty else { return v };
+    // A `Copy` struct in slots: the copy is its fields read into a new value, no box.
+    if let Some((sn, n)) = copy_value_struct(ty, strings) {
+        return copy_struct_fields(&v, &sn, n, counter, instructions);
+    }
     let Some(desc) = struct_desc(sn, &strings.structs, &strings.enums) else { return v };
     *counter += 1;
     let ds = format!("t{counter}");
@@ -5584,6 +5475,11 @@ fn lower_expr_inner(
                         continue;
                     }
                     let Type::Named { name: sn, .. } = &field else { continue };
+                    // A `Copy` struct in slots: the payload is its fields read into a new value.
+                    if let Some((sn, n)) = copy_value_struct(&field, strings) {
+                        arg_names[i] = copy_struct_fields(&arg_names[i], &sn, n, counter, instructions);
+                        continue;
+                    }
                     let Some(desc) = struct_desc(sn, &strings.structs, &strings.enums) else { continue };
                     *counter += 1;
                     let ds = format!("t{counter}");

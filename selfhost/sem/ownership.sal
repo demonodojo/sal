@@ -278,7 +278,7 @@ fn own_is_copy_ext(ty: &String, structs: &List[TStruct], depth: Int) -> Int ! al
             # A struct with `Drop` is never `Copy` (SPEC «`Drop`»).
             0
         else
-            fields = list_get(structs, si).fields
+            fields = &list_get(structs, si).fields
             own_fields_copy(&fields, 0, list_len(&fields), structs, depth + 1)
 
 fn own_fields_copy(fields: &List[TField], i: Int, n: Int, structs: &List[TStruct], depth: Int) -> Int ! alloc

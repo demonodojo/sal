@@ -1,0 +1,20 @@
+# exit: 9
+# A field of a lent element is borrowed with `&` (a place of the element, no copy and nothing to
+# release) or copied with `.clone()` (SPEC «Memoria»); reading it in place (`.len()`) lends it.
+# `a` = "abc" (3) by reference, `b` = a clone of "de" (2), `xs.get(1).name.len()` = 2, `n` = 2:
+# 3 + 2 + 2 + 2 = 9.
+struct P
+    name: String
+    n: Int
+
+fn first(xs: &List[P]) -> &P
+    xs.get(0)
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(d"abc", 1))
+    xs.push(P(d"de", 2))
+    a = &first(&xs).name
+    b = xs.get(1).name.clone()
+    n = xs.get(1).n
+    a.len() + b.len() + xs.get(1).name.len() + n

@@ -64,7 +64,7 @@ fn at_is_stack(structs: &List[TStruct], raw: &String, depth: Int) -> Int ! alloc
             # Releasing it runs user code: not a stack type (SPEC «`Drop`»).
             0
         else
-            fields = structs.get(si).fields
+            fields = &structs.get(si).fields
             at_fields_stack(structs, &fields, 0, fields.len(), depth)
 
 fn at_ty_heap(structs: &List[TStruct], ty: &String) -> Int ! alloc
@@ -317,7 +317,7 @@ fn at_arena_drop_params(structs: &List[TStruct], f: &TFn, i: Int) -> Result[Int,
     if i >= f.params.len()
         at_keep_params(f, 0, list_len(&f.params))
     else
-        ty = f.params.get(i).ty
+        ty = &f.params.get(i).ty
         inner = ty_deref(&ty)
         if ty_is_mut_ref(&ty) == 1 && at_is_list_or_dict(&inner) == 1 && at_args_drop(structs, &inner) == 1
             result_err_str(&"E_TYPE: @arena function cannot store values with `Drop` in a parameter")

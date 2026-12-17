@@ -1,0 +1,12 @@
+# error: E_BORROW
+# `ys.push(v)` takes `v` by value: a non-Copy field of a lent element cannot be moved into it.
+struct P
+    name: String
+    n: Int
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(d"ab", 1))
+    ys = List.new[String]()
+    ys.push(xs.get(0).name)
+    ys.len()

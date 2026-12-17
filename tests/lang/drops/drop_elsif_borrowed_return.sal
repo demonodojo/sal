@@ -1,12 +1,13 @@
 # exit: 8
-# Una rama `elsif` devuelve un préstamo (`str_from_int` sobre un asa de `keep`): la función no
-# devuelve un String propio, así que quien la llama no lo libera. Si lo liberara, liberaría los
-# bytes de `keep`, que sigue siendo de `main` (`str_as_int` solo lo lee, «Frontera de asas»).
+# Una rama `elsif` sale de un asa (`str_from_int` sobre un asa de `keep`). Una fn `-> String`
+# entrega un `String` propio en todos los caminos (SPEC «Expresiones», como en Rust), así que esa
+# rama lo copia (`.clone()`): quien la llama libera la copia, y los bytes de `keep` siguen siendo de
+# `main` (`str_as_int` solo lo lee, «Frontera de asas»). `d` = "abcd" (4) + `keep` (4) = 8.
 fn pick(n: Int, h: Int) -> String ! alloc
     if n == 0
         "s"
     elsif n == 1
-        str_from_int(h)
+        str_from_int(h).clone()
     else
         ""
 

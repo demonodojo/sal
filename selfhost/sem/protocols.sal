@@ -189,8 +189,8 @@ fn proto_params_match(fparams: &List[TParam], pparams: &List[TParam], i: Int, n:
     if i >= n
         1
     else
-        got = fparams.get(i).ty
-        want = pparams.get(i - 1).ty
+        got = &fparams.get(i).ty
+        want = &pparams.get(i - 1).ty
         if types_equal_text(&got, &want) == 0
             _e = errs.push("E_TYPE: method `" + mangled + "` parameter mismatch")
             0
@@ -720,14 +720,14 @@ fn ty_holds_any(structs: &List[TStruct], enums: &List[TEnum], ty: &String, seen:
     seen.push(base)
     found = 0
     if si >= 0
-        fs = structs.get(si).fields
+        fs = &structs.get(si).fields
         j = 0
         while j < fs.len() && found == 0
             if ty_holds_any(structs, enums, &fs.get(j).ty, seen) == 1
                 found = 1
             j = j + 1
     else
-        vs = enums.get(ei).variants
+        vs = &enums.get(ei).variants
         j = 0
         while j < vs.len() && found == 0
             k = 0

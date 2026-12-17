@@ -1,0 +1,12 @@
+# exit: 7
+# Al revés sí vale: `v` empieza prestando `xs.get(0)` y `v = v + "xyz"` lo liga a un `String` nuevo
+# (SPEC «Cadenas»: si `x` es una referencia, `x = x + …` es una concatenación normal), que `v`
+# suelta al salir. "ab" + "xyz" mide 5 y la copia `w` de "cd" mide 2: 7.
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push(d"ab")
+    xs.push(d"cd")
+    v = xs.get(0)
+    v = v + "xyz"
+    w = xs.get(1).clone()
+    v.len() + w.len()

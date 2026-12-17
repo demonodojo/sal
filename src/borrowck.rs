@@ -782,6 +782,20 @@ impl Cx<'_> {
         }
     }
 
+    /// Whether the field chain `e` starts at a call that lends its result (`xs.get(i)`, a fn
+    /// `-> &T`), or passes through a reference on the way.
+    fn lent_by_call(&self, e: &Expr) -> bool {
+        let is_ref_ty = |t: Option<Type>| matches!(t, Some(Type::Ref { .. }));
+        match e {
+            Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
+            Expr::Call { func, .. } => {
+                is_ref_ty(self.ty_of(e))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut"))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `e` is reached through a reference (`r.f` with `r: &T`, or deeper).
     fn behind_ref(&self, e: &Expr) -> bool {
         let is = |t: Option<Type>| matches!(t, Some(Type::Ref { .. }));
@@ -1010,6 +1024,16 @@ impl Cx<'_> {
                     let kind = if moves { EventKind::Move } else { EventKind::Read };
                     self.event(place, *span, kind);
                 } else {
+                    // A field of what a call lends (`xs.get(i).name`, `first(xs).name`): taking a
+                    // non-`Copy` one by value moves it out of the reference (Rust E0507).
+                    let owned = self.ty_of(e).is_some_and(|t| !is_unknown(&t) && !is_ref(&t) && !self.copy_ty(&t));
+                    if use_kind == Use::Move && owned && !self.publish_moves && self.lent_by_call(base) {
+                        self.diags.push(Diagnostic::new(
+                            ErrorCode::EBorrow,
+                            "cannot move a field out of a reference: use `.clone()` or `&`",
+                            *span,
+                        ));
+                    }
                     self.walk_expr(base, Use::Read, limit);
                 }
             }

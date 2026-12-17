@@ -56,7 +56,7 @@ fn tt_arg(t: &String, i: Int) -> String ! alloc
     if h == 0
         ""
     else
-        str_from_int(h)
+        str_from_int(h).clone()
 
 # `T` of a `List[T]` type text, "" otherwise.
 fn tt_list_elem(t0: &String) -> String ! alloc
@@ -455,8 +455,8 @@ fn tt_field_type(structs: &List[TStruct], sname: &String, field: &String) -> Str
     if si < 0
         ""
     else
-        fields = structs.get(si).fields
-        tt_field_type_go(&fields, field, 0, fields.len())
+        fields = &structs.get(si).fields
+        tt_field_type_go(fields, field, 0, fields.len())
 
 # ---- expressions ----
 # The math builtins of `Float` (SPEC «Métodos»): Float in, Float out.

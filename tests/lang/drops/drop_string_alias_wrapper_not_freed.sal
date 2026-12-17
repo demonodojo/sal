@@ -1,8 +1,9 @@
 # exit: 4
-# Un `String` que sale de un asa (`str_from_int`) no tiene dueño (SPEC «Frontera de asas»): el
-# llamante no lo libera, tampoco cuando una fn envuelve a la que devuelve el asa.
+# Un `String` que sale de un asa (`str_from_int`) no tiene dueño (SPEC «Frontera de asas»). Una fn
+# `-> String` entrega uno propio, así que la que parte del asa lo copia (`.clone()`); la que la
+# envuelve entrega esa copia, que libera el llamante. `s` sigue siendo de `main`.
 fn raw(s: &String) -> String ! alloc
-    str_from_int(s.to_int())
+    str_from_int(s.to_int()).clone()
 
 fn wrap(s: &String) -> String ! alloc
     raw(s)

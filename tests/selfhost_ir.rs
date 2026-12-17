@@ -1998,6 +1998,9 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/structs/copy_struct_clone_has_no_box.sal",
     "tests/lang/structs/copy_struct_deref_copies.sal",
     "tests/lang/enums/copy_struct_payload_is_owned.sal",
+    "tests/lang/structs/copy_struct_assign_is_a_value.sal",
+    "tests/lang/drops/drop_pop_through_reference.sal",
+    "tests/lang/ownership/borrow_field_of_get_ok.sal",
     "tests/lang/tensors/tensor_literal_returned.sal",
 ];
 

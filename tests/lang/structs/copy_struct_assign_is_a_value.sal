@@ -1,0 +1,28 @@
+# exit: 25
+# `q = p` of a `Copy` struct copies it (SPEC «Memoria»): `q` is a value of its own, which a field
+# write, a `&mut` borrow, a list and an enum payload each use without touching `p`.
+# `q.x` goes 10 → 11 (`bump`); `p.x` stays 1; the list holds two copies; `Ok(x)` gives 11:
+# 11 + 1 + 2 + 11 = 25.
+struct P
+    x: Int
+    y: Int
+
+fn bump(p: &mut P) -> Int
+    p.x = p.x + 1
+    0
+
+fn envuelve(x: P) -> Result[P, String] ! alloc
+    Ok(x)
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    q = p
+    q.x = 10
+    _ = bump(&mut q)
+    xs = List.new[P]()
+    xs.push(q)
+    xs.push(q)
+    m = match envuelve(q)
+        Ok(z) => z.x
+        Err(_) => 0
+    q.x + p.x + xs.len() + m

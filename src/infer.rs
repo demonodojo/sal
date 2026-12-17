@@ -776,6 +776,20 @@ fn check_stmt(
                         return Ok(false);
                     }
                     let old = &old;
+                    // A local that holds a value of its own does not take a reference later:
+                    // `v = s.clone()` then `v = xs.get(i)` is a type mismatch, as in Rust (E0308).
+                    // The other way round, `x = x + …` with `x: &String`, binds a new `String`.
+                    if owned_then_ref(old, &vty) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            format!(
+                                "cannot assign {} to `{name}`, which holds {}; clone it (`.clone()`) or bind it to another local",
+                                type_name(&vty),
+                                type_name(old)
+                            ),
+                            *span,
+                        )]);
+                    }
                     if binding_kinds_clash(old, &vty, name.starts_with('_')) {
                         return Err(vec![Diagnostic::new(
                             ErrorCode::EType,
@@ -4241,6 +4255,17 @@ fn bytes_type(span: Span) -> Type {
 /// `Int` and `Bool` interchange; a `Unit` (the value of a call made for its effect) and a
 /// reference clash with nothing. A `_name` may switch between plain scalars; it may not switch
 /// to or from any other type, whose old value would be released with the wrong glue.
+/// `old` is a value of its own and `new` a reference (SPEC «Memoria»: a local does not change from
+/// owner to borrower).
+fn owned_then_ref(old: &Type, new: &Type) -> bool {
+    let owned = match old {
+        Type::Named { name, .. } => name != "Unit" && name != "any",
+        Type::Qualified { .. } | Type::Tensor { .. } => true,
+        _ => false,
+    };
+    owned && matches!(new, Type::Ref { .. })
+}
+
 fn binding_kinds_clash(a: &Type, b: &Type, discard: bool) -> bool {
     fn kind(t: &Type) -> Option<(&str, bool)> {
         match t {

@@ -1,0 +1,13 @@
+# error: E_TYPE
+# `v` tiene un `String` suyo: no puede pasar a ser la referencia `&String` que presta `xs.get(1)`
+# (en Rust, E0308). Se copia con `xs.get(1).clone()` o se liga a otro local.
+fn back(xs: &List[String]) -> Int ! alloc
+    v = xs.get(0).clone()
+    v = xs.get(1)
+    v.len()
+
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push(d"ab")
+    xs.push(d"cde")
+    back(&xs)

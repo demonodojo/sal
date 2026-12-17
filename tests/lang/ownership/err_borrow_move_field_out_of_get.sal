@@ -1,0 +1,15 @@
+# error: E_BORROW
+# `xs.get(i)` lends the element: binding a non-Copy field of it by value would move it out of the
+# list (Rust E0507). `&xs.get(0).name` or `.clone()` is the valid form.
+struct P
+    name: String
+    n: Int
+
+fn first_name(xs: &List[P]) -> Int
+    n = xs.get(0).name
+    n.len()
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(d"ab", 1))
+    first_name(&xs)

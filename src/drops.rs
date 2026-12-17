@@ -615,6 +615,22 @@ fn is_place(e: &Expr) -> bool {
     }
 }
 
+/// A field chain of what a call lends: `list_get(xs, i).f`, or `g(..).f` with `g` returning a
+/// reference. It names a place of the referent (SPEC «Memoria»), as `xs[i].f` in Rust.
+fn is_lent_place(e: &Expr) -> bool {
+    match e {
+        Expr::Field { base, .. } => is_lent_place(base) || matches!(base.as_ref(), Expr::Call { .. } if lends_result(base)),
+        _ => false,
+    }
+}
+
+/// A call whose result is a reference: `list_get`/`list_get_mut`, or one typed `&T`.
+fn lends_result(e: &Expr) -> bool {
+    let Expr::Call { func, .. } = e else { return false };
+    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut"))
+        || matches!(type_at(e), Some(Type::Ref { .. }))
+}
+
 /// A call to a user fn whose `String` result the caller owns (see `owned_return_fns`).
 /// Argument `i` of the user fn `name` is a reference parameter (`REF_PARAMS`).
 fn lends_to_user_fn(name: &str, i: usize) -> bool {
@@ -850,10 +866,12 @@ impl Hoist {
                 };
                 Expr::Binary { op, left: Box::new(left), right: Box::new(right), span }
             }
-            // `&g()` / `&mut g()`: the rvalue is not a place, so bind it (Rust temporary).
+            // `&g()` / `&mut g()`: the rvalue is not a place, so bind it (Rust temporary). A
+            // field of what a call lends (`&xs.get(i).f`, `&first(xs).f`) is a place of the
+            // referent, as `&xs[i].f` in Rust: no temporary.
             Expr::Unary { op, expr, span } => {
                 let expr = self.expr(*expr, out);
-                let expr = if matches!(op, UnOp::Ref | UnOp::RefMut) && !is_place(&expr) {
+                let expr = if matches!(op, UnOp::Ref | UnOp::RefMut) && !is_place(&expr) && !is_lent_place(&expr) {
                     self.n += 1;
                     let name = format!("__tmp{}", self.n);
                     let esp = expr.span();
@@ -1283,100 +1301,24 @@ fn note_released(name: &str) {
 }
 
 /// The user fns that return a `String` the caller owns (SPEC «Expresiones»: «el `String` que
-/// devuelve una función de usuario, que es del llamante»). The type decides: a `&String` is
-/// never returned as `String`, so a `-> String` fn hands over a value of its own. The only
-/// exception is the handle boundary (SPEC «Frontera de asas»): a fn whose body can hand out
-/// `str_from_int`, `str_share` or `symbol_name` returns a second name for a block it does not
-/// own, so nobody releases it. An `extern fn` has no body and returns an owned `String`.
+/// devuelve una función de usuario, que es del llamante»). The type decides, as in Rust: a
+/// `-> String` fn hands over a value of its own on every path, so one that would hand out a
+/// handle (`str_from_int`, `str_share`, `symbol_name`) copies it first. The only fns left out
+/// are those handle operations themselves (SPEC «Frontera de asas»): they return a second name
+/// for a block nobody releases through them.
 fn owned_return_fns(prog: &Program, callees: &[&FnDef]) -> HashSet<String> {
-    let fns: Vec<&FnDef> = prog
-        .items
+    prog.items
         .iter()
         .filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None })
         .chain(callees.iter().copied())
-        .filter(|f| crate::string_expr::is_string_type(&f.ret))
-        .collect();
-    let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
-    // A fn that hands out an alias (`str_from_int`, `str_share`, `symbol_name`) is not owned,
-    // and neither is one that returns the result of a fn that is not. Prune until stable.
-    loop {
-        let excluded: HashSet<String> = fns
-            .iter()
-            .filter(|f| !set.contains(&f.name))
-            .map(|f| f.name.clone())
-            .collect();
-        let next: HashSet<String> = fns
-            .iter()
-            .filter(|f| set.contains(&f.name) && (f.is_extern() || !aliases_handle(&f.body, &excluded)))
-            .map(|f| f.name.clone())
-            .collect();
-        if next == set {
-            break;
-        }
-        set = next;
-    }
-    set
+        .filter(|f| crate::string_expr::is_string_type(&f.ret) && !is_handle_op(&f.name))
+        .map(|f| f.name.clone())
+        .collect()
 }
 
-/// The block can hand out a `String` from a handle (`str_from_int`, `str_share`,
-/// `symbol_name`) or from a `-> String` fn whose result is not owned: a second name for a
-/// block the fn does not own (SPEC «Frontera de asas»). The scan is conservative: any call
-/// anywhere in the body keeps the fn out.
-fn aliases_handle(b: &Block, excluded: &HashSet<String>) -> bool {
-    b.stmts.iter().any(|st| stmt_aliases_handle(st, excluded))
-        || b.tail.as_ref().is_some_and(|t| expr_aliases_handle(t, excluded))
-}
-
-fn stmt_aliases_handle(st: &Stmt, excluded: &HashSet<String>) -> bool {
-    match st {
-        Stmt::Let { init, .. } | Stmt::Expr(init) => expr_aliases_handle(init, excluded),
-        Stmt::Assign { target, value, .. } => {
-            expr_aliases_handle(target, excluded) || expr_aliases_handle(value, excluded)
-        }
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| expr_aliases_handle(v, excluded)),
-        Stmt::While { cond, body, .. } => {
-            expr_aliases_handle(cond, excluded) || aliases_handle(body, excluded)
-        }
-        Stmt::Break { .. } => false,
-        Stmt::For { .. } | Stmt::InlineFor { .. } | Stmt::Parallel { .. } => {
-            unreachable!("the loops are rewritten before this pass")
-        }
-    }
-}
-
-fn expr_aliases_handle(e: &Expr, excluded: &HashSet<String>) -> bool {
-    match e {
-        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } | Expr::Ident { .. } => false,
-        Expr::Call { func, args, .. } => {
-            matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "str_from_int" | "str_share" | "symbol_name")
-                    || excluded.contains(name))
-                || expr_aliases_handle(func, excluded)
-                || args.iter().any(|a| expr_aliases_handle(a, excluded))
-        }
-        Expr::Lambda { body, .. } => expr_aliases_handle(body, excluded),
-        Expr::Binary { left, right, .. } => {
-            expr_aliases_handle(left, excluded) || expr_aliases_handle(right, excluded)
-        }
-        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => {
-            expr_aliases_handle(expr, excluded)
-        }
-        Expr::Block(b) | Expr::On { body: b, .. } => aliases_handle(b, excluded),
-        Expr::TensorLit { rows, .. } => rows.iter().flatten().any(|x| expr_aliases_handle(x, excluded)),
-        Expr::Field { base, .. } => expr_aliases_handle(base, excluded),
-        Expr::Match { scrutinee, arms, .. } => {
-            expr_aliases_handle(scrutinee, excluded)
-                || arms.iter().any(|a| expr_aliases_handle(&a.body, excluded))
-        }
-        Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            expr_aliases_handle(cond, excluded)
-                || aliases_handle(then_block, excluded)
-                || elsifs
-                    .iter()
-                    .any(|a| expr_aliases_handle(&a.cond, excluded) || aliases_handle(&a.body, excluded))
-                || else_block.as_ref().is_some_and(|b| aliases_handle(b, excluded))
-        }
-    }
+/// The handle operations that return a `String` without an owner (SPEC «Frontera de asas»).
+fn is_handle_op(name: &str) -> bool {
+    matches!(name, "str_from_int" | "str_share" | "symbol_name")
 }
 
 /// Every assignment to `name` inside a nested block of `stmts` (`nested`: these statements are
@@ -1698,6 +1640,20 @@ pub(crate) fn borrows_args(name: &str) -> bool {
     )
 }
 
+/// `a.b.c`, also behind `&` / `&mut`: a field of a local or a parameter.
+fn is_field_chain(e: &Expr) -> bool {
+    match e {
+        Expr::Unary { op: crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut, expr, .. } => is_field_chain(expr),
+        Expr::Field { base, .. } => matches!(base.as_ref(), Expr::Ident { .. }) || is_field_chain(base),
+        _ => false,
+    }
+}
+
+/// `String`, not a reference nor another type.
+fn is_plain_string(t: &Option<Type>) -> bool {
+    matches!(t, Some(Type::Named { name, args, .. }) if name == "String" && args.is_empty())
+}
+
 /// Builtins that return a fresh heap string nobody else owns.
 fn returns_fresh(name: &str) -> bool {
     matches!(
@@ -1714,6 +1670,12 @@ fn returns_fresh(name: &str) -> bool {
             // `argv(i)` and `getenv(name)` copy the text into a new String (SPEC «String»).
             | "argv"
             | "getenv"
+            // So do the toolchain builtins: a scratch path, a process's output, a resolved path
+            // and the text of an IR module.
+            | "tmp_path"
+            | "exec_capture"
+            | "realpath"
+            | "ir_text"
     )
 }
 
@@ -2726,6 +2688,8 @@ fn expr_is_string(e: &Expr) -> bool {
 struct Ctx<'a> {
     facts: Facts<'a>,
     params: HashSet<String>,
+    /// Every parameter, a reference one too.
+    all_params: HashSet<String>,
     /// Names first bound to a reference (a `&` parameter, `t = xs.get(0)`) and then, once, to
     /// an owned value at the top level of the fn: that value is the fn's, released at the end.
     /// Their reference bindings do not count as bindings of an owned value.
@@ -3143,9 +3107,18 @@ impl Ctx<'_> {
                 if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop") =>
             {
                 match args.first() {
-                    Some(Expr::Ident { name: xs, .. }) if self.facts.bindings.get(xs) == Some(&1) => {
+                    Some(Expr::Ident { name: xs, .. }) if self.facts.bindings.get(xs) == Some(&1) && !self.all_params.contains(xs) => {
                         self.owned_elems.get(xs).copied()
                     }
+                    // A list reached through a parameter or a field (`xs: &mut List[String]`,
+                    // `&mut c.names`): a `List[String]` owns its strings, so the popped one is the
+                    // local's, as `let s = v.pop()` in Rust.
+                    Some(Expr::Ident { name: xs, .. })
+                        if self.all_params.contains(xs) && is_plain_string(&type_at(init)) =>
+                    {
+                        Some("free")
+                    }
+                    Some(xs) if is_field_chain(xs) && is_plain_string(&type_at(init)) => Some("free"),
                     _ => None,
                 }
             }
@@ -3850,6 +3823,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
             .filter(|p| !matches!(p.ty, Type::Ref { .. }))
             .map(|p| p.name.clone())
             .collect(),
+        all_params: f.params.iter().map(|p| p.name.clone()).collect(),
         ref_then_owned: ref_then_owned(f),
         live: Vec::new(),
         tmp: 0,

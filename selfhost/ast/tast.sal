@@ -335,11 +335,12 @@ fn tc_block(b: &TBlock) -> TBlock ! alloc
     TBlock(out, tc_expr(&b.tail), b.id)
 
 # ---- view copies ----
-# Like `tc_*`, but each string is a fresh handle via `strdup` then `str_from_int(into_raw(…))`
-# (not marked owned by the enum box), so `tp_free_block` on the view does not break IR text. The
-# copy is handed over: `to_int` would only read it and release it at the end of the statement.
-fn tv_s(s: &String) -> String ! alloc
-    str_from_int(s.dup().into_raw())
+# Like `tc_*`, but each string is a fresh block handed out as a handle (`s.dup().into_raw()`),
+# which the view's nodes name with `str_from_int` (SPEC «Frontera de asas»): the enum box does
+# not own it, so `tp_free_block` on the view does not break IR text. A `-> String` would hand
+# over an owned copy instead.
+fn tv_h(s: &String) -> Int ! alloc
+    s.dup().into_raw()
 
 fn tv_exprs(xs: &List[Expr], i: Int, n: Int, out: &mut List[Expr]) -> Int ! alloc
     if i >= n
@@ -357,21 +358,21 @@ fn tv_expr(e: &Expr) -> Expr ! alloc
     match e
         XNone => XNone
         XInt(v) => XInt(v)
-        XFloat(bits, txt) => XFloat(bits, tv_s(&txt))
-        XStr(s) => XStr(tv_s(&s))
-        XIdent(s) => XIdent(tv_s(&s))
-        XBin(op, l, r) => XBin(tv_s(&op), tv_expr(&l), tv_expr(&r))
-        XCall(name, args, targs, xp) => XCall(tv_s(&name), tv_list(&args), tv_s(&targs), xp)
-        XTo(place, inner) => XTo(tv_s(&place), tv_expr(&inner))
-        XOn(place, body, kern, idx) => XOn(tv_s(&place), tv_block(&body), kern, idx)
+        XFloat(bits, txt) => XFloat(bits, str_from_int(tv_h(&txt)))
+        XStr(s) => XStr(str_from_int(tv_h(&s)))
+        XIdent(s) => XIdent(str_from_int(tv_h(&s)))
+        XBin(op, l, r) => XBin(str_from_int(tv_h(&op)), tv_expr(&l), tv_expr(&r))
+        XCall(name, args, targs, xp) => XCall(str_from_int(tv_h(&name)), tv_list(&args), str_from_int(tv_h(&targs)), xp)
+        XTo(place, inner) => XTo(str_from_int(tv_h(&place)), tv_expr(&inner))
+        XOn(place, body, kern, idx) => XOn(str_from_int(tv_h(&place)), tv_block(&body), kern, idx)
         XTensor(nr, nc, data) => XTensor(nr, nc, tc_strs(&data))
         XIf(cond, then_b, else_b, has_else, elsifs) => XIf(tv_expr(&cond), tv_block(&then_b), tv_block(&else_b), has_else, tv_elsifs(&elsifs))
         XWhile(cond, body) => XWhile(tv_expr(&cond), tv_block(&body))
-        XField(base, field) => XField(tv_expr(&base), tv_s(&field))
+        XField(base, field) => XField(tv_expr(&base), str_from_int(tv_h(&field)))
         XBool(v) => XBool(v)
-        XLambda(param, body) => XLambda(tv_s(&param), tv_expr(&body))
-        XLambdaBlock(param, body) => XLambdaBlock(tv_s(&param), tv_block(&body))
-        XUnary(op, inner) => XUnary(tv_s(&op), tv_expr(&inner))
+        XLambda(param, body) => XLambda(str_from_int(tv_h(&param)), tv_expr(&body))
+        XLambdaBlock(param, body) => XLambdaBlock(str_from_int(tv_h(&param)), tv_block(&body))
+        XUnary(op, inner) => XUnary(str_from_int(tv_h(&op)), tv_expr(&inner))
         XMatch(scrut, arms) => XMatch(tv_expr(&scrut), tv_arms(&arms))
         XBlock(body) => XBlock(tv_block(&body))
         XTry(inner) => XTry(tv_expr(&inner))
@@ -415,10 +416,10 @@ fn tv_pats_go(xs: &List[TPat], i: Int, n: Int, out: &mut List[TPat]) -> Int ! al
         tv_pats_go(xs, i + 1, n, out)
 
 fn tv_pat(p: &TPat) -> TPat ! alloc
-    TPat(p.kind, p.ival, tv_s(&p.name), tv_s(&p.qual), tv_pats(&p.args))
+    TPat(p.kind, p.ival, str_from_int(tv_h(&p.name)), str_from_int(tv_h(&p.qual)), tv_pats(&p.args))
 
 fn tv_stmt(s: &TStmt) -> TStmt ! alloc
-    TStmt(s.kind, tv_s(&s.name), tv_expr(&s.expr), tv_s(&s.ty), s.is_let, tv_expr(&s.target), s.frozen, s.stack, s.id)
+    TStmt(s.kind, str_from_int(tv_h(&s.name)), tv_expr(&s.expr), str_from_int(tv_h(&s.ty)), s.is_let, tv_expr(&s.target), s.frozen, s.stack, s.id)
 
 fn tv_stmts(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> Int ! alloc
     if i >= n

@@ -1,0 +1,17 @@
+# error: E_BORROW
+# A fn `-> &T` lends its result: returning a non-Copy field of it by value moves it out of the
+# reference (Rust E0507).
+struct P
+    name: String
+    n: Int
+
+fn first(xs: &List[P]) -> &P
+    xs.get(0)
+
+fn first_name(xs: &List[P]) -> String
+    first(xs).name
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(d"ab", 1))
+    first_name(&xs).len()

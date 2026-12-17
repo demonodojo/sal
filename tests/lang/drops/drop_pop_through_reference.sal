@@ -1,0 +1,30 @@
+# exit: 5
+# Un `List[String]` es dueño de sus `String`, también cuando se llega a él por una referencia (un
+# parámetro `&mut List[String]`) o por un campo (`c.names`): lo que `pop()` saca es del local que lo
+# recibe, que lo suelta al salir de su ámbito, como `let s = v.pop()` en Rust. Igual el `String`
+# que construye `tmp_path`.
+# trunc: saca "z3" (no lo mide) y "y2" (2); clear: saca "q4" (2); queda "x1" en `b.names` (1).
+struct B
+    names: List[String]
+
+fn trunc(c: &mut B) -> Int ! alloc
+    q = c.names.pop()
+    p = c.names.pop()
+    p.len() + q.len() * 0
+
+fn clear(xs: &mut List[String]) -> Int ! alloc
+    s = xs.pop()
+    s.len()
+
+fn main() -> Int ! alloc
+    k = 1
+    b = B(List.new[String]())
+    b.names.push("x" + k.to_str())
+    b.names.push("y" + (k + 1).to_str())
+    b.names.push("z" + (k + 2).to_str())
+    n = trunc(&mut b)
+    ys = List.new[String]()
+    ys.push("q" + (k + 3).to_str())
+    m = clear(&mut ys)
+    t = tmp_path("q")
+    n + m + b.names.len() + t.len() * 0

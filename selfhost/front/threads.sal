@@ -214,7 +214,7 @@ fn pl_has_protocols(ps: &List[TProtocol]) -> Int ! alloc
     found = 0
     k = 0
     while k < ps.len() && found == 0
-        ms = ps.get(k).methods
+        ms = &ps.get(k).methods
         j = 0
         while j < ms.len() && found == 0
             if ms.get(j).has_body == 1

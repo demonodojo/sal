@@ -1,15 +1,17 @@
 # exit: 19
-# A local that takes a value of its own on some paths and a reference on others releases only what
-# it owns, at each binding and at the end. `last(n)` starts with a copy of "ab" and, for each i,
-# takes `xs.get(i)` ("ab", "cde") when i is even-indexed in the list, or a new "x" + i otherwise.
-# last(0) "ab" 2; last(1) reads xs.get(0) "ab" 2; last(2) builds "x1yz" 4; last(3) reads
-# xs.get(1) "cde" 3; last(4) builds "x3yz" 4; and `back` ends with its own "wxyz" 4.
+# Un local que se reasigna suelta lo que tenía en cada nueva ligadura y lo último al salir. Todas
+# las ligaduras de `v` son suyas: lo que presta `xs.get(i)` se copia con `.clone()` (ligar `v` a la
+# referencia es `E_TYPE`, como en Rust; ver `tests/lang/types/err_type_assign_ref_over_owned.sal`).
+# `last(n)` empieza con una copia de "ab" y, en cada i, toma una copia de `xs.get(i / 2)` si i es
+# par, o un "x" + i + "yz" nuevo si no. last(0) "ab" 2; last(1) copia xs.get(0) "ab" 2; last(2)
+# construye "x1yz" 4; last(3) copia xs.get(1) "cde" 3; last(4) construye "x3yz" 4; y `back` acaba
+# con su "wxab" 4.
 fn last(xs: &List[String], n: Int) -> Int ! alloc
     v = xs.get(0).clone()
     i = 0
     while i < n
         if i % 2 == 0
-            v = xs.get(i / 2)
+            v = xs.get(i / 2).clone()
         else
             v = "x" + i.to_str() + "yz"
         i = i + 1
@@ -17,7 +19,7 @@ fn last(xs: &List[String], n: Int) -> Int ! alloc
 
 fn back(xs: &List[String]) -> Int ! alloc
     v = xs.get(0).clone()
-    v = xs.get(1)
+    v = xs.get(1).clone()
     v = "wx" + xs.get(0).clone()
     v.len()
 

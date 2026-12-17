@@ -234,10 +234,7 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
     elsif op.eq("deref") == 1 && copy_value_struct_t(&cx.env.structs, &copy_ty) == 1
         # `*r` of a `Copy` struct copies it (SPEC «Memoria»): its fields read into a new value,
         # which lives in slots. The referent's block stays its owner's.
-        fields = copy_struct_fields(cx, inner, &copy_ty)
-        d = fresh(cx)
-        ir_push(cx, ir_agg(d, str_own(&copy_ty), fields))
-        d
+        copy_struct_value(cx, inner, &copy_ty)
     elsif str_eq(op, "ref") + str_eq(op, "refmut") + str_eq(op, "deref") > 0
         inner
     else
@@ -553,7 +550,7 @@ fn user_args_box(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
     fi = cx_fn_index(cx, name)
     if fi < 0
         return 0
-    ps = cx.fns.get(fi).params
+    ps = &cx.fns.get(fi).params
     found = 0
     i = 0
     while i < args.len() && i < ps.len()
@@ -585,7 +582,7 @@ fn maybe_box_user_go(cx: &mut Cx, params: &List[TParam], args: &List[Expr], arg_
     elsif i >= params.len()
         0
     else
-        pt = params.get(i).ty
+        pt = &params.get(i).ty
         old = vec_get(arg_names, i)
         neu = maybe_box_any(cx, &pt, &args.get(i), old)
         if neu != old
@@ -1348,7 +1345,10 @@ fn copy_flat_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names:
                     released = vec_new()
                     if cx.fn_self.len() > 0
                         rl_block(&cx.fn_self.get(0).body, released)
-                if assigned_has(released, str_own(&dx_ident(&a)), 0, vec_len(released)) == 0
+                if assigned_has(released, str_own(&dx_ident(&a)), 0, vec_len(released)) == 0 && copy_value_struct_t(&cx.env.structs, &ty_deref(&fty)) == 1
+                    # A `Copy` struct in slots: the payload is its fields read into a new value.
+                    vec_set(arg_names, i, copy_struct_value(cx, vec_get(arg_names, i), &ty_deref(&fty)))
+                elsif assigned_has(released, str_own(&dx_ident(&a)), 0, vec_len(released)) == 0
                     ds = fresh(cx)
                     ir_push(cx, ir_cs(ds, str_own(&desc_struct_or_i(&cx.env.structs, &cx.enums, &fty))))
                     copy = fresh(cx)
@@ -3105,8 +3105,9 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     tenv_bind(&mut cx.env, &("refcell:" + st.name), &marker)
     local_cell_set(cx, &st.name, v)
     mark_box_place(cx, &st.name, &st.expr)
-    if v0 != v_low && param_cell.len() == 0
-        # A copy of a `Copy` struct (`copy_flat_struct_ident`): a field store writes its box.
+    if v0 != v_low && param_cell.len() == 0 && copy_value_struct_t(&cx.env.structs, &ty_deref(&texpr_type(&cx.env, &st.expr))) == 0
+        # A copy of a `Copy` struct in a box (`copy_flat_struct_ident`): a field store writes
+        # its box. One in slots is a value like any other, rebuilt on a field store.
         tenv_bind(&mut cx.env, &("box:" + st.name), &"box")
     lower_assign_shape(cx, name, st)
 
@@ -3130,6 +3131,9 @@ fn copy_flat_struct_ident(cx: &mut Cx, e: &Expr, v: Int) -> Int ! alloc
     ty = texpr_type(&cx.env, e)
     if field_struct_flat(cx, &ty) == 0
         return v
+    if copy_value_struct_t(&cx.env.structs, &ty_deref(&ty)) == 1
+        # A `Copy` struct in slots: the copy is its fields read into a new value, no box.
+        return copy_struct_value(cx, v, &ty_deref(&ty))
     ds = fresh(cx)
     ir_push(cx, ir_cs(ds, str_own(&desc_struct_or_i(&cx.env.structs, &cx.enums, &ty))))
     copy = fresh(cx)
@@ -3452,10 +3456,10 @@ fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int)
     fi = cx_fn_index(cx, name)
     if fi < 0
         return 0
-    params = cx.fns.get(fi).params
+    params = &cx.fns.get(fi).params
     i = 0
     while i < args.len() && i < params.len()
-        ty = params.get(i).ty
+        ty = &params.get(i).ty
         if tt_is_ref(&ty) == 1 && ty_is_mut_ref(&ty) == 0 && is_cell_handle(cx, &args.get(i)) == 1
             v = local_cell_get(cx, vec_get(values, i))
             vec_set(values, i, v)
@@ -3466,10 +3470,10 @@ fn shared_cells_ctor(cx: &mut Cx, name: &String, args: &List[Expr], values: Int)
     si = tt_struct_find(&cx.env.structs, name)
     if si < 0
         return 0
-    fields = cx.env.structs.get(si).fields
+    fields = &cx.env.structs.get(si).fields
     i = 0
     while i < args.len() && i < fields.len()
-        ty = fields.get(i).ty
+        ty = &fields.get(i).ty
         if tt_is_ref(&ty) == 1 && ty_is_mut_ref(&ty) == 0 && is_cell_handle(cx, &args.get(i)) == 1
             v = local_cell_get(cx, vec_get(values, i))
             vec_set(values, i, v)
@@ -3601,7 +3605,7 @@ fn lower_field_assign_struct(cx: &mut Cx, st: &TStmt, name: &String, sd: &TStruc
         cx_bind(cx, h, v)
     else
         idx = tt_field_index(&sd.fields, field, 0, nf)
-        ty = sd.fields.get(idx).ty
+        ty = &sd.fields.get(idx).ty
         if tt_is_ref(&ty) == 1 && ty_is_mut_ref(&ty) == 0 && is_cell_handle(cx, &st.expr) == 1
             v = local_cell_get(cx, v)
         base_ssa = cx_lookup(cx, h)
@@ -3806,7 +3810,7 @@ fn cx_mut_flags(cx: &Cx, fname: &String) -> String ! alloc
     if fi < 0
         ""
     else
-        params = cx.fns.get(fi).params
+        params = &cx.fns.get(fi).params
         out = ""
         i = 0
         while i < params.len()
@@ -3851,13 +3855,13 @@ fn place_arg_ok_go(cx: &Cx, e: &Expr, cell: Int) -> Int ! alloc
             in_block = 1
         i = 0
         while i < sis.len()
-            fields = structs.get(sis.get(i)).fields
+            fields = &structs.get(sis.get(i)).fields
             if ty_starts_ref(&fields.get(idxs.get(i)).ty) == 1
                 in_block = 1
             i = i + 1
         k = sis.len()
-        leaf_fields = structs.get(sis.get(k - 1)).fields
-        leaf_ty = leaf_fields.get(idxs.get(k - 1)).ty
+        leaf_fields = &structs.get(sis.get(k - 1)).fields
+        leaf_ty = &leaf_fields.get(idxs.get(k - 1)).ty
         li = tt_struct_find(&structs, &ty_deref(&leaf_ty))
         if in_block == 1
             0
@@ -4586,6 +4590,13 @@ fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
                 ok = 0
             i = i + 1
         ok
+
+# A new value of `tname` with the fields of `src` (`copy_struct_fields` in src/ir.rs).
+fn copy_struct_value(cx: &mut Cx, src: Int, tname: &String) -> Int ! alloc
+    fields = copy_struct_fields(cx, src, tname)
+    d = fresh(cx)
+    ir_push(cx, ir_agg(d, str_own(tname), fields))
+    d
 
 # The fields of the struct value `src` of `tname`, one `Extract` each (`extract_fields`).
 fn copy_struct_fields(cx: &mut Cx, src: Int, tname: &String) -> Int ! alloc
@@ -5526,6 +5537,9 @@ fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TSt
                 map_put(m, str_own(&("fk:" + sd.name + "." + f.name)), fk)
             if tt_struct_find(sts, &t) >= 0
                 map_put(m, str_own(&("fst:" + sd.name + "." + f.name)), str_own(&t))
+            if dr_string_list_ty(&t) == 1
+                # `fsl:<S>.<f>`: a `List[String]` field, whose `pop()` hands over a `String`.
+                map_put(m, str_own(&("fsl:" + sd.name + "." + f.name)), 1)
             if dr_copy_scalar(&t) == 1
                 map_put(m, str_own(&("fcp:" + sd.name + "." + f.name)), 1)
             k = k + 1

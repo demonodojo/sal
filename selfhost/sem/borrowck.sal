@@ -646,12 +646,25 @@ fn bk_base_has_drop(c: &BK, base: &Expr) -> Int ! alloc
         tt_struct_has_drop(&(&c.env.structs).get(si))
 
 # `e` is reached through a reference (`r.f` with `r: &T`, or deeper): `behind_ref` in Rust.
+# A call that lends its result (`xs.get(i)`, a fn `-> &T`) counts too: `lent_by_call` in Rust.
 fn bk_behind_ref(c: &BK, e: &Expr) -> Int ! alloc
     match e
-        XIdent(name) => own_ty_is_ref(&tenv_type(&c.env, &name))
+        # A local that holds what a call lends (`e = xs.get(i)`, kind 2) is a reference too.
+        XIdent(name) => own_ty_is_ref(&tenv_type(&c.env, &name)) + bk_lends(c, &name)
         XField(base, field) => bk_behind_ref(c, &base)
         XUnary(op, inner) => op.eq("ref") + op.eq("refmut")
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_get") + name.eq("list_get_mut") > 0
+                1
+            else
+                own_ty_is_ref(&texpr_type(&c.env, e))
         _ => 0
+
+fn bk_lends(c: &BK, name: &String) -> Int ! alloc
+    if bk_idx(c, name) >= 0 && bk_kind(c, name) == 2
+        1
+    else
+        0
 
 # Writing through `e` goes through a shared reference: `behind_shared` in Rust.
 fn bk_behind_shared(c: &BK, e: &Expr) -> Int ! alloc

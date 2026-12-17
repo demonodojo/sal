@@ -221,7 +221,7 @@ fn push_const_links_go(order: &Graph, n: Int, key: &String, mid: &String, cs: &L
     if i >= cn
         links
     else
-        nm = list_get(cs, i).name
+        nm = &list_get(cs, i).name
         clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
@@ -240,7 +240,7 @@ fn push_one_enum_variants(key: &String, vs: &List[TVariant], j: Int, vn: Int, li
     if j >= vn
         links
     else
-        nm = list_get(vs, j).name
+        nm = &list_get(vs, j).name
         links2 = links_push(links, key, &nm, &nm)
         push_one_enum_variants(key, vs, j + 1, vn, links2)
 
@@ -248,7 +248,7 @@ fn push_fn_links_go(order: &Graph, n: Int, key: &String, mid: &String, fns: &Lis
     if i >= fn_n
         links
     else
-        nm = list_get(fns, i).name
+        nm = &list_get(fns, i).name
         clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
@@ -258,7 +258,7 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
     if i >= sn
         links
     else
-        nm = list_get(sts, i).name
+        nm = &list_get(sts, i).name
         clash = name_is_clashing(order, n, &nm)
         lk = link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
@@ -949,7 +949,7 @@ fn local_renames_consts(cs: &List[TConst], i: Int, n: Int, clash: &List[String],
     if i >= n
         r
     else
-        nm = list_get(cs, i).name
+        nm = &list_get(cs, i).name
         if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_consts(cs, i + 1, n, clash, modid, r2)
@@ -977,7 +977,7 @@ fn local_renames_fns(fns: &List[TFn], i: Int, n: Int, clash: &List[String], modi
     if i >= n
         r
     else
-        nm = list_get(fns, i).name
+        nm = &list_get(fns, i).name
         if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_fns(fns, i + 1, n, clash, modid, r2)
@@ -988,7 +988,7 @@ fn local_renames_structs(sts: &List[TStruct], i: Int, n: Int, clash: &List[Strin
     if i >= n
         r
     else
-        nm = list_get(sts, i).name
+        nm = &list_get(sts, i).name
         if list_has_str(clash, &nm) == 1
             r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
             local_renames_structs(sts, i + 1, n, clash, modid, r2)

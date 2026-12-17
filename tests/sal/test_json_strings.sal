@@ -103,7 +103,7 @@ fn main() -> Int ! io, alloc
     r = json_parse(d"{\"a\\nb\":1}", false)
     match r
         Ok(doc) =>
-            k = doc.nodes.get(2).key
+            k = &doc.nodes.get(2).key
             a = assert_zero(k.len() - 3, 22)
             if a != 0
                 return a

@@ -220,7 +220,7 @@ fn lambda_specialize_lambda(owner: &String, f: &TFn, ci: Int, args: &List[Expr],
         lambda_lift_call(owner, f, ci, args, targs, xp, cb, &sources, &caps, defs, generated, errs)
 
 fn lambda_lift_call(owner: &String, f: &TFn, ci: Int, args: &List[Expr], targs: &String, xp: Int, cb: &Expr, sources: &List[String], caps: &List[TParam], defs: &List[TFn], generated: &mut List[TFn], errs: &mut List[String]) -> Expr ! alloc
-    ty = f.params.get(ci).ty
+    ty = &f.params.get(ci).ty
     param_names = lambda_callback_params(cb)
     vals = lambda_callback_type_binds(owner, f, ci, args, cb, defs)
     tps = tg_type_params(&f.tparams)
@@ -237,7 +237,7 @@ fn lambda_lift_call(owner: &String, f: &TFn, ci: Int, args: &List[Expr], targs: 
         spec_name = lambda_fresh_name(generated, defs, &spec_prefix)
         helper = lambda_make_helper(owner, &lam_name, cb, &param_names, &ps_ty, sources, caps, defs, generated, errs)
         generated.push(helper.clone())
-        cb_name = f.params.get(ci).name
+        cb_name = &f.params.get(ci).name
         cb_names = List.new[String]()
         cb_vals = List.new[Expr]()
         cb_names.push(cb_name.dup())
@@ -1014,7 +1014,7 @@ fn lambda_arg_moves_capture(name: &String, i: Int, arg: &Expr, params: &List[Str
                 if fi < 0 || i >= defs.get(fi).params.len()
                     0
                 else
-                    ty = defs.get(fi).params.get(i).ty
+                    ty = &defs.get(fi).params.get(i).ty
                     if ty.slice(0, 1).eq("&") == 1
                         0
                     else

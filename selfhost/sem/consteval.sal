@@ -66,7 +66,7 @@ fn ce_dup_name(cs: &List[TConst], i: Int, n: Int) -> String ! alloc
     if i >= n
         ""
     else
-        name = cs.get(i).name
+        name = &cs.get(i).name
         if ce_named(cs, &name, i + 1, n) == 1
             "name `" + name + "` already defined"
         else

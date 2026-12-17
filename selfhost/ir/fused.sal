@@ -62,7 +62,7 @@ fn fused_arg_name(cx: &Cx, a: &Expr) -> String ! alloc
             if h == 0
                 "tmp".dup()
             else
-                str_from_int(h)
+                str_from_int(h).clone()
         _ => "tmp".dup()
 
 fn fused_arg0_name(cx: &Cx, args: &List[Expr]) -> String ! alloc

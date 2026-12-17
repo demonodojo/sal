@@ -560,157 +560,30 @@ fn dr_owned_name(vm: Int, name: &String) -> Int ! alloc
     else
         0
 
-# The user fns that return a `String` the caller owns (`owned_return_fns` in src/drops.rs):
-# the type decides (SPEC «Expresiones»), so every `-> String` fn is in, except one whose body
-# can hand out `str_from_int`, `str_share` or `symbol_name` (a second name for a block it does
-# not own, SPEC «Frontera de asas»). The variant map holds `ownfn:<name>` for each of them.
+# The user fns that return a `String` the caller owns (`owned_return_fns` in src/drops.rs): the
+# type decides, as in Rust (SPEC «Expresiones»), so every `-> String` fn is in; one that would
+# hand out a handle copies it first. Only the handle operations themselves stay out
+# (`str_from_int`, `str_share`, `symbol_name`, SPEC «Frontera de asas»). The variant map holds
+# `ownfn:<name>` for each of them.
 fn owned_fns_fix(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
     owned_fns_seed(m, own, 0, own.len())
     owned_fns_seed(m, others, 0, others.len())
-    owned_fns_prune(m, own, others)
 
 fn owned_fns_seed(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         f = fns.get(i)
-        if ty_is_string(&f.ret) == 1
+        if ty_is_string(&f.ret) == 1 && dr_alias_handle(&f.name) == 0
             map_put(m, str_own(&("ownfn:" + f.name)), 1)
         owned_fns_seed(m, fns, i + 1, n)
 
-# Drops `ownfn:` for each name no fn keeps, until nothing changes: a fn that can hand out an
-# alias (`dr_aliases_block`) or the result of a not-owned fn is not owned. A name stays when
-# some fn with it passes, as the set of src/drops.rs.
-fn owned_fns_prune(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
-    ok = map_new()
-    owned_fns_prune_ok(m, ok, own, 0, own.len())
-    owned_fns_prune_ok(m, ok, others, 0, others.len())
-    dropped = owned_fns_prune_drop(m, ok, own, 0, own.len()) + owned_fns_prune_drop(m, ok, others, 0, others.len())
-    if dropped > 0
-        owned_fns_prune(m, own, others)
-    else
-        0
-
-fn owned_fns_prune_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        keep = dr_owned_name(m, &f.name) == 1 && (f.extern_sym.len() > 0 || dr_aliases_block(m, &f.body) == 0)
-        if keep
-            map_put(ok, str_own(&f.name), 1)
-        owned_fns_prune_ok(m, ok, fns, i + 1, n)
-
-fn owned_fns_prune_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        here = if dr_owned_name(m, &f.name) == 1 && map_get_str(ok, &f.name) == 0
-            map_put(m, str_own(&("ownfn:" + f.name)), 0)
-            1
-        else
-            0
-        here + owned_fns_prune_drop(m, ok, fns, i + 1, n)
-
-# A `String` handed out from a handle is a second name for a block the fn does not own
-# (SPEC «Frontera de asas»).
+# A handle operation that hands out a `String` without an owner (SPEC «Frontera de asas»).
 fn dr_alias_handle(name: &String) -> Int
     if str_eq(name, "str_from_int") + str_eq(name, "str_share") + str_eq(name, "symbol_name") > 0
         1
     else
         0
-
-# The block can hand out a String from a handle (`aliases_handle` in src/drops.rs). The scan
-# is conservative: a call anywhere in the body keeps the fn out of the owned set.
-fn dr_aliases_block(m: Int, b: &TBlock) -> Int ! alloc
-    if dr_aliases_stmts(m, &b.stmts, 0, b.stmts.len()) == 1
-        1
-    else
-        dr_aliases_expr(m, &b.tail)
-
-fn dr_aliases_stmts(m: Int, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif dr_aliases_expr(m, &stmts.get(i).expr) == 1
-        1
-    else
-        dr_aliases_stmts(m, stmts, i + 1, n)
-
-fn dr_aliases_args(m: Int, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif dr_aliases_expr(m, &args.get(i)) == 1
-        1
-    else
-        dr_aliases_args(m, args, i + 1, n)
-
-# A call to a `-> String` fn whose result is not owned (`retstr:` is set and `ownfn:` is 0)
-# hands out a second name too.
-fn dr_alias_call(m: Int, name: &String) -> Int ! alloc
-    if dr_alias_handle(name) == 1
-        1
-    elsif map_get_str(m, &("retstr:" + name)) == 1 && map_get_str(m, &("ownfn:" + name)) == 0
-        1
-    else
-        0
-
-fn dr_either(a: Int, b: Int) -> Int
-    if a == 1
-        1
-    elsif b == 1
-        1
-    else
-        0
-
-fn dr_aliases_expr(m: Int, e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) =>
-            if dr_alias_call(m, &name) == 1
-                1
-            else
-                dr_aliases_args(m, &args, 0, args.len())
-        XBin(op, l, r) => dr_either(dr_aliases_expr(m, &l), dr_aliases_expr(m, &r))
-        XTo(place, inner) => dr_aliases_expr(m, &inner)
-        XUnary(op, inner) => dr_aliases_expr(m, &inner)
-        XTry(inner) => dr_aliases_expr(m, &inner)
-        XField(base, field) => dr_aliases_expr(m, &base)
-        XLambda(name, body) => dr_aliases_expr(m, &body)
-        XLambdaBlock(name, b) => dr_aliases_block(m, &b)
-        XOn(place, b, a, c) => dr_aliases_block(m, &b)
-        XBlock(b) => dr_aliases_block(m, &b)
-        XWhile(cond, b) => dr_either(dr_aliases_expr(m, &cond), dr_aliases_block(m, &b))
-        XIf(cond, then_b, else_b, has_else, elsifs) =>
-            if dr_either(dr_aliases_expr(m, &cond), dr_aliases_block(m, &then_b)) == 1
-                1
-            else
-                dr_either(dr_aliases_block(m, &else_b), dr_aliases_elsifs(m, &elsifs, 0, elsifs.len()))
-        XMatch(scrut, arms) => dr_either(dr_aliases_expr(m, &scrut), dr_aliases_arms(m, &arms, 0, arms.len()))
-        _ => 0
-
-fn dr_aliases_elsifs(m: Int, xs: &List[TElsif], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        cond = dr_aliases_expr(m, &xs.get(i).cond)
-        if dr_either(cond, dr_aliases_block(m, &xs.get(i).body)) == 1
-            1
-        else
-            dr_aliases_elsifs(m, xs, i + 1, n)
-
-fn dr_aliases_arms(m: Int, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        a = arms.get(i)
-        here = if a.has_suite == 1
-            dr_aliases_block(m, &a.suite)
-        else
-            dr_aliases_expr(m, &a.body)
-        if here == 1
-            1
-        else
-            dr_aliases_arms(m, arms, i + 1, n)
 
 # `pass:<fn>:<i>` for every by-value parameter `i` that `fn` returns as the value of a branch tail
 # (`PASSTHRU_FNS` in src/drops.rs): given a fresh temporary, the result is that temporary.
@@ -985,6 +858,9 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         if ty_is_string(&f.ret) == 1
             # A `-> String` fn: `owned_fns_fix` decides whether its result is owned.
             map_put(m, str_own(&("retstr:" + f.name)), 1)
+        if rt.len() > 0 && rt.char(0) == 38
+            # `retref:<fn>`: the result is a reference (`lends_result` in src/drops.rs).
+            map_put(m, str_own(&("retref:" + f.name)), 1)
         if ty_base(&rt).eq("any") == 1
             # The caller owns the box it gets (`k = keep(p)`, `candidate` in src/drops.rs).
             map_put(m, str_own(&("retany:" + f.name)), 1)
@@ -1757,7 +1633,7 @@ fn dr_field_struct(c: &DC, st: &String, fld: &String) -> String ! alloc
     if h == 0
         ""
     else
-        str_from_int(h)
+        str_from_int(h).clone()
 
 # The names that the patterns of the body bind to a struct: `bst` gets the struct's name. A name
 # bound in two ways is left out.
@@ -1861,7 +1737,7 @@ fn dr_scrut_ty(vm: Int, scrut: &Expr, tys: &NM) -> String ! alloc
     if h <= 1
         ""
     else
-        str_from_int(h)
+        str_from_int(h).clone()
 
 # The struct that field `i` of `variant` holds in a value of type `ty` ("" when unknown), or "".
 fn dr_binder_struct(vm: Int, variant: &String, i: Int, ty: &String) -> String ! alloc
@@ -2624,7 +2500,7 @@ fn dr_binds_whole(c: &DC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        pat = list_get(arms, i).pat
+        pat = &list_get(arms, i).pat
         if pat.kind == 1
             if map_get_str(c.variants, &pat.name) == 0
                 1
@@ -2944,6 +2820,61 @@ fn dx_elem_release_call(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
             0
         else
             nm_get(&c.owned_enums, &dx_ident(&first))
+
+# `s = xs.pop()` from a `List[String]` reached through a parameter or a field
+# (`xs: &mut List[String]`, `&mut c.names`): the list owns its strings, so the popped one is the
+# local's (`elem_release` in src/drops.rs), as `let s = v.pop()` in Rust. A `pop()` statement
+# drops it where it is discarded (`dr_pop_drop`).
+fn dr_pop_place_release(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_pop") == 1 && args.len() > 0
+                dr_pop_string_place(c, &args.get(0))
+            else
+                0
+        _ => 0
+
+# `xs` is a `List[String]` parameter (`&mut List[String]`, `List[String]`) or a field chain of
+# one (`c.names`, also behind `&` / `&mut`): 1, else 0.
+fn dr_pop_string_place(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => dr_param_string_list(&c.ps, &name, 0)
+        XField(base, fld) =>
+            if dr_field_chain(&base) == 0
+                0
+            else
+                st = dr_place_struct(c, &base)
+                if st.len() > 0 && map_get_str(c.variants, &("fsl:" + st + "." + fld)) == 1
+                    1
+                else
+                    0
+        XUnary(op, inner) =>
+            if op.eq("ref") + op.eq("refmut") > 0
+                dr_pop_string_place(c, &inner)
+            else
+                0
+        _ => 0
+
+fn dr_field_chain(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        XField(base, fld) => dr_field_chain(&base)
+        _ => 0
+
+fn dr_param_string_list(ps: &List[TParam], name: &String, i: Int) -> Int ! alloc
+    dr_string_list_ty(&dr_param_ty(ps, name, 0, ps.len()))
+
+# The struct a field chain's root holds: a parameter's type (`c: &mut B`), or a local's struct.
+fn dr_place_struct(c: &DC, e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) =>
+            pt = trim_type_piece(&ty_deref(&dr_param_ty(&c.ps, &name, 0, c.ps.len())))
+            if pt.len() > 0 && map_get_str(c.variants, &("sname:" + pt)) != 0
+                pt
+            else
+                dr_struct_named(c, &name)
+        XField(base, fld) => dr_field_struct(c, &dr_place_struct(c, &base), &fld)
+        _ => ""
 
 # A local bound once, moved out of this scope (to a struct constructor, a callee that takes it, or
 # by `return`) and only filled with fresh values or owned parameters: the new owner releases its
@@ -3502,7 +3433,10 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
         nm_put(&mut c.soft, name, 1)
         return mk
     ik = dr_if_hands(c, init)
-    er = dx_elem_release(c, init)
+    er = if dr_pop_place_release(c, init) == 1
+        1
+    else
+        dx_elem_release(c, init)
     sd = if er == 0
         dx_struct_copy(c, init)
     elsif er == 8
@@ -4796,7 +4730,7 @@ fn dr_seed_params(c: &mut DC, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        nm = c.ps.get(i).name
+        nm = &c.ps.get(i).name
         _a = dr_bind(c, &nm)
         _b = nm_put(&mut c.params, &nm, 1)
         _c = nm_put(&mut c.cvals, &nm, dr_copy_scalar(&trim_type_piece(&c.ps.get(i).ty)))
@@ -5141,11 +5075,26 @@ fn dr_is_place(e: &Expr) -> Int ! alloc
                 0
         _ => 0
 
+# A field chain of what a call lends: `list_get(xs, i).f`, or `g(..).f` with `g` returning a
+# reference (`is_lent_place` in src/drops.rs).
+fn dr_is_lent_place(vm: Int, e: &Expr) -> Int ! alloc
+    match e
+        XField(base, field) =>
+            match base
+                XCall(name, args, targs, xp) =>
+                    if name.eq("list_get") + name.eq("list_get_mut") > 0
+                        1
+                    else
+                        map_get_str(vm, &("retref:" + name))
+                _ => dr_is_lent_place(vm, &base)
+        _ => 0
+
 # `&g()` / `&mut g()`: bind the non-place rvalue so scope-end / struct glue frees it (Rust).
 fn dr_hoist_unary(h: &mut HC, e: &Expr, op: &String, inner: &Expr, out: &mut List[TStmt]) -> Expr ! alloc
     ni = dr_hoist_expr(h, inner, out)
     if str_eq(op, "ref") + str_eq(op, "refmut") > 0
-        if dr_is_place(&ni) == 0
+        # A field of what a call lends (`&xs.get(i).f`) is a place of the referent: no temporary.
+        if dr_is_place(&ni) + dr_is_lent_place(h.vm, &ni) == 0
             k = list_get(&h.k, 0) + 1
             _s = list_set(h.k, 0, k)
             name = "__tmp" + int_to_str(k)
@@ -5285,7 +5234,7 @@ fn dr_ty_arg0(t: &String) -> String ! alloc
     if h == 0
         ""
     else
-        str_from_int(h)
+        str_from_int(h).clone()
 
 # The struct `t` when a copy of it can be released ("" otherwise).
 fn dr_struct_of(txt: &String, variants: Int) -> String ! alloc
@@ -5420,9 +5369,25 @@ fn dr_owned_call_named(h: &HC, name: &String) -> Int ! alloc
         0
 
 fn dr_hoist_while(h: &mut HC, e: &Expr, body: &mut TBlock) -> Expr ! alloc
-    nb = dr_hoist_block(h, body)
+    nb = if dx_is_none(&body.tail) == 1
+        dr_hoist_block(h, body)
+    else
+        # Nobody reads the value of a `while` body: its last expression is a statement, as in
+        # the tree of src/ (`Stmt::While` has no tail), so its moves clear their flags after it.
+        stmts = tc_stmts_of(&body.stmts)
+        stmts.push(TStmt(0, "", tc_expr(&body.tail), "", 0, XNone, 0, 0, 0))
+        flat = TBlock(stmts, XNone, body.id)
+        dr_hoist_block(h, &mut flat)
     _b = enum_set(e, 1, nb)
     dr_ret(e)
+
+fn tc_stmts_of(xs: &List[TStmt]) -> List[TStmt] ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < xs.len()
+        out.push(tc_stmt(&xs.get(i)))
+        i = i + 1
+    out
 
 fn dr_hoist_if(h: &mut HC, e: &Expr, cond: &Expr, then_b: &mut TBlock, else_b: &mut TBlock, has_else: Int, elsifs: &mut List[TElsif], out: &mut List[TStmt]) -> Expr ! alloc
     # The first condition runs once, ahead of the statement: its fresh temporaries are bound
@@ -5464,7 +5429,7 @@ fn br_text(m: &NM, name: &String) -> String ! alloc
     if h == 0
         ""
     else
-        str_from_int(h)
+        str_from_int(h).clone()
 
 fn dr_elem_desc(targs: &String, variants: Int) -> String ! alloc
     t = trim_type_piece(targs)
@@ -5473,7 +5438,7 @@ fn dr_elem_desc(targs: &String, variants: Int) -> String ! alloc
     elsif map_get_str(variants, &("enum:" + t)) != 0
         "E"
     elsif map_get_str(variants, &("desc:" + t)) != 0
-        str_from_int(map_get_str(variants, &("desc:" + t)))
+        str_from_int(map_get_str(variants, &("desc:" + t))).clone()
     else
         ""
 
@@ -5542,7 +5507,7 @@ fn dr_borrow_sn(e: &Expr, variants: Int, lists: &NM, sns: &NM) -> String ! alloc
                 if h == 0
                     ""
                 else
-                    str_from_int(h)
+                    str_from_int(h).clone()
         _ => ""
 
 fn dr_borrow_desc(e: &Expr, variants: Int, elems: &NM, borrows: &NM, lists: &NM, sns: &NM, took: Int) -> String ! alloc
@@ -5558,7 +5523,7 @@ fn dr_borrow_desc(e: &Expr, variants: Int, elems: &NM, borrows: &NM, lists: &NM,
                 if h == 0
                     ""
                 else
-                    str_from_int(h)
+                    str_from_int(h).clone()
         _ => ""
 
 fn dr_borrow_call(name: &String, args: &List[Expr], variants: Int, elems: &NM, borrows: &NM, lists: &NM, sns: &NM, took: Int) -> String ! alloc
@@ -5569,12 +5534,12 @@ fn dr_borrow_call(name: &String, args: &List[Expr], variants: Int, elems: &NM, b
             dr_get_desc(&list_get(args, 0), elems)
     elsif map_get_str(variants, &("desc:" + name)) != 0
         if dr_ctor_pure(args, 0, list_len(args), variants, elems, borrows, lists, sns, took, 0) == 1
-            str_from_int(map_get_str(variants, &("desc:" + name)))
+            str_from_int(map_get_str(variants, &("desc:" + name))).clone()
         else
             ""
     elsif map_get_str(variants, &("rd:" + name)) != 0
         if dr_call_shares(name, args, 0, list_len(args), variants, elems, borrows, lists, sns, took) == 1
-            str_from_int(map_get_str(variants, &("rd:" + name)))
+            str_from_int(map_get_str(variants, &("rd:" + name))).clone()
         else
             ""
     else
@@ -5988,6 +5953,10 @@ fn dr_returns_fresh(name: &String) -> Int ! alloc
         1
     elsif name.eq("argv") + name.eq("getenv") == 1
         # `argv(i)` and `getenv(name)` copy the text into a new String (SPEC «String»).
+        1
+    elsif name.eq("tmp_path") + name.eq("exec_capture") + name.eq("realpath") + name.eq("ir_text") == 1
+        # So do the toolchain builtins: a scratch path, a process's output, a resolved path and
+        # the text of an IR module.
         1
     else
         0
@@ -6970,7 +6939,7 @@ fn dr_pm_nested(c: &DC, base: &Expr, fld: &String) -> String ! alloc
         if h == 0
             ""
         else
-            str_from_int(h)
+            str_from_int(h).clone()
 
 # The first argument of a call, `XNone` otherwise.
 fn dx_call_arg0(e: &Expr) -> Expr ! alloc

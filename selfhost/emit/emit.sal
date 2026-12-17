@@ -930,7 +930,7 @@ fn emit_c_where_fields(fields: &List[TField], i: Int, n: Int, frame_v: Int, mask
         else
             last_out.dup()
     else
-        fty_s = list_get(fields, i).ty
+        fty_s = &list_get(fields, i).ty
         out = tmp_fresh(tc)
         fv_s = str_from_int(frame_v)
         mv_s = str_from_int(mask_v)
@@ -2038,71 +2038,3 @@ fn emit_c_compile_graph(order: &mut Graph, root_key: &String, out_path: &String,
 
 fn emit_c(src: &String) -> Result[String, String] ! alloc
     emit_c_from_prog_result(src)
-
-# Struct scope-end field releases (espejo de `emit_struct_drops` en fuse.sal).
-fn emit_c_struct_scope_frees(tf: &TFn, body: &TBlock, denv: Int, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
-    md = vec_get(denv, 1)
-    fr = fr_new(&tc.env, &tc.enums, md, &tf.params, vec_get(denv, 4))
-    _w = fr_blk(&mut fr, body)
-    moved = vec_new()
-    _m = mv_block(body, moved, md)
-    cands = vec_new()
-    _c = drop_candidates_env(&tc.env, &tf.params, fn_modes_of(md, &tf.name), 0, tenv_len(&tc.env), cands)
-    emit_c_drop_struct_locals(cands, moved, &fr, user, stmts, tc, 0, vec_len(cands))
-
-fn emit_c_drop_struct_locals(cands: Int, moved: Int, fr: &FRC, user: &List[String], stmts: &mut List[String], tc: &mut Tc, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        nm = vec_get(cands, i)
-        if assigned_has(moved, nm, 0, vec_len(moved)) == 0
-            if fr_has(&fr.al, &str_from_int(nm)) == 0
-                local = str_from_int(nm)
-                ty = tenv_type(&tc.env, &local)
-                si = tt_struct_find(&tc.env.structs, &ty)
-                if si >= 0
-                    g = drop_glue_bits(fr, nm)
-                    sd = list_get(&tc.env.structs, si)
-                    _f = emit_c_drop_fields(&local, &sd, &sd.fields, 0, list_len(&sd.fields), g, fr, &local, &"", user, stmts, tc, 0)
-        emit_c_drop_struct_locals(cands, moved, fr, user, stmts, tc, i + 1, n)
-
-fn emit_c_drop_fields(local: &String, sd: &TStruct, fields: &List[TField], i: Int, n: Int, g: Int, fr: &FRC, root: &String, path_p: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        fld = list_get(fields, i)
-        path = if str_len(path_p) == 0
-            fld.name.clone()
-        else
-            path_p + "." + fld.name
-        taint = fr_ct_has(fr, root, &path)
-        fnm = drop_field_fn(&tc.env.structs, &tc.enums, &fld.ty, g, depth, taint)
-        if str_len(fnm) == 0
-            _z = 0
-        elsif str_eq(fnm, "sal_free") == 1
-            if fr_sm_has(fr, root, &path) == 1
-                _z = 0
-            else
-                _p = emit_c_drop_call(local, &fld.name, &fnm, user, stmts, tc)
-        elsif str_eq(fnm, "sal_enum_free") == 1
-            if fr_sm_has(fr, root, &path) == 1
-                _z = 0
-            else
-                _p = emit_c_drop_call(local, &fld.name, &fnm, user, stmts, tc)
-        elsif str_eq(fnm, "struct") == 1
-            _n = emit_c_drop_nested(local, &fld, sd, i, g, fr, root, &path, user, stmts, tc, depth)
-        else
-            _p = emit_c_drop_call(local, &fld.name, &fnm, user, stmts, tc)
-        emit_c_drop_fields(local, sd, fields, i + 1, n, g, fr, root, path_p, user, stmts, tc, depth)
-
-fn emit_c_drop_call(local: &String, field: &String, fnm: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
-    base = XIdent(strdup(local))
-    slot = emit_c_field(&base, field, user, stmts, tc)
-    stmts.push("  " + fnm + "((void*)(uintptr_t)" + slot + ");\n")
-    0
-
-fn emit_c_drop_nested(local: &String, fld: &TField, sd: &TStruct, idx: Int, g: Int, fr: &FRC, root: &String, path: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc, depth: Int) -> Int ! alloc
-    inner = list_get(&tc.env.structs, tt_struct_find(&tc.env.structs, &trim_type_piece(&fld.ty))).clone()
-    base = XIdent(strdup(local))
-    slot = emit_c_field(&base, &fld.name, user, stmts, tc)
-    emit_c_drop_fields(local, &inner, &inner.fields, 0, list_len(&inner.fields), g, fr, root, path, user, stmts, tc, depth + 1)

@@ -7,7 +7,7 @@ use crate::ast::{FnDef, Item, Program};
 use crate::device::check_devices;
 use crate::diag::{Diagnostic, ErrorCode};
 use crate::effects::check_effects_with_infer;
-use crate::fuse::fuse_module_opts;
+use crate::fuse::fuse_module;
 use crate::incremental::{
     cache_dir, cache_key_with_deps, cache_path, import_graph_digest_with, is_cache_hit, ll_cache_path,
     load_cached_meta, obj_cache_path, store_cached_meta, CacheMeta, CompileFlags,
@@ -151,7 +151,6 @@ fn compile_program_at(
         &strings_env,
         opts,
         true,
-        Path::new("<input>"),
         &[],
         &crate::symbols::program_symbols(&[program]),
     )?;
@@ -279,7 +278,6 @@ fn compile_file_with_imports(
             &strings_env,
             opts,
             is_root,
-            &m.path,
             &callees,
             &graph_symbols,
         )?;
@@ -376,7 +374,6 @@ fn compile_single_module(
     strings_env: &StringEnv,
     opts: &CompileOptions,
     emit_entry_main: bool,
-    module_path: &Path,
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
@@ -400,10 +397,8 @@ fn compile_single_module(
     let cache_hit = is_cache_hit(&meta_file, key);
     let prev_meta = load_cached_meta(&meta_file);
 
-    let is_selfhost = module_path.components().any(|c| c.as_os_str() == "selfhost");
     let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
-    let box_shell = !is_selfhost;
-    fuse_module_opts(&mut ir, box_shell);
+    fuse_module(&mut ir);
     let ir_text = ir_to_text(&ir);
 
     let (llvm, llvm_writes) = if cache_hit && ll_path.is_file() {
