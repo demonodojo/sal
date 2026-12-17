@@ -473,6 +473,7 @@ fn compile_single_module(
     fuse_module(&mut ir);
     if let Some(security) = security.filter(|_| !opts.skip_link) {
         let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
+        crate::security_ir::lower_literal_metadata(&mut ir, security.authority);
         crate::security_ir::verify(&ir, &source_functions, security.authority)?;
     }
     let ir_text = ir_to_text(&ir);
@@ -483,6 +484,16 @@ fn compile_single_module(
         (llvm, writes)
     } else {
         let tensors = host_tensors_for_module(&ir, program);
+        let mut restricted_externs;
+        let externs = if let Some(security) = security.filter(|_| !opts.skip_link) {
+            restricted_externs = externs.clone();
+            for symbol in security.authority.metadata_wrappers().keys() {
+                if restricted_externs.insert(symbol.clone(), 0).is_some() {
+                    return Err(vec![internal_diag("restricted metadata wrapper symbol collision".into())]);
+                }
+            }
+            &restricted_externs
+        } else { externs };
         let llvm = emit_llvm_with_externs(
             &ir,
             &LlvmOptions {
@@ -802,6 +813,9 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
             ".Lprint_done:\nmov %r8,%rax\nadd $40,%rsp\nret\n"
         ));
     }
+    for (symbol, path) in authority.metadata_wrappers() {
+        append_metadata_wrapper(&mut asm, &symbol, &path);
+    }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     let mut link = Command::new(&opts.toolchain.cc);
     link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
@@ -812,6 +826,23 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     let _ = fs::remove_file(&entry);
     result?;
     Ok(bin)
+}
+
+/// A fixed literal-only metadata query. Linux statx and faccessat2 operate
+/// on the same O_PATH descriptor; there is no pathname re-open or fallback.
+/// The compiler emits path bytes, not interpolated assembler text.
+fn append_metadata_wrapper(asm: &mut String, symbol: &str, path: &str) {
+    use std::fmt::Write as _;
+    let bytes = path.bytes().chain(std::iter::once(0))
+        .map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:\n.byte {bytes}\n.L{symbol}_empty:\n.byte 0\n.balign 8\n.L{symbol}_how:\n.quad 0x280000,0,7");
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "mov $437,%eax\nmov $-100,%edi\nlea .L{symbol}_path(%rip),%rsi\nlea .L{symbol}_how(%rip),%rdx\nmov $24,%r10d\nsyscall\ntest %rax,%rax\njs .L{symbol}_fail");
+    let _ = writeln!(asm, "mov %rax,%r9\nsub $256,%rsp\nmov $332,%eax\nmov %r9,%rdi\nlea .L{symbol}_empty(%rip),%rsi\nmov $4096,%edx\nmov $5,%r10d\nmov %rsp,%r8\nsyscall\ntest %rax,%rax\njnz .L{symbol}_close_fail");
+    // struct statx: mask 0, nlink 16, mode 28. Only regular single-link files.
+    let _ = writeln!(asm, "mov (%rsp),%eax\nand $5,%eax\ncmp $5,%eax\njne .L{symbol}_close_fail\ncmpl $1,16(%rsp)\njne .L{symbol}_close_fail\nmovzwl 28(%rsp),%eax\nand $0xf000,%eax\ncmp $0x8000,%eax\njne .L{symbol}_close_fail");
+    let _ = writeln!(asm, "mov $439,%eax\nmov %r9,%rdi\nlea .L{symbol}_empty(%rip),%rsi\nmov $4,%edx\nmov $4096,%r10d\nsyscall\ntest %rax,%rax\nsete %r8b\nmovzbl %r8b,%r8d\njmp .L{symbol}_close");
+    let _ = writeln!(asm, ".L{symbol}_close_fail:\nxor %r8d,%r8d\n.L{symbol}_close:\nmov $3,%eax\nmov %r9,%rdi\nsyscall\nmov %r8,%rax\nadd $256,%rsp\nret\n.L{symbol}_fail:\nxor %eax,%eax\nret");
 }
 
 fn link_binary_multi(
