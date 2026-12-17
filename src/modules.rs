@@ -154,13 +154,13 @@ pub fn restricted_graph_snapshot(root: &Path, project_root: &Path, policy: &str)
 
 /// The verified graph is returned by value: callers must not resolve the source again.
 pub(crate) fn restricted_compile_graph(root: &Path, project_root: &Path, policy: &str)
-    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, std::collections::BTreeSet<String>), Vec<Diagnostic>>
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, crate::security_ir::RuntimeAuthority), Vec<Diagnostic>>
 {
     audited_graph_snapshot(root, project_root, policy, true)
 }
 
 fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restricted: bool)
-    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, std::collections::BTreeSet<String>), Vec<Diagnostic>>
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, crate::security_ir::RuntimeAuthority), Vec<Diagnostic>>
 {
     let mut audit = SecurityGraphInput::default();
     let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
@@ -179,17 +179,18 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
     let lock = crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
         .map_err(|message| vec![fail(message)])?;
     let digest = provenance.fingerprint().map_err(|message| vec![fail(message)])?;
-    // Only the lexical owner of a transformed function may authorize its
-    // clock operation. A caller's authority is never copied into this set.
-    let clock_request = crate::security_scopes::ScopedCapability::unrestricted(
-        crate::capabilities::Capability::Clock);
-    let clock_functions = graph.order.iter().flat_map(|m| m.program.items.iter())
-        .filter_map(|item| match item {
-            Item::Fn(f) if provenance.authorize(&f.name, &clock_request, &declarations).is_ok()
-                => Some(f.name.clone()),
-            _ => None,
-        }).collect();
-    Ok((graph, lock, digest, clock_functions))
+    // Derive executable authority only from the validated lexical owner.
+    let mut authority = crate::security_ir::RuntimeAuthority::default();
+    for f in graph.order.iter().flat_map(|m| m.program.items.iter()).filter_map(|item|
+        match item { Item::Fn(f) => Some(f), _ => None }) {
+        for capability in [crate::capabilities::Capability::Clock, crate::capabilities::Capability::StdioWrite] {
+            let request = crate::security_scopes::ScopedCapability::unrestricted(capability);
+            if provenance.authorize(&f.name, &request, &declarations).is_ok() {
+                authority.grant(&f.name, capability);
+            }
+        }
+    }
+    Ok((graph, lock, digest, authority))
 }
 
 #[derive(Default)]
