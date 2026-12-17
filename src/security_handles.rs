@@ -178,6 +178,7 @@ pub(crate) struct SnapshotBroker<'a> {
     provenance: &'a crate::security_provenance::Provenance,
     declarations: &'a BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
     table: SnapshotTable,
+    delegation_rules: Vec<SnapshotDelegationRule>,
 }
 
 impl<'a> SnapshotBroker<'a> {
@@ -185,7 +186,13 @@ impl<'a> SnapshotBroker<'a> {
         provenance: &'a crate::security_provenance::Provenance,
         declarations: &'a BTreeMap<std::path::PathBuf, crate::security_scopes::ScopedSet>,
     ) -> Self {
-        Self { provenance, declarations, table: SnapshotTable::default() }
+        Self { provenance, declarations, table: SnapshotTable::default(), delegation_rules: Vec::new() }
+    }
+
+    /// Construct only from rules validated by the trusted policy loader.
+    pub(crate) fn with_reviewed_rules(mut self, rules: Vec<SnapshotDelegationRule>) -> Self {
+        self.delegation_rules = rules;
+        self
     }
 
     fn owner(&self, symbol: &str) -> io::Result<String> {
@@ -223,14 +230,13 @@ impl<'a> SnapshotBroker<'a> {
         self.table.duplicate(&owner, handle)
     }
 
-    /// Trusted dispatch must supply the independently reviewed rule and
-    /// resolved recipient symbol; no raw module name is accepted from SAL.
+    /// Trusted dispatch must supply the resolved recipient; the broker holds the reviewed rules. The
+    /// recipient symbol must not be a raw module name supplied by SAL.
     pub(crate) fn delegate_reviewed(&mut self, symbol: &str, handle: SnapshotHandle,
-        recipient_symbol: &str, start: usize, len: usize,
-        rule: &SnapshotDelegationRule) -> io::Result<SnapshotHandle> {
+        recipient_symbol: &str, start: usize, len: usize) -> io::Result<SnapshotHandle> {
         let sender = self.owner(symbol)?;
         let recipient = self.owner(recipient_symbol)?;
-        if !rule.permits(std::path::Path::new(&sender), std::path::Path::new(&recipient), start, len) {
+        if !self.delegation_rules.iter().any(|rule| rule.permits(std::path::Path::new(&sender), std::path::Path::new(&recipient), start, len)) {
             return Err(denied());
         }
         self.table.delegate_range(&sender, handle, &recipient, start, len)
@@ -484,16 +490,18 @@ mod reviewed_delegation_tests {
         let root = broker.table.insert("files.sal", ResourceBytes::new(vec![10, 20, 30, 40]).unwrap()).unwrap();
         let rule = SnapshotDelegationRule { sender: "files.sal".into(), recipient: "net.sal".into(),
             start: 1, end: 4, max_len: 2 };
+        assert!(broker.delegate_reviewed("read", root, "send", 1, 2).is_err());
+        let mut broker = broker.with_reviewed_rules(vec![rule]);
         for (sender, recipient, start, len) in [
             ("read", "other", 1, 2), ("other", "send", 1, 2),
             ("read", "unknown", 1, 2), ("read", "send", 0, 2),
             ("read", "send", 1, 3), ("read", "send", 3, 2),
             ("read", "send", usize::MAX, 2),
         ] {
-            assert!(broker.delegate_reviewed(sender, root, recipient, start, len, &rule).is_err());
+            assert!(broker.delegate_reviewed(sender, root, recipient, start, len).is_err());
         }
         assert_eq!(broker.table.entries.len(), 1);
-        let child = broker.delegate_reviewed("read", root, "send_specialized", 1, 2, &rule).unwrap();
+        let child = broker.delegate_reviewed("read", root, "send_specialized", 1, 2).unwrap();
         assert_eq!(broker.byte("send", child, 0).unwrap(), Some(20));
         assert!(broker.byte("other", child, 0).is_err());
         assert!(broker.revoke("send", root, child).is_err());
