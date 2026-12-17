@@ -229,6 +229,13 @@ pub fn verify_effects(
                 format!("{symbol}: unresolved security effect: {name}"), Default::default()));
         }
         for request in effect.total_requests.iter() {
+            // Inference can discover operations absent from the source
+            // inventory. Their native isolation requirement is independent
+            // of whether the owner declared the capability.
+            if let Err(message) = crate::security_boundary::check_native_boundary(request.capability()) {
+                errors.push(Diagnostic::new(ErrorCode::EEffect,
+                    format!("{symbol}: {message}"), Default::default()));
+            }
             if let Err(message) = provenance.authorize(&symbol, request, declarations) {
                 errors.push(Diagnostic::new(ErrorCode::EEffect, message, Default::default()));
             }
