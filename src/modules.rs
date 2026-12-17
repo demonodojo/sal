@@ -561,11 +561,11 @@ fn load_module_recursive(
             ErrorCode::EEffect, "non-UTF-8 module identity", Default::default())])?;
         state.hashes.insert(identity.to_owned(), hex::encode(Sha256::digest(src.as_bytes())));
     }
-    let (src, requirements) = if audit.is_some() {
+    let (src, requirements, reviewed_source) = if audit.is_some() {
         let (requirements, body) = crate::security_requirements::audit_source(&src)
             .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
-        let original = crate::parser::parse_source_module(&src).map_err(|d| vec![d])?.program;
-        let used = crate::security_scan::source_requests(&original);
+        let original = crate::parser::parse_source_module(&src).map_err(|d| vec![d])?;
+        let used = crate::security_scan::source_requests(&original.program);
         let missing = used.missing_from(&requirements.scoped);
         if !missing.is_empty() {
             return Err(vec![Diagnostic::new(ErrorCode::EEffect,
@@ -573,8 +573,8 @@ fn load_module_recursive(
                     missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")),
                 Default::default())]);
         }
-        (body, Some(requirements))
-    } else { (src, None) };
+        (body, Some(requirements), Some(original))
+    } else { (src, None, None) };
     let src = crate::reflect::with_reflect(&src).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&src)).map_err(|d| vec![d])?;
     crate::interp::expand_interpolation(&mut program);
@@ -614,6 +614,31 @@ fn load_module_recursive(
             Some(imp.span),
             audit.as_deref_mut(),
         )?;
+        if let (Some(state), Some(req), Some(source)) = (audit.as_deref(), requirements.as_ref(), reviewed_source.as_ref()) {
+            let child = path_key(&dep_path);
+            let child = child.to_str().ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "non-UTF-8 import identity", imp.span)])?;
+            let parent = key.to_str().ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "non-UTF-8 module identity", imp.span)])?;
+            let declared = &state.modules.get(child).ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "import missing from reviewed graph", imp.span)])?.declared;
+            let mut found = false;
+            for original in source.program.items.iter().filter_map(|item| match item {
+                Item::Import(original) if original.path == imp.path && original.alias == imp.alias => Some(original),
+                _ => None,
+            }) {
+                found = true;
+                let allowance = crate::security_requirements::import_grant(source, original).map_err(|d| vec![d])?;
+                crate::security_graph::verify_import_allowance(parent, child, &req.scoped, declared, &allowance)
+                    .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, original.span)])?;
+            }
+            // Generated imports cannot acquire authority from the parent.
+            if !found {
+                crate::security_graph::verify_import_allowance(parent, child, &req.scoped, declared,
+                    &crate::security_scopes::ScopedSet::default())
+                    .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, imp.span)])?;
+            }
+        }
     }
 
     if let (Some(audit), Some(requirements)) = (audit, requirements) {
