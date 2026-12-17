@@ -189,6 +189,23 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
                 authority.grant(&f.name, capability);
             }
         }
+        if authority.allows(&f.name, crate::capabilities::Capability::StdioWrite) {
+            let mut body = f.body.clone();
+            crate::specialize::walk_block(&mut body, &mut |e| {
+                use crate::ast::Expr;
+                if let Expr::Call { func, args, .. } = e {
+                    if let Expr::Ident { name, .. } = func.as_ref() {
+                        if matches!(name.as_str(), "print_str" | "eprint_str") && args.len() == 1 {
+                            if let Expr::String { value, parts, .. } = &args[0] {
+                                if parts.is_empty() && value.len() <= 1024 * 1024 {
+                                    authority.grant_output_literal(&f.name, name == "eprint_str", value.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }, &mut |_| {});
+        }
         for request in crate::security_scan::function_requests(f).iter() {
             if request.capability() == crate::capabilities::Capability::FsMetadata
                 && provenance.authorize(&f.name, request, &declarations).is_ok() {
