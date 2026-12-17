@@ -166,7 +166,10 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if !ir.extern_fns.is_empty() || !ir.any_vtables.is_empty() {
         errors.push(denied("module", "native declarations or dynamic dispatch"));
     }
+    let arities: BTreeMap<&str, usize> = ir.functions.iter()
+        .map(|f| (f.name.as_str(), f.params.len())).collect();
     for f in &ir.functions {
+        verify_user_call_arities(&f.name, &f.instructions, &arities, &mut errors);
         if !seen.insert(f.name.as_str()) || !source_functions.contains(f.name.as_str())
             || reserved_symbol(&f.name) {
             errors.push(denied(&f.name, "unknown, duplicate or reserved function identity"));
@@ -556,6 +559,32 @@ fn reserved_symbol(name: &str) -> bool {
 fn denied(owner: &str, operation: &str) -> Diagnostic {
     Diagnostic::new(ErrorCode::EEffect,
         format!("{owner}: restricted IR denies {operation}"), Default::default())
+}
+
+fn verify_user_call_arities(owner: &str, body: &[IrInst], arities: &BTreeMap<&str, usize>,
+    errors: &mut Vec<Diagnostic>) {
+    for inst in body {
+        match inst {
+            IrInst::Call { func, args, .. } if !reserved_symbol(func) => {
+                if arities.get(func.as_str()).is_some_and(|n| *n != args.len()) {
+                    errors.push(denied(owner, &format!("incorrect call arity for {func}")));
+                }
+            }
+            IrInst::If { then_body, else_body, .. } => {
+                verify_user_call_arities(owner, then_body, arities, errors);
+                verify_user_call_arities(owner, else_body, arities, errors);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                verify_user_call_arities(owner, cond_insts, arities, errors);
+                verify_user_call_arities(owner, body, arities, errors);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { verify_user_call_arities(owner, &arm.body, arities, errors); }
+                verify_user_call_arities(owner, default_body, arities, errors);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSet<&str>,
@@ -1324,5 +1353,22 @@ mod llvm_definition_tests {
         let good = "define i64 @sal_u_helper() {\n ret i64 0\n}\n";
         assert!(verify_llvm_calls(good, &known, &authority).is_ok());
         assert!(verify_llvm_calls(&format!("{good}{good}"), &known, &authority).is_err());
+    }
+}
+
+#[cfg(test)]
+mod arity_tests {
+    use super::*;
+    #[test]
+    fn rejects_wrong_user_call_arity_inside_loop() {
+        let arities = BTreeMap::from([("helper", 1)]);
+        let mut errors = Vec::new();
+        let body = [IrInst::While {
+            cond_insts: vec![], cond: "c".into(), carried: vec![],
+            body: vec![IrInst::Call { dest: None, func: "helper".into(), args: vec![] }],
+        }];
+        verify_user_call_arities("main", &body, &arities, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("incorrect call arity"));
     }
 }
