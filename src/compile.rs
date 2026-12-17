@@ -196,7 +196,7 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
         return Err(vec![Diagnostic::new(ErrorCode::EEffect,
             "restricted executable linking is currently supported only for Linux", Default::default())]);
     }
-    let (graph, lock, provenance, clock_functions) =
+    let (mut graph, lock, provenance, authority) =
         crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
     reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
         ErrorCode::EEffect, e, Default::default())])?;
@@ -205,14 +205,14 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
     }
     let identity = crate::security_lock::compilation_identity(&lock, &provenance)
         .map_err(|e| vec![internal_diag(e)])?;
-    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
-    let security = RestrictedCodegen { identity: &identity, clock_functions: &clock_functions };
-    compile_resolved_graph(&root.program, &graph, opts, Some(&security))
+    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?.program.clone();
+    let security = RestrictedCodegen { identity: &identity, authority: &authority };
+    compile_resolved_graph(&root, &mut graph, opts, Some(&security))
 }
 
 struct RestrictedCodegen<'a> {
     identity: &'a str,
-    clock_functions: &'a std::collections::BTreeSet<String>,
+    authority: &'a crate::security_ir::RuntimeAuthority,
 }
 
 fn compile_resolved_graph(
@@ -364,7 +364,7 @@ fn compile_resolved_graph(
             if !externs.is_empty() {
                 return Err(vec![internal_diag("native externs in restricted link".into())]);
             }
-            Some(link_restricted_scalar(&all_objs, opts, !security.clock_functions.is_empty())?)
+            Some(link_restricted_scalar(&all_objs, opts, security.authority)?)
         } else {
             Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
         }
@@ -473,7 +473,7 @@ fn compile_single_module(
     fuse_module(&mut ir);
     if let Some(security) = security.filter(|_| !opts.skip_link) {
         let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
-        crate::security_ir::verify(&ir, &source_functions, security.clock_functions)?;
+        crate::security_ir::verify(&ir, &source_functions, security.authority)?;
     }
     let ir_text = ir_to_text(&ir);
 
@@ -755,7 +755,7 @@ fn extern_decls<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<crate::rust_li
 /// Link the verified scalar subset without project runtime sources, Rust
 /// crates, libc, dynamic loader or SDK libraries. The fixed entry stub is
 /// compiler-owned, and has no access to the initial argv/environment.
-fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, clock: bool)
+fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority: &crate::security_ir::RuntimeAuthority)
     -> Result<PathBuf, Vec<Diagnostic>>
 {
     let out_dir = opts.project_root.join("target").join("sal-out");
@@ -775,7 +775,7 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, clock: boo
         ".section .note.GNU-stack,\"\",@progbits\n"
     );
     let mut asm = asm.to_owned();
-    if clock {
+    if authority.needs(crate::capabilities::Capability::Clock) {
         // Fixed CLOCK_MONOTONIC, private stack result, no caller-supplied
         // syscall number, clock ID or pointer. Return zero on OS failure.
         asm.push_str(concat!(
@@ -784,6 +784,22 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, clock: boo
             "test %rax,%rax\njnz .Lclock_failed\nmov (%rsp),%rax\n",
             "imul $1000000000,%rax,%rax\nadd 8(%rsp),%rax\nadd $16,%rsp\nret\n",
             ".Lclock_failed:\nxor %eax,%eax\nadd $16,%rsp\nret\n"
+        ));
+    }
+    if authority.needs(crate::capabilities::Capability::StdioWrite) {
+        // Only signed integer output to fd 1, formatted in a private bounded
+        // stack buffer. No SAL-provided address, length, or descriptor.
+        asm.push_str(concat!(
+            ".text\n.globl sal_print_i64\n.type sal_print_i64,@function\nsal_print_i64:\n",
+            "sub $40,%rsp\nmov %rdi,%r8\nmov %rdi,%rax\nxor %r9d,%r9d\n",
+            "test %rax,%rax\njns .Lprint_magnitude\nmov $1,%r9d\nneg %rax\n",
+            ".Lprint_magnitude:\nlea 39(%rsp),%rsi\nmovb $10,(%rsi)\nmov $10,%r10d\n",
+            ".Lprint_digit:\nxor %edx,%edx\ndiv %r10\nadd $48,%dl\ndec %rsi\nmov %dl,(%rsi)\n",
+            "test %rax,%rax\njnz .Lprint_digit\ntest %r9d,%r9d\njz .Lprint_length\n",
+            "dec %rsi\nmovb $45,(%rsi)\n.Lprint_length:\nlea 40(%rsp),%rdx\nsub %rsi,%rdx\n",
+            ".Lprint_write:\nmov $1,%eax\nmov $1,%edi\nsyscall\ncmp $-4,%rax\nje .Lprint_write\n",
+            "test %rax,%rax\njle .Lprint_done\nadd %rax,%rsi\nsub %rax,%rdx\njnz .Lprint_write\n",
+            ".Lprint_done:\nmov %r8,%rax\nadd $40,%rsp\nret\n"
         ));
     }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
