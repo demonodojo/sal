@@ -56,8 +56,7 @@ fn nm_copy(m: &NM) -> NM ! alloc
     out
 
 # `esc` holds names that leave their scope, `defs` how often each is bound, `params` the
-# parameters, `kinds` how a fresh local is released, `tainted` containers that received a value
-# not known to be fresh, `soft` names that escape only at whole statements of their own loop
+# parameters, `kinds` how a fresh local is released, `soft` names that escape only at whole statements of their own loop
 # depth, `born` the loop depth (+1) each name was bound at. `sites` pairs a statement id with a
 # name it moves. `m_scrut`/`m_bound` record, per `match x`, the scrutinee and the owned names
 # its patterns bind (comma separated). `cells`: 0 temp counter, 1 statement being walked (0 when
@@ -69,7 +68,6 @@ struct DC
     defs: NM
     params: NM
     kinds: NM
-    tainted: NM
     soft: NM
     box_shell: NM
     born: NM
@@ -193,7 +191,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # 15: inside a lambda.
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -2519,14 +2517,6 @@ fn dr_is_alias_call(name: &String) -> Int ! alloc
     else
         0
 
-fn dr_taint_unless_flat(c: &mut DC, name: &String, v: &Expr) -> Int ! alloc
-    if dx_is_fresh_flat_ctor(c, v) == 1
-        0
-    elsif dx_is_fresh_variant(c, v) == 1
-        0
-    else
-        nm_put(&mut c.tainted, name, 1)
-
 # A variant constructor call `V(..)` builds a new box, and a unit variant `V` is a tag: both
 # are fresh values for a list to own (see `is_fresh_variant_ctor` in src/drops.rs).
 fn dx_is_fresh_variant(c: &DC, e: &Expr) -> Int ! alloc
@@ -2638,8 +2628,6 @@ fn dr_place_struct(c: &DC, e: &Expr) -> String ! alloc
 fn dr_moved_clean_list(c: &DC, name: &String) -> Int ! alloc
     if nm_get(&c.took, name) == 0
         0
-    elsif nm_get(&c.tainted, name) != 0
-        0
     elsif nm_get(&c.params, name) != 0
         0
     elsif nm_get(&c.defs, name) != 1
@@ -2739,7 +2727,6 @@ fn dr_push_call(c: &mut DC, name: &String, args: &List[Expr], xp: Int) -> Int ! 
     else
         first = list_get(args, 0)
         if dx_is_ident(&first) == 1
-            _t = dr_push_taint(c, &dx_ident(&first), args)
             _r = dr_args_from(c, name, args, 1, list_len(args), xp)
             1
         elsif dr_push_stmt(c, &first) == 0
@@ -2749,39 +2736,6 @@ fn dr_push_call(c: &mut DC, name: &String, args: &List[Expr], xp: Int) -> Int ! 
         else
             _r = dr_args_from(c, name, args, 1, list_len(args), xp)
             1
-
-fn dr_push_taint(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
-    if list_len(args) >= 2
-        last = list_get(args, list_len(args) - 1)
-        if dx_is_fresh_value(&last) == 1
-            0
-        elsif dr_owned_param(c, &last) == 1
-            0
-        else
-            dr_taint_unless_flat(c, name, &last)
-    else
-        0
-
-# A `String`, describable struct or enum parameter. The caller moved or copied it.
-fn dr_owned_param(c: &DC, e: &Expr) -> Int ! alloc
-    match e
-        XIdent(name) =>
-            if nm_get(&c.params, &name) == 0
-                0
-            else
-                dr_owned_param_ty(c, &dr_param_ty(&c.ps, &name, 0, c.ps.len()))
-        _ => 0
-
-fn dr_owned_param_ty(c: &DC, ty: &String) -> Int ! alloc
-    t = trim_spaces(ty.dup())
-    if t.eq("String") == 1
-        1
-    elsif map_get(c.variants, ("struct:" + t).to_int()) != 0
-        1
-    elsif map_get(c.variants, ("enum:" + t).to_int()) != 0
-        1
-    else
-        0
 
 fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, xp: Int) -> Int ! alloc
     if i >= n

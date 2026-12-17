@@ -161,18 +161,6 @@ pub(crate) fn own_inline_string_list(e: &Expr) -> Option<Expr> {
     Some(out)
 }
 
-/// A variant constructor call `V(..)` builds a new box, and a unit variant `V` is a
-/// tag: both are fresh values for a list to own (a box owns the fresh fields it was
-/// built with, see `enum_owned_mask`).
-fn is_fresh_variant_ctor(e: &Expr, variants: &Variants) -> bool {
-    let has_fields = |name: &str| variants.get(name).is_some_and(|f| !f.is_empty());
-    match e {
-        Expr::Call { func, .. } => matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields(name)),
-        Expr::Ident { name, .. } => variants.get(name.as_str()).is_some_and(|f| f.is_empty()),
-        _ => false,
-    }
-}
-
 /// The class of a struct field for ownership: a Copy scalar, a String, an enum box, or a
 /// struct box (see `ir::struct_desc`).
 #[derive(Clone, Copy)]
@@ -265,29 +253,6 @@ enum ArgMove {
     Read,
     TransferBox,
     TakeFields,
-}
-
-/// `S(a, b, ..)` of a struct a list can own, whose String fields are fresh values, whose
-/// enum fields are variant constructors and whose struct fields are fresh constructors:
-/// the list that stores it owns the blocks, boxes and strings.
-fn is_fresh_struct_ctor(e: &Expr, variants: &Variants) -> bool {
-    let Expr::Call { func, args, .. } = e else {
-        return false;
-    };
-    let Expr::Ident { name, .. } = func.as_ref() else {
-        return false;
-    };
-    OWNABLE.with(|f| {
-        f.borrow().get(name).is_some_and(|kinds| {
-            kinds.len() == args.len()
-                && kinds.iter().zip(args).all(|(k, a)| match k {
-                    FieldOwn::Scalar => true,
-                    FieldOwn::Str => is_fresh_value(a),
-                    FieldOwn::Enum => is_fresh_variant_ctor(a, variants),
-                    FieldOwn::Struct => is_fresh_struct_ctor(a, variants),
-                })
-        })
-    })
 }
 
 /// Builtins that only read a `String` argument and whose own result does not alias it.
@@ -1175,7 +1140,6 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         kept: HashSet::new(),
         bindings: HashMap::new(),
         variants,
-        tainted: HashSet::new(),
         matches: Vec::new(),
         ro,
         soft: HashSet::new(),
@@ -1446,22 +1410,6 @@ fn is_ownable_enum(name: &str) -> bool {
     is_enum_type(name)
 }
 
-/// A value whose ownership is certainly the container's once stored: a string
-/// literal, a fresh-string call or a `+` string chain. A name or a call to a
-/// user function may be someone else's value, so storing it taints the container.
-/// A parameter of `String`, a describable struct or an enum. The caller has moved or copied
-/// it, so a list that stores it owns that value.
-fn is_owned_param(e: &Expr, f: &Facts) -> bool {
-    let Expr::Ident { name, .. } = e else {
-        return false;
-    };
-    let Some(Type::Named { name: ty, args, .. }) = f.param_tys.get(name) else {
-        return false;
-    };
-    args.is_empty() && (ty == "String" || is_ownable_struct(ty) || is_ownable_enum(ty))
-}
-
-
 /// A new `String` the destination owns (`value_kind`): a literal, a `+` chain, or a call that
 /// returns `String` by value and is not a handle cast.
 pub(crate) fn is_fresh_value(e: &Expr) -> bool {
@@ -1478,8 +1426,6 @@ struct Facts<'a> {
     kept: HashSet<String>,
     bindings: HashMap<String, u32>,
     variants: &'a Variants,
-    /// Containers that received a value not known to be fresh.
-    tainted: HashSet<String>,
     /// `match x` over a local: the names its variant patterns bind.
     matches: Vec<(String, Vec<String>)>,
     ro: &'a ReadOnly,
@@ -1713,11 +1659,6 @@ fn expr(e: &Expr, f: &mut Facts) {
                 Expr::Ident { name, .. } => name.as_str(),
                 _ => "",
             };
-            if callee == "list_push_share" {
-                if let Some(Expr::Ident { name: xs, .. }) = args.first() {
-                    f.tainted.insert(xs.clone());
-                }
-            }
             for (i, a) in args.iter().enumerate() {
                 let reads = ro.as_ref().and_then(|r| r.get(i)).copied().unwrap_or(false);
                 // `enum_set(e, i, v)` borrows the box and moves `v` into a slot (runtime
@@ -2151,17 +2092,6 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
             if !push_stmt(inner, f) {
                 expr(inner, f);
             }
-        }
-    }
-    // The stored value is the last argument (`list_push(xs, v)`, `list_set(xs, i, v)`, `dict_put(d, k, v)`).
-    if let (Expr::Ident { name: container, .. }, Some(v)) = (&args[0], args.last()) {
-        if args.len() >= 2
-            && !is_fresh_value(v)
-            && !is_fresh_struct_ctor(v, &f.variants)
-            && !is_fresh_variant_ctor(v, &f.variants)
-            && !is_owned_param(v, f)
-        {
-            f.tainted.insert(container.clone());
         }
     }
     let callee = match func.as_ref() {
@@ -2703,12 +2633,10 @@ fn note_owned_list(name: &str, init: &Expr, owned: &mut HashMap<String, &'static
 
 impl Ctx<'_> {
     /// A local bound once, moved out of this scope (to a struct constructor, a callee that
-    /// takes it, or by `return`), and only ever filled with fresh values or owned parameters:
-    /// the new owner releases its elements (SPEC «Memoria»: a `List[String]` owns its strings),
+    /// takes it, or by `return`): the new owner releases its elements (SPEC «Memoria»: a `List[String]` owns its strings),
     /// so the list is built owned (`own_inline_string_list`).
     fn moved_clean_list(&self, name: &str) -> bool {
         self.facts.moved.as_ref().is_some_and(|m| m.contains(name))
-            && !self.facts.tainted.contains(name)
             && !self.params.contains(name)
             && self.facts.bindings.get(name) == Some(&1)
     }
@@ -2818,7 +2746,7 @@ impl Ctx<'_> {
         } else {
             None
         };
-        let (kind, owned) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_kind).or(unit) {
+        let (kind, _) = match elem_release.or_else(|| struct_copy_kind(name, init)).or(if_kind).or(unit) {
             Some(k) => (k, false),
             None => match value_kind(init)
                 .or_else(|| self.moved_field_kind(init))
@@ -2829,13 +2757,9 @@ impl Ctx<'_> {
             },
         };
         // SPEC «Memoria»: a moved local is never released at scope end (the new owner has it).
-        // A taint from a non-fresh store only holds while the moves are not known.
         // A local moved on some path is released only where its liveness flag says it still owns
         // the value (`soft`, SPEC «Liberación de locales»: the move clears the flag).
         if self.facts.moved.as_ref().is_some_and(|m| m.contains(name)) && !self.facts.soft.contains(name) {
-            return None;
-        }
-        if owned && self.facts.tainted.contains(name) && self.facts.moved.is_none() {
             return None;
         }
         // An annotation that names the type of the value released here (`let o: Option[P]`,
