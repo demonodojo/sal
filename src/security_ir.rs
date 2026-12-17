@@ -451,6 +451,33 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 mod tests {
     use super::*;
     #[test]
+    fn exclusive_creation_requires_owner_path_and_payload_pair() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant_creation("writer", "/data/new".into(), "approved".into());
+        authority.grant_file("reader", "/data/new".into());
+        let make = |path: &str, data: &str| vec![
+            IrInst::ConstString { dest: "t1".into(), value: path.into() },
+            IrInst::ConstString { dest: "t2".into(), value: data.into() },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_file_create".into(), args: vec!["t1".into(), "t2".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]);
+        for (owner, path, data) in [
+            ("reader", "/data/new", "approved"), ("writer", "/data/other", "approved"),
+            ("writer", "/data/new", "changed"),
+        ] {
+            let mut body = make(path, data);
+            lower_creation_block(owner, &mut body, &authority, &counts);
+            assert_eq!(body, make(path, data));
+        }
+        let mut body = make("/data/new", "approved");
+        lower_creation_block("writer", &mut body, &authority, &counts);
+        let symbol = creation_symbol("/data/new", "approved");
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }] if func == &symbol && args.is_empty()));
+        assert!(authority.allows_creation_wrapper("writer", &symbol));
+        assert!(!authority.allows_creation_wrapper("reader", &symbol));
+        assert_ne!(creation_symbol("/a", "bc"), creation_symbol("/ab", "c"));
+    }
+    #[test]
     fn file_projection_does_not_inherit_metadata_or_environment_authority() {
         let mut authority = RuntimeAuthority::default();
         authority.grant_file("reader", "/data/a".into());
