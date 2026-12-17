@@ -25,7 +25,9 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
         "write_file" | "file_create" => (Capability::FsWrite, 2),
         "getenv" | "env_len" => (Capability::EnvRead, 1),
         "env_byte" => (Capability::EnvRead, 2),
-        "tcp_probe" => (Capability::NetConnect, 2),
+        "tcp_probe" | "tcp_open" => (Capability::NetConnect, 2),
+        "tcp_recv_byte" | "tcp_close" => (Capability::NetConnect, 3),
+        "tcp_send_byte" => (Capability::NetConnect, 4),
         _ => return None,
     };
     if args.len() != arity { return None; }
