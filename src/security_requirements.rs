@@ -179,17 +179,22 @@ mod tests {
 pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagnostic> {
     let tokens = lex(source)?;
     let (requirements, end) = parse_requirement_tokens(&tokens)?;
-    if requirements.entries.is_empty() {
-        return Ok((requirements, source.to_owned()));
-    }
-    let start = tokens.iter().find(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "requires"))
-        .expect("parsed declaration").span.start as usize;
-    let stop = tokens[end].span.start as usize;
     let mut bytes = source.as_bytes().to_vec();
-    for byte in &mut bytes[start..stop] {
-        if *byte != b'\n' && *byte != b'\r' {
-            *byte = b' ';
+    let mut blank = |start: usize, stop: usize| {
+        for byte in &mut bytes[start..stop] {
+            if *byte != b'\n' && *byte != b'\r' { *byte = b' '; }
         }
+    };
+    if !requirements.entries.is_empty() {
+        let start = tokens.iter().find(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "requires"))
+            .expect("parsed declaration").span.start as usize;
+        blank(start, tokens[end].span.start as usize);
+    }
+    // Parse in reviewed mode before stripping security syntax. The original
+    // reviewed AST remains available to the edge checker.
+    let reviewed = crate::parser::parse_source_module(source)?;
+    for allowance in reviewed.import_allowances {
+        blank(allowance.span.start as usize, allowance.span.end as usize);
     }
     Ok((requirements, String::from_utf8(bytes).expect("blanked UTF-8 bytes")))
 }
@@ -218,4 +223,23 @@ pub fn split_for_formatting(source: &str) -> Result<Option<(&str, &str)>, Diagno
     if requirements.entries.is_empty() { return Ok(None); }
     let stop = tokens[end].span.start as usize;
     Ok(Some(source.split_at(stop)))
+}
+
+
+/// Return the exact explicit grant associated with this source import.
+/// Omission is deny-all, not the parent's entire requirements set.
+pub(crate) fn import_grant(module: &crate::ast::SourceModule, import: &crate::ast::Import)
+    -> Result<ScopedSet, Diagnostic>
+{
+    let mut grant = ScopedSet::default();
+    for clause in module.import_allowances.iter().filter(|a| a.import_span == import.span) {
+        for entry in &clause.capabilities {
+            let cap = parse_policy_scope(&entry.descriptor)
+                .map_err(|message| Diagnostic::new(ErrorCode::EParse, message, entry.span))?;
+            if !grant.insert(cap) {
+                return Err(Diagnostic::new(ErrorCode::EParse, "duplicate import capability", entry.span));
+            }
+        }
+    }
+    Ok(grant)
 }
