@@ -2177,6 +2177,7 @@ fn infer_method_call(
     let bty = peel_refs(&bty_full).clone();
     if let Type::Named { name, args: any_args, .. } = &bty {
         if name == "any" && any_args.len() == 1 {
+            resolution.set(|| Callee::DynamicProtocol(field.to_owned()));
             return infer_any_method_call(
                 field, any_args, type_args, args, env, ctx, types, entries, span,
             );
