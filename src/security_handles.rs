@@ -107,7 +107,10 @@ impl SnapshotTable {
     /// Clone within the same owner. No cross-owner implicit transfer.
     /// Charge the full logical length to avoid a clone-based quota bypass.
     pub fn duplicate(&mut self, owner: &str, handle: SnapshotHandle) -> io::Result<SnapshotHandle> {
-        let data = self.lookup(owner, handle)?.data.clone();
+        let entry = self.lookup(owner, handle)?;
+        // Reject quota exhaustion before cloning potentially large data.
+        self.check_capacity(owner, entry.data.len())?;
+        let data = entry.data.clone();
         self.insert(owner, data)
     }
 }
@@ -303,5 +306,21 @@ mod tests {
         assert!(table.insert("app", data()).is_err());
         assert!(table.entries.is_empty());
         assert_eq!(table.bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod quota_transaction_tests {
+    use super::*;
+    #[test]
+    fn denied_duplicate_preserves_accounting_and_handle_sequence() {
+        let mut table = SnapshotTable::with_owner_limits(16, 8, 3, 2);
+        let h = table.insert("app", ResourceBytes::new(vec![1, 2, 3]).unwrap()).unwrap();
+        let next = table.next;
+        assert!(table.duplicate("app", h).is_err());
+        assert_eq!(table.next, next);
+        assert_eq!(table.bytes, 3);
+        assert_eq!(table.owner_usage["app"], Usage { bytes: 3, handles: 1 });
+        assert_eq!(table.byte("app", h, 2).unwrap(), Some(3));
     }
 }
