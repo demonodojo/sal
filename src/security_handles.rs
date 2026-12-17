@@ -18,6 +18,7 @@ struct Entry {
     owner: String,
     data: ResourceBytes,
     delegated_from: Option<SnapshotHandle>,
+    resource: Option<crate::security_scopes::ScopedCapability>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,11 +76,18 @@ impl SnapshotTable {
         let (bytes, usage) = self.check_capacity(owner, data.len())?;
         let id = SnapshotHandle(self.next);
         let next = self.next.checked_add(1).ok_or_else(quota)?;
-        self.entries.insert(id, Entry { owner: owner.to_owned(), data, delegated_from: None });
+        self.entries.insert(id, Entry { owner: owner.to_owned(), data, delegated_from: None, resource: None });
         self.next = next;
         self.bytes = bytes;
         self.owner_usage.insert(owner.to_owned(), usage);
         Ok(id)
+    }
+
+    fn insert_resource(&mut self, owner: &str, data: ResourceBytes,
+        resource: crate::security_scopes::ScopedCapability) -> io::Result<SnapshotHandle> {
+        let handle = self.insert(owner, data)?;
+        self.entries.get_mut(&handle).expect("just inserted").resource = Some(resource);
+        Ok(handle)
     }
 
     fn lookup(&self, owner: &str, handle: SnapshotHandle) -> io::Result<&Entry> {
@@ -120,7 +128,10 @@ impl SnapshotTable {
         // Reject quota exhaustion before cloning potentially large data.
         self.check_capacity(owner, entry.data.len())?;
         let data = entry.data.clone();
-        self.insert(owner, data)
+        match entry.resource.clone() {
+            Some(resource) => self.insert_resource(owner, data, resource),
+            None => self.insert(owner, data),
+        }
     }
 
     /// Reference-only primitive: caller must independently verify a reviewed
@@ -213,8 +224,10 @@ impl<'a> SnapshotBroker<'a> {
         let owner = self.owner(symbol)?;
         let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
         self.table.check_capacity(&owner, 0)?;
+        let resource = crate::security_scopes::ScopedCapability::path(
+            crate::capabilities::Capability::FsRead, path).map_err(|_| denied())?;
         let data = guard.read_snapshot(path)?;
-        self.table.insert(&owner, data)
+        self.table.insert_resource(&owner, data, resource)
     }
 
     #[cfg(unix)]
@@ -222,7 +235,9 @@ impl<'a> SnapshotBroker<'a> {
         let owner = self.owner(symbol)?;
         let guard = self.provenance.resource_guard(symbol, self.declarations).map_err(|_| denied())?;
         self.table.check_capacity(&owner, 0)?;
-        guard.env_snapshot(name)?.map(|data| self.table.insert(&owner, data)).transpose()
+        let resource = crate::security_scopes::ScopedCapability::environment(
+            crate::capabilities::Capability::EnvRead, name).map_err(|_| denied())?;
+        guard.env_snapshot(name)?.map(|data| self.table.insert_resource(&owner, data, resource)).transpose()
     }
 
     pub(crate) fn len(&self, symbol: &str, handle: SnapshotHandle) -> io::Result<usize> {
@@ -546,5 +561,24 @@ mod delegation_policy_replacement_tests {
         assert_eq!(broker.len("read", root).unwrap(), 3);
         assert_eq!(broker.table.bytes, 3);
         assert!(!broker.table.owner_usage.contains_key("net.sal"));
+    }
+}
+
+#[cfg(test)]
+mod snapshot_origin_tests {
+    use super::*;
+    use crate::capabilities::Capability;
+    use crate::security_scopes::ScopedCapability;
+    #[test]
+    fn duplication_preserves_resource_identity_without_inventing_one() {
+        let mut table = SnapshotTable::default();
+        let resource = ScopedCapability::path(Capability::FsRead, "/data/public").unwrap();
+        let data = || ResourceBytes::new(vec![42]).unwrap();
+        let original = table.insert_resource("files", data(), resource.clone()).unwrap();
+        let copy = table.duplicate("files", original).unwrap();
+        assert_eq!(table.lookup("files", copy).unwrap().resource.as_ref(), Some(&resource));
+        let unknown = table.insert("files", data()).unwrap();
+        let copy = table.duplicate("files", unknown).unwrap();
+        assert!(table.lookup("files", copy).unwrap().resource.is_none());
     }
 }
