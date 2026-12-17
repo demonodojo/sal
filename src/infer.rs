@@ -2117,6 +2117,8 @@ fn infer_method_call(
     entries: &mut Vec<ExprTypeEntry>,
     span: Span,
 ) -> DiagResult<Type> {
+    use crate::security_resolution::{Callee, Observation};
+    let mut resolution = Observation::new(&types.current_fn, span, || Callee::Method(field.to_owned()));
     let err = |msg: String, at: Span| Err(vec![Diagnostic::new(ErrorCode::EType, msg, at)]);
     // `T.name(args)`: a type name that no local shadows is a static call.
     if let Expr::Ident { name: tname, .. } = base {
@@ -2141,6 +2143,7 @@ fn infer_method_call(
                         .method_calls
                         .borrow_mut()
                         .insert((span.start, span.end), (builtin.to_string(), true));
+                    resolution.forwarded();
                     return Ok(ty);
                 }
             }
@@ -2158,7 +2161,12 @@ fn infer_method_call(
                 if !type_args.is_empty() {
                     return err(format!("`{tname}.{field}` takes no type arguments"), span);
                 }
-                return infer_static_call(tname, field, args, env, ctx, types, entries, span);
+                let ty = infer_static_call(tname, field, args, env, ctx, types, entries, span)?;
+                let mangled = format!("{tname}__{field}");
+                resolution.set(|| if types.fn_defs.get(&mangled).is_some_and(|f| f.is_extern()) {
+                    Callee::Native(mangled)
+                } else { Callee::User(mangled) });
+                return Ok(ty);
             }
         }
     }
@@ -2208,6 +2216,7 @@ fn infer_method_call(
                 .method_calls
                 .borrow_mut()
                 .insert((span.start, span.end), (builtin.to_string(), false));
+            resolution.forwarded();
             return Ok(ty);
         }
     }
@@ -2223,6 +2232,7 @@ fn infer_method_call(
                 let callee = Expr::Ident { name: mangled.clone(), span };
                 let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
                 types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, false));
+                resolution.forwarded();
                 return Ok(ty);
             }
         }
@@ -2269,6 +2279,9 @@ fn infer_method_call(
             );
         }
     }
+    resolution.set(|| if types.fn_defs.get(&mangled).is_some_and(|f| f.is_extern()) {
+        Callee::Native(mangled.clone())
+    } else { Callee::User(mangled.clone()) });
     types
         .method_calls
         .borrow_mut()
@@ -2341,7 +2354,6 @@ fn infer_call(
 ) -> DiagResult<Type> {
     use crate::security_resolution::{Callee, Observation};
     if let Expr::Field { base, field, .. } = func {
-        let _resolution = Observation::new(&types.current_fn, span, || Callee::Method(field.clone()));
         return infer_method_call(base, field, type_args, args, env, ctx, types, entries, span);
     }
     // Only direct named calls; lambdas are `Expr::Lambda`, not calls.
