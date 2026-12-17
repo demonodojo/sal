@@ -244,7 +244,12 @@ fn main() {
                     eprintln!("{}: {e}", policy.display());
                     std::process::exit(1);
                 });
-                match sal_compiler::modules::restricted_graph_snapshot(file, &root, &source) {
+                let review_root = match sal_compiler::security_policy::discover_project(&root, Some(file)) {
+                    Ok(Some(project)) => project,
+                    Ok(None) => root.clone(),
+                    Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+                };
+                match sal_compiler::modules::restricted_graph_snapshot(file, &review_root, &source) {
                     Ok(lock) => println!("{}", serde_json::to_string_pretty(&lock).expect("json")),
                     Err(diags) => { print_diags(&diags, "human"); std::process::exit(1); }
                 }
