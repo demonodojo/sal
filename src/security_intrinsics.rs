@@ -16,6 +16,7 @@ pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
         | "clang" | "clang_obj" | "link_objs" => &[ProcessSpawn, FsRead, FsWrite],
         "getenv" | "env_len" | "env_byte" => &[EnvRead],
         "tcp_probe" | "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" => &[NetConnect],
+        "tcp_listen" | "tcp_accept" | "tcp_server_send_byte" | "tcp_server_recv_byte" | "tcp_server_close" | "tcp_listener_close" => &[NetListen],
         "argv" | "argc" => &[SystemInfo],
         "now_ns" => &[Clock],
         "syscall" => &[UnsafeSyscall],
