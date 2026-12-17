@@ -586,6 +586,35 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 mod tests {
     use super::*;
     #[test]
+    fn tcp_sessions_are_bound_to_lexical_module_endpoint_and_operation() {
+        use std::path::Path;
+        let mut authority = RuntimeAuthority::default();
+        let address = "127.0.0.1:8080".parse().unwrap();
+        for (symbol, module) in [("open", "app.sal"), ("send", "app.sal"), ("foreign", "lib.sal")] {
+            authority.grant_tcp_probe(symbol, address);
+            authority.bind_tcp_owner(symbol, Path::new(module));
+        }
+        let owner = authority.tcp_owners["open"];
+        assert_eq!(owner, authority.tcp_owners["send"]);
+        assert_ne!(owner, authority.tcp_owners["foreign"]);
+        let send = tcp_session_symbol(1, owner, &address);
+        assert!(authority.allows_tcp_session_wrapper("send", &send, Some(2)));
+        assert!(!authority.allows_tcp_session_wrapper("foreign", &send, Some(2)));
+        assert!(!authority.allows_tcp_session_wrapper("send", &send, Some(1)));
+        assert!(!authority.allows_tcp_session_wrapper("send",
+            &tcp_session_symbol(1, owner, &"127.0.0.1:8081".parse().unwrap()), Some(2)));
+        let mut body = vec![
+            IrInst::ConstString { dest: "t1".into(), value: "127.0.0.1".into() },
+            IrInst::ConstInt { dest: "t2".into(), value: 8080 },
+            IrInst::Call { dest: Some("t3".into()), func: "sal_tcp_send_byte".into(),
+                args: vec!["t1".into(), "t2".into(), "handle".into(), "byte".into()] },
+        ];
+        lower_tcp_block("send", &mut body, &authority, &BTreeMap::from([("t1".into(), 2), ("t2".into(), 2)]));
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }]
+            if func == &send && args == &vec!["handle".to_owned(), "byte".to_owned()]));
+    }
+
+    #[test]
     fn tcp_probe_requires_exact_owner_ip_and_port() {
         let mut authority = RuntimeAuthority::default();
         let address: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
