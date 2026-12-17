@@ -171,9 +171,8 @@ pub fn verify_transformed_operations(
     for module in &graph.order {
         for item in &module.program.items {
             let Item::Fn(f) = item else { continue };
-            for capability in crate::security_scan::function_capabilities(f).iter() {
-                let request = ScopedCapability::unrestricted(capability);
-                if let Err(message) = provenance.authorize(&f.name, &request, declarations) {
+            for request in crate::security_scan::function_requests(f).iter() {
+                if let Err(message) = provenance.authorize(&f.name, request, declarations) {
                     errors.push(Diagnostic::new(ErrorCode::EEffect,
                         format!("{}: transformed function {}: {message}", module.path.display(), f.name),
                         f.span));
