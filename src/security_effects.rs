@@ -2,12 +2,15 @@
 use crate::ast::{Expr, Item};
 use crate::capabilities::CapabilitySet;
 use crate::modules::ModuleGraph;
+use crate::security_scopes::ScopedSet;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct FunctionEffects {
     pub direct: CapabilitySet,
     pub total: CapabilitySet,
+    pub direct_requests: ScopedSet,
+    pub total_requests: ScopedSet,
     pub calls: BTreeSet<String>,
     pub unresolved: BTreeSet<String>,
 }
@@ -40,6 +43,8 @@ pub fn infer_security_effects(graph: &ModuleGraph) -> BTreeMap<String, FunctionE
                     }
                 }
             }, &mut |_| {});
+            effect.direct_requests = crate::security_scan::function_requests(f);
+            effect.total_requests = effect.direct_requests.clone();
             effect.total = effect.direct;
             effects.insert(f.name.clone(), effect);
         }
@@ -58,6 +63,9 @@ fn propagate(effects: &mut BTreeMap<String, FunctionEffects>) {
                     let union = effect.total.union(other.total);
                     changed |= union != effect.total;
                     effect.total = union;
+                    for request in other.total_requests.iter() {
+                        changed |= effect.total_requests.insert(request.clone());
+                    }
                     let old_len = effect.unresolved.len();
                     effect.unresolved.extend(other.unresolved.iter().cloned());
                     changed |= old_len != effect.unresolved.len();
@@ -72,6 +80,21 @@ fn propagate(effects: &mut BTreeMap<String, FunctionEffects>) {
 mod tests {
     use super::*;
     use crate::capabilities::Capability;
+    #[test]
+    fn scoped_effects_propagate_without_widening() {
+        use crate::security_scopes::ScopedCapability;
+        let request = ScopedCapability::path(Capability::FsRead, "/data/a").unwrap();
+        let mut direct = ScopedSet::default();
+        direct.insert(request.clone());
+        let mut effects = BTreeMap::from([
+            ("a".into(), FunctionEffects { calls: BTreeSet::from(["b".into()]), ..Default::default() }),
+            ("b".into(), FunctionEffects { calls: BTreeSet::from(["a".into()]), direct_requests: direct.clone(), total_requests: direct, ..Default::default() }),
+        ]);
+        propagate(&mut effects);
+        assert!(effects["a"].total_requests.covers(&request));
+        assert!(!effects["a"].total_requests.covers(&ScopedCapability::unrestricted(Capability::FsRead)));
+        assert!(!effects["a"].total_requests.covers(&ScopedCapability::path(Capability::FsRead, "/data/b").unwrap()));
+    }
     #[test]
     fn recursive_calls_reach_fixed_point() {
         let fs: CapabilitySet = [Capability::FsRead].into_iter().collect();
@@ -98,9 +121,8 @@ pub fn verify_effects(
             errors.push(Diagnostic::new(ErrorCode::EEffect,
                 format!("{symbol}: unresolved security effect: {name}"), Default::default()));
         }
-        for cap in effect.total.iter() {
-            if let Err(message) = provenance.authorize(&symbol,
-                &crate::security_scopes::ScopedCapability::unrestricted(cap), declarations) {
+        for request in effect.total_requests.iter() {
+            if let Err(message) = provenance.authorize(&symbol, request, declarations) {
                 errors.push(Diagnostic::new(ErrorCode::EEffect, message, Default::default()));
             }
         }
