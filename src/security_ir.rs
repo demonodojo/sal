@@ -12,6 +12,7 @@ use crate::capabilities::{Capability, CapabilitySet};
 pub(crate) struct RuntimeAuthority {
     coarse: BTreeMap<String, CapabilitySet>,
     metadata: BTreeMap<String, BTreeSet<String>>,
+    output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
 }
 
 impl RuntimeAuthority {
@@ -31,6 +32,20 @@ impl RuntimeAuthority {
 
     pub(crate) fn metadata_wrappers(&self) -> BTreeMap<String, String> {
         self.metadata.values().flatten().map(|path| (metadata_symbol(path), path.clone())).collect()
+    }
+
+    pub(crate) fn grant_output_literal(&mut self, owner: &str, stderr: bool, value: String) {
+        self.output_literals.entry(owner.to_owned()).or_default().insert((stderr, value));
+    }
+
+    fn allows_output_literal(&self, owner: &str, stderr: bool, value: &str) -> bool {
+        self.allows(owner, Capability::StdioWrite)
+            && self.output_literals.get(owner).is_some_and(|items| items.contains(&(stderr, value.to_owned())))
+    }
+
+    pub(crate) fn output_wrappers(&self) -> BTreeMap<String, (bool, String)> {
+        self.output_literals.values().flatten().map(|(stderr, value)|
+            (output_symbol(*stderr, value), (*stderr, value.clone()))).collect()
     }
 
     pub(crate) fn needs(&self, cap: Capability) -> bool {
@@ -57,6 +72,14 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
         verify_block(&f.name, &f.instructions, source_functions, authority, &mut errors);
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn output_symbol(stderr: bool, value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update([u8::from(stderr)]);
+    hash.update(value.as_bytes());
+    format!("scs_out_{}", hex::encode(hash.finalize()))
 }
 
 fn metadata_symbol(path: &str) -> String {
@@ -96,6 +119,12 @@ fn lower_metadata_block(owner: &str, body: &mut Vec<IrInst>, authority: &Runtime
                 && occurrences.get(literal) == Some(&2)
                 && authority.allows_metadata(owner, value) =>
                     Some(IrInst::Call { dest: dest.clone(), func: metadata_symbol(value), args: vec![] }),
+            (Some(IrInst::ConstString { dest: literal, value }),
+             Some(IrInst::Call { dest, func, args }))
+                if matches!(func.as_str(), "sal_print_str" | "sal_eprint_str")
+                && args.len() == 1 && args[0] == *literal && occurrences.get(literal) == Some(&2)
+                && authority.allows_output_literal(owner, func == "sal_eprint_str", value) =>
+                    Some(IrInst::Call { dest: dest.clone(), func: output_symbol(func == "sal_eprint_str", value), args: vec![] }),
             _ => None,
         };
         if let Some(call) = replacement {
@@ -122,7 +151,7 @@ fn lower_metadata_block(owner: &str, body: &mut Vec<IrInst>, authority: &Runtime
 }
 
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -147,6 +176,10 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
             IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_meta_")
                 && authority.metadata.get(owner).is_some_and(|paths|
                     paths.iter().any(|path| metadata_symbol(path) == *func)) => {}
+            IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_out_")
+                && authority.allows(owner, Capability::StdioWrite)
+                && authority.output_literals.get(owner).is_some_and(|items|
+                    items.iter().any(|(stderr, value)| output_symbol(*stderr, value) == *func)) => {}
             IrInst::Call { func, .. } if source_functions.contains(func.as_str())
                 && !reserved_symbol(func)
                 && !crate::infer::is_runtime_builtin(func)
@@ -173,6 +206,31 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literal_output_is_bound_to_owner_stream_and_exact_bytes() {
+        let mut authority = RuntimeAuthority::default();
+        authority.grant("main", Capability::StdioWrite);
+        authority.grant_output_literal("main", false, "hello\n".into());
+        let make = |func: &str, value: &str| vec![
+            IrInst::ConstString { dest: "t1".into(), value: value.into() },
+            IrInst::Call { dest: Some("t2".into()), func: func.into(), args: vec!["t1".into()] },
+        ];
+        let counts = BTreeMap::from([("t1".to_owned(), 2)]);
+        let mut body = make("sal_print_str", "hello\n");
+        lower_metadata_block("main", &mut body, &authority, &counts);
+        assert!(matches!(&body[..], [IrInst::Call { func, args, .. }]
+            if func == &output_symbol(false, "hello\n") && args.is_empty()));
+        let mut errors = Vec::new();
+        verify_block("main", &body, &BTreeSet::from(["main"]), &authority, &mut errors);
+        assert!(errors.is_empty());
+        verify_block("library", &body, &BTreeSet::from(["library"]), &authority, &mut errors);
+        assert_eq!(errors.len(), 1);
+        for (func, value) in [("sal_eprint_str", "hello\n"), ("sal_print_str", "changed")] {
+            let mut body = make(func, value);
+            lower_metadata_block("main", &mut body, &authority, &counts);
+            assert_eq!(body.len(), 2);
+        }
+    }
     #[test]
     fn metadata_rewrite_is_literal_and_owner_specific() {
         let mut allowed = RuntimeAuthority::default();
