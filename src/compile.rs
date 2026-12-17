@@ -487,9 +487,11 @@ fn compile_single_module(
         let mut restricted_externs;
         let externs = if let Some(security) = security.filter(|_| !opts.skip_link) {
             restricted_externs = externs.clone();
-            for symbol in security.authority.metadata_wrappers().keys() {
+            let metadata = security.authority.metadata_wrappers();
+            let output = security.authority.output_wrappers();
+            for symbol in metadata.keys().chain(output.keys()) {
                 if restricted_externs.insert(symbol.clone(), 0).is_some() {
-                    return Err(vec![internal_diag("restricted metadata wrapper symbol collision".into())]);
+                    return Err(vec![internal_diag("restricted runtime wrapper symbol collision".into())]);
                 }
             }
             &restricted_externs
@@ -816,6 +818,9 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     for (symbol, path) in authority.metadata_wrappers() {
         append_metadata_wrapper(&mut asm, &symbol, &path);
     }
+    for (symbol, (stderr, value)) in authority.output_wrappers() {
+        append_output_wrapper(&mut asm, &symbol, stderr, &value);
+    }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     let mut link = Command::new(&opts.toolchain.cc);
     link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
@@ -831,6 +836,22 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
 /// A fixed literal-only metadata query. Linux statx and faccessat2 operate
 /// on the same O_PATH descriptor; there is no pathname re-open or fallback.
 /// The compiler emits path bytes, not interpolated assembler text.
+/// Emit immutable data bytes and a zero-argument wrapper. The payload cannot
+/// be replaced by a pointer, and the stream is fixed at compilation time.
+fn append_output_wrapper(asm: &mut String, symbol: &str, stderr: bool, value: &str) {
+    use std::fmt::Write as _;
+    let fd = if stderr { 2 } else { 1 };
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_data:");
+    for chunk in value.as_bytes().chunks(32) {
+        let bytes = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {bytes}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "lea .L{symbol}_data(%rip),%rsi\nmov ${},%edx", value.len());
+    let _ = writeln!(asm, ".L{symbol}_loop:\ntest %rdx,%rdx\njz .L{symbol}_ok\nmov $1,%eax\nmov ${fd},%edi\nsyscall\ncmp $-4,%rax\nje .L{symbol}_loop\ntest %rax,%rax\njle .L{symbol}_error\nadd %rax,%rsi\nsub %rax,%rdx\njmp .L{symbol}_loop");
+    let _ = writeln!(asm, ".L{symbol}_ok:\nxor %eax,%eax\nret\n.L{symbol}_error:\nmov $1,%eax\nret");
+}
+
 fn append_metadata_wrapper(asm: &mut String, symbol: &str, path: &str) {
     use std::fmt::Write as _;
     let bytes = path.bytes().chain(std::iter::once(0))
