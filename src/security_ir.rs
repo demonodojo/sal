@@ -15,6 +15,7 @@ pub(crate) struct RuntimeAuthority {
     environment: BTreeMap<String, BTreeSet<String>>,
     files: BTreeMap<String, BTreeSet<String>>,
     creations: BTreeMap<String, BTreeSet<(String, String)>>,
+    tcp: BTreeMap<String, BTreeSet<std::net::SocketAddr>>,
     output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
 }
 
@@ -25,6 +26,18 @@ impl RuntimeAuthority {
     pub(crate) fn allows(&self, symbol: &str, cap: Capability) -> bool {
         self.coarse.get(symbol).is_some_and(|caps| caps.contains(cap))
     }
+    pub(crate) fn grant_tcp_probe(&mut self, owner: &str, address: std::net::SocketAddr) {
+        self.tcp.entry(owner.to_owned()).or_default().insert(address);
+    }
+
+    pub(crate) fn tcp_wrappers(&self) -> BTreeMap<String, std::net::SocketAddr> {
+        self.tcp.values().flatten().map(|address| (tcp_symbol(address), *address)).collect()
+    }
+
+    fn allows_tcp_wrapper(&self, owner: &str, symbol: &str) -> bool {
+        self.tcp.get(owner).is_some_and(|addresses| addresses.iter().any(|a| tcp_symbol(a) == symbol))
+    }
+
     pub(crate) fn grant_creation(&mut self, owner: &str, path: String, data: String) {
         self.creations.entry(owner.to_owned()).or_default().insert((path, data));
     }
@@ -121,6 +134,11 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+fn tcp_symbol(address: &std::net::SocketAddr) -> String {
+    use sha2::{Digest, Sha256};
+    format!("scs_tcp_{}", hex::encode(Sha256::digest(address.to_string().as_bytes())))
+}
+
 fn creation_symbol(path: &str, data: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -168,6 +186,7 @@ pub(crate) fn lower_literal_metadata(ir: &mut IrModule, authority: &RuntimeAutho
         let mut occurrences = BTreeMap::new();
         count_strings(&serialized, &mut occurrences);
         for param in &f.params { *occurrences.entry(param.clone()).or_default() += 1; }
+        lower_tcp_block(&f.name, &mut f.instructions, authority, &occurrences);
         lower_creation_block(&f.name, &mut f.instructions, authority, &occurrences);
         lower_environment_block(&f.name, &mut f.instructions, authority, &occurrences);
         lower_metadata_block(&f.name, &mut f.instructions, authority, &occurrences);
@@ -185,6 +204,60 @@ fn count_strings(value: &serde_json::Value, counts: &mut BTreeMap<String, usize>
 
 /// Remove a uniquely consumed environment-name literal in the same basic
 /// block. The index remains a scalar; no string pointer reaches native code.
+fn lower_tcp_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAuthority,
+    occurrences: &BTreeMap<String, usize>) {
+    let mut i = 0;
+    while i < body.len() {
+        let replacement = if let IrInst::Call { dest, func, args } = &body[i] {
+            if func == "sal_tcp_probe" && args.len() == 2 && args[0] != args[1]
+                && args.iter().all(|arg| occurrences.get(arg) == Some(&2)) {
+                let host = body[..i].iter().enumerate().find_map(|(j, inst)| match inst {
+                    IrInst::ConstString { dest, value } if dest == &args[0] => Some((j, value.as_str())),
+                    _ => None,
+                });
+                let port = body[..i].iter().enumerate().find_map(|(j, inst)| match inst {
+                    IrInst::ConstInt { dest, value } if dest == &args[1] => Some((j, *value)),
+                    _ => None,
+                });
+                match (host, port) {
+                    (Some((h, host)), Some((p, port))) => {
+                        u16::try_from(port).ok().and_then(|port|
+                            crate::security_scopes::ScopedCapability::endpoint(Capability::NetConnect, host, port).ok())
+                            .and_then(|request| request.literal_socket_address())
+                            .filter(|address| authority.tcp.get(owner).is_some_and(|allowed| allowed.contains(address)))
+                            .map(|address| (h.min(p), h.max(p), IrInst::Call { dest: dest.clone(),
+                                func: tcp_symbol(&address), args: vec![] }))
+                    }
+                    _ => None,
+                }
+            } else { None }
+        } else { None };
+        if let Some((first, second, call)) = replacement {
+            body[i] = call;
+            body.remove(second);
+            body.remove(first);
+            i -= 1;
+            continue;
+        }
+        match &mut body[i] {
+            IrInst::If { then_body, else_body, .. } => {
+                lower_tcp_block(owner, then_body, authority, occurrences);
+                lower_tcp_block(owner, else_body, authority, occurrences);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                lower_tcp_block(owner, cond_insts, authority, occurrences);
+                lower_tcp_block(owner, body, authority, occurrences);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { lower_tcp_block(owner, &mut arm.body, authority, occurrences); }
+                lower_tcp_block(owner, default_body, authority, occurrences);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
 fn lower_creation_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAuthority,
     occurrences: &BTreeMap<String, usize>) {
     let mut i = 0;
@@ -360,6 +433,8 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
             "sal_runtime_init" => symbol == "main",
             "sal_now_ns" => authority.allows(symbol, Capability::Clock),
             "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_tcp_") =>
+                authority.allows_tcp_wrapper(symbol, name.strip_prefix("sal_u_").unwrap()),
             name if name.starts_with("sal_u_scs_create_") =>
                 authority.allows_creation_wrapper(symbol, name.strip_prefix("sal_u_").unwrap()),
             name if name.starts_with("sal_u_scs_file_") =>
@@ -389,7 +464,7 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
 }
 
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("scs_create_") || name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_tcp_") || name.starts_with("scs_create_") || name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -411,6 +486,8 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
             IrInst::Call { func, args, .. } if func == "sal_print_i64"
                 && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_tcp_")
+                && args.is_empty() && authority.allows_tcp_wrapper(owner, func) => {}
             IrInst::Call { func, args, .. } if func.starts_with("scs_create_")
                 && args.is_empty() && authority.allows_creation_wrapper(owner, func) => {}
             IrInst::Call { func, args, .. } if func.starts_with("scs_file_")
