@@ -15,7 +15,7 @@ pub struct ResourceBytes(std::sync::Arc<[u8]>);
 
 impl ResourceBytes {
     pub const MAX_BYTES: usize = 1024 * 1024;
-    fn new(bytes: Vec<u8>) -> io::Result<Self> {
+    pub(crate) fn new(bytes: Vec<u8>) -> io::Result<Self> {
         if bytes.len() > Self::MAX_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "resource exceeds snapshot limit"));
         }
