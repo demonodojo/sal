@@ -265,3 +265,51 @@ fn approved_literal_scope_still_requires_runtime_mediation() {
     assert!(errors.iter().any(|d| d.message.contains("runtime mediation") && d.message.contains("fs.read")), "{errors:?}");
     assert!(!dir.path().join("target").exists());
 }
+
+#[test]
+fn literal_metadata_requires_independent_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['fs.metadata(\"/data/\")']\n";
+    fs::write(&main, "requires\n    fs.metadata(\"/data/\")\nfn main() -> Int ! io\n    path_readable(\"/data/a\")\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&main, "requires\n    fs.metadata(\"/data/\")\nfn main() -> Int ! io\n    path_readable(\"/other/a\")\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("/other/a")), "{errors:?}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_literal_metadata_executes_and_rechecks_after_path_replacement() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted metadata execution: clang unavailable");
+        return;
+    }
+    let file = dir.path().join("data");
+    fs::write(&file, "data").unwrap();
+    let path = serde_json::to_string(file.to_str().unwrap()).unwrap();
+    let descriptor = format!("fs.metadata({path})");
+    let policy = format!("[application]\nallow = ['{descriptor}']\n");
+    let main = dir.path().join("main.sal");
+    fs::write(&main, format!("requires\n    {descriptor}\nfn main() -> Int ! io\n    path_readable({path})\n")).unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), &policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, &policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_meta_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_path_readable("));
+    let binary = artifacts.binary.unwrap();
+    // A temp directory on another mount is deliberately denied. Use the same
+    // policy in the reference O_PATH guard to establish the expected result.
+    let mut grants = sal_compiler::security_scopes::ScopedSet::default();
+    grants.insert(sal_compiler::security_scopes::ScopedCapability::path(
+        sal_compiler::capabilities::Capability::FsMetadata, file.to_str().unwrap()).unwrap());
+    let expected = if sal_compiler::security_resources::ResourceGuard::new(&grants)
+        .file_metadata(file.to_str().unwrap()).is_ok() { 1 } else { 0 };
+    assert_eq!(std::process::Command::new(&binary).status().unwrap().code(), Some(expected));
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", &file).unwrap();
+    assert_eq!(std::process::Command::new(&binary).status().unwrap().code(), Some(0));
+}
