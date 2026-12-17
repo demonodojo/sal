@@ -1,0 +1,71 @@
+# SCS02: coarse capability registry. No authority is granted by this module.
+# Keep the indices in sync with src/capabilities.rs.
+# Unknown capability names return -1; an empty set is zero.
+fn capability_index(name: &String) -> Int
+    if name.eq("fs.read") == 1
+        0
+    elsif name.eq("fs.write") == 1
+        1
+    elsif name.eq("fs.delete") == 1
+        2
+    elsif name.eq("fs.metadata") == 1
+        3
+    elsif name.eq("net.connect") == 1
+        4
+    elsif name.eq("net.listen") == 1
+        5
+    elsif name.eq("net.dns") == 1
+        6
+    elsif name.eq("process.spawn") == 1
+        7
+    elsif name.eq("process.signal") == 1
+        8
+    elsif name.eq("env.read") == 1
+        9
+    elsif name.eq("env.write") == 1
+        10
+    elsif name.eq("stdio.read") == 1
+        11
+    elsif name.eq("stdio.write") == 1
+        12
+    elsif name.eq("clock") == 1
+        13
+    elsif name.eq("random") == 1
+        14
+    elsif name.eq("system.info") == 1
+        15
+    elsif name.eq("device.access") == 1
+        16
+    elsif name.eq("ffi") == 1
+        17
+    elsif name.eq("unsafe.memory") == 1
+        18
+    elsif name.eq("unsafe.syscall") == 1
+        19
+    elsif name.eq("unsafe.asm") == 1
+        20
+    elsif name.eq("dynamic.load") == 1
+        21
+    else
+        -1
+
+fn capability_bit(index: Int) -> Int
+    if index < 0
+        0
+    elsif index >= 22
+        0
+    else
+        1 << index
+
+fn capability_contains(bits: Int, index: Int) -> Bool
+    bit = capability_bit(index)
+    bit != 0 && (bits & bit) != 0
+
+fn capability_subset(required: Int, allowed: Int) -> Bool
+    (required & allowed) == required
+
+fn capability_union(left: Int, right: Int) -> Int
+    left | right
+
+fn capability_difference(required: Int, allowed: Int) -> Int
+    required ^ (required & allowed)

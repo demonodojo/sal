@@ -31,6 +31,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Experimental source capability audit; does not compile or sandbox code.
+    Capabilities {
+        #[command(subcommand)]
+        command: CapabilityCommands,
+    },
     Check {
         file: PathBuf,
         #[arg(long, default_value = "cpu")]
@@ -132,6 +137,37 @@ enum Commands {
     },
 }
 
+#[derive(Subcommand)]
+enum CapabilityCommands {
+    /// Audit declarations, known source operations and owner grants.
+    Audit {
+        file: PathBuf,
+        /// Explicit owner-controlled policy file.
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Print a candidate lock to stdout for explicit owner review.
+    Snapshot {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Compare a reviewed lock with the current source and policy.
+    VerifyLock {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        lock: PathBuf,
+    },
+    /// List declared capabilities after checking the source import graph.
+    List {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("{}", info);
@@ -145,6 +181,60 @@ fn main() {
     let toolchain = Toolchain::new(cli.target.unwrap_or_else(Target::host));
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match cli.command {
+        Commands::Capabilities { command } => {
+            eprintln!("experimental source audit only; not a compiler security guarantee");
+            let (file, policy, json, snapshot, lock) = match command {
+                CapabilityCommands::Audit { file, policy } => (file, Some(policy), false, false, None),
+                CapabilityCommands::List { file, json } => (file, None, json, false, None),
+                CapabilityCommands::Snapshot { file, policy } => (file, Some(policy), false, true, None),
+                CapabilityCommands::VerifyLock { file, policy, lock } => (file, Some(policy), false, false, Some(lock)),
+            };
+            let (graph, hashes) = match sal_compiler::security_audit::audited_snapshot(&file, &root) {
+                Ok(graph) => graph,
+                Err(diags) => {
+                    print_diags(&diags, "human");
+                    std::process::exit(1);
+                }
+            };
+            if let Some(policy) = policy {
+                let result = (|| -> Result<(), String> {
+                    let source = std::fs::read_to_string(&policy)
+                        .map_err(|e| format!("{}: {e}", policy.display()))?;
+                    sal_compiler::security_policy::check_policy(&source, &file, &root, &graph)?;
+                    if snapshot || lock.is_some() {
+                        use sal_compiler::security_lock::SecurityLock;
+                        let current = SecurityLock::from_snapshot(&graph, &hashes, &source)?;
+                        if let Some(path) = lock {
+                            let old = std::fs::read_to_string(&path)
+                                .map_err(|e| format!("{}: {e}", path.display()))?;
+                            SecurityLock::parse(&old)?.verify(&current)?;
+                            println!("experimental security lock matches");
+                        } else {
+                            println!("{}", serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?);
+                        }
+                    } else {
+                        println!("experimental source and policy audit passed");
+                    }
+                    Ok(())
+                })();
+                if let Err(message) = result {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            } else if json {
+                let rows = graph.iter().map(|(name, module)| serde_json::json!({
+                    "module": name,
+                    "declared": module.declared.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+                    "imports": &module.imports,
+                })).collect::<Vec<_>>();
+                println!("{}", serde_json::to_string_pretty(&rows).expect("json"));
+            } else {
+                for (name, module) in graph {
+                    let caps = module.declared.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+                    println!("{name}: {}", if caps.is_empty() { "none" } else { &caps });
+                }
+            }
+        }
         Commands::Check {
             file,
             device,

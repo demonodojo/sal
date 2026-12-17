@@ -197,6 +197,8 @@ pub struct MonoCtx {
     /// Remove the generic originals at the end (a single file); a graph sweeps them later
     /// (`sweep_generics`), once every module had its calls renamed.
     pub remove_originals: bool,
+    /// Successful generic copies, including copies of imported definitions.
+    pub security_derivations: Vec<(String, String)>,
 }
 
 /// Single-file entry (`methods::prepare_program`).
@@ -237,7 +239,8 @@ pub fn monomorphize(
         let mut p = prog.clone();
         let mut taken = ctx.taken.clone();
         match run(&mut p, &erased, ctx, &mut taken, make_env)? {
-            Outcome::Done(made) => {
+            Outcome::Done(made, derivations) => {
+                ctx.security_derivations.extend(derivations);
                 *prog = p;
                 ctx.taken = taken;
                 return Ok(made);
@@ -258,13 +261,13 @@ pub fn specialize_lambdas_program(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
 ) -> DiagResult<()> {
-    specialize_lambdas_inner(prog, make_env, false)
+    specialize_lambdas_inner(prog, make_env, false).map(|_| ())
 }
 
 pub(crate) fn specialize_lambdas_graph(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
-) -> DiagResult<()> {
+) -> DiagResult<Vec<(Option<String>, String)>> {
     specialize_lambdas_inner(prog, make_env, true)
 }
 
@@ -272,9 +275,9 @@ fn specialize_lambdas_inner(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
     preserve_originals: bool,
-) -> DiagResult<()> {
-    let Some(env) = make_env(prog) else { return Ok(()) };
-    let Ok(inferred) = infer_program_with_env(prog, &env) else { return Ok(()) };
+) -> DiagResult<Vec<(Option<String>, String)>> {
+    let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
+    let Ok(inferred) = infer_program_with_env(prog, &env) else { return Ok(Vec::new()) };
     let entries: HashMap<String, Vec<crate::typed::ExprTypeEntry>> = inferred
         .expr_types_by_fn
         .into_iter()
@@ -320,7 +323,7 @@ fn specialize_lambdas_inner(
         if !preserve_originals {
             prog.items.retain(|item| !matches!(item, Item::Fn(f) if callback_fns.contains(&f.name)));
         }
-        return Ok(())
+        return Ok(Vec::new())
     }
 
     // The call order is the source order, with a per-callee suffix just like generic copies.
@@ -329,6 +332,7 @@ fn specialize_lambdas_inner(
     }).collect();
     let mut serials: HashMap<String, usize> = HashMap::new();
     let mut generated = Vec::new();
+    let mut provenance = Vec::new();
     let mut rewrites = Vec::new();
     for (caller, at, callee, callback_i, lambda) in calls {
         let Some(def) = defs.get(&callee) else { continue };
@@ -390,7 +394,13 @@ fn specialize_lambdas_inner(
         for fx in &helper_fx {
             if !copy.effects.contains(fx) { copy.effects.push(fx.clone()); }
         }
-        inline_forwarded_callbacks(&mut copy.body, &callback_name, &lambda_name, &captures, &defs, &mut copy.effects, &mut used, 0);
+        let mut forwarded = false;
+        inline_forwarded_callbacks(&mut copy.body, &callback_name, &lambda_name, &captures, &defs, &mut copy.effects, &mut used, 0, &mut forwarded);
+        // A body containing inlined code from another definition has no single
+        // proven origin. Leave it unavailable for authorization until per-region
+        // provenance is implemented.
+        provenance.push((Some(caller.clone()), lambda_name.clone()));
+        provenance.push((if forwarded { None } else { Some(callee.clone()) }, copy_name.clone()));
 
         let cap_args: Vec<Expr> = captures.iter().map(|c| {
             let id = Expr::Ident { name: c.source.clone(), span: c.span };
@@ -429,7 +439,7 @@ fn specialize_lambdas_inner(
     if let Some(final_env) = make_env(prog) {
         infer_program_with_env(prog, &final_env)?;
     }
-    Ok(())
+    Ok(provenance)
 }
 
 #[derive(Clone)]
@@ -530,6 +540,7 @@ fn inline_forwarded_callbacks(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
+    mixed_origin: &mut bool,
 ) {
     if depth > 64 { return }
     walk_block(body, &mut |e| {
@@ -541,8 +552,9 @@ fn inline_forwarded_callbacks(
                 && matches!(args.get(*i), Some(Expr::Ident { name, .. }) if name == callback)
         });
         let Some((callback_i, _)) = forwarded else { return };
+        *mixed_origin = true;
         let replacement = inline_forwarded_call(
-            def, callback_i, args, *span, lifted, captures, defs, effects, used, depth + 1,
+            def, callback_i, args, *span, lifted, captures, defs, effects, used, depth + 1, mixed_origin,
         );
         *e = replacement;
     }, &mut |_| {});
@@ -559,6 +571,7 @@ fn inline_forwarded_call(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
+    mixed_origin: &mut bool,
 ) -> Expr {
     for fx in &def.effects { if !effects.contains(fx) { effects.push(fx.clone()); } }
     let callback_name = def.params[callback_i].name.clone();
@@ -581,7 +594,7 @@ fn inline_forwarded_call(
     let mut block = def.body.clone();
     rename_forwarded_params(&mut block, &names);
     replace_callback_calls(&mut block, &callback_name, lifted, captures);
-    inline_forwarded_callbacks(&mut block, &callback_name, lifted, captures, defs, effects, used, depth);
+    inline_forwarded_callbacks(&mut block, &callback_name, lifted, captures, defs, effects, used, depth, mixed_origin);
     prefix.extend(block.stmts);
     block.stmts = prefix;
     block.span = call_span;
@@ -598,7 +611,7 @@ fn rename_forwarded_params(block: &mut Block, names: &HashMap<String, String>) {
 
 enum Outcome {
     /// The copies made of this module's own generics.
-    Done(Vec<((String, Vec<String>), String)>),
+    Done(Vec<((String, Vec<String>), String)>, Vec<(String, String)>),
     /// This generic has a call that cannot be specialized: start over with it erased.
     Erase(String),
     Abort,
@@ -628,7 +641,7 @@ fn run(
         }
     }
     if generics.is_empty() {
-        return Ok(Outcome::Done(Vec::new()));
+        return Ok(Outcome::Done(Vec::new(), Vec::new()));
     }
     let mut copies: HashMap<(String, Vec<String>), String> = HashMap::new();
     let mut made: Vec<((String, Vec<String>), String)> = Vec::new();
@@ -643,6 +656,7 @@ fn run(
     let ext_end = ctx.externals.values().map(max_span_end_fn).max().unwrap_or(0);
     let stride = max_span_end(p).max(ext_end) as u64 + 1;
     let mut copy_count: u64 = 0;
+    let mut security_derivations = Vec::new();
     for _round in 0..256 {
         let Some(env) = make_env(p) else { return Ok(Outcome::Abort) };
         env.generic_calls.borrow_mut().clear();
@@ -680,6 +694,7 @@ fn run(
                 let mut copy = instantiate(g, &n, &args);
                 copy_count += 1;
                 shift_spans(&mut copy, span_base(stride, copy_count));
+                security_derivations.push((callee.clone(), n.clone()));
                 new_fns.push((callee.clone(), copy));
                 n
             };
@@ -689,7 +704,7 @@ fn run(
             if ctx.remove_originals {
                 p.items.retain(|i| !matches!(i, Item::Fn(f) if own.contains_key(&f.name)));
             }
-            return Ok(Outcome::Done(made));
+            return Ok(Outcome::Done(made, security_derivations));
         }
         for item in &mut p.items {
             if let Item::Fn(f) = item {
