@@ -1311,3 +1311,23 @@ fn flag_is_cleared_before_the_call_that_moves() {
     assert!(before.ends_with("value: 0 },") && before.contains("ConstInt"), "{body}");
     assert!(guarded_free(&body), "{body}");
 }
+
+// The same rule for a value stored by `push` as a statement and for a constructor argument in a
+// branch below the binding: the flag is 0 before the call or the aggregate that takes it.
+#[test]
+fn flag_is_cleared_before_push_and_constructor_that_move() {
+    let ir = ir_of(
+        "flag_at_push_ctor",
+        "struct R\n    ok: Int\n    msg: String\n\nfn store(n: Int) -> Int ! alloc\n    xs = List.new[String]()\n    s = int_to_str(n)\n    if n > 2\n        xs.push(s)\n    xs.len()\n\nfn wrap(n: Int) -> R ! alloc\n    s = int_to_str(n)\n    if n > 2\n        return R(1, s)\n    R(0, \"short\")\n\nfn main() -> Int ! alloc\n    store(5) + wrap(5).ok\n",
+    );
+    for (f, marker) in [("store", "func: \"sal_list_push\""), ("wrap", "Aggregate {")] {
+        let body = fn_ir(&ir, f);
+        // The instruction right before the one that moves `s` is the flag's `0`.
+        let at = body.find(marker).expect("the move");
+        let start = if marker.starts_with("Aggregate") { at } else { body[..at].rfind("Call {").expect("call") };
+        let before = body[..start].trim_end();
+        assert!(before.ends_with("value: 0 },") && before.contains("ConstInt"), "{f}: {body}");
+        // `s` is released behind its flag on the other path.
+        assert!(body.contains("op: \"eq\"") && body.contains("func: \"sal_free\""), "{f}: {body}");
+    }
+}

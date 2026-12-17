@@ -2002,9 +2002,10 @@ fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int, mov: Int) -> Int ! allo
         _ => 0
 
 # A move of the statement (or call tail) itself, which `sites` cleared after it (`same` in
-# `move_at_use`, src/drops.rs): not inside a constructor outside a tail.
+# `move_at_use`, src/drops.rs): not inside a constructor outside a tail, unless the move is on
+# one path only (`dr_branch_move`).
 fn dr_same_move(c: &DC, name: &String) -> Int ! alloc
-    if dr_cell(c, 4) > 0 && dr_cell(c, 10) != 1
+    if dr_cell(c, 4) > 0 && dr_cell(c, 10) != 1 && dr_branch_move(c, name) == 0
         0
     elsif dr_cell(c, 1) != 0
         if nm_get(&c.born, name) == dr_cell(c, 3) + 1
@@ -2709,10 +2710,10 @@ fn dx_list_bytes(targs: &String) -> Int ! alloc
 # returned alias of `xs`, so `xs` is only borrowed there. Returns 1 when handled.
 fn dr_push_stmt(c: &mut DC, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => dr_push_call(c, &name, &args)
+        XCall(name, args, targs, xp) => dr_push_call(c, &name, &args, xp)
         _ => 0
 
-fn dr_push_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
+fn dr_push_call(c: &mut DC, name: &String, args: &List[Expr], xp: Int) -> Int ! alloc
     if dr_is_alias_call(name) == 0
         0
     elsif list_len(args) == 0
@@ -2721,14 +2722,14 @@ fn dr_push_call(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
         first = list_get(args, 0)
         if dx_is_ident(&first) == 1
             _t = dr_push_taint(c, &dx_ident(&first), args)
-            _r = dr_args_from(c, name, args, 1, list_len(args))
+            _r = dr_args_from(c, name, args, 1, list_len(args), xp)
             1
         elsif dr_push_stmt(c, &first) == 0
             _a = dr_expr(c, &first)
-            _r = dr_args_from(c, name, args, 1, list_len(args))
+            _r = dr_args_from(c, name, args, 1, list_len(args), xp)
             1
         else
-            _r = dr_args_from(c, name, args, 1, list_len(args))
+            _r = dr_args_from(c, name, args, 1, list_len(args), xp)
             1
 
 fn dr_push_taint(c: &mut DC, name: &String, args: &List[Expr]) -> Int ! alloc
@@ -2764,7 +2765,7 @@ fn dr_owned_param_ty(c: &DC, ty: &String) -> Int ! alloc
     else
         0
 
-fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
+fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, xp: Int) -> Int ! alloc
     if i >= n
         0
     else
@@ -2774,8 +2775,10 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int) 
             1
         else
             2
-        dr_arg(c, &list_get(args, i), mov)
-        dr_args_from(c, callee, args, i + 1, n)
+        # The stored value's flag is cleared at the argument (`push_stmt` in src/drops.rs).
+        if mov == 1 || dr_move_at_use(c, &args.get(i), xp, i, mov) == 0
+            dr_arg(c, &list_get(args, i), mov)
+        dr_args_from(c, callee, args, i + 1, n, xp)
 
 # Statements whose escapes a transform step can follow up with a flag clear.
 fn dr_stmt(c: &mut DC, st: &TStmt) -> Int ! alloc

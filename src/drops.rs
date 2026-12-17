@@ -1668,9 +1668,12 @@ fn move_at_use(a: &Expr, mov: ArgMove, f: &mut Facts) -> bool {
     let published = f.pub_moves.as_ref().is_some_and(|m| m.contains(&(name.to_string(), sp.start, sp.end)));
     let deeper = f.bind_depth.get(name).is_some_and(|d| *d < f.loop_depth);
     // A move of the statement itself, which `sites` cleared after it.
+    // A constructor argument keeps its hard move (no flag), unless it moves on one path only:
+    // in a branch below the one that bound it (`branch_move` in `arg`).
+    let branch_move = f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth);
     let same = f.cur.is_some()
         && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth)
-        && !(f.hard_move > 0 && !f.tail_move);
+        && !(f.hard_move > 0 && !f.tail_move && !branch_move);
     if !published || f.lambda > 0 || is_struct_value(a) || !(f.cond > 0 || deeper || same) {
         return false;
     }
@@ -2178,6 +2181,9 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
             || (callee == "map_put" && i == 2))
             && str_handle_local(a).is_some();
         let mov = if reads_key_arg(callee, i) || stores { ArgMove::Read } else { ArgMove::TransferBox };
+        if mov != ArgMove::Read && move_at_use(a, mov, f) {
+            continue;
+        }
         arg(a, mov, f);
     }
     true
