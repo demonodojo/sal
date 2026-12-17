@@ -227,7 +227,7 @@ fn scalar_stdout_does_not_enable_dynamic_string_runtime() {
     // pointer-based output call must not produce a restricted executable.
     if let Ok(lock) = restricted_graph_snapshot(&main, dir.path(), STDIO_POLICY) {
         let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), STDIO_POLICY, &lock).unwrap_err();
-        assert!(errors.iter().any(|d| d.message.contains("restricted IR")), "{errors:?}");
+        assert!(errors.iter().any(|d| d.message.contains("restricted IR") || d.message.contains("requires scalar parameter")), "{errors:?}");
     }
     assert!(!dir.path().join("restricted-test").exists());
 }
@@ -340,4 +340,16 @@ fn restricted_literal_output_preserves_utf8_and_streams() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, "hola ñ".as_bytes());
     assert_eq!(output.stderr, b"error");
+}
+
+#[test]
+fn restricted_native_abi_rejects_string_parameters_even_without_io() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn echo(s: String) -> String\n    s\nfn main() -> Int\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap();
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), EMPTY_POLICY, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("requires scalar parameter")), "{errors:?}");
+    assert!(!dir.path().join("target").exists());
 }
