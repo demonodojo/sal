@@ -2356,6 +2356,7 @@ fn infer_call(
         }
     };
     let mut resolution = Observation::new(&types.current_fn, span, || Callee::Builtin(name.to_owned()));
+    resolution.builtin_arguments(args);
     for a in type_args {
         if let TypeArg::Type(ty) = a {
             check_type_well_formed(ty, types)?;
@@ -3219,6 +3220,7 @@ fn infer_call(
                 Ok(*ret)
             } else {
                 resolution.set(|| Callee::Builtin(name.to_owned()));
+                resolution.builtin_arguments(args);
                 if !is_runtime_builtin(name) {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
