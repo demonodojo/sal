@@ -206,6 +206,20 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
                 }
             }, &mut |_| {});
         }
+        // Only a reviewed literal pair can become a native creation wrapper.
+        let mut body = f.body.clone();
+        crate::specialize::walk_block(&mut body, &mut |e| {
+            use crate::ast::Expr;
+            let Expr::Call { func, args, .. } = e else { return };
+            if !matches!(func.as_ref(), Expr::Ident { name, .. } if name == "file_create") || args.len() != 2 { return; }
+            let (Expr::String { value: path, parts: pp, .. }, Expr::String { value: data, parts: dp, .. }) = (&args[0], &args[1]) else { return };
+            if !pp.is_empty() || !dp.is_empty() || path.len() >= 4096 || data.len() > 1048576 { return; }
+            let Ok(request) = crate::security_scopes::ScopedCapability::path(crate::capabilities::Capability::FsWrite, path) else { return };
+            if request.exact_file_path().as_deref() == Some(path.as_str())
+                && provenance.authorize(&f.name, &request, &declarations).is_ok() {
+                authority.grant_creation(&f.name, path.clone(), data.clone());
+            }
+        }, &mut |_| {});
         for request in crate::security_scan::function_requests(f).iter() {
             if request.capability() == crate::capabilities::Capability::FsRead
                 && provenance.authorize(&f.name, request, &declarations).is_ok() {
