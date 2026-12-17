@@ -119,6 +119,13 @@ impl ScopedCapability {
     }
 
 
+    pub(crate) fn exact_environment_name(&self) -> Option<&str> {
+        match &self.scope {
+            Scope::Environment(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Whether this request is covered by the grant. No cross-operation implication.
     pub fn is_subset_of(&self, grant: &Self) -> bool {
         if self.capability != grant.capability { return false; }
