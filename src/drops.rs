@@ -1660,15 +1660,25 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
 /// is cleared at the argument itself (`expr_moves`, `clear_at_moves`), as Rust clears a drop
 /// flag at the move, and the local is released behind it on the other paths. A struct keeps the
 /// statement's rule (its box and fields go apart).
-fn move_at_use(a: &Expr, f: &mut Facts) -> bool {
+fn move_at_use(a: &Expr, mov: ArgMove, f: &mut Facts) -> bool {
     let Expr::Ident { name, span: sp } = a else { return false };
     if expr_is_copy_scalar(a) {
         return false;
     }
     let published = f.pub_moves.as_ref().is_some_and(|m| m.contains(&(name.to_string(), sp.start, sp.end)));
     let deeper = f.bind_depth.get(name).is_some_and(|d| *d < f.loop_depth);
-    if !published || f.lambda > 0 || is_struct_value(a) || !(f.cond > 0 || deeper) {
+    // A move of the statement itself, which `sites` cleared after it.
+    let same = f.cur.is_some()
+        && f.bind_depth.get(name).is_some_and(|d| *d == f.loop_depth)
+        && !(f.hard_move > 0 && !f.tail_move);
+    if !published || f.lambda > 0 || is_struct_value(a) || !(f.cond > 0 || deeper || same) {
         return false;
+    }
+    if f.bind_branch.get(name).is_some_and(|b| *b < f.branch_depth) {
+        f.branch_moved.insert(name.clone());
+    }
+    if mov == ArgMove::TakeFields && !f.taken.contains(name) {
+        f.box_shell.insert(name.clone());
     }
     f.kept.insert(name.clone());
     f.soft.insert(name.clone());
@@ -1740,7 +1750,7 @@ fn expr(e: &Expr, f: &mut Facts) {
                 } else {
                     ArgMove::TakeFields
                 };
-                if mov != ArgMove::Read && move_at_use(a, f) {
+                if mov != ArgMove::Read && move_at_use(a, mov, f) {
                     continue;
                 }
                 arg(a, mov, f);
@@ -3636,8 +3646,11 @@ fn clear_at_moves(e: &mut Expr, moves: &HashSet<(String, u32, u32)>, declared: &
             }
         }
         Expr::Call { func, args, .. } => {
-            // A release the pass inserted names the local itself: it is not a move.
-            let release = matches!(func.as_ref(), Expr::Ident { name, .. } if crate::ownership::is_free_fn(name) || name == "list_free_strings" || name == "dict_free_values");
+            // A release the pass inserted (`free_call`: callee and argument share its span) names
+            // the local itself: it is not a move. One the source writes is.
+            let inserted = args.first().is_some_and(|a0| a0.span() == func.span());
+            let release = inserted
+                && matches!(func.as_ref(), Expr::Ident { name, .. } if crate::ownership::is_free_fn(name) || name == "list_free_strings" || name == "dict_free_values" || name == "struct_free_box");
             if !release {
                 for a in args {
                     go(a);

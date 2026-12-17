@@ -1293,3 +1293,21 @@ fn builtin_that_reads_its_argument_in_a_condition_does_not_take_it() {
     );
     assert_eq!(frees(&fn_ir(&ir, "pick")), 1, "{ir}");
 }
+
+// SPEC «Liberación de locales»: the `__live` flag of a local moved on one path is cleared at the
+// move itself, as Rust's drop flag, also when the move is a whole statement: the flag is 0 before
+// the call that takes the value runs, not after its statement.
+#[test]
+fn flag_is_cleared_before_the_call_that_moves() {
+    let ir = ir_of(
+        "flag_at_move",
+        "fn keep(s: String) -> Int\n    s.len()\n\nfn pick(n: Int) -> Int ! alloc\n    s = int_to_str(n)\n    if n > 2\n        k = keep(s)\n        k\n    else\n        0\n\nfn main() -> Int ! alloc\n    pick(5)\n",
+    );
+    let body = fn_ir(&ir, "pick");
+    // The instruction right before the call of `keep` is the flag's `0`.
+    let at = body.find("func: \"keep\"").expect("call of keep");
+    let call = body[..at].rfind("Call {").expect("call of keep");
+    let before = body[..call].trim_end();
+    assert!(before.ends_with("value: 0 },") && before.contains("ConstInt"), "{body}");
+    assert!(guarded_free(&body), "{body}");
+}

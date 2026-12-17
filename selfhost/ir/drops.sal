@@ -148,6 +148,10 @@ struct DC
     # The arguments whose move clears the local's flag at the argument itself: `<xp>:<i>:<name>`
     # of the call at `xp` (`expr_moves` in src/drops.rs, `dr_move_at_use`).
     xmv: NM
+    # The struct of each local's latest binding along the walk (a constructor, a fn `-> S`, another
+    # such local, a struct payload): name -> handle of the struct's name. A name bound two ways
+    # is a struct at a use when its binding there is (`is_struct_value` reads the type at the use).
+    cst: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -189,7 +193,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     # 15: inside a lambda.
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -1964,7 +1968,7 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
             2
         else
             3
-        if mov == 1 || dr_move_at_use(c, &args.get(i), xp, i) == 0
+        if mov == 1 || dr_move_at_use(c, &args.get(i), xp, i, mov) == 0
             _a = dr_arg(c, &list_get(args, i), mov)
         dr_call_args(c, callee, args, i + 1, n, borrow, ro, hard, xp)
 
@@ -1973,7 +1977,7 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
 # cleared at the argument itself (`xmv`, `dr_clear_at_moves`), as Rust clears a drop flag at the
 # move, and the local is released behind it on the other paths (`move_at_use` in src/drops.rs).
 # A struct keeps the statement's rule; a call the source does not name (`xp` 0) too.
-fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int) -> Int ! alloc
+fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int, mov: Int) -> Int ! alloc
     match a
         XIdent(name) =>
             born = nm_get(&c.born, &name)
@@ -1981,14 +1985,34 @@ fn dr_move_at_use(c: &mut DC, a: &Expr, xp: Int, i: Int) -> Int ! alloc
             published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
             if xp == 0 || nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
                 0
-            elsif dr_struct_named(c, &name).len() > 0 || dr_cell(c, 14) == 0 && !deeper
+            elsif dr_struct_named(c, &name).len() > 0 || nm_get(&c.cst, &name) != 0 && str_from_int(nm_get(&c.cst, &name)).len() > 0
+                0
+            elsif dr_cell(c, 14) == 0 && !deeper && dr_same_move(c, &name) == 0
                 0
             else
                 c.take(&name)
+                bound_at = nm_get(&c.bbr, &name)
+                if bound_at > 0 && bound_at - 1 < dr_cell(c, 8)
+                    nm_put(&mut c.branch_moved, &name, 1)
+                if mov == 3 && nm_get(&c.taken, &name) == 0
+                    nm_put(&mut c.box_shell, &name, 1)
                 nm_put(&mut c.soft, &name, 1)
                 nm_put(&mut c.xmv, &(xp.to_str() + ":" + i.to_str() + ":" + name), 1)
                 1
         _ => 0
+
+# A move of the statement (or call tail) itself, which `sites` cleared after it (`same` in
+# `move_at_use`, src/drops.rs): not inside a constructor outside a tail.
+fn dr_same_move(c: &DC, name: &String) -> Int ! alloc
+    if dr_cell(c, 4) > 0 && dr_cell(c, 10) != 1
+        0
+    elsif dr_cell(c, 1) != 0
+        if nm_get(&c.born, name) == dr_cell(c, 3) + 1
+            1
+        else
+            0
+    else
+        dr_tail_moves(c, name)
 
 # Whether parameter `i` of `callee` is a reference parameter (`&T`/`&mut T`, `self` receivers
 # included; `refp:` keys in the variants map, `takes_by_value` in src/drops.rs). A read-only
@@ -2792,6 +2816,8 @@ fn dr_stmt_expr(c: &mut DC, ex: &Expr) -> Int ! alloc
 
 fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
     dr_note_taken(c, &st.name, &st.expr)
+    cs = str_own(&dr_init_struct(c, &st.expr))
+    nm_put(&mut c.cst, &st.name, cs)
     dr_note_copy_payload(c, &st.name, &st.expr)
     dr_note_local_type(c, &st.name, &st.expr)
     _v = dr_note_copy_local(c, &st.name, &st.expr)
@@ -2820,6 +2846,28 @@ fn dr_note_taken(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         nm_put(&mut c.alst, name, str_own(&st))
     else
         0
+
+# The struct a binding holds, or "": a constructor, a fn `-> S`, a local that holds one, or a
+# struct payload `enum_take` moved out (`dr_bound_struct`).
+fn dr_init_struct(c: &DC, e: &Expr) -> String ! alloc
+    st = dr_bound_struct(c, e)
+    if st.len() > 0
+        st
+    else
+        match e
+            XCall(callee, args, targs, xp) =>
+                if map_get_str(c.variants, &("sname:" + callee)) == 1
+                    callee.dup()
+                elsif map_get_str(c.variants, &("rets:" + callee)) != 0
+                    str_from_int(map_get_str(c.variants, &("rets:" + callee))).clone()
+                else
+                    d""
+            XIdent(src) =>
+                if nm_get(&c.cst, &src) != 0
+                    str_from_int(nm_get(&c.cst, &src)).clone()
+                else
+                    d""
+            _ => d""
 
 # The struct a binding takes from another local (`u = r`) or out of an enum (`enum_take` of a
 # struct payload, `8:<desc>|<S>`), or "".
