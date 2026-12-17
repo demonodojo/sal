@@ -515,6 +515,10 @@ fn compile_single_module(
             &tensors,
             externs,
         );
+        if let Some(security) = security.filter(|_| !opts.skip_link) {
+            let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
+            crate::security_ir::verify_llvm_calls(&llvm, &source_functions, security.authority)?;
+        }
         let unknown = take_unknown_callees();
         if !unknown.is_empty() {
             let mut names = unknown;
