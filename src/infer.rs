@@ -2671,6 +2671,23 @@ fn infer_call(
                 span,
             })
         }
+        "env_len" | "env_byte" => {
+            let arity = if name == "env_byte" { 2 } else { 1 };
+            if args.len() != arity || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} argument(s)"), span)]);
+            }
+            let key = check_expr(&args[0], env, ctx, types, entries)?;
+            if !is_string_type(&key) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects a String name"), span)]);
+            }
+            if arity == 2 {
+                let index = check_expr(&args[1], env, ctx, types, entries)?;
+                if !is_int_type(&index) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "env_byte expects an Int index", span)]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
         "now_ns" => {
             if !args.is_empty() || !type_args.is_empty() {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "now_ns expects no arguments", span)]);
