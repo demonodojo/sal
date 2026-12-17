@@ -522,6 +522,11 @@ fn compile_single_module(
             let metadata = security.authority.metadata_wrappers();
             let output = security.authority.output_wrappers();
             let environment = security.authority.environment_wrappers();
+            for symbol in security.authority.creation_wrappers().keys() {
+                if restricted_externs.insert(symbol.clone(), 0).is_some() {
+                    return Err(vec![internal_diag("restricted creation wrapper symbol collision".into())]);
+                }
+            }
             for (symbol, (byte, _)) in security.authority.file_wrappers() {
                 if restricted_externs.insert(symbol, usize::from(byte)).is_some() {
                     return Err(vec![internal_diag("restricted file wrapper symbol collision".into())]);
@@ -874,13 +879,17 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
         append_environment_wrapper(&mut asm, &symbol, byte, &name);
     }
     let files = authority.file_wrappers();
+    let creations = authority.creation_wrappers();
+    for (symbol, (path, data)) in &creations {
+        append_creation_wrapper(&mut asm, symbol, path, data);
+    }
     for (symbol, (byte, path)) in &files {
         append_file_wrapper(&mut asm, symbol, *byte, path);
     }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
     // The mediator is compiler-owned source embedded at build time. Do not
     // use a runtime C file, headers or build scripts from the SAL project.
-    let helper = if files.is_empty() { None } else {
+    let helper = if files.is_empty() && creations.is_empty() { None } else {
         let source = crate::incremental::scratch_path(&out_dir.join("scs-file.c"));
         let object = crate::incremental::scratch_path(&out_dir.join("scs-file.o"));
         fs::write(&source, include_str!("../runtime/scs_file_scalar.c"))
@@ -961,6 +970,24 @@ fn append_environment_wrapper(asm: &mut String, symbol: &str, byte: bool, name: 
 
 /// A fixed literal path is the only pointer accepted by the trusted mediator.
 /// The wrapper forwards a scalar index and an immutable operation selector.
+/// Both operands and the exact byte count come from trusted read-only data.
+fn append_creation_wrapper(asm: &mut String, symbol: &str, path: &str, data: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:");
+    let bytes: Vec<u8> = path.bytes().chain(std::iter::once(0)).collect();
+    for chunk in bytes.chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".L{symbol}_data:");
+    for chunk in data.as_bytes().chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "lea .L{symbol}_path(%rip),%rdi\nlea .L{symbol}_data(%rip),%rsi\nmov ${},%edx\njmp scs_file_create", data.len());
+}
+
 fn append_file_wrapper(asm: &mut String, symbol: &str, byte: bool, path: &str) {
     use std::fmt::Write as _;
     let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:");
