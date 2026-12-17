@@ -23,7 +23,7 @@ fn malicious_dependency_cannot_borrow_application_authority() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.sal");
     let leaf = dir.path().join("leaf.sal");
-    fs::write(&main, "requires\n    fs.read\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&main, "requires\n    fs.read\nimport \"leaf.sal\" allow fs.read\nfn main() -> Int\n    0\n").unwrap();
     fs::write(&leaf, "fn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
     let errors = restricted_graph_snapshot(&main, dir.path(), READ_POLICY).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("fs.read")), "{errors:?}");
@@ -33,7 +33,7 @@ fn malicious_dependency_cannot_borrow_application_authority() {
 fn declaration_does_not_replace_independent_owner_approval() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.sal");
-    fs::write(&main, "requires\n    fs.read\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&main, "requires\n    fs.read\nimport \"leaf.sal\" allow fs.read\nfn main() -> Int\n    0\n").unwrap();
     fs::write(dir.path().join("leaf.sal"), "requires\n    fs.read\nfn leaf() -> Int\n    1\n").unwrap();
     let errors = restricted_graph_snapshot(&main, dir.path(), READ_POLICY).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("fs.read")), "{errors:?}");
@@ -141,7 +141,7 @@ fn library_clock_grant_is_independent_of_application_grant() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.sal");
     let leaf = dir.path().join("leaf.sal");
-    fs::write(&main, "requires\n    clock\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&main, "requires\n    clock\nimport \"leaf.sal\" allow clock\nfn main() -> Int\n    0\n").unwrap();
     fs::write(&leaf, "fn sample() -> Int\n    now_ns()\n").unwrap();
     assert!(restricted_graph_snapshot(&main, dir.path(), CLOCK_POLICY).is_err());
     fs::write(&leaf, "requires\n    clock\nfn sample() -> Int\n    now_ns()\n").unwrap();
@@ -189,7 +189,7 @@ const STDIO_POLICY: &str = "[application]\nallow = [\"stdio.write\"]\n";
 fn stdout_permission_is_not_inherited_by_dependency() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.sal");
-    fs::write(&main, "requires\n    stdio.write\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&main, "requires\n    stdio.write\nimport \"leaf.sal\" allow stdio.write\nfn main() -> Int\n    0\n").unwrap();
     fs::write(dir.path().join("leaf.sal"), "fn output() -> Int ! io\n    print(42)\n    0\n").unwrap();
     let errors = restricted_graph_snapshot(&main, dir.path(), STDIO_POLICY).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("stdio.write")), "{errors:?}");
@@ -749,7 +749,7 @@ allow = ['fs.read("/data/")']
 [dependencies."network.sal"]
 allow = ['net.connect("127.0.0.1", 8080)']
 "#;
-    fs::write(&main, "requires\n    fs.read(\"/data/\")\n    net.connect(\"127.0.0.1\", 8080)\nimport \"files.sal\"\nimport \"network.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\n    net.connect(\"127.0.0.1\", 8080)\nimport \"files.sal\" allow fs.read(\"/data/\")\nimport \"network.sal\" allow net.connect(\"127.0.0.1\", 8080)\nfn main() -> Int\n    0\n").unwrap();
     let files_ok = "requires\n    fs.read(\"/data/\")\nfn file_size() -> Int ! io\n    file_len(\"/data/config\")\n";
     let net_ok = "requires\n    net.connect(\"127.0.0.1\", 8080)\nfn probe() -> Int ! io\n    tcp_probe(\"127.0.0.1\", 8080)\n";
     fs::write(&files, files_ok).unwrap();
