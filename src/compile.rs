@@ -1003,9 +1003,9 @@ fn append_tcp_session_wrapper(asm: &mut String, symbol: &str, op: u8, owner: u64
     let _ = writeln!(asm, ".section .rodata\n.balign 8\n.L{symbol}_endpoint:\n.quad {owner}\n.long {len}\n.byte {values}");
     let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
     match op {
-        0 => { let _ = writeln!(asm, "xor %edx,%edx\nxor %ecx,%ecx"); }
-        1 => { let _ = writeln!(asm, "mov %rsi,%rcx\nmov %rdi,%rdx"); }
-        2 | 3 => { let _ = writeln!(asm, "mov %rdi,%rdx\nxor %ecx,%ecx"); }
+        0 | 4 => { let _ = writeln!(asm, "xor %edx,%edx\nxor %ecx,%ecx"); }
+        1 | 6 => { let _ = writeln!(asm, "mov %rsi,%rcx\nmov %rdi,%rdx"); }
+        2 | 3 | 5 | 7 | 8 | 9 => { let _ = writeln!(asm, "mov %rdi,%rdx\nxor %ecx,%ecx"); }
         _ => unreachable!("invalid compiler-owned TCP operation"),
     }
     let _ = writeln!(asm, "lea .L{symbol}_endpoint(%rip),%rdi\nmov ${op},%esi\njmp scs_tcp_session");
