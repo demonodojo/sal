@@ -198,6 +198,26 @@ fn main() {
     }
     let toolchain = Toolchain::new(cli.target.unwrap_or_else(Target::host));
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // These commands can export unchecked AST/IR or invoke a different
+    // compiler. Until they carry reviewed provenance, deny them in opted-in
+    // projects rather than silently falling back to legacy compilation.
+    let unreviewed_source = match &cli.command {
+        Commands::Emit { file, .. } | Commands::Parity { file, .. } => Some(file.as_path()),
+        Commands::Compile { ast, .. } => Some(ast.as_path()),
+        Commands::Test { dir, .. } => Some(dir.as_path()),
+        Commands::Selfhost { .. } => Some(root.as_path()),
+        _ => None,
+    };
+    if let Some(source) = unreviewed_source {
+        match sal_compiler::security_policy::discover_project(&root, Some(source)) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                eprintln!("security project requires reviewed source compilation; this command is not yet supported");
+                std::process::exit(1);
+            }
+            Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+        }
+    }
     let security = match (&cli.security_policy, &cli.security_lock) {
         (Some(policy), Some(lock)) => {
             if !matches!(&cli.command, Commands::Check { .. } | Commands::Build { .. } | Commands::Run { .. }) {
