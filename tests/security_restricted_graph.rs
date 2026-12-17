@@ -876,3 +876,28 @@ allow = ['fs.read', 'net.connect']
     let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("left.sal") && d.message.contains("import allow denies") && d.message.contains("net.connect")), "{errors:?}");
 }
+
+
+#[test]
+fn explicit_aliases_cannot_union_grants_for_one_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(dir.path().join("leaf.sal"), "requires\n    fs.read\n    net.connect\nfn leaf() -> Int\n    0\n").unwrap();
+    let policy = "[application]\nallow = ['fs.read', 'net.connect']\n[dependencies.\"leaf.sal\"]\nallow = ['fs.read', 'net.connect']\n";
+    let header = "requires\n    fs.read\n    net.connect\n";
+    let footer = "fn main() -> Int\n    0\n";
+    let broad = "import \"leaf.sal\" as a allow fs.read, net.connect\n";
+    let narrow = "import \"leaf.sal\" as b allow fs.read\n";
+    let other = "import \"leaf.sal\" as b allow net.connect\n";
+    fs::write(&main, format!("{header}{broad}{footer}")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    for imports in [
+        format!("{broad}{narrow}"),
+        format!("{narrow}{broad}"),
+        format!("import \"leaf.sal\" as a allow fs.read\n{other}"),
+    ] {
+        fs::write(&main, format!("{header}{imports}{footer}")).unwrap();
+        let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+        assert!(errors.iter().any(|d| d.message.contains("import allow denies")), "{errors:?}");
+    }
+}
