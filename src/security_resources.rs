@@ -212,6 +212,29 @@ mod tests {
         assert_eq!(data.clone(), data);
         assert!(ResourceBytes::new(vec![0; ResourceBytes::MAX_BYTES + 1]).is_err());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_snapshot_is_immutable_and_bounded_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        std::fs::write(&file, [0, 1, 255]).unwrap();
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsRead, file.to_str().unwrap()).unwrap());
+        let guard = ResourceGuard::new(&grants);
+        let first = match guard.read_snapshot(file.to_str().unwrap()) {
+            Ok(data) => data,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOSYS)) => return,
+            Err(e) => panic!("read snapshot: {e}"),
+        };
+        assert_eq!(first.byte(2), Some(255));
+        std::fs::write(&file, b"changed").unwrap();
+        assert_eq!(first.len(), 3);
+        assert_eq!(first.byte(2), Some(255));
+        assert_eq!(guard.read_snapshot(file.to_str().unwrap()).unwrap().utf8().unwrap(), "changed");
+        std::fs::write(&file, vec![0; ResourceBytes::MAX_BYTES + 1]).unwrap();
+        assert_eq!(guard.read_snapshot(file.to_str().unwrap()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
     #[test]
     fn snapshot_operations_require_resource_authority() {
         let grants = ScopedSet::default();
