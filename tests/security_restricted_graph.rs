@@ -841,3 +841,38 @@ allow = ['fs.read', 'net.connect']
     fs::write(&child, "requires\n    fs.read\n    net.connect\nimport \"leaf.sal\" allow net.connect\nfn child() -> Int\n    0\n").unwrap();
     assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
 }
+
+
+#[test]
+fn shared_dependency_must_satisfy_every_incoming_inline_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let left = dir.path().join("left.sal");
+    let right = dir.path().join("right.sal");
+    let shared = dir.path().join("shared.sal");
+    let policy = r#"
+[application]
+allow = ['fs.read', 'net.connect']
+[dependencies."left.sal"]
+allow = ['fs.read', 'net.connect']
+[dependencies."right.sal"]
+allow = ['fs.read', 'net.connect']
+[dependencies."shared.sal"]
+allow = ['fs.read', 'net.connect']
+"#;
+    fs::write(&main, "requires\n    fs.read\n    net.connect\nimport \"left.sal\" allow fs.read, net.connect\nimport \"right.sal\" allow fs.read, net.connect\nfn main() -> Int\n    0\n").unwrap();
+    let broad = "requires\n    fs.read\n    net.connect\nimport \"shared.sal\" allow fs.read, net.connect\n";
+    let narrow = "requires\n    fs.read\n    net.connect\nimport \"shared.sal\" allow fs.read\n";
+    fs::write(&left, format!("{broad}fn left_value() -> Int\n    0\n")).unwrap();
+    fs::write(&right, format!("{narrow}fn right_value() -> Int\n    0\n")).unwrap();
+    fs::write(&shared, "requires\n    fs.read\nfn shared_value() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&shared, "requires\n    fs.read\n    net.connect\nfn shared_value() -> Int\n    0\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("right.sal") && d.message.contains("import allow denies") && d.message.contains("net.connect")), "{errors:?}");
+    fs::write(&right, format!("{broad}fn right_value() -> Int\n    0\n")).unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&left, format!("{narrow}fn left_value() -> Int\n    0\n")).unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("left.sal") && d.message.contains("import allow denies") && d.message.contains("net.connect")), "{errors:?}");
+}
