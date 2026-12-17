@@ -8,7 +8,7 @@ pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
     let caps: &[Capability] = match name {
         "load" | "read_file" | "file_len" | "file_byte" => &[FsRead],
         "path_readable" | "realpath" => &[FsMetadata],
-        "write_file" | "write_png" | "mkdir_p" => &[FsWrite],
+        "write_file" | "file_create" | "write_png" | "mkdir_p" => &[FsWrite],
         "copy_file" | "copy_self" | "gated_copy_self" => &[FsRead, FsWrite],
         "tmp_path" => &[EnvRead, FsMetadata],
         "print" | "print_str" | "eprint_str" | "gated_print_str" => &[StdioWrite],
