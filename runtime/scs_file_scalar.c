@@ -82,3 +82,30 @@ done:
     close_fd(data); close_fd(proc); close_fd(pinned);
     return result;
 }
+
+
+/* Exclusive creation only. A failed write can leave a partial new file;
+ * never unlink by pathname as rollback (the name might have been replaced).
+ */
+i64 scs_file_create(const char *path, const unsigned char *data, u64 len) {
+    if (len > 1048576) return -1;
+    /* O_WRONLY|O_CREAT|O_EXCL|O_NOCTTY|O_CLOEXEC, 0600; no link/mount crossing. */
+    struct open_how how = {0x801c1, 0600, 7};
+    i64 fd = sc(437, -100, (long)path, (long)&how, sizeof(how), 0, 0);
+    if (fd < 0) return -1;
+    struct statx_buf before, after;
+    i64 result = -1;
+    if (!checked_stat(fd, &before) || before.size != 0) goto done;
+    u64 off = 0;
+    while (off < len) {
+        i64 n = sc(1, fd, (long)(data + off), len - off, 0, 0, 0);
+        if (n == -4) continue;
+        if (n <= 0 || (u64)n > len - off) goto done;
+        off += (u64)n;
+    }
+    if (checked_stat(fd, &after) && same_inode(&before, &after) && after.size == len)
+        result = 0;
+done:
+    if (sc(3, fd, 0, 0, 0, 0, 0) != 0) result = -1;
+    return result;
+}
