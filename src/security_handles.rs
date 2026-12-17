@@ -169,6 +169,41 @@ mod tests {
         assert!(broker.len("main", handle).is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broker_checks_file_scope_then_retains_immutable_contents() {
+        use crate::security_provenance::{FunctionOrigin, Provenance};
+        use crate::security_scopes::{ScopedCapability, ScopedSet};
+        use crate::capabilities::Capability;
+        use std::path::PathBuf;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("allowed");
+        let other = dir.path().join("other");
+        std::fs::write(&path, [1, 2, 255]).unwrap();
+        std::fs::write(&other, [42]).unwrap();
+        let mut provenance = Provenance::default();
+        for (symbol, module) in [("main", "app.sal"), ("lib", "lib.sal")] {
+            provenance.register(symbol, FunctionOrigin { module: module.into(), original_symbol: symbol.into() }).unwrap();
+        }
+        let mut grants = ScopedSet::default();
+        grants.insert(ScopedCapability::path(Capability::FsRead, path.to_str().unwrap()).unwrap());
+        let declarations = BTreeMap::from([(PathBuf::from("app.sal"), grants), (PathBuf::from("lib.sal"), ScopedSet::default())]);
+        let mut broker = SnapshotBroker::new(&provenance, &declarations);
+        assert_eq!(broker.read_file("main", other.to_str().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(broker.read_file("lib", path.to_str().unwrap()).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let handle = match broker.read_file("main", path.to_str().unwrap()) {
+            Ok(handle) => handle,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV) | Some(libc::ENOSYS)) => return,
+            Err(e) => panic!("authorized read: {e}"),
+        };
+        std::fs::write(&path, [9]).unwrap();
+        assert_eq!(broker.len("main", handle).unwrap(), 3);
+        assert_eq!(broker.byte("main", handle, 2).unwrap(), Some(255));
+        assert!(broker.byte("lib", handle, 0).is_err());
+        broker.release("main", handle).unwrap();
+        assert!(broker.len("main", handle).is_err());
+    }
+
     #[test]
     fn guessed_foreign_and_released_handles_do_not_grant_access() {
         let mut table = SnapshotTable::default();
