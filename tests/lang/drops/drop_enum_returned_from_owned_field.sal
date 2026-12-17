@@ -1,0 +1,25 @@
+# exit: 9
+# Una fn `-> E` entrega una caja que el llamador posee, como en Rust: el tipo lo dice, no la forma
+# del cuerpo. `take_tag` mueve el campo `tag` de un struct que recibe por valor; `main` es dueño de
+# lo que devuelve y lo suelta al salir de su ámbito (SPEC «Memoria»).
+# "abcd" (4) + "hello" (5).
+enum Tag
+    Name(String)
+    Anon
+
+struct Box
+    tag: Tag
+    id: Int
+
+fn take_tag(b: Box) -> Tag
+    b.tag
+
+fn tag_len(t: &Tag) -> Int
+    match t
+        Name(s) => s.len()
+        Anon => 0
+
+fn main() -> Int ! alloc
+    t = take_tag(Box(Name(d"abcd"), 1))
+    u = take_tag(Box(Name(d"hello"), 2))
+    tag_len(&t) + tag_len(&u)

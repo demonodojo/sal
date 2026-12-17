@@ -1481,7 +1481,7 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
             3
         elsif field_struct_flat(cx, &ty) > 0
             3
-        elsif dx_is_fresh_value(&a) == 1
+        elsif dr_new_string(&cx.env, &a) == 1
             1
         elsif dx_is_ident(&a) == 1 && ty.eq("String") == 1
             1
@@ -4959,11 +4959,7 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     ret_kinds_put(vec_get(denv, 0), seen, 0, seen.len())
     enum_fresh_fix(vec_get(denv, 0), &tp.fns, seen)
     any_ret_kinds_put(vec_get(denv, 0), &tp.protocols)
-    # The callees of other modules too (`value_kind` of std/reflect/reflect.sal), as `owned_return_fns`.
-    passthru_put(vec_get(denv, 0), &tp.fns, 0, tp.fns.len())
-    passthru_close(vec_get(denv, 0), &tp.fns)
-    passthru_put_others(vec_get(denv, 0), &tp.fns, seen)
-    # After `pass:`: a fn whose result is `trim_go(s.dup())` owns it.
+    # The callees of other modules too (`value_kind` of std/reflect/reflect.sal).
     owned_fns_fix(vec_get(denv, 0), &tp.fns, seen)
     cons = dr_cons_list(&tp.fns)
     ro = dr_read_only_t(tp, vec_get(denv, 0), &cons, seen)

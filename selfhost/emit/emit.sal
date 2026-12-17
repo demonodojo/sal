@@ -1240,7 +1240,7 @@ fn emit_c_owned_mask(tc: &Tc, args_e: &List[Expr], i: Int, n: Int, acc: Int, mul
         emit_c_owned_mask(tc, args_e, i + 1, n, acc + kind * mul, mul * 4)
 
 fn emit_c_owned_kind(tc: &Tc, a: &Expr) -> Int ! alloc
-    if dx_is_fresh_value(a) == 1
+    if dr_new_string(&tc.env, a) == 1
         1
     else
         match a

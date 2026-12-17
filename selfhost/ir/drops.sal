@@ -10,6 +10,7 @@
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../ast/tshape.sal"
+import "../ast/ttypes.sal"
 import "../sem/infer.sal"
 import tree_ids
 
@@ -367,8 +368,6 @@ fn dx_is_fresh_temp_v(vm: Int, e: &Expr) -> Int ! alloc
 fn dx_is_fresh_call_v(vm: Int, e: &Expr, name: &String) -> Int ! alloc
     if dr_owned_name(vm, name) == 1
         1
-    elsif dx_is_passthru_fresh(vm, e) == 1
-        1
     else
         dx_is_fresh_value(e)
 
@@ -579,101 +578,46 @@ fn owned_fns_seed(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         owned_fns_seed(m, fns, i + 1, n)
 
 # A handle operation that hands out a `String` without an owner (SPEC «Frontera de asas»).
+# A new `String` the expression `e` hands over (`value_kind` in src/drops.rs, kind `free`): not a
+# place nor an `if`, not a handle cast (`dr_alias_handle`, `select_str`) nor `list_pop`, and of
+# type `String` in `env` (SPEC «Memoria»: the type says who owns it, not the form).
+fn dr_new_string(env: &TEnv, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(n) => 0
+        XField(b, f) => 0
+        XUnary(op, x) => 0
+        XIf(c, t, el, h, ei) => 0
+        XCall(name, args, targs, xp) => dr_new_string_call(env, e, &name, &targs)
+        XMatch(scrut, arms) => dr_new_string_match(env, &scrut, &arms)
+        _ => dr_is_string_ty(&texpr_type(env, e))
+
+fn dr_new_string_call(env: &TEnv, e: &Expr, name: &String, targs: &String) -> Int ! alloc
+    if name.eq("enum_take") == 1
+        dr_tk_kind_of(targs) == 1
+    elsif name.eq("list_pop") + name.eq("select_str") + dr_alias_handle(name) > 0
+        0
+    else
+        dr_is_string_ty(&texpr_type(env, e))
+
+fn dr_new_string_match(env: &TEnv, scrut: &Expr, arms: &List[TArm]) -> Int ! alloc
+    if arms.len() == 0 || dr_is_recv_call(scrut) == 1
+        return 0
+    i = 0
+    while i < arms.len()
+        a = arms.get(i)
+        if a.has_suite == 1 || dr_new_string(env, &a.body) == 0
+            return 0
+        i = i + 1
+    1
+
+fn dr_is_string_ty(t: &String) -> Int ! alloc
+    ts_trim(t).eq("String")
+
 fn dr_alias_handle(name: &String) -> Int
     if str_eq(name, "str_from_int") + str_eq(name, "str_share") + str_eq(name, "symbol_name") > 0
         1
     else
         0
-
-# `pass:<fn>:<i>` for every by-value parameter `i` that `fn` returns as the value of a branch tail
-# (`PASSTHRU_FNS` in src/drops.rs): given a fresh temporary, the result is that temporary.
-fn passthru_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        passthru_params(m, &f, 0, f.params.len())
-        passthru_put(m, fns, i + 1, n)
-
-# The callees of other modules (`seen`) too: a name the module (`own`) does not define and only
-# one callee has (`PASSTHRU_FNS` in src/drops.rs).
-fn passthru_put_others(m: Int, own: &List[TFn], seen: &List[TFn]) -> Int ! alloc
-    passthru_others_go(m, own, seen, 0, seen.len())
-    passthru_close_others(m, own, seen)
-
-fn passthru_others_go(m: Int, own: &List[TFn], seen: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = seen.get(i)
-        if passthru_other(own, seen, &f.name) == 1
-            passthru_params(m, &f, 0, f.params.len())
-        passthru_others_go(m, own, seen, i + 1, n)
-
-fn passthru_close_others(m: Int, own: &List[TFn], seen: &List[TFn]) -> Int ! alloc
-    if passthru_close_others_go(m, own, seen, 0, seen.len(), 0) == 1
-        passthru_close_others(m, own, seen)
-    else
-        0
-
-fn passthru_close_others_go(m: Int, own: &List[TFn], seen: &List[TFn], i: Int, n: Int, grew: Int) -> Int ! alloc
-    if i >= n
-        grew
-    else
-        f = seen.get(i)
-        g2 = if passthru_other(own, seen, &f.name) == 1
-            passthru_close_params(m, &f, 0, f.params.len(), grew)
-        else
-            grew
-        passthru_close_others_go(m, own, seen, i + 1, n, g2)
-
-fn passthru_other(own: &List[TFn], seen: &List[TFn], name: &String) -> Int ! alloc
-    if passthru_name_count(own, name, 0, own.len()) == 0 && passthru_name_count(seen, name, 0, seen.len()) == 1
-        1
-    else
-        0
-
-fn passthru_name_count(fns: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        here = if f.name.eq(name) == 1
-            1
-        else
-            0
-        here + passthru_name_count(fns, name, i + 1, n)
-
-# A tail that hands the parameter to a fn that returns it (`id(id(x))`) returns it too: repeat
-# until nothing is added (the loop of `returns_param_map`). `rp:<fn>:<i>` is the unfiltered
-# fact, `pass:<fn>:<i>` the by-value one.
-fn passthru_close(m: Int, fns: &List[TFn]) -> Int ! alloc
-    if passthru_close_go(m, fns, 0, fns.len(), 0) == 1
-        passthru_close(m, fns)
-    else
-        0
-
-fn passthru_close_go(m: Int, fns: &List[TFn], i: Int, n: Int, grew: Int) -> Int ! alloc
-    if i >= n
-        grew
-    else
-        f = fns.get(i)
-        g2 = passthru_close_params(m, &f, 0, f.params.len(), grew)
-        passthru_close_go(m, fns, i + 1, n, g2)
-
-fn passthru_close_params(m: Int, f: &TFn, j: Int, n: Int, grew: Int) -> Int ! alloc
-    if j >= n
-        grew
-    else
-        p = f.params.get(j)
-        suffix = f.name + ":" + j.to_str()
-        if map_get_str(m, &("rp:" + suffix)) == 0 && tail_call_passes(m, &"rp:", &f.body.tail, &p.name) == 1
-            map_put(m, str_own(&("rp:" + suffix)), 1)
-            if dr_ty_is_ref(&p.ty) == 0
-                map_put(m, str_own(&("pass:" + suffix)), 1)
-            passthru_close_params(m, f, j + 1, n, 1)
-        else
-            passthru_close_params(m, f, j + 1, n, grew)
 
 # `g(…, p, …)` or `g(…, h(p), …)` where `g` (and `h`) return the argument at that index
 # (`call_passes_param` in src/ir.rs). `prefix` selects the table of facts in `m`.
@@ -694,17 +638,6 @@ fn tail_arg_passes(m: Int, prefix: &String, a: &Expr, name: &String) -> Int ! al
     match a
         XIdent(nm) => nm.eq(name)
         _ => tail_call_passes(m, prefix, a, name)
-
-fn passthru_params(m: Int, f: &TFn, j: Int, n: Int) -> Int ! alloc
-    if j >= n
-        0
-    else
-        p = f.params.get(j)
-        if tail_is_param(&f.body.tail, &p.name) == 1
-            map_put(m, str_own(&("rp:" + f.name + ":" + j.to_str())), 1)
-            if dr_ty_is_ref(&p.ty) == 0
-                map_put(m, str_own(&("pass:" + f.name + ":" + j.to_str())), 1)
-        passthru_params(m, f, j + 1, n)
 
 # 1 when `e` is `name`, or an `if`/`match` whose value is `name` in some branch
 # (`expr_value_is_param_tail`).
@@ -744,98 +677,9 @@ fn tail_arms_return(arms: &List[TArm], name: &String, i: Int, n: Int) -> Int ! a
         else
             tail_arms_return(arms, name, i + 1, n)
 
-# `same(<fresh temporary>)` with `same` a pass-through fn, or a call `note_passthru_calls`
-# marked: the caller owns the result (`is_passthru_fresh` in src/drops.rs).
-fn dx_is_passthru_fresh(vm: Int, e: &Expr) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => dx_passthru_call(vm, &name, &args, xp)
-        _ => 0
-
-fn dx_passthru_call(vm: Int, name: &String, args: &List[Expr], xp: Int) -> Int ! alloc
-    if dx_passthru_arg(vm, name, args, 0, args.len()) == 1
-        1
-    elsif xp > 0
-        map_get_str(vm, &("ptc:" + xp.to_str()))
-    else
-        0
-
-fn dx_passthru_arg(vm: Int, name: &String, args: &List[Expr], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif map_get_str(vm, &("pass:" + name + ":" + i.to_str())) == 1 && dx_is_fresh_temp_v(vm, &args.get(i)) == 1
-        1
-    else
-        dx_passthru_arg(vm, name, args, i + 1, n)
-
-# The calls (and nested ones) to a pass-through fn whose by-value argument is a fresh local
-# bound once: that local moves into the call, the result is its block (`note_passthru_calls`).
-# The mark is `ptc:<position of the call>`.
-fn note_passthru_body(vm: Int, b: &TBlock) -> Int ! alloc
-    fresh = List.new[String]()
-    passthru_fresh_locals(vm, &b.stmts, 0, b.stmts.len(), &mut fresh)
-    note_passthru_stmts(vm, &b.stmts, 0, b.stmts.len(), &fresh)
-    note_passthru_calls(vm, &b.tail, &fresh)
-
-fn passthru_fresh_locals(vm: Int, stmts: &List[TStmt], i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        st = stmts.get(i)
-        if st.kind == 1 && passthru_fresh_init(vm, &st.expr) == 1 && owned_binds(stmts, 0, n, &st.name) == 1
-            out.push(st.name.dup())
-        passthru_fresh_locals(vm, stmts, i + 1, n, out)
-
-# `is_fresh_value(init) || is_owned_call(init)`.
-fn passthru_fresh_init(vm: Int, e: &Expr) -> Int ! alloc
-    if dx_is_fresh_value(e) == 1
-        1
-    else
-        match e
-            XCall(name, args, targs, xp) => dr_owned_name(vm, &name)
-            _ => 0
-
-fn note_passthru_stmts(vm: Int, stmts: &List[TStmt], i: Int, n: Int, fresh: &List[String]) -> Int ! alloc
-    if i >= n
-        0
-    else
-        st = stmts.get(i)
-        if st.kind == 1 || st.kind == 3
-            note_passthru_calls(vm, &st.expr, fresh)
-        note_passthru_stmts(vm, stmts, i + 1, n, fresh)
-
-fn note_passthru_calls(vm: Int, e: &Expr, fresh: &List[String]) -> Int ! alloc
-    match e
-        XCall(name, args, targs, xp) => note_passthru_call(vm, &name, &args, xp, fresh)
-        _ => 0
-
-fn note_passthru_call(vm: Int, name: &String, args: &List[Expr], xp: Int, fresh: &List[String]) -> Int ! alloc
-    if xp > 0 && note_passthru_hit(vm, name, args, fresh, 0, args.len()) == 1
-        map_put(vm, str_own(&("ptc:" + xp.to_str())), 1)
-    note_passthru_args(vm, args, fresh, 0, args.len())
-
-fn note_passthru_hit(vm: Int, name: &String, args: &List[Expr], fresh: &List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif map_get_str(vm, &("pass:" + name + ":" + i.to_str())) == 1 && note_passthru_fresh_arg(&args.get(i), fresh) == 1
-        1
-    else
-        note_passthru_hit(vm, name, args, fresh, i + 1, n)
-
-fn note_passthru_fresh_arg(a: &Expr, fresh: &List[String]) -> Int ! alloc
-    match a
-        XIdent(nm) => dr_in_live(fresh, &nm, 0, fresh.len())
-        _ => 0
-
-fn note_passthru_args(vm: Int, args: &List[Expr], fresh: &List[String], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        note_passthru_calls(vm, &args.get(i), fresh)
-        note_passthru_args(vm, args, fresh, i + 1, n)
-
 # `retk:<name>` for every fn that returns a container by value: the caller owns and releases it
 # (`user_call_kind` in src/drops.rs). The kind is 2 `List`, 3 `Bytes`, 4 `Dict`, 5 an enum box
-# the fn builds on every path (`dr_enum_block_fresh`).
+# by value (`efr:`, `enum_fresh_fix`).
 fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
@@ -877,42 +721,10 @@ fn ret_kinds_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
             map_put(m, str_own(&("retk:" + f.name)), k)
         ret_kinds_put(m, fns, i + 1, n)
 
-# The fns that build the enum they return on every path: the greatest fixed point of
-# `fresh_enum_return_fns` in src/drops.rs. Every candidate (`efr:`) starts in and is dropped when
-# some path hands out a box it did not build; a call to a fn still in builds one. A name stays
-# when some fn with it passes. A fn that returns a borrowed enum (a reference parameter or its
-# field) hands the caller an alias and is not released.
+# The fns that return an enum by value (`efr:`): the caller owns the box (SPEC «Memoria»: the
+# type `-> E` says so, not the body; `fresh_enum_return_fns` in src/drops.rs).
 fn enum_fresh_fix(m: Int, own: &List[TFn], others: &List[TFn]) -> Int ! alloc
-    ok = map_new()
-    enum_fresh_ok(m, ok, own, 0, own.len())
-    enum_fresh_ok(m, ok, others, 0, others.len())
-    dropped = enum_fresh_drop(m, ok, own, 0, own.len()) + enum_fresh_drop(m, ok, others, 0, others.len())
-    if dropped > 0
-        enum_fresh_fix(m, own, others)
-    else
-        enum_fresh_put(m, own, 0, own.len()) + enum_fresh_put(m, others, 0, others.len())
-
-fn enum_fresh_ok(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        params = dr_enum_value_params(m, f)
-        if map_get_str(m, &("efr:" + f.name)) == 1 && dr_enum_block_fresh(m, &f.body, &params) == 1
-            map_put(ok, str_own(&f.name), 1)
-        enum_fresh_ok(m, ok, fns, i + 1, n)
-
-fn enum_fresh_drop(m: Int, ok: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        f = fns.get(i)
-        here = if map_get_str(m, &("efr:" + f.name)) == 1 && map_get_str(ok, &f.name) == 0
-            map_put(m, str_own(&("efr:" + f.name)), 0)
-            1
-        else
-            0
-        here + enum_fresh_drop(m, ok, fns, i + 1, n)
+    enum_fresh_put(m, own, 0, own.len()) + enum_fresh_put(m, others, 0, others.len())
 
 # `retk:` 5 with the release of the payload of `try f()` (`tryk:`) and of the type arguments (`retak:`).
 fn enum_fresh_put(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
@@ -957,204 +769,64 @@ fn dr_ret_kind(m: Int, ret: &String) -> Int ! alloc
     else
         0
 
-# The parameters that take an enum by value and that no block rebinds: the fn owns each box (the
-# caller moved it in), so handing one out gives the caller ownership (`enum_value_params` in
-# src/drops.rs).
-fn dr_enum_value_params(m: Int, f: &TFn) -> List[String] ! alloc
-    out = List.new[String]()
-    i = 0
-    while i < f.params.len()
-        p = f.params.get(i)
-        ty = trim_spaces(p.ty.dup())
-        by_value = ty.len() > 0 && ty.char(0) != 38 && map_get_str(m, &("enum:" + ty_base(&ty))) != 0
-        if by_value && dr_binds_count(&f.body.stmts, &p.name) == 0 && on_stmts_assigns(m, &f.body.stmts, &p.name, 1) == 1
-            out.push(p.name.dup())
-        i = i + 1
-    out
-
-# How many top-level statements of `stmts` bind `name`.
-fn dr_binds_count(stmts: &List[TStmt], name: &String) -> Int ! alloc
-    n = 0
-    i = 0
-    while i < stmts.len()
-        st = stmts.get(i)
-        if st.kind == 1 && st.name.eq(name) == 1
-            n = n + 1
-        i = i + 1
-    n
-
-# The body only `return`s (and ends in) a fresh enum construction: a variant constructor, a bare
-# unit variant or a `clone`, possibly under a `match` / `if`, or a local it bound once to one
-# (`a = step(n)` … `a`). `fresh` holds the fresh locals of the enclosing blocks
-# (`fresh_enum_return_fns` and `enum_block_fresh` in src/drops.rs).
-fn dr_enum_block_fresh(m: Int, b: &TBlock, outer: &List[String]) -> Int ! alloc
-    fresh = outer.clone()
-    ok = 1
-    i = 0
-    while i < b.stmts.len() && ok == 1
-        st = b.stmts.get(i)
-        if st.kind == 2
-            ok = dr_enum_expr_fresh(m, &st.expr, &fresh)
-        elsif st.kind == 0 && dx_is_while(&st.expr) == 1
-            # What a loop returns from inside is a box built there, or a fresh local of this
-            # block (no nested block binds it again).
-            ok = 1 - dr_returns_stale(m, &st.expr, &fresh)
-        elsif st.kind == 1
-            fresh = dr_enum_block_bind(m, &b.stmts, &st, &fresh)
-        i = i + 1
-    if ok == 0
-        0
-    elsif dx_is_none(&b.tail) == 1
-        # Every path returned above.
-        dr_ends_in_return(&b.stmts)
-    else
-        dr_enum_expr_fresh(m, &b.tail, &fresh)
-
-fn dr_ends_in_return(xs: &List[TStmt]) -> Int ! alloc
-    if xs.len() == 0
-        0
-    else
-        st = xs.get(xs.len() - 1)
-        if st.kind == 2 && dx_is_none(&st.expr) == 0
-            1
-        else
-            0
-
-# 1 when a `return` in `e`, at any depth but not in a lambda (`block_returns` in src/drops.rs),
-# hands out something other than a fresh enum; with `m` 0, when there is any `return`.
-fn dr_returns_stale(m: Int, e: &Expr, fresh: &List[String]) -> Int ! alloc
+# 1 when `e` has a `return` at any depth but not in a lambda (`block_returns` in src/drops.rs).
+fn dr_has_return(e: &Expr) -> Int ! alloc
     match e
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_returns_stale(m, &cond, fresh) + dr_block_stale(m, &then_b, fresh) + dr_block_stale(m, &else_b, fresh) + dr_elsifs_stale(m, &elsifs, fresh) > 0
-        XMatch(scrut, arms) => dr_returns_stale(m, &scrut, fresh) + dr_arms_stale(m, &arms, fresh) > 0
-        XWhile(cond, body) => dr_block_stale(m, &body, fresh)
-        XBlock(body) => dr_block_stale(m, &body, fresh)
-        XOn(place, body, kern, idx) => dr_block_stale(m, &body, fresh)
-        XCall(fname, args, targs, xp) => dr_exprs_stale(m, &args, fresh)
-        XBin(op, l, r) => dr_returns_stale(m, &l, fresh) + dr_returns_stale(m, &r, fresh) > 0
-        XUnary(op, inner) => dr_returns_stale(m, &inner, fresh)
-        XTo(place, inner) => dr_returns_stale(m, &inner, fresh)
-        XTry(inner) => dr_returns_stale(m, &inner, fresh)
-        XField(base, field) => dr_returns_stale(m, &base, fresh)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_has_return(&cond) + dr_block_has_return(&then_b) + dr_block_has_return(&else_b) + dr_elsifs_has_return(&elsifs) > 0
+        XMatch(scrut, arms) => dr_has_return(&scrut) + dr_arms_has_return(&arms) > 0
+        XWhile(cond, body) => dr_block_has_return(&body)
+        XBlock(body) => dr_block_has_return(&body)
+        XOn(place, body, kern, idx) => dr_block_has_return(&body)
+        XCall(fname, args, targs, xp) => dr_exprs_has_return(&args)
+        XBin(op, l, r) => dr_has_return(&l) + dr_has_return(&r) > 0
+        XUnary(op, inner) => dr_has_return(&inner)
+        XTo(place, inner) => dr_has_return(&inner)
+        XTry(inner) => dr_has_return(&inner)
+        XField(base, field) => dr_has_return(&base)
         _ => 0
 
-fn dr_block_stale(m: Int, b: &TBlock, fresh: &List[String]) -> Int ! alloc
+fn dr_block_has_return(b: &TBlock) -> Int ! alloc
     found = 0
     i = 0
     while i < b.stmts.len() && found == 0
         st = b.stmts.get(i)
-        if st.kind == 2 && dx_is_none(&st.expr) == 0 && (m == 0 || dr_enum_expr_fresh(m, &st.expr, fresh) == 0)
+        if st.kind == 2 && dx_is_none(&st.expr) == 0
             found = 1
-        if dr_returns_stale(m, &st.expr, fresh) == 1
+        if dr_has_return(&st.expr) == 1
             found = 1
         i = i + 1
     if found == 1
         1
     else
-        dr_returns_stale(m, &b.tail, fresh)
+        dr_has_return(&b.tail)
 
-fn dr_elsifs_stale(m: Int, xs: &List[TElsif], fresh: &List[String]) -> Int ! alloc
+fn dr_elsifs_has_return(xs: &List[TElsif]) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len() && found == 0
-        found = dr_returns_stale(m, &xs.get(i).cond, fresh) + dr_block_stale(m, &xs.get(i).body, fresh) > 0
+        found = dr_has_return(&xs.get(i).cond) + dr_block_has_return(&xs.get(i).body) > 0
         i = i + 1
     found
 
-fn dr_arms_stale(m: Int, arms: &List[TArm], fresh: &List[String]) -> Int ! alloc
+fn dr_arms_has_return(arms: &List[TArm]) -> Int ! alloc
     found = 0
     i = 0
     while i < arms.len() && found == 0
         a = arms.get(i)
         found = if a.has_suite == 1
-            dr_block_stale(m, &a.suite, fresh)
+            dr_block_has_return(&a.suite)
         else
-            dr_returns_stale(m, &a.body, fresh)
+            dr_has_return(&a.body)
         i = i + 1
     found
 
-fn dr_exprs_stale(m: Int, xs: &List[Expr], fresh: &List[String]) -> Int ! alloc
+fn dr_exprs_has_return(xs: &List[Expr]) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len() && found == 0
-        found = dr_returns_stale(m, &xs.get(i), fresh)
+        found = dr_has_return(&xs.get(i))
         i = i + 1
     found
-
-# `fresh` with the binding `st` of `stmts`: kept when its value is a fresh enum, it is bound once
-# and no nested block rebinds it; dropped otherwise (as `owned_block_bind` for a `String`).
-fn dr_enum_block_bind(m: Int, stmts: &List[TStmt], st: &TStmt, fresh: &List[String]) -> List[String] ! alloc
-    out = List.new[String]()
-    i = 0
-    while i < fresh.len()
-        if fresh.get(i).eq(&st.name) == 0
-            out.push(fresh.get(i).dup())
-        i = i + 1
-    keep = dr_enum_expr_fresh(m, &st.expr, fresh) == 1 && owned_binds(stmts, 0, stmts.len(), &st.name) == 1 && on_stmts_assigns(m, stmts, &st.name, 0) == 1
-    if keep
-        out.push(st.name.dup())
-    out
-
-fn dr_enum_expr_fresh(m: Int, e: &Expr, fresh: &List[String]) -> Int ! alloc
-    match e
-        # `x.clone()` (`enum_copy` by now) is a new box the caller owns.
-        # A call to a fn still among the fresh candidates (`efr:`) builds one too.
-        XCall(name, args, targs, xp) => dr_enum_variant_has_fields(m, &name) + name.eq("enum_copy") + dr_enum_call_fresh(m, &name) > 0
-        XIdent(nm) => dr_enum_variant_unit(m, &nm) + dr_names_have(fresh, &nm) > 0
-        XMatch(scrut, arms) => dr_enum_arms_fresh(m, &arms, 0, arms.len(), fresh)
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_enum_if_fresh(m, &then_b, &else_b, has_else, &elsifs, fresh)
-        XBlock(b) => dr_enum_block_fresh(m, &b, fresh)
-        _ => 0
-
-# 1 when `names` holds `name`.
-fn dr_names_have(names: &List[String], name: &String) -> Int ! alloc
-    found = 0
-    i = 0
-    while i < names.len() && found == 0
-        if names.get(i).eq(name) == 1
-            found = 1
-        i = i + 1
-    found
-
-# A call to a fn still among the fresh candidates.
-fn dr_enum_call_fresh(m: Int, name: &String) -> Int ! alloc
-    map_get_str(m, &("efr:" + name)) == 1
-
-fn dr_enum_arms_fresh(m: Int, arms: &List[TArm], i: Int, n: Int, fresh: &List[String]) -> Int ! alloc
-    if i >= n
-        1
-    else
-        a = arms.get(i)
-        ok = if a.has_suite == 1
-            dr_enum_block_fresh(m, &a.suite, fresh)
-        else
-            dr_enum_expr_fresh(m, &a.body, fresh)
-        if ok == 0
-            0
-        else
-            dr_enum_arms_fresh(m, arms, i + 1, n, fresh)
-
-fn dr_enum_if_fresh(m: Int, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif], fresh: &List[String]) -> Int ! alloc
-    if has_else != 1
-        0
-    elsif dr_enum_block_fresh(m, then_b, fresh) == 0 || dr_enum_block_fresh(m, else_b, fresh) == 0
-        0
-    else
-        dr_enum_elsifs_fresh(m, elsifs, 0, elsifs.len(), fresh)
-
-fn dr_enum_elsifs_fresh(m: Int, elsifs: &List[TElsif], i: Int, n: Int, fresh: &List[String]) -> Int ! alloc
-    if i >= n
-        1
-    elsif dr_enum_block_fresh(m, &elsifs.get(i).body, fresh) == 0
-        0
-    else
-        dr_enum_elsifs_fresh(m, elsifs, i + 1, n, fresh)
-
-# Variant lookups over the whole module graph (`gv:` keys, see `variant_map_t` in fuse.sal).
-fn dr_enum_variant_has_fields(m: Int, name: &String) -> Int ! alloc
-    if map_get_str(m, &("gv:" + name)) == 1
-        1
-    else
-        0
 
 fn dr_enum_variant_unit(m: Int, name: &String) -> Int ! alloc
     if map_get_str(m, &("gv:" + name)) == 2
@@ -1350,8 +1022,6 @@ fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
     elsif dr_returns_fresh(name) == 1
         1
     elsif dr_owned_name(c.variants, name) == 1
-        1
-    elsif dx_is_passthru_fresh(c.variants, e) == 1
         1
     elsif dr_variant_has_fields(c, name) == 1
         5
@@ -4749,8 +4419,7 @@ fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists:
     n = c.ps.len()
     _s = dr_seed_params(&mut c, 0, n)
     dr_binder_structs(variants, params, body, &mut c.bst)
-    none = List.new[String]()
-    dr_set(&mut c, 11, dr_block_stale(0, body, &none))
+    dr_set(&mut c, 11, dr_block_has_return(body))
     _w = dr_block(&mut c, body)
     _t = c.take_tail(&body.tail)
     _p = dr_propagate(&mut c)
@@ -5778,7 +5447,6 @@ fn drops_desugar_body(f: &mut TFn, vm: Int) -> TBlock ! alloc
 # One body, already desugared (`drops_desugar_fns`), moved. Claim and xform reuse the nodes and
 # drop the previous list vector.
 fn elaborate_drops(f: &mut TFn, denv: Int) -> TBlock ! alloc
-    note_passthru_body(vec_get(denv, 0), &f.body)
     lists = dr_lists_of(&f.params, &f.body, vec_get(denv, 0))
     # An owned copy, as the hoisting made before: claim rewrites it in place.
     body = tc_block(&f.body)

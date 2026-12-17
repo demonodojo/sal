@@ -53,22 +53,9 @@ thread_local! {
     static ENUM_TYPES: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Variant constructor names (`Some`, `None`, …). A call of one owns its payload.
     static VARIANT_CTORS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// User fns whose `String` result is always fresh: the caller owns it (see `owned_return_fns`).
-    static OWNED_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Per user fn, which parameters are references (`&T`/`&mut T`): a temporary passed there is
     /// still the caller's to release.
     static REF_PARAMS: std::cell::RefCell<HashMap<String, Vec<bool>>> = std::cell::RefCell::new(HashMap::new());
-    /// User fns whose enum result is built by the fn on every path: the caller owns the box.
-    /// A fn that hands back a borrowed enum (a reference parameter or its field) is not one.
-    static FRESH_ENUM_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// The fns `fresh_enum_return_fns` still holds while it reads the bodies.
-    static FRESH_ENUM_SEED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// User fns that return a by-value parameter (`fn same[T](x: T) -> T`) -> the indices of
-    /// those parameters. Given a fresh temporary, the result is that same fresh temporary.
-    static PASSTHRU_FNS: std::cell::RefCell<HashMap<String, Vec<usize>>> = std::cell::RefCell::new(HashMap::new());
-    /// Spans of the calls to a pass-through fn whose argument is a fresh local the call
-    /// consumes (`same(s)` with `s = d"…"`): their result is that local's block, owned.
-    static PASSTHRU_CALLS: std::cell::RefCell<HashSet<(u32, u32)>> = std::cell::RefCell::new(HashSet::new());
     /// Every struct name of the program (constructor calls).
     static STRUCT_NAMES: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Locals passed to `list_push_share`: the list borrows the element, so a later
@@ -91,16 +78,13 @@ fn user_call_kind(name: &str, call: &Expr) -> Option<&'static str> {
     if !USER_FNS.with(|f| f.borrow().contains(name)) {
         return None;
     }
-    // A user fn that builds an enum on every path hands the caller a fresh box (a unit tag,
-    // which `sal_enum_free` ignores). One that returns a borrowed enum would be an alias: it
-    // is not released.
-    let fresh_enum = FRESH_ENUM_FNS.with(|f| f.borrow().contains(name));
+    // An enum by value is a box the caller owns (a unit tag, which `sal_enum_free` ignores).
     match type_at(call)? {
         Type::Named { name: ty, .. } => match ty.as_str() {
             "List" => Some("list_free"),
             "Dict" => Some("dict_free"),
             "Bytes" => Some("bytes_free"),
-            _ if is_ownable_enum(&ty) && fresh_enum => Some("enum_free"),
+            _ if is_ownable_enum(&ty) => Some("enum_free"),
             _ => None,
         },
         // A tensor a user fn returns by value is the caller's (SPEC «Memoria»): a borrowed
@@ -108,31 +92,6 @@ fn user_call_kind(name: &str, call: &Expr) -> Option<&'static str> {
         Type::Tensor { .. } => Some("tensor_free"),
         _ => None,
     }
-}
-
-/// The release of the payload `try f()` moves out of the box `f` built (`retk:`/`tryk:` in
-/// selfhost/ir/drops.sal): a `String`, container or ownable enum by value.
-fn try_payload_kind(init: &Expr, inner: &Expr) -> Option<(&'static str, bool)> {
-    let Expr::Call { func, .. } = inner else { return None };
-    let Expr::Ident { name, .. } = func.as_ref() else { return None };
-    if !matches!(user_call_kind(name, inner), Some("enum_free")) {
-        return None;
-    }
-    if !matches!(type_at(inner)?, Type::Named { name: ty, .. } if ty == "Option" || ty == "Result") {
-        return None;
-    }
-    let kind = match type_at(init)? {
-        Type::Named { name: ty, .. } => match ty.as_str() {
-            "String" => "free",
-            "List" => "list_free",
-            "Dict" => "dict_free",
-            "Bytes" => "bytes_free",
-            _ if is_ownable_enum(&ty) => "enum_free",
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some((kind, false))
 }
 
 /// The release of what `t.join()` hands back: the value `f` returned on the thread.
@@ -170,122 +129,6 @@ fn is_variant_ctor(name: &str) -> bool {
 
 fn is_enum_type(name: &str) -> bool {
     ENUM_TYPES.with(|f| f.borrow().contains(name))
-}
-
-/// Every return of the fn (and its tail) builds the enum: a variant constructor, a bare
-/// unit variant, a `clone` or a call to another such fn, possibly under a `match` / `if`. Such a fn hands the caller a fresh box;
-/// one that returns a borrowed enum (a reference parameter, a field read, a local) does not.
-fn fresh_enum_return_fns(
-    prog: &Program,
-    callees: &[&FnDef],
-    enums: &HashMap<String, EnumDef>,
-) -> HashSet<String> {
-    let has_fields: HashSet<String> = enums
-        .values()
-        .flat_map(|e| e.variants.iter().filter(|v| !v.fields.is_empty()).map(|v| v.name.clone()))
-        .collect();
-    let own = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None });
-    let fns: Vec<&FnDef> = own
-        .chain(callees.iter().copied())
-        .filter(|f| matches!(&f.ret, Type::Named { name, .. } if enums.contains_key(name)))
-        .collect();
-    // Greatest fixpoint: every fn that returns an enum starts in and is dropped when some path
-    // hands out a box it did not build; a call to a fn still in builds one (`innermost(&base)`
-    // of a recursive fn). A name stays when some fn with it passes.
-    let mut set: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
-    loop {
-        FRESH_ENUM_SEED.with(|s| *s.borrow_mut() = set.clone());
-        let next: HashSet<String> =
-            fns.iter().filter(|f| set.contains(&f.name) && enum_block_fresh(&f.body, &has_fields, &enum_value_params(f, enums))).map(|f| f.name.clone()).collect();
-        if next == set {
-            break;
-        }
-        set = next;
-    }
-    FRESH_ENUM_SEED.with(|s| s.borrow_mut().clear());
-    set
-}
-
-/// The parameters that take an enum by value and that no nested block rebinds: the fn owns each
-/// box (the caller moved it in), so handing one out gives the caller ownership (SPEC «Memoria»).
-fn enum_value_params(f: &FnDef, enums: &HashMap<String, EnumDef>) -> HashSet<String> {
-    f.params
-        .iter()
-        .filter(|p| matches!(&p.ty, Type::Named { name, .. } if enums.contains_key(name)))
-        .filter(|p| binds_count(&f.body.stmts, &p.name) == 0 && nested_assigns_fresh(&f.body.stmts, &p.name, true))
-        .map(|p| p.name.clone())
-        .collect()
-}
-
-fn binds_count(stmts: &[Stmt], name: &str) -> usize {
-    stmts
-        .iter()
-        .filter(|st| match st {
-            Stmt::Let { name: n, .. } => n == name,
-            Stmt::Assign { target: Expr::Ident { name: n, .. }, .. } => n == name,
-            _ => false,
-        })
-        .count()
-}
-
-/// The body only `return`s (and ends in) a fresh enum construction, or a local it bound once to
-/// one: `a = step(n)` … `a` hands the caller the box `step` built, as a fresh local does for a
-/// `String` (`owned_block_string`). `fresh` holds the fresh locals of the enclosing blocks.
-fn enum_block_fresh(b: &Block, has_fields: &HashSet<String>, fresh: &HashSet<String>) -> bool {
-    let mut fresh = fresh.clone();
-    for st in &b.stmts {
-        match st {
-            Stmt::Return { value: Some(v), .. } if !enum_expr_fresh(v, has_fields, &fresh) => return false,
-            // What a loop returns from inside is a box built there, or a fresh local of this
-            // block (no nested block binds it again).
-            Stmt::While { body, .. } => {
-                let mut returns = Vec::new();
-                block_returns(body, &mut returns);
-                if !returns.iter().all(|v| enum_expr_fresh(v, has_fields, &fresh)) {
-                    return false;
-                }
-            }
-            Stmt::Let { name, init: value, .. } | Stmt::Assign { target: Expr::Ident { name, .. }, value, .. } => {
-                // Bound once here and never in a nested block: the local holds that box until
-                // it is handed out (a move elsewhere would make returning it `E_MOVED`).
-                if enum_expr_fresh(value, has_fields, &fresh)
-                    && binds_once(&b.stmts, name)
-                    && nested_assigns_fresh(&b.stmts, name, false)
-                {
-                    fresh.insert(name.clone());
-                } else {
-                    fresh.remove(name);
-                }
-            }
-            _ => {}
-        }
-    }
-    match &b.tail {
-        Some(t) => enum_expr_fresh(t, has_fields, &fresh),
-        // Every path returned above.
-        None => matches!(b.stmts.last(), Some(Stmt::Return { value: Some(_), .. })),
-    }
-}
-
-fn enum_expr_fresh(e: &Expr, has_fields: &HashSet<String>, fresh: &HashSet<String>) -> bool {
-    match e {
-        // `x.clone()` (`enum_copy` by now) is a new box the caller owns (SPEC «Memoria»).
-        Expr::Call { func, .. } => {
-            matches!(func.as_ref(), Expr::Ident { name, .. } if has_fields.contains(name) || name == "enum_copy"
-                || FRESH_ENUM_SEED.with(|s| s.borrow().contains(name)))
-        }
-        Expr::Ident { name, .. } => {
-            fresh.contains(name) || (has_fields.get(name).is_none() && VARIANT_CTORS.with(|c| c.borrow().contains(name)))
-        }
-        Expr::Match { arms, .. } => arms.iter().all(|a| enum_expr_fresh(&a.body, has_fields, fresh)),
-        Expr::If { then_block, elsifs, else_block, .. } => {
-            enum_block_fresh(then_block, has_fields, fresh)
-                && elsifs.iter().all(|a| enum_block_fresh(&a.body, has_fields, fresh))
-                && else_block.as_ref().is_some_and(|b| enum_block_fresh(b, has_fields, fresh))
-        }
-        Expr::Block(b) => enum_block_fresh(b, has_fields, fresh),
-        _ => false,
-    }
 }
 
 /// `list_new[E]()` of a user enum: the list owns the boxes stored in it.
@@ -494,24 +337,7 @@ fn reads_key_arg(name: &str, i: usize) -> bool {
 
 /// A fresh string that is not a literal: a temporary somebody must release.
 fn is_fresh_temp(e: &Expr) -> bool {
-    !matches!(e, Expr::String { .. }) && (is_fresh_value(e) || is_owned_call(e) || is_passthru_fresh(e) || is_any_string_call(e))
-}
-
-/// `x.m(…)` with `x: any[P]` (or a reference to one) and a `String` result: the method hands
-/// over a value the caller owns, as any `-> String` does (SPEC «Memoria»).
-fn is_any_string_call(e: &Expr) -> bool {
-    let Expr::Call { func, .. } = e else { return false };
-    let Expr::Field { base, .. } = func.as_ref() else { return false };
-    let ty_of = |x: &Expr| {
-        let sp = x.span();
-        EXPR_TYPES.with(|m| m.borrow().get(&(sp.start, sp.end)).cloned())
-    };
-    let mut bt = ty_of(base);
-    while let Some(Type::Ref { inner, .. }) = bt {
-        bt = Some(*inner);
-    }
-    matches!(&bt, Some(Type::Named { name, .. }) if name == "any")
-        && ty_of(e).is_some_and(|t| crate::string_expr::is_string_type(&t))
+    !matches!(e, Expr::String { .. }) && is_fresh_value(e)
 }
 
 /// `x.m(…)` with `x: any[P]` (or a reference to one): the release of the value the method
@@ -558,49 +384,6 @@ fn is_fresh_bytes(e: &Expr) -> bool {
             if matches!(name.as_str(), "bytes_new" | "bytes_view" | "bytes_view_mem")))
 }
 
-/// `same(<fresh temporary>)` where `same` returns that by-value parameter: the caller owns
-/// the result, which is the argument it handed over.
-fn is_passthru_fresh(e: &Expr) -> bool {
-    let Expr::Call { func, args, .. } = e else {
-        return false;
-    };
-    let Expr::Ident { name, .. } = func.as_ref() else {
-        return false;
-    };
-    PASSTHRU_FNS.with(|m| {
-        m.borrow()
-            .get(name)
-            .is_some_and(|idx| idx.iter().any(|&i| args.get(i).is_some_and(is_fresh_temp)))
-    }) || PASSTHRU_CALLS.with(|c| {
-        let sp = e.span();
-        c.borrow().contains(&(sp.start, sp.end))
-    })
-}
-
-/// Records the calls of `e` (and nested) to a pass-through fn whose by-value argument is a
-/// fresh local of `fresh`: that local is moved into the call, the result is its block.
-fn note_passthru_calls(e: &Expr, fresh: &HashSet<String>) {
-    match e {
-        Expr::Call { func, args, .. } => {
-            if let Expr::Ident { name, .. } = func.as_ref() {
-                let hit = PASSTHRU_FNS.with(|m| {
-                    m.borrow().get(name).is_some_and(|idx| {
-                        idx.iter().any(|&i| matches!(args.get(i), Some(Expr::Ident { name: a, .. }) if fresh.contains(a)))
-                    })
-                });
-                if hit {
-                    let sp = e.span();
-                    PASSTHRU_CALLS.with(|c| c.borrow_mut().insert((sp.start, sp.end)));
-                }
-            }
-            for a in args {
-                note_passthru_calls(a, fresh);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// A place: local, field of a place, or deref of a place (SPEC «Memoria» / Rust).
 fn is_place(e: &Expr) -> bool {
     match e {
@@ -631,7 +414,6 @@ fn lends_result(e: &Expr) -> bool {
         || matches!(type_at(e), Some(Type::Ref { .. }))
 }
 
-/// A call to a user fn whose `String` result the caller owns (see `owned_return_fns`).
 /// Argument `i` of the user fn `name` is a reference parameter (`REF_PARAMS`).
 fn lends_to_user_fn(name: &str, i: usize) -> bool {
     REF_PARAMS.with(|r| r.borrow().get(name).and_then(|v| v.get(i)).copied().unwrap_or(false))
@@ -660,8 +442,11 @@ fn user_struct_temp(e: &Expr) -> Option<String> {
     }
 }
 
+/// A call of a user fn that returns a `String` by value: the caller owns it (SPEC «Memoria»;
+/// the handle casts of «Frontera de asas» are not user fns).
 fn is_owned_call(e: &Expr) -> bool {
-    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if OWNED_FNS.with(|f| f.borrow().contains(name))))
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if USER_FNS.with(|f| f.borrow().contains(name))))
+        && is_fresh_value(e)
 }
 
 struct Hoist {
@@ -1174,36 +959,6 @@ fn prepare_env(
         .chain(callees.iter().map(|f| f.name.clone()))
         .collect();
     USER_FNS.with(|f| *f.borrow_mut() = user_fns);
-    FRESH_ENUM_FNS.with(|f| *f.borrow_mut() = fresh_enum_return_fns(prog, callees, enums));
-    PASSTHRU_CALLS.with(|c| c.borrow_mut().clear());
-    PASSTHRU_FNS.with(|m| {
-        let mut out = crate::ir::returns_param_map(prog);
-        for f in prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None }) {
-            if let Some(idx) = out.get_mut(&f.name) {
-                idx.retain(|&i| f.params.get(i).is_some_and(|p| !matches!(p.ty, Type::Ref { .. })));
-            }
-        }
-        // The callees of other modules too (`ty_trim_go` of selfhost/ast/tshape.sal): a name that
-        // this module does not define and only one callee has.
-        let local: HashSet<&str> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.name.as_str()) } else { None }).collect();
-        let mut seen: HashMap<&str, usize> = HashMap::new();
-        for f in callees {
-            *seen.entry(f.name.as_str()).or_default() += 1;
-        }
-        let others: Vec<&FnDef> = callees
-            .iter()
-            .copied()
-            .filter(|f| !local.contains(f.name.as_str()) && seen[f.name.as_str()] == 1)
-            .collect();
-        for (name, mut idx) in crate::ir::returns_param_map_fns(&others) {
-            let f = others.iter().find(|f| f.name == name).unwrap();
-            idx.retain(|&i| f.params.get(i).is_some_and(|p| !matches!(p.ty, Type::Ref { .. })));
-            out.entry(name).or_insert(idx);
-        }
-        out.retain(|_, v| !v.is_empty());
-        *m.borrow_mut() = out;
-    });
-    OWNED_FNS.with(|f| *f.borrow_mut() = owned_return_fns(prog, callees));
     REF_PARAMS.with(|r| {
         *r.borrow_mut() = prog
             .items
@@ -1235,26 +990,6 @@ pub fn desugar_moves(
             let elems = list_elem_structs(f);
             let span = f.body.span;
             let body = std::mem::replace(&mut f.body, Block { stmts: vec![], tail: None, span });
-            let fresh: HashSet<String> = body.stmts
-                .iter()
-                .filter_map(|st| match st {
-                    Stmt::Let { name, init, .. }
-                    | Stmt::Assign { target: Expr::Ident { name, .. }, value: init, .. }
-                        if (is_fresh_value(init) || is_owned_call(init)) && binds_once(&body.stmts, name) =>
-                    {
-                        Some(name.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            for st in &body.stmts {
-                if let Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } = st {
-                    note_passthru_calls(init, &fresh);
-                }
-            }
-            if let Some(t) = &body.tail {
-                note_passthru_calls(t, &fresh);
-            }
             f.body = Hoist { n: 0, fn_name: f.name.clone(), elems }.block(body);
         }
     }
@@ -1300,50 +1035,9 @@ fn note_released(name: &str) {
     RELEASED.with(|r| r.borrow_mut().entry(f).or_default().insert(name.to_string()));
 }
 
-/// The user fns that return a `String` the caller owns (SPEC «Expresiones»: «el `String` que
-/// devuelve una función de usuario, que es del llamante»). The type decides, as in Rust: a
-/// `-> String` fn hands over a value of its own on every path, so one that would hand out a
-/// handle (`str_from_int`, `str_share`, `symbol_name`) copies it first. The only fns left out
-/// are those handle operations themselves (SPEC «Frontera de asas»): they return a second name
-/// for a block nobody releases through them.
-fn owned_return_fns(prog: &Program, callees: &[&FnDef]) -> HashSet<String> {
-    prog.items
-        .iter()
-        .filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None })
-        .chain(callees.iter().copied())
-        .filter(|f| crate::string_expr::is_string_type(&f.ret) && !is_handle_op(&f.name))
-        .map(|f| f.name.clone())
-        .collect()
-}
-
 /// The handle operations that return a `String` without an owner (SPEC «Frontera de asas»).
 fn is_handle_op(name: &str) -> bool {
     matches!(name, "str_from_int" | "str_share" | "symbol_name")
-}
-
-/// Every assignment to `name` inside a nested block of `stmts` (`nested`: these statements are
-/// already inside one) is a fresh builtin value.
-fn nested_assigns_fresh(stmts: &[Stmt], name: &str, nested: bool) -> bool {
-    stmts.iter().all(|st| match st {
-        Stmt::Let { name: n, init, .. } => (!nested || n != name || owned_fresh(init)) && expr_assigns_fresh(init, name),
-        Stmt::Assign { target, value, .. } => {
-            let own = matches!(target, Expr::Ident { name: n, .. } if n == name);
-            (!nested || !own || owned_fresh(value)) && expr_assigns_fresh(value, name)
-        }
-        Stmt::Expr(e) => expr_assigns_fresh(e, name),
-        Stmt::Return { value: Some(v), .. } => expr_assigns_fresh(v, name),
-        Stmt::While { body, .. } => nested_assigns_fresh(&body.stmts, name, true),
-        _ => true,
-    })
-}
-
-/// The blocks inside `e` (`if` branches, `match` arms, blocks) assign `name` fresh values only.
-fn expr_assigns_fresh(e: &Expr, name: &str) -> bool {
-    let mut blocks = Vec::new();
-    expr_blocks(e, &mut blocks);
-    blocks.iter().all(|b| {
-        nested_assigns_fresh(&b.stmts, name, true) && b.tail.as_ref().is_none_or(|t| expr_assigns_fresh(t, name))
-    })
 }
 
 /// The `return` values of `stmts`, at any depth (not those of a lambda body).
@@ -1421,29 +1115,6 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
         | Expr::Bool { .. }
         | Expr::String { .. } => {}
     }
-}
-
-/// A fresh builtin value (see `fresh_kind`), without the user fns: those are owned by their type.
-fn owned_fresh(e: &Expr) -> bool {
-    matches!(fresh_kind_builtin(e), Some("free"))
-}
-
-fn fresh_kind_builtin(e: &Expr) -> Option<&'static str> {
-    match e {
-        Expr::String { .. } => Some("free"),
-        Expr::Call { func, .. } => match func.as_ref() {
-            Expr::Ident { name, .. } if returns_fresh(name) => Some("free"),
-            Expr::Ident { name, .. } if name == "enum_take" => taken_kind(e),
-            _ => None,
-        },
-        Expr::Binary { op: BinOp::Add, .. } if add_is_string_chain(e) => Some("free"),
-        _ => None,
-    }
-}
-
-/// `name` is bound by exactly one top-level statement, and that binding is the only one.
-fn binds_once(stmts: &[Stmt], name: &str) -> bool {
-    binds_count(stmts, name) == 1
 }
 
 /// A parameter the fn owns: declared or inferred `take`, or a by-value parameter whose mode
@@ -1660,116 +1331,85 @@ fn is_plain_string(t: &Option<Type>) -> bool {
     matches!(t, Some(Type::Named { name, args, .. }) if name == "String" && args.is_empty())
 }
 
-/// Builtins that return a fresh heap string nobody else owns.
-fn returns_fresh(name: &str) -> bool {
-    matches!(
-        name,
-        "int_to_str"
-            | "char_to_str"
-            | "str_slice"
-            | "strdup"
-            | "read_file"
-            | "str_concat"
-            // `Float.to_str` and `Bytes.to_str` build a new String too (SPEC «String», «Bytes»).
-            | "f64_bits_to_str"
-            | "bytes_to_str"
-            // `argv(i)` and `getenv(name)` copy the text into a new String (SPEC «String»).
-            | "argv"
-            | "getenv"
-            // So do the toolchain builtins: a scratch path, a process's output, a resolved path
-            // and the text of an IR module.
-            | "tmp_path"
-            | "exec_capture"
-            | "realpath"
-            | "ir_text"
-    )
-}
-
 /// How a fresh local is released: `free` (String), `list_free`, `bytes_free`,
 /// `dict_free`, or `enum_free` (the box of a variant with fields; `variants`
 /// maps every variant name to whether it has fields).
 ///
 /// The flag says the container owns its elements: it is only released when every
 /// value stored in it is a fresh owned value (see `is_fresh_value`).
-fn fresh_kind(init: &Expr, variants: &Variants) -> Option<(&'static str, bool)> {
+fn fresh_kind(init: &Expr, _variants: &Variants) -> Option<(&'static str, bool)> {
+    value_kind(init)
+}
+
+/// The release of the new value `init` hands over, by its type (SPEC «Memoria»), or `None` when
+/// it hands over none (a place, a handle, a borrow).
+pub(crate) fn value_kind(init: &Expr) -> Option<(&'static str, bool)> {
     match init {
-        Expr::String { .. } => Some(("free", false)),
-        Expr::Call { func, type_args, .. } => {
+        // A place hands over no new value: reading it borrows, and moving it out is the
+        // business of the local that owns it.
+        Expr::Ident { .. } | Expr::Field { .. } | Expr::Unary { .. } | Expr::If { .. } => None,
+        Expr::Call { func, .. } => {
             let Expr::Ident { name, .. } = func.as_ref() else {
                 return any_call_kind(init).map(|k| (k, false));
             };
-            if name == "enum_take" {
+            match name.as_str() {
                 // The payload `take_moved_payloads` moved out of a box the fn owns.
-                taken_kind(init).map(|k| (k, false))
-            } else if name == "enum_copy" {
-                // `x.clone()` of an enum: a new box, not the receiver's (SPEC «Memoria»).
-                Some(("enum_free", false))
-            } else if returns_fresh(name) || OWNED_FNS.with(|f| f.borrow().contains(name)) || is_passthru_fresh(init) {
-                Some(("free", false))
-            } else if variants.get(name.as_str()).is_some_and(|f| !f.is_empty()) {
-                Some(("enum_free", false))
-            } else if name == "bytes_new" {
-                Some(("bytes_free", false))
-            } else if name == "list_new" {
-                // A list local owns its block for any element type (SPEC «Memoria»): the
-                // lowering sets the element release (`sal_list_set_drop`) and this pass frees
-                // the block. The flag says whether every element is certainly owned, so the
-                // local is released behind a liveness flag (a `List[String]`, an enum list or
-                // a flat-struct list); a list of structs with glue or of another container
-                // keeps no flag, as before.
-                Some(("list_free", list_owns_elements(type_args)))
-            } else if matches!(name.as_str(), "dict_keys" | "dict_values") {
-                // A fresh list whose String elements are copies the list owns.
-                Some(("list_free", true))
-            } else if name == "dict_get" || name == "chan_recv" {
-                Some(("enum_free", false))
-            } else if name == "thread_spawn" {
-                // SPEC «Hilos»: dropping a thread nobody joined joins it and releases its result.
-                Some(("thread_free", false))
-            } else if name == "sem_new" {
-                Some(("sem_free", false))
-            } else if name == "chan_new" {
-                Some(("chan_free", false))
-            } else if name == "mutex_new" {
-                Some(("mutex_free", false))
-            } else if name == "thread_join" {
-                // The result of the thread is moved to the caller, who owns it.
-                joined_kind(init).map(|k| (k, false))
-            } else if name == "bytes_view" || name == "bytes_view_mem" {
-                Some(("bytes_free", false))
-            } else if name == "dict_new" {
-                // A dict local owns its block and its `String` keys for any value type;
-                // a container value is released with the element glue the lowering sets.
-                Some(("dict_free", dict_owns_values(type_args)))
-            } else if name == "list_clone" {
-                // `xs.clone()` is a fresh container that owns a copy of every element.
-                Some(("list_free", false))
-            } else if name == "dict_clone" {
-                Some(("dict_free", false))
-            } else if name == "bytes_clone" {
-                Some(("bytes_free", false))
-            } else {
-                user_call_kind(name, init).map(|k| (k, false))
+                "enum_take" => taken_kind(init).map(|k| (k, false)),
+                // The element moves out of the list: `elem_release` decides by the list.
+                "list_pop" => None,
+                // SPEC «Frontera de asas»: a cast of a handle somebody else owns.
+                _ if is_handle_op(name) || name == "select_str" => None,
+                _ => owned_value_kind(init, USER_FNS.with(|f| f.borrow().contains(name))),
             }
         }
-        Expr::Binary { op: BinOp::Add, .. } if add_is_string_chain(init) => Some(("free", false)),
-        // `try f()` on the `Option`/`Result` a user fn builds on every path: the IR releases the
-        // box's shell and the payload moves out to whoever binds it.
-        Expr::Try { expr: inner, .. } => try_payload_kind(init, inner),
-        Expr::TensorLit { .. } => Some(("tensor_free", false)),
         // `r = match t { V(s) => s, W => d"x" }` (after `take_moved_payloads`) or
         // `match o { Some(s) => s.clone(), _ => d"?" }`: every arm hands over a fresh value of
         // one release kind, which whoever binds the `match` owns.
         Expr::Match { scrutinee, arms, .. }
-            if !arms.is_empty() && !is_recv_call(scrutinee) && arms.iter().all(|a| fresh_kind(&a.body, variants).is_some()) =>
+            if !arms.is_empty() && !is_recv_call(scrutinee) && arms.iter().all(|a| value_kind(&a.body).is_some()) =>
         {
-            let mut kinds = arms.iter().map(|a| fresh_kind(&a.body, variants).map(|(k, _)| k));
+            let mut kinds = arms.iter().map(|a| value_kind(&a.body).map(|(k, _)| k));
             let first = kinds.next()??;
             kinds.all(|k| k == Some(first)).then_some((first, false))
         }
         Expr::Match { scrutinee, .. } => is_recv_call(scrutinee).then_some(("enum_free", false)),
-        _ => None,
+        _ => owned_value_kind(init, false),
     }
+}
+
+/// The release of the value expression `e` hands over, from its type (SPEC «Memoria»: a value
+/// of an owned type that is not a place is new, and whoever binds it owns it). A tensor is
+/// owned when it is a literal or a user fn's result: the host path of `src/llvm.rs` releases
+/// the buffers of the builtins itself. The flag says the container owns its elements.
+fn owned_value_kind(e: &Expr, user_call: bool) -> Option<(&'static str, bool)> {
+    let t = type_at(e)?;
+    let kind = match &t {
+        Type::Named { name, args, .. } => match name.as_str() {
+            "String" if args.is_empty() => "free",
+            "List" if args.len() == 1 => {
+                let owns = matches!(e, Expr::Call { func, type_args, .. }
+                    if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_new") && list_owns_elements(type_args))
+                    || matches!(e, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_keys" || name == "dict_values"));
+                return Some(("list_free", owns));
+            }
+            "Dict" if args.len() == 2 => {
+                let owns = matches!(e, Expr::Call { func, type_args, .. }
+                    if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_new") && dict_owns_values(type_args));
+                return Some(("dict_free", owns));
+            }
+            "Bytes" if args.is_empty() => "bytes_free",
+            "Thread" => "thread_free",
+            "Semaphore" => "sem_free",
+            "Channel" => "chan_free",
+            "Mutex" => "mutex_free",
+            _ if is_ownable_enum(name) => "enum_free",
+            _ => return None,
+        },
+        Type::Tensor { .. } if user_call || matches!(e, Expr::TensorLit { .. }) => "tensor_free",
+        _ => return None,
+    };
+    Some((kind, false))
 }
 
 /// A list whose elements are containers (`Dict[K, V]`, `Bytes`): the list owns each one and
@@ -1840,36 +1480,10 @@ pub(crate) fn is_desc_copy(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "desc_copy"))
 }
 
+/// A new `String` the destination owns (`value_kind`): a literal, a `+` chain, or a call that
+/// returns `String` by value and is not a handle cast.
 pub(crate) fn is_fresh_value(e: &Expr) -> bool {
-    match e {
-        Expr::String { .. } => true,
-        Expr::Call { func, .. } => {
-            matches!(func.as_ref(), Expr::Ident { name, .. } if returns_fresh(name))
-        }
-        Expr::Binary { op: BinOp::Add, .. } => add_is_string_chain(e),
-        _ => false,
-    }
-}
-
-/// A `+` chain is a string concatenation, so its result is a new `String` the binding owns,
-/// when infer typed its left operand `String` (SPEC «Expresiones»: the type decides, not the
-/// syntax), or, without types, when some operand is a literal or a fresh-string call.
-fn add_is_string_chain(e: &Expr) -> bool {
-    match e {
-        Expr::Binary { op: BinOp::Add, left, right, .. } => {
-            expr_is_string(left) || add_is_string_chain(left) || is_string_operand(right)
-        }
-        other => is_string_operand(other),
-    }
-}
-
-fn is_string_operand(e: &Expr) -> bool {
-    match e {
-        Expr::String { .. } => true,
-        Expr::Call { func, .. } => matches!(func.as_ref(), Expr::Ident { name, .. }
-            if returns_fresh(name)),
-        _ => false,
-    }
+    matches!(value_kind(e), Some(("free", _)))
 }
 
 /// What one fn does with its names. `variants` and `ro` are borrowed: the pass builds one
@@ -2644,10 +2258,6 @@ fn note_taken(name: &str, init: &Expr, f: &mut Facts) {
     if taken {
         f.taken.insert(name.to_string());
     }
-}
-
-fn is_control_expr(e: &Expr) -> bool {
-    matches!(e, Expr::If { .. } | Expr::Match { .. })
 }
 
 /// `e` is a struct by its inferred type.
@@ -4500,7 +4110,6 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
     Block { stmts, tail, span: b.span }
 }
 
-
 /// The release of what `enum_take(t, i)` moves out: by the payload's type.
 fn taken_kind(e: &Expr) -> Option<&'static str> {
     match type_at(e)? {
@@ -4551,7 +4160,8 @@ fn owned_enum_locals(f: &FnDef, variants: &Variants) -> HashMap<String, bool> {
             if variants.get(callee.as_str()).is_some_and(|v| !v.is_empty()) {
                 Some(false)
             } else {
-                let fresh = FRESH_ENUM_FNS.with(|s| s.borrow().contains(callee)) && USER_FNS.with(|u| u.borrow().contains(callee));
+                let fresh = USER_FNS.with(|u| u.borrow().contains(callee))
+                    && matches!(type_at(e), Some(Type::Named { name, .. }) if is_ownable_enum(&name));
                 fresh.then_some(true)
             }
         };
@@ -4955,4 +4565,8 @@ impl BinderScan<'_> {
 /// `dict_get(..)` / `chan_recv(..)`: a fresh `Option` box.
 fn is_recv_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_get" || name == "chan_recv"))
+}
+
+fn is_control_expr(e: &Expr) -> bool {
+    matches!(e, Expr::If { .. } | Expr::Match { .. })
 }
