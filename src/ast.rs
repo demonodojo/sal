@@ -14,6 +14,32 @@ pub struct Program {
     pub type_defs: Vec<TypeDef>,
 }
 
+/// Source module AST including its security declarations. The legacy Program
+/// remains the code-only IR interchange format until selfhost supports the
+/// security schema. Never serialize this wrapper as a legacy Program.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SourceModule {
+    pub program: Program,
+    pub requirements: Vec<ModuleRequirement>,
+    #[serde(default)]
+    pub import_allowances: Vec<ModuleImportAllowance>,
+}
+
+/// Kept outside legacy Program: ordinary AST compilation must not silently
+/// consume an import whose authority has not been checked.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModuleImportAllowance {
+    pub import_span: Span,
+    pub span: Span,
+    pub capabilities: Vec<ModuleRequirement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModuleRequirement {
+    pub descriptor: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum Item {
     Fn(FnDef),

@@ -45,7 +45,11 @@ fn host_name(host: &str) -> Result<String, String> {
         return Err("expected literal IP or ASCII DNS hostname".into());
     }
     // Disallow ambiguous numeric host spellings interpreted differently by resolvers.
-    if name.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    if name.split('.').all(|label| {
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label.strip_prefix("0x").is_some_and(|hex|
+                !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) {
         return Err("ambiguous numeric hostname".into());
     }
     Ok(name)
@@ -104,6 +108,35 @@ impl ScopedCapability {
     }
 
     pub fn capability(&self) -> Capability { self.capability }
+
+    /// Exact POSIX file path only; directory and unrestricted grants do not
+    /// identify a concrete runtime operand.
+    pub(crate) fn exact_file_path(&self) -> Option<String> {
+        match &self.scope {
+            Scope::File(parts) => Some(format!("/{}", parts.join("/"))),
+            _ => None,
+        }
+    }
+
+
+    /// No resolver, scope ID or IPv4-mapped alias at the native boundary.
+    pub(crate) fn literal_socket_address(&self) -> Option<std::net::SocketAddr> {
+        let Scope::Host(host, port) = &self.scope else { return None };
+        let ip = host.parse::<IpAddr>().ok()?;
+        if matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() || v6.is_unicast_link_local()) {
+            return None;
+        }
+        // An unspecified destination can be interpreted as a local address.
+        if ip.is_unspecified() || ip.is_multicast() { return None; }
+        Some(std::net::SocketAddr::new(ip, *port))
+    }
+
+    pub(crate) fn exact_environment_name(&self) -> Option<&str> {
+        match &self.scope {
+            Scope::Environment(name) => Some(name),
+            _ => None,
+        }
+    }
 
     /// Whether this request is covered by the grant. No cross-operation implication.
     pub fn is_subset_of(&self, grant: &Self) -> bool {
@@ -174,6 +207,8 @@ mod tests {
         assert!(!ScopedCapability::endpoint(NetConnect, "sub.example.com", 443).unwrap().is_subset_of(&grant));
         assert!(ScopedCapability::endpoint(NetConnect, "*.example.com", 443).is_err());
         assert!(ScopedCapability::endpoint(NetConnect, "127.1", 443).is_err());
+        assert!(ScopedCapability::endpoint(NetConnect, "0x7f000001", 443).is_err());
+        assert!(ScopedCapability::endpoint(NetConnect, "0x7f.0.0.1", 443).is_err());
     }
 
     #[test]

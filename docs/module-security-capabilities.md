@@ -140,3 +140,127 @@ Compile-pass: pure module with omitted requires; declared direct operations with
 A temporary migration diagnostic or explicit experimental flag may assist adoption, but the final default is mandatory rejection, not warnings. Never silently approve inferred permissions. The guarantee is restricted to verified safe SAL and mediated resources within the trusted compiler/runtime/OS boundary; no claim to prevent misuse of granted resources, denial of service, side channels, or arbitrary native memory corruption. Build-time code execution also needs separate sandboxing if supported.
 
 Optional future integration: export process-level aggregate capabilities for Soso or Linux isolation (Landlock/seccomp where suitable). Process-level policy complements but cannot replace module-level enforcement. Resource scope semantics, delegation and native isolation require design review before stabilization.
+
+
+## Continuation tracking (PR #26)
+
+The Rust bootstrap now has an experimental restricted compilation path, explicit owner policy and reviewed lock, transitive conservative effects, provenance-bound cache identities, and object metadata checks before linking. These are not validated security guarantees. The default compiler and selfhost do not yet enforce this mode.
+
+SCS13 resource mediation primitives now cover regular-file reading, exclusive creation, literal-IP TCP connect/listen and environment reads. Linux path opening rejects symbolic links and mount crossing without a fallback. SCS14 has initial explicit attenuation of resource authority. Generated code is not yet connected to these primitives; file deletion and existing-file mutation, DNS, hard-link and device boundaries, subprocess isolation, runtime provenance, and cross-platform enforcement remain open.
+
+All original acceptance checkboxes remain open. CI and end-to-end validation are deferred until the accumulated implementation is ready for stabilization.
+
+
+### Restricted backend and linker progress
+
+The experimental executable route now checks the fused IR against a small scalar allowlist, rejects reserved runtime/entry symbols, rejects nonempty project Rust build hooks before invoking external build tools, and links Linux x86-64 scalar executables with a compiler-owned entry stub rather than the ordinary project runtime, Cargo crates or libc. Unmediated resource operations remain denied for executable builds. Native execution tests exercise the real compiler and verify that a project-supplied runtime cannot be compiled on this route.
+
+This is not a complete native sandbox: compiler/toolchain and build-directory integrity are trusted, the LLVM/machine-code boundary still needs independent validation, and resource mediation, other targets, selfhost and mandatory enforcement remain open. No acceptance gate is closed until tests and review pass.
+
+### First restricted runtime operation: monotonic clock
+
+The Linux x86-64 experimental linker can now supply a fixed monotonic-clock operation. Only exact zero-argument `sal_now_ns` IR calls in functions whose original module has a validated `clock` declaration are admitted. The stub does not expose a generic syscall interface. The source verifier still checks import declarations and independent owner grants. Tests cover caller-authority noninheritance, invalid arguments at the IR boundary, stale policy and native execution. Filesystem, network, environment, standard I/O and other unmediated resources remain denied in restricted executable builds. Tests and independent backend review remain outstanding.
+
+
+### Scalar standard output
+
+Restricted code generation now uses a per-function authority map, derived from the validated lexical owner, instead of a clock-specific set. The exact one-argument `sal_print_i64` IR call is allowed with `stdio.write`; generic print dispatch, string output and arbitrary pointer/descriptor writes remain denied. The compiler-owned Linux x86-64 stub formats signed integers in a private bounded stack buffer and writes only to stdout (fd 1). Tests cover positive integer execution, module noninheritance and rejection of the string runtime. This is a partial implementation of stdio.write, not general I/O or a complete native sandbox. Validation is outstanding.
+
+
+### Scoped operation requests
+
+Source audits and transformed function checks now preserve literal paths for read_file, write_file, path_readable and realpath, and literal environment variable names for getenv. The conservative call graph propagates exact descriptors to a fixed point, without widening them to unrestricted capabilities. Dynamic arguments, unresolved references, malformed paths and interpolated arguments still require coarse authority until a runtime guard can mediate their actual values. The executable boundary continues to deny filesystem and environment operations even when the static checks pass. These are name-based conservative checks, not complete semantic resolution or runtime enforcement. Tests cover matching and nonmatching resources, recursive propagation and rejection before native code generation. Validation remains outstanding.
+
+
+### Literal filesystem metadata
+
+The experimental Linux x86-64 backend now admits a narrow form of `path_readable("/absolute/file")` with a validated `fs.metadata` declaration. The compiler derives the exact path from the lexical owner's verified requests, rewrites only an adjacent uniquely consumed IR string literal, and emits an argument-free reserved wrapper. The wrapper embeds pathname bytes and uses openat2 with no symlink, magic-link or mount crossing, followed by statx and faccessat2 on the same O_PATH descriptor. Only single-link regular files qualify. Unsupported kernels, special files, dynamic arguments, and other metadata operations fail closed; this is intentionally stricter than ordinary path_readable. Tests cover module ownership, literal reuse, scope mismatch and replacing a file with a symlink after compilation. File contents, writes, environment values and general pointer/string handling remain denied in restricted executables. Independent review and test execution are still required.
+
+
+### Bounded resource snapshots and literal output
+
+The Rust reference mediator now returns immutable byte snapshots (maximum 1 MiB) for file contents and Unix environment values. Indexed access checks bounds, UTF-8 conversion is fallible, and a missing environment value is distinct from an empty one. This representation has not yet been connected to the native SAL string ABI. File snapshots are copies, not atomic views of concurrently modified files; opening devices and hard-link races still require additional review.
+
+Restricted native executables now also support exact literal print_str/eprint_str calls with stdio.write, by rewriting uniquely consumed IR literals into zero-argument, owner-checked wrappers. The wrappers contain immutable UTF-8 bytes and a fixed stdout/stderr descriptor; dynamic strings and caller-provided pointers remain denied. Tests cover stream separation, empty and non-ASCII literals, ownership, changed payload rejection, snapshot bounds and immutability. Full file/environment content mediation and native string ownership remain open; validation is outstanding.
+
+
+### Snapshot handles and reference resource dispatch
+
+The Rust mediator pins a regular single-link inode with O_PATH before opening it for data. Reopening uses a pinned procfs descriptor directory (verified filesystem type) and checks device/inode identity again; there is no fallback to the original pathname. This avoids initial device open handlers, but assumes a trusted procfs/mount namespace and does not eliminate all concurrent hard-link or content modification races.
+
+A reference snapshot broker now uses lexical compiler provenance to authorize reads, then stores immutable snapshots under module-owned integer handles. Lookups, indexed reads, release and same-owner duplication are checked; stale handles are never reused, foreign handles fail, and global quotas default to 16 MiB and 1024 live handles (1 MiB per snapshot). The caller must be trusted dispatch, not a SAL-supplied owner or function name. Tests cover ownership across specialization, quota exhaustion, immutable file contents and missing grants. Native handle lowering, type separation from ordinary integers, per-owner quotas and runtime dispatch integration remain open; the executable gate still denies general file/environment content access. No CI acceptance gate is closed.
+
+
+### Per-module quotas and scalar ABI checks
+
+The reference snapshot table now accounts for live bytes and handles independently for each lexical module, in addition to global limits. Defaults are 4 MiB and 256 live handles per module, 16 MiB and 1024 globally, and 1 MiB per snapshot. Duplicates are charged at full logical size, zero-length values consume a handle, and releasing a handle returns its quota. The broker preflights handle capacity before resource acquisition. Raw word conversion is crate-private; the native SAL type system does not yet expose a distinct handle type.
+
+Restricted executable compilation rejects non-scalar function signatures (including references, strings and aggregates) and adds an independent textual LLVM direct-call check against lexical runtime authority before object generation. This check is intentionally limited to compiler-generated LLVM and is not a full parser or machine-code verifier. Native snapshot lowering and general file/environment access remain blocked. Tests cover per-module and global quota exhaustion, foreign release, unsupported signatures and unauthorized LLVM calls. CI and independent validation remain outstanding.
+
+
+### Automatic enforcement for opted-in projects
+
+The compiler now discovers sal.security.toml and sal.security.lock in canonical ancestors of both the configured project root and the source path. Either marker opts the project in: an orphan marker, invalid marker, missing counterpart or conflicting roots fails closed. Normal check/build/run through compile_file automatically uses the installed policy and reviewed lock; explicit policy arguments cannot override the installed pair. Raw source/AST compilation and bootstrap IR export are denied for opted-in projects; the CLI also denies unsupported emit, parity, selfhost, test and JSON AST routes. Legacy graph resolution refuses protected dependencies, and independently protected projects cannot be composed implicitly. Candidate restricted snapshots use the discovered project root, even before a reviewed lock exists.
+
+Tests cover discovery, missing markers, orphan locks, stale source, explicit override, raw AST/IR and legacy imports. This is opt-in enforcement, not mandatory enforcement for every SAL project. The project filesystem, compiler invocation and policy owner remain trusted; removing both markers, copying source into another unprotected project, or using a separate compiler is outside this mechanism. Concurrent mutation of security marker files is not fully addressed. CI validation and a secure composition model remain outstanding.
+
+
+### Semantic call resolution
+
+The actual Rust type checker now emits scoped call observations distinguishing direct builtins, user functions, native externs, constructors, callbacks and method calls. Restricted graph verification uses these observations to construct the transitive call graph, instead of guessing edges from a global name inventory. Unclassified builtins, unresolved user targets, native calls, callbacks and remaining method dispatch fail closed. Direct resource requests still use the conservative source/transformed scanner, so this is not yet a full replacement for name-based capability classification. The current restricted graph uses Linux inference; selfhost and other target parity are outstanding. Tests cover real inference, builtin name collisions and nested trace isolation. Native string/handle mediation is unchanged. No CI acceptance gate is closed.
+
+
+### Resolved resource requests after rebase
+
+The actual inference branch now attaches scoped builtin requests using its operands, and drops these requests when resolution selects a user function, constructor, callback or native extern instead. The restricted effect graph independently includes those requests, including calls synthesized during inference, and propagates them transitively. Literal environment names and filesystem paths remain scoped; dynamic or malformed operands retain unrestricted requirements. The conservative source scanner remains an additional gate, so name-collision false positives are not yet eliminated. Tests cover literal versus dynamic requests, transitive scope preservation, and callback classification without builtin authority. General callback dispatch, selfhost parity and native resource mediation remain open. No CI acceptance gate is closed.
+
+
+### Resolved methods and indirect calls
+
+The actual inference branches now record the selected function for statically resolved user methods (instance and static), distinguishing native externs. Builtin and generic method forwarding keeps the nested resolved call observation rather than adding an unresolved method wrapper. Dynamic protocol dispatch is explicitly identified and remains denied, as do unresolved callbacks and clone dispatch without a verified target. Semantically discovered transitive requests also undergo the native-isolation check, independently of declaration approval. Tests exercise instance and static resolution, forwarded trace preservation, method-to-caller capability propagation and rejection of unresolved callback effects. General indirect-call resolution and selfhost are not complete; validation remains outstanding.
+
+
+### Statically specialized callback provenance
+
+Callback specialization now records every contributing definition for a copied or forwarded body. A generated body receives module-level authority only when all contributors have known provenance in the same canonical module. Mixed-module and unknown contributors remain denied. Lifted lambdas retain the caller definition's provenance, independently of the copied callee. Restricted specialization checks the actual type-resolved user call at the original call site and rejects flow-ambiguous local lambda bindings and multiple callback parameters. Ordinary compilation retains its legacy specialization behavior. Tests cover contributor collection, same-module versus foreign/unknown contributors, and local binding rejection. Forwarded-body substitution is still conservative and requires further semantic review; general callback values and dynamic protocol dispatch are not enabled. Native file/environment handles, selfhost parity and CI validation remain outstanding.
+
+
+### Scalar environment read runtime
+
+The experimental restricted Linux x86-64 backend now implements env_len(name) and env_byte(name, index), returning scalar Int values. The name must be a verified exact literal in restricted native code. The byte index is zero-based; bytes are unsigned, length counts UTF-8 bytes rather than characters, and -1 reports missing values, invalid indexes or resource-limit failure. Empty values have length zero. The initial process environment is accessed by a compiler-owned wrapper that receives no string pointer from SAL; the wrapper matches the entire name followed by '=' and bounds the scan to 65536 entries and 1 MiB per value. The environment is not modified. The ordinary runtime has corresponding scalar builtins. The IR and LLVM gates check the wrapper against its defining function's authority, and tests cover exact scopes, foreign ownership, absent/empty values, non-ASCII bytes and invalid indexes. General getenv strings, resource handles, dynamic names in restricted executables, selfhost parity and file-content mediation remain open. No CI acceptance gate is closed; these commits intentionally carry [skip ci] pending combined validation.
+
+
+### Scalar file-content mediation
+
+The experimental restricted Linux x86-64 backend now admits file_len(path) and file_byte(path, index) under independently verified fs.read scopes. The path must be a validated absolute literal, the index is zero-based, and -1 reports missing files, denied access, invalid indices or an exceeded 1 MiB file-size limit. Each call observes the file anew; these operations are not immutable snapshots. A compiler-embedded, freestanding native mediator pins the inode via openat2 with no symlink, magic-link or mount crossing; checks regular-file type, link count and size; verifies procfs before reopening the pinned descriptor; compares inode and device identity; and uses pread for a single byte. It closes all descriptors on success and failure. This assumes a trusted mount namespace and does not eliminate concurrent hard-link/content modification races. The ordinary runtime has corresponding scalar operations, without restricted path mediation. The general String-returning read_file/getenv ABI, persistent native snapshot handles, dynamic paths, network mediation and selfhost remain open. Tests cover ownership, exact scopes, byte values, oversized files, hard links and symlink replacement. All commits in this block intentionally use [skip ci]; no CI acceptance gate is closed.
+
+
+### Exclusive file creation
+
+The experimental restricted Linux x86-64 backend now admits file_create(path, data) under an independently verified fs.write scope. The path and contents must both be compile-time literals; the path must be a validated absolute file path and the payload is limited to 1 MiB. The native wrapper is bound to the exact authorized path/payload pair and lexical function owner. It accepts no caller-supplied pointer or length. The embedded mediator creates with openat2, O_CREAT|O_EXCL and mode 0600, disallowing symlinks, magic links and mount crossing. It checks the inode and size, handles short writes and EINTR, and returns 0 on success or -1 on failure. Existing files are never truncated or replaced. A failed write may leave a partially written new file; this operation is not transactional, does not promise durable storage, and does not attempt unsafe pathname rollback. The ordinary runtime has corresponding exclusive creation; Soso returns failure until its semantics are verified. General write_file, mutable file handles, deletion, dynamic paths/payloads, network mediation and selfhost remain open. Tests cover read/write scope separation, exact payload authorization, nonreplacement of existing files and links, and private permissions. All commits in this block carry [skip ci]; no CI acceptance gate is closed.
+
+
+### Native TCP connectivity mediation
+
+The experimental restricted Linux x86-64 backend now admits tcp_probe(host, port), returning 0 for a successful TCP connection and -1 for failure. Both operands must be compile-time literals within an independently verified net.connect scope. The compiler canonicalizes the numeric IP, emits an immutable sockaddr (IPv4 or IPv6) and binds the generated wrapper to the lexical owner's exact endpoint. No DNS, dynamic destination, IPv4-mapped IPv6 alias, unspecified/multicast address or scoped IPv6 link-local destination is admitted. The freestanding mediator uses a nonblocking, close-on-exec socket, a bounded 1000 ms poll and SO_ERROR verification, and closes the socket on every outcome. No caller-supplied pointer or socket descriptor crosses the restricted ABI. The ordinary Linux runtime supports the same numeric-address operation without project policy mediation; unsupported targets return failure. Tests cover exact endpoint scopes, owner separation, alternate ports/IPs, and real loopback connectivity and closure. This is a connectivity check, not a general TCP client: persistent sockets, data transfer, listening, DNS, rate limits and selfhost parity remain outstanding. OS routing and network namespace are trusted. All commits in this block use [skip ci]; no CI acceptance gate is closed.
+
+
+### Persistent native TCP sessions
+
+The restricted Linux x86-64 backend now supports tcp_open(host, port), tcp_send_byte(host, port, handle, byte), tcp_recv_byte(host, port, handle), and tcp_close(host, port, handle). Every operation requires an independently approved literal net.connect endpoint. Generated wrappers encode the canonical module identity from provenance, numeric endpoint and operation; only the integer handle and optional byte cross the restricted ABI. Functions within the same lexical module may use its sessions when they also have the endpoint scope. A private native table rejects foreign modules, different endpoints, invalid and stale IDs, and never recycles IDs. It limits live sessions to 64 per process and eight per module, with 1 MiB sent and 1 MiB received per session. Socket descriptors and pointers are never exposed. Nonblocking I/O has a single bounded 1000 ms poll; send suppresses SIGPIPE. Open returns a positive ID, successful send/close return 0, receive returns a byte 0–255, -2 for EOF, and -1 for errors, timeout or quota exhaustion. The reference ABI uses integer IDs (not yet a distinct SAL type); an ID is not a transferable capability. The native table assumes single-threaded execution, which the restricted executable gate currently enforces. Ordinary runtime session operations explicitly return -1 until verified module dispatch is available there. Tests cover IR owner/operation checks, a SAL-to-loopback exchange, and an independent C mediator harness testing cross-module/endpoint denial, stale IDs and per-module quota. DNS, listening, bulk data transfer, rate limits, explicit delegation, selfhost and mandatory enforcement remain open. All changes intentionally carry [skip ci]; no CI acceptance gate is closed.
+
+
+### Inline parent-to-child import authorization
+
+The reviewed Rust parser accepts inline import grants, after the optional alias:
+
+```sal
+requires
+    fs.read("/data/")
+    net.connect("127.0.0.1", 8080)
+
+import "files.sal" allow fs.read("/data/")
+import "network.sal" as net allow net.connect("127.0.0.1", 8080)
+```
+
+Multiple descriptors use commas on the same line, with no braces or nested allow blocks. A bare import grants no capabilities in reviewed compilation. For every resolved import edge, require child.declared ⊆ edge.allow ⊆ parent.declared, in addition to independent owner policy, the application ceiling and local/transitive operation checks. All incoming edges must pass separately; aliases do not merge grants. The full source hash in the lock covers the exact allowance text. A wider project policy cannot override a narrower parent grant. The reviewed source AST preserves the clauses and their spans; legacy AST parsing rejects them. Source audit and transformed graph loading verify grants before constructing runtime authority. Formatting of these files is temporarily refused until the formatter can retain the syntax. Existing protected projects must add explicit allowances to imports of capable modules and regenerate/review their lock; ordinary legacy projects are unaffected. Tests cover sibling isolation, parent ceilings, default-empty grants, aliases and malformed lists. Selfhost parity, structured lock reporting of edge grants, and CI validation remain outstanding. The interrupted native TCP listener implementation is not yet complete. All changes in this block use [skip ci].

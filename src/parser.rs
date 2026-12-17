@@ -5,11 +5,34 @@ use crate::span::Span;
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
+    parse_tokens(tokens, 0)
+}
+
+/// Parse a complete source module while retaining capability descriptors and spans.
+pub fn parse_source_module(source: &str) -> Result<SourceModule, Diagnostic> {
+    let tokens = crate::lexer::lex(source)?;
+    let (requirements, end) = crate::security_requirements::parse_requirement_tokens(&tokens)?;
+    let declarations = requirements.scoped.iter().zip(requirements.entries.iter())
+        .map(|(cap, (_, span))| ModuleRequirement { descriptor: cap.to_string(), span: *span })
+        .collect();
+    let (program, import_allowances) = parse_tokens_mode(tokens, end, true)?;
+    Ok(SourceModule { program, requirements: declarations, import_allowances })
+}
+
+fn parse_tokens(tokens: Vec<Token>, start: usize) -> Result<Program, Diagnostic> {
+    parse_tokens_mode(tokens, start, false).map(|(program, _)| program)
+}
+
+fn parse_tokens_mode(tokens: Vec<Token>, start: usize, reviewed: bool)
+    -> Result<(Program, Vec<ModuleImportAllowance>), Diagnostic>
+{
     let mut p = Parser {
         tokens,
-        pos: 0,
+        pos: start,
         group: 0,
         deprecated: None,
+        reviewed,
+        import_allowances: Vec::new(),
     };
     let mut items = Vec::new();
     p.skip_layout();
@@ -17,11 +40,11 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
         items.push(p.parse_item()?);
         p.skip_layout();
     }
-    Ok(Program {
+    Ok((Program {
         schema_version: AST_SCHEMA_VERSION,
         items,
         type_defs: Vec::new(),
-    })
+    }, p.import_allowances))
 }
 
 struct Parser {
@@ -31,6 +54,8 @@ struct Parser {
     group: i32,
     /// The message of an `@deprecated("…")` read by `parse_attrs`, taken by the item it precedes.
     deprecated: Option<String>,
+    reviewed: bool,
+    import_allowances: Vec<ModuleImportAllowance>,
 }
 
 impl Parser {
@@ -186,6 +211,37 @@ impl Parser {
             } else {
                 None
             };
+            if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "allow") {
+                if !self.reviewed {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "import allow requires reviewed security compilation", self.peek().span));
+                }
+                let start = self.bump().span;
+                if start.line != sp.line {
+                    return Err(Diagnostic::new(ErrorCode::EParse, "allow must be on the import line", start));
+                }
+                let mut capabilities = Vec::new();
+                let mut seen = crate::security_scopes::ScopedSet::default();
+                loop {
+                    let first = self.peek().span;
+                    let (cap, end, _) = crate::security_requirements::parse_descriptor_tokens(&self.tokens, self.pos)?;
+                    if self.tokens[end - 1].span.line != sp.line {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "allow must fit on one import line", first));
+                    }
+                    if !seen.insert(cap.clone()) {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "duplicate import capability", first));
+                    }
+                    capabilities.push(ModuleRequirement { descriptor: cap.to_string(), span: first });
+                    self.pos = end;
+                    if !self.at(TokenKind::Comma) { break; }
+                    self.bump();
+                }
+                let span = Span::merge(start, self.tokens[self.pos - 1].span);
+                self.import_allowances.push(ModuleImportAllowance { import_span: sp, span, capabilities });
+            }
+            if self.reviewed && !matches!(&self.peek().kind, TokenKind::Newline | TokenKind::Eof) {
+                return Err(Diagnostic::new(ErrorCode::EParse, "expected end of import line", self.peek().span));
+            }
             Ok(Item::Import(Import {
                 path,
                 alias,
@@ -2460,5 +2516,51 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (FatArrow, FatArrow)
         | (DotDot, DotDot) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod security_module_tests {
+    #[test]
+    fn preserves_requirements_in_source_ast_and_json() {
+        let source = "requires\n    fs.read\n    net.connect(\"example.com\", 443)\nfn main() -> Int\n    0\n";
+        let m = super::parse_source_module(source).unwrap();
+        assert_eq!(m.requirements.len(), 2);
+        assert_eq!(m.requirements[0].descriptor, "fs.read");
+        assert_eq!(m.requirements[0].span.line, 2);
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<crate::ast::SourceModule>(&json).unwrap(), m);
+        assert!(super::parse(source).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod import_allow_tests {
+    use super::*;
+    #[test]
+    fn inline_allow_retains_alias_and_scoped_descriptors() {
+        let source = "requires\n    fs.read\n    net.connect\nimport \"leaf.sal\" as leaf allow fs.read(\"/data/\"), net.connect(\"127.0.0.1\", 8080)\n";
+        let reviewed = parse_source_module(source).unwrap();
+        let Item::Import(imp) = &reviewed.program.items[0] else { panic!("import expected") };
+        assert_eq!(imp.alias.as_deref(), Some("leaf"));
+        let caps = crate::security_requirements::import_grant(&reviewed, imp).unwrap();
+        assert_eq!(caps.iter().count(), 2);
+        let (_, masked) = crate::security_requirements::audit_source(source).unwrap();
+        assert_eq!(masked.len(), source.len());
+        assert!(parse(&masked).is_ok());
+        assert!(parse("import \"leaf.sal\" allow fs.read\n").is_err());
+    }
+    #[test]
+    fn malformed_inline_allow_is_rejected() {
+        for source in [
+            "import \"leaf.sal\" allow\n",
+            "import \"leaf.sal\" allow fs.read,\n",
+            "import \"leaf.sal\" allow fs.read, fs.read\n",
+            "import \"leaf.sal\" allow fs.unknown\n",
+            "import \"leaf.sal\"\n    allow fs.read\n",
+        ] {
+            assert!(parse_source_module(source).is_err(), "{source}");
+        }
     }
 }

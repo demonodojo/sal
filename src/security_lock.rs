@@ -108,3 +108,62 @@ mod tests {
         assert!(SecurityLock::from_snapshot(&graph, &BTreeMap::new(), "").is_err());
     }
 }
+
+/// Bind the validated graph, compiler identity and provenance to a distinct
+/// cache namespace. A legacy cache key must never be accepted here.
+pub fn compilation_identity(lock: &SecurityLock, provenance: &str) -> Result<String, String> {
+    let encoded = serde_json::to_vec(&(env!("SAL_COMPILER_ID"), lock, provenance))
+        .map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(encoded)))
+}
+
+/// Integrity record for objects produced within a trusted build directory.
+/// This is not a signature and does not defend against an attacker who can
+/// rewrite both the object and its metadata or race the linker.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectSecurityMeta {
+    version: u32,
+    compilation: String,
+    cache_key: String,
+    sha256: String,
+}
+impl ObjectSecurityMeta {
+    pub fn capture(path: &std::path::Path, compilation: &str, cache_key: &str) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self { version: 1, compilation: compilation.into(), cache_key: cache_key.into(),
+            sha256: hex::encode(Sha256::digest(bytes)) })
+    }
+    fn sidecar(path: &std::path::Path) -> std::path::PathBuf {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".security.json");
+        name.into()
+    }
+    pub fn store(&self, path: &std::path::Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        crate::incremental::write_atomic(&Self::sidecar(path), &bytes).map_err(|e| e.to_string())
+    }
+    pub fn verify(path: &std::path::Path, compilation: &str, cache_key: &str) -> Result<(), String> {
+        let bytes = std::fs::read(Self::sidecar(path)).map_err(|e| format!("missing security metadata for {}: {e}", path.display()))?;
+        let expected: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let actual = Self::capture(path, compilation, cache_key)?;
+        if expected != actual { return Err(format!("security metadata mismatch: {}", path.display())); }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+    #[test]
+    fn rejects_missing_stale_and_modified_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("module.o");
+        std::fs::write(&path, b"object").unwrap();
+        assert!(ObjectSecurityMeta::verify(&path, "policy1", "key").is_err());
+        ObjectSecurityMeta::capture(&path, "policy1", "key").unwrap().store(&path).unwrap();
+        assert!(ObjectSecurityMeta::verify(&path, "policy1", "key").is_ok());
+        assert!(ObjectSecurityMeta::verify(&path, "policy2", "key").is_err());
+        std::fs::write(&path, b"changed").unwrap();
+        assert!(ObjectSecurityMeta::verify(&path, "policy1", "key").is_err());
+    }
+}

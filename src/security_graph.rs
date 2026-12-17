@@ -199,3 +199,24 @@ mod scoped_tests {
         assert!(verify_scoped_grants(&graph, &set("/data/"), &grants).unwrap_err()[0].contains("leaf"));
     }
 }
+
+
+/// Check one canonical resolved import edge. Every edge must independently
+/// authorize the child's entire declared transitive requirements.
+pub(crate) fn verify_import_allowance(parent: &str, child: &str,
+    parent_declared: &crate::security_scopes::ScopedSet,
+    child_declared: &crate::security_scopes::ScopedSet,
+    allowance: &crate::security_scopes::ScopedSet) -> Result<(), String>
+{
+    let outside = allowance.missing_from(parent_declared);
+    if !outside.is_empty() {
+        return Err(format!("{parent} imports {child}: allow exceeds parent requires: {}",
+            outside.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")));
+    }
+    let missing = child_declared.missing_from(allowance);
+    if !missing.is_empty() {
+        return Err(format!("{parent} imports {child}: import allow denies {}",
+            missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(())
+}

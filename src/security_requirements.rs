@@ -30,7 +30,7 @@ pub fn parse_requirements(source: &str) -> Result<(Requirements, usize), Diagnos
     parse_requirement_tokens(&tokens)
 }
 
-fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requirements, usize), Diagnostic> {
+pub(crate) fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requirements, usize), Diagnostic> {
     let mut i = 0;
     let mut result = Requirements::default();
     let mut seen = CapabilitySet::empty();
@@ -65,58 +65,11 @@ fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requireme
             return Ok((result, i + 1));
         }
         let start = i;
-        let Some(TokenKind::Ident(first)) = tokens.get(i).map(|t| &t.kind) else {
-            return Err(error(i, "expected capability name"));
-        };
-        let mut name = first.clone();
-        i += 1;
-        while matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Dot)) {
-            i += 1;
-            let Some(TokenKind::Ident(part)) = tokens.get(i).map(|t| &t.kind) else {
-                return Err(error(i, "expected capability name component"));
-            };
-            name.push('.');
-            name.push_str(part);
-            i += 1;
-        }
-        let cap = name.parse::<Capability>().map_err(|e| {
-            Diagnostic::new(ErrorCode::EParse, e.to_string(), tokens[start].span)
-        })?;
-        let restricted = matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen));
-        let scope = if restricted {
-            i += 1;
-            let Some(TokenKind::String(value)) = tokens.get(i).map(|t| &t.kind) else {
-                return Err(error(i, "expected literal resource string"));
-            };
-            i += 1;
-            let parsed = match cap {
-                Capability::NetConnect | Capability::NetListen => {
-                    if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Comma)) {
-                        return Err(error(i, "expected endpoint port"));
-                    }
-                    i += 1;
-                    let Some(TokenKind::Int(port)) = tokens.get(i).map(|t| &t.kind) else {
-                        return Err(error(i, "expected literal port"));
-                    };
-                    let port = u16::try_from(*port).map_err(|_| error(i, "port out of range"))?;
-                    i += 1;
-                    ScopedCapability::endpoint(cap, value, port)
-                }
-                Capability::EnvRead | Capability::EnvWrite => ScopedCapability::environment(cap, value),
-                _ => ScopedCapability::path(cap, value),
-            }.map_err(|message| error(start, &message))?;
-            if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RParen)) {
-                return Err(error(i, "expected closing parenthesis"));
-            }
-            i += 1;
-            result.has_restricted = true;
-            parsed
-        } else {
-            if !seen.insert(cap) {
-                return Err(error(start, "duplicate capability"));
-            }
-            ScopedCapability::unrestricted(cap)
-        };
+        let (scope, next, restricted) = parse_descriptor_tokens(tokens, i)?;
+        i = next;
+        let cap = scope.capability();
+        if restricted { result.has_restricted = true; }
+        else if !seen.insert(cap) { return Err(error(start, "duplicate capability")); }
         if !result.scoped.insert(scope) {
             return Err(error(start, "duplicate scoped capability"));
         }
@@ -125,6 +78,66 @@ fn parse_requirement_tokens(tokens: &[crate::lexer::Token]) -> Result<(Requireme
         }
         result.entries.push((cap, tokens[start].span));
     }
+}
+
+/// Parse a single capability descriptor using the same token grammar in
+/// requires and import allow clauses. Returns its end without consuming a
+/// list separator.
+pub(crate) fn parse_descriptor_tokens(tokens: &[crate::lexer::Token], mut i: usize)
+    -> Result<(ScopedCapability, usize, bool), Diagnostic>
+{
+    let error = |i: usize, msg: &str| Diagnostic::new(ErrorCode::EParse, msg,
+        tokens[i.min(tokens.len() - 1)].span);
+    let start = i;
+    let Some(TokenKind::Ident(first)) = tokens.get(i).map(|t| &t.kind) else {
+        return Err(error(i, "expected capability name"));
+    };
+    let mut name = first.clone();
+    i += 1;
+    while matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Dot)) {
+        i += 1;
+        let Some(TokenKind::Ident(part)) = tokens.get(i).map(|t| &t.kind) else {
+            return Err(error(i, "expected capability name component"));
+        };
+        name.push('.');
+        name.push_str(part);
+        i += 1;
+    }
+    let cap = name.parse::<Capability>().map_err(|e| {
+        Diagnostic::new(ErrorCode::EParse, e.to_string(), tokens[start].span)
+    })?;
+    let restricted = matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen));
+    let scope = if restricted {
+        i += 1;
+        let Some(TokenKind::String(value)) = tokens.get(i).map(|t| &t.kind) else {
+            return Err(error(i, "expected literal resource string"));
+        };
+        i += 1;
+        let parsed = match cap {
+            Capability::NetConnect | Capability::NetListen => {
+                if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Comma)) {
+                    return Err(error(i, "expected endpoint port"));
+                }
+                i += 1;
+                let Some(TokenKind::Int(port)) = tokens.get(i).map(|t| &t.kind) else {
+                    return Err(error(i, "expected literal port"));
+                };
+                let port = u16::try_from(*port).map_err(|_| error(i, "port out of range"))?;
+                i += 1;
+                ScopedCapability::endpoint(cap, value, port)
+            }
+            Capability::EnvRead | Capability::EnvWrite => ScopedCapability::environment(cap, value),
+            _ => ScopedCapability::path(cap, value),
+        }.map_err(|message| error(start, &message))?;
+        if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RParen)) {
+            return Err(error(i, "expected closing parenthesis"));
+        }
+        i += 1;
+        parsed
+    } else {
+        ScopedCapability::unrestricted(cap)
+    };
+    Ok((scope, i, restricted))
 }
 
 #[cfg(test)]
@@ -166,17 +179,22 @@ mod tests {
 pub(crate) fn audit_source(source: &str) -> Result<(Requirements, String), Diagnostic> {
     let tokens = lex(source)?;
     let (requirements, end) = parse_requirement_tokens(&tokens)?;
-    if requirements.entries.is_empty() {
-        return Ok((requirements, source.to_owned()));
-    }
-    let start = tokens.iter().find(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "requires"))
-        .expect("parsed declaration").span.start as usize;
-    let stop = tokens[end].span.start as usize;
     let mut bytes = source.as_bytes().to_vec();
-    for byte in &mut bytes[start..stop] {
-        if *byte != b'\n' && *byte != b'\r' {
-            *byte = b' ';
+    let mut blank = |start: usize, stop: usize| {
+        for byte in &mut bytes[start..stop] {
+            if *byte != b'\n' && *byte != b'\r' { *byte = b' '; }
         }
+    };
+    if !requirements.entries.is_empty() {
+        let start = tokens.iter().find(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "requires"))
+            .expect("parsed declaration").span.start as usize;
+        blank(start, tokens[end].span.start as usize);
+    }
+    // Parse in reviewed mode before stripping security syntax. The original
+    // reviewed AST remains available to the edge checker.
+    let reviewed = crate::parser::parse_source_module(source)?;
+    for allowance in reviewed.import_allowances {
+        blank(allowance.span.start as usize, allowance.span.end as usize);
     }
     Ok((requirements, String::from_utf8(bytes).expect("blanked UTF-8 bytes")))
 }
@@ -195,4 +213,43 @@ pub fn parse_policy_scope(text: &str) -> Result<ScopedCapability, String> {
     }
     let cap = requirements.scoped.iter().next().cloned().ok_or_else(|| "missing descriptor".to_owned())?;
     Ok(cap)
+}
+
+/// Parse the declaration separately but preserve its exact source prefix for
+/// tools that cannot yet represent it in their AST (including selfhost).
+pub fn split_for_formatting(source: &str) -> Result<Option<(&str, &str)>, Diagnostic> {
+    let tokens = lex(source)?;
+    // The legacy formatter cannot represent inline import grants. Refuse to
+    // rewrite these files until it can preserve the reviewed source syntax.
+    if tokens.iter().any(|t| matches!(&t.kind, TokenKind::Import)) {
+        if let Ok(reviewed) = crate::parser::parse_source_module(source) {
+            if let Some(clause) = reviewed.import_allowances.first() {
+                return Err(Diagnostic::new(ErrorCode::EParse,
+                    "formatting import allow clauses is not supported yet", clause.span));
+            }
+        }
+    }
+    let (requirements, end) = parse_requirement_tokens(&tokens)?;
+    if requirements.entries.is_empty() { return Ok(None); }
+    let stop = tokens[end].span.start as usize;
+    Ok(Some(source.split_at(stop)))
+}
+
+
+/// Return the exact explicit grant associated with this source import.
+/// Omission is deny-all, not the parent's entire requirements set.
+pub(crate) fn import_grant(module: &crate::ast::SourceModule, import: &crate::ast::Import)
+    -> Result<ScopedSet, Diagnostic>
+{
+    let mut grant = ScopedSet::default();
+    for clause in module.import_allowances.iter().filter(|a| a.import_span == import.span) {
+        for entry in &clause.capabilities {
+            let cap = parse_policy_scope(&entry.descriptor)
+                .map_err(|message| Diagnostic::new(ErrorCode::EParse, message, entry.span))?;
+            if !grant.insert(cap) {
+                return Err(Diagnostic::new(ErrorCode::EParse, "duplicate import capability", entry.span));
+            }
+        }
+    }
+    Ok(grant)
 }

@@ -38,23 +38,28 @@ fn visit(path: &Path, project_root: &Path, modules: &mut BTreeMap<String, Scoped
     let source = std::fs::read_to_string(&path).map_err(|e| fail(format!("{key}: {e}")))?;
     use sha2::{Digest, Sha256};
     hashes.insert(key.clone(), hex::encode(Sha256::digest(source.as_bytes())));
-    let (requirements, body) = crate::security_requirements::audit_source(&source)
+    let (requirements, _) = crate::security_requirements::audit_source(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
-    let program = crate::parser::parse(&body)
+    let program = crate::parser::parse_source_module(&source)
         .map_err(|mut d| { d.message = format!("{key}: {}", d.message); vec![d] })?;
-    let used = crate::security_scan::source_capabilities(&program);
-    let missing = used.difference(requirements.capabilities());
-    if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
-        let names = missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ");
+    let used = crate::security_scan::source_requests(&program.program);
+    let missing = used.missing_from(&requirements.scoped);
+    if !missing.is_empty() {
+        let names = missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
         return Err(fail(format!("{key}: sensitive source operations without declaration: {names}")));
     }
     let mut imports = Vec::new();
-    for item in &program.items {
+    for item in &program.program.items {
         if let Item::Import(imp) = item {
             let resolved = crate::modules::resolve_import_path_with_manifest(&imp.path, &path, project_root)
                 .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType,
                     format!("{key}: import not found: {}", imp.path), imp.span)])?;
-            imports.push(visit(&resolved, project_root, modules, hashes, visiting)?);
+            let child = visit(&resolved, project_root, modules, hashes, visiting)?;
+            let allowance = crate::security_requirements::import_grant(&program, imp).map_err(|d| vec![d])?;
+            crate::security_graph::verify_import_allowance(&key, &child,
+                &requirements.scoped, &modules[&child].declared, &allowance)
+                .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, imp.span)])?;
+            imports.push(child);
         }
     }
     visiting.remove(&path);
@@ -71,10 +76,10 @@ mod tests {
         let p = dir.path();
         std::fs::write(p.join("leaf.sal"), "requires\n    net.connect\nfn leaf() -> Int\n    0\n").unwrap();
         std::fs::write(p.join("middle.sal"), "import \"leaf.sal\"\nfn middle() -> Int\n    0\n").unwrap();
-        std::fs::write(p.join("main.sal"), "requires\n    net.connect\nimport \"middle.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    net.connect\nimport \"middle.sal\" allow net.connect\nfn main() -> Int\n    0\n").unwrap();
         let errors = audit_imports(&p.join("main.sal"), p).unwrap_err();
         assert!(errors.iter().any(|d| d.message.contains("middle.sal") && d.message.contains("net.connect")));
-        std::fs::write(p.join("middle.sal"), "requires\n    net.connect\nimport \"leaf.sal\"\nfn middle() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("middle.sal"), "requires\n    net.connect\nimport \"leaf.sal\" allow net.connect\nfn middle() -> Int\n    0\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_ok());
     }
     #[test]
@@ -82,7 +87,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         std::fs::write(p.join("leaf.sal"), "fn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
-        std::fs::write(p.join("main.sal"), "requires\n    fs.read\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read\nimport \"leaf.sal\" allow fs.read\nfn main() -> Int\n    0\n").unwrap();
         let errors = audit_imports(&p.join("main.sal"), p).unwrap_err();
         assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("fs.read")));
         std::fs::write(p.join("leaf.sal"), "requires\n    fs.read\nfn leaf() -> String ! io, alloc\n    read_file(\"test\")\n").unwrap();
@@ -93,16 +98,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         std::fs::write(p.join("leaf.sal"), "requires\n    fs.read(\"/data/private/\")\nfn leaf() -> Int\n    0\n").unwrap();
-        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/images/\")\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/images/\")\nimport \"leaf.sal\" allow fs.read(\"/data/images/\")\nfn main() -> Int\n    0\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_err());
-        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nimport \"leaf.sal\" allow fs.read(\"/data/\")\nfn main() -> Int\n    0\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_ok());
     }
     #[test]
-    fn scoped_grant_does_not_authorize_unresolved_operation() {
+    fn scoped_grant_covers_only_matching_literal_operation() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
+        assert!(audit_imports(&p.join("main.sal"), p).is_ok());
+        std::fs::write(p.join("main.sal"), "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/outside/a\")\n").unwrap();
         assert!(audit_imports(&p.join("main.sal"), p).is_err());
     }
     #[test]

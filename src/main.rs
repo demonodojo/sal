@@ -25,6 +25,12 @@ struct Cli {
     /// Build and link with ASan + UBSan (leaks, double free, use-after-free).
     #[arg(long, global = true)]
     sanitize: bool,
+    /// Owner-controlled policy for experimental restricted compilation.
+    #[arg(long, global = true, requires = "security_lock")]
+    security_policy: Option<PathBuf>,
+    /// Reviewed security lock; required together with --security-policy.
+    #[arg(long, global = true, requires = "security_policy")]
+    security_lock: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -139,6 +145,18 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum CapabilityCommands {
+    /// Generate a candidate lock from the restricted compiler graph.
+    SnapshotRestricted {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Audit the actual transformed compiler graph without emitting code.
+    AuditTransformed {
+        file: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Audit declarations, known source operations and owner grants.
     Audit {
         file: PathBuf,
@@ -180,10 +198,79 @@ fn main() {
     }
     let toolchain = Toolchain::new(cli.target.unwrap_or_else(Target::host));
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // These commands can export unchecked AST/IR or invoke a different
+    // compiler. Until they carry reviewed provenance, deny them in opted-in
+    // projects rather than silently falling back to legacy compilation.
+    let unreviewed_source = match &cli.command {
+        Commands::Emit { file, .. } | Commands::Parity { file, .. } => Some(file.as_path()),
+        Commands::Compile { ast, .. } => Some(ast.as_path()),
+        Commands::Test { dir, .. } => Some(dir.as_path()),
+        Commands::Selfhost { .. } => Some(root.as_path()),
+        _ => None,
+    };
+    if let Some(source) = unreviewed_source {
+        match sal_compiler::security_policy::discover_project(&root, Some(source)) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                eprintln!("security project requires reviewed source compilation; this command is not yet supported");
+                std::process::exit(1);
+            }
+            Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+        }
+    }
+    let security = match (&cli.security_policy, &cli.security_lock) {
+        (Some(policy), Some(lock)) => {
+            if !matches!(&cli.command, Commands::Check { .. } | Commands::Build { .. } | Commands::Run { .. }) {
+                eprintln!("restricted compilation supports check, build and run only");
+                std::process::exit(1);
+            }
+            let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or_else(|e| {
+                eprintln!("{}: {e}", p.display()); std::process::exit(1);
+            });
+            let policy = read(policy);
+            let lock = sal_compiler::security_lock::SecurityLock::parse(&read(lock)).unwrap_or_else(|e| {
+                eprintln!("{e}"); std::process::exit(1);
+            });
+            eprintln!("experimental restricted compilation; not a runtime sandbox");
+            Some((policy, lock))
+        }
+        (None, None) => None,
+        _ => { eprintln!("both security policy and reviewed lock are required"); std::process::exit(1); }
+    };
     match cli.command {
         Commands::Capabilities { command } => {
+            if let CapabilityCommands::SnapshotRestricted { file, policy } = &command {
+                let source = std::fs::read_to_string(policy).unwrap_or_else(|e| {
+                    eprintln!("{}: {e}", policy.display());
+                    std::process::exit(1);
+                });
+                let review_root = match sal_compiler::security_policy::discover_project(&root, Some(file)) {
+                    Ok(Some(project)) => project,
+                    Ok(None) => root.clone(),
+                    Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+                };
+                match sal_compiler::modules::restricted_graph_snapshot(file, &review_root, &source) {
+                    Ok(lock) => println!("{}", serde_json::to_string_pretty(&lock).expect("json")),
+                    Err(diags) => { print_diags(&diags, "human"); std::process::exit(1); }
+                }
+                return;
+            }
+            if let CapabilityCommands::AuditTransformed { file, policy } = &command {
+                eprintln!("experimental transformed graph audit; not a compiler security guarantee");
+                let source = std::fs::read_to_string(policy).unwrap_or_else(|e| {
+                    eprintln!("{}: {e}", policy.display());
+                    std::process::exit(1);
+                });
+                if let Err(diags) = sal_compiler::modules::audit_transformed_graph(file, &root, &source) {
+                    print_diags(&diags, "human");
+                    std::process::exit(1);
+                }
+                println!("experimental transformed graph audit passed");
+                return;
+            }
             eprintln!("experimental source audit only; not a compiler security guarantee");
             let (file, policy, json, snapshot, lock) = match command {
+                CapabilityCommands::AuditTransformed { .. } | CapabilityCommands::SnapshotRestricted { .. } => unreachable!("handled above"),
                 CapabilityCommands::Audit { file, policy } => (file, Some(policy), false, false, None),
                 CapabilityCommands::List { file, json } => (file, None, json, false, None),
                 CapabilityCommands::Snapshot { file, policy } => (file, Some(policy), false, true, None),
@@ -240,7 +327,7 @@ fn main() {
             device,
             error_format,
         } => {
-            if let Err(diags) = compile_file(&file, &configured_opts(&root, false, false, &device, true, &toolchain, None)).map(|_| ()) {
+            if let Err(diags) = compile_with_security(&file, &configured_opts(&root, false, false, &device, true, &toolchain, None), security.as_ref()).map(|_| ()) {
                 print_diags(&diags, &error_format);
                 std::process::exit(1);
             }
@@ -252,7 +339,7 @@ fn main() {
             device,
             instrument_out: _,
             error_format,
-        } => match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone()) {
+        } => match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone(), security.as_ref()) {
             Ok(path) => println!("{}", path.display()),
             Err(diags) => {
                 print_diags(&diags, &error_format);
@@ -272,7 +359,7 @@ fn main() {
                 eprintln!("sal run: el destino no se puede ejecutar en este sistema; usa sal build");
                 std::process::exit(1);
             }
-            let bin = match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone()) {
+            let bin = match build_configured(&file, &root, release, instrument, &device, &toolchain, cli.output.clone(), security.as_ref()) {
                 Ok(p) => p,
                 Err(diags) => {
                     print_diags(&diags, &error_format);
@@ -302,8 +389,23 @@ fn main() {
         }
         Commands::Fmt { file } => {
             let src = std::fs::read_to_string(&file).expect("read");
-            let prog = parse(&src).expect("parse");
-            print!("{}", sal_compiler::fmt::format_program_with_comments(&prog, &src));
+            match sal_compiler::security_requirements::split_for_formatting(&src) {
+                Ok(Some((header, body))) => {
+                    let prog = parse(body).unwrap_or_else(|d| {
+                        print_diags(&[d], "human");
+                        std::process::exit(1);
+                    });
+                    print!("{header}{}", sal_compiler::fmt::format_program_with_comments(&prog, body));
+                }
+                Ok(None) => {
+                    let prog = parse(&src).expect("parse");
+                    print!("{}", sal_compiler::fmt::format_program_with_comments(&prog, &src));
+                }
+                Err(d) => {
+                    print_diags(&[d], "human");
+                    std::process::exit(1);
+                }
+            }
         }
         Commands::Emit { kind, file } => {
             if kind == "ir" {
@@ -712,8 +814,19 @@ fn configured_opts(root: &PathBuf, release: bool, instrument: bool, device: &str
 }
 
 fn build_configured(file: &PathBuf, root: &PathBuf, release: bool, instrument: bool,
-    device: &str, toolchain: &Toolchain, output: Option<PathBuf>) -> Result<PathBuf, Vec<Diagnostic>> {
-    compile_file(file, &configured_opts(root, release, instrument, device, false, toolchain, output))?
+    device: &str, toolchain: &Toolchain, output: Option<PathBuf>,
+    security: Option<&(String, sal_compiler::security_lock::SecurityLock)>) -> Result<PathBuf, Vec<Diagnostic>> {
+    compile_with_security(file, &configured_opts(root, release, instrument, device, false, toolchain, output), security)?
         .binary.ok_or_else(|| vec![Diagnostic::new(sal_compiler::diag::ErrorCode::EInternal,
             "no binary produced", Default::default())])
+}
+
+fn compile_with_security(file: &std::path::Path, opts: &CompileOptions,
+    security: Option<&(String, sal_compiler::security_lock::SecurityLock)>)
+    -> Result<sal_compiler::compile::CompileArtifacts, Vec<Diagnostic>>
+{
+    match security {
+        Some((policy, lock)) => sal_compiler::compile::compile_restricted_file(file, opts, policy, lock),
+        None => compile_file(file, opts),
+    }
 }

@@ -46,7 +46,23 @@ pub struct CompileArtifacts {
     pub cache_hit: bool,
 }
 
+fn security_error(message: String) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(ErrorCode::EEffect, message, Default::default())]
+}
+
+fn discover_security(root: &Path, source: Option<&Path>) -> Result<Option<PathBuf>, Vec<Diagnostic>> {
+    crate::security_policy::discover_project(root, source).map_err(security_error)
+}
+
+fn reject_unreviewed_input(root: &Path, source: Option<&Path>) -> Result<(), Vec<Diagnostic>> {
+    if discover_security(root, source)?.is_some() {
+        return Err(security_error("security project requires reviewed source compilation; raw AST/IR route disabled".into()));
+    }
+    Ok(())
+}
+
 pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    reject_unreviewed_input(&opts.project_root, None)?;
     let source = crate::reflect::with_reflect(source).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&source)).map_err(|d| vec![d])?;
     crate::interp::expand_interpolation(&mut program);
@@ -60,6 +76,12 @@ pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArti
 }
 
 pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    if let Some(root) = discover_security(&opts.project_root, Some(path))? {
+        let security = crate::security_policy::load_project(&root).map_err(security_error)?;
+        let mut effective = opts.clone();
+        effective.project_root = root;
+        return compile_restricted_file(path, &effective, &security.policy, &security.lock);
+    }
     let source = fs::read_to_string(path).map_err(|e| {
         vec![Diagnostic::new(
             ErrorCode::EInternal,
@@ -79,6 +101,7 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
 }
 
 pub fn compile_program(program: &Program, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    reject_unreviewed_input(&opts.project_root, None)?;
     compile_program_at(program, opts, None)
 }
 
@@ -153,6 +176,7 @@ fn compile_program_at(
         true,
         &[],
         &crate::symbols::program_symbols(&[program]),
+        None,
     )?;
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
@@ -176,6 +200,60 @@ fn compile_file_with_imports(
     opts: &CompileOptions,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let mut graph = resolve_module_graph(path, &opts.project_root)?;
+    compile_resolved_graph(program, &mut graph, opts, None)
+}
+
+/// Experimental restricted compilation. The policy must be supplied by the
+/// trusted application owner. Runtime isolation and complete semantic
+/// classification are still required before treating the binary as sandboxed.
+pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
+    reviewed_lock: &crate::security_lock::SecurityLock)
+    -> Result<CompileArtifacts, Vec<Diagnostic>>
+{
+    let mut effective = opts.clone();
+    if let Some(root) = discover_security(&opts.project_root, Some(path))? {
+        let installed = crate::security_policy::load_project(&root).map_err(security_error)?;
+        if policy != installed.policy || reviewed_lock != &installed.lock {
+            return Err(security_error("explicit policy or lock differs from installed project security".into()));
+        }
+        effective.project_root = root;
+    }
+    let opts = &effective;
+    if opts.instrument || opts.device != "cpu" || sanitize_enabled() {
+        return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+            "restricted compilation currently supports only uninstrumented CPU builds", Default::default())]);
+    }
+    crate::security_boundary::verify_native_manifest(&opts.project_root)?;
+    if !opts.skip_link && opts.toolchain.target != crate::target::Target::Linux {
+        return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+            "restricted executable linking is currently supported only for Linux", Default::default())]);
+    }
+    let (mut graph, lock, provenance, authority) =
+        crate::modules::restricted_compile_graph(path, &opts.project_root, policy)?;
+    reviewed_lock.verify(&lock).map_err(|e| vec![Diagnostic::new(
+        ErrorCode::EEffect, e, Default::default())])?;
+    if !opts.skip_link {
+        crate::security_boundary::verify_executable_boundary(&graph)?;
+    }
+    let identity = crate::security_lock::compilation_identity(&lock, &provenance)
+        .map_err(|e| vec![internal_diag(e)])?;
+    let root = graph.order.last().ok_or_else(|| vec![internal_diag("empty module graph".into())])?.program.clone();
+    let security = RestrictedCodegen { identity: &identity, authority: &authority };
+    compile_resolved_graph(&root, &mut graph, opts, Some(&security))
+}
+
+struct RestrictedCodegen<'a> {
+    identity: &'a str,
+    authority: &'a crate::security_ir::RuntimeAuthority,
+}
+
+fn compile_resolved_graph(
+    program: &Program,
+    graph: &mut ModuleGraph,
+    opts: &CompileOptions,
+    security: Option<&RestrictedCodegen<'_>>,
+) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    let security_identity = security.map(|s| s.identity);
     let modules: Vec<(std::path::PathBuf, &Program)> =
         graph.order.iter().map(|m| (m.path.clone(), &m.program)).collect();
     print_warnings(&crate::deprecation::check_deprecations(&modules));
@@ -234,6 +312,7 @@ fn compile_file_with_imports(
     };
 
     let mut all_objs = Vec::new();
+    let mut object_keys = Vec::new();
     let mut all_cache_hit = true;
     let mut root_artifacts: Option<CompileArtifacts> = None;
     let callees = graph_fns(&graph);
@@ -253,8 +332,13 @@ fn compile_file_with_imports(
         crate::borrowck::publish_moved_locals(&m.program, infer_m);
         let strings_env = graph_strings.clone().with_infer(&infer_m);
         let typed_m = TypedProgram::from_program(m.program.clone(), infer_m.expr_types_by_fn.clone());
-        let mut deps_m =
-            import_graph_digest_with(&m.program, &m.path, &graph.project_root, &mut digest_cache);
+        let mut deps_m = if let Some(identity) = security_identity {
+            // The snapshot includes all exact source hashes and import edges.
+            // Do not re-read mutable source files to calculate secure keys.
+            format!("sal-scs-v1:{identity}").into_bytes()
+        } else {
+            import_graph_digest_with(&m.program, &m.path, &graph.project_root, &mut digest_cache)
+        };
         // The layout of this module's structs also depends on modules that import it (a field
         // `&'a mut Pool` there keeps `Pool` a heap block): the key carries those facts too.
         deps_m.extend(crate::scalarize::layout_digest(&strings_env.structs));
@@ -280,12 +364,14 @@ fn compile_file_with_imports(
             is_root,
             &callees,
             &graph_symbols,
+            security,
         )?;
         all_cache_hit &= artifacts.cache_hit;
         if is_root {
             root_artifacts = Some(artifacts);
         }
         let obj = module_obj_path(opts, &key_m);
+        object_keys.push(key_m);
         all_objs.push(obj);
     }
 
@@ -299,8 +385,21 @@ fn compile_file_with_imports(
         None
     } else {
         require_device_toolchain(&opts.device)?;
+        if let Some(identity) = security_identity {
+            for (obj, key) in all_objs.iter().zip(&object_keys) {
+                crate::security_lock::ObjectSecurityMeta::verify(obj, identity, key)
+                    .map_err(|e| vec![Diagnostic::new(ErrorCode::EEffect, e, Default::default())])?;
+            }
+        }
         let externs = extern_decls(graph.order.iter().flat_map(|m| m.program.items.iter()));
-        Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
+        if let Some(security) = security {
+            if !externs.is_empty() {
+                return Err(vec![internal_diag("native externs in restricted link".into())]);
+            }
+            Some(link_restricted_scalar(&all_objs, opts, security.authority)?)
+        } else {
+            Some(link_binary_multi(&opts.project_root, &all_objs, opts, &externs)?)
+        }
     };
 
     Ok(CompileArtifacts {
@@ -376,6 +475,7 @@ fn compile_single_module(
     emit_entry_main: bool,
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
+    security: Option<&RestrictedCodegen<'_>>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     if opts.toolchain.target == crate::target::Target::Soso {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
@@ -395,10 +495,19 @@ fn compile_single_module(
     let ll_path = ll_cache_path(&opts.project_root, key);
     let obj_path = module_obj_path(opts, key);
     let cache_hit = is_cache_hit(&meta_file, key);
+    // Until LLVM cache metadata is authenticated, always regenerate restricted
+    // LLVM and objects from the verified graph. Never bless existing bytes.
+    let security_identity = security.map(|s| s.identity);
+    let cache_hit = cache_hit && security_identity.is_none();
     let prev_meta = load_cached_meta(&meta_file);
 
     let mut ir = lower_program_with_callables_env(program, callables, strings_env.clone(), callees);
     fuse_module(&mut ir);
+    if let Some(security) = security.filter(|_| !opts.skip_link) {
+        let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
+        crate::security_ir::lower_literal_metadata(&mut ir, security.authority);
+        crate::security_ir::verify(&ir, &source_functions, security.authority)?;
+    }
     let ir_text = ir_to_text(&ir);
 
     let (llvm, llvm_writes) = if cache_hit && ll_path.is_file() {
@@ -407,6 +516,44 @@ fn compile_single_module(
         (llvm, writes)
     } else {
         let tensors = host_tensors_for_module(&ir, program);
+        let mut restricted_externs;
+        let externs = if let Some(security) = security.filter(|_| !opts.skip_link) {
+            restricted_externs = externs.clone();
+            let metadata = security.authority.metadata_wrappers();
+            let output = security.authority.output_wrappers();
+            let environment = security.authority.environment_wrappers();
+            for (symbol, (op, _, _)) in security.authority.tcp_session_wrappers() {
+                if restricted_externs.insert(symbol, crate::security_ir::tcp_session_arity(op)).is_some() {
+                    return Err(vec![internal_diag("restricted TCP session wrapper symbol collision".into())]);
+                }
+            }
+            for symbol in security.authority.tcp_wrappers().keys() {
+                if restricted_externs.insert(symbol.clone(), 0).is_some() {
+                    return Err(vec![internal_diag("restricted TCP wrapper symbol collision".into())]);
+                }
+            }
+            for symbol in security.authority.creation_wrappers().keys() {
+                if restricted_externs.insert(symbol.clone(), 0).is_some() {
+                    return Err(vec![internal_diag("restricted creation wrapper symbol collision".into())]);
+                }
+            }
+            for (symbol, (byte, _)) in security.authority.file_wrappers() {
+                if restricted_externs.insert(symbol, usize::from(byte)).is_some() {
+                    return Err(vec![internal_diag("restricted file wrapper symbol collision".into())]);
+                }
+            }
+            for (symbol, (byte, _)) in &environment {
+                if restricted_externs.insert(symbol.clone(), usize::from(*byte)).is_some() {
+                    return Err(vec![internal_diag("restricted environment wrapper symbol collision".into())]);
+                }
+            }
+            for symbol in metadata.keys().chain(output.keys()) {
+                if restricted_externs.insert(symbol.clone(), 0).is_some() {
+                    return Err(vec![internal_diag("restricted runtime wrapper symbol collision".into())]);
+                }
+            }
+            &restricted_externs
+        } else { externs };
         let llvm = emit_llvm_with_externs(
             &ir,
             &LlvmOptions {
@@ -426,6 +573,10 @@ fn compile_single_module(
             &tensors,
             externs,
         );
+        if let Some(security) = security.filter(|_| !opts.skip_link) {
+            let source_functions = callees.iter().map(|f| f.name.as_str()).collect();
+            crate::security_ir::verify_llvm_calls(&llvm, &source_functions, security.authority)?;
+        }
         let unknown = take_unknown_callees();
         if !unknown.is_empty() {
             let mut names = unknown;
@@ -447,6 +598,11 @@ fn compile_single_module(
     if !opts.skip_link {
         require_device_toolchain(&opts.device)?;
         compile_obj_from_ll(&ll_path, &obj_path, cache_hit, opts)?;
+        if let Some(identity) = security_identity {
+            let metadata = crate::security_lock::ObjectSecurityMeta::capture(&obj_path, identity, key)
+                .map_err(|e| vec![internal_diag(e)])?;
+            metadata.store(&obj_path).map_err(|e| vec![internal_diag(e)])?;
+        }
     }
 
     let meta = CacheMeta {
@@ -671,6 +827,267 @@ fn extern_decls<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<crate::rust_li
     out
 }
 
+/// Link the verified scalar subset without project runtime sources, Rust
+/// crates, libc, dynamic loader or SDK libraries. The fixed entry stub is
+/// compiler-owned, and has no access to the initial argv/environment.
+fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority: &crate::security_ir::RuntimeAuthority)
+    -> Result<PathBuf, Vec<Diagnostic>>
+{
+    let out_dir = opts.project_root.join("target").join("sal-out");
+    fs::create_dir_all(&out_dir).map_err(|e| vec![internal_diag(e.to_string())])?;
+    let bin = opts.output.clone().unwrap_or_else(|| out_dir.join("restricted-a.out"));
+    if let Some(parent) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| vec![internal_diag(e.to_string())])?;
+    }
+    let entry = crate::incremental::scratch_path(&out_dir.join("restricted-entry.S"));
+    // Linux x86-64 process entry, stack aligned for the System V ABI.
+    // The only syscall in this compiler-owned stub is exit.
+    let asm = concat!(
+        ".text\n.globl _start\n.type _start,@function\n_start:\n",
+        "mov (%rsp),%rax\nlea 16(%rsp,%rax,8),%rax\nmov %rax,.Lscs_envp(%rip)\n",
+        "xor %ebp,%ebp\nandq $-16,%rsp\nxor %edi,%edi\nxor %esi,%esi\n",
+        "call main\nmov %rax,%rdi\nmov $60,%eax\nsyscall\nud2\n",
+        ".globl sal_runtime_init\n.type sal_runtime_init,@function\nsal_runtime_init:\nret\n",
+        ".bss\n.balign 8\n.Lscs_envp:\n.quad 0\n",
+        ".section .note.GNU-stack,\"\",@progbits\n"
+    );
+    let mut asm = asm.to_owned();
+    if authority.needs(crate::capabilities::Capability::Clock) {
+        // Fixed CLOCK_MONOTONIC, private stack result, no caller-supplied
+        // syscall number, clock ID or pointer. Return zero on OS failure.
+        asm.push_str(concat!(
+            ".text\n.globl sal_now_ns\n.type sal_now_ns,@function\nsal_now_ns:\n",
+            "sub $16,%rsp\nmov $228,%eax\nmov $1,%edi\nmov %rsp,%rsi\nsyscall\n",
+            "test %rax,%rax\njnz .Lclock_failed\nmov (%rsp),%rax\n",
+            "imul $1000000000,%rax,%rax\nadd 8(%rsp),%rax\nadd $16,%rsp\nret\n",
+            ".Lclock_failed:\nxor %eax,%eax\nadd $16,%rsp\nret\n"
+        ));
+    }
+    if authority.needs(crate::capabilities::Capability::StdioWrite) {
+        // Only signed integer output to fd 1, formatted in a private bounded
+        // stack buffer. No SAL-provided address, length, or descriptor.
+        asm.push_str(concat!(
+            ".text\n.globl sal_print_i64\n.type sal_print_i64,@function\nsal_print_i64:\n",
+            "sub $40,%rsp\nmov %rdi,%r8\nmov %rdi,%rax\nxor %r9d,%r9d\n",
+            "test %rax,%rax\njns .Lprint_magnitude\nmov $1,%r9d\nneg %rax\n",
+            ".Lprint_magnitude:\nlea 39(%rsp),%rsi\nmovb $10,(%rsi)\nmov $10,%r10d\n",
+            ".Lprint_digit:\nxor %edx,%edx\ndiv %r10\nadd $48,%dl\ndec %rsi\nmov %dl,(%rsi)\n",
+            "test %rax,%rax\njnz .Lprint_digit\ntest %r9d,%r9d\njz .Lprint_length\n",
+            "dec %rsi\nmovb $45,(%rsi)\n.Lprint_length:\nlea 40(%rsp),%rdx\nsub %rsi,%rdx\n",
+            ".Lprint_write:\nmov $1,%eax\nmov $1,%edi\nsyscall\ncmp $-4,%rax\nje .Lprint_write\n",
+            "test %rax,%rax\njle .Lprint_done\nadd %rax,%rsi\nsub %rax,%rdx\njnz .Lprint_write\n",
+            ".Lprint_done:\nmov %r8,%rax\nadd $40,%rsp\nret\n"
+        ));
+    }
+    for (symbol, path) in authority.metadata_wrappers() {
+        append_metadata_wrapper(&mut asm, &symbol, &path);
+    }
+    for (symbol, (stderr, value)) in authority.output_wrappers() {
+        append_output_wrapper(&mut asm, &symbol, stderr, &value);
+    }
+    for (symbol, (byte, name)) in authority.environment_wrappers() {
+        append_environment_wrapper(&mut asm, &symbol, byte, &name);
+    }
+    let files = authority.file_wrappers();
+    let creations = authority.creation_wrappers();
+    let tcp = authority.tcp_wrappers();
+    let sessions = authority.tcp_session_wrappers();
+    for (symbol, (op, owner, address)) in &sessions {
+        append_tcp_session_wrapper(&mut asm, symbol, *op, *owner, *address);
+    }
+    for (symbol, address) in &tcp {
+        append_tcp_wrapper(&mut asm, symbol, *address);
+    }
+    for (symbol, (path, data)) in &creations {
+        append_creation_wrapper(&mut asm, symbol, path, data);
+    }
+    for (symbol, (byte, path)) in &files {
+        append_file_wrapper(&mut asm, symbol, *byte, path);
+    }
+    fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
+    // The mediator is compiler-owned source embedded at build time. Do not
+    // use a runtime C file, headers or build scripts from the SAL project.
+    let helper = if files.is_empty() && creations.is_empty() && tcp.is_empty() && sessions.is_empty() { None } else {
+        let source = crate::incremental::scratch_path(&out_dir.join("scs-file.c"));
+        let object = crate::incremental::scratch_path(&out_dir.join("scs-file.o"));
+        fs::write(&source, include_str!("../runtime/scs_file_scalar.c"))
+            .map_err(|e| vec![internal_diag(e.to_string())])?;
+        let mut cc = Command::new(&opts.toolchain.cc);
+        cc.args(["--target=x86_64-unknown-linux-gnu", "-x", "c", "-std=c11",
+            "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-c"])
+            .arg(&source).arg("-o").arg(&object);
+        let result = run_cmd(cc);
+        let _ = fs::remove_file(&source);
+        if let Err(errors) = result {
+            let _ = fs::remove_file(&entry);
+            let _ = fs::remove_file(&object);
+            return Err(errors);
+        }
+        Some(object)
+    };
+    let mut link = Command::new(&opts.toolchain.cc);
+    link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
+        "-Wl,-e,_start", "-Wl,--no-undefined"]);
+    if lto_enabled(opts) { link.arg("-flto"); }
+    link.args(objects);
+    if let Some(object) = &helper { link.arg(object); }
+    link.args(["-x", "assembler"]).arg(&entry).arg("-o").arg(&bin);
+    let result = run_cmd(link);
+    let _ = fs::remove_file(&entry);
+    if let Some(object) = helper { let _ = fs::remove_file(object); }
+    result?;
+    Ok(bin)
+}
+
+/// A fixed literal-only metadata query. Linux statx and faccessat2 operate
+/// on the same O_PATH descriptor; there is no pathname re-open or fallback.
+/// The compiler emits path bytes, not interpolated assembler text.
+/// Emit immutable data bytes and a zero-argument wrapper. The payload cannot
+/// be replaced by a pointer, and the stream is fixed at compilation time.
+fn append_output_wrapper(asm: &mut String, symbol: &str, stderr: bool, value: &str) {
+    use std::fmt::Write as _;
+    let fd = if stderr { 2 } else { 1 };
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_data:");
+    for chunk in value.as_bytes().chunks(32) {
+        let bytes = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {bytes}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "lea .L{symbol}_data(%rip),%rsi\nmov ${},%edx", value.len());
+    let _ = writeln!(asm, ".L{symbol}_loop:\ntest %rdx,%rdx\njz .L{symbol}_ok\nmov $1,%eax\nmov ${fd},%edi\nsyscall\ncmp $-4,%rax\nje .L{symbol}_loop\ntest %rax,%rax\njle .L{symbol}_error\nadd %rax,%rsi\nsub %rax,%rdx\njmp .L{symbol}_loop");
+    let _ = writeln!(asm, ".L{symbol}_ok:\nxor %eax,%eax\nret\n.L{symbol}_error:\nmov $1,%eax\nret");
+}
+
+/// Read the initial process environment without exposing its addresses.
+/// A fixed name is embedded as bytes. Results are length or unsigned byte,
+/// with -1 for absence, invalid index, or the bounded scan being exceeded.
+fn append_environment_wrapper(asm: &mut String, symbol: &str, byte: bool, name: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_name:");
+    for chunk in name.as_bytes().chunks(32) {
+        let bytes = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {bytes}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    if byte {
+        let _ = writeln!(asm, "mov %rdi,%rsi\ntest %rsi,%rsi\njs .L{symbol}_fail\ncmp $1048576,%rsi\njae .L{symbol}_fail");
+    }
+    let _ = writeln!(asm, "mov .Lscs_envp(%rip),%r8\ntest %r8,%r8\njz .L{symbol}_fail\nlea .L{symbol}_name(%rip),%r10\nmov $65536,%r11d");
+    let _ = writeln!(asm, ".L{symbol}_next:\ntest %r11d,%r11d\njz .L{symbol}_fail\ndec %r11d\nmov (%r8),%r9\ntest %r9,%r9\njz .L{symbol}_fail\nadd $8,%r8\nxor %ecx,%ecx");
+    let _ = writeln!(asm, ".L{symbol}_match:\ncmp ${},%rcx\nje .L{symbol}_equals\nmovzbl (%r9,%rcx),%edx\ncmpb (%r10,%rcx),%dl\njne .L{symbol}_next\ninc %rcx\njmp .L{symbol}_match", name.len());
+    let _ = writeln!(asm, ".L{symbol}_equals:\ncmpb $61,(%r9,%rcx)\njne .L{symbol}_next\nlea 1(%r9,%rcx),%r9\nxor %ecx,%ecx");
+    let _ = writeln!(asm, ".L{symbol}_length:\ncmp $1048576,%rcx\nja .L{symbol}_fail\ncmpb $0,(%r9,%rcx)\nje .L{symbol}_found\ninc %rcx\njmp .L{symbol}_length\n.L{symbol}_found:");
+    if byte {
+        let _ = writeln!(asm, "cmp %rcx,%rsi\njae .L{symbol}_fail\nmovzbl (%r9,%rsi),%eax\nret");
+    } else {
+        let _ = writeln!(asm, "mov %rcx,%rax\nret");
+    }
+    let _ = writeln!(asm, ".L{symbol}_fail:\nmov $-1,%rax\nret");
+}
+
+/// A fixed literal path is the only pointer accepted by the trusted mediator.
+/// The wrapper forwards a scalar index and an immutable operation selector.
+/// Both operands and the exact byte count come from trusted read-only data.
+/// Encode the Linux sockaddr ABI from compiler-parsed IP bytes, not a
+/// user-supplied pointer or a hostname resolved at execution time.
+/// Session wrappers carry a private compiler-generated owner and endpoint.
+/// The only caller operands are the integer handle and optional byte.
+fn append_tcp_session_wrapper(asm: &mut String, symbol: &str, op: u8, owner: u64,
+    address: std::net::SocketAddr) {
+    use std::fmt::Write as _;
+    let (_, mut bytes) = tcp_sockaddr(address);
+    let len = bytes.len();
+    bytes.resize(28, 0);
+    let values = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+    let _ = writeln!(asm, ".section .rodata\n.balign 8\n.L{symbol}_endpoint:\n.quad {owner}\n.long {len}\n.byte {values}");
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    match op {
+        0 | 4 => { let _ = writeln!(asm, "xor %edx,%edx\nxor %ecx,%ecx"); }
+        1 | 6 => { let _ = writeln!(asm, "mov %rsi,%rcx\nmov %rdi,%rdx"); }
+        2 | 3 | 5 | 7 | 8 | 9 => { let _ = writeln!(asm, "mov %rdi,%rdx\nxor %ecx,%ecx"); }
+        _ => unreachable!("invalid compiler-owned TCP operation"),
+    }
+    let _ = writeln!(asm, "lea .L{symbol}_endpoint(%rip),%rdi\nmov ${op},%esi\njmp scs_tcp_session");
+}
+
+fn tcp_sockaddr(address: std::net::SocketAddr) -> (u8, Vec<u8>) {
+    match address {
+        std::net::SocketAddr::V4(a) => {
+            let mut bytes = vec![2, 0];
+            bytes.extend(a.port().to_be_bytes());
+            bytes.extend(a.ip().octets());
+            bytes.extend([0; 8]);
+            (2, bytes)
+        }
+        std::net::SocketAddr::V6(a) => {
+            let mut bytes = vec![10, 0];
+            bytes.extend(a.port().to_be_bytes());
+            bytes.extend([0; 4]);
+            bytes.extend(a.ip().octets());
+            bytes.extend([0; 4]);
+            (10, bytes)
+        }
+    }
+}
+
+fn append_tcp_wrapper(asm: &mut String, symbol: &str, address: std::net::SocketAddr) {
+    use std::fmt::Write as _;
+    let (family, bytes) = tcp_sockaddr(address);
+    let values = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+    let _ = writeln!(asm, ".section .rodata\n.balign 8\n.L{symbol}_addr:\n.byte {values}");
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "lea .L{symbol}_addr(%rip),%rdi\nmov ${family},%esi\nmov ${},%edx\njmp scs_tcp_probe", bytes.len());
+}
+
+fn append_creation_wrapper(asm: &mut String, symbol: &str, path: &str, data: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:");
+    let bytes: Vec<u8> = path.bytes().chain(std::iter::once(0)).collect();
+    for chunk in bytes.chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".L{symbol}_data:");
+    for chunk in data.as_bytes().chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "lea .L{symbol}_path(%rip),%rdi\nlea .L{symbol}_data(%rip),%rsi\nmov ${},%edx\njmp scs_file_create", data.len());
+}
+
+fn append_file_wrapper(asm: &mut String, symbol: &str, byte: bool, path: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:");
+    let bytes: Vec<u8> = path.bytes().chain(std::iter::once(0)).collect();
+    for chunk in bytes.chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    if byte {
+        let _ = writeln!(asm, "mov %rdi,%rsi\nmov $1,%edx");
+    } else {
+        let _ = writeln!(asm, "xor %esi,%esi\nxor %edx,%edx");
+    }
+    let _ = writeln!(asm, "lea .L{symbol}_path(%rip),%rdi\njmp scs_file_scalar");
+}
+
+fn append_metadata_wrapper(asm: &mut String, symbol: &str, path: &str) {
+    use std::fmt::Write as _;
+    let bytes = path.bytes().chain(std::iter::once(0))
+        .map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:\n.byte {bytes}\n.L{symbol}_empty:\n.byte 0\n.balign 8\n.L{symbol}_how:\n.quad 0x280000,0,7");
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    let _ = writeln!(asm, "mov $437,%eax\nmov $-100,%edi\nlea .L{symbol}_path(%rip),%rsi\nlea .L{symbol}_how(%rip),%rdx\nmov $24,%r10d\nsyscall\ntest %rax,%rax\njs .L{symbol}_fail");
+    let _ = writeln!(asm, "mov %rax,%r9\nsub $256,%rsp\nmov $332,%eax\nmov %r9,%rdi\nlea .L{symbol}_empty(%rip),%rsi\nmov $4096,%edx\nmov $5,%r10d\nmov %rsp,%r8\nsyscall\ntest %rax,%rax\njnz .L{symbol}_close_fail");
+    // struct statx: mask 0, nlink 16, mode 28. Only regular single-link files.
+    let _ = writeln!(asm, "mov (%rsp),%eax\nand $5,%eax\ncmp $5,%eax\njne .L{symbol}_close_fail\ncmpl $1,16(%rsp)\njne .L{symbol}_close_fail\nmovzwl 28(%rsp),%eax\nand $0xf000,%eax\ncmp $0x8000,%eax\njne .L{symbol}_close_fail");
+    let _ = writeln!(asm, "mov $439,%eax\nmov %r9,%rdi\nlea .L{symbol}_empty(%rip),%rsi\nmov $4,%edx\nmov $4096,%r10d\nsyscall\ntest %rax,%rax\nsete %r8b\nmovzbl %r8b,%r8d\njmp .L{symbol}_close");
+    let _ = writeln!(asm, ".L{symbol}_close_fail:\nxor %r8d,%r8d\n.L{symbol}_close:\nmov $3,%eax\nmov %r9,%rdi\nsyscall\nmov %r8,%rax\nadd $256,%rsp\nret\n.L{symbol}_fail:\nxor %eax,%eax\nret");
+}
+
 fn link_binary_multi(
     root: &Path,
     obj_paths: &[PathBuf],
@@ -881,6 +1298,7 @@ pub fn bootstrap_ir_text(
     root: &Path,
     target: crate::target::Target,
 ) -> Result<String, Vec<Diagnostic>> {
+    reject_unreviewed_input(root, Some(file))?;
     let graph = resolve_module_graph(&file.to_path_buf(), &root.to_path_buf())?;
     let root_mod = graph.order.last().expect("empty module graph");
     let callables = callable_fn_names(root_mod, &graph);

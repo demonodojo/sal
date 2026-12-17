@@ -2117,6 +2117,8 @@ fn infer_method_call(
     entries: &mut Vec<ExprTypeEntry>,
     span: Span,
 ) -> DiagResult<Type> {
+    use crate::security_resolution::{Callee, Observation};
+    let mut resolution = Observation::new(&types.current_fn, span, || Callee::Method(field.to_owned()));
     let err = |msg: String, at: Span| Err(vec![Diagnostic::new(ErrorCode::EType, msg, at)]);
     // `T.name(args)`: a type name that no local shadows is a static call.
     if let Expr::Ident { name: tname, .. } = base {
@@ -2141,6 +2143,7 @@ fn infer_method_call(
                         .method_calls
                         .borrow_mut()
                         .insert((span.start, span.end), (builtin.to_string(), true));
+                    resolution.forwarded();
                     return Ok(ty);
                 }
             }
@@ -2158,7 +2161,12 @@ fn infer_method_call(
                 if !type_args.is_empty() {
                     return err(format!("`{tname}.{field}` takes no type arguments"), span);
                 }
-                return infer_static_call(tname, field, args, env, ctx, types, entries, span);
+                let ty = infer_static_call(tname, field, args, env, ctx, types, entries, span)?;
+                let mangled = format!("{tname}__{field}");
+                resolution.set(|| if types.fn_defs.get(&mangled).is_some_and(|f| f.is_extern()) {
+                    Callee::Native(mangled)
+                } else { Callee::User(mangled) });
+                return Ok(ty);
             }
         }
     }
@@ -2169,6 +2177,7 @@ fn infer_method_call(
     let bty = peel_refs(&bty_full).clone();
     if let Type::Named { name, args: any_args, .. } = &bty {
         if name == "any" && any_args.len() == 1 {
+            resolution.set(|| Callee::DynamicProtocol(field.to_owned()));
             return infer_any_method_call(
                 field, any_args, type_args, args, env, ctx, types, entries, span,
             );
@@ -2208,6 +2217,7 @@ fn infer_method_call(
                 .method_calls
                 .borrow_mut()
                 .insert((span.start, span.end), (builtin.to_string(), false));
+            resolution.forwarded();
             return Ok(ty);
         }
     }
@@ -2223,6 +2233,7 @@ fn infer_method_call(
                 let callee = Expr::Ident { name: mangled.clone(), span };
                 let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
                 types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, false));
+                resolution.forwarded();
                 return Ok(ty);
             }
         }
@@ -2269,6 +2280,9 @@ fn infer_method_call(
             );
         }
     }
+    resolution.set(|| if types.fn_defs.get(&mangled).is_some_and(|f| f.is_extern()) {
+        Callee::Native(mangled.clone())
+    } else { Callee::User(mangled.clone()) });
     types
         .method_calls
         .borrow_mut()
@@ -2339,6 +2353,7 @@ fn infer_call(
     entries: &mut Vec<ExprTypeEntry>,
     span: Span,
 ) -> DiagResult<Type> {
+    use crate::security_resolution::{Callee, Observation};
     if let Expr::Field { base, field, .. } = func {
         return infer_method_call(base, field, type_args, args, env, ctx, types, entries, span);
     }
@@ -2353,6 +2368,8 @@ fn infer_call(
             )])
         }
     };
+    let mut resolution = Observation::new(&types.current_fn, span, || Callee::Builtin(name.to_owned()));
+    resolution.builtin_arguments(args);
     for a in type_args {
         if let TypeArg::Type(ty) = a {
             check_type_well_formed(ty, types)?;
@@ -2360,9 +2377,11 @@ fn infer_call(
     }
     if type_args.is_empty() {
         if let Some(def) = types.structs.get(name) {
+            resolution.set(|| Callee::Constructor(name.to_owned()));
             return infer_struct_constructor(def, args, env, ctx, types, entries, span);
         }
         if let Some(vinfo) = find_enum_variant_call(name, types) {
+            resolution.set(|| Callee::Constructor(name.to_owned()));
             return infer_enum_variant_constructor(
                 &vinfo.0, &vinfo.1, args, env, ctx, types, entries, span,
             );
@@ -2652,7 +2671,63 @@ fn infer_call(
                 span,
             })
         }
+        "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" | "tcp_listen" | "tcp_accept" | "tcp_server_send_byte" | "tcp_server_recv_byte" | "tcp_server_close" | "tcp_listener_close" => {
+            let arity = match name { "tcp_open" | "tcp_listen" => 2, "tcp_send_byte" | "tcp_server_send_byte" => 4, _ => 3 };
+            if args.len() != arity || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} arguments"), span)]);
+            }
+            for (i, arg) in args.iter().enumerate() {
+                let ty = check_expr(arg, env, ctx, types, entries)?;
+                if !(if i == 0 { is_string_type(&ty) } else { is_int_type(&ty) }) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name}: invalid argument type"), arg.span())]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
+        "tcp_probe" => {
+            if args.len() != 2 || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "tcp_probe expects an IP and port", span)]);
+            }
+            let host = check_expr(&args[0], env, ctx, types, entries)?;
+            let port = check_expr(&args[1], env, ctx, types, entries)?;
+            if !is_string_type(&host) || !is_int_type(&port) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "tcp_probe expects String, Int", span)]);
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
+        "file_create" => {
+            if args.len() != 2 || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "file_create expects a path and contents", span)]);
+            }
+            for arg in args {
+                let ty = check_expr(arg, env, ctx, types, entries)?;
+                if !is_string_type(&ty) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "file_create expects two Strings", arg.span())]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
+        "env_len" | "env_byte" | "file_len" | "file_byte" => {
+            let arity = if matches!(name, "env_byte" | "file_byte") { 2 } else { 1 };
+            if args.len() != arity || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects {arity} argument(s)"), span)]);
+            }
+            let key = check_expr(&args[0], env, ctx, types, entries)?;
+            if !is_string_type(&key) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects a String name"), span)]);
+            }
+            if arity == 2 {
+                let index = check_expr(&args[1], env, ctx, types, entries)?;
+                if !is_int_type(&index) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{name} expects an Int index"), span)]);
+                }
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
         "now_ns" => {
+            if !args.is_empty() || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "now_ns expects no arguments", span)]);
+            }
             Ok(Type::Named {
                 name: "Int".into(),
                 args: vec![],
@@ -3126,6 +3201,9 @@ fn infer_call(
         }
         _ => {
             if let Some((params, ret)) = types.fns.get(name) {
+                resolution.set(|| if types.fn_defs.get(name).is_some_and(|f| f.is_extern()) {
+                    Callee::Native(name.to_owned())
+                } else { Callee::User(name.to_owned()) });
                 if args.len() != params.len() {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
@@ -3190,6 +3268,7 @@ fn infer_call(
                 }
                 Ok(ret.clone())
             } else if let Some(Type::Fn { ret, params, .. }) = env.get(name).cloned() {
+                resolution.set(|| Callee::Callback(name.to_owned()));
                 if args.len() != params.len() {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,
@@ -3206,6 +3285,8 @@ fn infer_call(
                 }
                 Ok(*ret)
             } else {
+                resolution.set(|| Callee::Builtin(name.to_owned()));
+                resolution.builtin_arguments(args);
                 if !is_runtime_builtin(name) {
                     return Err(vec![Diagnostic::new(
                         ErrorCode::EType,

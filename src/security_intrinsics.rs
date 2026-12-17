@@ -6,19 +6,21 @@ use crate::capabilities::{Capability, CapabilitySet};
 pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
     use Capability::*;
     let caps: &[Capability] = match name {
-        "load" | "read_file" => &[FsRead],
+        "load" | "read_file" | "file_len" | "file_byte" => &[FsRead],
         "path_readable" | "realpath" => &[FsMetadata],
-        "write_file" | "write_png" | "mkdir_p" => &[FsWrite],
+        "write_file" | "file_create" | "write_png" | "mkdir_p" => &[FsWrite],
         "copy_file" | "copy_self" | "gated_copy_self" => &[FsRead, FsWrite],
         "tmp_path" => &[EnvRead, FsMetadata],
         "print" | "print_str" | "eprint_str" | "gated_print_str" => &[StdioWrite],
         "exec_capture" | "exec_compile" | "gated_exec_compile"
         | "clang" | "clang_obj" | "link_objs" => &[ProcessSpawn, FsRead, FsWrite],
-        "getenv" => &[EnvRead],
-        "argv" => &[SystemInfo],
+        "getenv" | "env_len" | "env_byte" => &[EnvRead],
+        "tcp_probe" | "tcp_open" | "tcp_send_byte" | "tcp_recv_byte" | "tcp_close" => &[NetConnect],
+        "tcp_listen" | "tcp_accept" | "tcp_server_send_byte" | "tcp_server_recv_byte" | "tcp_server_close" | "tcp_listener_close" => &[NetListen],
+        "argv" | "argc" => &[SystemInfo],
         "now_ns" => &[Clock],
         "syscall" => &[UnsafeSyscall],
-        "bytes_view_mem" | "str_into_raw" => &[UnsafeMemory],
+        "bytes_view_mem" | "str_into_raw" | "bytes_ptr" | "bytes_leak" | "bytes_view" | "bytes_copy" => &[UnsafeMemory],
         _ => return None,
     };
     Some(caps.iter().copied().collect())

@@ -142,6 +142,26 @@ pub fn resolve_module_graph_with_provenance(root: &Path, project_root: &Path)
 pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
     -> Result<(), Vec<Diagnostic>>
 {
+    audited_graph_snapshot(root, project_root, policy, false).map(|_| ())
+}
+
+/// Restrictive validation only: no code generation and no runtime guarantee.
+pub fn restricted_graph_snapshot(root: &Path, project_root: &Path, policy: &str)
+    -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
+{
+    audited_graph_snapshot(root, project_root, policy, true).map(|(_, lock, _, _)| lock)
+}
+
+/// The verified graph is returned by value: callers must not resolve the source again.
+pub(crate) fn restricted_compile_graph(root: &Path, project_root: &Path, policy: &str)
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, crate::security_ir::RuntimeAuthority), Vec<Diagnostic>>
+{
+    audited_graph_snapshot(root, project_root, policy, true)
+}
+
+fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restricted: bool)
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, crate::security_ir::RuntimeAuthority), Vec<Diagnostic>>
+{
     let mut audit = SecurityGraphInput::default();
     let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
     let fail = |message: String| Diagnostic::new(ErrorCode::EEffect, message, Default::default());
@@ -149,19 +169,111 @@ pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
         .map_err(|errors| errors.into_iter().map(fail).collect::<Vec<_>>())?;
     crate::security_policy::check_policy(policy, root, project_root, &audit.modules)
         .map_err(|message| vec![fail(message)])?;
-    let declarations = audit.modules.into_iter()
-        .map(|(key, module)| (PathBuf::from(key), module.declared)).collect();
-    crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)
+    let declarations = audit.modules.iter()
+        .map(|(key, module)| (PathBuf::from(key), module.declared.clone())).collect();
+    crate::security_provenance::verify_transformed_operations(&graph, &provenance, &declarations)?;
+    if restricted {
+        crate::security_provenance::verify_restricted_graph(&graph, &provenance)?;
+        crate::security_effects::verify_effects(&graph, &provenance, &declarations)?;
+    }
+    let lock = crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
+        .map_err(|message| vec![fail(message)])?;
+    let digest = provenance.fingerprint().map_err(|message| vec![fail(message)])?;
+    // Derive executable authority only from the validated lexical owner.
+    let mut authority = crate::security_ir::RuntimeAuthority::default();
+    for f in graph.order.iter().flat_map(|m| m.program.items.iter()).filter_map(|item|
+        match item { Item::Fn(f) => Some(f), _ => None }) {
+        for capability in [crate::capabilities::Capability::Clock, crate::capabilities::Capability::StdioWrite] {
+            let request = crate::security_scopes::ScopedCapability::unrestricted(capability);
+            if provenance.authorize(&f.name, &request, &declarations).is_ok() {
+                authority.grant(&f.name, capability);
+            }
+        }
+        if authority.allows(&f.name, crate::capabilities::Capability::StdioWrite) {
+            let mut body = f.body.clone();
+            crate::specialize::walk_block(&mut body, &mut |e| {
+                use crate::ast::Expr;
+                if let Expr::Call { func, args, .. } = e {
+                    if let Expr::Ident { name, .. } = func.as_ref() {
+                        if matches!(name.as_str(), "print_str" | "eprint_str") && args.len() == 1 {
+                            if let Expr::String { value, parts, .. } = &args[0] {
+                                if parts.is_empty() && value.len() <= 1024 * 1024 {
+                                    authority.grant_output_literal(&f.name, name == "eprint_str", value.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }, &mut |_| {});
+        }
+        // Only a reviewed literal pair can become a native creation wrapper.
+        let mut body = f.body.clone();
+        crate::specialize::walk_block(&mut body, &mut |e| {
+            use crate::ast::Expr;
+            let Expr::Call { func, args, .. } = e else { return };
+            if !matches!(func.as_ref(), Expr::Ident { name, .. } if name == "file_create") || args.len() != 2 { return; }
+            let (Expr::String { value: path, parts: pp, .. }, Expr::String { value: data, parts: dp, .. }) = (&args[0], &args[1]) else { return };
+            if !pp.is_empty() || !dp.is_empty() || path.len() >= 4096 || data.len() > 1048576 { return; }
+            let Ok(request) = crate::security_scopes::ScopedCapability::path(crate::capabilities::Capability::FsWrite, path) else { return };
+            if request.exact_file_path().as_deref() == Some(path.as_str())
+                && provenance.authorize(&f.name, &request, &declarations).is_ok() {
+                authority.grant_creation(&f.name, path.clone(), data.clone());
+            }
+        }, &mut |_| {});
+        for request in crate::security_scan::function_requests(f).iter() {
+            if request.capability() == crate::capabilities::Capability::NetListen
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(address) = request.literal_socket_address() {
+                    authority.grant_tcp_listen(&f.name, address);
+                    if let Ok(origin) = provenance.origin(&f.name) {
+                        authority.bind_tcp_owner(&f.name, &origin.module);
+                    }
+                }
+            }
+            if request.capability() == crate::capabilities::Capability::NetConnect
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(address) = request.literal_socket_address() {
+                    authority.grant_tcp_probe(&f.name, address);
+                    if let Ok(origin) = provenance.origin(&f.name) {
+                        authority.bind_tcp_owner(&f.name, &origin.module);
+                    }
+                }
+            }
+            if request.capability() == crate::capabilities::Capability::FsRead
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(path) = request.exact_file_path() {
+                    if path.len() < 4096 { authority.grant_file(&f.name, path); }
+                }
+            }
+            if request.capability() == crate::capabilities::Capability::EnvRead
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(name) = request.exact_environment_name() {
+                    if name.len() <= 1024 {
+                        authority.grant_environment(&f.name, name.to_owned());
+                    }
+                }
+            }
+            if request.capability() == crate::capabilities::Capability::FsMetadata
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(path) = request.exact_file_path() {
+                    authority.grant_metadata(&f.name, path);
+                }
+            }
+        }
+    }
+    Ok((graph, lock, digest, authority))
 }
 
 #[derive(Default)]
 struct SecurityGraphInput {
     modules: std::collections::BTreeMap<String, crate::security_graph::ScopedSecurityModule>,
+    hashes: std::collections::BTreeMap<String, String>,
 }
 
 fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut SecurityGraphInput>)
     -> Result<(ModuleGraph, crate::security_provenance::Provenance), Vec<Diagnostic>>
 {
+    let restricted = audit.is_some();
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut order: Vec<LoadedModule> = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -202,7 +314,7 @@ fn resolve_graph_impl(root: &Path, project_root: &Path, audit: Option<&mut Secur
     }
     prepare_graph_protocols(&mut graph, &mut provenance)?;
     resolve_graph_methods(&mut graph)?;
-    monomorphize_graph(&mut graph, &mut provenance)?;
+    monomorphize_graph(&mut graph, &mut provenance, restricted)?;
     resolve_graph_for(&mut graph)?;
     Ok((graph, provenance))
 }
@@ -252,7 +364,7 @@ fn prepare_graph_protocols(graph: &mut ModuleGraph, provenance: &mut crate::secu
 /// generics and those of other modules that it calls: it calls the copy the defining module
 /// already made, or makes its own (SPEC «Genéricos»). The originals nobody calls any more go at
 /// the end.
-fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance) -> Result<(), Vec<Diagnostic>> {
+fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_provenance::Provenance, restricted: bool) -> Result<(), Vec<Diagnostic>> {
     let mut ctx = crate::specialize::MonoCtx::default();
     for m in &graph.order {
         for item in &m.program.items {
@@ -292,15 +404,12 @@ fn monomorphize_graph(graph: &mut ModuleGraph, provenance: &mut crate::security_
         let lambda_origins = crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
-        })?;
+        }, restricted)?;
         for (original, generated) in ctx.security_derivations.drain(..) {
             provenance.derive_observed(&original, &generated);
         }
-        for (original, generated) in lambda_origins {
-            match original {
-                Some(original) => provenance.derive_observed(&original, &generated),
-                None => provenance.invalidate(&generated),
-            }
+        for (contributors, generated) in lambda_origins {
+            provenance.derive_composite(&contributors, &generated);
         }
         existing.extend(made);
         graph.order[i].program = prog;
@@ -420,6 +529,24 @@ fn load_module_recursive(
     if visited.contains(&key) {
         return Ok(());
     }
+    let protected = crate::security_policy::discover_project(project_root, Some(path))
+        .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, cycle_span.unwrap_or_default())])?;
+    if let Some(protected) = protected {
+        if audit.is_none() {
+            return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: protected module cannot be loaded by unreviewed compilation", path.display()),
+                cycle_span.unwrap_or_default())]);
+        }
+        // A reviewed graph must not silently replace another project's policy.
+        // Independent protected projects need an explicit composition model.
+        let root = fs::canonicalize(project_root).map_err(|e| vec![Diagnostic::new(
+            ErrorCode::EEffect, e.to_string(), cycle_span.unwrap_or_default())])?;
+        if root != protected {
+            return Err(vec![Diagnostic::new(ErrorCode::EEffect,
+                format!("{}: protected module belongs to another security project", path.display()),
+                cycle_span.unwrap_or_default())]);
+        }
+    }
     stack.push(path.to_path_buf());
     let src = fs::read_to_string(path).map_err(|e| {
         vec![Diagnostic::new(
@@ -428,20 +555,26 @@ fn load_module_recursive(
             Default::default(),
         )]
     })?;
-    let (src, requirements) = if audit.is_some() {
+    if let Some(state) = audit.as_deref_mut() {
+        use sha2::{Digest, Sha256};
+        let identity = key.to_str().ok_or_else(|| vec![Diagnostic::new(
+            ErrorCode::EEffect, "non-UTF-8 module identity", Default::default())])?;
+        state.hashes.insert(identity.to_owned(), hex::encode(Sha256::digest(src.as_bytes())));
+    }
+    let (src, requirements, reviewed_source) = if audit.is_some() {
         let (requirements, body) = crate::security_requirements::audit_source(&src)
             .map_err(|mut d| { d.message = format!("{}: {}", path.display(), d.message); vec![d] })?;
-        let original = parse(&body).map_err(|d| vec![d])?;
-        let missing = crate::security_scan::source_capabilities(&original)
-            .difference(requirements.capabilities());
-        if !missing.is_subset(crate::capabilities::CapabilitySet::empty()) {
+        let original = crate::parser::parse_source_module(&src).map_err(|d| vec![d])?;
+        let used = crate::security_scan::source_requests(&original.program);
+        let missing = used.missing_from(&requirements.scoped);
+        if !missing.is_empty() {
             return Err(vec![Diagnostic::new(ErrorCode::EEffect,
                 format!("{}: undeclared source operations: {}", path.display(),
-                    missing.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ")),
+                    missing.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")),
                 Default::default())]);
         }
-        (body, Some(requirements))
-    } else { (src, None) };
+        (body, Some(requirements), Some(original))
+    } else { (src, None, None) };
     let src = crate::reflect::with_reflect(&src).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&src)).map_err(|d| vec![d])?;
     crate::interp::expand_interpolation(&mut program);
@@ -481,6 +614,31 @@ fn load_module_recursive(
             Some(imp.span),
             audit.as_deref_mut(),
         )?;
+        if let (Some(state), Some(req), Some(source)) = (audit.as_deref(), requirements.as_ref(), reviewed_source.as_ref()) {
+            let child = path_key(&dep_path);
+            let child = child.to_str().ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "non-UTF-8 import identity", imp.span)])?;
+            let parent = key.to_str().ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "non-UTF-8 module identity", imp.span)])?;
+            let declared = &state.modules.get(child).ok_or_else(|| vec![Diagnostic::new(ErrorCode::EEffect,
+                "import missing from reviewed graph", imp.span)])?.declared;
+            let mut found = false;
+            for original in source.program.items.iter().filter_map(|item| match item {
+                Item::Import(original) if original.path == imp.path && original.alias == imp.alias => Some(original),
+                _ => None,
+            }) {
+                found = true;
+                let allowance = crate::security_requirements::import_grant(source, original).map_err(|d| vec![d])?;
+                crate::security_graph::verify_import_allowance(parent, child, &req.scoped, declared, &allowance)
+                    .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, original.span)])?;
+            }
+            // Generated imports cannot acquire authority from the parent.
+            if !found {
+                crate::security_graph::verify_import_allowance(parent, child, &req.scoped, declared,
+                    &crate::security_scopes::ScopedSet::default())
+                    .map_err(|message| vec![Diagnostic::new(ErrorCode::EEffect, message, imp.span)])?;
+            }
+        }
     }
 
     if let (Some(audit), Some(requirements)) = (audit, requirements) {

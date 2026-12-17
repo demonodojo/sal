@@ -261,23 +261,34 @@ pub fn specialize_lambdas_program(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
 ) -> DiagResult<()> {
-    specialize_lambdas_inner(prog, make_env, false).map(|_| ())
+    specialize_lambdas_inner(prog, make_env, false, false).map(|_| ())
 }
 
 pub(crate) fn specialize_lambdas_graph(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
-) -> DiagResult<Vec<(Option<String>, String)>> {
-    specialize_lambdas_inner(prog, make_env, true)
+    restricted: bool,
+) -> DiagResult<Vec<(Vec<String>, String)>> {
+    specialize_lambdas_inner(prog, make_env, true, restricted)
 }
 
 fn specialize_lambdas_inner(
     prog: &mut Program,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
     preserve_originals: bool,
-) -> DiagResult<Vec<(Option<String>, String)>> {
+    restricted: bool,
+) -> DiagResult<Vec<(Vec<String>, String)>> {
     let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
-    let Ok(inferred) = infer_program_with_env(prog, &env) else { return Ok(Vec::new()) };
+    let (inferred, resolved_calls) = if restricted {
+        crate::security_resolution::capture(|| infer_program_with_env(prog, &env))
+    } else {
+        (infer_program_with_env(prog, &env), Vec::new())
+    };
+    let inferred = match inferred {
+        Ok(inferred) => inferred,
+        Err(errors) if restricted => return Err(errors),
+        Err(_) => return Ok(Vec::new()),
+    };
     let entries: HashMap<String, Vec<crate::typed::ExprTypeEntry>> = inferred
         .expr_types_by_fn
         .into_iter()
@@ -285,6 +296,7 @@ fn specialize_lambdas_inner(
         .collect();
     let defs = env.fn_defs.clone();
     let mut calls = Vec::new();
+    let mut ambiguous_callback = None;
     for item in &prog.items {
         if let Item::Fn(f) = item {
             let mut local_lambdas = HashMap::new();
@@ -303,18 +315,38 @@ fn specialize_lambdas_inner(
                 let Expr::Call { func, args, span, .. } = e else { return };
                 let Expr::Ident { name, .. } = func.as_ref() else { return };
                 let Some(def) = defs.get(name) else { return };
+                if restricted {
+                    let mut observations = resolved_calls.iter().filter(|c| c.owner == f.name && c.span == *span);
+                    if !observations.next().is_some_and(|c|
+                        matches!(&c.callee, crate::security_resolution::Callee::User(target) if target == name))
+                        || observations.any(|c| !matches!(&c.callee,
+                            crate::security_resolution::Callee::User(target) if target == name)) {
+                        return;
+                    }
+                }
                 for (i, (arg, param)) in args.iter().zip(&def.params).enumerate() {
                     let callback = match arg {
                         Expr::Lambda { .. } => Some(arg.clone()),
                         Expr::Ident { name, .. } => local_lambdas.get(name).cloned(),
                         _ => None,
                     };
+                    if restricted && matches!(&param.ty, Type::Fn { .. })
+                        && matches!(arg, Expr::Ident { .. }) && callback.is_some() {
+                        // The legacy collection of local lambda assignments is
+                        // not flow-sensitive. Never authorize a guessed target.
+                        ambiguous_callback = Some(*span);
+                    }
                     if let (Some(callback), Type::Fn { .. }) = (callback, &param.ty) {
                         calls.push((f.name.clone(), *span, name.clone(), i, callback));
                     }
                 }
             }, &mut |_| {});
         }
+    }
+    if let Some(span) = ambiguous_callback {
+        return Err(vec![crate::diag::Diagnostic::new(crate::diag::ErrorCode::EEffect,
+            "restricted callback requires a directly supplied lambda; local callback target is not flow-verified",
+            span)]);
     }
     let callback_fns: HashSet<String> = defs.iter().filter_map(|(name, f)| {
         f.params.iter().any(|p| matches!(p.ty, Type::Fn { .. })).then(|| name.clone())
@@ -335,6 +367,14 @@ fn specialize_lambdas_inner(
     let mut provenance = Vec::new();
     let mut rewrites = Vec::new();
     for (caller, at, callee, callback_i, lambda) in calls {
+        if restricted {
+            if let Some(def) = defs.get(&callee) {
+                if def.params.iter().filter(|p| matches!(p.ty, Type::Fn { .. })).count() != 1 {
+                    return Err(vec![crate::diag::Diagnostic::new(crate::diag::ErrorCode::EEffect,
+                        "restricted specialization requires exactly one callback parameter", at)]);
+                }
+            }
+        }
         let Some(def) = defs.get(&callee) else { continue };
         let Some(Type::Fn { params: lambda_params, ret: lambda_ret, effects: declared_fx, .. }) =
             def.params.get(callback_i).map(|p| &p.ty) else { continue };
@@ -394,13 +434,14 @@ fn specialize_lambdas_inner(
         for fx in &helper_fx {
             if !copy.effects.contains(fx) { copy.effects.push(fx.clone()); }
         }
-        let mut forwarded = false;
+        let mut forwarded = Vec::new();
         inline_forwarded_callbacks(&mut copy.body, &callback_name, &lambda_name, &captures, &defs, &mut copy.effects, &mut used, 0, &mut forwarded);
-        // A body containing inlined code from another definition has no single
-        // proven origin. Leave it unavailable for authorization until per-region
-        // provenance is implemented.
-        provenance.push((Some(caller.clone()), lambda_name.clone()));
-        provenance.push((if forwarded { None } else { Some(callee.clone()) }, copy_name.clone()));
+        // Record every contributing definition. The graph verifier accepts
+        // a composite only if all origins belong to the same lexical module.
+        provenance.push((vec![caller.clone()], lambda_name.clone()));
+        let mut contributors = vec![callee.clone()];
+        contributors.extend(forwarded);
+        provenance.push((contributors, copy_name.clone()));
 
         let cap_args: Vec<Expr> = captures.iter().map(|c| {
             let id = Expr::Ident { name: c.source.clone(), span: c.span };
@@ -540,7 +581,7 @@ fn inline_forwarded_callbacks(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
-    mixed_origin: &mut bool,
+    mixed_origin: &mut Vec<String>,
 ) {
     if depth > 64 { return }
     walk_block(body, &mut |e| {
@@ -552,7 +593,7 @@ fn inline_forwarded_callbacks(
                 && matches!(args.get(*i), Some(Expr::Ident { name, .. }) if name == callback)
         });
         let Some((callback_i, _)) = forwarded else { return };
-        *mixed_origin = true;
+        mixed_origin.push(def.name.clone());
         let replacement = inline_forwarded_call(
             def, callback_i, args, *span, lifted, captures, defs, effects, used, depth + 1, mixed_origin,
         );
@@ -571,7 +612,7 @@ fn inline_forwarded_call(
     effects: &mut Vec<Effect>,
     used: &mut HashSet<String>,
     depth: usize,
-    mixed_origin: &mut bool,
+    mixed_origin: &mut Vec<String>,
 ) -> Expr {
     for fx in &def.effects { if !effects.contains(fx) { effects.push(fx.clone()); } }
     let callback_name = def.params[callback_i].name.clone();
@@ -1316,5 +1357,31 @@ fn collect_type_names(v: &serde_json::Value, out: &mut HashSet<String>) {
         }
         serde_json::Value::Array(a) => a.iter().for_each(|x| collect_type_names(x, out)),
         _ => {}
+    }
+}
+
+
+#[cfg(test)]
+mod restricted_callback_tests {
+    use super::*;
+
+    #[test]
+    fn direct_lambda_and_forwarded_body_report_all_origins() {
+        let source = "fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\nfn relay(cb: fn(Int) -> Int, x: Int) -> Int\n    apply(cb, x)\nfn main() -> Int\n    relay(x => x + 1, 41)\n";
+        let mut program = crate::parser::parse(source).unwrap();
+        let origins = specialize_lambdas_graph(&mut program,
+            &|p| Some(crate::infer::type_env_of_program(p)), true).unwrap();
+        assert!(origins.iter().any(|(contributors, _)| contributors == &vec!["main".to_owned()]));
+        assert!(origins.iter().any(|(contributors, _)| contributors.first().is_some_and(|s| s == "relay")
+            && contributors.iter().any(|s| s == "apply")));
+    }
+
+    #[test]
+    fn restricted_callback_specialization_rejects_flow_ambiguous_local_target() {
+        let source = "fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\nfn main() -> Int\n    let cb: fn(Int) -> Int = x => x + 1\n    apply(cb, 41)\n";
+        let mut program = crate::parser::parse(source).unwrap();
+        let errors = specialize_lambdas_graph(&mut program,
+            &|p| Some(crate::infer::type_env_of_program(p)), true).unwrap_err();
+        assert!(errors.iter().any(|d| d.message.contains("local callback target is not flow-verified")), "{errors:?}");
     }
 }

@@ -10,6 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#ifdef __linux__
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#endif
 #include <time.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -585,6 +592,151 @@ char *sal_getenv(const char *name) {
     free((void *)v);
 #endif
     return result;
+}
+
+/* Scalar projections keep the ordinary runtime ABI compatible with the
+ * restricted literal wrappers. -1 denotes absence or an invalid request. */
+static int64_t sal_env_scalar(const char *name, int64_t index, int byte) {
+    if (!name || (byte && (index < 0 || index >= 1048576))) return -1;
+    size_t n = (size_t)sal_str_len_raw(name);
+    if (!n || n > 1024 || memchr(name, '\0', n) || memchr(name, '=', n)) return -1;
+    const char *value = getenv(name);
+    if (!value) return -1;
+    size_t len = 0;
+    while (len <= 1048576 && value[len] != '\0') ++len;
+    int64_t result = -1;
+    if (len <= 1048576) {
+        if (!byte) result = (int64_t)len;
+        else if ((uint64_t)index < len) result = (unsigned char)value[index];
+    }
+#ifdef SAL_SOSO
+    free((void *)value);
+#endif
+    return result;
+}
+
+int64_t sal_env_len(const char *name) { return sal_env_scalar(name, 0, 0); }
+int64_t sal_env_byte(const char *name, int64_t index) { return sal_env_scalar(name, index, 1); }
+
+/* Ordinary runtime projections. The restricted backend instead uses
+ * compiler-owned, literal-only, pinned-inode mediation. */
+static int64_t sal_file_projection(const char *path, int64_t index, int byte) {
+    if (!path || (byte && (index < 0 || index >= 1048576))) return -1;
+    size_t n = (size_t)sal_str_len_raw(path);
+    if (!n || n >= 4096 || memchr(path, '\0', n)) return -1;
+    FILE *file = fopen(path, "rb");
+    if (!file) return -1;
+    int64_t result = -1;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        long size = ftell(file);
+        if (size >= 0 && size <= 1048576) {
+            if (!byte) result = size;
+            else if (index < size && fseek(file, (long)index, SEEK_SET) == 0) {
+                int value = fgetc(file);
+                if (value != EOF) result = value;
+            }
+        }
+    }
+    fclose(file);
+    return result;
+}
+int64_t sal_file_len(const char *path) { return sal_file_projection(path, 0, 0); }
+int64_t sal_file_byte(const char *path, int64_t index) { return sal_file_projection(path, index, 1); }
+
+/* Ordinary runtime: exclusive creation, no existing-file truncation.
+ * Restricted executables use the separate compiler-owned mediator. */
+int64_t sal_file_create(const char *path, const char *data) {
+#ifdef SAL_SOSO
+    /* Exclusive open semantics require verification on this target. */
+    (void)path; (void)data;
+    return -1;
+#else
+    if (!path || !data) return -1;
+    size_t p = (size_t)sal_str_len_raw(path);
+    size_t n = (size_t)sal_str_len_raw(data);
+    if (!p || p >= 4096 || memchr(path, '\0', p) || n > 1048576) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOCTTY, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    int64_t result = -1;
+    while (offset < n) {
+        ssize_t got = write(fd, data + offset, n - offset);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) goto done;
+        offset += (size_t)got;
+    }
+    result = 0;
+done:
+    if (close(fd) != 0) result = -1;
+    return result;
+#endif
+}
+
+/* Ordinary runtime uses numeric addresses only, no DNS lookup.
+ * The restricted backend independently authorizes immutable endpoints. */
+int64_t sal_tcp_probe(const char *host, int64_t port) {
+#if defined(__linux__) && !defined(SAL_SOSO)
+    if (!host || port <= 0 || port > 65535) return -1;
+    size_t n = (size_t)sal_str_len_raw(host);
+    if (!n || n >= INET6_ADDRSTRLEN || memchr(host, '\0', n)) return -1;
+    struct sockaddr_storage addr = {0};
+    struct sockaddr_in *v4 = (struct sockaddr_in *)&addr;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&addr;
+    socklen_t len;
+    int family;
+    if (inet_pton(AF_INET, host, &v4->sin_addr) == 1) {
+        uint32_t ip = ntohl(v4->sin_addr.s_addr);
+        if (!ip || (ip & 0xf0000000U) == 0xe0000000U) return -1;
+        v4->sin_family = AF_INET;
+        v4->sin_port = htons((uint16_t)port);
+        family = AF_INET; len = sizeof(*v4);
+    } else {
+        memset(&addr, 0, sizeof(addr));
+        if (inet_pton(AF_INET6, host, &v6->sin6_addr) != 1
+            || IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr)
+            || IN6_IS_ADDR_MULTICAST(&v6->sin6_addr)
+            || IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr)
+            || IN6_IS_ADDR_LINKLOCAL(&v6->sin6_addr)) return -1;
+        v6->sin6_family = AF_INET6;
+        v6->sin6_port = htons((uint16_t)port);
+        family = AF_INET6; len = sizeof(*v6);
+    }
+    int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+    if (fd < 0) return -1;
+    int64_t result = -1;
+    if (connect(fd, (struct sockaddr *)&addr, len) == 0) {
+        result = 0;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd p = {fd, POLLOUT, 0};
+        if (poll(&p, 1, 1000) == 1 && (p.revents & POLLOUT)) {
+            int error = -1;
+            socklen_t size = sizeof(error);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0
+                && size == sizeof(error) && error == 0) result = 0;
+        }
+    }
+    close(fd);
+    return result;
+#else
+    (void)host; (void)port;
+    return -1;
+#endif
+}
+
+/* Persistent session operations currently require restricted native
+ * dispatch: ordinary compilation has no verified lexical module identity.
+ * Keep the ABI linkable but fail closed rather than create raw handles. */
+int64_t sal_tcp_open(const char *host, int64_t port) {
+    (void)host; (void)port; return -1;
+}
+int64_t sal_tcp_send_byte(const char *host, int64_t port, int64_t handle, int64_t value) {
+    (void)host; (void)port; (void)handle; (void)value; return -1;
+}
+int64_t sal_tcp_recv_byte(const char *host, int64_t port, int64_t handle) {
+    (void)host; (void)port; (void)handle; return -1;
+}
+int64_t sal_tcp_close(const char *host, int64_t port, int64_t handle) {
+    (void)host; (void)port; (void)handle; return -1;
 }
 
 int64_t sal_mkdir_p(const char *path) {
