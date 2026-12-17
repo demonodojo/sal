@@ -1549,6 +1549,12 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
     }
     block(&f.body, &mut facts);
     propagate_payload_escapes(&mut facts);
+    // A local escapes only if the borrow checker moves it somewhere (SPEC «Memoria»): a use the
+    // sweep takes for an escape and `check_borrows` does not publish as a move (an argument of
+    // a builtin that only reads it, like `clang(cpath, out)`) leaves it to be released.
+    if let Some(m) = &facts.moved {
+        facts.escaped.retain(|n| m.contains(n));
+    }
     facts
 }
 

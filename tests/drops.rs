@@ -1281,3 +1281,15 @@ fn enum_returned_from_local_if_or_param_is_released() {
         assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{file}: {stderr}");
     }
 }
+
+// Subplan 13, seventh family: a local escapes only if `check_borrows` moves it. `clang` reads its
+// paths, so `p` used in a branch condition is still `pick`'s and is released (the sweep took the
+// argument for an escape and the `String` of `tmp_path` leaked: `emit_c_parsed_file` in emit.sal).
+#[test]
+fn builtin_that_reads_its_argument_in_a_condition_does_not_take_it() {
+    let ir = ir_of(
+        "read_arg_in_cond",
+        "fn pick(n: Int) -> Int ! alloc, io\n    if n == 0\n        7\n    else\n        p = tmp_path(\"q\")\n        if clang(p, \"o\") == 0\n            1\n        else\n            2\n\nfn main() -> Int ! alloc, io\n    pick(1)\n",
+    );
+    assert_eq!(frees(&fn_ir(&ir, "pick")), 1, "{ir}");
+}

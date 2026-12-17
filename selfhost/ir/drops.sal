@@ -4754,6 +4754,7 @@ fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists:
     _w = dr_block(&mut c, body)
     _t = c.take_tail(&body.tail)
     _p = dr_propagate(&mut c)
+    dr_escaped_published(&mut c)
     c
 
 # `[read-only]`. Read-only is 1 when the parameter stays with the caller: `&T` borrows.
@@ -5796,7 +5797,7 @@ fn elaborate_drops(f: &mut TFn, denv: Int) -> TBlock ! alloc
     res
 
 # The whole-local moves `bk_publish` gives for the fn (pairs of place and id; 0 when none was
-# published) into `pubm`, and cell 12 on.
+# published) into `pubm`, and cell 12 on. `<root>@root` marks a local moved whole or in part.
 fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
     if pubv == 0
         return 0
@@ -5804,10 +5805,27 @@ fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
     i = 0
     while i + 1 < vec_len(pubv)
         place = str_from_int(vec_get(pubv, i))
-        if place.index_of(".") < 0
+        dot = place.index_of(".")
+        if dot < 0
             nm_put(&mut c.pubm, &(place + "@" + vec_get(pubv, i + 1).to_str()), 1)
             nm_put(&mut c.pubm, &(place + "@*"), 1)
+            nm_put(&mut c.pubm, &(place + "@root"), 1)
+        else
+            nm_put(&mut c.pubm, &(place.slice(0, dot) + "@root"), 1)
         i = i + 2
+    0
+
+# A local escapes only if `check_borrows` moves it somewhere, whole or in part (`fn_facts` in
+# src/drops.rs): a use the sweep takes for an escape and the borrow checker does not publish
+# as a move (an argument of a builtin that only reads it) leaves it to be released.
+fn dr_escaped_published(c: &mut DC) -> Int ! alloc
+    if dr_cell(c, 12) == 0
+        return 0
+    i = 0
+    while i < c.esc.names.len()
+        if nm_get(&c.pubm, &((&c.esc.names).get(i) + "@root")) == 0
+            c.esc.vals.set(i, 0)
+        i = i + 1
     0
 
 # ---- legacy handle helpers (callers in fuse.sal and emit.sal) ----
