@@ -13,6 +13,7 @@ pub(crate) struct RuntimeAuthority {
     coarse: BTreeMap<String, CapabilitySet>,
     metadata: BTreeMap<String, BTreeSet<String>>,
     environment: BTreeMap<String, BTreeSet<String>>,
+    files: BTreeMap<String, BTreeSet<String>>,
     output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
 }
 
@@ -23,6 +24,21 @@ impl RuntimeAuthority {
     pub(crate) fn allows(&self, symbol: &str, cap: Capability) -> bool {
         self.coarse.get(symbol).is_some_and(|caps| caps.contains(cap))
     }
+    pub(crate) fn grant_file(&mut self, owner: &str, path: String) {
+        self.files.entry(owner.to_owned()).or_default().insert(path);
+    }
+
+    pub(crate) fn file_wrappers(&self) -> BTreeMap<String, (bool, String)> {
+        self.files.values().flatten().flat_map(|path| [false, true].map(|byte|
+            (file_symbol(byte, path), (byte, path.clone())))).collect()
+    }
+
+    fn allows_file_wrapper(&self, owner: &str, symbol: &str, arity: Option<usize>) -> bool {
+        self.files.get(owner).is_some_and(|paths| paths.iter().any(|path|
+            [false, true].into_iter().any(|byte| arity.is_none_or(|n| n == usize::from(byte))
+                && file_symbol(byte, path) == symbol)))
+    }
+
     pub(crate) fn grant_environment(&mut self, owner: &str, name: String) {
         self.environment.entry(owner.to_owned()).or_default().insert(name);
     }
@@ -90,6 +106,14 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+fn file_symbol(byte: bool, path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update([u8::from(byte)]);
+    hash.update(path.as_bytes());
+    format!("scs_file_{}", hex::encode(hash.finalize()))
+}
+
 fn environment_symbol(byte: bool, name: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -140,14 +164,16 @@ fn lower_environment_block(owner: &str, body: &mut Vec<IrInst>, authority: &Runt
     let mut i = 0;
     while i < body.len() {
         let replacement = if let IrInst::Call { dest, func, args } = &body[i] {
-            let byte = func == "sal_env_byte";
-            if (byte || func == "sal_env_len") && args.len() == 1 + usize::from(byte)
+            let file = matches!(func.as_str(), "sal_file_len" | "sal_file_byte");
+            let byte = matches!(func.as_str(), "sal_env_byte" | "sal_file_byte");
+            let approved = if file { &authority.files } else { &authority.environment };
+            if (file || byte || func == "sal_env_len") && args.len() == 1 + usize::from(byte)
                 && occurrences.get(&args[0]) == Some(&2) {
                 body[..i].iter().enumerate().rev().find_map(|(j, inst)| {
                     if let IrInst::ConstString { dest: literal, value } = inst {
-                        if literal == &args[0] && authority.environment.get(owner).is_some_and(|names| names.contains(value)) {
+                        if literal == &args[0] && approved.get(owner).is_some_and(|names| names.contains(value)) {
                             return Some((j, IrInst::Call { dest: dest.clone(),
-                                func: environment_symbol(byte, value), args: args[1..].to_vec() }));
+                                func: if file { file_symbol(byte, value) } else { environment_symbol(byte, value) }, args: args[1..].to_vec() }));
                         }
                     }
                     None
@@ -260,6 +286,8 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
             "sal_runtime_init" => symbol == "main",
             "sal_now_ns" => authority.allows(symbol, Capability::Clock),
             "sal_print_i64" => authority.allows(symbol, Capability::StdioWrite),
+            name if name.starts_with("sal_u_scs_file_") =>
+                authority.allows_file_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
             name if name.starts_with("sal_u_scs_env_") =>
                 authority.allows_environment_wrapper(symbol, name.strip_prefix("sal_u_").unwrap(), None),
             name if name.starts_with("sal_u_scs_meta_") => {
@@ -285,7 +313,7 @@ pub(crate) fn verify_llvm_calls(llvm: &str, source_functions: &BTreeSet<&str>,
 }
 
 fn reserved_symbol(name: &str) -> bool {
-    name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
+    name.starts_with("scs_file_") || name.starts_with("scs_env_") || name.starts_with("scs_out_") || name.starts_with("scs_meta_") || name.starts_with("sal_") || name.starts_with("llvm.") || name.starts_with("__")
         || matches!(name, "_start" | "_init" | "_fini")
 }
 
@@ -307,6 +335,8 @@ fn verify_block(owner: &str, instructions: &[IrInst], source_functions: &BTreeSe
                 && args.is_empty() && authority.allows(owner, Capability::Clock) => {}
             IrInst::Call { func, args, .. } if func == "sal_print_i64"
                 && args.len() == 1 && authority.allows(owner, Capability::StdioWrite) => {}
+            IrInst::Call { func, args, .. } if func.starts_with("scs_file_")
+                && authority.allows_file_wrapper(owner, func, Some(args.len())) => {}
             IrInst::Call { func, args, .. } if func.starts_with("scs_env_")
                 && authority.allows_environment_wrapper(owner, func, Some(args.len())) => {}
             IrInst::Call { func, args, .. } if args.is_empty() && func.starts_with("scs_meta_")
