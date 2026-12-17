@@ -227,3 +227,41 @@ fn scalar_stdout_does_not_enable_string_runtime() {
     let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), STDIO_POLICY, &lock).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("restricted IR")), "{errors:?}");
 }
+
+#[test]
+fn literal_file_scope_survives_the_restricted_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['fs.read(\"/data/\")']\n";
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), policy).unwrap();
+    assert!(lock.modules.values().any(|m| m.capabilities.contains("fs.read(\"/data/\")")));
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/outside/a\")\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("/outside/a")), "{errors:?}");
+}
+
+#[test]
+fn literal_environment_scope_is_not_global() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['env.read(\"SAL_TEST_TOKEN\")']\n";
+    fs::write(&main, "requires\n    env.read(\"SAL_TEST_TOKEN\")\nfn main() -> String ! io, alloc\n    getenv(\"SAL_TEST_TOKEN\")\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_ok());
+    fs::write(&main, "requires\n    env.read(\"SAL_TEST_TOKEN\")\nfn main() -> String ! io, alloc\n    getenv(\"PATH\")\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("PATH")), "{errors:?}");
+}
+
+#[test]
+fn approved_literal_scope_still_requires_runtime_mediation() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['fs.read(\"/data/\")']\n";
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), policy).unwrap();
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), policy, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("runtime mediation") && d.message.contains("fs.read")), "{errors:?}");
+    assert!(!dir.path().join("target").exists());
+}
