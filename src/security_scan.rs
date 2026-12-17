@@ -14,7 +14,11 @@ pub fn function_capabilities(f: &crate::ast::FnDef) -> CapabilitySet {
 
 fn literal_request(func: &Expr, args: &[Expr]) -> Option<ScopedCapability> {
     let Expr::Ident { name, .. } = func else { return None };
-    let (cap, arity) = match name.as_str() {
+    literal_builtin_request(name, args)
+}
+
+fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability> {
+    let (cap, arity) = match name {
         "read_file" => (Capability::FsRead, 1),
         "path_readable" | "realpath" => (Capability::FsMetadata, 1),
         "write_file" => (Capability::FsWrite, 2),
@@ -28,6 +32,19 @@ fn literal_request(func: &Expr, args: &[Expr]) -> Option<ScopedCapability> {
         Capability::EnvRead => ScopedCapability::environment(cap, value).ok(),
         _ => ScopedCapability::path(cap, value).ok(),
     }
+}
+
+/// Requests for a builtin already identified by the type checker. The
+/// conservative source scanner also uses the same descriptor rules.
+pub(crate) fn resolved_builtin_requests(name: &str, args: &[Expr]) -> Option<ScopedSet> {
+    let caps = known_builtin_capabilities(name)?;
+    let mut requests = ScopedSet::default();
+    if let Some(request) = literal_builtin_request(name, args) {
+        requests.insert(request);
+    } else {
+        for cap in caps.iter() { requests.insert(ScopedCapability::unrestricted(cap)); }
+    }
+    Some(requests)
 }
 
 /// Literal descriptors are an audit refinement, not runtime authorization.
