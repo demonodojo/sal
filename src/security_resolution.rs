@@ -57,6 +57,10 @@ impl Observation {
             }
         }
     }
+    /// A forwarding method was fully checked by a nested infer_call.
+    /// Keep that nested observation, not an additional unresolved wrapper.
+    pub(crate) fn forwarded(&mut self) { self.0 = None; }
+
     pub(crate) fn set(&mut self, callee: impl FnOnce() -> Callee) {
         if let Some(call) = &mut self.0 { call.callee = callee(); call.requests = None; }
     }
