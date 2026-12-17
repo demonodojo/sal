@@ -149,3 +149,10 @@ The Rust bootstrap now has an experimental restricted compilation path, explicit
 SCS13 resource mediation primitives now cover regular-file reading, exclusive creation, literal-IP TCP connect/listen and environment reads. Linux path opening rejects symbolic links and mount crossing without a fallback. SCS14 has initial explicit attenuation of resource authority. Generated code is not yet connected to these primitives; file deletion and existing-file mutation, DNS, hard-link and device boundaries, subprocess isolation, runtime provenance, and cross-platform enforcement remain open.
 
 All original acceptance checkboxes remain open. CI and end-to-end validation are deferred until the accumulated implementation is ready for stabilization.
+
+
+### Restricted backend and linker progress
+
+The experimental executable route now checks the fused IR against a small scalar allowlist, rejects reserved runtime/entry symbols, rejects nonempty project Rust build hooks before invoking external build tools, and links Linux x86-64 scalar executables with a compiler-owned entry stub rather than the ordinary project runtime, Cargo crates or libc. Unmediated resource operations remain denied for executable builds. Native execution tests exercise the real compiler and verify that a project-supplied runtime cannot be compiled on this route.
+
+This is not a complete native sandbox: compiler/toolchain and build-directory integrity are trusted, the LLVM/machine-code boundary still needs independent validation, and resource mediation, other targets, selfhost and mandatory enforcement remain open. No acceptance gate is closed until tests and review pass.
