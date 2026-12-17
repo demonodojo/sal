@@ -7,6 +7,26 @@ use crate::security_scopes::{ScopedCapability, ScopedSet};
 use std::fs::File;
 use std::io;
 
+/// Immutable, bounded byte snapshot. No raw address or mutable backing
+/// buffer is exposed through this API. A future native ABI must use checked
+/// handles, not the Rust object's address.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceBytes(std::sync::Arc<[u8]>);
+
+impl ResourceBytes {
+    pub const MAX_BYTES: usize = 1024 * 1024;
+    fn new(bytes: Vec<u8>) -> io::Result<Self> {
+        if bytes.len() > Self::MAX_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "resource exceeds snapshot limit"));
+        }
+        Ok(Self(bytes.into()))
+    }
+    pub fn len(&self) -> usize { self.0.len() }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub fn byte(&self, index: usize) -> Option<u8> { self.0.get(index).copied() }
+    pub fn utf8(&self) -> Result<&str, std::str::Utf8Error> { std::str::from_utf8(&self.0) }
+}
+
 pub struct ResourceGuard<'a> {
     grants: &'a ScopedSet,
 }
@@ -40,6 +60,16 @@ impl<'a> ResourceGuard<'a> {
         }
         Ok(file)
     }
+    /// Read at most MAX_BYTES + 1 from the already authorized descriptor.
+    /// Oversized inputs fail rather than returning a silently truncated value.
+    pub fn read_snapshot(&self, path: &str) -> io::Result<ResourceBytes> {
+        use std::io::Read;
+        let file = self.open_read(path)?;
+        let mut bytes = Vec::new();
+        file.take((ResourceBytes::MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+        ResourceBytes::new(bytes)
+    }
+
     /// Metadata-only access uses an O_PATH descriptor, so checking a FIFO
     /// or device never opens it for data I/O. No path is reopened.
     pub fn file_metadata(&self, path: &str) -> io::Result<std::fs::Metadata> {
@@ -83,6 +113,14 @@ impl<'a> ResourceGuard<'a> {
         self.authorize(request)?;
         Ok(std::env::var_os(name))
     }
+    /// Preserve OS bytes, including non-UTF-8 values, without modifying
+    /// process-global environment state. Missing and empty remain distinct.
+    #[cfg(unix)]
+    pub fn env_snapshot(&self, name: &str) -> io::Result<Option<ResourceBytes>> {
+        use std::os::unix::ffi::OsStringExt;
+        self.read_env(name)?.map(|value| ResourceBytes::new(value.into_vec())).transpose()
+    }
+
     /// Only literal socket addresses are supported; no implicit DNS resolution.
     pub fn connect(&self, address: std::net::SocketAddr) -> io::Result<std::net::TcpStream> {
         let request = ScopedCapability::endpoint(Capability::NetConnect, &address.ip().to_string(), address.port())
@@ -163,6 +201,25 @@ fn create_no_links(_: &str) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immutable_snapshots_bound_size_and_index() {
+        let data = ResourceBytes::new(vec![0, 255, 42]).unwrap();
+        assert_eq!(data.len(), 3);
+        assert_eq!(data.byte(1), Some(255));
+        assert_eq!(data.byte(3), None);
+        assert_eq!(data.byte(usize::MAX), None);
+        assert!(data.utf8().is_err());
+        assert_eq!(data.clone(), data);
+        assert!(ResourceBytes::new(vec![0; ResourceBytes::MAX_BYTES + 1]).is_err());
+    }
+    #[test]
+    fn snapshot_operations_require_resource_authority() {
+        let grants = ScopedSet::default();
+        let guard = ResourceGuard::new(&grants);
+        assert_eq!(guard.read_snapshot("/data/a").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        #[cfg(unix)]
+        assert_eq!(guard.env_snapshot("PATH").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
     #[test]
     fn delegation_can_only_attenuate_authority() {
         let mut parent = ScopedSet::default();
