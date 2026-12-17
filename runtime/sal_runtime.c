@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <time.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -635,6 +637,35 @@ static int64_t sal_file_projection(const char *path, int64_t index, int byte) {
 }
 int64_t sal_file_len(const char *path) { return sal_file_projection(path, 0, 0); }
 int64_t sal_file_byte(const char *path, int64_t index) { return sal_file_projection(path, index, 1); }
+
+/* Ordinary runtime: exclusive creation, no existing-file truncation.
+ * Restricted executables use the separate compiler-owned mediator. */
+int64_t sal_file_create(const char *path, const char *data) {
+#ifdef SAL_SOSO
+    /* Exclusive open semantics require verification on this target. */
+    (void)path; (void)data;
+    return -1;
+#else
+    if (!path || !data) return -1;
+    size_t p = (size_t)sal_str_len_raw(path);
+    size_t n = (size_t)sal_str_len_raw(data);
+    if (!p || p >= 4096 || memchr(path, '\0', p) || n > 1048576) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOCTTY, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    int64_t result = -1;
+    while (offset < n) {
+        ssize_t got = write(fd, data + offset, n - offset);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) goto done;
+        offset += (size_t)got;
+    }
+    result = 0;
+done:
+    if (close(fd) != 0) result = -1;
+    return result;
+#endif
+}
 
 int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
