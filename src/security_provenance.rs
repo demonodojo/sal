@@ -47,6 +47,19 @@ impl Provenance {
         }
     }
 
+    /// Inlined definitions may share module-level authority only when every
+    /// contributor has known provenance and the same canonical module.
+    pub(crate) fn derive_composite(&mut self, contributors: &[String], generated: &str) {
+        let origin = contributors.first().and_then(|name| self.origin(name).ok()).cloned();
+        if let Some(origin) = origin {
+            if contributors.iter().all(|name| self.origin(name).is_ok_and(|o| o.module == origin.module)) {
+                self.register_observed(generated, origin);
+                return;
+            }
+        }
+        self.invalidate(generated);
+    }
+
     pub fn fingerprint(&self) -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let bytes = serde_json::to_vec(&(&self.origins, &self.ambiguous)).map_err(|e| e.to_string())?;
@@ -99,6 +112,24 @@ impl Provenance {
 mod tests {
     use super::*;
     use crate::capabilities::Capability;
+    #[test]
+    fn composite_callback_requires_every_contributor_to_have_same_module() {
+        let mut p = Provenance::default();
+        for (symbol, module) in [("outer", "app.sal"), ("inner", "app.sal"), ("foreign", "lib.sal")] {
+            p.register(symbol, FunctionOrigin { module: module.into(), original_symbol: symbol.into() }).unwrap();
+        }
+        p.derive_composite(&["outer".into(), "inner".into()], "copy");
+        assert_eq!(p.origin("copy").unwrap().module, PathBuf::from("app.sal"));
+        for (symbol, contributors) in [
+            ("mixed", vec!["outer".into(), "foreign".into()]),
+            ("unknown", vec!["outer".into(), "missing".into()]),
+            ("empty", vec![]),
+        ] {
+            p.derive_composite(&contributors, symbol);
+            assert!(p.origin(symbol).is_err());
+        }
+    }
+
     #[test]
     fn mixed_or_ambiguous_origins_never_authorize() {
         let mut p = Provenance::default();
