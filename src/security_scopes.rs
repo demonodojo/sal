@@ -109,6 +109,16 @@ impl ScopedCapability {
 
     pub fn capability(&self) -> Capability { self.capability }
 
+    /// Exact POSIX file path only; directory and unrestricted grants do not
+    /// identify a concrete runtime operand.
+    pub(crate) fn exact_file_path(&self) -> Option<String> {
+        match &self.scope {
+            Scope::File(parts) => Some(format!("/{}", parts.join("/"))),
+            _ => None,
+        }
+    }
+
+
     /// Whether this request is covered by the grant. No cross-operation implication.
     pub fn is_subset_of(&self, grant: &Self) -> bool {
         if self.capability != grant.capability { return false; }
