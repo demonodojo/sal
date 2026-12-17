@@ -1359,3 +1359,29 @@ fn collect_type_names(v: &serde_json::Value, out: &mut HashSet<String>) {
         _ => {}
     }
 }
+
+
+#[cfg(test)]
+mod restricted_callback_tests {
+    use super::*;
+
+    #[test]
+    fn direct_lambda_and_forwarded_body_report_all_origins() {
+        let source = "fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\nfn relay(cb: fn(Int) -> Int, x: Int) -> Int\n    apply(cb, x)\nfn main() -> Int\n    relay(x => x + 1, 41)\n";
+        let mut program = crate::parser::parse(source).unwrap();
+        let origins = specialize_lambdas_graph(&mut program,
+            &|p| Some(crate::infer::type_env_of_program(p)), true).unwrap();
+        assert!(origins.iter().any(|(contributors, _)| contributors == &vec!["main".to_owned()]));
+        assert!(origins.iter().any(|(contributors, _)| contributors.first().is_some_and(|s| s == "relay")
+            && contributors.iter().any(|s| s == "apply")));
+    }
+
+    #[test]
+    fn restricted_callback_specialization_rejects_flow_ambiguous_local_target() {
+        let source = "fn apply(cb: fn(Int) -> Int, x: Int) -> Int\n    cb(x)\nfn main() -> Int\n    let cb: fn(Int) -> Int = x => x + 1\n    apply(cb, 41)\n";
+        let mut program = crate::parser::parse(source).unwrap();
+        let errors = specialize_lambdas_graph(&mut program,
+            &|p| Some(crate::infer::type_env_of_program(p)), true).unwrap_err();
+        assert!(errors.iter().any(|d| d.message.contains("local callback target is not flow-verified")), "{errors:?}");
+    }
+}
