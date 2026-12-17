@@ -2653,6 +2653,9 @@ fn infer_call(
             })
         }
         "now_ns" => {
+            if !args.is_empty() || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "now_ns expects no arguments", span)]);
+            }
             Ok(Type::Named {
                 name: "Int".into(),
                 args: vec![],
