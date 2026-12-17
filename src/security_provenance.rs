@@ -19,6 +19,9 @@ pub struct Provenance {
 impl Provenance {
     pub fn register(&mut self, symbol: &str, origin: FunctionOrigin) -> Result<(), String> {
         if self.origins.contains_key(symbol) || self.ambiguous.contains(symbol) {
+            // A conflicting registration must poison the identity even if a
+            // caller later ignores the error. Never retain the first grant.
+            self.invalidate(symbol);
             return Err(format!("duplicate provenance for {symbol}"));
         }
         self.origins.insert(symbol.to_owned(), origin);
@@ -311,5 +314,28 @@ mod callback_authority_tests {
         assert!(p.authorize("inlined", &net, &grants).is_err());
         p.derive_observed("inlined", "inlined_copy");
         assert!(p.authorize("inlined_copy", &net, &grants).is_err());
+    }
+}
+
+#[cfg(test)]
+mod duplicate_identity_tests {
+    use super::*;
+    use crate::capabilities::Capability;
+    #[test]
+    fn rejected_registration_cannot_leave_first_owners_authority_live() {
+        let mut p = Provenance::default();
+        let origin = |module: &str| FunctionOrigin {
+            module: module.into(), original_symbol: "f".into(),
+        };
+        let request = ScopedCapability::unrestricted(Capability::NetConnect);
+        let mut allowed = ScopedSet::default();
+        allowed.insert(request.clone());
+        let grants = BTreeMap::from([(PathBuf::from("main.sal"), allowed)]);
+        p.register("f", origin("main.sal")).unwrap();
+        assert!(p.authorize("f", &request, &grants).is_ok());
+        assert!(p.register("f", origin("files.sal")).is_err());
+        assert!(p.authorize("f", &request, &grants).is_err());
+        assert!(p.register("f", origin("main.sal")).is_err());
+        assert!(p.derive("f", "copy").is_err());
     }
 }
