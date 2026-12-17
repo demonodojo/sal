@@ -28,6 +28,9 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
         "tcp_probe" | "tcp_open" => (Capability::NetConnect, 2),
         "tcp_recv_byte" | "tcp_close" => (Capability::NetConnect, 3),
         "tcp_send_byte" => (Capability::NetConnect, 4),
+        "tcp_listen" => (Capability::NetListen, 2),
+        "tcp_accept" | "tcp_server_recv_byte" | "tcp_server_close" | "tcp_listener_close" => (Capability::NetListen, 3),
+        "tcp_server_send_byte" => (Capability::NetListen, 4),
         _ => return None,
     };
     if args.len() != arity { return None; }
@@ -35,7 +38,7 @@ fn literal_builtin_request(name: &str, args: &[Expr]) -> Option<ScopedCapability
     if !parts.is_empty() { return None; }
     match cap {
         Capability::EnvRead => ScopedCapability::environment(cap, value).ok(),
-        Capability::NetConnect => {
+        Capability::NetConnect | Capability::NetListen => {
             let Expr::Int { value: port, .. } = &args[1] else { return None };
             ScopedCapability::endpoint(cap, value, u16::try_from(*port).ok()?).ok()
         },
