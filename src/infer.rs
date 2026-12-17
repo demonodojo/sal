@@ -2671,6 +2671,17 @@ fn infer_call(
                 span,
             })
         }
+        "tcp_probe" => {
+            if args.len() != 2 || !type_args.is_empty() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "tcp_probe expects an IP and port", span)]);
+            }
+            let host = check_expr(&args[0], env, ctx, types, entries)?;
+            let port = check_expr(&args[1], env, ctx, types, entries)?;
+            if !is_string_type(&host) || !is_int_type(&port) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "tcp_probe expects String, Int", span)]);
+            }
+            Ok(Type::Named { name: "Int".into(), args: vec![], span })
+        }
         "file_create" => {
             if args.len() != 2 || !type_args.is_empty() {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "file_create expects a path and contents", span)]);
