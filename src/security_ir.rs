@@ -16,6 +16,7 @@ pub(crate) struct RuntimeAuthority {
     files: BTreeMap<String, BTreeSet<String>>,
     creations: BTreeMap<String, BTreeSet<(String, String)>>,
     tcp: BTreeMap<String, BTreeSet<std::net::SocketAddr>>,
+    tcp_listen: BTreeMap<String, BTreeSet<std::net::SocketAddr>>,
     tcp_modules: BTreeMap<std::path::PathBuf, u64>,
     tcp_owners: BTreeMap<String, u64>,
     output_literals: BTreeMap<String, BTreeSet<(bool, String)>>,
@@ -40,13 +41,19 @@ impl RuntimeAuthority {
         self.tcp_owners.insert(symbol.to_owned(), id);
     }
 
+    pub(crate) fn grant_tcp_listen(&mut self, symbol: &str, address: std::net::SocketAddr) {
+        self.tcp_listen.entry(symbol.to_owned()).or_default().insert(address);
+    }
+
     pub(crate) fn tcp_session_wrappers(&self) -> BTreeMap<String, (u8, u64, std::net::SocketAddr)> {
         let mut wrappers = BTreeMap::new();
-        for (symbol, addresses) in &self.tcp {
-            let Some(&owner) = self.tcp_owners.get(symbol) else { continue };
-            for address in addresses {
-                for op in 0..4 {
-                    wrappers.insert(tcp_session_symbol(op, owner, address), (op, owner, *address));
+        for (grants, operations) in [(&self.tcp, 0..4), (&self.tcp_listen, 4..10)] {
+            for (symbol, addresses) in grants {
+                let Some(&owner) = self.tcp_owners.get(symbol) else { continue };
+                for address in addresses {
+                    for op in operations.clone() {
+                        wrappers.insert(tcp_session_symbol(op, owner, address), (op, owner, *address));
+                    }
                 }
             }
         }
@@ -55,9 +62,11 @@ impl RuntimeAuthority {
 
     fn allows_tcp_session_wrapper(&self, symbol: &str, wrapper: &str, arity: Option<usize>) -> bool {
         let Some(&owner) = self.tcp_owners.get(symbol) else { return false };
-        self.tcp.get(symbol).is_some_and(|addresses| addresses.iter().any(|address|
-            (0..4).any(|op| arity.is_none_or(|n| n == tcp_session_arity(op))
-                && tcp_session_symbol(op, owner, address) == wrapper)))
+        [(&self.tcp, 0..4), (&self.tcp_listen, 4..10)].into_iter().any(|(grants, mut operations)| {
+            grants.get(symbol).is_some_and(|addresses| addresses.iter().any(|address|
+                operations.clone().any(|op| arity.is_none_or(|n| n == tcp_session_arity(op))
+                    && tcp_session_symbol(op, owner, address) == wrapper)))
+        })
     }
 
     pub(crate) fn tcp_wrappers(&self) -> BTreeMap<String, std::net::SocketAddr> {
@@ -165,7 +174,7 @@ pub(crate) fn verify(ir: &IrModule, source_functions: &BTreeSet<&str>, authority
 }
 
 pub(crate) fn tcp_session_arity(op: u8) -> usize {
-    match op { 0 => 0, 1 => 2, 2 | 3 => 1, _ => usize::MAX }
+    match op { 0 | 4 => 0, 1 | 6 => 2, 2 | 3 | 5 | 7 | 8 | 9 => 1, _ => usize::MAX }
 }
 
 fn tcp_session_symbol(op: u8, owner: u64, address: &std::net::SocketAddr) -> String {
@@ -254,7 +263,10 @@ fn lower_tcp_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAutho
         let replacement = if let IrInst::Call { dest, func, args } = &body[i] {
             let session_op = match func.as_str() {
                 "sal_tcp_open" => Some(0), "sal_tcp_send_byte" => Some(1),
-                "sal_tcp_recv_byte" => Some(2), "sal_tcp_close" => Some(3), _ => None,
+                "sal_tcp_recv_byte" => Some(2), "sal_tcp_close" => Some(3),
+                "sal_tcp_listen" => Some(4), "sal_tcp_accept" => Some(5),
+                "sal_tcp_server_send_byte" => Some(6), "sal_tcp_server_recv_byte" => Some(7),
+                "sal_tcp_server_close" => Some(8), "sal_tcp_listener_close" => Some(9), _ => None,
             };
             let expected = session_op.map(|op| 2 + tcp_session_arity(op)).unwrap_or(2);
             if (func == "sal_tcp_probe" || session_op.is_some()) && args.len() == expected
@@ -269,10 +281,13 @@ fn lower_tcp_block(owner: &str, body: &mut Vec<IrInst>, authority: &RuntimeAutho
                 });
                 match (host, port) {
                     (Some((h, host)), Some((p, port))) => {
+                        let server = session_op.is_some_and(|op| op >= 4);
+                        let capability = if server { Capability::NetListen } else { Capability::NetConnect };
+                        let grants = if server { &authority.tcp_listen } else { &authority.tcp };
                         u16::try_from(port).ok().and_then(|port|
-                            crate::security_scopes::ScopedCapability::endpoint(Capability::NetConnect, host, port).ok())
+                            crate::security_scopes::ScopedCapability::endpoint(capability, host, port).ok())
                             .and_then(|request| request.literal_socket_address())
-                            .filter(|address| authority.tcp.get(owner).is_some_and(|allowed| allowed.contains(address)))
+                            .filter(|address| grants.get(owner).is_some_and(|allowed| allowed.contains(address)))
                             .and_then(|address| {
                                 let wrapper = match session_op {
                                     Some(op) => tcp_session_symbol(op, *authority.tcp_owners.get(owner)?, &address),
