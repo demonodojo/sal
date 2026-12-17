@@ -109,3 +109,31 @@ done:
     if (sc(3, fd, 0, 0, 0, 0, 0) != 0) result = -1;
     return result;
 }
+
+
+/* A bounded connectivity check to an immutable compiler-provided sockaddr.
+ * No DNS, caller-owned descriptor, or arbitrary socket options.
+ */
+struct scs_pollfd { int fd; short events, revents; };
+i64 scs_tcp_probe(const unsigned char *address, i64 family, i64 length) {
+    if (!((family == 2 && length == 16) || (family == 10 && length == 28))) return -1;
+    /* SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP */
+    i64 fd = sc(41, family, 0x80801, 6, 0, 0, 0);
+    if (fd < 0) return -1;
+    i64 result = -1;
+    i64 connected = sc(42, fd, (long)address, length, 0, 0, 0);
+    if (connected == 0) {
+        result = 0;
+    } else if (connected == -115) { /* EINPROGRESS */
+        struct scs_pollfd p = {(int)fd, 4, 0}; /* POLLOUT */
+        /* One bounded wait; interruptions fail closed rather than extending it. */
+        if (sc(7, (long)&p, 1, 1000, 0, 0, 0) == 1 && (p.revents & 4)) {
+            int error = -1;
+            u32 size = sizeof(error);
+            if (sc(55, fd, 1, 4, (long)&error, (long)&size) == 0
+                && size == sizeof(error) && error == 0) result = 0;
+        }
+    }
+    close_fd(fd);
+    return result;
+}
