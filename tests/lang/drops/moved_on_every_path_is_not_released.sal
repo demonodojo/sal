@@ -1,0 +1,56 @@
+# exit: 30
+# A local every path moves is not released, nor kept behind a flag: its value is the new
+# owner's, and Rust elides its drop. A local some path leaves unmoved keeps its release behind
+# the flag. `wrap` moves `inner` in each arm that binds it: `size` of W("ab", A("3", 3)) is
+# 2 + 1 + 3 = 6 and of W("xyz", A("10", 10)) 3 + 2 + 10 = 15. `pick` moves `o` only when it is
+# `No` (2) and reads it when it is `Yes("abcd")` (4). `renamed` gives "123" a new owner (3).
+enum E
+    A(String, Int)
+    B(String, Int)
+    W(String, E)
+    N
+
+enum Opt
+    No
+    Yes(String)
+
+fn mk(n: Int) -> E ! alloc
+    A(n.to_str(), n)
+
+fn wrap(e: &E) -> E ! alloc
+    match e
+        A(p, n) =>
+            inner = mk(*n)
+            W(p.dup(), inner)
+        B(p, n) =>
+            inner = mk(*n + 1)
+            W(p.dup(), inner)
+        _ => N
+
+fn size(e: &E) -> Int
+    match e
+        A(p, n) => p.len() + *n
+        B(p, n) => p.len() + *n
+        W(p, inner) => p.len() + size(&inner)
+        N => 0
+
+fn keep(o: Opt) -> Int
+    match o
+        Yes(s) => s.len()
+        No => 0
+
+fn pick(o: Opt) -> Int ! alloc
+    match o
+        Yes(s) => s.len()
+        No => keep(o) + 2
+
+fn renamed(n: Int) -> Int ! alloc
+    v = n.to_str()
+    u = v
+    u.len()
+
+fn main() -> Int ! alloc
+    a = wrap(&A(d"ab", 3))
+    b = wrap(&B(d"xyz", 9))
+    yes = pick(Yes(d"abcd"))
+    size(&a) + size(&b) + pick(No) + yes + renamed(123)

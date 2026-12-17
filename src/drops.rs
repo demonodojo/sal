@@ -1162,6 +1162,9 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
             .collect(),
         moved: crate::borrowck::published_moved_locals(&f.name).unwrap_or_default(),
         cond_moved: crate::borrowck::published_cond_moved(&f.name),
+        exit_live: crate::borrowck::published_exit_live(&f.name),
+        renaming: false,
+        elided: HashSet::new(),
         branch_depth: 0,
         tail_move: false,
         returns: {
@@ -1474,6 +1477,14 @@ struct Facts<'a> {
     moved: HashSet<String>,
     /// The locals the borrow checker says leave their scope moved on some paths only.
     cond_moved: HashSet<String>,
+    /// Locals some way out of their scope leaves not moved for sure (`move_flow`).
+    exit_live: HashSet<String>,
+    /// Inside `u = v` (`is_rename`): `u` takes the release of `v` from its entry in `live`, so `v`
+    /// is not elided.
+    renaming: bool,
+    /// Locals whose release is elided because every path moves them (`exit_live`): a list among
+    /// them is still built owned, as the one the pass releases.
+    elided: HashSet<String>,
     /// Inside a part of the current statement that may not run every time the statement does
     /// (an arm of a `match`, a branch of an `if` inside an expression, the right of `&&`/`||`).
     cond: u32,
@@ -1521,6 +1532,15 @@ fn str_handle_local(e: &Expr) -> Option<String> {
     }
 }
 
+/// `u = v` or `u = to gpu v`: `u` takes the release of the local `v` from its entry in `live`.
+fn is_rename(e: &Expr) -> bool {
+    match e {
+        Expr::Ident { .. } => true,
+        Expr::To { expr, .. } => is_rename(expr),
+        _ => false,
+    }
+}
+
 fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
     let safe = mov == ArgMove::Read;
     // A field read in a moving position (`return t.name`, `x = t.name`, an argument the callee
@@ -1563,6 +1583,14 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
             } else if (f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) {
                 f.escaped.insert(name.clone());
                 f.soft.remove(name);
+            } else if published && f.lambda == 0 && !f.renaming && !f.exit_live.contains(name) {
+                // Moved on every path out of its scope (`check_borrows` does not list it in
+                // `exit_live`): no flag and no release, as Rust elides the drop.
+                f.escaped.insert(name.clone());
+                f.elided.insert(name.clone());
+                if mov == ArgMove::TakeFields && !f.taken.contains(name) {
+                    f.box_shell.insert(name.clone());
+                }
             } else {
                 match f.cur {
                     // A use the borrow checker does not publish as a move does not move it.
@@ -1619,6 +1647,10 @@ fn move_at_use(a: &Expr, mov: ArgMove, f: &mut Facts) -> bool {
         return false;
     }
     let published = f.pub_moves.contains(&(name.to_string(), sp.start, sp.end));
+    // Moved on every path out of its scope (not in `exit_live`): no flag (`arg` elides it).
+    if published && f.lambda == 0 && !f.renaming && !f.exit_live.contains(name) {
+        return false;
+    }
     let deeper = f.bind_depth.get(name).is_some_and(|d| *d < f.loop_depth);
     // A move of the statement itself, which `sites` cleared after it.
     // A constructor argument keeps its hard move (no flag), unless it moves on one path only:
@@ -2165,7 +2197,9 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                     // A local keeps the handle as a plain `Int`: it owns no text (SPEC «Frontera
                     // de asas»), so the String is released in its scope.
                     let mov = if str_handle_local(init).is_some() { ArgMove::Read } else { ArgMove::TakeFields };
+                    f.renaming = is_rename(init);
                     top(init, mov, f);
+                    f.renaming = false;
                 }
             }
             Stmt::Expr(e) => {
@@ -2187,7 +2221,9 @@ fn block_with(b: &Block, discard_tail: bool, f: &mut Facts) {
                 let stored = matches!(target, Expr::Field { .. }) && move_at_use(value, ArgMove::TakeFields, f);
                 if !stored && !(bound && push_stmt(value, f)) {
                     let mov = if bound && str_handle_local(value).is_some() { ArgMove::Read } else { ArgMove::TakeFields };
+                    f.renaming = bound && is_rename(value);
                     top(value, mov, f);
+                    f.renaming = false;
                 }
             }
             Stmt::Return { value, span } => {
@@ -4100,7 +4136,10 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     continue;
                 }
                 let mut init = init;
-                own_enum_list(&name, matches!(cand, Some((k, _)) if k == "list_free"), &mut init, &mut cx.owned_elems);
+                // A list elided because every path moves it is built as the one released here.
+                let released = matches!(cand, Some((k, _)) if k == "list_free")
+                    || cx.facts.elided.contains(&name) && matches!(value_kind(&init), Some((k, _)) if k == "list_free");
+                own_enum_list(&name, released, &mut init, &mut cx.owned_elems);
                 note_owned_list(&name, &init, &mut cx.owned_elems);
                 if cand.is_none() && cx.moved_clean_list(&name) {
                     if let Some(o) = own_inline_string_list(&init) {
@@ -4144,7 +4183,9 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 // A `List[String]` is built owned whether or not this pass releases the local
                 // (the assignment may be its only binding and it may escape).
                 if let Expr::Ident { name: n, .. } = &target {
-                    let released = matches!(&decl, Some((_, k, _)) if *k == "list_free");
+                    // A list elided because every path moves it is built as the one released here.
+                    let released = matches!(&decl, Some((_, k, _)) if *k == "list_free")
+                        || cx.facts.elided.contains(n) && matches!(value_kind(&value), Some((k, _)) if k == "list_free");
                     own_enum_list(n, released, &mut value, &mut cx.owned_elems);
                 }
                 if let Expr::Ident { name: n, .. } = &target {

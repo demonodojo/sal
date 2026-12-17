@@ -108,6 +108,9 @@ struct Flow<'a> {
     pending: Vec<String>,
     /// Locals that hold their value where a `try` fails, since their last binding.
     exit_alive: HashSet<String>,
+    /// Whole locals (parameters included) that some way out of their scope leaves not moved for
+    /// sure: the ones not here and moved are moved on every path, and Rust elides their drop.
+    exit_live: HashSet<String>,
 }
 
 /// The `E_MOVED` diagnostics of `f`, given the uses the borrow checker recorded.
@@ -115,9 +118,11 @@ pub(crate) fn check(f: &FnDef, uses: &Uses) -> Vec<Diagnostic> {
     run(f, uses).diags
 }
 
-/// The locals of `f` that leave their scope moved on some paths only (`cond_moved`).
-pub(crate) fn cond_moved(f: &FnDef, uses: &Uses) -> HashSet<String> {
-    run(f, uses).cond_moved
+/// The locals of `f` that leave their scope moved on some paths only (`cond_moved`), and those
+/// that some way out leaves not moved for sure (`exit_live`).
+pub(crate) fn exits(f: &FnDef, uses: &Uses) -> (HashSet<String>, HashSet<String>) {
+    let fl = run(f, uses);
+    (fl.cond_moved, fl.exit_live)
 }
 
 fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
@@ -131,7 +136,10 @@ fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
         scopes: Vec::new(),
         pending: Vec::new(),
         exit_alive: HashSet::new(),
+        exit_live: HashSet::new(),
     };
+    // The parameters are in scope until the fn ends.
+    fl.scopes.push(f.params.iter().map(|p| p.name.clone()).collect());
     fl.block(&f.body);
     fl.exit_all();
     fl.diags.sort_by_key(|d| (d.span.start, d.span.end));
@@ -187,6 +195,13 @@ impl Flow<'_> {
                 self.cond_moved.insert(m.clone());
             }
         }
+        for s in &self.scopes {
+            for n in s {
+                if !self.st.must.contains(n) {
+                    self.exit_live.insert(n.clone());
+                }
+            }
+        }
     }
 
     /// `name` goes out of scope, or is bound again, here.
@@ -194,6 +209,9 @@ impl Flow<'_> {
         let moved = !self.st.dead && self.st.moved.iter().any(|(m, _)| m == name);
         if self.st.maybe_only(name) || moved && self.exit_alive.contains(name) {
             self.cond_moved.insert(name.to_string());
+        }
+        if !self.st.dead && !self.st.must.iter().any(|m| m == name) {
+            self.exit_live.insert(name.to_string());
         }
         self.exit_alive.remove(name);
     }
@@ -235,15 +253,14 @@ impl Flow<'_> {
     }
 
     fn bind(&mut self, name: &str) {
-        self.exit(name);
-        self.st.init(name);
         // The local belongs to the block that bound it first: an assignment in an inner block
-        // writes the outer local.
-        if !self.scopes.iter().any(|s| s.iter().any(|n| n == name)) {
-            if let Some(s) = self.scopes.last_mut() {
-                s.push(name.to_string());
-            }
+        // writes the outer local, and its old value leaves there.
+        if self.scopes.iter().any(|s| s.iter().any(|n| n == name)) {
+            self.exit(name);
+        } else if let Some(s) = self.scopes.last_mut() {
+            s.push(name.to_string());
         }
+        self.st.init(name);
     }
 
     fn stmt(&mut self, st: &Stmt) {

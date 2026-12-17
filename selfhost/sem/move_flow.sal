@@ -49,9 +49,12 @@ struct MoveFlow
     pending: List[String]
     # Locals that hold their value where a `try` fails, since their last binding.
     exit_alive: List[String]
+    # Whole locals (parameters included) that some way out of their scope leaves not moved for
+    # sure: one not here and moved is moved on every path, and its drop is elided (`exit_live`).
+    exit_live: List[String]
 
 static MoveFlow.new(enums: &List[TEnum], structs: &List[TStruct]) -> MoveFlow ! alloc
-    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String]())
+    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
 
 # Starts the check walk of a fn.
 method MoveFlow.start(&mut self) -> Int ! alloc
@@ -64,6 +67,7 @@ method MoveFlow.start(&mut self) -> Int ! alloc
     mf_clear(&mut self.scopes)
     mf_clear(&mut self.pending)
     mf_clear(&mut self.exit_alive)
+    mf_clear(&mut self.exit_live)
     self.dead = 0
     self.lam = 0
     self.fbase = 0
@@ -86,6 +90,12 @@ method MoveFlow.exit_all(&mut self) -> Int ! alloc
             if m.index_of(".") < 0 && (mf_index(&self.must, &m) < 0 || mf_index(&self.exit_alive, &m) >= 0) && mf_index(&self.cond, &m) < 0
                 self.cond.push(m.clone())
             i = i + 1
+        j = 0
+        while j < self.scopes.len()
+            n = self.scopes.get(j)
+            if n.eq("|") == 0 && mf_index(&self.must, &n) < 0 && mf_index(&self.exit_live, &n) < 0
+                self.exit_live.push(n.clone())
+            j = j + 1
     0
 
 # `name` goes out of scope, or is bound again, here.
@@ -97,6 +107,8 @@ method MoveFlow.exit(&mut self, name: &String) -> Int ! alloc
             self.cond.push(name.clone())
         if alive
             self.exit_alive = mf_without(&self.exit_alive, name)
+        if self.dead == 0 && mf_index(&self.must, name) < 0 && mf_index(&self.exit_live, name) < 0
+            self.exit_live.push(name.clone())
     0
 
 # Where a `try` fails: a way out of the fn, with the locals moved into the arguments of the calls
@@ -142,11 +154,18 @@ method MoveFlow.pend_reset(&mut self, mark: Int) -> Int ! alloc
         _p = self.pending.pop()
     0
 
-# A binding of the local `name`: its old value leaves, and it holds a value again. It belongs to
-# the block that bound it first (an assignment in an inner block writes the outer local).
+# A binding of the local `name`: it holds a value again. It belongs to the block that bound it
+# first: an assignment in an inner block writes the outer local, and its old value leaves there.
 method MoveFlow.bind(&mut self, name: &String) -> Int ! alloc
-    self.exit(name)
+    if mf_index(&self.scopes, name) >= 0
+        self.exit(name)
+    elsif self.live() == 1
+        self.scopes.push(name.clone())
     self.init(name)
+    0
+
+# A parameter, in scope until the fn ends.
+method MoveFlow.param(&mut self, name: &String) -> Int ! alloc
     if self.live() == 1 && mf_index(&self.scopes, name) < 0
         self.scopes.push(name.clone())
     0
@@ -209,6 +228,15 @@ method MoveFlow.move_place(&mut self, place: &String) -> Int ! alloc
             self.moved.push(place.clone())
         if mf_index(&self.must, place) < 0
             self.must.push(place.clone())
+    0
+
+# The move of `place` by a pattern that binds its payload (`match o` with `Yes(s)`): a later use
+# is `E_MOVED`, but the place is not moved for sure. Its enum is still released with what it owns
+# (`enum_take` takes the payload), as the run of src/borrowck.rs that publishes the moves reads
+# the scrutinee: it counts for `cond` and `exit_live` as not moved.
+method MoveFlow.move_place_pat(&mut self, place: &String) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0 && place.len() > 0 && mf_index(&self.moved, place) < 0
+        self.moved.push(place.clone())
     0
 
 # `place` holds a value again, and so does every field of it.

@@ -309,12 +309,21 @@ thread_local! {
     static PUBLISHED: std::cell::RefCell<Option<HashMap<String, Vec<PublishedMove>>>> = const { std::cell::RefCell::new(None) };
     /// The locals of each fn that leave their scope moved on some paths only (`move_flow`).
     static COND_MOVED: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
+    /// The locals of each fn that some way out of their scope leaves not moved for sure.
+    static EXIT_LIVE: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// The locals of `fn_name` that leave their scope moved on some paths only, as the last checked
 /// program published them: `elaborate_drops` releases them behind a drop flag.
 pub fn published_cond_moved(fn_name: &str) -> HashSet<String> {
     COND_MOVED.with(|c| c.borrow().get(fn_name).cloned().unwrap_or_default())
+}
+
+/// The locals of `fn_name` that some way out of their scope leaves not moved for sure, as the
+/// last checked program published them: a moved local not among them is moved on every path,
+/// and `elaborate_drops` elides its release.
+pub fn published_exit_live(fn_name: &str) -> HashSet<String> {
+    EXIT_LIVE.with(|c| c.borrow().get(fn_name).cloned().unwrap_or_default())
 }
 
 /// Publishes the moves of `prog` for the drops pass and the lowering that come next.
@@ -369,6 +378,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
     let sigs = collect_sigs(prog);
     let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
     let mut cond: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut live: HashMap<String, HashSet<String>> = HashMap::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
         let entries = infer
@@ -379,7 +389,9 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
         let cx = run_fn(f, entries, &structs, &sigs, true);
-        cond.entry(f.name.clone()).or_default().extend(crate::move_flow::cond_moved(f, &event_uses(&cx.events)));
+        let (c, l) = crate::move_flow::exits(f, &event_uses(&cx.events));
+        cond.entry(f.name.clone()).or_default().extend(c);
+        live.entry(f.name.clone()).or_default().extend(l);
         let moves = cx
             .events
             .iter()
@@ -388,6 +400,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
         out.entry(f.name.clone()).or_default().extend(moves);
     }
     COND_MOVED.with(|c| *c.borrow_mut() = cond);
+    EXIT_LIVE.with(|c| *c.borrow_mut() = live);
     out
 }
 

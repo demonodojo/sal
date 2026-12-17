@@ -845,7 +845,7 @@ fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, p
         bk_branch(c, mode, gid, s)
         c.fl.exit_pattern(&arm.pat)
         if c.fl.pat_moves(&arm.pat, sty) == 1
-            c.fl.move_place(place)
+            c.fl.move_place_pat(place)
         c.fl.join_into(acc)
         bk_arms(c, arms, i + 1, n, mode, gid, place, sty, before, acc)
 
@@ -1170,6 +1170,10 @@ fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
     _s = bk_block(c, &f.body, 1, 0)
     _r = bk_reset_clock(c)
     c.fl.start()
+    k = 0
+    while k < f.params.len()
+        c.fl.param(&f.params.get(k).name)
+        k = k + 1
     _w = bk_block(c, &f.body, 1, 1)
     c.fl.stop()
     bk_finish(c)
@@ -1418,6 +1422,12 @@ fn bk_published(c: &BK) -> Int ! alloc
         vec_push(v, str_own(&("?" + c.fl.cond.get(j))))
         vec_push(v, 0 - 1)
         j = j + 1
+    # Those that some way out leaves not moved for sure (`published_exit_live`), as `!<name>`.
+    k = 0
+    while k < c.fl.exit_live.len()
+        vec_push(v, str_own(&("!" + c.fl.exit_live.get(k))))
+        vec_push(v, 0 - 1)
+        k = k + 1
     v
 
 # ---- Threads (SPEC «Hilos», `keep_threads_to_drop` in src/borrowck.rs) ----

@@ -158,8 +158,9 @@ fn into_raw_moves_the_string_out() {
         "fn own(s: &String) -> Int ! alloc\n    o = strdup(s)\n    str_into_raw(o)\n",
     );
     // `into_raw` consumes the String and hands out its block: nobody frees it here (SPEC
-    // «Frontera de asas»). The only free is the dead `__live` guard of the moved local.
-    assert_eq!(releases_in(&ir, "own", "sal_free"), (0, 1), "{ir}");
+    // «Frontera de asas»). `o` is moved on every path: no release of it at all, not even a guarded
+    // one (Rust elides the drop).
+    assert_eq!(releases_in(&ir, "own", "sal_free"), (0, 0), "{ir}");
 }
 
 #[test]
@@ -177,14 +178,14 @@ fn local_stored_in_a_list_as_handle_is_freed() {
 fn local_moved_into_another_local_is_released_once() {
     // `eat` takes `s` by value and moves it into `t`: `t` is the owner from then on (SPEC
     // «Memoria»), and the flag of `s` is cleared, so the String is released exactly once.
-    // `main` moved `s` into `eat` and only holds a guarded release.
+    // `main` moved `s` into `eat` on every path and releases nothing (Rust elides the drop).
     let ir = ir_full(
         "user_call",
         "fn eat(s: String) -> Int ! alloc\n    t = s\n    str_len(t)\n\nfn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    eat(s)\n",
     );
     // `t` owns the String now: released once, unguarded. `s`'s release is behind its flag, cleared.
     assert_eq!(releases_in(&ir, "eat", "sal_free"), (1, 1), "{ir}");
-    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 1), "{ir}");
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 0), "{ir}");
 }
 
 #[test]
@@ -418,10 +419,10 @@ fn enum_box_returned_is_not_freed_but_read_only_arg_is() {
         "enum_escape",
         "enum Shape\n    Dot\n    Rect(Int, Int)\n\nfn g(s: Shape) -> Int\n    0\n\nfn f() -> Int ! alloc\n    s = Rect(3, 4)\n    g(s)\n\nfn h() -> Shape ! alloc\n    s = Rect(1, 2)\n    s\n",
     );
-    // `g` takes the box and releases it; `f` moved it, so its release is behind a flag that the
-    // move cleared; `h` returns its box and releases nothing.
+    // `g` takes the box and releases it; `f` moved it on every path, so it releases nothing (Rust
+    // elides the drop); `h` returns its box and releases nothing.
     assert_eq!(releases_in(&ir, "g", "sal_enum_free"), (1, 0), "{ir}");
-    assert_eq!(releases_in(&ir, "f", "sal_enum_free"), (0, 1), "{ir}");
+    assert_eq!(releases_in(&ir, "f", "sal_enum_free"), (0, 0), "{ir}");
     assert_eq!(releases_in(&ir, "h", "sal_enum_free"), (0, 0), "{ir}");
 }
 
@@ -452,9 +453,10 @@ fn string_passed_to_read_only_user_fn_is_freed() {
         "ro_param",
         "fn size(s: String) -> Int\n    str_len(s)\n\nfn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    size(s)\n",
     );
-    // `size` takes the String by value and releases it; `main` moved it (guarded release only).
+    // `size` takes the String by value and releases it; `main` moved it on every path and
+    // releases nothing.
     assert_eq!(releases_in(&ir, "size", "sal_free"), (1, 0), "{ir}");
-    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 1), "{ir}");
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 0), "{ir}");
 }
 
 #[test]
@@ -463,10 +465,10 @@ fn string_passed_to_escaping_user_fn_is_not_freed() {
         "escaping_param",
         "fn id(s: String) -> String\n    s\n\nfn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    t = id(s)\n    str_len(t)\n",
     );
-    // `s` moved into `id` (its guarded free never fires) and `id` returns that same block, so
-    // `t` owns it: `t` is released once, unguarded. Two frees in all, one guarded.
-    assert!(ir.contains("op: \"eq\""), "{ir}");
-    assert_eq!(frees(&ir), 2, "{ir}");
+    // `s` moved into `id` on every path (no release of it, no flag) and `id` returns that same
+    // block, so `t` owns it: `t` is released once, unguarded.
+    assert!(!ir.contains("op: \"eq\""), "{ir}");
+    assert_eq!(frees(&ir), 1, "{ir}");
 }
 
 #[test]
@@ -475,11 +477,11 @@ fn read_only_flows_through_a_chain_of_calls() {
         "ro_chain",
         "fn inner(s: String) -> Int\n    str_len(s)\n\nfn outer(s: String) -> Int\n    inner(s)\n\nfn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    outer(s)\n",
     );
-    // Each by-value parameter is released once, by the fn that took it; callers only hold guarded
-    // releases of what they moved.
+    // Each by-value parameter is released once, by the fn that took it; callers that moved it on
+    // every path release nothing.
     assert_eq!(releases_in(&ir, "inner", "sal_free"), (1, 0), "{ir}");
-    assert_eq!(releases_in(&ir, "outer", "sal_free"), (0, 1), "{ir}");
-    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 1), "{ir}");
+    assert_eq!(releases_in(&ir, "outer", "sal_free"), (0, 0), "{ir}");
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 0), "{ir}");
 }
 
 #[test]
@@ -489,9 +491,10 @@ fn recursion_keeps_read_only_optimistic() {
         "fn count(s: String, n: Int) -> Int\n    if n == 0\n        str_len(s)\n    else\n        count(s, n - 1)\n\nfn main() -> Int ! alloc\n    s = str_slice(\"hello world\", 0, 5)\n    count(s, 3)\n",
     );
     // `count` takes `s`: its recursive branch moves it (flag cleared), and the read branch keeps
-    // it, releasing it through the flag at scope end. `main` moved `s` and holds a guarded release.
+    // it, releasing it through the flag at scope end. `main` moved `s` on every path and releases
+    // nothing.
     assert_eq!(releases_in(&ir, "count", "sal_free"), (0, 1), "{ir}");
-    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 1), "{ir}");
+    assert_eq!(releases_in(&ir, "main", "sal_free"), (0, 0), "{ir}");
 }
 
 #[test]
@@ -509,6 +512,20 @@ fn local_moved_in_one_branch_is_freed_behind_a_flag() {
 // loop may not run) is moved on some paths only: its flag is cleared at the move and both exits,
 // the `return` in the loop and the end of the fn, release it behind the flag (SPEC «Memoria»).
 // Moving it again on the next iteration would be `E_MOVED` (`err_moved_in_loop.sal`).
+#[test]
+fn local_moved_on_every_path_has_no_flag_nor_release() {
+    let ir = ir_of_file("tests/lang/drops/moved_on_every_path_is_not_released.sal");
+    // `wrap` moves `inner` in each arm that binds it: `check_borrows` leaves it out of
+    // `exit_live`, so it has no flag and no release (Rust elides the drop).
+    let wrap = fn_ir(&ir, "wrap");
+    assert!(!wrap.contains("op: \"eq\"") && !wrap.contains("__live"), "{wrap}");
+    assert_eq!(releases_in(&ir, "wrap", "sal_enum_free"), (0, 0), "{ir}");
+    // `pick` moves `o` only in the `No` arm: its release stays behind the flag.
+    assert_eq!(releases_in(&ir, "pick", "sal_enum_free"), (0, 1), "{ir}");
+    // `u = v` gives the String a new owner, which releases it.
+    assert_eq!(releases_in(&ir, "renamed", "sal_free"), (1, 1), "{ir}");
+}
+
 #[test]
 fn local_moved_in_a_loop_it_was_declared_outside_is_freed_behind_a_flag() {
     let ir = ir_of(
@@ -609,12 +626,12 @@ fn struct_glue_releases_flat_containers_and_bytes() {
         "glue_containers",
         &format!("{CONTAINER_DECLS}fn main() -> Int ! alloc\n    xs = List.new[Int]()\n    xs.push(1)\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 2)\n    o = O(B(xs, Bytes.new(8), d, 3), \"t\" + \"u\")\n    o.b.n\n"),
     );
-    // The struct releases what was moved into it, through the nested `B` too. The
-    // locals `xs` and `d` keep their own release behind a moved flag.
+    // The struct releases what was moved into it, through the nested `B` too. The locals `xs`
+    // and `d`, moved into it on every path, release nothing.
     assert_eq!(ir.matches("func: \"sal_bytes_free\"").count(), 1, "{ir}");
     assert_eq!(ir.matches("func: \"sal_free\"").count(), 1, "{ir}");
-    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 2, "{ir}");
-    assert_eq!(ir.matches("func: \"sal_dict_free\"").count(), 2, "{ir}");
+    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 1, "{ir}");
+    assert_eq!(ir.matches("func: \"sal_dict_free\"").count(), 1, "{ir}");
 }
 
 #[test]
@@ -623,8 +640,9 @@ fn struct_glue_leaves_a_container_field_that_was_handed_on() {
         "glue_handed_on",
         "struct B\n    xs: List[Int]\n    n: Int\n\nfn take_list() -> List[Int] ! alloc\n    xs = List.new[Int]()\n    xs.push(1)\n    b = B(xs, 3)\n    b.xs\n",
     );
-    // Only the guarded release of the local `xs`; the struct must not free `b.xs`.
-    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 1, "{ir}");
+    // The struct must not free `b.xs`, which it hands on, and the local `xs`, moved into `b` on
+    // every path, releases nothing: no list is freed here.
+    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 0, "{ir}");
 }
 
 #[test]
@@ -773,7 +791,8 @@ fn struct_glue_frees_owned_struct_list_field() {
         "struct_list_field",
         "struct P\n    name: String\n    n: Int\n\nstruct W\n    xs: List[P]\n    n: Int\n\nfn main() -> Int ! alloc\n    xs = List.new[P]()\n    xs.push(P(\"a\" + \"b\", 1))\n    w = W(xs, 2)\n    w.n\n",
     );
-    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 2, "{ir}");
+    // The glue of `W` frees the list; `xs`, moved into `w` on every path, releases nothing.
+    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 1, "{ir}");
 }
 
 #[test]
@@ -782,7 +801,8 @@ fn struct_glue_frees_string_list_when_only_fresh_values() {
         "glue_string_list",
         "struct B\n    names: List[String]\n    n: Int\n\nfn main() -> Int ! alloc\n    xs = List.new[String]()\n    xs.push(\"a\" + \"b\")\n    b = B(xs, 3)\n    b.n\n",
     );
-    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 2, "{ir}");
+    // The glue of `B` frees the list; `xs`, moved into `b` on every path, releases nothing.
+    assert_eq!(ir.matches("func: \"sal_list_free\"").count(), 1, "{ir}");
 }
 
 fn ir_of_file(rel: &str) -> String {

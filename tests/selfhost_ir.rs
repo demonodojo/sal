@@ -2006,6 +2006,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_moved_in_if_expression.sal",
     "tests/lang/drops/drop_moved_in_loop_return.sal",
     "tests/lang/drops/drop_unit_arm_beside_moving_arm.sal",
+    "tests/lang/drops/moved_on_every_path_is_not_released.sal",
     "tests/lang/ownership/borrow_field_of_get_ok.sal",
     "tests/lang/tensors/tensor_literal_returned.sal",
 ];

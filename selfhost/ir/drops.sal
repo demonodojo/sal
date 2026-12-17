@@ -188,7 +188,9 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     # 14: inside a part of the statement that only some runs reach (an arm of a `match`, a branch
     # of an `if` inside an expression, the right of `&&` / `||`; `cond` in src/drops.rs).
-    # 15: inside a lambda.
+    # 15: inside a lambda. 16: in the value of `u = v`, where `u` takes the release of `v`
+    # (`renaming` in src/drops.rs).
+    cells.push(0)
     cells.push(0)
     cells.push(0)
     DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
@@ -1796,6 +1798,15 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
+    elsif dr_elided(c, name)
+        # Moved on every path out of its scope (`check_borrows` does not list it in `exit_live`):
+        # no flag and no release, as Rust elides the drop.
+        c.take(name)
+        dr_escape(c, name)
+        if mov == 3 && nm_get(&c.taken, name) == 0
+            nm_put(&mut c.box_shell, name, 1)
+        else
+            0
     elsif dr_unpublished_move(c, name) == 1
         # A use the borrow checker does not publish as a move does not move it (`pub_moves`).
         0
@@ -1822,6 +1833,11 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
     else
         c.take(name)
         dr_escape(c, name)
+
+# The move of `name` being walked is published, outside a lambda and a rename (`u = v`), and
+# `check_borrows` says every way out of its scope leaves it moved (no `<name>@live`).
+fn dr_elided(c: &DC, name: &String) -> Bool ! alloc
+    dr_cell(c, 12) == 1 && dr_cell(c, 15) == 0 && dr_cell(c, 16) == 0 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0 && nm_get(&c.pubm, &(name + "@live")) == 0
 
 # A value moved into a struct inside a branch below the one that bound it is moved on that
 # path only: it takes a flag like any other move (`branch_move` in src/drops.rs).
@@ -1998,16 +2014,20 @@ fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
             born = nm_get(&c.born, &name)
             deeper = born > 0 && born - 1 < dr_cell(c, 3)
             published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
-            # A struct clears its flag at the use only as its statement's own move: not in a
-            # tail nor in a loop below its binding (`arg` in src/drops.rs).
+            # A struct clears its flag at the use as its statement's or its tail's own move, but
+            # not in a tail that hands it on whole nor in a loop below its binding (`arg` in
+            # src/drops.rs: `tail_move`, `Some(key)`).
             normal = if dr_is_struct_local(c, &name)
-                dr_cell(c, 1) != 0 && dr_same_move(c, &name) == 1
+                (dr_cell(c, 1) != 0 || dr_cell(c, 5) != 0 && dr_cell(c, 10) != 1) && dr_same_move(c, &name) == 1
             else
                 dr_cell(c, 14) != 0 || deeper || dr_same_move(c, &name) == 1
             # A local the borrow checker says leaves its scope moved on some paths only keeps its
             # release behind a flag cleared at this move (`cond_moved` in src/drops.rs).
             route = !normal && nm_get(&c.pubm, &(name + "@cond")) != 0
             if nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
+                0
+            elsif dr_elided(c, &name)
+                # Moved on every path out of its scope: no flag (`dr_arg_escape` elides it).
                 0
             elsif !normal && !route
                 0
@@ -2983,6 +3003,21 @@ fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
 
 # `n = xs.push(v)` binds `Unit`, not an alias of `xs` (`push_stmt` in src/drops.rs).
 fn dr_stmt_assign(c: &mut DC, st: &TStmt) -> Int ! alloc
+    outer = dr_cell(c, 16)
+    dr_set(c, 16, dr_is_rename(&st.expr))
+    r = dr_stmt_assign_go(c, st)
+    dr_set(c, 16, outer)
+    r
+
+# `u = v` or `u = to gpu v`: `u` takes the release of the local `v` (`is_rename` in
+# src/drops.rs).
+fn dr_is_rename(e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => 1
+        XTo(place, inner) => dr_is_rename(&inner)
+        _ => 0
+
+fn dr_stmt_assign_go(c: &mut DC, st: &TStmt) -> Int ! alloc
     if dr_push_stmt(c, &st.expr) == 1
         0
     elsif dx_str_handle_local(&st.expr).len() > 0
@@ -5700,6 +5735,8 @@ fn dr_note_published(c: &mut DC, pubv: Int) -> Int ! alloc
         dot = place.index_of(".")
         if place.len() > 0 && place.char(0) == 63
             nm_put(&mut c.pubm, &(place.slice(1, place.len()) + "@cond"), 1)
+        elsif place.len() > 0 && place.char(0) == 33
+            nm_put(&mut c.pubm, &(place.slice(1, place.len()) + "@live"), 1)
         elsif dot < 0
             nm_put(&mut c.pubm, &(place + "@" + vec_get(pubv, i + 1).to_str()), 1)
             nm_put(&mut c.pubm, &(place + "@*"), 1)
