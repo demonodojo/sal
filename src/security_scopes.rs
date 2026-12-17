@@ -119,6 +119,18 @@ impl ScopedCapability {
     }
 
 
+    /// No resolver, scope ID or IPv4-mapped alias at the native boundary.
+    pub(crate) fn literal_socket_address(&self) -> Option<std::net::SocketAddr> {
+        let Scope::Host(host, port) = &self.scope else { return None };
+        let ip = host.parse::<IpAddr>().ok()?;
+        if matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() || v6.is_unicast_link_local()) {
+            return None;
+        }
+        // An unspecified destination can be interpreted as a local address.
+        if ip.is_unspecified() || ip.is_multicast() { return None; }
+        Some(std::net::SocketAddr::new(ip, *port))
+    }
+
     pub(crate) fn exact_environment_name(&self) -> Option<&str> {
         match &self.scope {
             Scope::Environment(name) => Some(name),
