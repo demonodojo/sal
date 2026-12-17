@@ -165,3 +165,8 @@ The Linux x86-64 experimental linker can now supply a fixed monotonic-clock oper
 ### Scalar standard output
 
 Restricted code generation now uses a per-function authority map, derived from the validated lexical owner, instead of a clock-specific set. The exact one-argument `sal_print_i64` IR call is allowed with `stdio.write`; generic print dispatch, string output and arbitrary pointer/descriptor writes remain denied. The compiler-owned Linux x86-64 stub formats signed integers in a private bounded stack buffer and writes only to stdout (fd 1). Tests cover positive integer execution, module noninheritance and rejection of the string runtime. This is a partial implementation of stdio.write, not general I/O or a complete native sandbox. Validation is outstanding.
+
+
+### Scoped operation requests
+
+Source audits and transformed function checks now preserve literal paths for read_file, write_file, path_readable and realpath, and literal environment variable names for getenv. The conservative call graph propagates exact descriptors to a fixed point, without widening them to unrestricted capabilities. Dynamic arguments, unresolved references, malformed paths and interpolated arguments still require coarse authority until a runtime guard can mediate their actual values. The executable boundary continues to deny filesystem and environment operations even when the static checks pass. These are name-based conservative checks, not complete semantic resolution or runtime enforcement. Tests cover matching and nonmatching resources, recursive propagation and rejection before native code generation. Validation remains outstanding.
