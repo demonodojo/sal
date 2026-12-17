@@ -149,18 +149,18 @@ pub fn audit_transformed_graph(root: &Path, project_root: &Path, policy: &str)
 pub fn restricted_graph_snapshot(root: &Path, project_root: &Path, policy: &str)
     -> Result<crate::security_lock::SecurityLock, Vec<Diagnostic>>
 {
-    audited_graph_snapshot(root, project_root, policy, true).map(|(_, lock, _)| lock)
+    audited_graph_snapshot(root, project_root, policy, true).map(|(_, lock, _, _)| lock)
 }
 
 /// The verified graph is returned by value: callers must not resolve the source again.
 pub(crate) fn restricted_compile_graph(root: &Path, project_root: &Path, policy: &str)
-    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String), Vec<Diagnostic>>
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, std::collections::BTreeSet<String>), Vec<Diagnostic>>
 {
     audited_graph_snapshot(root, project_root, policy, true)
 }
 
 fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restricted: bool)
-    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String), Vec<Diagnostic>>
+    -> Result<(ModuleGraph, crate::security_lock::SecurityLock, String, std::collections::BTreeSet<String>), Vec<Diagnostic>>
 {
     let mut audit = SecurityGraphInput::default();
     let (graph, provenance) = resolve_graph_impl(root, project_root, Some(&mut audit))?;
@@ -179,7 +179,17 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
     let lock = crate::security_lock::SecurityLock::from_snapshot(&audit.modules, &audit.hashes, policy)
         .map_err(|message| vec![fail(message)])?;
     let digest = provenance.fingerprint().map_err(|message| vec![fail(message)])?;
-    Ok((graph, lock, digest))
+    // Only the lexical owner of a transformed function may authorize its
+    // clock operation. A caller's authority is never copied into this set.
+    let clock_request = crate::security_scopes::ScopedCapability::unrestricted(
+        crate::capabilities::Capability::Clock);
+    let clock_functions = graph.order.iter().flat_map(|m| m.program.items.iter())
+        .filter_map(|item| match item {
+            Item::Fn(f) if provenance.authorize(&f.name, &clock_request, &declarations).is_ok()
+                => Some(f.name.clone()),
+            _ => None,
+        }).collect();
+    Ok((graph, lock, digest, clock_functions))
 }
 
 #[derive(Default)]
