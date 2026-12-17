@@ -276,3 +276,40 @@ pub fn verify_restricted_graph(
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
+
+
+#[cfg(test)]
+mod callback_authority_tests {
+    use super::*;
+    use crate::capabilities::Capability;
+
+    #[test]
+    fn nested_generated_callbacks_never_acquire_emission_module_authority() {
+        let mut p = Provenance::default();
+        for (symbol, module) in [("caller", "main.sal"), ("callback", "files.sal")] {
+            p.register(symbol, FunctionOrigin {
+                module: module.into(), original_symbol: symbol.into(),
+            }).unwrap();
+        }
+        let read = ScopedCapability::unrestricted(Capability::FsRead);
+        let net = ScopedCapability::unrestricted(Capability::NetConnect);
+        let mut root = ScopedSet::default();
+        root.insert(read.clone());
+        root.insert(net.clone());
+        let mut files = ScopedSet::default();
+        files.insert(read.clone());
+        let grants = BTreeMap::from([
+            (PathBuf::from("main.sal"), root),
+            (PathBuf::from("files.sal"), files),
+        ]);
+        p.derive_observed("callback", "callback_specialized");
+        p.derive_observed("callback_specialized", "callback_lifted");
+        assert!(p.authorize("callback_lifted", &read, &grants).is_ok());
+        assert!(p.authorize("callback_lifted", &net, &grants).is_err());
+        p.derive_composite(&["caller".into(), "callback_lifted".into()], "inlined");
+        assert!(p.authorize("inlined", &read, &grants).is_err());
+        assert!(p.authorize("inlined", &net, &grants).is_err());
+        p.derive_observed("inlined", "inlined_copy");
+        assert!(p.authorize("inlined_copy", &net, &grants).is_err());
+    }
+}
