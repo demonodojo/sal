@@ -1112,6 +1112,7 @@ pub fn bootstrap_ir_text(
     root: &Path,
     target: crate::target::Target,
 ) -> Result<String, Vec<Diagnostic>> {
+    reject_unreviewed_input(root, Some(file))?;
     let graph = resolve_module_graph(&file.to_path_buf(), &root.to_path_buf())?;
     let root_mod = graph.order.last().expect("empty module graph");
     let callables = callable_fn_names(root_mod, &graph);
