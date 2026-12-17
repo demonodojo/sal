@@ -2533,3 +2533,34 @@ mod security_module_tests {
         assert!(super::parse(source).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod import_allow_tests {
+    use super::*;
+    #[test]
+    fn inline_allow_retains_alias_and_scoped_descriptors() {
+        let source = "requires\n    fs.read\n    net.connect\nimport \"leaf.sal\" as leaf allow fs.read(\"/data/\"), net.connect(\"127.0.0.1\", 8080)\n";
+        let reviewed = parse_source_module(source).unwrap();
+        let Item::Import(imp) = &reviewed.program.items[0] else { panic!("import expected") };
+        assert_eq!(imp.alias.as_deref(), Some("leaf"));
+        let caps = crate::security_requirements::import_grant(&reviewed, imp).unwrap();
+        assert_eq!(caps.iter().count(), 2);
+        let (_, masked) = crate::security_requirements::audit_source(source).unwrap();
+        assert_eq!(masked.len(), source.len());
+        assert!(parse(&masked).is_ok());
+        assert!(parse("import \"leaf.sal\" allow fs.read\n").is_err());
+    }
+    #[test]
+    fn malformed_inline_allow_is_rejected() {
+        for source in [
+            "import \"leaf.sal\" allow\n",
+            "import \"leaf.sal\" allow fs.read,\n",
+            "import \"leaf.sal\" allow fs.read, fs.read\n",
+            "import \"leaf.sal\" allow fs.unknown\n",
+            "import \"leaf.sal\"\n    allow fs.read\n",
+        ] {
+            assert!(parse_source_module(source).is_err(), "{source}");
+        }
+    }
+}
