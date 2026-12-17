@@ -61,7 +61,7 @@ fn executable_boundary_denies_even_declared_unmediated_io() {
         order: vec![LoadedModule { path, program, has_methods: false }],
     };
     let errors = verify_executable_boundary(&graph).unwrap_err();
-    assert!(errors.iter().any(|d| d.message.contains("fs.read") && d.message.contains("runtime mediation")));
+    assert!(errors.iter().any(|d| d.message.contains("requires scalar parameter")));
 }
 
 fn compile_opts(root: &std::path::Path, skip_link: bool) -> sal_compiler::compile::CompileOptions {
@@ -266,7 +266,7 @@ fn approved_literal_scope_still_requires_runtime_mediation() {
     fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> String ! io, alloc\n    read_file(\"/data/a\")\n").unwrap();
     let lock = restricted_graph_snapshot(&main, dir.path(), policy).unwrap();
     let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), policy, &lock).unwrap_err();
-    assert!(errors.iter().any(|d| d.message.contains("runtime mediation") && d.message.contains("fs.read")), "{errors:?}");
+    assert!(errors.iter().any(|d| d.message.contains("requires scalar parameter")), "{errors:?}");
     assert!(!dir.path().join("target").exists());
 }
 
@@ -460,4 +460,73 @@ fn restricted_scalar_environment_reads_actual_process_bytes() {
     assert_eq!(run(Some("ñ")), "2\n195\n177\n-1\n-1\n");
     assert_eq!(run(Some("")), "0\n-1\n-1\n-1\n-1\n");
     assert_eq!(run(None), "-1\n-1\n-1\n-1\n-1\n");
+}
+
+#[test]
+fn scalar_file_projection_requires_exact_read_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    let policy = "[application]\nallow = ['fs.read(\"/data/\")']\n";
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn main() -> Int ! io\n    file_byte(\"/outside/a\", 0)\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), policy).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("/outside/a")), "{errors:?}");
+    fs::write(&main, "requires\n    fs.read(\"/data/\")\nfn sample(path: String) -> Int ! io\n    file_len(path)\nfn main() -> Int\n    0\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), policy).is_err());
+    let metadata_policy = "[application]\nallow = ['fs.metadata(\"/data/\")']\n";
+    fs::write(&main, "requires\n    fs.metadata(\"/data/\")\nfn main() -> Int ! io\n    file_len(\"/data/a\")\n").unwrap();
+    assert!(restricted_graph_snapshot(&main, dir.path(), metadata_policy).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_file_projection_reads_bytes_and_rejects_replaced_inode() {
+    use sal_compiler::compile::compile_restricted_file;
+    use sal_compiler::security_scopes::{ScopedCapability, ScopedSet};
+    use sal_compiler::capabilities::Capability;
+    use sal_compiler::security_resources::ResourceGuard;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted file execution: clang unavailable");
+        return;
+    }
+    let file = dir.path().join("data");
+    fs::write(&file, [0, 255, 42]).unwrap();
+    let path = serde_json::to_string(file.to_str().unwrap()).unwrap();
+    let descriptor = format!("fs.read({path})");
+    let policy = format!("[application]\nallow = ['{descriptor}', 'stdio.write']\n");
+    let main = dir.path().join("main.sal");
+    fs::write(&main, format!("requires\n    {descriptor}\n    stdio.write\nfn main() -> Int ! io\n    print(file_len({path}))\n    print(file_byte({path}, 0))\n    print(file_byte({path}, 1))\n    print(file_byte({path}, -1))\n    print(file_byte({path}, 3))\n    0\n")).unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), &policy).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, &policy, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_u_scs_file_"));
+    assert!(!artifacts.llvm.contains("call i64 @sal_file_byte("));
+    let binary = artifacts.binary.unwrap();
+    let run = || {
+        let output = std::process::Command::new(&binary).output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let denied = "-1\n-1\n-1\n-1\n-1\n";
+    let mut grants = ScopedSet::default();
+    grants.insert(ScopedCapability::path(Capability::FsRead, file.to_str().unwrap()).unwrap());
+    // Mount-crossing and unavailable openat2 are deliberate fail-closed cases.
+    match ResourceGuard::new(&grants).open_read(file.to_str().unwrap()) {
+        Ok(_) => assert_eq!(run(), "3\n0\n255\n-1\n-1\n"),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV) | Some(libc::ENOSYS)) => assert_eq!(run(), denied),
+        Err(e) => panic!("reference file guard: {e}"),
+    }
+    fs::write(&file, vec![0; 1048577]).unwrap();
+    assert_eq!(run(), denied);
+    fs::write(&file, [0, 255, 42]).unwrap();
+    let alias = dir.path().join("alias");
+    fs::hard_link(&file, &alias).unwrap();
+    assert_eq!(run(), denied);
+    fs::remove_file(&alias).unwrap();
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", &file).unwrap();
+    assert_eq!(run(), denied);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(run(), denied);
 }
