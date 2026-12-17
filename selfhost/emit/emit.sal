@@ -1859,7 +1859,7 @@ fn emit_c_owned(tp: &mut TProgram, user: &List[String], denv: Int, fm: &HT, env:
         else
             # The overwrite releases the old body, and `f` is released whole at the end; moving
             # `f.body` out would leave the rest of `f` behind.
-            nb = drops_body(&mut f, denv)
+            nb = elaborate_drops(&mut f, denv)
             f.body = nb
             irf = lower_fn(&f, fm, env, enums, denv, seen, &tp.protocols)
             emit_c_one_fn(&f, &irf, user, linkable, allow_main, pool, env, enums, sc)

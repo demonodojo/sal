@@ -26,12 +26,12 @@ type Variants = HashMap<String, Vec<bool>>;
 type ReadOnly = HashMap<String, Vec<bool>>;
 
 thread_local! {
-    /// Per fn of the last `insert_drops`, the locals the pass releases itself or binds to hand a
+    /// Per fn of the last `elaborate_drops`, the locals the pass releases itself or binds to hand a
     /// value out (`__retN`): the struct tail of the lowering leaves them alone.
     static RELEASED: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
-    /// The fn `insert_drops` is rewriting (the key of `RELEASED`).
+    /// The fn `elaborate_drops` is rewriting (the key of `RELEASED`).
     static CUR_FN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    /// Structs with drop glue (`drop.<S>`), set by the lowering before `insert_drops`.
+    /// Structs with drop glue (`drop.<S>`), set by the lowering before `elaborate_drops`.
     static GLUE_STRUCTS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
     /// Structs with `Drop` (subplan 20): their locals are released here, with the other locals
     /// of the scope and in the same reverse order, since their `drop` is observable.
@@ -1269,7 +1269,7 @@ pub fn desugar_moves(
 /// Releases the owned locals of `prog` (already desugared by `desugar_moves`) at the end of
 /// their scope, on `return` and on reassignment (SPEC «Liberación»). It reads the moves that
 /// `check_borrows` published for the desugared body; it inserts no move of its own.
-pub fn insert_drops(
+pub fn elaborate_drops(
     prog: &Program,
     types: &HashMap<(u32, u32), Type>,
     structs: &HashMap<String, StructDef>,
@@ -1289,7 +1289,7 @@ pub fn insert_drops(
     out
 }
 
-/// The locals of `fn_name` that the last `insert_drops` releases (on some path) or binds to hand
+/// The locals of `fn_name` that the last `elaborate_drops` releases (on some path) or binds to hand
 /// a value out: what is left for the struct tail of the lowering is the rest.
 pub fn released_locals(fn_name: &str) -> HashSet<String> {
     RELEASED.with(|r| r.borrow().get(fn_name).cloned().unwrap_or_default())

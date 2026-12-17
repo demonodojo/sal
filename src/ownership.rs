@@ -51,16 +51,22 @@ fn strict_moves() -> bool {
     STRICT_MOVES.with(|c| c.get())
 }
 
-/// Loads the parameter modes of `prog` as `check_ownership` does, for a lowering that runs
+/// Loads the parameter modes of `prog` as `check_borrows` does, for a lowering that runs
 /// without the checks (`bootstrap_ir_text`): `operand_is_moved` reads them, and the moves the
 /// borrow checker publishes for the drops pass depend on it.
 pub fn load_param_modes(prog: &Program) {
     load_program(&infer_param_modes(prog));
 }
 
-/// Runs `f` with the parameter modes of `prog` loaded and moves checked as in `check_ownership`
+/// Runs `f` with the parameter modes of `prog` loaded and moves checked as in `check_borrows`
 /// (a by-value non-`Copy` parameter moves its argument): the moves the borrow checker publishes
 /// for the lowering of `prog` are the ones it checked.
+/// Runs `f` with the modes already loaded and strict moves on (the loan walk of `check_borrows`).
+pub(crate) fn with_strict_moves<R>(f: impl FnOnce() -> R) -> R {
+    let _strict = StrictMoves::enter();
+    f()
+}
+
 pub fn with_checked_moves<R>(prog: &Program, f: impl FnOnce() -> R) -> R {
     load_param_modes(prog);
     let _strict = StrictMoves::enter();
@@ -193,7 +199,10 @@ pub(crate) fn operand_is_moved(name: &str, i: usize, nargs: usize) -> bool {
     }
 }
 
-pub fn check_ownership(prog: &Program, infer: &crate::infer::InferOutput) -> DiagResult<()> {
+/// The move half of `check_borrows` (SPEC «Memoria»): a use of a moved value is `E_MOVED`, and a
+/// write to an `@frozen` binding is `E_TYPE`. Returns the program with the parameter modes, for
+/// the `@arena` check that closes the pass.
+pub(crate) fn check_moves(prog: &Program, infer: &crate::infer::InferOutput) -> DiagResult<Program> {
     let modded = infer_param_modes(prog);
     let _strict = StrictMoves::enter();
     load_program(&modded);
@@ -209,49 +218,34 @@ pub fn check_ownership(prog: &Program, infer: &crate::infer::InferOutput) -> Dia
             check_fn_moves(f)?;
         }
     }
-    crate::borrowck::check_borrows(prog, infer)?;
-    crate::borrowck::publish_moved_locals(prog, infer);
-    check_arena_params(&modded, infer)
+    Ok(modded)
 }
 
-/// Infer `borrow` / `take` on each parameter from the function body.
+/// The mode of each parameter, from its type (SPEC «Memoria»: `T` moves, `&T` and `&mut T`
+/// lend). Nothing is inferred from the body, so one pass is enough.
 ///
-/// - Trivial types (`Int`, `Float`, `Bool`, and structs of only those) stay `Inferred`
+/// - `Copy` types (`Int`, `Float`, `Bool`, and structs of only those) stay `Inferred`
 ///   (formatter prints no mode).
-/// - Unique params only read (borrow-fn args, field reads, interpolation) → `Borrow`.
-/// - Unique params moved/consumed (`to`, move-fn, bind, return) → `Take`.
-/// - A call to an unknown function uses the argument; it does not move a String handle.
-/// - Unused unique params are treated as `Take` (implicit drop).
-/// - Explicit `Borrow` / `Take` in the source AST are preserved.
+/// - `&T` / `&mut T` → `Borrow`; inside `@arena`, `&mut List` / `&mut Dict` → `Keep`.
+/// - Any other type → `Take`.
+/// - Explicit modes in the source AST are preserved.
+///
+/// The modes of the result are loaded for the move checks that read callee modes.
 pub fn infer_param_modes(prog: &Program) -> Program {
     let structs = collect_structs(prog);
     let mut out = prog.clone();
-    // A fn that hands a parameter to a `take` position of another fn takes it too. Each
-    // round re-infers from the source modes, reading the callee modes of the previous
-    // round, until nothing changes.
-    for _ in 0..16 {
-        load_program(&out);
-        let mut next = prog.clone();
-        for item in &mut next.items {
-            if let Item::Fn(f) = item {
-                infer_fn_modes(f, &structs);
+    for item in &mut out.items {
+        if let Item::Fn(f) = item {
+            let arena = f.arena;
+            for p in &mut f.params {
+                if p.mode == ParamMode::Inferred {
+                    p.mode = param_mode_by_type(&p.ty, arena, &structs);
+                }
             }
         }
-        let done = fn_modes(&next) == fn_modes(&out);
-        out = next;
-        if done {
-            break;
-        }
     }
+    load_program(&out);
     out
-}
-
-fn fn_modes(prog: &Program) -> Vec<ParamMode> {
-    prog.items
-        .iter()
-        .filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None })
-        .flat_map(|f| f.params.iter().map(|p| p.mode))
-        .collect()
 }
 
 fn collect_structs(prog: &Program) -> HashMap<String, StructDef> {
@@ -264,42 +258,15 @@ fn collect_structs(prog: &Program) -> HashMap<String, StructDef> {
     structs
 }
 
-fn infer_fn_modes(f: &mut FnDef, structs: &HashMap<String, StructDef>) {
-    let mut env: HashMap<String, Type> = HashMap::new();
-    for p in &f.params {
-        env.insert(p.name.clone(), p.ty.clone());
+fn param_mode_by_type(ty: &Type, arena: bool, structs: &HashMap<String, StructDef>) -> ParamMode {
+    if is_copy_type_ext(ty, structs) {
+        return ParamMode::Inferred;
     }
-    let param_names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    let mut moved: HashSet<String> = HashSet::new();
-    let mut taken: HashSet<String> = HashSet::new();
-    let mut used: HashSet<String> = HashSet::new();
-    let mut frozen = HashSet::new();
-    let _ = track_block(
-        &f.body,
-        &mut env,
-        &mut moved,
-        &param_names,
-        &mut taken,
-        &mut used,
-        &mut frozen,
-    );
-    for p in &mut f.params {
-        if p.mode != ParamMode::Inferred {
-            continue;
-        }
-        if is_copy_type_ext(&p.ty, structs) {
-            continue;
-        }
-        // SPEC «Memoria»: a reference is never owned by the callee: `&T` and `&mut T` borrow.
-        // Inside `@arena`, `&mut List` / `&mut Dict` is the writable container parameter (`keep`).
-        if let Type::Ref { mutable, inner, .. } = &p.ty {
-            let container = matches!(inner.as_ref(), Type::Named { name, .. } if name == "List" || name == "Dict");
-            p.mode = if f.arena && *mutable && container { ParamMode::Keep } else { ParamMode::Borrow };
-            continue;
-        }
-        // A by-value parameter moves (no inferred `borrow`): the caller gives the value up.
-        p.mode = ParamMode::Take;
+    if let Type::Ref { mutable, inner, .. } = ty {
+        let container = matches!(inner.as_ref(), Type::Named { name, .. } if name == "List" || name == "Dict");
+        return if arena && *mutable && container { ParamMode::Keep } else { ParamMode::Borrow };
     }
+    ParamMode::Take
 }
 
 fn check_fn_moves(f: &FnDef) -> DiagResult<()> {
@@ -1351,7 +1318,7 @@ fn check_keep_uses(
     })
 }
 
-fn check_arena_params(prog: &Program, infer: &crate::infer::InferOutput) -> DiagResult<()> {
+pub(crate) fn check_arena_params(prog: &Program, infer: &crate::infer::InferOutput) -> DiagResult<()> {
     let env = StringEnv::from_program(prog).with_infer(infer);
     let fns: Vec<&FnDef> = prog
         .items

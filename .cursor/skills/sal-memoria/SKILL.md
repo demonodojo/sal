@@ -1,7 +1,7 @@
 ---
 name: sal-memoria
 description: >-
-  Guía la liberación de locales en sal: el pase insert_drops, la cola de
+  Guía la liberación de locales en sal: el pase elaborate_drops, la cola de
   campos de un struct, el espejo en el selfhost y la invariante de no liberar
   dos veces ni usar tras liberar. Usar al editar src/drops.rs, la cola de
   structs en src/ir.rs, runtime/sal_runtime.c, selfhost/ir/drops.sal, la cola en
@@ -36,18 +36,18 @@ Dentro de una función `@arena`, el `free` de un puntero interior es un no-op y 
 
 | Qué | Arranque | Selfhost |
 |-----|----------|----------|
-| Locales (`free`, `list_free`, `dict_free`, `enum_free`, `bytes_free`, `tensor_free`, `struct_free`, `struct_free_box`), antes de bajar | `src/drops.rs` (`insert_drops`) | `selfhost/ir/drops.sal` (`drops_body_t`) |
+| Locales (`free`, `list_free`, `dict_free`, `enum_free`, `bytes_free`, `tensor_free`, `struct_free`, `struct_free_box`), antes de bajar | `src/drops.rs` (`elaborate_drops`) | `selfhost/ir/drops.sal` (`elaborate_drops`) |
 | Cola de campos de un struct (IR) | `src/ir.rs` (`free_struct_strings`, `field_reads`, `emit_struct_string_drops`, `field_drop`) | `selfhost/ir/frc.sal` (`FRC` y sus métodos, `drop_fields`, `fr_*`), `selfhost/ir/desc.sal` (`drop_field_fn`), `selfhost/ir/fuse.sal` (`emit_struct_drops`) |
 | Caja de la copia que toma posesión (`sal_desc_copy` de `S…`, `sal_list_pop`) al pasar a slots | `src/scalarize.rs` (`copies`; espejo `selfhost/ir/scalarize.sal`). `finish_module_box_shell_drops` se retiró el 2026-12-16: no insertaba nada | los dos compiladores |
 | Cola en C (stage2) | — | `selfhost/emit/emit.sal` (`emit_c_struct_scope_frees`, importa `frc` y `desc`) |
 | Movimiento parcial y `borrow`/`take` | `src/ownership.rs` | `selfhost/sem/ownership.sal` |
 | Runtime (`sal_dict_*`, `sal_enum_*`, vistas `bytes`, `sal_tensor_free`) | `runtime/sal_runtime.c` | el mismo |
 
-`insert_drops` va entre `TypedProgram` y `lower_program`. No compruebes en un pase posterior lo que este ya decide. El selfhost arma `drop_env_t` en `fuse.sal` (`enum:`, `struct:`, `desc:`, `ownfn:`, `retk:` para la función que devuelve un contenedor, `glue:` para el struct sin descriptor) para `dr_*`.
+`elaborate_drops` va entre `TypedProgram` y `lower_program`. No compruebes en un pase posterior lo que este ya decide. El selfhost arma `drop_env_t` en `fuse.sal` (`enum:`, `struct:`, `desc:`, `ownfn:`, `retk:` para la función que devuelve un contenedor, `glue:` para el struct sin descriptor) para `dr_*`.
 
 Un cambio de esta zona toca los dos compiladores en el mismo cambio (y runtime si cambian kinds o dueño). La IR tiene que coincidir; el emisor C del selfhost debe espejar la cola cuando stage2 ejecuta.
 
-## Qué suelta `insert_drops`
+## Qué suelta `elaborate_drops`
 
 Un local se libera si se liga una sola vez a un valor **fresco** (`fresh_kind`) y no escapa:
 
@@ -127,7 +127,7 @@ La emite `lower_fn` (y el C de `emit.sal`) después del cuerpo y antes del `retu
 - **`List[P]`** con **`P`** struct describible (misma regla de tainted/glue que `List[String]`): `sal_list_free` del campo cuando el struct local no se movió entero.
 - Structs anidados, salvo lectura del struct entero.
 
-`field_reads` recorta la cola. En el arranque, `strings_moved` y `struct_valued` salen de los lugares de campo que `check_borrows` publica como movidos dentro del bloque de la cola (`borrowck::published_moves_within`); los locales movidos enteros, de los lugares sin punto más los que `insert_drops` suelta por su cuenta (`moved_in_scope`, `drops::released_locals`). El selfhost hace lo mismo: `check_borrows` (`selfhost/sem/borrowck.sal`, `bk_publish`) publica cada movimiento con el `id` de la sentencia o cola de bloque que lo hace (`selfhost/ir/tree_ids.sal` numera el árbol tras el desazucarado), la cola toma los de los ids de su bloque (`moved_in_scope`, `published_places_in` → `fr_published` en `frc.sal`) y lo que suelta `drops.sal` por su cuenta es lo que el barrido `mv_*` ve en las sentencias con `id` 0 (`mv_created_block`). Un pase que copia una sentencia o un bloque conserva su `id`; uno que crea uno nuevo le pone 0:
+`field_reads` recorta la cola. En el arranque, `strings_moved` y `struct_valued` salen de los lugares de campo que `check_borrows` publica como movidos dentro del bloque de la cola (`borrowck::published_moves_within`); los locales movidos enteros, de los lugares sin punto más los que `elaborate_drops` suelta por su cuenta (`moved_in_scope`, `drops::released_locals`). El selfhost hace lo mismo: `check_borrows` (`selfhost/sem/borrowck.sal`, `bk_publish`) publica cada movimiento con el `id` de la sentencia o cola de bloque que lo hace (`selfhost/ir/tree_ids.sal` numera el árbol tras el desazucarado), la cola toma los de los ids de su bloque (`moved_in_scope`, `published_places_in` → `fr_published` en `frc.sal`) y lo que suelta `drops.sal` por su cuenta es lo que el barrido `mv_*` ve en las sentencias con `id` 0 (`mv_created_block`). Un pase que copia una sentencia o un bloque conserva su `id`; uno que crea uno nuevo le pone 0:
 
 | Conjunto | Efecto |
 |----------|--------|

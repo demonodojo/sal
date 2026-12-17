@@ -1,7 +1,7 @@
-# Borrow checker, the mirror of check_borrows in src/borrowck.rs.
-# Moves stay in ownership.sal (E_MOVED). This pass adds E_BORROW: a loan that
-# overlaps a mutation or another exclusive loan, a reference that outlives its
-# referent, and moving a non-Copy value out of a reference (`*r`).
+# Borrow checker, the mirror of check_borrows in src/borrowck.rs. The moves
+# (E_MOVED) are `check_moves` in ownership.sal; the loans, here, are E_BORROW: a
+# loan that overlaps a mutation or another exclusive loan, a reference that
+# outlives its referent, and moving a non-Copy value out of a reference (`*r`).
 import "../pkg/result.sal"
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
@@ -1223,7 +1223,15 @@ fn bk_moved_loans(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
         else
             bk_moved_loans(c, i, j + 1, n)
 
+# The borrow checker pass (SPEC «Memoria»): the moves first, then the loans.
 fn check_borrows(tp: &TProgram) -> Result[Int, String] ! alloc
+    mv = check_moves(tp)
+    if result_is_err(&mv) == 1
+        mv
+    else
+        check_loans(tp)
+
+fn check_loans(tp: &TProgram) -> Result[Int, String] ! alloc
     c = bk_new(tp)
     bk_ref_fns(&mut c, &tp.fns)
     bk_fns(&mut c, &tp.fns, 0, list_len(&tp.fns))

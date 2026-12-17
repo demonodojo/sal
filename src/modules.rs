@@ -1001,7 +1001,7 @@ pub fn check_module_semantics_with_infer(
     crate::borrowck::set_extern_sigs(graph_sigs(graph));
     crate::borrowck::set_extern_enums(graph_enums(graph));
     crate::borrowck::set_extern_structs(graph_structs(graph));
-    crate::ownership::check_ownership(&module.program, out)?;
+    crate::borrowck::check_borrows(&module.program, out)?;
     crate::device::check_devices(&module.program)?;
     Ok(())
 }

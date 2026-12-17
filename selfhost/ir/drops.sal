@@ -5752,7 +5752,7 @@ fn dr_claim_fn(f: &TFn, body: &mut TBlock, variants: Int, lists: &NM, took: Int)
 # The move desugaring of the fns of a module (`desugar_moves` in src/drops.rs): a borrowed
 # temporary is hoisted to a local (`dr_hoist_block`) and a `match` that moves a payload out of an
 # owned enum reads it with `enum_take` (`dr_take_payloads`). Nothing is released here. It runs
-# once per module, before the checks, so they see the body that `drops_body` lowers.
+# once per module, before the checks, so they see the body that `elaborate_drops` lowers.
 fn drops_desugar_fns(fns: &mut List[TFn], vm: Int, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
@@ -5776,7 +5776,7 @@ fn drops_desugar_body(f: &mut TFn, vm: Int) -> TBlock ! alloc
 
 # One body, already desugared (`drops_desugar_fns`), moved. Claim and xform reuse the nodes and
 # drop the previous list vector.
-fn drops_body(f: &mut TFn, denv: Int) -> TBlock ! alloc
+fn elaborate_drops(f: &mut TFn, denv: Int) -> TBlock ! alloc
     note_passthru_body(vec_get(denv, 0), &f.body)
     lists = dr_lists_of(&f.params, &f.body, vec_get(denv, 0))
     # An owned copy, as the hoisting made before: claim rewrites it in place.
@@ -5794,12 +5794,6 @@ fn drops_body(f: &mut TFn, denv: Int) -> TBlock ! alloc
     _pc = dr_pin_list(&claimed.stmts)
     _pe = dr_pin_expr(&claimed.tail)
     res
-
-fn drops_body_t(f: &mut TFn, denv: Int) -> TBlock ! alloc
-    drops_body(f, denv)
-
-fn drops_body_tc(f: &mut TFn, denv: Int) -> TBlock ! alloc
-    drops_body(f, denv)
 
 # The whole-local moves `bk_publish` gives for the fn (pairs of place and id; 0 when none was
 # published) into `pubm`, and cell 12 on.

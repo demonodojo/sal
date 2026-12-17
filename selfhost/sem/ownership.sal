@@ -1,4 +1,4 @@
-# Ownership pass, the mirror of check_ownership in src/ownership.rs: a unique
+# Moves, the half of `check_borrows` that is `check_moves` in src/ownership.rs: a unique
 # value (String, tensor, struct) moves when it is bound, returned, passed to a
 # move fn or sent with `to`; using it afterwards is E_MOVED. It reads the typed AST
 # (`tast.sal`) and types names with the typed environment (`ttypes.sal`).
@@ -1061,7 +1061,7 @@ fn own_fn_result(c: &OC) -> Result[Int, String] ! alloc
     else
         result_ok(0)
 
-fn check_ownership_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
+fn check_moves_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
         result_ok(0)
     else
@@ -1069,13 +1069,14 @@ fn check_ownership_go(c: &mut OC, fns: &List[TFn], i: Int, n: Int) -> Result[Int
         if result_is_err(&r) == 1
             r
         else
-            check_ownership_go(c, fns, i + 1, n)
+            check_moves_go(c, fns, i + 1, n)
 
-# Ok(0), or Err(message) for the first use of a moved value.
-fn check_ownership(tp: &TProgram) -> Result[Int, String] ! alloc
+# Ok(0), or Err(message) for the first use of a moved value or a parameter of an `@arena` fn
+# that it writes (`check_moves` and `check_arena_params` in src/ownership.rs).
+fn check_moves(tp: &TProgram) -> Result[Int, String] ! alloc
     table = own_mode_table(tp)
     c = oc_new(tp, table)
-    r = check_ownership_go(&mut c, &tp.fns, 0, list_len(&tp.fns))
+    r = check_moves_go(&mut c, &tp.fns, 0, list_len(&tp.fns))
     r2 = if result_is_err(&r) == 1
         r
     else
@@ -1085,7 +1086,7 @@ fn check_ownership(tp: &TProgram) -> Result[Int, String] ! alloc
 
 # ---- parameter modes (the mirror of `infer_param_modes` in src/ownership.rs) ----
 
-# The mode of parameter `pm` once the body has been tracked in `c` (as `infer_fn_modes` in Rust).
+# The mode of parameter `pm`, from its type (as `param_mode_by_type` in Rust).
 # A reference parameter (`&T`, `&mut T`) is never taken: passing it does not move the caller's value.
 # Any other parameter of a type that is not `Copy` takes its argument (a move, as in Rust), whether
 # the callee reads it or not; in an `@arena` fn parameters are read-only.
@@ -1114,73 +1115,23 @@ fn own_mode_text(c: &OC, params: &List[TParam], i: Int, n: Int, acc: String, are
         m = own_param_mode(c, &list_get(params, i), arena)
         own_mode_text(c, params, i + 1, n, (acc + int_to_str(m)), arena)
 
-# "m" + the modes of `f` given the callee modes in `table`.
-fn infer_fn_modes(c: &mut OC, f: &TFn) -> String ! alloc
-    _r = oc_reset(c)
-    _s = own_seed_params(c, &f.params, 0, list_len(&f.params))
-    _n = own_seed_names(c, &f.params, 0, list_len(&f.params))
-    _t = track_block(c, &f.body)
-    _k = own_pin_tail(c, &f.body.tail)
-    own_mode_text(c, &f.params, 0, list_len(&f.params), "m", f.arena)
-
-# `return t` takes that parameter. Pushed here, after the walk, so a moved tail match cannot drop it.
-fn own_pin_tail(c: &mut OC, tail: &Expr) -> Int ! alloc
-    match tail
-        XIdent(name) => own_pin_name(c, &name)
-        _ => 0
-
-fn own_pin_name(c: &mut OC, name: &String) -> Int ! alloc
-    _p = list_push(&mut c.taken, name.dup())
-    0
-
-fn own_explicit_text(params: &List[TParam], i: Int, n: Int, acc: String) -> String ! alloc
-    if i >= n
-        acc
-    else
-        own_explicit_text(params, i + 1, n, (acc + int_to_str(list_get(params, i).mode)))
-
-fn own_table_explicit(table: &mut HT, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
+fn own_table_types(c: &OC, fns: &List[TFn], table: &mut HT, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         f = list_get(fns, i)
-        _a = table.put(&f.name, &own_explicit_text(&f.params, 0, list_len(&f.params), "m"))
-        own_table_explicit(table, fns, i + 1, n)
+        _p = table.put(&f.name, &own_mode_text(c, &f.params, 0, list_len(&f.params), "m", f.arena))
+        own_table_types(c, fns, table, i + 1, n)
 
-# One round over every fn; returns 1 when some fn's modes differ from `table`.
-fn own_table_round(c: &mut OC, fns: &List[TFn], next: &mut HT, i: Int, n: Int, changed: Int) -> Int ! alloc
-    if i >= n
-        changed
-    else
-        f = list_get(fns, i)
-        v = infer_fn_modes(c, &f)
-        _p = next.put(&f.name, &v)
-        same = str_eq(v, c.table.get(&f.name))
-        any = if same == 1
-            changed
-        else
-            1
-        own_table_round(c, fns, next, i + 1, n, any)
-
-fn own_table_fix(tp: &TProgram, table: HT, round: Int) -> HT ! alloc
-    if round >= 16
-        table
-    else
-        c = oc_new(tp, table)
-        next = HT.new(list_len(&tp.fns))
-        ch = own_table_round(&mut c, &tp.fns, &mut next, 0, list_len(&tp.fns), 0)
-        _f = oc_free(&c)
-        if ch == 0
-            next
-        else
-            own_table_fix(tp, next, round + 1)
-
-# Fn name -> "m" + parameter modes (0 inferred/copy, 1 borrow, 2 take), as a fixpoint: a fn that
-# hands a parameter to a `take` position of another fn takes it too.
+# Fn name -> "m" + parameter modes (0 inferred/copy or reference, 2 take, 3 `keep`). The type
+# decides each one (SPEC «Memoria»: `T` moves, `&T` lends), so one pass is enough: nothing is
+# inferred from the body (`infer_param_modes` in src/ownership.rs).
 fn own_mode_table(tp: &TProgram) -> HT ! alloc
     table = HT.new(list_len(&tp.fns))
-    _a = own_table_explicit(&mut table, &tp.fns, 0, list_len(&tp.fns))
-    own_table_fix(tp, table, 0)
+    c = oc_new(tp, HT.new(1))
+    _t = own_table_types(&c, &tp.fns, &mut table, 0, list_len(&tp.fns))
+    _f = oc_free(&c)
+    table
 
 # ---- @arena: parameters are read-only, except `keep` ----
 

@@ -51,7 +51,7 @@ Analiza antes de tocar código:
 
 1. **Reproduce** el fallo con un programa mínimo (`cargo run -- check|fmt|run|emit …`) o el comando que el issue describe. Guarda la salida exacta: es la línea base y va al PR.
 2. **Localiza el dueño** según la tabla de [AGENTS.md](../../../AGENTS.md): `src/<pase>.rs`, `runtime/`, `standard/`, `std/`, `selfhost/` o el linter. Lee [SPEC.md](../../../SPEC.md) y el subplan de [docs/subplans/](../../../docs/subplans/) del pase antes de decidir el arreglo.
-3. Respeta la autoridad: si SPEC y código divergen, el arreglo cierra la divergencia en el mismo cambio y se avisa al usuario. No amplíes la superficie del lenguaje, no inventes códigos `E_*` ni eventos de instrumentación, y no añadas lógica de memoria nueva a `check_ownership`/`insert_drops` (pases heredados, ver subplan 13).
+3. Respeta la autoridad: si SPEC y código divergen, el arreglo cierra la divergencia en el mismo cambio y se avisa al usuario. No amplíes la superficie del lenguaje, no inventes códigos `E_*` ni eventos de instrumentación, y no añadas lógica de memoria nueva al barrido `escaped`/`soft` ni a `fresh_kind` de `elaborate_drops` (modelo heredado que se retira, ver subplan 13).
 4. Carga la skill del área antes de editar: [sal-compilador](../sal-compilador/SKILL.md) (`src/`, `runtime/`), [sal-memoria](../sal-memoria/SKILL.md) o [sal-memoria-asan](../sal-memoria-asan/SKILL.md), [sal-conformidad](../sal-conformidad/SKILL.md), [sal-standard](../sal-standard/SKILL.md), [sal-fuente](../sal-fuente/SKILL.md), [sal-stdlib](../sal-stdlib/SKILL.md), [sal-autohospedaje](../sal-autohospedaje/SKILL.md), [sal-paquetes](../sal-paquetes/SKILL.md).
 
 **Plan** (pasos, ficheros dueños, tests concretos). Publícalo como comentario del issue para dejar rastro:

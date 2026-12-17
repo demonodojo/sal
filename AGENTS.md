@@ -30,7 +30,7 @@ Las guías detalladas por área están en `.cursor/skills/`, con enlaces en `.cl
 | `corpus/`, `examples/` | Programas de paridad y ejemplos |
 | `tests/` | Tests de Rust; `tests/lang/<área>/*.sal` (conformidad, un subdirectorio por área), `tests/sal/` (tests de `std`) |
 
-Orden de pases (objetivo, subplan 13): `parse` → `expand_interpolation` → `infer_program` → `attrs` → `check_effects` → `check_borrows` → `check_devices` → `TypedProgram` → `elaborate_drops` → `lower_program` → `fuse_module` → LLVM → Clang. Hoy el arranque aún ejecuta `check_ownership` e `insert_drops` en esos puestos mientras se cierra el subplan 13; no añadas lógica de memoria nueva a esos pases heredados. No saltes un pase ni compruebes en uno posterior lo que ya tiene dueño.
+Orden de pases (subplan 13): `parse` → `expand_interpolation` → `infer_program` → `attrs` → `check_effects` → `check_borrows` → `check_devices` → `TypedProgram` → `elaborate_drops` → `lower_program` → `fuse_module` → LLVM → Clang. `check_borrows` comprueba primero los movimientos (`E_MOVED`, `check_moves`, aún en `src/ownership.rs` / `selfhost/sem/ownership.sal`) y después los préstamos (`E_BORROW`). Lo que queda del modelo viejo dentro de `elaborate_drops` (el barrido `escaped`/`soft`, `fresh_kind`) se está retirando en el subplan 13: no le añadas lógica de memoria nueva. No saltes un pase ni compruebes en uno posterior lo que ya tiene dueño.
 
 ## Reglas de cambio
 

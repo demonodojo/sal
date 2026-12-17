@@ -5,7 +5,8 @@ use sal_compiler::effects::check_effects;
 use sal_compiler::fmt::format_program;
 use sal_compiler::infer::infer_program;
 use sal_compiler::modules::{check_module_semantics, resolve_module_graph};
-use sal_compiler::ownership::{check_ownership, infer_param_modes};
+use sal_compiler::borrowck::check_borrows;
+use sal_compiler::ownership::infer_param_modes;
 use sal_compiler::parser::parse;
 use std::fs;
 
@@ -40,7 +41,7 @@ fn run_semantics(src: &str) -> Result<(), Vec<sal_compiler::diag::Diagnostic>> {
     sal_compiler::methods::prepare_program(&mut prog)?;
     let infer = infer_program(&prog)?;
     check_effects(&prog)?;
-    check_ownership(&prog, &infer)?;
+    check_borrows(&prog, &infer)?;
     check_devices(&prog)?;
     Ok(())
 }

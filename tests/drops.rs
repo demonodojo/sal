@@ -1169,15 +1169,16 @@ fn field_assign_drops_previous_and_stores_in_place() {
     );
 }
 
+// SPEC «Frontera de asas»: a `-> String` fn hands the caller a `String` of its own on every path
+// (the type says it, not the body), so a branch that has only a handle copies it
+// (`str_from_int(h).clone()`), and `main` releases `d` once.
 #[test]
-fn elsif_branch_returning_a_borrow_makes_the_result_not_owned() {
+fn elsif_branch_copying_a_handle_returns_an_owned_string() {
     let ir = ir_of(
-        "elsif_borrowed_return",
-        "fn pick(n: Int, h: Int) -> String ! alloc\n    if n == 0\n        \"s\"\n    elsif n == 1\n        str_from_int(h)\n    else\n        \"\"\n\nfn main() -> Int ! alloc\n    d = pick(1, 7)\n    str_len(d)\n",
+        "elsif_handle_return",
+        "fn pick(n: Int, h: Int) -> String ! alloc\n    if n == 0\n        \"s\"\n    elsif n == 1\n        str_from_int(h).clone()\n    else\n        \"\"\n\nfn main() -> Int ! alloc\n    d = pick(1, 7)\n    str_len(d)\n",
     );
-    // `str_from_int` is a cast of a handle somebody else owns: `pick` does not return a fresh
-    // String, so `main` must not release `d`.
-    assert_eq!(frees(&ir), 0, "{ir}");
+    assert_eq!(frees(&fn_ir(&ir, "main")), 1, "{ir}");
 }
 
 // SPEC «Memoria» (Rust's drop flags): a by-value struct parameter or local that only some branches

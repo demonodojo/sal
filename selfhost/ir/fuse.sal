@@ -4237,7 +4237,7 @@ fn lower_fn_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! all
             lower_stmts(cx, stmts, i, i + 1)
             lower_fn_stmts(cx, stmts, i + 1, n)
 
-# `drops_body` moved this body once. Every string the instructions keep is an owned copy,
+# `elaborate_drops` moved this body once. Every string the instructions keep is an owned copy,
 # so the caller can `tp_free_block` after the C for this function is emitted.
 fn lower_fn(f: &TFn, fm: &HT, env_tpl: &TEnv, enums: &List[TEnum], denv: Int, prog_fns: &List[TFn], prog_protocols: &List[TProtocol]) -> IrFn ! alloc
     env = tenv_clone(env_tpl)
@@ -5309,7 +5309,7 @@ fn modes_vec(out: Int, text: &String, i: Int, n: Int) -> Int ! alloc
 fn variant_map_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
     m = map_new()
     # Every enum of the module graph, then the module's own: `None` of the prelude's `Option`
-    # is a variant pattern, not a binding of the whole scrutinee (`insert_drops` in src/drops.rs).
+    # is a variant pattern, not a binding of the whole scrutinee (`elaborate_drops` in src/drops.rs).
     variant_map_enums_t(m, enums, 0, enums.len())
     variant_map_enums_t(m, &tp.enums, 0, (&tp.enums).len())
     enum_keys_t(m, enums, 0, enums.len())
@@ -5612,8 +5612,8 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
         f = (&mut fns).get_mut(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
         if f.extern_sym.len() == 0
-            # `drops_body` builds the new body out of copies; the overwrite releases the old one.
-            nb = drops_body(&mut f, denv)
+            # `elaborate_drops` builds the new body out of copies; the overwrite releases the old one.
+            nb = elaborate_drops(&mut f, denv)
             f.body = nb
             irf = lower_fn(&f, fm, env_tpl, em, denv, prog_fns, prog_protocols)
             _p = out.push(irf)

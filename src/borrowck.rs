@@ -233,7 +233,18 @@ fn collect_sigs(prog: &Program) -> HashMap<String, Vec<Type>> {
     sigs
 }
 
+/// The borrow checker pass (SPEC «Memoria»): moves (`E_MOVED`), loans that overlap or outlive
+/// their referent (`E_BORROW`), and the parameters of `@arena` fns. On success it publishes the
+/// moves for `elaborate_drops` and the lowering.
 pub fn check_borrows(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
+    let modded = crate::ownership::check_moves(prog, infer)?;
+    crate::ownership::with_strict_moves(|| check_loans(prog, infer))?;
+    publish_moved_locals(prog, infer);
+    crate::ownership::check_arena_params(&modded, infer)
+}
+
+/// Loans: two that overlap, or one that outlives its referent, are `E_BORROW`.
+fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
     let mut diags = Vec::new();

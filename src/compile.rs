@@ -21,7 +21,7 @@ use crate::modules::{
     resolve_module_graph, LoadedModule,
     ModuleGraph,
 };
-use crate::ownership::check_ownership;
+use crate::borrowck::check_borrows;
 use crate::parser::parse;
 use crate::typed::TypedProgram;
 
@@ -120,7 +120,7 @@ fn compile_program_at(
         &[],
     );
     let program = &desugared;
-    check_ownership(program, &infer_out)?;
+    check_borrows(program, &infer_out)?;
     check_devices(program)?;
 
     let strings_env = StringEnv::from_program(program).with_infer(&infer_out);
@@ -894,7 +894,7 @@ pub fn bootstrap_ir_text(
     let strings = StringEnv::from_module_graph(&graph_progs).with_infer(&infer_out);
     let callees = graph_callee_fns(&graph);
     // The drops pass reads the moves the borrow checker publishes (SPEC «Memoria»); a call moves
-    // its by-value arguments by the callee's parameter modes, which `check_ownership` loads when
+    // its by-value arguments by the callee's parameter modes, which `check_borrows` loads when
     // compiling. Without them `emit ir` showed a lowering other than the one compiled.
     crate::ownership::load_param_modes(&root_mod.program);
     crate::ir::set_struct_drops(&strings);

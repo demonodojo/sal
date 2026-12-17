@@ -767,7 +767,7 @@ pub fn lower_program_with_callables_env(
     let fn_names = callable_fns;
     let moded = crate::ownership::infer_param_modes(prog);
     set_struct_drops(&strings);
-    let dropped = crate::drops::insert_drops(
+    let dropped = crate::drops::elaborate_drops(
         &moded,
         &strings.types,
         &strings.structs,
@@ -3187,7 +3187,7 @@ fn container_field_path(e: &Expr) -> Option<(String, String)> {
 }
 
 /// The locals of the scope `f.body` that it moves whole, as `check_borrows` published them for a
-/// use inside the block (SPEC «Memoria»), those `insert_drops` releases itself, and those the
+/// use inside the block (SPEC «Memoria»), those `elaborate_drops` releases itself, and those the
 /// scope hands out as its value: the struct tail leaves them all alone.
 fn moved_in_scope(f: &FnDef) -> HashSet<String> {
     let span = f.body.span;
@@ -5460,7 +5460,7 @@ fn lower_expr_inner(
                     // payload, as Rust copies it: the enum owns its own box, and the name keeps its
                     // own (released at its scope's end, or with the box it was bound from).
                     let Expr::Ident { name: an, .. } = a else { continue };
-                    // A local `insert_drops` releases (behind its flag), or the box of a copy
+                    // A local `elaborate_drops` releases (behind its flag), or the box of a copy
                     // (`x.clone()`) the local owns, is moved here.
                     let fname = SCOPE_CTX.with(|c| c.borrow().as_ref().map(|x| x.f.name.clone())).unwrap_or_default();
                     if crate::drops::released_locals(&fname).contains(an) {

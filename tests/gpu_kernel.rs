@@ -4,7 +4,7 @@ use sal_compiler::effects::check_effects;
 use sal_compiler::infer::infer_program;
 use sal_compiler::ir::lower_program;
 use sal_compiler::ir::IrInst;
-use sal_compiler::ownership::check_ownership;
+use sal_compiler::borrowck::check_borrows;
 use sal_compiler::parser::parse;
 
 fn run_semantics(src: &str) -> Result<(), Vec<sal_compiler::diag::Diagnostic>> {
@@ -14,7 +14,7 @@ fn run_semantics(src: &str) -> Result<(), Vec<sal_compiler::diag::Diagnostic>> {
     };
     let infer = infer_program(&prog)?;
     check_effects(&prog)?;
-    check_ownership(&prog, &infer)?;
+    check_borrows(&prog, &infer)?;
     check_devices(&prog)?;
     Ok(())
 }

@@ -79,12 +79,8 @@ fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! a
         if result_is_err(&fx) == 1
             fx
         else
-            own = check_ownership(tp)
-            if result_is_err(&own) == 1
-                own
+            br = check_borrows(tp)
+            if result_is_err(&br) == 1
+                br
             else
-                br = check_borrows(tp)
-                if result_is_err(&br) == 1
-                    br
-                else
-                    check_devices(tp)
+                check_devices(tp)
