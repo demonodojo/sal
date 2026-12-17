@@ -46,7 +46,23 @@ pub struct CompileArtifacts {
     pub cache_hit: bool,
 }
 
+fn security_error(message: String) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(ErrorCode::EEffect, message, Default::default())]
+}
+
+fn discover_security(root: &Path, source: Option<&Path>) -> Result<Option<PathBuf>, Vec<Diagnostic>> {
+    crate::security_policy::discover_project(root, source).map_err(security_error)
+}
+
+fn reject_unreviewed_input(root: &Path, source: Option<&Path>) -> Result<(), Vec<Diagnostic>> {
+    if discover_security(root, source)?.is_some() {
+        return Err(security_error("security project requires reviewed source compilation; raw AST/IR route disabled".into()));
+    }
+    Ok(())
+}
+
 pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    reject_unreviewed_input(&opts.project_root, None)?;
     let source = crate::reflect::with_reflect(source).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&source)).map_err(|d| vec![d])?;
     crate::interp::expand_interpolation(&mut program);
@@ -60,6 +76,12 @@ pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArti
 }
 
 pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    if let Some(root) = discover_security(&opts.project_root, Some(path))? {
+        let security = crate::security_policy::load_project(&root).map_err(security_error)?;
+        let mut effective = opts.clone();
+        effective.project_root = root;
+        return compile_restricted_file(path, &effective, &security.policy, &security.lock);
+    }
     let source = fs::read_to_string(path).map_err(|e| {
         vec![Diagnostic::new(
             ErrorCode::EInternal,
@@ -79,6 +101,7 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
 }
 
 pub fn compile_program(program: &Program, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    reject_unreviewed_input(&opts.project_root, None)?;
     compile_program_at(program, opts, None)
 }
 
@@ -187,6 +210,15 @@ pub fn compile_restricted_file(path: &Path, opts: &CompileOptions, policy: &str,
     reviewed_lock: &crate::security_lock::SecurityLock)
     -> Result<CompileArtifacts, Vec<Diagnostic>>
 {
+    let mut effective = opts.clone();
+    if let Some(root) = discover_security(&opts.project_root, Some(path))? {
+        let installed = crate::security_policy::load_project(&root).map_err(security_error)?;
+        if policy != installed.policy || reviewed_lock != &installed.lock {
+            return Err(security_error("explicit policy or lock differs from installed project security".into()));
+        }
+        effective.project_root = root;
+    }
+    let opts = &effective;
     if opts.instrument || opts.device != "cpu" || sanitize_enabled() {
         return Err(vec![Diagnostic::new(ErrorCode::EEffect,
             "restricted compilation currently supports only uninstrumented CPU builds", Default::default())]);
