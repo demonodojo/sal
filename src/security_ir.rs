@@ -1269,3 +1269,39 @@ mod llvm_indirect_tests {
         assert!(verify_llvm_calls(direct, &known, &authority).is_ok());
     }
 }
+
+
+#[cfg(test)]
+mod emitted_definition_tests {
+    use super::*;
+    use crate::ir::IrFunction;
+    fn function(name: &str, instructions: Vec<IrInst>) -> IrFunction {
+        IrFunction { name: name.into(), params: vec![], instructions,
+            regions: vec![], dim_params: vec![], host_literals: vec![] }
+    }
+    #[test]
+    fn source_name_without_emitted_body_is_not_a_valid_call_target() {
+        let known = BTreeSet::from(["main", "helper"]);
+        let authority = RuntimeAuthority::default();
+        let mut ir = IrModule { functions: vec![function("main", vec![
+            IrInst::Call { dest: Some("r".into()), func: "helper".into(), args: vec![] },
+            IrInst::Return { value: "r".into() },
+        ])], extern_fns: vec![], any_vtables: vec![] };
+        assert!(verify(&ir, &known, &authority).is_err());
+        ir.functions.push(function("helper", vec![
+            IrInst::ConstInt { dest: "v".into(), value: 0 },
+            IrInst::Return { value: "v".into() },
+        ]));
+        assert!(verify(&ir, &known, &authority).is_ok());
+        ir.functions.push(ir.functions[1].clone());
+        assert!(verify(&ir, &known, &authority).is_err());
+    }
+    #[test]
+    fn dynamic_protocol_dispatch_is_not_a_scalar_direct_call() {
+        let mut errors = Vec::new();
+        verify_block("main", &[IrInst::AnyCall {
+            dest: Some("r".into()), receiver: "object".into(), slot: 0, args: vec![],
+        }], &BTreeSet::from(["main"]), &RuntimeAuthority::default(), &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+}
