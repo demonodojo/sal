@@ -182,3 +182,48 @@ fn clock_policy_change_requires_fresh_owner_review() {
     assert!(errors.iter().any(|d| d.message.contains("owner policy changed")), "{errors:?}");
     assert!(!dir.path().join("target").exists());
 }
+
+const STDIO_POLICY: &str = "[application]\nallow = [\"stdio.write\"]\n";
+
+#[test]
+fn stdout_permission_is_not_inherited_by_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    stdio.write\nimport \"leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    fs::write(dir.path().join("leaf.sal"), "fn output() -> Int ! io\n    print(42)\n    0\n").unwrap();
+    let errors = restricted_graph_snapshot(&main, dir.path(), STDIO_POLICY).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("leaf.sal") && d.message.contains("stdio.write")), "{errors:?}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_integer_output_uses_only_reviewed_stdout() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping restricted stdout execution: clang unavailable");
+        return;
+    }
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    stdio.write\nfn main() -> Int ! io\n    print(0)\n    print(42)\n    print(-42)\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), STDIO_POLICY).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, STDIO_POLICY, &lock).unwrap();
+    assert!(artifacts.llvm.contains("call i64 @sal_print_i64"));
+    let output = std::process::Command::new(artifacts.binary.unwrap()).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"0\n42\n-42\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn scalar_stdout_does_not_enable_string_runtime() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "requires\n    stdio.write\nfn main() -> Int ! io\n    print_str(\"text\")\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), STDIO_POLICY).unwrap();
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), false), STDIO_POLICY, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("restricted IR")), "{errors:?}");
+}
