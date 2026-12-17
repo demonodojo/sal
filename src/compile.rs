@@ -522,6 +522,11 @@ fn compile_single_module(
             let metadata = security.authority.metadata_wrappers();
             let output = security.authority.output_wrappers();
             let environment = security.authority.environment_wrappers();
+            for (symbol, (byte, _)) in security.authority.file_wrappers() {
+                if restricted_externs.insert(symbol, usize::from(byte)).is_some() {
+                    return Err(vec![internal_diag("restricted file wrapper symbol collision".into())]);
+                }
+            }
             for (symbol, (byte, _)) in &environment {
                 if restricted_externs.insert(symbol.clone(), usize::from(*byte)).is_some() {
                     return Err(vec![internal_diag("restricted environment wrapper symbol collision".into())]);
@@ -868,14 +873,42 @@ fn link_restricted_scalar(objects: &[PathBuf], opts: &CompileOptions, authority:
     for (symbol, (byte, name)) in authority.environment_wrappers() {
         append_environment_wrapper(&mut asm, &symbol, byte, &name);
     }
+    let files = authority.file_wrappers();
+    for (symbol, (byte, path)) in &files {
+        append_file_wrapper(&mut asm, symbol, *byte, path);
+    }
     fs::write(&entry, asm).map_err(|e| vec![internal_diag(e.to_string())])?;
+    // The mediator is compiler-owned source embedded at build time. Do not
+    // use a runtime C file, headers or build scripts from the SAL project.
+    let helper = if files.is_empty() { None } else {
+        let source = crate::incremental::scratch_path(&out_dir.join("scs-file.c"));
+        let object = crate::incremental::scratch_path(&out_dir.join("scs-file.o"));
+        fs::write(&source, include_str!("../runtime/scs_file_scalar.c"))
+            .map_err(|e| vec![internal_diag(e.to_string())])?;
+        let mut cc = Command::new(&opts.toolchain.cc);
+        cc.args(["--target=x86_64-unknown-linux-gnu", "-x", "c", "-std=c11",
+            "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-c"])
+            .arg(&source).arg("-o").arg(&object);
+        let result = run_cmd(cc);
+        let _ = fs::remove_file(&source);
+        if let Err(errors) = result {
+            let _ = fs::remove_file(&entry);
+            let _ = fs::remove_file(&object);
+            return Err(errors);
+        }
+        Some(object)
+    };
     let mut link = Command::new(&opts.toolchain.cc);
     link.args(["--target=x86_64-unknown-linux-gnu", "-nostdlib", "-static", "-no-pie",
         "-Wl,-e,_start", "-Wl,--no-undefined"]);
     if lto_enabled(opts) { link.arg("-flto"); }
-    link.args(objects).args(["-x", "assembler"]).arg(&entry).arg("-o").arg(&bin);
+    link.args(objects);
+    if let Some(object) = &helper { link.arg(object); }
+    link.args(["-x", "assembler"]).arg(&entry).arg("-o").arg(&bin);
     let result = run_cmd(link);
     let _ = fs::remove_file(&entry);
+    if let Some(object) = helper { let _ = fs::remove_file(object); }
     result?;
     Ok(bin)
 }
@@ -924,6 +957,25 @@ fn append_environment_wrapper(asm: &mut String, symbol: &str, byte: bool, name: 
         let _ = writeln!(asm, "mov %rcx,%rax\nret");
     }
     let _ = writeln!(asm, ".L{symbol}_fail:\nmov $-1,%rax\nret");
+}
+
+/// A fixed literal path is the only pointer accepted by the trusted mediator.
+/// The wrapper forwards a scalar index and an immutable operation selector.
+fn append_file_wrapper(asm: &mut String, symbol: &str, byte: bool, path: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(asm, ".section .rodata\n.L{symbol}_path:");
+    let bytes: Vec<u8> = path.bytes().chain(std::iter::once(0)).collect();
+    for chunk in bytes.chunks(32) {
+        let values = chunk.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(asm, ".byte {values}");
+    }
+    let _ = writeln!(asm, ".text\n.globl sal_u_{symbol}\n.type sal_u_{symbol},@function\nsal_u_{symbol}:");
+    if byte {
+        let _ = writeln!(asm, "mov %rdi,%rsi\nmov $1,%edx");
+    } else {
+        let _ = writeln!(asm, "xor %esi,%esi\nxor %edx,%edx");
+    }
+    let _ = writeln!(asm, "lea .L{symbol}_path(%rip),%rdi\njmp scs_file_scalar");
 }
 
 fn append_metadata_wrapper(asm: &mut String, symbol: &str, path: &str) {
