@@ -1,0 +1,84 @@
+/* Compiler-owned, freestanding Linux x86-64 scalar file mediator.
+ * Compiled from embedded source, never from a project's runtime directory.
+ * No SAL-provided address: only literal wrapper paths and scalar indexes.
+ */
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef long i64;
+
+static i64 sc(long n, long a, long b, long c, long d, long e, long f) {
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    long result;
+    __asm__ volatile ("syscall" : "=a"(result) : "a"(n), "D"(a), "S"(b), "d"(c),
+        "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return result;
+}
+
+struct open_how { u64 flags, mode, resolve; };
+/* Linux statx UAPI offsets, including device major/minor at 136/140. */
+struct statx_buf {
+    u32 mask, blksize;
+    u64 attributes;
+    u32 nlink, uid, gid;
+    u16 mode, spare0;
+    u64 ino, size, blocks, attributes_mask;
+    unsigned char timestamps[64];
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    unsigned char tail[112];
+};
+_Static_assert(sizeof(struct statx_buf) == 256, "statx ABI size");
+_Static_assert(__builtin_offsetof(struct statx_buf, dev_major) == 136, "statx ABI offset");
+
+static void close_fd(i64 fd) { if (fd >= 0) sc(3, fd, 0, 0, 0, 0, 0); }
+static int checked_stat(i64 fd, struct statx_buf *st) {
+    /* TYPE | NLINK | INO | SIZE, AT_EMPTY_PATH */
+    const u32 mask = 0x305;
+    return sc(332, fd, (long)"", 4096, mask, (long)st, 0) == 0
+        && (st->mask & mask) == mask && (st->mode & 0xf000) == 0x8000
+        && st->nlink == 1 && st->size <= 1048576;
+}
+static int same_inode(const struct statx_buf *a, const struct statx_buf *b) {
+    return a->ino == b->ino && a->dev_major == b->dev_major && a->dev_minor == b->dev_minor;
+}
+
+/* Return size, one unsigned byte, or -1. Each call observes the file anew;
+ * this is not a persistent snapshot and does not promise atomicity with writers.
+ */
+i64 scs_file_scalar(const char *path, i64 index, i64 byte) {
+    if (byte && (index < 0 || index >= 1048576)) return -1;
+    struct open_how how = {0x280000, 0, 7}; /* O_PATH|O_CLOEXEC, NO_XDEV|NO_MAGICLINKS|NO_SYMLINKS */
+    i64 pinned = -1, proc = -1, data = -1, result = -1;
+    struct statx_buf before, after;
+    pinned = sc(437, -100, (long)path, (long)&how, sizeof(how), 0, 0);
+    if (pinned < 0 || !checked_stat(pinned, &before)) goto done;
+
+    /* Only the trusted kernel's procfs descriptor lookup may reopen the
+     * pinned inode. Never reopen the original pathname for data I/O.
+     */
+    proc = sc(257, -100, (long)"/proc/self/fd", 0x90000, 0, 0, 0);
+    if (proc < 0) goto done;
+    u64 fs[32];
+    if (sc(138, proc, (long)fs, 0, 0, 0, 0) != 0 || fs[0] != 0x9fa0) goto done;
+    char fd_name[24];
+    unsigned int pos = sizeof(fd_name) - 1;
+    fd_name[pos] = 0;
+    u64 n = (u64)pinned;
+    do { fd_name[--pos] = '0' + n % 10; n /= 10; } while (n);
+    /* O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOCTTY */
+    data = sc(257, proc, (long)&fd_name[pos], 0x80900, 0, 0, 0);
+    if (data < 0 || !checked_stat(data, &after) || !same_inode(&before, &after)) goto done;
+    if (!byte) {
+        result = (i64)after.size;
+    } else if ((u64)index < after.size) {
+        unsigned char value;
+        i64 count = sc(17, data, (long)&value, 1, index, 0, 0);
+        if (count == 1 && checked_stat(data, &after) && same_inode(&before, &after)
+            && (u64)index < after.size) result = value;
+    }
+done:
+    close_fd(data); close_fd(proc); close_fd(pinned);
+    return result;
+}
