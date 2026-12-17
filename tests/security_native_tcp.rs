@@ -28,8 +28,9 @@ int main(void) {
     struct sockaddr_in local = {0};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(listener, (struct sockaddr *)&local, sizeof(local)) < 0
-        && (errno == EACCES || errno == EPERM)) return 77;
+    int bound = bind(listener, (struct sockaddr *)&local, sizeof(local));
+    if (bound < 0 && (errno == EACCES || errno == EPERM)) return 77;
+    assert(bound == 0);
     socklen_t size = sizeof(local);
     assert(getsockname(listener, (struct sockaddr *)&local, &size) == 0);
     assert(listen(listener, 32) == 0);
