@@ -528,7 +528,7 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
             });
             d
         };
-        let copy = match field_drop(&field.ty, strings, glue, 0, None, "", "") {
+        let copy = match field_drop(&field.ty, strings, glue, 0) {
             None => raw,
             Some(FieldDrop::Call(release)) => {
                 let func = match release {
@@ -2561,11 +2561,10 @@ fn emit_struct_string_drops(
         if let Some(cell) = cell_local(&name) {
             base = cell_get(&cell, counter, instructions);
         }
-        // A clean local (nothing moved, read whole or tainted) is released by the glue of its
+        // A clean local (nothing moved out of it, not read whole) is released by the glue of its
         // struct: the same releases, one call. Any other local keeps the inline releases below.
         let clean = !reads.struct_valued.contains(&name)
-            && reads.strings_moved.get(&name).map_or(true, |s| s.is_empty())
-            && reads.container_tainted.get(&name).map_or(true, |s| s.is_empty());
+            && reads.strings_moved.get(&name).map_or(true, |s| s.is_empty());
         if clean && struct_glue_has(&sn, strings) {
             instructions.push(IrInst::Call {
                 dest: None,
@@ -2631,15 +2630,7 @@ fn field_drop<'a>(
     strings: &'a StringEnv,
     glue: Glue,
     depth: u32,
-    reads: Option<&FieldReads>,
-    root: &str,
-    path: &str,
 ) -> Option<FieldDrop<'a>> {
-    let tainted = reads.is_some_and(|r| {
-        r.container_tainted
-            .get(root)
-            .is_some_and(|s| s.contains(path))
-    });
     let crate::ast::Type::Named { name, args, .. } = ty else {
         return None;
     };
@@ -2685,7 +2676,7 @@ fn emit_owned_value_drop(
         nested: true,
         containers: true,
     };
-    match field_drop(ty, strings, glue, 0, None, "", "") {
+    match field_drop(ty, strings, glue, 0) {
         Some(FieldDrop::Call(func)) => {
             instructions.push(IrInst::Call {
                 dest: None,
@@ -2725,7 +2716,7 @@ fn emit_owned_value_drop(
 /// release the new one (`nested_flat_block`, as `free_struct_strings` does at scope end).
 fn emit_flat_block_drop(ssa: &str, ty: &Type, owner_transparent: bool, strings: &StringEnv, instructions: &mut Vec<IrInst>) {
     let glue = Glue { nested: true, containers: true };
-    if field_drop(ty, strings, glue, 0, None, "", "").is_none() && nested_flat_block(ty, owner_transparent, glue, 0, strings) {
+    if field_drop(ty, strings, glue, 0).is_none() && nested_flat_block(ty, owner_transparent, glue, 0, strings) {
         instructions.push(IrInst::Call {
             dest: None,
             func: "sal_struct_free_box".into(),
@@ -2784,7 +2775,7 @@ fn free_struct_strings(
         } else {
             format!("{path_prefix}.{}", field.name)
         };
-        let Some(action) = field_drop(&field.ty, strings, glue, depth, reads, root, &path) else {
+        let Some(action) = field_drop(&field.ty, strings, glue, depth) else {
             // A nested struct of two or more fields with nothing else to release is still a
             // block of its own inside a block (`pos: Punto` of a `Persona`): free it.
             if nested_flat_block(&field.ty, transparent, glue, depth, strings) {
@@ -3077,7 +3068,7 @@ fn struct_has_heap(def: &crate::ast::StructDef, strings: &StringEnv, glue: Glue,
         && def
             .fields
             .iter()
-            .any(|f| field_drop(&f.ty, strings, glue, depth, None, "", "").is_some())
+            .any(|f| field_drop(&f.ty, strings, glue, depth).is_some())
 }
 
 /// What a function does with the fields of its struct locals, for the glue.
@@ -3090,13 +3081,11 @@ struct FieldReads {
     /// Root local -> dot-paths of `String`, enum, `List`, `Dict` and `Bytes` fields handed out
     /// by value (`return n.name`, `xs = b.xs`): the new owner releases them.
     strings_moved: HashMap<String, HashSet<String>>,
-    /// Root local -> dot-paths of `List[String]` / `Dict` of `String` tainted by a non-fresh store.
-    container_tainted: HashMap<String, HashSet<String>>,
 }
 
 /// The fields of `f`'s struct locals that the scope `f.body` hands out by value, as
 /// `check_borrows` published the moved places for a use inside the block (SPEC «Memoria»: a
-/// partial move), and the container fields it stores non-fresh values into.
+/// partial move).
 fn field_reads(f: &FnDef, strings: &StringEnv) -> FieldReads {
     let mut out = FieldReads::default();
     let span = f.body.span;
@@ -3139,51 +3128,7 @@ fn field_reads(f: &FnDef, strings: &StringEnv) -> FieldReads {
             cur = next;
         }
     }
-    let mut body = f.body.clone();
-    crate::specialize::walk_block(
-        &mut body,
-        &mut |e| {
-            let Expr::Call { func, args, .. } = e else { return };
-            let Expr::Ident { name, .. } = func.as_ref() else { return };
-            if !matches!(name.as_str(), "list_push" | "list_set" | "dict_put") || args.len() < 2 {
-                return;
-            }
-            if let (Some((root, path)), Some(v)) = (container_field_path(&args[0]), args.last()) {
-                if !crate::drops::is_fresh_value(v) {
-                    out.container_tainted.entry(root).or_default().insert(path);
-                }
-            }
-        },
-        &mut |_| {},
-    );
     out
-}
-
-fn field_root_name(e: &Expr) -> Option<String> {
-    match e {
-        Expr::Ident { name, .. } => Some(name.clone()),
-        Expr::Field { base, .. } => field_root_name(base),
-        _ => None,
-    }
-}
-
-fn field_dot_path(e: &Expr) -> Option<String> {
-    match e {
-        Expr::Ident { .. } => Some(String::new()),
-        Expr::Field { base, field, .. } => {
-            let mut p = field_dot_path(base)?;
-            if !p.is_empty() {
-                p.push('.');
-            }
-            p.push_str(field);
-            Some(p)
-        }
-        _ => None,
-    }
-}
-
-fn container_field_path(e: &Expr) -> Option<(String, String)> {
-    Some((field_root_name(e)?, field_dot_path(e)?))
 }
 
 /// The locals of the scope `f.body` that it moves whole, as `check_borrows` published them for a

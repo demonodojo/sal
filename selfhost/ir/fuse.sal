@@ -1186,7 +1186,7 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
         0
     else
         fld = (&sd.fields).get(i)
-        fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0, 0)
+        fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0)
         raw = drop_field_ssa(cx, (&"v").to_int(), sd, i)
         if fnm.len() == 0 || fnm.slice(0, 5).eq("drop.") == 1 || fnm.eq("sal_any_free") == 1
             # A field with `Drop` or `any[P]` has no copy (`clone` of its holder is `E_TYPE`, SPEC
@@ -3664,7 +3664,7 @@ fn lower_field_rebuild(cx: &mut Cx, sd: &TStruct, base_ssa: Int, v: Int, idx: In
         lower_field_rebuild(cx, sd, base_ssa, v, idx, i + 1, n, acc)
 
 fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
-    fn_name = drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0, 0)
+    fn_name = drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0)
     if (&fn_name).len() == 0
         0
     elsif str_eq(&fn_name, "struct") == 1
@@ -3678,7 +3678,7 @@ fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
 # The block of a nested multi-field struct without heap fields that an overwrite replaces: it
 # has no glue, so `lower_field_drop_old` leaves it (`emit_flat_block_drop` in src/ir.rs).
 fn lower_field_drop_flat(cx: &mut Cx, ty: &String, ssa: Int, owner_one: Int) -> Int ! alloc
-    if owner_one == 1 || drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0, 0).len() > 0
+    if owner_one == 1 || drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0).len() > 0
         0
     elsif nested_flat_block_t(&cx.env.structs, ty, 3, 0) == 0
         0
@@ -4193,14 +4193,12 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
         else
             0
 
-# 1 when the local `nm` is not read whole, not handed on and has no moved or tainted field.
+# 1 when the local `nm` is not read whole, not handed on and has no moved field.
 fn drop_local_clean(fr: &FRC, nm: Int) -> Int ! alloc
     name = str_from_int(nm)
     if fr_has(&fr.sv, &name) == 1
         0
     elsif fr_root_marked(&fr.sm, &name) == 1
-        0
-    elsif fr_root_marked(&fr.ct, &name) == 1
         0
     else
         1

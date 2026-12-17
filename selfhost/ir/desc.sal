@@ -176,7 +176,7 @@ fn field_class_text(enums: &List[TEnum], ty: &String) -> Int ! alloc
 # with the runtime function of its type; a one-field struct is transparent (the field is the value).
 
 # The runtime release of a field of type `ty` under `g`, or "" when the glue leaves it alone.
-fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: Int, depth: Int, tainted: Int) -> String ! alloc
+fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: Int, depth: Int) -> String ! alloc
     t = trim_type_piece(ty)
     base = ty_base(&t)
     si = tt_struct_find(structs, &t)
@@ -243,7 +243,7 @@ fn struct_has_heap_t(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct,
 fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], fields: &List[TField], i: Int, n: Int, depth: Int, g: Int) -> Int ! alloc
     if i >= n
         0
-    elsif drop_field_fn(structs, enums, &fields.get(i).ty, g, depth, 0).len() > 0
+    elsif drop_field_fn(structs, enums, &fields.get(i).ty, g, depth).len() > 0
         1
     else
         struct_has_heap_fields(structs, enums, fields, i + 1, n, depth, g)

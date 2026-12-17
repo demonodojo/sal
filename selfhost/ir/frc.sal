@@ -25,8 +25,7 @@ fn assigned_has(names: Int, name: Int, i: Int, n: Int) -> Int ! alloc
 # `sv`: locals read whole through a field, a struct value (`q = w.p`), from the local's name to 1;
 # `sm`: the field paths handed on by value (a String, enum or container moved out). Both come
 # from the places `check_borrows` publishes as moved in part (`fr_published`). The walk
-# (`fr_blk`) gathers what is not a move: the aliases (`al`) and the container fields that take a
-# value that is not fresh (`ct`, `container_tainted`).
+# (`fr_blk`) gathers what is not a move: the aliases (`al`).
 # The lists of the environment the walk needs, not the TEnv itself: a struct local's glue would
 # release the flat lists of a TEnv it only borrows. `bparams` is a fresh list of dup'd names: the
 # glue must not see the `TFn` being lowered, whose body is the same pointer the later `tc_block`
@@ -42,12 +41,11 @@ struct FRC
     sv: List[String]
     al: List[String]
     sm: List[String]
-    ct: List[String]
     bparams: List[String]
     fsum: Int
 
 fn fr_new(env: &TEnv, enums: &List[TEnum], md: Int, params: &List[TParam], fsum: Int) -> FRC ! alloc
-    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, List.new[String](), List.new[String](), List.new[String](), List.new[String](), FRC.borrowed_params(params), fsum)
+    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, List.new[String](), List.new[String](), List.new[String](), FRC.borrowed_params(params), fsum)
 
 # Names of parameters whose mode is not take. Each name is dup'd, so freeing this list does not
 # free the function the caller still owns.
@@ -481,10 +479,6 @@ fn fr_sm_has(c: &FRC, root: &String, path: &String) -> Int ! alloc
     key = root + "\x1e" + path
     fr_has(&c.sm, &key)
 
-fn fr_ct_has(c: &FRC, root: &String, path: &String) -> Int ! alloc
-    key = root + "\x1e" + path
-    fr_has(&c.ct, &key)
-
 # 1 when some entry of `set` ("root\x1epath") belongs to `root`.
 fn fr_root_marked(set: &List[String], root: &String) -> Int ! alloc
     i = 0
@@ -580,33 +574,8 @@ fn fr_call(c: &mut FRC, name: &String, args: &List[Expr], i: Int, n: Int) -> Int
     if i >= n
         0
     else
-        _t = fr_call_taint_if_zero(c, name, args, i)
         _a = fr_ex(c, &list_get(args, i))
         fr_call(c, name, args, i + 1, n)
-
-fn fr_call_taint_if_zero(c: &mut FRC, name: &String, args: &List[Expr], i: Int) -> Int ! alloc
-    if i == 0
-        fr_call_container_taint(c, name, args)
-    else
-        0
-
-fn fr_call_container_taint(c: &mut FRC, name: &String, args: &List[Expr]) -> Int ! alloc
-    if str_eq(name, "list_push") + str_eq(name, "list_set") + str_eq(name, "dict_put") == 0
-        0
-    elsif list_len(args) < 2
-        0
-    else
-        fl = list_new[String]()
-        root = fr_chain(&list_get(args, 0), &mut fl)
-        path = fr_join_fields(&fl, 0, list_len(&fl), "")
-        if str_len(root) == 0
-            0
-        elsif str_len(path) == 0
-            0
-        elsif owned_fresh_builtin(&list_get(args, list_len(args) - 1)) == 1
-            0
-        else
-            fr_add(&mut c.ct, &(root + "\x1e" + path))
 
 fn fr_if(c: &mut FRC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif]) -> Int ! alloc
     _a = fr_ex(c, cond)
@@ -682,8 +651,7 @@ fn drop_fields(cx: &mut Cx, base: Int, sd: &TStruct, fields: &List[TField], i: I
             fld.name.clone()
         else
             path_p + "." + fld.name
-        taint = fr_ct_has(fr, root, &path)
-        fnm = drop_field_fn(&cx_structs(cx), &cx.enums, &fld.ty, g, depth, taint)
+        fnm = drop_field_fn(&cx_structs(cx), &cx.enums, &fld.ty, g, depth)
         if str_len(fnm) == 0
             # A nested struct of two or more fields with nothing else to release is still a
             # block of its own inside a block (`nested_flat_block` in src/ir.rs): free it.
