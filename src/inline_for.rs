@@ -173,7 +173,7 @@ fn stmt(st: &mut Stmt, vars: &[Bound], cx: &mut Cx) -> DiagResult<()> {
         }
         Stmt::InlineFor { span, .. } => Err(err("internal: nested `inline for` not unrolled", *span)),
         Stmt::For { iter, body, .. } => {
-            match iter {
+            match &mut **iter {
                 ForIter::Range { start, end } => {
                     expr(start, vars, cx)?;
                     expr(end, vars, cx)?;

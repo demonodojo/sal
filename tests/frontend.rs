@@ -1040,7 +1040,7 @@ fn for_parses_ranges_refs_and_values() {
         .stmts
         .iter()
         .filter_map(|st| match st {
-            Stmt::For { var, iter, .. } => Some((var.as_str(), iter)),
+            Stmt::For { var, iter, .. } => Some((var.as_str(), &**iter)),
             _ => None,
         })
         .collect();

@@ -1160,7 +1160,7 @@ impl Parser {
             self.bump();
         }
         let span = Span { start: kw.start, end, line: kw.line, col: kw.col };
-        Ok(Stmt::For { var, var_span, iter, body, span })
+        Ok(Stmt::For { var, var_span, iter: Box::new(iter), body, span })
     }
 
     /// `"inline" "for" IDENT "in" IDENT "." "fields" suite`
@@ -2006,7 +2006,7 @@ impl Parser {
             self.bump();
             kernel = true;
             if self.at_ident() {
-                kernel_index = Some(self.parse_kernel_index()?);
+                kernel_index = Some(Box::new(self.parse_kernel_index()?));
             }
         }
         self.expect(TokenKind::Newline, "expected newline after on")?;

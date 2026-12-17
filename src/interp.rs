@@ -21,7 +21,7 @@ fn block(b: &mut Block) {
         match st {
             Stmt::InlineFor { body, .. } | Stmt::Parallel { body, .. } => block(body),
             Stmt::For { iter, body, .. } => {
-                match iter {
+                match &mut **iter {
                     ForIter::Range { start, end } => {
                         expr(start);
                         expr(end);

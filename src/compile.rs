@@ -220,11 +220,6 @@ fn compile_file_with_imports(
         .last()
         .ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
 
-    let infer_out = infers
-        .last()
-        .ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
-    let typed = TypedProgram::from_program(program.clone(), infer_out.expr_types_by_fn.clone());
-
     let base_flags = CompileFlags {
         toolchain: opts.toolchain.identity(),
         release: opts.release,
@@ -292,6 +287,12 @@ fn compile_file_with_imports(
     let root_art = root_artifacts.ok_or_else(|| {
         vec![internal_diag("root module missing from compile loop".into())]
     })?;
+    // Built after the loop: the root's typed copy is only returned, and holding it while every
+    // module lowers raises the peak (`tests/selfhost_module_mem.rs`).
+    let infer_out = infers
+        .last()
+        .ok_or_else(|| vec![internal_diag("empty module graph".into())])?;
+    let typed = TypedProgram::from_program(program.clone(), infer_out.expr_types_by_fn.clone());
     let ir_text = root_art.ir_text;
     let llvm = root_art.llvm;
 

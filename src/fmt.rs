@@ -603,7 +603,7 @@ fn format_stmt(st: &Stmt, indent: usize) -> String {
             s
         }
         Stmt::For { var, iter, body, .. } => {
-            let it = match iter {
+            let it = match &**iter {
                 ForIter::Range { start, end } => {
                     format!("{}..{}", format_expr(start, indent), format_expr(end, indent))
                 }

@@ -322,7 +322,7 @@ pub enum Stmt {
     For {
         var: String,
         var_span: Span,
-        iter: ForIter,
+        iter: Box<ForIter>,
         body: Block,
         span: Span,
     },
@@ -403,7 +403,7 @@ pub enum Expr {
         place: Place,
         kernel: bool,
         #[serde(default)]
-        kernel_index: Option<KernelIndex>,
+        kernel_index: Option<Box<KernelIndex>>,
         body: Block,
         span: Span,
     },

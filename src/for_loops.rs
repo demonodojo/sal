@@ -138,7 +138,7 @@ fn block(b: &mut Block, cx: &mut Cx) {
         stmt(&mut st, cx);
         match st {
             Stmt::For { var, var_span, iter, body, span } => {
-                if let Some(s) = rewrite(var, var_span, iter, body, span, cx) {
+                if let Some(s) = rewrite(var, var_span, *iter, body, span, cx) {
                     b.stmts.push(s);
                 }
             }
@@ -171,7 +171,7 @@ fn stmt(st: &mut Stmt, cx: &mut Cx) {
         }
         Stmt::InlineFor { body, .. } | Stmt::Parallel { body, .. } => block(body, cx),
         Stmt::For { iter, body, .. } => {
-            match iter {
+            match &mut **iter {
                 ForIter::Range { start, end } => {
                     expr(start, cx);
                     expr(end, cx);
