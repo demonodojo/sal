@@ -666,6 +666,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_env_byte(ptr, i64)\n");
     s.push_str("declare i64 @sal_file_len(ptr)\n");
     s.push_str("declare i64 @sal_file_byte(ptr, i64)\n");
+    s.push_str("declare i64 @sal_file_create(ptr, ptr)\n");
     s.push_str("declare i64 @sal_mkdir_p(ptr)\n");
     s.push_str("declare i64 @sal_str_eq(ptr, ptr)\n");
     s.push_str("declare i64 @sal_regex_match(ptr, ptr)\n");
@@ -3848,15 +3849,15 @@ fn emit_runtime_or_user_call(
                 ));
             }
         }
-        "sal_write_file" => {
+        "sal_write_file" | "sal_file_create" => {
             let p = args.first().map(|a| ptr_arg(a, s, tmp)).unwrap_or_else(|| "null".into());
             let ddata = args.get(1).map(|a| ptr_arg(a, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!(
-                    "  %{d} = call i64 @sal_write_file(ptr {p}, ptr {ddata})\n"
+                    "  %{d} = call i64 @{func}(ptr {p}, ptr {ddata})\n"
                 ));
             } else {
-                s.push_str(&format!("  call i64 @sal_write_file(ptr {p}, ptr {ddata})\n"));
+                s.push_str(&format!("  call i64 @{func}(ptr {p}, ptr {ddata})\n"));
             }
         }
         "sal_str_eq" => {
