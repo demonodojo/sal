@@ -243,3 +243,59 @@ mod snapshot_delegation_policy_tests {
         }
     }
 }
+
+/// Reference contracts may only be loaded against a separately reviewed
+/// graph and the exact ordinary policy plus delegation document. This does
+/// not activate delegation in the native compiler.
+pub(crate) fn reviewed_snapshot_delegations(
+    source: &str, ordinary_policy: &str, project_root: &Path,
+    modules: &BTreeMap<String, ScopedSecurityModule>,
+    hashes: &BTreeMap<String, String>,
+    reviewed: &crate::security_lock::SecurityLock,
+) -> Result<Vec<crate::security_handles::SnapshotDelegationRule>, String> {
+    let current = crate::security_lock::SecurityLock::from_snapshot(
+        modules, hashes, &snapshot_review_payload(ordinary_policy, source))?;
+    reviewed.verify(&current)?;
+    parse_snapshot_delegations(source, project_root, modules)
+}
+
+/// Domain-separated, unambiguous representation for the experimental review.
+pub(crate) fn snapshot_review_payload(policy: &str, delegations: &str) -> String {
+    format!("SAL-SNAPSHOT-DELEGATION-REVIEW-v1:{}:{}{}", policy.len(), policy, delegations)
+}
+
+#[cfg(test)]
+mod snapshot_review_tests {
+    use super::*;
+    #[test]
+    fn contract_changes_require_fresh_review_even_if_source_graph_is_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut modules = BTreeMap::new();
+        let mut hashes = BTreeMap::new();
+        for name in ["files.sal", "net.sal"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            let key = path.canonicalize().unwrap().to_str().unwrap().to_owned();
+            modules.insert(key.clone(), ScopedSecurityModule {
+                declared: ScopedSet::default(), imports: vec![],
+            });
+            hashes.insert(key, "test-hash".to_owned());
+        }
+        let policy = "[application]\nallow = []\n";
+        let rules = "[[snapshot_delegations]]\nsender = 'files.sal'\nrecipient = 'net.sal'\nstart = 0\nend = 4\nmax_len = 2\n";
+        let lock = crate::security_lock::SecurityLock::from_snapshot(
+            &modules, &hashes, &snapshot_review_payload(policy, rules)).unwrap();
+        assert_eq!(reviewed_snapshot_delegations(rules, policy, dir.path(),
+            &modules, &hashes, &lock).unwrap().len(), 1);
+        let changed = rules.replace("max_len = 2", "max_len = 3");
+        assert!(reviewed_snapshot_delegations(&changed, policy, dir.path(),
+            &modules, &hashes, &lock).is_err());
+        assert!(reviewed_snapshot_delegations(rules, "", dir.path(),
+            &modules, &hashes, &lock).is_err());
+        let ordinary_lock = crate::security_lock::SecurityLock::from_snapshot(
+            &modules, &hashes, policy).unwrap();
+        assert!(reviewed_snapshot_delegations(rules, policy, dir.path(),
+            &modules, &hashes, &ordinary_lock).is_err());
+        assert_ne!(snapshot_review_payload("ab", "c"), snapshot_review_payload("a", "bc"));
+    }
+}
