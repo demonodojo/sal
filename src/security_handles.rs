@@ -161,6 +161,11 @@ impl<'a> SnapshotBroker<'a> {
         self.table.byte(&self.owner(symbol)?, handle, index)
     }
 
+    pub(crate) fn duplicate(&mut self, symbol: &str, handle: SnapshotHandle) -> io::Result<SnapshotHandle> {
+        let owner = self.owner(symbol)?;
+        self.table.duplicate(&owner, handle)
+    }
+
     pub(crate) fn release(&mut self, symbol: &str, handle: SnapshotHandle) -> io::Result<()> {
         let owner = self.owner(symbol)?;
         self.table.release(&owner, handle)
@@ -322,5 +327,36 @@ mod quota_transaction_tests {
         assert_eq!(table.bytes, 3);
         assert_eq!(table.owner_usage["app"], Usage { bytes: 3, handles: 1 });
         assert_eq!(table.byte("app", h, 2).unwrap(), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod broker_duplication_tests {
+    use super::*;
+    use crate::security_provenance::{FunctionOrigin, Provenance};
+    use crate::security_scopes::ScopedSet;
+    use std::path::PathBuf;
+
+    #[test]
+    fn broker_duplicates_only_for_the_lexical_owner() {
+        let mut provenance = Provenance::default();
+        for (symbol, module) in [("reader", "files.sal"), ("other", "net.sal")] {
+            provenance.register(symbol, FunctionOrigin { module: module.into(), original_symbol: symbol.into() }).unwrap();
+        }
+        provenance.derive("reader", "reader_specialized").unwrap();
+        let declarations = BTreeMap::from([
+            (PathBuf::from("files.sal"), ScopedSet::default()),
+            (PathBuf::from("net.sal"), ScopedSet::default()),
+        ]);
+        let mut broker = SnapshotBroker::new(&provenance, &declarations);
+        let h = broker.table.insert("files.sal", ResourceBytes::new(vec![42]).unwrap()).unwrap();
+        assert!(broker.duplicate("other", h).is_err());
+        assert!(broker.duplicate("unknown", h).is_err());
+        let copy = broker.duplicate("reader_specialized", h).unwrap();
+        assert_ne!(h, copy);
+        broker.release("reader", h).unwrap();
+        assert_eq!(broker.byte("reader", copy, 0).unwrap(), Some(42));
+        assert!(broker.duplicate("reader", h).is_err());
+        assert!(broker.byte("other", copy, 0).is_err());
     }
 }
