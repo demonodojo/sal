@@ -12,6 +12,7 @@ pub(crate) enum Callee {
     Callback(String),
     Constructor(String),
     Method(String),
+    DynamicProtocol(String),
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +119,33 @@ mod tests {
         let (result, calls) = capture(|| crate::infer::infer_program(&p));
         result.unwrap();
         assert!(calls.iter().any(|c| c.owner == "apply" && c.callee == Callee::Callback("cb".into()) && c.requests.is_none()));
+    }
+
+    #[test]
+    fn static_and_instance_methods_record_the_resolved_function() {
+        let source = "struct Counter\n    value: Int\nstatic Counter.zero() -> Int\n    0\nmethod Counter.read(self) -> Int\n    self.value\nfn sample(c: Counter) -> Int\n    Counter.zero() + c.read()\n";
+        let mut p = crate::parser::parse(source).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let (result, calls) = capture(|| crate::infer::infer_program(&p));
+        result.unwrap();
+        for name in ["Counter__zero", "Counter__read"] {
+            assert!(calls.iter().any(|c| c.owner == "sample" && c.callee == Callee::User(name.into())));
+        }
+        assert!(!calls.iter().any(|c| c.owner == "sample" && matches!(c.callee, Callee::Method(_))));
+    }
+
+    #[test]
+    fn forwarding_does_not_hide_nested_builtin_observation() {
+        let owner = RefCell::new("main".to_owned());
+        let (_, calls) = capture(|| {
+            let mut method = Observation::new(&owner, Span::default(), || Callee::Method("sample".into()));
+            {
+                let _builtin = Observation::new(&owner, Span::default(), || Callee::Builtin("now_ns".into()));
+            }
+            method.forwarded();
+        });
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(&calls[0].callee, Callee::Builtin(name) if name == "now_ns"));
     }
 
     #[test]
