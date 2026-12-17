@@ -63,3 +63,64 @@ fn executable_boundary_denies_even_declared_unmediated_io() {
     let errors = verify_executable_boundary(&graph).unwrap_err();
     assert!(errors.iter().any(|d| d.message.contains("fs.read") && d.message.contains("runtime mediation")));
 }
+
+fn compile_opts(root: &std::path::Path, skip_link: bool) -> sal_compiler::compile::CompileOptions {
+    sal_compiler::compile::CompileOptions {
+        toolchain: sal_compiler::target::Toolchain::new(sal_compiler::target::Target::Linux),
+        output: Some(root.join("restricted-test")),
+        release: false, instrument: false, device: "cpu".into(),
+        project_root: root.to_path_buf(), skip_link,
+    }
+}
+
+#[test]
+fn compilation_rejects_stale_review_before_emission() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap();
+    fs::write(&main, "fn main() -> Int\n    1\n").unwrap();
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), true), EMPTY_POLICY, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("source changed")));
+    assert!(!dir.path().join("target").exists());
+}
+
+#[test]
+fn native_manifest_is_rejected_before_invoking_toolchain() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap();
+    fs::write(dir.path().join("Sal.toml"), "[rust.untrusted]\npath = \"no-such-crate\"\n").unwrap();
+    let mut opts = compile_opts(dir.path(), false);
+    opts.toolchain.cc = dir.path().join("no-such-compiler");
+    let errors = compile_restricted_file(&main, &opts, EMPTY_POLICY, &lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("Rust build hooks")));
+    assert!(!dir.path().join("target").exists());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn restricted_scalar_binary_ignores_project_runtime_and_returns_status() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = compile_opts(dir.path(), false);
+    // Native execution is exercised when the configured toolchain is installed.
+    if !std::process::Command::new(&opts.toolchain.cc).arg("--version").output()
+        .is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping native restricted execution: clang unavailable");
+        return;
+    }
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    42\n").unwrap();
+    // The ordinary linker would attempt to compile this intentionally invalid
+    // project-controlled runtime. Restricted linking must never consult it.
+    fs::create_dir(dir.path().join("runtime")).unwrap();
+    fs::write(dir.path().join("runtime/sal_runtime.c"), "#error untrusted runtime\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap();
+    let artifacts = compile_restricted_file(&main, &opts, EMPTY_POLICY, &lock).unwrap();
+    let status = std::process::Command::new(artifacts.binary.unwrap()).status().unwrap();
+    assert_eq!(status.code(), Some(42));
+}
