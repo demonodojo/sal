@@ -207,6 +207,14 @@ fn audited_graph_snapshot(root: &Path, project_root: &Path, policy: &str, restri
             }, &mut |_| {});
         }
         for request in crate::security_scan::function_requests(f).iter() {
+            if request.capability() == crate::capabilities::Capability::EnvRead
+                && provenance.authorize(&f.name, request, &declarations).is_ok() {
+                if let Some(name) = request.exact_environment_name() {
+                    if name.len() <= 1024 {
+                        authority.grant_environment(&f.name, name.to_owned());
+                    }
+                }
+            }
             if request.capability() == crate::capabilities::Capability::FsMetadata
                 && provenance.authorize(&f.name, request, &declarations).is_ok() {
                 if let Some(path) = request.exact_file_path() {
