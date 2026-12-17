@@ -20,6 +20,57 @@ struct Policy {
     dependencies: BTreeMap<String, Grant>,
 }
 
+/// Experimental delegation contract parser. Kept separate from the active
+/// policy until the compiler and native runtime can enforce these contracts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelegationDocument {
+    #[serde(default)]
+    snapshot_delegations: Vec<RawSnapshotDelegation>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnapshotDelegation {
+    sender: String,
+    recipient: String,
+    start: usize,
+    end: usize,
+    max_len: usize,
+}
+
+pub(crate) fn parse_snapshot_delegations(source: &str, project_root: &Path,
+    modules: &BTreeMap<String, ScopedSecurityModule>)
+    -> Result<Vec<crate::security_handles::SnapshotDelegationRule>, String>
+{
+    let document: DelegationDocument = toml::from_str(source).map_err(|e| e.to_string())?;
+    let resolve = |name: &str| -> Result<std::path::PathBuf, String> {
+        let path = std::fs::canonicalize(project_root.join(name)).map_err(|e| e.to_string())?;
+        if !path.to_str().is_some_and(|key| modules.contains_key(key)) {
+            return Err(format!("delegation references unaudited module: {name}"));
+        }
+        Ok(path)
+    };
+    let mut rules = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in document.snapshot_delegations {
+        let sender = resolve(&raw.sender)?;
+        let recipient = resolve(&raw.recipient)?;
+        if sender == recipient || raw.start >= raw.end
+            || raw.end > crate::security_resources::ResourceBytes::MAX_BYTES
+            || raw.max_len == 0 || raw.max_len > raw.end - raw.start {
+            return Err("invalid snapshot delegation bounds or owners".into());
+        }
+        if !seen.insert((sender.clone(), recipient.clone(), raw.start, raw.end, raw.max_len)) {
+            return Err("duplicate canonical snapshot delegation".into());
+        }
+        rules.push(crate::security_handles::SnapshotDelegationRule {
+            sender, recipient, start: raw.start, end: raw.end, max_len: raw.max_len,
+        });
+    }
+    Ok(rules)
+}
+
 fn parse_grant(grant: Grant) -> Result<ScopedSet, String> {
     let mut set = ScopedSet::default();
     for name in grant.allow {
@@ -158,5 +209,37 @@ mod tests {
     fn invalid_grants_fail() {
         assert!(parse_grant(Grant { allow: vec!["fs.*".into()] }).is_err());
         assert!(parse_grant(Grant { allow: vec!["fs.read".into(), "fs.read".into()] }).is_err());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_delegation_policy_tests {
+    use super::*;
+    #[test]
+    fn resolves_only_audited_modules_and_rejects_invalid_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut modules = BTreeMap::new();
+        for name in ["files.sal", "net.sal", "other.sal"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            if name != "other.sal" {
+                modules.insert(path.canonicalize().unwrap().to_str().unwrap().to_owned(),
+                    ScopedSecurityModule { declared: ScopedSet::default(), imports: vec![] });
+            }
+        }
+        let rule = |recipient: &str, start: usize, end: usize, max_len: usize| format!(
+            "[[snapshot_delegations]]\nsender = 'files.sal'\nrecipient = '{recipient}'\nstart = {start}\nend = {end}\nmax_len = {max_len}\n");
+        let good = rule("net.sal", 1, 4, 2);
+        let parsed = parse_snapshot_delegations(&good, dir.path(), &modules).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].recipient, dir.path().join("net.sal").canonicalize().unwrap());
+        for bad in [
+            rule("other.sal", 1, 4, 2), rule("files.sal", 1, 4, 2),
+            rule("net.sal", 4, 1, 2), rule("net.sal", 1, 4, 4),
+            rule("net.sal", 1, 4, 0), rule("net.sal", 0, usize::MAX, 1),
+            format!("{good}{}", rule("./net.sal", 1, 4, 2)),
+        ] {
+            assert!(parse_snapshot_delegations(&bad, dir.path(), &modules).is_err(), "{bad}");
+        }
     }
 }
