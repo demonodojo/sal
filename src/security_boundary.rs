@@ -35,6 +35,15 @@ pub fn verify_executable_boundary(graph: &crate::modules::ModuleGraph)
     use crate::diag::{Diagnostic, ErrorCode};
     let mut errors = Vec::new();
     for module in &graph.order {
+        for item in &module.program.items {
+            if let crate::ast::Item::Fn(f) = item {
+                if !scalar_signature(f) {
+                    errors.push(Diagnostic::new(ErrorCode::EEffect,
+                        format!("{}: {}: restricted executable requires scalar parameter and return types; opaque resource handles are not ordinary integers",
+                            module.path.display(), f.name), f.span));
+                }
+            }
+        }
         for cap in crate::security_scan::source_capabilities(&module.program).iter() {
             // Exact clock and scalar output calls are checked independently in IR.
             if matches!(cap, Capability::Clock | Capability::StdioWrite | Capability::FsMetadata) { continue; }
@@ -44,6 +53,40 @@ pub fn verify_executable_boundary(graph: &crate::modules::ModuleGraph)
         }
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// The native scalar ABI currently represents all values as machine words.
+/// Do not admit reference, aggregate, function, or resource-handle signatures
+/// until their representations are independently verified.
+fn scalar_signature(f: &crate::ast::FnDef) -> bool {
+    fn scalar(ty: &crate::ast::Type) -> bool {
+        matches!(ty, crate::ast::Type::Named { name, args, .. }
+            if args.is_empty() && matches!(name.as_str(), "Int" | "Bool" | "I8" | "Float" | "Unit"))
+    }
+    !f.is_extern() && !f.arena && f.type_params.is_empty()
+        && f.params.iter().all(|p| scalar(&p.ty))
+        && scalar(&f.ret)
+        && (f.name != "main" || f.params.is_empty())
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+    #[test]
+    fn native_signature_gate_refuses_non_scalar_abi() {
+        for (src, allowed) in [
+            ("fn f(x: Int) -> Int\n    x\n", true),
+            ("fn f(x: String) -> String\n    x\n", false),
+            ("fn f(x: &Int) -> Int\n    0\n", false),
+            ("fn main(x: Int) -> Int\n    x\n", false),
+        ] {
+            let program = crate::parser::parse(src).unwrap();
+            let f = program.items.iter().find_map(|i| match i {
+                crate::ast::Item::Fn(f) => Some(f), _ => None,
+            }).unwrap();
+            assert_eq!(scalar_signature(f), allowed, "{src}");
+        }
+    }
 }
 
 /// Reject project-controlled native build hooks even when the SAL graph never
