@@ -14,7 +14,7 @@ pub fn known_builtin_capabilities(name: &str) -> Option<CapabilitySet> {
         "print" | "print_str" | "eprint_str" | "gated_print_str" => &[StdioWrite],
         "exec_capture" | "exec_compile" | "gated_exec_compile"
         | "clang" | "clang_obj" | "link_objs" => &[ProcessSpawn, FsRead, FsWrite],
-        "getenv" => &[EnvRead],
+        "getenv" | "env_len" | "env_byte" => &[EnvRead],
         "argv" | "argc" => &[SystemInfo],
         "now_ns" => &[Clock],
         "syscall" => &[UnsafeSyscall],
