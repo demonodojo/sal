@@ -353,3 +353,67 @@ fn restricted_native_abi_rejects_string_parameters_even_without_io() {
     assert!(errors.iter().any(|d| d.message.contains("requires scalar parameter")), "{errors:?}");
     assert!(!dir.path().join("target").exists());
 }
+
+#[test]
+fn installed_policy_cannot_be_ignored_from_another_working_directory() {
+    use sal_compiler::compile::compile_file;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("protected");
+    fs::create_dir(&project).unwrap();
+    let main = project.join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    0\n").unwrap();
+    fs::write(project.join("sal.security.toml"), EMPTY_POLICY).unwrap();
+    let opts = compile_opts(dir.path(), true);
+    let errors = compile_file(&main, &opts).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("required security file missing")));
+    let lock = restricted_graph_snapshot(&main, &project, EMPTY_POLICY).unwrap();
+    fs::write(project.join("sal.security.lock"), serde_json::to_string(&lock).unwrap()).unwrap();
+    assert!(compile_file(&main, &opts).is_ok());
+    fs::write(&main, "fn main() -> Int\n    1\n").unwrap();
+    assert!(compile_file(&main, &opts).unwrap_err().iter().any(|d| d.message.contains("source changed")));
+    fs::remove_file(project.join("sal.security.toml")).unwrap();
+    assert!(compile_file(&main, &opts).is_err());
+}
+
+#[test]
+fn explicit_policy_cannot_replace_installed_review() {
+    use sal_compiler::compile::compile_restricted_file;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "fn main() -> Int\n    0\n").unwrap();
+    let lock = restricted_graph_snapshot(&main, dir.path(), EMPTY_POLICY).unwrap();
+    fs::write(dir.path().join("sal.security.toml"), EMPTY_POLICY).unwrap();
+    fs::write(dir.path().join("sal.security.lock"), serde_json::to_string(&lock).unwrap()).unwrap();
+    let alternative = "[application]\nallow = [\"clock\"]\n";
+    let alternative_lock = restricted_graph_snapshot(&main, dir.path(), alternative).unwrap();
+    let errors = compile_restricted_file(&main, &compile_opts(dir.path(), true), alternative, &alternative_lock).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("differs from installed project security")));
+}
+
+#[test]
+fn unreviewed_raw_ast_and_ir_are_denied_in_security_project() {
+    use sal_compiler::compile::{compile_program, compile_source, bootstrap_ir_text};
+    let dir = tempfile::tempdir().unwrap();
+    let source = "fn main() -> Int\n    0\n";
+    let main = dir.path().join("main.sal");
+    fs::write(&main, source).unwrap();
+    fs::write(dir.path().join("sal.security.toml"), EMPTY_POLICY).unwrap();
+    let opts = compile_opts(dir.path(), true);
+    assert!(compile_source(source, &opts).is_err());
+    assert!(compile_program(&sal_compiler::parser::parse(source).unwrap(), &opts).is_err());
+    assert!(bootstrap_ir_text(&main, dir.path(), opts.toolchain.target).is_err());
+    assert!(!dir.path().join("target").exists());
+}
+
+#[test]
+fn legacy_import_cannot_enter_protected_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let protected = dir.path().join("protected");
+    fs::create_dir(&protected).unwrap();
+    fs::write(protected.join("leaf.sal"), "fn leaf() -> Int\n    1\n").unwrap();
+    fs::write(protected.join("sal.security.toml"), EMPTY_POLICY).unwrap();
+    let main = dir.path().join("main.sal");
+    fs::write(&main, "import \"protected/leaf.sal\"\nfn main() -> Int\n    0\n").unwrap();
+    let errors = sal_compiler::compile::compile_file(&main, &compile_opts(dir.path(), true)).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("protected module cannot be loaded")));
+}
