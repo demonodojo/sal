@@ -2002,7 +2002,9 @@ fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
             published = dr_cell(c, 12) == 1 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
             if nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
                 0
-            elsif dr_struct_named(c, &name).len() > 0 || nm_get(&c.cst, &name) != 0 && str_from_int(nm_get(&c.cst, &name)).len() > 0
+            elsif dr_is_struct_local(c, &name) && (dr_cell(c, 1) == 0 || dr_same_move(c, &name) == 0)
+                # A struct clears its flag at the use only as its statement's own move: not in a
+                # tail nor in a loop below its binding (`arg` in src/drops.rs).
                 0
             elsif dr_cell(c, 14) == 0 && !deeper && dr_same_move(c, &name) == 0
                 0
@@ -2017,6 +2019,9 @@ fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
                 nm_put(&mut c.xmv, &(pre.dup() + name), 1)
                 1
         _ => 0
+
+fn dr_is_struct_local(c: &DC, name: &String) -> Bool ! alloc
+    dr_struct_named(c, name).len() > 0 || nm_get(&c.cst, name) != 0 && str_from_int(nm_get(&c.cst, name)).len() > 0
 
 # A move of the statement (or call tail) itself, which `sites` cleared after it (`same` in
 # `move_at_use`, src/drops.rs): not inside a constructor outside a tail, unless the move is on

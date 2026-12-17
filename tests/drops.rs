@@ -1345,3 +1345,17 @@ fn flag_is_cleared_before_field_store_that_moves() {
     assert!(then.starts_with("ConstInt") && then[..then.find('}').unwrap()].contains("value: 0"), "{body}");
     assert!(body.contains("op: \"eq\""), "{body}");
 }
+
+// A struct moved by a call on one path clears its flag at the argument, before the call, like
+// any other local; its box goes with it (SPEC «Memoria»).
+#[test]
+fn struct_flag_is_cleared_before_the_call_that_moves() {
+    let ir = ir_of(
+        "struct_flag_at_call",
+        "struct W\n    name: String\n    xs: List[String]\n\nfn keep(s: W) -> Int ! alloc\n    s.name.len() + s.xs.len()\n\nfn sum_tail(k: Int) -> Int ! alloc\n    s = W(\"ab\".dup(), List.new[String]())\n    if k > 1\n        keep(s) + 1\n    else\n        0\n\nfn main() -> Int ! alloc\n    sum_tail(2)\n",
+    );
+    let body = fn_ir(&ir, "sum_tail");
+    let then = &body[body.find("then_body: [").expect("the branch") + 12..];
+    assert!(then.starts_with("ConstInt") && then[..then.find('}').unwrap()].contains("value: 0"), "{body}");
+    assert!(then.find("func: \"keep\"").is_some(), "{body}");
+}

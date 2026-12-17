@@ -1187,6 +1187,7 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         ro,
         soft: HashSet::new(),
         sites: HashMap::new(),
+        shells: HashMap::new(),
         cur: None,
         opaque: 0,
         loop_depth: 0,
@@ -1507,8 +1508,12 @@ struct Facts<'a> {
     /// Names that escape only at whole statements of their own loop depth: the local still
     /// drops, guarded by a flag cleared right after each such statement.
     soft: HashSet<String>,
-    /// Statement (span) -> names escaping at it.
+    /// Statement (span) -> names escaping at it whose flag is cleared after it: a move the
+    /// borrow checker does not publish, or one inside a lambda.
     sites: HashMap<(u32, u32), Vec<String>>,
+    /// Statement (span) -> struct locals whose fields it moves (their flag cleared at the use):
+    /// the box is released after the statement, like a temporary.
+    shells: HashMap<(u32, u32), Vec<String>>,
     cur: Option<(u32, u32)>,
     /// Inside blocks `xform_block` does not visit: nothing there can clear a flag.
     opaque: u32,
@@ -1636,9 +1641,20 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
                         if mov == ArgMove::TakeFields && !f.taken.contains(name) {
                             f.box_shell.insert(name.clone());
                         }
-                        let v = f.sites.entry(key).or_default();
-                        if !v.contains(name) {
-                            v.push(name.clone());
+                        // A published move clears the flag at the use (`expr_moves`), as Rust does. A
+                        // struct whose fields alone move leaves its box, which the end of the
+                        // statement releases like a temporary (`shells`).
+                        let to = if published && f.lambda == 0 {
+                            f.expr_moves.insert((name.clone(), sp.start, sp.end));
+                            (mov == ArgMove::TakeFields && is_struct_value(a) && !f.taken.contains(name)).then_some(&mut f.shells)
+                        } else {
+                            Some(&mut f.sites)
+                        };
+                        if let Some(m) = to {
+                            let v = m.entry(key).or_default();
+                            if !v.contains(name) {
+                                v.push(name.clone());
+                            }
                         }
                     }
                     _ => {
@@ -3952,10 +3968,16 @@ fn fill_try(e: &mut Expr, rel: &[Stmt]) {
 }
 
 fn clear_moved(cx: &mut Ctx, key: (u32, u32), span: Span, out: &mut Vec<Stmt>) {
-    if let Some(names) = cx.facts.sites.get(&key) {
-        for n in names {
+    let sites = cx.facts.sites.get(&key).into_iter().flatten().map(|n| (n, true));
+    let shells = cx.facts.shells.get(&key).into_iter().flatten().map(|n| (n, false));
+    let names: Vec<(String, bool)> = sites.chain(shells).map(|(n, c)| (n.clone(), c)).collect();
+    {
+        for (n, clear) in &names {
+            let n = n;
             if cx.live.iter().any(|(l, _, fl)| l == n && *fl) {
-                out.push(flag_clear(n, span));
+                if *clear {
+                    out.push(flag_clear(n, span));
+                }
                 if shell_box(cx, n)
                     && cx.live.iter().any(|(l, k, _)| l == n && k.starts_with("struct:"))
                 {
