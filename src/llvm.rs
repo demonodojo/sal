@@ -664,6 +664,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_getenv(ptr)\n");
     s.push_str("declare i64 @sal_env_len(ptr)\n");
     s.push_str("declare i64 @sal_env_byte(ptr, i64)\n");
+    s.push_str("declare i64 @sal_file_len(ptr)\n");
+    s.push_str("declare i64 @sal_file_byte(ptr, i64)\n");
     s.push_str("declare i64 @sal_mkdir_p(ptr)\n");
     s.push_str("declare i64 @sal_str_eq(ptr, ptr)\n");
     s.push_str("declare i64 @sal_regex_match(ptr, ptr)\n");
@@ -3765,9 +3767,9 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  call i64 @sal_eprint_str(ptr {p})\n"));
             }
         }
-        "sal_env_len" | "sal_env_byte" => {
+        "sal_env_len" | "sal_env_byte" | "sal_file_len" | "sal_file_byte" => {
             let p = args.first().map(|a| ptr_arg(a, s, tmp)).unwrap_or_else(|| "null".into());
-            let operands = if func == "sal_env_byte" {
+            let operands = if matches!(func, "sal_env_byte" | "sal_file_byte") {
                 let index = args.get(1).map(|a| i64_operand(a, consts)).unwrap_or_else(|| "-1".into());
                 format!("ptr {p}, i64 {index}")
             } else { format!("ptr {p}") };
