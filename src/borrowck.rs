@@ -90,6 +90,7 @@ struct Cx<'a> {
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
     ret_refs: bool,
+    slot_initializer: Option<(u32, u32)>,
     scopes: Vec<Scope>,
     loans: Vec<Loan>,
     events: Vec<Event>,
@@ -448,6 +449,7 @@ fn run_fn<'a>(
         structs,
         sigs,
         ret_refs: false,
+        slot_initializer: None,
         scopes: vec![Scope { vars: HashMap::new(), end: u32::MAX }],
         loans: Vec::new(),
         events: Vec::new(),
@@ -797,7 +799,11 @@ impl Cx<'_> {
     /// that declared the name replaces its loans; one in an inner scope (a branch, a loop body)
     /// adds to them, since the outer value may still be the old one.
     fn bind_value(&mut self, name: &str, anno: &Option<Type>, value: &Expr, span: Span, limit: u32) {
+        let old_slot = self.slot_initializer;
+        let at = value.span();
+        self.slot_initializer = Some((at.start, at.end));
         self.walk_expr(value, Use::Move, limit);
+        self.slot_initializer = old_slot;
         let src = self.sources(value);
         let ids = self.mint(src, value.span().end);
         let ty = self.bound_ty(anno, value, span);
@@ -1139,6 +1145,10 @@ impl Cx<'_> {
                     if !valid {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
                             "dictionary slot lookup currently requires a named owned receiver", *span));
+                    }
+                    if self.slot_initializer != Some((span.start, span.end)) {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "bind the dictionary slot reference to a local before using it", *span));
                     }
                 }
                 // A temporary `&` passed as an argument lives until the call returns.
