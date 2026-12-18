@@ -4306,7 +4306,7 @@ fn matmul_runtime_name(tensors: &HashMap<String, TensorInfo>, lhs: &str) -> Stri
 }
 
 fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
-    if fname == "dict_at" {
+    if matches!(fname, "dict_at" | "dict_index") {
         return "sal_dict_borrow_raw".into();
     }
     if fname == "dict_at_mut" {
@@ -4491,6 +4491,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_remove"
             | "dict_clear"
             | "dict_at"
+            | "dict_index"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
