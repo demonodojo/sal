@@ -628,10 +628,10 @@ impl Cx<'_> {
             return ParamKind::Mut;
         }
         // The key of a dict operation is lent: the dict keeps its own copy (SPEC «Memoria»).
-        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut") {
+        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index") {
             return ParamKind::Shared;
         }
-        if i == 0 && matches!(n, "list_get" | "dict_get" | "dict_at") {
+        if i == 0 && matches!(n, "list_get" | "dict_get" | "dict_at" | "dict_index") {
             return ParamKind::Shared;
         }
         // SPEC «Hilos»: what `m.enter()` hands out is exclusive until its last use, so the
