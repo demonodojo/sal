@@ -37,7 +37,7 @@ pub(crate) fn select(
 pub(crate) fn select_operation(
     types: &TypeEnv, receiver: &Type, field: Option<&str>, operation: &str, span: Span,
 ) -> DiagResult<Option<Selection>> {
-    let mutable = matches!(operation, "put" | "remove");
+    let mutable = matches!(operation, "put" | "remove" | "at_mut");
     let mut ty = receiver;
     let mut shared = false;
     while let Type::Ref { inner, mutable, .. } = ty {
@@ -80,7 +80,7 @@ pub(crate) fn select_operation(
 fn check_custom_operation(
     types: &TypeEnv, receiver: &Type, s: &Selection, operation: &str, span: Span,
 ) -> DiagResult<()> {
-    let mutable = matches!(operation, "put" | "remove");
+    let mutable = matches!(operation, "put" | "remove" | "at_mut");
     let name = format!("{}__{}", s.name, operation);
     let f = types.fn_defs.get(&name)
         .ok_or_else(|| error("mapping claim has no required indexing operation", span))?;
@@ -99,6 +99,7 @@ fn check_custom_operation(
             (Type::Named { name: "Unit".into(), args: vec![], span }, vec![Effect::Alloc])
         }
         "has" | "remove" => (Type::Named { name: "Bool".into(), args: vec![], span }, vec![]),
+        "at_mut" => (reference(s.value.clone(), true), vec![Effect::Panic]),
         _ => (reference(s.value.clone(), false), vec![Effect::Panic]),
     };
     if f.params.len() != want.len()
@@ -125,7 +126,7 @@ pub(crate) fn parts(e: &Expr) -> Option<(&Expr, Option<&Expr>, Option<&str>)> {
 
 fn is_operator(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. }
-        if matches!(name.as_str(), MAPPING_IN | MAPPING_NOT_IN | MAPPING_DELETE)))
+        if matches!(name.as_str(), MAPPING_IN | MAPPING_NOT_IN | MAPPING_DELETE) || crate::parser::compound_op(name).is_some()))
 }
 
 fn scan(program: &Program, explicit_only: bool) -> bool {
@@ -282,11 +283,83 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
     Ok(Stmt::Expr(call(name, generics, args, span)))
 }
 
+/// Expand a compound assignment to an exclusive loan of an existing
+/// scalar entry followed by an ordinary arithmetic assignment through it.
+/// Unlike a read followed by put, this cannot re-evaluate the key or insert
+/// a missing entry. Keep the loan alive throughout RHS evaluation.
+fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec<Stmt>>> {
+    let Expr::Call { func, args, span, .. } = e else { return Ok(None) };
+    let Expr::Ident { name, span: op_span } = func.as_ref() else { return Ok(None) };
+    let Some((op, _)) = crate::parser::compound_op(name) else { return Ok(None) };
+    if args.len() != 2 { return Err(error("invalid compound assignment", *span)); }
+    let target = &args[0];
+    let (receiver, _, field) = parts(target).ok_or_else(|| error("compound assignment requires a mapping entry", *span))?;
+    let receiver_type = ty_at(receiver, types).ok_or_else(|| error("cannot resolve compound assignment receiver", *span))?;
+    let selection = select_operation(env, receiver_type, field, "at_mut", *span)?
+        .ok_or_else(|| error("compound assignment requires MutableMapping", *span))?;
+    // Reborrows and nested map entries need the separate place/lifetime
+    // extension. Do not generate a slot pointer for those yet.
+    if !stable(receiver) || matches!(receiver_type, Type::Ref { .. }) {
+        return Err(error("compound assignment currently requires an owned local mapping or its owned field", *span));
+    }
+    let (mut base, mut key) = operands(target);
+    let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
+    let mut rhs = args[1].clone();
+    visit(&mut base, types, env)?;
+    visit(&mut key, types, env)?;
+    visit(&mut rhs, types, env)?;
+    let mut out = vec![];
+    let temp = format!("$map_slot_{}_{}", span.start, span.end);
+    // Materialize an effectful scalar key before taking the slot loan.
+    // The receiver is a stable place, and the borrow checker checks its
+    // subsequent use. Inert owned keys are lent without moving them.
+    if !inert_key(&key) {
+        if key_was_ref || !scalar(&selection.key) {
+            return Err(error("bind an owned computed compound assignment key to a local first", key.span()));
+        }
+        let ks = key.span();
+        let kn = format!("{temp}_key");
+        out.push(Stmt::Let { name: kn.clone(), ty: None, init: key,
+            frozen: false, stack: false, span: ks });
+        key = Expr::Ident { name: kn, span: Span { start: ks.end, end: ks.end, ..ks } };
+    }
+    let (callee, generics, operands) = if selection.builtin() {
+        ("dict_at_mut".into(), vec![], vec![base, key])
+    } else {
+        let operands = custom_operands(base, key, key_was_ref, &selection, true, *span)?;
+        (format!("{}__at_mut", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), operands)
+    };
+    let lookup_span = target.span();
+    out.push(Stmt::Let { name: temp.clone(), ty: None,
+        init: call(callee, generics, operands, lookup_span),
+        frozen: false, stack: false, span: lookup_span });
+    // Synthetic reference reads have their own span-keyed type identities;
+    // the RHS keeps its original source positions and is evaluated once.
+    let point = |at| Span { start: at, end: at, ..*op_span };
+    let deref = |id_span, deref_span| Expr::Unary {
+        op: UnOp::Deref, expr: Box::new(Expr::Ident { name: temp.clone(), span: id_span }), span: deref_span,
+    };
+    let left = deref(point(op_span.start), Span { end: op_span.start + 1, ..*op_span });
+    let store = deref(point(span.end), Span { start: span.end, end: span.end.saturating_add(1), ..*span });
+    let value = Expr::Binary { op, left: Box::new(left), right: Box::new(rhs), span: *op_span };
+    out.push(Stmt::Assign { target: store, value, span: *span });
+    Ok(Some(out))
+}
+
 fn lower_block(block: &mut Block, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
-    for st in &mut block.stmts {
+    let mut out = Vec::new();
+    for mut statement in std::mem::take(&mut block.stmts) {
+        if let Stmt::Expr(e) = &statement {
+            if let Some(stmts) = compound(e, types, env)? {
+                out.extend(stmts);
+                continue;
+            }
+        }
+        let st = &mut statement;
         if let Stmt::Assign { target, value, .. } = st {
             if let Some(selection) = selected(target, true, types, env)? {
                 *st = write(target, value.clone(), selection, types, env)?;
+                out.push(statement);
                 continue;
             }
         }
@@ -298,7 +371,9 @@ fn lower_block(block: &mut Block, types: &ExprTypes, env: &TypeEnv) -> DiagResul
             Stmt::While { cond, body, .. } => { visit(cond, types, env)?; lower_block(body, types, env)?; }
             _ => {}
         }
+        out.push(statement);
     }
+    block.stmts = out;
     if let Some(t) = &mut block.tail { visit(t, types, env)?; }
     Ok(())
 }
@@ -365,6 +440,9 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
 }
 
 fn visit(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    if matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if crate::parser::compound_op(name).is_some())) {
+        return Err(error("compound mapping assignment must be a statement", e.span()));
+    }
     if is_operator(e) { return lower_operator(e, types, env); }
     if let Some(selection) = selected(e, false, types, env)? {
         return read(e, selection, types, env);
