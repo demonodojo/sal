@@ -290,7 +290,7 @@ fn reads_string_arg(name: &str) -> bool {
 /// The key of `dict_put` / `dict_get` / `dict_has` / `dict_remove` is only read: the dict keeps
 /// its own copy (SPEC «Memoria»: a `Dict` owns its `String` keys), so the caller still owns it.
 fn reads_key_arg(name: &str, i: usize) -> bool {
-    (matches!(name, "$dict_nested_index" | "$dict_nested_put") && matches!(i, 1 | 2)) || (i == 0 && name == "dict_contains_key") || i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index")
+    (matches!(name, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove") && i > 0) || (i == 0 && name == "dict_contains_key") || i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index")
 }
 
 /// A fresh string that is not a literal: a temporary somebody must release.
@@ -324,7 +324,7 @@ fn user_container_call(e: &Expr) -> bool {
 /// The first argument of a builtin that only reads a container (`xs.len()`, `d.get(k)`): a
 /// temporary passed there is still the caller's to release.
 fn reads_container_arg(name: &str, i: usize) -> bool {
-    (i == 0 && matches!(name, "$dict_nested_index" | "$dict_nested_put")) || (i == 1 && name == "dict_contains_key") || i == 0
+    (i == 0 && matches!(name, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove")) || (i == 1 && name == "dict_contains_key") || i == 0
         && matches!(
             name,
             "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
@@ -1243,6 +1243,8 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "dict_index"
             | "$dict_nested_index"
             | "$dict_nested_put"
+            | "$dict_nested_has"
+            | "$dict_nested_remove"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
