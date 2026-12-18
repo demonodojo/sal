@@ -15,7 +15,7 @@ permissions:
 
 env:
   # Actualizar juntos tras validar la receta del port. No usar main flotante.
-  SOSO_REV: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
+  SOSO_REV: a46167f215b1c784d1ed69a06d04e1e7f6aefa69
   RUST_REV: 32d94cc9be3f6e6c3fa1deaea9e0ab93c4980dba
   SAL_LLVM_CONFIG: /usr/lib/llvm-19/bin/llvm-config
   CARGO_TERM_COLOR: always
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: demonodojo/soso
-          ref: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
+          ref: a46167f215b1c784d1ed69a06d04e1e7f6aefa69
           path: soso
           persist-credentials: false
       - name: Install native build dependencies
@@ -109,6 +109,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           SOSO_SAL_SOURCE: ${{ github.workspace }}/sal
           SOSO_FIRMWARE: uefi
+          SOSO_STANDARD_SOURCE: ${{ github.workspace }}/sal
         run: |
           set -euo pipefail
           # Compilar utilidades de prueba con el mismo código; NO reconstruir el
@@ -116,7 +117,7 @@ jobs:
           cargo xtask sal-build --cross-only
           area="target/sal-paquete/$VERSION"
           mkdir -p target/sal/native
-          cp "$area/native/sal" "$area/native/sal-llc" target/sal/native/
+          cp "$area/native/sal" "$area/native/sal-llc" "$area/native/standard" target/sal/native/
           for file in runtime.o kernels.o libsal-soso.a link.ld sal_runtime.h manifest.txt; do
             cp "$area/sdk/$file" "target/sal/sdk/$file"
           done
@@ -131,7 +132,7 @@ jobs:
             # Preserve the exact ELF layout and symbolized fault address
             # instead of relying on the kernel's generic user-program hint.
             log=target/sal/test/serial.log
-            for binary in "$area/native/sal" "$area/native/sal-llc"; do
+            for binary in "$area/native/sal" "$area/native/sal-llc" "$area/native/standard"; do
               readelf -W -l -S "$binary" > "$binary.elf.txt"
               if test -f "$log"; then
                 grep -oE 'rip=0x[0-9a-fA-F]+' "$log" | sort -u |
@@ -160,6 +161,13 @@ jobs:
           path: ${{ runner.temp }}/sal-catalog/sal/${{ inputs.version }}/
           if-no-files-found: error
 
+      - name: Upload verified standalone Standard
+        uses: actions/upload-artifact@v4
+        with:
+          name: soso-standard-${{ inputs.version }}
+          path: soso/target/sal-paquete/${{ inputs.version }}/native/standard
+          if-no-files-found: error
+
   publish:
     needs: native
     runs-on: ubuntu-24.04
@@ -174,7 +182,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: demonodojo/soso
-          ref: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
+          ref: a46167f215b1c784d1ed69a06d04e1e7f6aefa69
           path: soso
           persist-credentials: false
       - uses: actions/download-artifact@v4
