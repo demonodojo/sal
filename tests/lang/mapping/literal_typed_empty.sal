@@ -1,0 +1,8 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    let d: Dict[String, Int] = {}
+    if d.len() != 0
+        return 1
+    d.put("answer", 42)
+    r = d.at("answer")
+    *r
