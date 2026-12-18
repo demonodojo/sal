@@ -586,11 +586,13 @@ impl Parser {
         let (lifetimes, type_params): (Vec<String>, Vec<String>) =
             self.parse_type_params()?.into_iter().partition(|p| p.starts_with('\''));
         let protocols = self.parse_impl_clause()?;
-        if !type_params.is_empty() && !protocols.is_empty() {
+        // Generic structs can claim parameterized instance protocols.
+        // Semantic validation checks the supported contract and method signatures.
+        if !type_params.is_empty() && protocols.iter().any(|p| p.name == "Drop") {
             return Err(Diagnostic::new(
                 ErrorCode::EParse,
-                "generic struct cannot declare protocol impl",
-                protocols[0].span,
+                "generic struct cannot implement Drop",
+                protocols.iter().find(|p| p.name == "Drop").unwrap().span,
             ));
         }
         self.expect(TokenKind::Newline, "expected newline after struct header")?;
