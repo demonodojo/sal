@@ -1,0 +1,13 @@
+# error: E_TYPE
+protocol Mapping[K, V]
+    method at(&self, key: &K) -> Int
+
+struct Fake impl Mapping[Int, Int]
+    value: Int
+
+method Fake.at(&self, key: &Int) -> Int
+    self.value
+
+fn main() -> Int
+    m = Fake(42)
+    m[1]
