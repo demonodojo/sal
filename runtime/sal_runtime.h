@@ -178,6 +178,7 @@ int64_t sal_list_pop(void *vp);
 int64_t sal_list_reverse(void *vp);
 int64_t sal_list_pop_drop(void *vp);
 int64_t sal_dict_has(void *dp, const char *key);
+int64_t sal_dict_contains_key(const char *key, void *d);
 int64_t sal_dict_len(void *dp);
 int64_t sal_dict_remove(void *dp, const char *key);
 void *sal_dict_keys(void *dp);
