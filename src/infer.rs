@@ -2155,6 +2155,19 @@ fn infer_method_call(
                 return err(format!("type `{tname}` has no static `{field}`"), span);
             }
             if types.structs.contains_key(tname) || types.enums.contains_key(tname) {
+                if let Some(def) = types.structs.get(tname).filter(|s| !s.type_params.is_empty()) {
+                    let mangled = format!("{tname}__{field}");
+                    if !types.statics.contains(&mangled) {
+                        return err(format!("type `{tname}` has no static `{field}`"), span);
+                    }
+                    if type_args.len() != def.type_params.len() {
+                        return err(format!("`{tname}.{field}` requires {} explicit receiver type arguments", def.type_params.len()), span);
+                    }
+                    let callee = Expr::Ident { name: mangled.clone(), span };
+                    let ty = infer_call(&callee, type_args, args, env, ctx, types, entries, span)?;
+                    types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, true));
+                    return Ok(ty);
+                }
                 if !type_args.is_empty() {
                     return err(format!("`{tname}.{field}` takes no type arguments"), span);
                 }
@@ -3136,6 +3149,29 @@ fn infer_call(
                         ),
                         span,
                     )]);
+                }
+                if !type_args.is_empty() {
+                    let Some(fd) = types.fn_defs.get(name) else {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "explicit type arguments require a declared generic function", span)]);
+                    };
+                    let tps = crate::specialize::type_params_of(fd);
+                    let actual: Vec<Type> = type_args.iter().filter_map(|a| match a {
+                        TypeArg::Type(t) => Some(t.clone()),
+                        _ => None,
+                    }).collect();
+                    if tps.is_empty() || actual.len() != tps.len() || actual.len() != type_args.len() {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType,
+                            format!("function `{name}` expects {} type argument(s)", tps.len()), span)]);
+                    }
+                    let sub: HashMap<String, Type> = tps.into_iter().zip(actual.iter().cloned()).collect();
+                    for (a, p) in args.iter().zip(&fd.params) {
+                        let pt = crate::specialize::subst(&p.ty, &sub);
+                        let aty = check_expr(a, env, ctx, types, entries)?;
+                        if let Err(d) = types_compatible_or_any_coerce(&aty, &pt, a.span(), ctx, types) {
+                            return Err(vec![d]);
+                        }
+                    }
+                    return Ok(crate::specialize::record_explicit_generic_call(types, fd, &actual, span));
                 }
                 let mut arg_tys: Vec<Type> = Vec::new();
                 for (i, (a, pt)) in args.iter().zip(params.iter()).enumerate() {
