@@ -1,0 +1,6 @@
+# error: E_EFFECT
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    d.put(1, 42)
+    r = d.at(1)
+    *r
