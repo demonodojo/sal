@@ -540,3 +540,25 @@ mod tests {
                 if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "FrozenBoolMap__at"))));
     }
 }
+
+#[cfg(test)]
+mod compound_mapping_lowering_tests {
+    use super::*;
+    #[test]
+    fn compound_update_uses_single_checked_slot() {
+        let src = "fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.put(1, 40)\n    d[1] += 2\n    d[1]\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        let slots = f.body.stmts.iter().filter(|s| matches!(s,
+            Stmt::Let { init: Expr::Call { func, .. }, .. }
+                if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_at_mut"))).count();
+        assert_eq!(slots, 1);
+        assert!(f.body.stmts.iter().any(|s| matches!(s, Stmt::Assign {
+            target: Expr::Unary { op: UnOp::Deref, .. },
+            value: Expr::Binary { op: BinOp::Add, .. }, ..
+        })));
+        assert!(!has_indexes(&p));
+    }
+}
