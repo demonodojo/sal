@@ -150,6 +150,12 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
             crate::mapping_literals::lower(&mut graph.order[i].program, &env)?;
         }
     }
+    for i in 0..graph.order.len() {
+        if crate::mapping_access::has_candidates(&graph.order[i].program) {
+            let env = type_env_for_module(&graph.order[i], &graph)?;
+            crate::mapping_access::lower(&mut graph.order[i].program, &env)?;
+        }
+    }
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph)?;
     resolve_graph_for(&mut graph)?;
