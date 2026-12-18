@@ -1,0 +1,4 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {server: {network: {port: 42}}}
+    d.server.network.port
