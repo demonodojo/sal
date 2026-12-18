@@ -2817,6 +2817,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
+        "dict_at" | "dict_at_mut" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
                 && types.target != crate::target::Target::Linux
@@ -5058,6 +5059,34 @@ fn infer_dict_put(
         }
     }
     Ok(peel_refs(&dty).clone())
+}
+
+// Only primitive values are exposed in this first cut. A mutable owned
+// value needs drop-aware storage and a separate representation audit.
+fn infer_dict_at(
+    fname: &str,
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if args.len() != 2 {
+        return Err(err("dictionary slot lookup expects a receiver and key", span));
+    }
+    let dty = check_expr(&args[0], env, ctx, types, entries)?;
+    let (kty, vty) = dict_kv(&dty).ok_or_else(|| err("dictionary slot lookup expects a Dict", span))?;
+    let kt = check_expr(&args[1], env, ctx, types, entries)?;
+    if !dict_key_ok(&kt, &kty) || matches!(kt, Type::Ref { mutable: true, .. }) {
+        return Err(err("dictionary slot lookup key type mismatch or mutable key reference", args[1].span()));
+    }
+    if !matches!(&vty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol")) {
+        return Err(err("dictionary slot lookup currently supports primitive scalar values only", span));
+    }
+    Ok(Type::Ref { mutable: fname == "dict_at_mut", lifetime: None, inner: Box::new(vty), span })
 }
 
 fn infer_dict_get(
