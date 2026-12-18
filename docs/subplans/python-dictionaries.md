@@ -2,14 +2,16 @@
 
 Status: proposed / implementation in progress. This document tracks work; SPEC.md remains normative for implemented features.
 
-Goal: JavaScript-style construction and access with Python-style iteration and comprehensions on the existing typed, owned Dict[K,V], without dynamic typing, implicit shared ownership, or GC. Keep existing APIs compatible.
+Goal: JavaScript-style construction and access with Python-style iteration and comprehensions on any typed, owned implementation of the Mapping family; Dict[K,V] is the default, without dynamic typing, implicit shared ownership, or GC. Keep existing APIs compatible.
 
 ## Roadmap
 
-- [ ] P1: literal entries per grammar below, typed empty {}, multiline/trailing commas, homogeneous contextual inference, nesting and duplicate keys (last value wins; evaluate every expression once left to right). String/Int/Symbol keys as today. alloc effect.
+- [ ] P0: generic Mapping[K,V], MutableMapping[K,V] and MappingBuilder[K,V] contracts, nominal conformance and compiler dispatch. Extend builtin impl validation for Dict, generic nominal impls, constrained functions and safe borrowed lookup/iteration. Keep generic dynamic dispatch out of the first cut.
+
+- [ ] P1: literal entries per grammar below, typed empty {}, multiline/trailing commas, homogeneous contextual inference, nesting and duplicate keys (last value wins; evaluate every expression once left to right). Default Dict accepts String/Int/Symbol keys as today; custom implementations may accept other computed key types through their protocol. Effects from construction.
 - [ ] P2: subscript and String-key dot read/write; absent direct read panics, assignment inserts/replaces. Copy values read by value; non-Copy values are borrowed; explicit clone or pop for ownership. Mutable subscript place supports nested fields/dicts; enforce loans and drops. Keep get(k) returning owned Option[V].
 - [ ] P3: membership in/not in (non-consuming, comparison precedence), delete (return Bool like remove; absence is false), compound assignment (evaluate receiver/key once; no write on failure), len(d) where compatible with current builtins.
-- [ ] P4: insertion-order guarantee across runtime targets; replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
+- [ ] P4: Dict insertion-order guarantee across runtime targets (not a Mapping requirement); replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
 - [ ] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
 - [ ] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
 - [ ] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
@@ -34,6 +36,29 @@ dict_entry   ::= IDENT ":" expr | STRING ":" expr | SYMBOL ":" expr
 - `delete d.port` / `delete d[key]` remove an entry; keep existing remove API. Destructuring is deferred until ownership and missing-key behavior are specified.
 
 Lexing: a colon following a complete key must be a separator, including whitespace before it and no whitespace after it. A leading symbol colon is part of the key; a following colon is the separator. Preserve symbol values such as `{state: :ok}` and nested literals; braces are grouping delimiters, not suites.
+
+## Protocol architecture
+
+Syntax is selected by nominal, checked protocol conformance, not by the spelling of a type or a coincidentally named method. The ordinary non-mapping struct field and method syntax remains unchanged. Resolve a single unambiguous (K,V) pair from the receiver or contextual construction type; a conflicting conformance is E_TYPE. Lower operations to ordinary calls before ownership/effects/drops; do not bypass method effects or borrow lifetimes.
+
+- Mapping[K,V]: len, has, borrowed required lookup (at). Indexing a missing key panics. Copy values can be read by value; otherwise the result borrows the map, never the temporary key. Safe optional borrowed get_ref is planned after nested reference lifetimes are supported and audited; preserve existing Dict.get owned Option behavior.
+- MutableMapping[K,V]: put, remove, mutable required lookup (at_mut), clear. Require the matching Mapping[K,V] claim; until protocol inheritance is implemented, declare both explicitly. No mutating syntax on Mapping-only values.
+- MappingBuilder[K,V]: static build_empty() -> Self and consuming build_insert(self, key: &K, value: V) -> Self. This supports both mutable and persistent/immutable builders without exposing mutation to read-only maps; implementations may reuse storage. Builder consumes value and must own any retained key. A typed literal uses the target builder, an untyped literal defaults to Dict. Evaluate every entry and build step once, in source order. The initial proposed signatures are in std/collections/mapping.sal; do not import into the prelude until conformance and runtime integration are ready.
+- Iteration protocol extension: design a cursor or iterator with a lifetime tied to the receiver and O(n) traversal, without cloning whole maps or imposing ordinal lookup on hash/tree maps. Dict insertion order is a concrete implementation guarantee; other maps can use their natural order. Do not promise order in Mapping.
+- MappingBuilder is independent of MutableMapping; an immutable map can construct itself. A future OrderedMapping may expose an explicit ordering guarantee.
+
+Current compiler prerequisites (verified in SPEC.md and src/protocols.rs): parameterized protocol declarations and required statics with Self already exist, but generic nominal impls are rejected, built-in impls are limited to List and Mutex and cannot satisfy statics, generic any[P[...]] is unsupported, and protocol inheritance and bounded type-parameter syntax are not defined. Implement the necessary extensions incrementally in both compilers. Do not pretend generic dispatch works by hardcoding Dict or by using unchecked duck typing.
+
+Example acceptance cases (target syntax, not current executable code):
+
+```sal
+let config: HashTable[String, Int] = {port: 80}
+config.port = 8080
+let statuses: TreeMap[Symbol, Int] = {:ok: 200}
+let ids: HashTable[Int, String] = {[1]: "one"}
+```
+
+Include two non-Dict implementations in the acceptance suite, a Mapping-only implementation rejecting writes, a lookalike without a claim rejecting indexing, effects/ownership checks and an explicit typed builder test. Also test ordinary struct fields and generic calls unaffected by the new syntax.
 
 ## Implementation constraints
 
