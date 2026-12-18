@@ -15,7 +15,7 @@ permissions:
 
 env:
   # Actualizar juntos tras validar la receta del port. No usar main flotante.
-  SOSO_REV: 6cda5733607e30a1922b993f22741b21d85aef4a
+  SOSO_REV: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
   RUST_REV: 32d94cc9be3f6e6c3fa1deaea9e0ab93c4980dba
   SAL_LLVM_CONFIG: /usr/lib/llvm-19/bin/llvm-config
   CARGO_TERM_COLOR: always
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: demonodojo/soso
-          ref: 6cda5733607e30a1922b993f22741b21d85aef4a
+          ref: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
           path: soso
           persist-credentials: false
       - name: Install native build dependencies
@@ -51,12 +51,12 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add x86_64-unknown-none x86_64-unknown-uefi
           rustup toolchain install stable --profile minimal
-          cargo +stable install wild-linker --locked
+          cargo +stable install wild-linker --version 0.11.0 --locked
           cargo fetch --locked
           (cd user && cargo fetch --locked)
       - name: Restore native Rust sysroot
         id: sysroot
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/soso-rust-vendor
           key: soso-sysroot-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.SOSO_REV }}-${{ env.RUST_REV }}
@@ -85,6 +85,12 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$SOSO_REV" ]]
           [[ "$(git -C "$SOSO_RUST_VENDOR" rev-parse HEAD)" == "$RUST_REV" ]]
           "$SAL_LLVM_CONFIG" --version | grep -E '^19\.'
+      - name: Save successfully built native Rust sysroot
+        if: steps.sysroot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/soso-rust-vendor
+          key: ${{ steps.sysroot.outputs.cache-primary-key }}
       - name: Build immutable native package
         working-directory: soso
         env:
@@ -121,7 +127,22 @@ jobs:
             cp "user/target/x86_64-soso-user/release/$name" "rootfs/bin/$name"
           done
           cargo build --release -p mkfs-soso
-          python3 tests/sal/probar.py
+          if ! python3 tests/sal/probar.py; then
+            # Preserve the exact ELF layout and symbolized fault address
+            # instead of relying on the kernel's generic user-program hint.
+            log=target/sal/test/serial.log
+            for binary in "$area/native/sal" "$area/native/sal-llc"; do
+              readelf -W -l -S "$binary" > "$binary.elf.txt"
+              if test -f "$log"; then
+                grep -oE 'rip=0x[0-9a-fA-F]+' "$log" | sort -u |
+                  cut -d= -f2 | while read -r rip; do
+                    echo "$binary: $rip"
+                    addr2line -f -C -e "$binary" "$rip" || true
+                  done
+              fi
+            done
+            exit 1
+          fi
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -130,6 +151,7 @@ jobs:
           path: |
             soso/target/self-improvement/tasks/T39/build-std.txt
             soso/target/sal/test/serial.log
+            soso/target/sal-paquete/*/native/*.elf.txt
           if-no-files-found: ignore
       - name: Upload verified package
         uses: actions/upload-artifact@v4
@@ -152,7 +174,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: demonodojo/soso
-          ref: 6cda5733607e30a1922b993f22741b21d85aef4a
+          ref: 0bc95cbfbe74d61550de5e6c09f67180a1cdea9a
           path: soso
           persist-credentials: false
       - uses: actions/download-artifact@v4
