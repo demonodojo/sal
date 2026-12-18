@@ -56,6 +56,19 @@ pub fn record_generic_call(types: &TypeEnv, callee: &FnDef, arg_tys: &[Type], sp
     Some(subst(&callee.ret, &sub))
 }
 
+/// Record a call whose generic arguments were supplied explicitly. Unlike
+/// argument inference, this also handles zero-argument generic factories.
+pub fn record_explicit_generic_call(types: &TypeEnv, callee: &FnDef, args: &[Type], span: Span) -> Type {
+    let tps = type_params_of(callee);
+    debug_assert_eq!(tps.len(), args.len());
+    let sub: HashMap<String, Type> = tps.into_iter().zip(args.iter().cloned()).collect();
+    let concrete = args.iter().all(is_concrete).then(|| args.iter().map(strip_span).collect());
+    let caller = types.current_fn.borrow().clone();
+    types.generic_calls.borrow_mut().insert(
+        (caller, span.start, span.end), (callee.name.clone(), concrete));
+    subst(&callee.ret, &sub)
+}
+
 /// The concrete types `actual` gives the parameters `tps` through `decl`, in `tps` order; `None`
 /// when one stays unfixed or is not concrete.
 pub fn bind_all(decl: &[Type], actual: &[Type], tps: &[String]) -> Option<Vec<Type>> {
@@ -802,11 +815,13 @@ pub(crate) fn subst_block(b: &mut Block, sub: &HashMap<String, Type>) {
 
 fn rename_call_block(b: &mut Block, at: (u32, u32), from: &str, to: &str) {
     walk_block(b, &mut |e| {
-        if let Expr::Call { func, span, .. } = e {
+        if let Expr::Call { func, span, type_args, .. } = e {
             if (span.start, span.end) == at {
                 if let Expr::Ident { name, .. } = &mut **func {
                     if name == from {
                         *name = to.to_string();
+                        // The specialized callee already encodes these arguments.
+                        type_args.clear();
                     }
                 }
             }
@@ -1352,5 +1367,20 @@ mod generic_claim_tests {
         assert_eq!(s.protocols[0].args.iter().map(mangle_ty).collect::<Vec<_>>(),
             vec!["String".to_string(), "Int".to_string()]);
         reset_instances();
+    }
+}
+
+#[cfg(test)]
+mod explicit_generic_factory_tests {
+    use super::*;
+
+    #[test]
+    fn specialization_removes_explicit_arguments_from_call() {
+        let mut p = crate::parser::parse("fn main() -> Int\n    make[Int]()\n").unwrap();
+        let Item::Fn(f) = &mut p.items[0] else { panic!("expected function") };
+        let at = f.body.tail.as_ref().unwrap().span();
+        rename_call_block(&mut f.body, (at.start, at.end), "make", "make__Int");
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, type_args, .. })
+            if type_args.is_empty() && matches!(func.as_ref(), Expr::Ident { name, .. } if name == "make__Int")));
     }
 }
