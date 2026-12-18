@@ -481,6 +481,8 @@ fn is_borrow_fn(name: &str) -> bool {
             | "dict_len"
             | "dict_remove"
             | "dict_clear"
+            | "dict_at"
+            | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
             | "list_len"
