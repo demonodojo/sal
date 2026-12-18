@@ -1,0 +1,13 @@
+# exit: 42
+fn key(c: &mut Int) -> Int
+    *c = *c + 1
+    7
+
+fn main() -> Int ! alloc, panic
+    c = 0
+    d = {[7]: 1}
+    d[key(&mut c)] = 42
+    v = d[key(&mut c)]
+    if c != 2
+        return 1
+    v
