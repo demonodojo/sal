@@ -3300,7 +3300,10 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
 /// `str_append`). They consume or reuse a `String` block, which only a moved accumulator may do.
 fn lowering_only_runtime_fn(name: &str) -> bool {
-    matches!(name, "str_append" | "str_append_n" | "str_concat_n")
+    matches!(name, "str_append" | "str_append_n" | "str_concat_n"
+        // Raw dict access exposes storage without a language-level loan.
+        // Never allow these runtime names through the Unknown fallback.
+        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries")
 }
 
 /// Lambda `x => body` or `(x, y) => body`.
