@@ -1,0 +1,6 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 40}}
+    r = d.server
+    d.server.port += 2
+    r.len()
