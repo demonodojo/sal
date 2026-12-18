@@ -284,7 +284,7 @@ pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
 /// Single-file entry: desugar the definitions, then resolve the calls.
 pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
-        && !crate::mapping_literals::has_literals(prog) {
+        && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
         crate::specialize::monomorphize_program(prog)?;
         crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
             let mut env = type_env_of_program(p);
@@ -305,6 +305,11 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         let mut env = type_env_of_program(prog);
         env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
         crate::mapping_literals::lower(prog, &env)?;
+    }
+    if crate::mapping_access::has_candidates(prog) {
+        let mut env = type_env_of_program(prog);
+        env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
+        crate::mapping_access::lower(prog, &env)?;
     }
     if has_methods(prog) || has_field_calls(prog) {
         resolve_methods(prog, &type_env_of_program(prog));
