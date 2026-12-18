@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/soso-rust-vendor
-          key: soso-sysroot-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOSO_REV }}-${{ env.RUST_REV }}
+          key: soso-sysroot-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.SOSO_REV }}-${{ env.RUST_REV }}
       - name: Bootstrap native Rust sysroot
         if: steps.sysroot.outputs.cache-hit != 'true'
         working-directory: soso
@@ -68,9 +68,16 @@ jobs:
           mkdir -p "$SOSO_RUST_VENDOR"
           git -C "$SOSO_RUST_VENDOR" init
           git -C "$SOSO_RUST_VENDOR" remote add origin https://github.com/rust-lang/rust
-          git -C "$SOSO_RUST_VENDOR" fetch --depth=1 origin "$RUST_REV"
+          git -C "$SOSO_RUST_VENDOR" fetch --depth=2 origin "$RUST_REV"
           git -C "$SOSO_RUST_VENDOR" checkout --detach FETCH_HEAD
-          cargo xtask rust-build-std
+          git -C "$SOSO_RUST_VENDOR" rev-parse --verify HEAD^1
+          # This is SAL CI, not an upstream Rust PR merge. x.py otherwise
+          # selects HEAD^1 as its upstream CI artifact and can disable downloads.
+          if ! env -u GITHUB_ACTIONS cargo xtask rust-build-std; then
+            log=target/self-improvement/tasks/T39/build-std.txt
+            if test -f "$log"; then tail -n 200 "$log"; fi
+            exit 1
+          fi
       - name: Validate toolchain provenance
         working-directory: soso
         run: |
