@@ -1120,11 +1120,21 @@ pub fn monomorphize_structs(
                 for fld in &mut s.fields {
                     fld.ty = inst.rewrite(&fld.ty);
                 }
+                for claim in &mut s.protocols {
+                    for arg in &mut claim.args {
+                        *arg = inst.rewrite(arg);
+                    }
+                }
             }
             Item::Enum(en) if en.type_params.is_empty() => {
                 for v in &mut en.variants {
                     for t in &mut v.fields {
                         *t = inst.rewrite(t);
+                    }
+                }
+                for claim in &mut en.protocols {
+                    for arg in &mut claim.args {
+                        *arg = inst.rewrite(arg);
                     }
                 }
             }
@@ -1196,6 +1206,14 @@ impl Instancer<'_> {
         let fields: Vec<Type> = def.fields.iter().map(|f| subst(&f.ty, &sub)).collect();
         for (fld, t) in sd.fields.iter_mut().zip(fields) {
             fld.ty = self.rewrite(&t);
+        }
+        // Protocol arguments belong to the concrete instance, just like
+        // fields. Leaving K/V in an instance would make mapping dispatch
+        // see an unresolved key or value type.
+        for claim in &mut sd.protocols {
+            for arg in &mut claim.args {
+                *arg = self.rewrite(&subst(arg, &sub));
+            }
         }
         self.new_structs.push((g.to_string(), sd));
         n
@@ -1301,5 +1319,38 @@ fn collect_type_names(v: &serde_json::Value, out: &mut HashSet<String>) {
         }
         serde_json::Value::Array(a) => a.iter().for_each(|x| collect_type_names(x, out)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod generic_claim_tests {
+    use super::*;
+
+    #[test]
+    fn struct_instance_substitutes_protocol_arguments() {
+        reset_instances();
+        // Build the AST directly: generic claims will be exposed by the
+        // parser only once their conformance checks are ready.
+        let mut p = crate::parser::parse("struct Store[K, V]\n    key: K\n    value: V\n").unwrap();
+        let claim_program = crate::parser::parse("struct Dummy impl Mapping[K, V]\n    dummy: Int\n").unwrap();
+        let claims = match &claim_program.items[0] {
+            Item::Struct(s) => s.protocols.clone(),
+            _ => panic!("expected struct"),
+        };
+        let Item::Struct(store) = &mut p.items[0] else { panic!("expected struct") };
+        store.protocols = claims;
+        let defs = HashMap::from([(store.name.clone(), store.clone())]);
+        let mut ctx = StructCtx::default();
+        let mut inst = Instancer { generics: &defs, own: &defs, ctx: &mut ctx,
+            made: vec![], new_structs: vec![], names: HashMap::new() };
+        let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
+        let instance = inst.instance("Store", &[named("String"), named("Int")]);
+        assert_eq!(instance, "Store__String_Int");
+        let s = &inst.new_structs[0].1;
+        assert!(s.type_params.is_empty());
+        assert_eq!(s.protocols[0].name, "Mapping");
+        assert_eq!(s.protocols[0].args.iter().map(mangle_ty).collect::<Vec<_>>(),
+            vec!["String".to_string(), "Int".to_string()]);
+        reset_instances();
     }
 }
