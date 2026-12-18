@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 10}}
+    d.server.workers = 42
+    d["server"]["workers"]
