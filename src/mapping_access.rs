@@ -60,7 +60,45 @@ pub(crate) fn select(
     if field.is_some() && !matches!(&key, Type::Named { name, args, .. } if name == "String" && args.is_empty()) {
         return Err(error("mapping dot access requires String keys; use a subscript", span));
     }
-    Ok(Some(Selection { name: name.clone(), args: args.clone(), key, value }))
+    let selection = Selection { name: name.clone(), args: args.clone(), key, value };
+    if !selection.builtin() {
+        check_custom_operation(types, ty, &selection, mutable, span)?;
+    }
+    Ok(Some(selection))
+}
+
+/// A same-named local protocol is not enough to authorize an unsafe
+/// lowering. Verify the concrete operation signature as well as the
+/// nominal claim. The ordinary protocol pass still checks conformance.
+fn check_custom_operation(
+    types: &TypeEnv, receiver: &Type, s: &Selection, mutable: bool, span: Span,
+) -> DiagResult<()> {
+    let name = format!("{}__{}", s.name, if mutable { "put" } else { "at" });
+    let f = types.fn_defs.get(&name)
+        .ok_or_else(|| error("mapping claim has no required indexing operation", span))?;
+    let params = crate::specialize::type_params_of(f);
+    if params.len() != s.args.len() || f.method_kind != MethodKind::Method {
+        return Err(error("mapping operation has an incompatible receiver", span));
+    }
+    let sub: HashMap<String, Type> = params.into_iter().zip(s.args.iter().cloned()).collect();
+    let reference = |inner: Type, mutable| Type::Ref {
+        mutable, lifetime: None, inner: Box::new(inner), span,
+    };
+    let mut want = vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)];
+    let ret = if mutable {
+        want.push(s.value.clone());
+        Type::Named { name: "Unit".into(), args: vec![], span }
+    } else {
+        reference(s.value.clone(), false)
+    };
+    let effect = if mutable { Effect::Alloc } else { Effect::Panic };
+    if f.params.len() != want.len()
+        || !f.params.iter().zip(&want).all(|(p, t)| crate::protocols::types_equal_modulo_span(&crate::specialize::subst(&p.ty, &sub), t))
+        || !crate::protocols::types_equal_modulo_span(&crate::specialize::subst(&f.ret, &sub), &ret)
+        || f.effects != vec![effect] {
+        return Err(error("mapping operation does not match the indexing contract", span));
+    }
+    Ok(())
 }
 
 pub(crate) fn is_index(e: &Expr) -> bool {
