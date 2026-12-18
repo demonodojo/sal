@@ -673,3 +673,27 @@ mod nested_mapping_lowering_tests {
                 && args.len() == 3 && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
     }
 }
+
+#[cfg(test)]
+mod deep_mapping_lowering_tests {
+    use super::*;
+    #[test]
+    fn deep_paths_preserve_key_order_and_root_loan() {
+        let src = "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Dict[Int, Dict[Symbol, Int]]]()\n    d.server[7][:ok] = 42\n    d.server[7][:ok]\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        let Stmt::Expr(Expr::Call { func, args, .. }) = &f.body.stmts[1] else { panic!("expected lowered store") };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_put"));
+        assert_eq!(args.len(), 5);
+        assert!(matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. }));
+        assert!(matches!(&args[1], Expr::String { value, .. } if value == "server"));
+        assert!(matches!(&args[2], Expr::Int { value: 7, .. }));
+        assert!(matches!(&args[3], Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")));
+        assert!(matches!(&args[4], Expr::Int { value: 42, .. }));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_index")
+                && args.len() == 4 && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
+    }
+}
