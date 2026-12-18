@@ -4827,18 +4827,37 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
-        "sal_dict_nested_index" | "sal_dict_nested_put" => {
-            let outer = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
-            let k1 = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
-            let k2 = args.get(2).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
-            if func == "sal_dict_nested_put" {
-                let v = args.get(3).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
-                s.push_str(&format!("  call void @sal_dict_nested_put(ptr {outer}, ptr {k1}, ptr {k2}, i64 {v})\n"));
+        "sal_dict_nested_index" | "sal_dict_nested_put" | "sal_dict_nested_has" | "sal_dict_nested_remove" => {
+            let store = func == "sal_dict_nested_put";
+            let key_end = args.len() - usize::from(store);
+            assert!(key_end >= 3, "typed nested map path");
+            let mut receiver = ptr_arg(&args[0], s, tmp);
+            // Every intermediate value is an owned Dict by the typed path
+            // check. Keep its handle private to this instruction sequence.
+            for arg in &args[1..key_end - 1] {
+                let key = ptr_arg(arg, s, tmp);
+                *tmp += 1;
+                let id = *tmp;
+                s.push_str(&format!("  %ndword{id} = call i64 @sal_dict_borrow_raw(ptr {receiver}, ptr {key})\n"));
+                s.push_str(&format!("  %ndmap{id} = inttoptr i64 %ndword{id} to ptr\n"));
+                receiver = format!("%ndmap{id}");
+            }
+            let key = ptr_arg(&args[key_end - 1], s, tmp);
+            if store {
+                let value = i64_operand(&args[key_end], consts);
+                s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
                 if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
-            } else if let Some(d) = dest {
-                s.push_str(&format!("  %{d} = call i64 @sal_dict_nested_index(ptr {outer}, ptr {k1}, ptr {k2})\n"));
             } else {
-                s.push_str(&format!("  call i64 @sal_dict_nested_index(ptr {outer}, ptr {k1}, ptr {k2})\n"));
+                let callee = match func {
+                    "sal_dict_nested_has" => "sal_dict_has",
+                    "sal_dict_nested_remove" => "sal_dict_remove",
+                    _ => "sal_dict_borrow_raw",
+                };
+                if let Some(d) = dest {
+                    s.push_str(&format!("  %{d} = call i64 @{callee}(ptr {receiver}, ptr {key})\n"));
+                } else {
+                    s.push_str(&format!("  call i64 @{callee}(ptr {receiver}, ptr {key})\n"));
+                }
             }
         }
         "sal_dict_borrow_raw" | "sal_dict_borrow_slot" => {
