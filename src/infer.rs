@@ -759,7 +759,9 @@ fn check_stmt(
         }
         Stmt::Assign { target, value, .. } => {
             if let Some((base, key, field)) = crate::mapping_access::parts(target) {
-                let bt = check_expr(base, env, ctx, types, entries)?;
+                let bt = if types.mapping_syntax {
+                    check_mapping_mut_receiver(base, env, ctx, types, entries)?
+                } else { check_expr(base, env, ctx, types, entries)? };
                 if let Some(selection) = crate::mapping_access::select(types, &bt, field, true, target.span())? {
                     if !types.mapping_syntax {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment must be lowered before type checking", target.span())]);
@@ -2929,6 +2931,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
+        "$dict_nested_index" | "$dict_nested_put" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
@@ -3407,7 +3410,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -3416,7 +3419,7 @@ fn lowering_only_runtime_fn(name: &str) -> bool {
     matches!(name, "str_append" | "str_append_n" | "str_concat_n"
         // Raw dict access exposes storage without a language-level loan.
         // Never allow these runtime names through the Unknown fallback.
-        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries")
+        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_index" | "dict_nested_put")
 }
 
 /// Lambda `x => body` or `(x, y) => body`.
@@ -5250,6 +5253,59 @@ fn dict_shared_lookup_supported(ty: &Type) -> bool {
         },
         _ => false,
     }
+}
+
+// A nested assignment must not first infer its intermediate map entry
+// as an immutable borrow. Only the preliminary syntax pass may do this.
+fn check_mapping_mut_receiver(
+    e: &Expr, env: &HashMap<String, Type>, ctx: &ReturnCtx<'_>,
+    types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if let Some((root, key, field)) = crate::mapping_access::parts(e) {
+        let rt = check_expr(root, env, ctx, types, entries)?;
+        if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
+            let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
+                .expect("checked nested receiver");
+            check_mapping_key(key, &s, env, ctx, types, entries)?;
+            let sp = e.span();
+            entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
+            return Ok(t);
+        }
+    }
+    check_expr(e, env, ctx, types, entries)
+}
+
+fn infer_nested_dict(
+    name: &str, args: &[Expr], env: &HashMap<String, Type>, ctx: &ReturnCtx<'_>,
+    types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>, span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    let write = name == "$dict_nested_put";
+    if args.len() != if write { 4 } else { 3 } {
+        return Err(err("invalid internal nested dictionary operation"));
+    }
+    let root = check_expr(&args[0], env, ctx, types, entries)?;
+    if !matches!(&root, Type::Ref { mutable, .. } if !write || *mutable) {
+        return Err(err("nested dictionary operation requires a root loan"));
+    }
+    let (outer_key, inner) = dict_kv(&root).ok_or_else(|| err("nested operation expects Dict"))?;
+    let (inner_key, value) = dict_kv(&inner).ok_or_else(|| err("outer value must be Dict"))?;
+    for (arg, want) in args[1..3].iter().zip([outer_key, inner_key]) {
+        let actual = check_expr(arg, env, ctx, types, entries)?;
+        if matches!(&actual, Type::Ref { mutable: true, .. }) || !dict_key_ok(&actual, &want) {
+            return Err(err("nested dictionary key type mismatch"));
+        }
+    }
+    if !crate::mapping_access::scalar(&value) {
+        return Err(err("nested dictionary operation requires a scalar value"));
+    }
+    if write {
+        let rhs = check_expr(&args[3], env, ctx, types, entries)?;
+        if !crate::protocols::types_equal_modulo_span(&rhs, &value) {
+            return Err(err("nested dictionary assignment value type mismatch"));
+        }
+        Ok(unit_type(span))
+    } else { Ok(value) }
 }
 
 fn check_mapping_key(
