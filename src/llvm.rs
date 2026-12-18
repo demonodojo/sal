@@ -792,6 +792,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_dict_put(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_len(ptr)\n");
     s.push_str("declare i64 @sal_dict_remove(ptr, ptr)\n");
     s.push_str("declare void @sal_dict_clear_entries(ptr)\n");
@@ -4804,11 +4805,11 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  call i64 @{func}(ptr {a})\n"));
             }
         }
-        "sal_dict_has" => {
+        "sal_dict_has" | "sal_dict_contains_key" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
-                s.push_str(&format!("  %{d} = call i64 @sal_dict_has(ptr {a}, ptr {k})\n"));
+                s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a}, ptr {k})\n"));
             }
         }
         "sal_dict_len" => {
