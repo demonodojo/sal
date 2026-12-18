@@ -4827,7 +4827,7 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
-        "sal_dict_nested_index" | "sal_dict_nested_put" | "sal_dict_nested_has" | "sal_dict_nested_remove" => {
+        "sal_dict_nested_index" | "sal_dict_nested_put" | "sal_dict_nested_has" | "sal_dict_nested_remove" | "sal_dict_nested_slot" => {
             let store = func == "sal_dict_nested_put";
             let key_end = args.len() - usize::from(store);
             assert!(key_end >= 3, "typed nested map path");
@@ -4851,6 +4851,7 @@ fn emit_runtime_or_user_call(
                 let callee = match func {
                     "sal_dict_nested_has" => "sal_dict_has",
                     "sal_dict_nested_remove" => "sal_dict_remove",
+                    "sal_dict_nested_slot" => "sal_dict_borrow_slot",
                     _ => "sal_dict_borrow_raw",
                 };
                 if let Some(d) = dest {
