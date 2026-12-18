@@ -644,6 +644,15 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
         Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN || name == crate::parser::MAPPING_NOT_IN) => {
+            let op = if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN) { "in" } else { "not in" };
+            format!("{} {} {}", format_operand(&args[0], 3, indent), op, format_operand(&args[1], 4, indent))
+        }
+        Expr::Call { func, args, .. }
+            if args.len() == 1 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_DELETE) => {
+            format!("delete {}", format_expr(&args[0], indent))
+        }
+        Expr::Call { func, args, .. }
             if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) => {
             format!("{}[{}]", format_postfix_base(&args[0], indent), format_expr(&args[1], indent))
         }
@@ -1147,6 +1156,7 @@ fn binop_prec(op: &BinOp) -> u8 {
 fn expr_prec(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => binop_prec(op),
+        Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN || name == crate::parser::MAPPING_NOT_IN) => 3,
         // `try` and lambdas bind looser than every binary operator; `to` and
         // blocks that span lines are wrapped too so they stay one operand.
         Expr::Lambda { .. } | Expr::Try { .. } => 0,
@@ -1223,5 +1233,18 @@ mod mapping_index_format_tests {
         assert!(text.contains("d[key + 1] = make[Int]()"));
         assert!(text.contains("d[:ok]"));
         assert_eq!(format_program(&crate::parser::parse(&text).unwrap()), text);
+    }
+}
+
+#[cfg(test)]
+mod mapping_operator_format_tests {
+    use super::*;
+    #[test]
+    fn membership_and_delete_round_trip() {
+        let p = crate::parser::parse("fn main() -> Bool\n    delete d.port\n    !(1 in d) || 2 not in d\n").unwrap();
+        let s = format_program(&p);
+        assert!(s.contains("delete d.port"));
+        assert!(s.contains("!(1 in d) || 2 not in d"));
+        assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
     }
 }
