@@ -715,3 +715,37 @@ mod deep_mapping_lowering_tests {
                 && args.len() == 4 && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
     }
 }
+
+#[cfg(test)]
+mod nested_compound_lowering_tests {
+    use super::*;
+
+    #[test]
+    fn deep_compound_update_acquires_only_one_slot_before_rhs() {
+        let src = "fn delta() -> Int\n    2\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Dict[Int, Dict[Symbol, Int]]]()\n    d.server[7][:ok] += delta()\n    d.server[7][:ok]\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        let Item::Fn(f) = &p.items[1] else { panic!("expected main") };
+        assert_eq!(f.body.stmts.len(), 3);
+        let Stmt::Let { name: slot, init: Expr::Call { func, args, .. }, .. } = &f.body.stmts[1] else {
+            panic!("expected nested slot binding");
+        };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_slot"));
+        assert_eq!(args.len(), 4);
+        assert!(matches!(&args[0], Expr::Ident { name, .. } if name == "d"));
+        assert!(matches!(&args[1], Expr::String { value, .. } if value == "server"));
+        assert!(matches!(&args[2], Expr::Int { value: 7, .. }));
+        assert!(matches!(&args[3], Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")));
+        let Stmt::Assign { target, value: Expr::Binary { op: BinOp::Add, left, right, .. }, .. } = &f.body.stmts[2] else {
+            panic!("expected arithmetic slot update");
+        };
+        for deref in [target, left.as_ref()] {
+            assert!(matches!(deref, Expr::Unary { op: UnOp::Deref, expr, .. }
+                if matches!(expr.as_ref(), Expr::Ident { name, .. } if name == slot)));
+        }
+        assert!(matches!(right.as_ref(), Expr::Call { func, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "delta")));
+        assert!(!has_indexes(&p));
+    }
+}
