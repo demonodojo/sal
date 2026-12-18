@@ -2451,6 +2451,26 @@ fn infer_call(
             check_mapping_key(key, &selection, env, ctx, types, entries)?;
             Ok(named0("Bool", span))
         }
+        name if crate::parser::compound_op(name).is_some() => {
+            let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+            if !types.mapping_syntax || args.len() != 2 {
+                return Err(err("compound mapping assignment must be lowered before type checking"));
+            }
+            let (base, key, field) = crate::mapping_access::parts(&args[0])
+                .ok_or_else(|| err("compound assignment requires a mapping entry"))?;
+            let bt = check_expr(base, env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
+                .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
+            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            let rhs = check_expr(&args[1], env, ctx, types, entries)?;
+            let (op, _) = crate::parser::compound_op(name).unwrap();
+            if !matches!(&selection.value, Type::Named { name, args, .. }
+                if args.is_empty() && (name == "Int" || (name == "Float" && op != BinOp::Mod)))
+                || !crate::protocols::types_equal_modulo_span(&rhs, &selection.value) {
+                return Err(err("compound assignment requires matching Int or Float operands (remainder requires Int)"));
+            }
+            Ok(unit_type(span))
+        }
         crate::parser::MAPPING_INDEX => {
             if args.len() != 2 {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid mapping subscript", span)]);
