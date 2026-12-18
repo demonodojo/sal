@@ -767,7 +767,7 @@ fn static_matches_protocol(
     Ok(())
 }
 
-fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
+pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (
             Type::Named { name: na, args: aa, .. },
