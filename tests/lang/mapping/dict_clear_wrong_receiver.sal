@@ -1,0 +1,4 @@
+# error: E_TYPE
+fn main() -> Int
+    dict_clear(1)
+    0
