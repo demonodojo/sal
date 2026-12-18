@@ -67,6 +67,14 @@ Include two non-Dict implementations in the acceptance suite, a Mapping-only imp
 - Concrete struct instances substitute protocol arguments, and module qualification traverses nominal claim arguments.
 - Unit tests cover receiver parameters, signature mismatch, missing methods, specialization of claims and factory statics. Added five language conformance cases for explicit generic factories, nominal generic builder construction and invalid arguments. These are not yet executed; end-to-end dispatch, borrowed Dict lookup, full MappingBuilder integration and selfhost parity remain outstanding. Do not mark P0 complete until those are verified.
 
+## Runtime and borrowed lookup progress (not CI-validated)
+
+- The shared C runtime now provides internal checked raw lookup, primitive mutable slot lookup and entry clearing. Clear releases keys and values through their existing glue exactly once, retains capacity and resets the table. The LLVM backend declares and emits the corresponding ABI.
+- The bootstrap exposes the typed Dict.clear() method, classifies it as exclusive mutation rather than consumption, and accepts it in builtin protocol conformance. Language fixtures cover clearing/reusing a map, repeated clear, rejecting a shared receiver and rejecting a non-Dict receiver.
+- The raw lookup and slot ABI are deliberately not SAL builtins; the bootstrap fallback rejects their names. Fixtures test that these cannot be invoked directly. The selfhost needs an equivalent audit before the feature is released.
+- Next: type-directed borrowed lookup must distinguish Copy scalars, boxed referents, and unsupported mutable representations. A slot/handle must be tied to the receiver's lifetime, not the temporary key, and mutation/removal/clear/resize/drop must be prohibited while a loan is live. Do not expose at/at_mut or claim full Mapping conformance before the borrow checker and lowering agree. Replacing an owned slot must use drop-aware assignment, not a raw cell store.
+- Linux and Soso share the C runtime implementation, but neither backend nor the new fixtures have been run in this batch.
+
 ## Implementation constraints
 
 Braces delimit expressions only, never blocks. Preserve existing grammar for symbols (colon before a symbol name versus separator after a key), type arguments and bitwise operators. Do not silently change existing dictionary method signatures. Use existing effect system, ownership/drop glue, and region allocator. Reject invalid key types, mixed types without explicit Value variants, insufficient empty-literal context, invalid borrow/move and missing effects. No implicit deep copy for indexing. Preserve the existing key-copy behavior of put. For iterators, do not allow mutation while a borrowed slot is live; avoid invalidation during growth. Check all runtime targets and both compilers before marking a phase done.
