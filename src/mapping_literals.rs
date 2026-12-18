@@ -98,7 +98,12 @@ fn materialize(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagR
         visit_expr(&mut key, types)?;
         let key_span = key.span();
         let value_span = value.span();
-        let entry_span = Span::merge(key_span, value_span);
+        let mut entry_span = Span::merge(key_span, value_span);
+        // Shorthand key and value share one source token. The insert call
+        // must not overwrite that value's span-keyed type with Unit/Self.
+        if entry_span == value_span {
+            entry_span.start = entry_span.start.saturating_sub(1);
+        }
         // Flat builtin entries already evaluate key and value once in order
         // through dict_put. Custom builders require &K; nested values require
         // evaluating the key before constructing the nested map.
