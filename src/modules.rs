@@ -144,6 +144,12 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
     };
     crate::qualify::qualify_module_graph(&mut graph)?;
     prepare_graph_protocols(&mut graph)?;
+    for i in 0..graph.order.len() {
+        if crate::mapping_literals::has_literals(&graph.order[i].program) {
+            let env = type_env_for_module(&graph.order[i], &graph)?;
+            crate::mapping_literals::lower(&mut graph.order[i].program, &env)?;
+        }
+    }
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph)?;
     resolve_graph_for(&mut graph)?;
