@@ -4302,6 +4302,9 @@ fn matmul_runtime_name(tensors: &HashMap<String, TensorInfo>, lhs: &str) -> Stri
 }
 
 fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
+    if fname == "dict_clear" {
+        return "sal_dict_clear_entries".into();
+    }
     // Drop glue (`drop.<S>`) is an IR function: the drops pass calls it by that name.
     if fname.starts_with("drop.") {
         return fname.to_string();
@@ -4476,6 +4479,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_has"
             | "dict_len"
             | "dict_remove"
+            | "dict_clear"
             | "dict_keys"
             | "dict_values"
             | "list_set"
