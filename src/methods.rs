@@ -165,15 +165,19 @@ pub fn has_methods(prog: &Program) -> bool {
 }
 
 /// `method T.m` → `fn T__m(self: T, …)`; `static T.m` → `fn T__m(…)`;
-/// `init T` → `fn T__new(…) -> T`. The receiver has to be a non-generic
-/// `struct`, `enum` or `frame` defined in this module.
+/// `init T` → `fn T__new(…) -> T`. Generic struct instance methods inherit
+/// the receiver's type parameters; statics and init still require a non-generic receiver.
 pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
     let mut types: HashSet<String> = HashSet::new();
+    let mut generic_structs: HashMap<String, Vec<String>> = HashMap::new();
     let mut fn_names: HashSet<String> = HashSet::new();
     for item in &prog.items {
         match item {
             Item::Struct(s) if s.type_params.is_empty() => {
                 types.insert(s.name.clone());
+            }
+            Item::Struct(s) => {
+                generic_structs.insert(s.name.clone(), s.type_params.clone());
             }
             Item::Enum(e) if e.type_params.is_empty() => {
                 types.insert(e.name.clone());
@@ -192,10 +196,11 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
     for item in &mut prog.items {
         let Item::Fn(f) = item else { continue };
         let Some(recv) = f.receiver.take() else { continue };
-        if !types.contains(&recv) {
+        let generic_params = generic_structs.get(&recv);
+        if !types.contains(&recv) && !(generic_params.is_some() && f.method_kind == MethodKind::Method) {
             return err(
                 format!(
-                    "method receiver `{recv}` must be a non-generic struct, enum or frame defined in this module"
+                    "method receiver `{recv}` must be a local struct (generic only for instance methods), non-generic enum or frame"
                 ),
                 f.span,
             );
@@ -211,7 +216,20 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
             return err(format!("method `{recv}.{}` is already defined", f.name), f.span);
         }
         if f.method_kind == MethodKind::Method {
-            let named = Type::Named { name: recv, args: vec![], span: f.span };
+            let receiver_args = if let Some(params) = generic_params {
+                if params.iter().any(|p| f.type_params.contains(p)) {
+                    return err(format!("method type parameter shadows a receiver parameter of `{recv}`"), f.span);
+                }
+                let mut all = params.clone();
+                all.append(&mut f.type_params);
+                f.type_params = all;
+                params.iter().map(|name| Type::Named {
+                    name: name.clone(), args: vec![], span: f.span,
+                }).collect()
+            } else {
+                vec![]
+            };
+            let named = Type::Named { name: recv, args: receiver_args, span: f.span };
             let ty = match f.self_ref {
                 1 => Type::Ref {
                     mutable: false,
@@ -391,5 +409,30 @@ fn expr(e: &mut Expr, r: &Resolved) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod generic_receiver_tests {
+    use super::*;
+
+    #[test]
+    fn generic_instance_method_inherits_receiver_parameters() {
+        let mut p = crate::parser::parse("struct Store[K, V]\n    key: K\n    value: V\nmethod Store.read(&self) -> &V\n    &self.value\n").unwrap();
+        desugar_method_defs(&mut p).unwrap();
+        let method = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Store__read" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert_eq!(method.type_params, vec!["K".to_string(), "V".to_string()]);
+        assert!(matches!(&method.params[0].ty, Type::Ref { mutable: false, inner, .. }
+            if matches!(inner.as_ref(), Type::Named { name, args, .. }
+                if name == "Store" && args.len() == 2)));
+    }
+
+    #[test]
+    fn generic_static_is_not_accidentally_enabled() {
+        let mut p = crate::parser::parse("struct Store[V]\n    value: V\nstatic Store.zero() -> Int\n    0\n").unwrap();
+        assert!(desugar_method_defs(&mut p).is_err());
     }
 }
