@@ -37,3 +37,12 @@ a las reglas de protección de la rama.
 La versión consumida por Soso sigue fijada independientemente en
 config/sal-version de su repositorio. Sólo debe actualizarse cuando existan
 los dos artefactos de la versión: binario Linux y paquete nativo.
+
+## Standard nativo
+
+El CI compila `standard/main.sal` directamente con `--target soso` (sin
+el wrapper Rust de Linux), valida el ELF y prueba check/fix offline en QEMU.
+Las nuevas versiones incluyen `bin/standard` dentro del paquete y publican
+también `standard-X.Y.Z-soso-x86_64` como adjunto independiente.
+Para 0.9.0 se usa Recover native Standard v0.9.0: compila sólo Standard
+con el compilador Linux de la etiqueta, no modifica el paquete ya publicado.

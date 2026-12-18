@@ -1,0 +1,110 @@
+name: Recover native Standard v0.9.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recover-standard-soso-0.9.0.yml'
+      - 'scripts/publicar-standard-soso.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-release
+  cancel-in-progress: false
+
+env:
+  VERSION: '0.9.0'
+  SOURCE_SHA: 13242fba043c00b56e3251d2fec7c61ab85bc1c1
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sal
+          ref: 13242fba043c00b56e3251d2fec7c61ab85bc1c1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: demonodojo/soso
+          ref: a46167f215b1c784d1ed69a06d04e1e7f6aefa69
+          path: soso
+          persist-credentials: false
+      - name: Install build and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang gcc g++ make cmake pkg-config python3 qemu-system-x86 ovmf gdisk zstd
+          cd soso
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-none x86_64-unknown-uefi
+      - name: Fetch exact host compiler and compile Standard for Soso
+        working-directory: soso
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOSO_SAL_SOURCE: ${{ github.workspace }}/sal
+        run: |
+          set -euo pipefail
+          test "$(git -C ../sal rev-parse HEAD)" = "$SOURCE_SHA"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "sal-$VERSION-linux-x86_64" --dir "$RUNNER_TEMP"
+          echo "bbfa4dc0d9ef35a52a8b9c343b0a32744d1cd02e1904044c432afe95c5cfa096  $RUNNER_TEMP/sal-$VERSION-linux-x86_64" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/sal-$VERSION-linux-x86_64"
+          bash scripts/sal-sdk.sh
+          bash scripts/sal-standard.sh "$RUNNER_TEMP/sal-$VERSION-linux-x86_64"
+      - name: Exercise Standard in offline QEMU
+        working-directory: soso
+        env:
+          SOSO_FIRMWARE: uefi
+          SOSO_STANDARD_ONLY: '1'
+          SOSO_STANDARD_SOURCE: ${{ github.workspace }}/sal
+        run: |
+          set -euo pipefail
+          cargo xtask build
+          (cd user && cargo build --release && cargo build --release -p sal-runtime --example sonda)
+          mkdir -p rootfs/bin
+          for name in init sosh echo cat rm mkdir cp wild-soso halt; do
+            cp "user/target/x86_64-soso-user/release/$name" "rootfs/bin/$name"
+          done
+          cargo build --release -p mkfs-soso
+          python3 tests/sal/probar.py
+      - name: Upload QEMU log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standard-soso-0.9.0-log
+          path: soso/target/sal/test/serial.log
+          if-no-files-found: ignore
+      - name: Upload verified Standard
+        uses: actions/upload-artifact@v4
+        with:
+          name: standard-soso-0.9.0-verified
+          path: soso/target/sal/native/standard
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: standard-soso-0.9.0-verified
+          path: ${{ runner.temp }}/verified-standard
+      - name: Publish standalone Standard without changing the existing package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'v0.9.0^{commit}')" = "$SOURCE_SHA"
+          bash scripts/publicar-standard-soso.sh "$VERSION" "$RUNNER_TEMP/verified-standard/standard"

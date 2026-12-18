@@ -135,6 +135,10 @@ jobs:
         with:
           name: soso-native-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/verified-sal
+      - uses: actions/download-artifact@v4
+        with:
+          name: soso-standard-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/verified-standard
       - name: Stage verified native package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -143,6 +147,7 @@ jobs:
           for ext in pack txt; do
             cp "$RUNNER_TEMP/verified-sal/paquete.$ext" "/tmp/sal-release/sal-$VERSION-soso-x86_64.$ext"
           done
+          cp "$RUNNER_TEMP/verified-standard/standard" "/tmp/sal-release/standard-$VERSION-soso-x86_64"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,3 +168,4 @@ jobs:
               --title "sal $VERSION" --generate-notes /tmp/sal-release/*
           fi
           bash "$GITHUB_WORKSPACE/release-tools/scripts/publicar-soso-release.sh" "$VERSION" "$RUNNER_TEMP/verified-sal"
+          bash "$GITHUB_WORKSPACE/release-tools/scripts/publicar-standard-soso.sh" "$VERSION" "$RUNNER_TEMP/verified-standard/standard"
