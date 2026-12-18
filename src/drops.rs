@@ -290,7 +290,7 @@ fn reads_string_arg(name: &str) -> bool {
 /// The key of `dict_put` / `dict_get` / `dict_has` / `dict_remove` is only read: the dict keeps
 /// its own copy (SPEC «Memoria»: a `Dict` owns its `String` keys), so the caller still owns it.
 fn reads_key_arg(name: &str, i: usize) -> bool {
-    i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove")
+    i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut")
 }
 
 /// A fresh string that is not a literal: a temporary somebody must release.
@@ -327,7 +327,7 @@ fn reads_container_arg(name: &str, i: usize) -> bool {
     i == 0
         && matches!(
             name,
-            "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_keys" | "dict_values"
+            "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_at_mut" | "dict_keys" | "dict_values"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
                 | "bytes_get_i64" | "bytes_to_str" | "bytes_view"
         )
@@ -1238,6 +1238,8 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "dict_len"
             | "dict_remove"
             | "dict_clear"
+            | "dict_at"
+            | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
             | "enum_owns"
