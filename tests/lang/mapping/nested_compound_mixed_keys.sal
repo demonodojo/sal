@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {[7]: {:net: {port: 40}}}
+    i = 7
+    d[i][:net].port += 2
+    d[7][:net]["port"]
