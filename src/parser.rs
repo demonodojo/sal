@@ -1976,7 +1976,11 @@ impl Parser {
                 TokenKind::Ident(name) => {
                     let sp = self.bump().span;
                     self.skip_group_newlines();
-                    let key = Expr::String { value: name.clone(), parts: Vec::new(), span: sp };
+                    // Shorthand contains a literal String and a value lookup
+                    // at one token. Give the synthetic key a separate span
+                    // so span-keyed type/ownership tables never confuse them.
+                    let key_span = Span { end: sp.start, ..sp };
+                    let key = Expr::String { value: name.clone(), parts: Vec::new(), span: key_span };
                     (key, Some(Expr::Ident { name, span: sp }))
                 }
                 TokenKind::String(_) | TokenKind::Symbol(_) => (self.parse_primary()?, None),
