@@ -625,3 +625,23 @@ mod compound_mapping_lowering_tests {
         assert!(!has_indexes(&p));
     }
 }
+
+#[cfg(test)]
+mod nested_mapping_lowering_tests {
+    use super::*;
+
+    #[test]
+    fn two_level_read_and_write_use_root_loan_without_interior_handle() {
+        let src = "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Dict[String, Int]]()\n    d.server.port = 42\n    d.server.port\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(&f.body.stmts[1], Stmt::Expr(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_put")
+                && args.len() == 4 && matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. })));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_index")
+                && args.len() == 3 && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
+    }
+}
