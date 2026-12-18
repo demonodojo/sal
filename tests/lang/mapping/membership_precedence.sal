@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc
+    d = {[3]: 1}
+    if 1 + 2 in d && 4 not in d
+        if !(3 not in d)
+            return 42
+    1
