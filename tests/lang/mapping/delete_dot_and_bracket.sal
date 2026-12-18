@@ -1,0 +1,12 @@
+# exit: 42
+fn main() -> Int ! alloc
+    d = {first: d"one", second: d"two"}
+    if !delete d.first
+        return 1
+    if !delete d["second"]
+        return 2
+    if d.len() != 0
+        return 3
+    if delete d.first
+        return 4
+    42
