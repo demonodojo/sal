@@ -1,0 +1,9 @@
+# error: E_BORROW
+fn invalid(d: &Dict[String, Int]) -> Bool
+    delete d.answer
+
+fn main() -> Int ! alloc
+    d = {answer: 42}
+    if invalid(&d)
+        return 1
+    0
