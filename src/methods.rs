@@ -54,6 +54,7 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Dict", "has") => "dict_has",
         ("Dict", "len") => "dict_len",
         ("Dict", "remove") => "dict_remove",
+        ("Dict", "clear") => "dict_clear",
         ("Dict", "keys") => "dict_keys",
         ("Dict", "values") => "dict_values",
         ("Bytes", "len") => "bytes_len",
