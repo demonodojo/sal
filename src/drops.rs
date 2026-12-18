@@ -4098,12 +4098,22 @@ fn xform_logic(e: Expr, cx: &mut Ctx) -> Expr {
             Expr::Binary { op, left: Box::new(left), right: Box::new(right), span }
         }
         Expr::Unary { op, expr, span } => Expr::Unary { op, expr: Box::new(xform_logic(*expr, cx)), span },
-        Expr::Call { func, type_args, args, span } => Expr::Call {
-            func,
-            type_args,
-            args: args.into_iter().map(|a| xform_logic(a, cx)).collect(),
-            span,
-        },
+        Expr::Call { func, type_args, args, span } => {
+            // A `List[String]` owns its elements everywhere it is built (SPEC «Memoria»),
+            // also when the expression is returned directly or passed as an argument.
+            let func = match func.as_ref() {
+                Expr::Ident { name, span: fspan } if name == "list_new" && list_string_arg(&type_args) => {
+                    Box::new(Expr::Ident { name: "list_new_owned".into(), span: *fspan })
+                }
+                _ => func,
+            };
+            Expr::Call {
+                func,
+                type_args,
+                args: args.into_iter().map(|a| xform_logic(a, cx)).collect(),
+                span,
+            }
+        }
         other => other,
     }
 }

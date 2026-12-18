@@ -1893,6 +1893,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/methods/method_generic_enum_payload.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",
+    "tests/lang/drops/drop_list_returned_inline_strings.sal",
     "tests/lang/drops/drop_string_passthru_owned.sal",
     "tests/lang/drops/drop_match_arm_block_local_tail.sal",
     "tests/lang/modules/prelude_builtin_wrappers.sal",

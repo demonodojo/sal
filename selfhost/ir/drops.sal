@@ -3721,7 +3721,12 @@ fn dr_xform_logic_in(c: &mut DC, e: &Expr) -> Int ! alloc
     match e
         XBin(op, l, r) => dr_xform_logic_bin(c, e, &op, &l, &r)
         XUnary(op, inner) => dr_xform_logic_in(c, &inner)
-        XCall(name, args, targs, xp) => dr_xform_logic_args(c, &args, 0, args.len())
+        XCall(name, args, targs, xp) =>
+            # A `List[String]` owns its elements everywhere it is built (SPEC «Memoria»),
+            # also when the expression is returned directly or passed as an argument.
+            if str_eq(name, "list_new") == 1 && dx_list_string(&targs) == 1
+                _r = dr_set_call_name(e, &"list_new_owned")
+            dr_xform_logic_args(c, &args, 0, args.len())
         _ => 0
 
 fn dr_xform_logic_bin(c: &mut DC, e: &Expr, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
