@@ -644,6 +644,10 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
         Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) => {
+            format!("{}[{}]", format_postfix_base(&args[0], indent), format_expr(&args[1], indent))
+        }
+        Expr::Call { func, args, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) => {
             let entries = args.chunks_exact(2).map(|pair| {
                 let key = match &pair[0] {
@@ -1206,5 +1210,18 @@ mod mapping_literal_format_tests {
         assert!(!formatted.contains(crate::parser::MAPPING_LITERAL));
         let reparsed = crate::parser::parse(&formatted).unwrap();
         assert_eq!(format_program(&reparsed), formatted);
+    }
+}
+
+#[cfg(test)]
+mod mapping_index_format_tests {
+    use super::*;
+    #[test]
+    fn index_format_round_trips_with_generic_calls() {
+        let p = crate::parser::parse("fn main() -> Int\n    d[key+1] = make[Int]()\n    d[:ok]\n").unwrap();
+        let text = format_program(&p);
+        assert!(text.contains("d[key + 1] = make[Int]()"));
+        assert!(text.contains("d[:ok]"));
+        assert_eq!(format_program(&crate::parser::parse(&text).unwrap()), text);
     }
 }
