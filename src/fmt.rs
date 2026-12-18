@@ -643,6 +643,19 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::Unit { .. } => "()".to_string(),
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
+        Expr::Call { func, args, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) => {
+            let entries = args.chunks_exact(2).map(|pair| {
+                let key = match &pair[0] {
+                    Expr::String { value, parts, .. } if parts.is_empty() => format_string_literal(value, parts),
+                    Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() =>
+                        format_symbol(symbol_literal(func, args).unwrap()),
+                    other => format!("[{}]", format_expr(other, indent)),
+                };
+                format!("{}: {}", key, format_expr(&pair[1], indent))
+            }).collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(", "))
+        }
         Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() => {
             format_symbol(symbol_literal(func, args).unwrap_or_default())
         }
@@ -1177,5 +1190,21 @@ fn format_operand(e: &Expr, min: u8, indent: usize) -> String {
         format!("({s})")
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod mapping_literal_format_tests {
+    use super::*;
+
+    #[test]
+    fn mapping_literal_round_trips_without_internal_marker() {
+        let source = "fn main() -> Int\n    {port: 80, :ok: 200, [key]: value, workers, nested: {}}\n";
+        let program = crate::parser::parse(source).unwrap();
+        let formatted = format_program(&program);
+        assert!(formatted.contains(r#"{"port": 80, :ok: 200, [key]: value, "workers": workers, "nested": {}}"#));
+        assert!(!formatted.contains(crate::parser::MAPPING_LITERAL));
+        let reparsed = crate::parser::parse(&formatted).unwrap();
+        assert_eq!(format_program(&reparsed), formatted);
     }
 }
