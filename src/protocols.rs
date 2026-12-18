@@ -821,6 +821,9 @@ pub(crate) fn nominal_protocol_args(
     } else {
         return Ok(None);
     };
+    if !claims.iter().any(|c| c.name == protocol) {
+        return Ok(None);
+    }
     if params.len() != args.len() {
         return Err(vec![Diagnostic::new(ErrorCode::EType,
             format!("cannot resolve protocol `{protocol}` on incompletely applied type `{name}`"), *span)]);
@@ -875,6 +878,28 @@ pub(crate) fn nominal_mapping_args(
         }
     }
     Ok(Some((shared[0].clone(), shared[1].clone())))
+}
+
+/// A literal's contextual type must have a builder for the same key/value
+/// pair that it exposes through Mapping. MutableMapping is not required:
+/// persistent and immutable maps may implement the consuming builder.
+pub(crate) fn nominal_mapping_builder_args(
+    types: &TypeEnv,
+    target: &Type,
+) -> DiagResult<Option<(Type, Type)>> {
+    let Some(builder) = nominal_protocol_args(types, target, "MappingBuilder")? else {
+        return Ok(None);
+    };
+    let Some((key, value)) = nominal_mapping_args(types, target, false)? else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "MappingBuilder requires a matching Mapping claim", target.span())]);
+    };
+    if builder.len() != 2 || !types_equal_modulo_span(&key, &builder[0])
+        || !types_equal_modulo_span(&value, &builder[1]) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "MappingBuilder key/value arguments must match Mapping", target.span())]);
+    }
+    Ok(Some((key, value)))
 }
 
 pub fn protocol_def<'a>(types: &'a TypeEnv, name: &str) -> Option<&'a ProtocolDef> {
@@ -1015,7 +1040,18 @@ mod nominal_mapping_resolution_tests {
     }
 
     #[test]
-    fn rejects_inconsistent_mutable_claim_and_requires_nominal_conformance() {
+    fn immutable_builder_has_no_mutable_mapping_requirement() {
+        let types = env("struct Frozen[A, B] impl Mapping[A, B], MappingBuilder[A, B]\n    key: A\n    value: B\nstruct Wrong[A, B] impl Mapping[A, B], MappingBuilder[B, A]\n    key: A\n    value: B\nstruct BuilderOnly[A, B] impl MappingBuilder[A, B]\n    key: A\n    value: B\n");
+        let args = vec![named("String", vec![]), named("Int", vec![])];
+        let frozen = named("Frozen", args.clone());
+        assert!(nominal_mapping_builder_args(&types, &frozen).unwrap().is_some());
+        assert!(nominal_mapping_args(&types, &frozen, true).unwrap().is_none());
+        assert!(nominal_mapping_builder_args(&types, &named("Wrong", args.clone())).is_err());
+        assert!(nominal_mapping_builder_args(&types, &named("BuilderOnly", args)).is_err());
+    }
+
+    #[test]
+        fn rejects_inconsistent_mutable_claim_and_requires_nominal_conformance() {
         let types = env("struct Store[A, B] impl Mapping[A, B], MutableMapping[B, A]\n    key: A\n    value: B\nstruct Lookalike\n    value: Int\n");
         let store = named("Store", vec![named("Int", vec![]), named("String", vec![])]);
         assert!(nominal_mapping_args(&types, &store, true).is_err());
