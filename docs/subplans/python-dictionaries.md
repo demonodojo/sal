@@ -60,6 +60,13 @@ let ids: HashTable[Int, String] = {[1]: "one"}
 
 Include two non-Dict implementations in the acceptance suite, a Mapping-only implementation rejecting writes, a lookalike without a claim rejecting indexing, effects/ownership checks and an explicit typed builder test. Also test ordinary struct fields and generic calls unaffected by the new syntax.
 
+## Bootstrap progress (not CI-validated)
+
+- Generic struct instance methods now inherit the receiver's type parameters in desugaring. Generic statics and init remain gated.
+- Required parameterized instance protocol claims on generic structs are parsed and checked against unerased signatures. Generic Drop, non-parameterized protocols, provided bodies, static requirements and method-local generic parameters remain gated in this first cut.
+- Concrete struct instances substitute protocol arguments, and module qualification traverses nominal claim arguments.
+- Unit tests cover receiver parameters, signature mismatch, missing methods and specialization of claims. End-to-end dispatch, generic static builders, borrowed Dict lookup, and selfhost parity are still outstanding. Do not mark P0 complete until those are verified.
+
 ## Implementation constraints
 
 Braces delimit expressions only, never blocks. Preserve existing grammar for symbols (colon before a symbol name versus separator after a key), type arguments and bitwise operators. Do not silently change existing dictionary method signatures. Use existing effect system, ownership/drop glue, and region allocator. Reject invalid key types, mixed types without explicit Value variants, insufficient empty-literal context, invalid borrow/move and missing effects. No implicit deep copy for indexing. Preserve the existing key-copy behavior of put. For iterators, do not allow mutation while a borrowed slot is live; avoid invalidation during growth. Check all runtime targets and both compilers before marking a phase done.
