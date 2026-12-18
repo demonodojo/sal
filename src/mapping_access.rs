@@ -176,8 +176,27 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
     *e = if selection.builtin() {
-        let name = if scalar(&selection.value) { "dict_index" } else { "dict_at" };
-        call(name.into(), vec![], vec![base, key], span)
+        if scalar(&selection.value) {
+            // Reserve a shared receiver loan through evaluation of the key.
+            // A non-place receiver is gated until temporary lifetimes are
+            // supported by all the downstream ownership passes.
+            if !stable(&base) {
+                return Err(error("bind the mapping receiver to a local before indexing", span));
+            }
+            call("dict_index".into(), vec![], vec![borrowed(base, false), key], span)
+        } else {
+            // dict_at currently mints a long-lived loan from an owned place.
+            // A key expression must not mutate/drop that place before lookup.
+            let simple_key = stable(&key) || matches!(&key, Expr::Int { .. })
+                || matches!(&key, Expr::String { parts, .. } if parts.is_empty());
+            let symbol_key = matches!(&key, Expr::Call { func, args, .. }
+                if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")
+                    && matches!(args.as_slice(), [Expr::String { parts, .. }] if parts.is_empty()));
+            if !stable(&base) || !(simple_key || symbol_key) {
+                return Err(error("bind a borrowed mapping receiver and computed key to locals before indexing", span));
+            }
+            call("dict_at".into(), vec![], vec![base, key], span)
+        }
     } else {
         if !scalar(&selection.value) {
             return Err(error("custom mapping non-scalar borrowed indexing is not yet enabled", span));
@@ -202,7 +221,7 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
         return Err(error("bind the mapping receiver to an owned local or field before assignment", span));
     }
     let (name, generics, mut args) = if selection.builtin() {
-        ("dict_put".into(), vec![], vec![base, key])
+        ("dict_put".into(), vec![], vec![borrowed(base, true), key])
     } else {
         let args = custom_operands(base, key, key_was_ref, &selection, true, span)?;
         (format!("{}__put", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), args)
