@@ -7,6 +7,9 @@ use crate::span::Span;
 /// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
 pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
 pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
+pub(crate) const MAPPING_IN: &str = "$mapping_in";
+pub(crate) const MAPPING_NOT_IN: &str = "$mapping_not_in";
+pub(crate) const MAPPING_DELETE: &str = "$mapping_delete";
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
@@ -1526,6 +1529,21 @@ impl Parser {
         let mut left = self.parse_bor()?;
         loop {
             self.skip_group_newlines();
+            let negated = matches!(&self.peek().kind, TokenKind::Ident(n) if n == "not")
+                && self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == TokenKind::In);
+            if self.at(TokenKind::In) || negated {
+                self.bump();
+                if negated { self.bump(); }
+                let right = self.parse_bor()?;
+                let span = Span::merge(left.span(), right.span());
+                left = Expr::Call {
+                    func: Box::new(Expr::Ident {
+                        name: if negated { MAPPING_NOT_IN } else { MAPPING_IN }.into(), span,
+                    }),
+                    type_args: vec![], args: vec![left, right], span,
+                };
+                continue;
+            }
             let op = match self.peek().kind {
                 TokenKind::EqEq => BinOp::Eq,
                 TokenKind::Ne => BinOp::Ne,
@@ -1676,6 +1694,23 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
         self.skip_group_newlines();
+        // Contextual prefix: existing delete(...) calls and bindings named
+        // delete still parse as before. The first cut takes a postfix place.
+        if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "delete")
+            && self.tokens.get(self.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_))) {
+            let start = self.bump().span;
+            let target = self.parse_postfix()?;
+            if !matches!(&target, Expr::Field { .. })
+                && !matches!(&target, Expr::Call { func, args, .. }
+                    if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+                return Err(Diagnostic::new(ErrorCode::EParse, "delete expects a mapping entry", target.span()));
+            }
+            let span = Span::merge(start, target.span());
+            return Ok(Expr::Call {
+                func: Box::new(Expr::Ident { name: MAPPING_DELETE.into(), span: start }),
+                type_args: vec![], args: vec![target], span,
+            });
+        }
         match self.peek().kind {
             TokenKind::Minus => {
                 let sp = self.bump().span;
@@ -2674,5 +2709,27 @@ mod mapping_index_parser_tests {
         let b = body("d[1][2].len()");
         assert!(matches!(b.tail.as_deref(), Some(Expr::Call { func, .. })
             if matches!(func.as_ref(), Expr::Field { field, .. } if field == "len")));
+    }
+}
+
+#[cfg(test)]
+mod mapping_operator_parser_tests {
+    use super::*;
+    #[test]
+    fn membership_comparison_precedence_and_contextual_delete() {
+        let p = parse("fn main() -> Bool\n    delete d.port\n    1 + 2 in d && 4 not in d\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(&f.body.stmts[0], Stmt::Expr(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_DELETE)));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::And, left, right, .. })
+            if matches!(left.as_ref(), Expr::Call { func, args, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_IN) && matches!(&args[0], Expr::Binary { op: BinOp::Add, .. }))
+            && matches!(right.as_ref(), Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_NOT_IN))));
+    }
+    #[test]
+    fn old_delete_function_call_is_not_prefix_sugar() {
+        let p = parse("fn main() -> Int\n    delete(1)\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "delete")));
     }
 }
