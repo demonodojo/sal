@@ -1,0 +1,11 @@
+# error: E_TYPE
+struct Lookalike
+    value: Int
+    other: Int
+
+method Lookalike.at(&self, key: &Int) -> &Int ! panic
+    &self.value
+
+fn main() -> Int ! panic
+    m = Lookalike(42, 0)
+    m[1]
