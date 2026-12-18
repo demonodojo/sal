@@ -234,6 +234,30 @@ mod tests {
     }
 
     #[test]
+    fn contextual_immutable_builder_does_not_route_through_dict() {
+        let mut p = crate::parser::parse(include_str!("../tests/lang/mapping/literal_custom_frozen_bool_map.sal")).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        crate::protocols::check_program_protocols(&p, &env).unwrap();
+        lower(&mut p, &env).unwrap();
+        let mut body = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "main" => Some(f.body.clone()),
+            _ => None,
+        }).unwrap();
+        let mut calls = Vec::new();
+        crate::specialize::walk_block(&mut body, &mut |e| {
+            if let Expr::Call { func, .. } = e {
+                if let Expr::Ident { name, .. } = func.as_ref() {
+                    calls.push(name.clone());
+                }
+            }
+        }, &mut |_| {});
+        assert!(calls.iter().any(|n| n == "FrozenBoolMap__build_empty"));
+        assert_eq!(calls.iter().filter(|n| n.as_str() == "FrozenBoolMap__build_insert").count(), 2);
+        assert!(!calls.iter().any(|n| n == "dict_new" || n == "dict_put"));
+    }
+
+    #[test]
     fn empty_without_context_is_rejected() {
         let mut p = crate::parser::parse("fn main() -> Int ! alloc\n    d = {}\n    0\n").unwrap();
         let env = crate::infer::type_env_of_program(&p);
