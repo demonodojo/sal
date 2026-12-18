@@ -1,0 +1,9 @@
+# error: E_BORROW
+fn remove(d: &mut Dict[String, Dict[String, Int]]) -> Int
+    d.remove("server")
+    2
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 40}}
+    d.server.port += remove(&mut d)
+    0
