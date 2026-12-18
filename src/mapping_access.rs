@@ -320,3 +320,52 @@ fn visit(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_read_and_write_lower_to_checked_dict_calls() {
+        let src = "fn read(d: &Dict[String, Int]) -> Int ! panic\n    d.port\nfn write(d: &mut Dict[String, Int]) -> Unit ! alloc\n    d[\"port\"] = 42\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        assert!(!has_indexes(&p));
+        let Item::Fn(read) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(read.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_index")
+                && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
+        let Item::Fn(write) = &p.items[1] else { panic!("expected function") };
+        assert!(matches!(&write.body.stmts[0], Stmt::Expr(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_put")
+                && matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. })));
+    }
+
+    #[test]
+    fn actual_struct_fields_are_not_mapping_operations() {
+        let src = "struct Record\n    port: Int\n    other: Int\nfn main() -> Int\n    r = Record(0, 0)\n    r.port = 42\n    r.port\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let before = p.clone();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn nominal_custom_lookup_calls_implementation_not_runtime_dict() {
+        let mut p = crate::parser::parse(include_str!("../tests/lang/mapping/index_custom_immutable_map.sal")).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        crate::protocols::check_program_protocols(&p, &env).unwrap();
+        crate::mapping_literals::lower(&mut p, &env).unwrap();
+        lower(&mut p, &env).unwrap();
+        let main = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "main" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert!(matches!(main.body.tail.as_deref(), Some(Expr::Unary { op: UnOp::Deref, expr, .. })
+            if matches!(expr.as_ref(), Expr::Call { func, .. }
+                if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "FrozenBoolMap__at"))));
+    }
+}
