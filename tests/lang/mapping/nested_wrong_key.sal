@@ -1,0 +1,4 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {[1]: {:ok: 42}}
+    d[1]["ok"]
