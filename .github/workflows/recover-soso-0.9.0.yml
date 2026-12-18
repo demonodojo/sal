@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/recover-soso-0.9.0.yml'
       - '.github/workflows/release-soso-native.yml'
+      - 'scripts/publicar-soso-release.sh'
   workflow_dispatch:
 
 permissions:
@@ -52,3 +53,28 @@ jobs:
     with:
       version: '0.9.0'
       source_sha: 13242fba043c00b56e3251d2fec7c61ab85bc1c1
+
+  publish-release-assets:
+    needs: [verify, native]
+    if: always() && needs.verify.result == 'success' && (needs.native.result == 'success' || needs.native.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the original validated package and attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'v0.9.0^{commit}')" = 13242fba043c00b56e3251d2fec7c61ab85bc1c1
+          # Exact hashes from the successful native build/publish run 50287850116.
+          sha256sum --check <<'HASHES'
+          fcb418be14b6ff29e321151e92ec7484d08cdabcbe8b20feeb9d9a24d788dd9d  paquetes/sal/0.9.0/paquete.txt
+          340500f7529ceb2e31d55c57ddab91efb81ab65c0d2253fc8bb20279662c2bbf  paquetes/sal/0.9.0/paquete.pack
+          HASHES
+          bash scripts/publicar-soso-release.sh 0.9.0 paquetes/sal/0.9.0

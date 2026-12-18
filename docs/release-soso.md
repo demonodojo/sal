@@ -5,16 +5,19 @@ el mismo commit de la etiqueta. No publica la release de GitHub hasta superar
 la suite de SAL y el build, validación ELF y prueba offline en QEMU del port.
 El catálogo conserva su formato `paquetes/sal/X.Y.Z/{paquete.txt,paquete.pack}`
 y se regenera con la herramienta de Soso, sin sobreescribir versiones previas.
+La release incluye además los mismos bytes como `sal-X.Y.Z-soso-x86_64.pack`
+y `sal-X.Y.Z-soso-x86_64.txt`. Los adjuntos existentes se comprueban byte a
+byte; nunca se usa --clobber.
 
 ## Operación
 
 En Actions > release > Run workflow, desde main, introducir X.Y.Z. Para una
 etiqueta nueva se actualizan Cargo.toml y Cargo.lock, se crea la etiqueta y
 se continúa en el mismo run (GITHUB_TOKEN no dispara otro workflow). Un push
-manual de una etiqueta también funciona. Para completar v0.9.0, introducir
-0.9.0: se usa la etiqueta existente, no se cambian ni se sobrescriben los
-binarios Linux publicados. La primera ejecución real debe validar la receta
-de bootstrap en un runner limpio.
+manual de una etiqueta también funciona. Para completar los adjuntos de v0.9.0, ejecutar Recover native Soso package
+v0.9.0 desde main. El workflow reutiliza el paquete ya validado y comprueba
+sus hashes antes de subirlo; no recompila si existe en el catálogo, ni
+modifica los binarios Linux publicados.
 
 La receta de Soso y el checkout upstream de Rust están fijados por SHA en
 release-soso-native.yml. El sysroot se cachea por ambos SHA, OS y arquitectura;

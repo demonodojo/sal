@@ -126,6 +126,23 @@ jobs:
           cp LICENSE.txt NOTICE /tmp/sal-release/
           cp target/release/sal "/tmp/sal-release/sal-$VERSION-linux-x86_64"
           cp target/release/standard "/tmp/sal-release/standard-$VERSION-linux-x86_64"
+      - uses: actions/checkout@v4
+        with:
+          path: release-tools
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: soso-native-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/verified-sal
+      - name: Stage verified native package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          for ext in pack txt; do
+            cp "$RUNNER_TEMP/verified-sal/paquete.$ext" "/tmp/sal-release/sal-$VERSION-soso-x86_64.$ext"
+          done
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -145,3 +162,4 @@ jobs:
             gh release create "v$VERSION" --verify-tag --repo "$GITHUB_REPOSITORY" \
               --title "sal $VERSION" --generate-notes /tmp/sal-release/*
           fi
+          bash "$GITHUB_WORKSPACE/release-tools/scripts/publicar-soso-release.sh" "$VERSION" "$RUNNER_TEMP/verified-sal"
