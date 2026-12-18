@@ -228,6 +228,17 @@ fn instrument_strict_tensor_param_by_value_is_freed() {
     assert!(!stderr.contains("DOUBLE_FREE"), "double free: {stderr}");
 }
 
+/// With only calls in main, the borrowed literal stays live in the caller and
+/// the other literal moves through keep to consume.
+#[test]
+fn instrument_strict_tensor_call_distinguishes_borrow_and_move() {
+    let src = include_str!("memory/tensor_call_ownership.sal");
+    let out = run_strict(src, "tensor_call_ownership");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
+}
+
 /// `to gpu load(..)` moves the loaded block to the gpu heap (the compiler does not know its
 /// size; the runtime does), and an elementwise op (`relu`) keeps its result on the place of
 /// its input: every bounds check of the gpu matmuls finds its block on the gpu.

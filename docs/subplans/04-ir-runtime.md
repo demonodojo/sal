@@ -99,6 +99,8 @@ El asignador de `String`, `vec` y `map` es `malloc`/`free` (en soso, el `malloc`
 
 ## LLVM
 
+Cuando `main` materializa literales tensoriales, conserva el contexto de emisión aunque solo los pase a llamadas. `release_moved_tensor_args` retira de la lista de liberación los buffers pasados por valor según la firma y conserva los prestados. Lo cubre `tests/memory/tensor_call_ownership.sal`.
+
 `src/llvm.rs` emite IR textual de cada función sal, no solo de `main`. Cada instrucción de la tabla de arriba tiene bajada. Las primitivas se declaran y se llaman (`sal_matmul_f32`, `sal_place_copy`, `sal_load`, …). Un bloque de dispositivo baja a la IR de dispositivo y al runtime del heap de ese actor.
 
 `sal build` enlaza con Clang `-O0`. `sal build --release` usa `-O3`. Sin `--instrument` no hay sondas ni contabilidad de reservas.

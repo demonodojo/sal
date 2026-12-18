@@ -6669,7 +6669,10 @@ fn emit_main_general(
     let mut buf_bytes = HashMap::new();
     let mut owned = Vec::new();
     let mut uid = 0u32;
-    if fn_needs_tensor_emit(f, tensors) {
+    // A literal passed straight to a call has no tensor instruction. Keep the
+    // context that tracks its buffer so release_moved_tensor_args sees the call.
+    let needs_tensor_emit = fn_needs_tensor_emit(f, tensors);
+    if needs_tensor_emit {
         seed_tensor_ptrs_for_fn(
             f,
             tensors,
@@ -6682,7 +6685,7 @@ fn emit_main_general(
             &mut consts,
         );
     }
-    let mut tctx = if fn_has_tensor_ops(f) {
+    let mut tctx = if needs_tensor_emit {
         Some(TensorEmitCtx {
             opts,
             ptrs: &mut ptrs,

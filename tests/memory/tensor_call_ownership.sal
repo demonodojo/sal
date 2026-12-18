@@ -1,0 +1,16 @@
+# exit: 0
+# main only passes literals to calls. The first buffer stays in main and
+# the second moves through keep to consume.
+fn keep(v: Tensor[F32, 4] on cpu) -> Tensor[F32, 4] on cpu
+    v
+
+fn consume(a: &Tensor[F32, 4] on cpu, b: Tensor[F32, 4] on cpu) -> Int ! alloc
+    on cpu
+        sum = a + b
+    0
+
+fn main() -> Int ! alloc
+    x = tensor[[1.0, 2.0, 3.0, 4.0]]
+    y = tensor[[5.0, 6.0, 7.0, 8.0]]
+    z = keep(y)
+    consume(&x, z)
