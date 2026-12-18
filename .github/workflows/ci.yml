@@ -6,6 +6,12 @@ on:
     branches: [main]
   # release.yml lo llama como puerta del tag: las mismas áreas en paralelo.
   workflow_call:
+    inputs:
+      source_ref:
+        description: Commit exacto de la release
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -52,6 +58,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: sal
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

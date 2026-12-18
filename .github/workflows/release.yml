@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versión X.Y.Z (sin v)"
+        description: "Versión X.Y.Z (también permite completar una etiqueta existente)"
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.workflow }}
@@ -21,154 +21,127 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # workflow_dispatch: bump Cargo.toml, commit, tag anotado y push.
-  # El push del tag dispara de nuevo este workflow (job release).
   prepare:
-    name: prepare
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sal
-    steps:
-      - name: Checkout sal
-        uses: actions/checkout@v4
-        with:
-          path: sal
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Bump version, commit, tag and push
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "versión inválida: $VERSION (espera X.Y.Z)" >&2
-            exit 1
-          fi
-
-          git fetch --tags origin
-          git fetch origin main
-          git checkout -B main origin/main
-
-          latest="$(git tag -l 'v*' | sed 's/^v//' | sort -V | tail -n1 || true)"
-          if [[ -n "$latest" ]]; then
-            newer="$(printf '%s\n%s\n' "$latest" "$VERSION" | sort -V | tail -n1)"
-            if [[ "$newer" != "$VERSION" || "$VERSION" == "$latest" ]]; then
-              echo "la versión $VERSION no es posterior al último tag v$latest" >&2
-              exit 1
-            fi
-          fi
-
-          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-            echo "el tag v$VERSION ya existe" >&2
-            exit 1
-          fi
-
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          grep -q "^version = \"$VERSION\"$" Cargo.toml
-
-          cargo update --offline -p sal --precise "$VERSION"
-          grep -A1 'name = "sal"' Cargo.lock | grep -q "version = \"$VERSION\""
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
-          git commit -m "Release sal $VERSION"
-          git tag -a "v$VERSION" -m "sal $VERSION"
-          git push origin HEAD:main
-          git push origin "v$VERSION"
-
-  # Push del tag: comprobar la versión (rápido), correr las áreas de ci.yml en paralelo
-  # y solo entonces compilar y publicar.
-  verify:
-    name: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      sha: ${{ steps.ver.outputs.sha }}
     defaults:
       run:
         working-directory: sal
     steps:
-      - name: Checkout sal
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: sal
-
-      - name: Resolve and verify version
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve tag or prepare new version
         id: ver
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag inválido: $GITHUB_REF_NAME (espera vX.Y.Z)" >&2
-            exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$REQUESTED"
           fi
-          crate_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          if [[ "$crate_version" != "$VERSION" ]]; then
-            echo "Cargo.toml ($crate_version) no coincide con v$VERSION" >&2
-            exit 1
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          git fetch origin main --tags
+          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+            git checkout -B main origin/main
+            latest=$(git tag -l 'v*' | sed 's/^v//' | sort -V | tail -n1)
+            if [[ -n "$latest" && ( "$latest" == "$version" || "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n1)" != "$version" ) ]]; then
+              echo "La versión no es posterior a $latest" >&2
+              exit 1
+            fi
+            sed -i "s/^version = \".*\"/version = \"$version\"/" Cargo.toml
+            cargo update -p sal --precise "$version"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.toml Cargo.lock
+            git commit -m "Release sal $version"
+            git tag -a "$tag" -m "sal $version"
+            git push --atomic origin HEAD:main "refs/tags/$tag"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          git checkout --detach "$tag"
+          crate_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          [[ "$crate_version" == "$version" ]]
+          grep -A1 'name = "sal"' Cargo.lock | grep -q "version = \"$version\""
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  # La suite completa: las áreas de scripts/test-area.sh, cada una en su job.
+  # Una etiqueta creada por GITHUB_TOKEN no vuelve a disparar el workflow.
+  # Los dos caminos (push y dispatch) continúan aquí en la misma ejecución.
   test:
-    name: test
-    needs: verify
+    needs: prepare
     uses: ./.github/workflows/ci.yml
+    with:
+      source_ref: ${{ needs.prepare.outputs.sha }}
+
+  native:
+    needs: [prepare, test]
+    uses: ./.github/workflows/release-soso-native.yml
+    permissions:
+      contents: write
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source_sha: ${{ needs.prepare.outputs.sha }}
 
   release:
-    name: release
-    needs: [verify, test]
+    needs: [prepare, test, native]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: sal
     steps:
-      - name: Checkout sal
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: sal
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - name: Install Clang
         run: sudo apt-get update && sudo apt-get install -y clang
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: sal
-
-      - name: cargo build --release
+      - name: Build host binaries
         run: cargo build --locked --release --bin sal --bin standard
-
       - name: Stage binaries
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ needs.verify.outputs.version }}"
           mkdir -p /tmp/sal-release
           cp LICENSE.txt NOTICE /tmp/sal-release/
-          cp target/release/sal "/tmp/sal-release/sal-${VERSION}-linux-x86_64"
-          cp target/release/standard "/tmp/sal-release/standard-${VERSION}-linux-x86_64"
-
-      - name: Create GitHub Release
+          cp target/release/sal "/tmp/sal-release/sal-$VERSION-linux-x86_64"
+          cp target/release/standard "/tmp/sal-release/standard-$VERSION-linux-x86_64"
+      - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
           set -euo pipefail
-          gh release create "v${VERSION}" \
-            --repo "${{ github.repository }}" \
-            --title "sal ${VERSION}" \
-            --generate-notes \
-            "/tmp/sal-release/sal-${VERSION}-linux-x86_64" \
-            "/tmp/sal-release/standard-${VERSION}-linux-x86_64" \
-            "/tmp/sal-release/LICENSE.txt" \
-            "/tmp/sal-release/NOTICE"
+          git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}" > /tmp/sal-tag
+          actual=$(awk '/\^\{\}$/ { print $1; found=1 } END { if (!found) exit 1 }' /tmp/sal-tag || awk 'NR==1 {print $1}' /tmp/sal-tag)
+          [[ "$actual" == "$SOURCE_SHA" ]]
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets > /tmp/sal-release-assets.json; then
+            for asset in "sal-$VERSION-linux-x86_64" "standard-$VERSION-linux-x86_64" LICENSE.txt NOTICE; do
+              jq -e --arg asset "$asset" '.assets | any(.name == $asset)' /tmp/sal-release-assets.json >/dev/null
+            done
+            echo "Release existente: se conserva sin sobrescribir sus binarios."
+          else
+            gh release create "v$VERSION" --verify-tag --repo "$GITHUB_REPOSITORY" \
+              --title "sal $VERSION" --generate-notes /tmp/sal-release/*
+          fi
