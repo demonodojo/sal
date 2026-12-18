@@ -1,0 +1,8 @@
+# error: E_TYPE
+fn make() -> Int
+    42
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 10}}
+    d.server.port = make()
+    0
