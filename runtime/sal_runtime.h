@@ -273,6 +273,11 @@ int64_t sal_list_get_typed(void *v, int64_t i);
 void *sal_dict_new(int64_t key_kind, int64_t val_kind);
 void *sal_dict_put(void *d, const char *key, int64_t val);
 int64_t sal_dict_get(void *d, const char *key);
+/* Internal ABI: no ownership transfer. A raw boxed handle or scalar cell is
+ * valid only under a live dictionary loan. Never call from untyped SAL code. */
+int64_t sal_dict_borrow_raw(void *d, const char *key);
+int64_t sal_dict_borrow_slot(void *d, const char *key);
+void sal_dict_clear_entries(void *d);
 /* Compile a generated .c with clang, linking runtime+kernels+instrument (not selfhost). */
 int64_t sal_clang(const char *c_path, const char *out_path);
 /* Canonical path; falls back to a copy of p if realpath fails. */
