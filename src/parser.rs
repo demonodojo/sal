@@ -2774,3 +2774,19 @@ mod mapping_operator_parser_tests {
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "delete")));
     }
 }
+
+#[cfg(test)]
+mod compound_mapping_parser_tests {
+    use super::*;
+    #[test]
+    fn arithmetic_compound_assignments_keep_one_target() {
+        let p = parse("fn main() -> Int\n    d[key()] += 2\n    d.port *= 3\n    d.port\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert_eq!(f.body.stmts.len(), 2);
+        for (i, op) in ["+=", "*="].iter().enumerate() {
+            assert!(matches!(&f.body.stmts[i], Stmt::Expr(Expr::Call { func, args, .. })
+                if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. }
+                    if compound_op(name).is_some_and(|(_, spelling)| spelling == *op))));
+        }
+    }
+}
