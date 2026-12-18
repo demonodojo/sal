@@ -292,7 +292,9 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
     let mut generated = Vec::new();
     for item in &prog.items {
         let (type_name, claims): (&str, &[ProtocolClaim]) = match item {
-            Item::Struct(s) => (&s.name, &s.protocols),
+            // Generic claims initially support required instance methods only.
+            // Do not generate a provided method with an unparameterized self.
+            Item::Struct(s) if s.type_params.is_empty() => (&s.name, &s.protocols),
             Item::Enum(e) => (&e.name, &e.protocols),
             Item::Impl(imp) => {
                 if impl_type_params(&imp.target).is_some() {
@@ -523,13 +525,7 @@ fn check_type_protocols(
     if claims.is_empty() {
         return Ok(());
     }
-    if !type_params.is_empty() {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::EParse,
-            "generic type cannot declare protocol impl",
-            claims[0].span,
-        )]);
-    }
+    let generic = !type_params.is_empty();
     let mut seen = HashSet::new();
     for claim in claims {
         if !seen.insert(claim.name.clone()) {
@@ -540,6 +536,9 @@ fn check_type_protocols(
             )]);
         }
         if claim.name == DROP_PROTOCOL {
+            if generic {
+                return Err(vec![Diagnostic::new(ErrorCode::EParse, "generic type cannot implement Drop", claim.span)]);
+            }
             check_drop_impl(type_name, claim, types)?;
             continue;
         }
@@ -557,8 +556,17 @@ fn check_type_protocols(
                 claim.span,
             )]);
         }
+        // First cut: parameterized, required instance contracts. Generic
+        // dynamic dispatch, defaults and builder statics have separate work.
+        if generic && (pdef.type_params.is_empty() || pdef.methods.iter().any(|m| m.is_static || m.body.is_some() || !m.type_params.is_empty())) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType,
+                "generic impl currently requires a parameterized protocol with required non-generic instance methods", claim.span)]);
+        }
+        let receiver_args: Vec<Type> = type_params.iter().map(|name| Type::Named {
+            name: name.clone(), args: vec![], span: claim.span,
+        }).collect();
         let mut sub: HashMap<String, Type> = pdef.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
-        sub.insert("Self".into(), Type::Named { name: type_name.into(), args: vec![], span: claim.span });
+        sub.insert("Self".into(), Type::Named { name: type_name.into(), args: receiver_args.clone(), span: claim.span });
         for pm in &pdef.methods {
             let mangled = format!("{type_name}__{}", pm.name);
             if pm.is_static != types.statics.contains(&mangled) && types.fns.contains_key(&mangled) {
@@ -584,7 +592,15 @@ fn check_type_protocols(
                 param.ty = crate::specialize::subst(&param.ty, &sub);
             }
             instantiated.ret = crate::specialize::subst(&instantiated.ret, &sub);
-            let (raw_params, raw_ret) = if !pm.type_params.is_empty() {
+            let (raw_params, raw_ret) = if generic {
+                let Some(f) = types.fn_defs.get(&mangled) else {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "generic impl needs a declared method", pm.span)]);
+                };
+                if crate::specialize::type_params_of(f) != type_params {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("method `{mangled}` must inherit its receiver type parameters"), pm.span)]);
+                }
+                (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
+            } else if !pm.type_params.is_empty() {
                 let Some(f) = types.fn_defs.get(&mangled) else { unreachable!() };
                 if f.type_params.len() != pm.type_params.len() {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("method `{mangled}` type parameter count mismatch"), pm.span)]);
@@ -594,7 +610,7 @@ fn check_type_protocols(
             } else {
                 (fparams.clone(), fret.clone())
             };
-            if let Err(d) = method_matches_protocol(type_name, &instantiated, &raw_params, &raw_ret, types, &mangled) {
+            if let Err(d) = method_matches_protocol(type_name, &receiver_args, &instantiated, &raw_params, &raw_ret, types, &mangled) {
                 return Err(vec![d]);
             }
         }
@@ -637,6 +653,7 @@ fn check_drop_impl(type_name: &str, claim: &ProtocolClaim, types: &TypeEnv) -> D
 
 fn method_matches_protocol(
     type_name: &str,
+    receiver_args: &[Type],
     pm: &ProtocolMethod,
     fparams: &[Type],
     fret: &Type,
@@ -645,7 +662,7 @@ fn method_matches_protocol(
 ) -> Result<(), Diagnostic> {
     let named_self = Type::Named {
         name: type_name.to_string(),
-        args: vec![],
+        args: receiver_args.to_vec(),
         span: pm.span,
     };
     if pm.is_static {
@@ -843,5 +860,31 @@ mod dict_protocol_tests {
     fn dict_builtin_rejects_repeated_type_parameter_and_unknown_method() {
         assert!(validate("protocol Query[K, V]\n    method len(&self) -> Int\nimpl Dict[A, A] Query[A, A]\n").is_err());
         assert!(validate("protocol Query[K, V]\n    method unknown(&self) -> Int\nimpl Dict[A, B] Query[A, B]\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod generic_nominal_claim_tests {
+    use super::*;
+
+    fn validate(source: &str) -> DiagResult<()> {
+        let mut prog = crate::parser::parse(source).map_err(|d| vec![d])?;
+        crate::methods::desugar_method_defs(&mut prog)?;
+        let env = crate::infer::type_env_of_program(&prog);
+        check_program_protocols(&prog, &env)
+    }
+
+    #[test]
+    fn generic_claim_checks_unerased_parameters() {
+        let source = "protocol Read[K, V]\n    method at(&self, key: &K) -> &V\nstruct Slot[A, B] impl Read[A, B]\n    key: A\n    value: B\nmethod Slot.at(&self, key: &A) -> &B\n    &self.value\n";
+        assert!(validate(source).is_ok());
+        assert!(validate(&source.replace("key: &A) -> &B", "key: &B) -> &B")).is_err());
+        assert!(validate(&source.replace("-> &B\n", "-> &A\n")).is_err());
+        assert!(validate(&source.replace("Read[A, B]", "Read[B, A]")).is_err());
+    }
+
+    #[test]
+    fn generic_claim_rejects_missing_method() {
+        assert!(validate("protocol Read[V]\n    method at(&self) -> &V\nstruct Slot[V] impl Read[V]\n    value: V\n").is_err());
     }
 }
