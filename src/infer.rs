@@ -2771,7 +2771,7 @@ fn infer_call(
         // Internal: the `for x in xs` that consumes `xs` (`for_loops::resolve_owned`).
         "list_reverse" => infer_list_pop(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_has" => infer_dict_has(args, env, ctx, types, entries, span),
-        "dict_len" | "dict_remove" | "dict_keys" | "dict_values" => {
+        "dict_len" | "dict_remove" | "dict_clear" | "dict_keys" | "dict_values" => {
             infer_dict_extra(name, args, env, ctx, types, entries, span)
         }
         "list_len" => {
@@ -4943,6 +4943,7 @@ fn infer_dict_extra(
     let named = |n: &str| Type::Named { name: n.into(), args: vec![], span };
     match fname {
         "dict_len" => Ok(named("Int")),
+        "dict_clear" => Ok(unit_type(span)),
         "dict_keys" => Ok(list_type(kty, span)),
         "dict_values" => Ok(list_type(vty, span)),
         _ => {
