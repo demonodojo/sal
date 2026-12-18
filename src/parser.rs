@@ -27,7 +27,7 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// Depth of `(` and `[`. Inside it, newlines are not statement breaks.
+    /// Depth of expression groups. Inside them, newlines are not statement breaks.
     group: i32,
     /// The message of an `@deprecated("…")` read by `parse_attrs`, taken by the item it precedes.
     deprecated: Option<String>,
@@ -2435,6 +2435,8 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (RParen, RParen)
         | (LBracket, LBracket)
         | (RBracket, RBracket)
+        | (LBrace, LBrace)
+        | (RBrace, RBrace)
         | (Question, Question)
         | (Dot, Dot)
         | (Eq, Eq)
@@ -2460,5 +2462,33 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (FatArrow, FatArrow)
         | (DotDot, DotDot) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod mapping_contract_parser_tests {
+    use super::*;
+
+    #[test]
+    fn mapping_contracts_use_existing_generic_protocol_grammar() {
+        let program = parse(include_str!("../std/collections/mapping.sal")).unwrap();
+        let protocols: Vec<_> = program.items.iter().filter_map(|item| match item {
+            Item::Protocol(p) => Some(p),
+            _ => None,
+        }).collect();
+        assert_eq!(protocols.len(), 3);
+        assert_eq!(protocols[0].name, "Mapping");
+        assert_eq!(protocols[1].name, "MutableMapping");
+        assert_eq!(protocols[2].name, "MappingBuilder");
+        assert!(protocols.iter().all(|p| p.type_params == vec!["K".to_string(), "V".to_string()]));
+        assert!(protocols[2].methods.iter().any(|m| m.is_static && m.name == "build_empty"));
+    }
+
+    #[test]
+    fn brace_tokens_are_distinct_group_delimiters() {
+        assert!(token_eq(&TokenKind::LBrace, &TokenKind::LBrace));
+        assert!(token_eq(&TokenKind::RBrace, &TokenKind::RBrace));
+        assert!(!token_eq(&TokenKind::LBrace, &TokenKind::LBracket));
+        assert!(!token_eq(&TokenKind::RBrace, &TokenKind::RBracket));
     }
 }
