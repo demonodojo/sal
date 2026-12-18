@@ -1,0 +1,13 @@
+# exit: 42
+fn key(c: &mut Int) -> Int
+    *c = *c + 1
+    1
+
+fn main() -> Int ! alloc
+    d = {[1]: 42}
+    c = 0
+    if !delete d[key(&mut c)]
+        return 1
+    if c == 1 && 1 not in d
+        return 42
+    2
