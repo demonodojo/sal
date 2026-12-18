@@ -1136,16 +1136,22 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
-                // First cut: a slot loan may only originate at an owned
-                // named map. Do not accept temporary maps, fields, or
-                // reborrows until alias tracking for them is audited.
+                // A named local and an owned field of it are stable places.
+                // Keep reference paths, temporary maps and parameters gated
+                // until the reborrow/escape rules are fully audited.
                 if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) {
-                    let valid = matches!(args.first(), Some(Expr::Ident { name, .. })
-                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
-                            && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
+                    let valid = args.first().is_some_and(|receiver| {
+                        place_of(receiver).is_some_and(|place| {
+                            let root = place.split('.').next().unwrap_or(&place);
+                            self.lookup_depth(root).is_some_and(|depth| depth > 0)
+                                && self.root_binding(&place).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
+                                && !self.behind_ref(receiver)
+                                && !self.behind_shared(receiver)
+                        })
+                    });
                     if !valid {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "dictionary slot lookup currently requires a named owned receiver", *span));
+                            "dictionary slot lookup currently requires an owned local receiver or its owned field", *span));
                     }
                     if self.slot_initializer != Some((span.start, span.end)) {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
