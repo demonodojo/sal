@@ -420,6 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn membership_and_delete_lower_to_distinct_non_consuming_calls() {
+        let src = "fn has(d: &Dict[Int, Int], k: Int) -> Bool\n    k in d\nfn remove(d: &mut Dict[String, Int]) -> Bool\n    delete d.answer\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        assert!(!has_indexes(&p));
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_contains_key")
+                && matches!(&args[0], Expr::Ident { name, .. } if name == "k")));
+        let Item::Fn(f) = &p.items[1] else { panic!("expected function") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_remove")));
+    }
+
+    #[test]
     fn actual_struct_fields_are_not_mapping_operations() {
         let src = "struct Record\n    port: Int\n    other: Int\nfn main() -> Int\n    r = Record(0, 0)\n    r.port = 42\n    r.port\n";
         let mut p = crate::parser::parse(src).unwrap();
