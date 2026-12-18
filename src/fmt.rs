@@ -1254,3 +1254,16 @@ mod mapping_operator_format_tests {
         assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
     }
 }
+
+#[cfg(test)]
+mod compound_mapping_format_tests {
+    use super::*;
+    #[test]
+    fn compound_arithmetic_round_trip() {
+        let p = crate::parser::parse("fn main() -> Int\n    d[key()]+=2\n    d.port*=3\n    d.port\n").unwrap();
+        let s = format_program(&p);
+        assert!(s.contains("d[key()] += 2"));
+        assert!(s.contains("d.port *= 3"));
+        assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
+    }
+}
