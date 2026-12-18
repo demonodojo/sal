@@ -277,6 +277,8 @@ int64_t sal_dict_get(void *d, const char *key);
 /* Internal ABI: no ownership transfer. A raw boxed handle or scalar cell is
  * valid only under a live dictionary loan. Never call from untyped SAL code. */
 int64_t sal_dict_borrow_raw(void *d, const char *key);
+int64_t sal_dict_nested_index(void *outer, const char *outer_key, const char *inner_key);
+void sal_dict_nested_put(void *outer, const char *outer_key, const char *inner_key, int64_t value);
 int64_t sal_dict_borrow_slot(void *d, const char *key);
 void sal_dict_clear_entries(void *d);
 /* Compile a generated .c with clang, linking runtime+kernels+instrument (not selfhost). */
