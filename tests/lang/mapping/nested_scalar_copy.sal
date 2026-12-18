@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 42}}
+    n = d.server.port
+    d.clear()
+    n
