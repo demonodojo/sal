@@ -26,7 +26,9 @@ pub(crate) fn has_literals(program: &Program) -> bool {
 
 pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
     if !has_literals(program) { return Ok(()); }
-    let inferred = infer_program_with_env(program, env)?;
+    let mut preliminary = env.clone();
+    preliminary.mapping_syntax = true;
+    let inferred = infer_program_with_env(program, &preliminary)?;
     let per_fn: HashMap<_, ExprTypes> = inferred.expr_types_by_fn.into_iter()
         .map(|(f, entries)| (f.name, entries.into_iter()
             .map(|e| ((e.span_start, e.span_end), e.ty)).collect()))
