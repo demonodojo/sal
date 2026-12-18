@@ -4138,6 +4138,11 @@ int64_t sal_dict_has(void *dp, const char *key) {
     return sal_dict_lookup((const SalDict *)dp, key) >= 0;
 }
 
+/* Membership syntax evaluates the key before the map. Neither is consumed. */
+int64_t sal_dict_contains_key(const char *key, void *dp) {
+    return sal_dict_has(dp, key);
+}
+
 /* Internal lowering entry points, not SAL-callable builtins.
  * The raw word is either a Copy scalar or the existing owned value's handle.
  * Nothing is cloned, allocated, or transferred. For boxed values the caller
