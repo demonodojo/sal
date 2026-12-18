@@ -53,6 +53,11 @@ pub enum TokenKind {
     Question,
     Dot,
     Eq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
     Plus,
     Minus,
     Star,
@@ -266,6 +271,11 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
         if i + 1 < bytes.len() {
             let two = &bytes[i..i + 2];
             let kind = match two {
+                b"+=" => Some(TokenKind::PlusEq),
+                b"-=" => Some(TokenKind::MinusEq),
+                b"*=" => Some(TokenKind::StarEq),
+                b"/=" => Some(TokenKind::SlashEq),
+                b"%=" => Some(TokenKind::PercentEq),
                 b"->" => Some(TokenKind::Arrow),
                 b"=>" => Some(TokenKind::FatArrow),
                 b"==" => Some(TokenKind::EqEq),
