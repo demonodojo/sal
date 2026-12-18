@@ -1,0 +1,10 @@
+# error: E_TYPE
+struct Store[V]
+    entries: List[V]
+
+static Store.empty() -> Store[V] ! alloc
+    Store(List.new[V]())
+
+fn main() -> Int ! alloc
+    store = Store.empty()
+    store.entries.len()
