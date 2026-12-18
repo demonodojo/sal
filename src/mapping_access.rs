@@ -1,0 +1,265 @@
+//! Resolve mapping subscripts/dot access to ordinary checked calls.
+//! No operator is selected from method spelling alone.
+use std::collections::HashMap;
+use crate::ast::*;
+use crate::diag::{DiagResult, Diagnostic, ErrorCode};
+use crate::infer::{infer_program_with_env, TypeEnv};
+use crate::parser::MAPPING_INDEX;
+use crate::span::Span;
+
+type ExprTypes = HashMap<(u32, u32), Type>;
+
+pub(crate) struct Selection {
+    pub name: String,
+    pub args: Vec<Type>,
+    pub key: Type,
+    pub value: Type,
+}
+impl Selection {
+    pub fn builtin(&self) -> bool { self.name == "Dict" }
+}
+
+pub(crate) fn scalar(ty: &Type) -> bool {
+    matches!(ty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"))
+}
+
+fn error(message: &str, span: Span) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(ErrorCode::EType, message, span)]
+}
+
+pub(crate) fn select(
+    types: &TypeEnv, receiver: &Type, field: Option<&str>, mutable: bool, span: Span,
+) -> DiagResult<Option<Selection>> {
+    let mut ty = receiver;
+    let mut shared = false;
+    while let Type::Ref { inner, mutable, .. } = ty {
+        shared |= !*mutable;
+        ty = inner;
+    }
+    let Type::Named { name, args, .. } = ty else { return Ok(None) };
+    // Existing structural fields have priority over dot mapping sugar.
+    if let Some(field) = field {
+        if types.structs.get(name).is_some_and(|s| s.fields.iter().any(|f| f.name == field)) {
+            return Ok(None);
+        }
+    }
+    let pair = if name == "Dict" && args.len() == 2 {
+        Some((args[0].clone(), args[1].clone()))
+    } else {
+        let read = crate::protocols::nominal_mapping_args(types, ty, false)?;
+        if mutable && read.is_some() {
+            Some(crate::protocols::nominal_mapping_args(types, ty, true)?
+                .ok_or_else(|| error("mapping assignment requires MutableMapping", span))?)
+        } else { read }
+    };
+    let Some((key, value)) = pair else { return Ok(None) };
+    if mutable && shared {
+        return Err(vec![Diagnostic::new(ErrorCode::EBorrow, "cannot mutate a shared mapping", span)]);
+    }
+    if field.is_some() && !matches!(&key, Type::Named { name, args, .. } if name == "String" && args.is_empty()) {
+        return Err(error("mapping dot access requires String keys; use a subscript", span));
+    }
+    Ok(Some(Selection { name: name.clone(), args: args.clone(), key, value }))
+}
+
+pub(crate) fn is_index(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, args, .. }
+        if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX))
+}
+
+pub(crate) fn parts(e: &Expr) -> Option<(&Expr, Option<&Expr>, Option<&str>)> {
+    match e {
+        Expr::Call { args, .. } if is_index(e) => Some((&args[0], Some(&args[1]), None)),
+        Expr::Field { base, field, .. } => Some((base.as_ref(), None, Some(field.as_str()))),
+        _ => None,
+    }
+}
+
+fn scan(program: &Program, explicit_only: bool) -> bool {
+    program.items.iter().any(|item| {
+        let Item::Fn(f) = item else { return false };
+        let mut b = f.body.clone();
+        let mut found = false;
+        crate::specialize::walk_block(&mut b, &mut |e| {
+            found |= is_index(e) || (!explicit_only && matches!(e, Expr::Field { .. }));
+        }, &mut |_| {});
+        found
+    })
+}
+pub(crate) fn has_candidates(program: &Program) -> bool { scan(program, false) }
+pub(crate) fn has_indexes(program: &Program) -> bool { scan(program, true) }
+
+pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
+    if !has_candidates(program) { return Ok(()); }
+    let mut preliminary = env.clone();
+    preliminary.mapping_syntax = true;
+    let inferred = match infer_program_with_env(program, &preliminary) {
+        Ok(out) => out,
+        // Existing structural/member programs may need specialization before
+        // inference succeeds. Do not change their early-error behavior.
+        Err(_) if !has_indexes(program) => return Ok(()),
+        Err(d) => return Err(d),
+    };
+    let per_fn: HashMap<_, ExprTypes> = inferred.expr_types_by_fn.into_iter()
+        .map(|(f, entries)| (f.name, entries.into_iter()
+            .map(|e| ((e.span_start, e.span_end), e.ty)).collect()))
+        .collect();
+    for item in &mut program.items {
+        let Item::Fn(f) = item else { continue };
+        if let Some(types) = per_fn.get(&f.name) {
+            lower_block(&mut f.body, types, env)?;
+        }
+    }
+    if has_indexes(program) {
+        return Err(error("mapping index remains in an unsupported context", Span::default()));
+    }
+    Ok(())
+}
+
+fn ty_at<'a>(e: &Expr, types: &'a ExprTypes) -> Option<&'a Type> {
+    let s = e.span();
+    types.get(&(s.start, s.end))
+}
+fn selected(e: &Expr, mutable: bool, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Selection>> {
+    let Some((base, _, field)) = parts(e) else { return Ok(None) };
+    let Some(ty) = ty_at(base, types) else {
+        return if is_index(e) { Err(error("cannot resolve mapping receiver type", e.span())) } else { Ok(None) };
+    };
+    select(env, ty, field, mutable, e.span())
+}
+fn operands(e: &Expr) -> (Expr, Expr) {
+    let (base, key, field) = parts(e).expect("mapping access");
+    let span = e.span();
+    let key = key.cloned().unwrap_or_else(|| Expr::String {
+        value: field.unwrap().into(), parts: vec![],
+        span: Span { start: span.end.saturating_sub(1), ..span },
+    });
+    (base.clone(), key)
+}
+fn call(name: String, type_args: Vec<TypeArg>, args: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call { func: Box::new(Expr::Ident { name, span }), type_args, args, span }
+}
+fn stable(e: &Expr) -> bool {
+    match e {
+        Expr::Ident { .. } => true,
+        Expr::Field { base, .. } => stable(base),
+        _ => false,
+    }
+}
+fn borrowed(e: Expr, mutable: bool) -> Expr {
+    let span = e.span();
+    Expr::Unary {
+        op: if mutable { UnOp::RefMut } else { UnOp::Ref },
+        expr: Box::new(e),
+        // The operand and the borrow have distinct type-table identities.
+        span: Span { end: span.end.saturating_add(1), ..span },
+    }
+}
+fn custom_operands(
+    base: Expr, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, span: Span,
+) -> DiagResult<Vec<Expr>> {
+    if !stable(&base) {
+        return Err(error("bind the custom mapping receiver to a local before indexing", span));
+    }
+    if !key_was_ref && !stable(&key) && !scalar(&selection.key)
+        && !matches!(&key, Expr::String { parts, .. } if parts.is_empty()) {
+        return Err(error("bind an owned computed custom mapping key to a local before indexing", key.span()));
+    }
+    Ok(vec![borrowed(base, mutable), if key_was_ref { key } else { borrowed(key, false) }])
+}
+
+fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    let span = e.span();
+    let (mut base, mut key) = operands(e);
+    let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
+    visit(&mut base, types, env)?;
+    visit(&mut key, types, env)?;
+    *e = if selection.builtin() {
+        let name = if scalar(&selection.value) { "dict_index" } else { "dict_at" };
+        call(name.into(), vec![], vec![base, key], span)
+    } else {
+        if !scalar(&selection.value) {
+            return Err(error("custom mapping non-scalar borrowed indexing is not yet enabled", span));
+        }
+        let args = custom_operands(base, key, key_was_ref, &selection, false, span)?;
+        let generics = selection.args.into_iter().map(TypeArg::Type).collect();
+        let call_span = Span { start: span.start.saturating_add(1), ..span };
+        Expr::Unary { op: UnOp::Deref,
+            expr: Box::new(call(format!("{}__at", selection.name), generics, args, call_span)), span }
+    };
+    Ok(())
+}
+
+fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
+    let span = Span::merge(target.span(), value.span());
+    let (mut base, mut key) = operands(target);
+    let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
+    visit(&mut base, types, env)?;
+    visit(&mut key, types, env)?;
+    visit(&mut value, types, env)?;
+    if !stable(&base) {
+        return Err(error("bind the mapping receiver to an owned local or field before assignment", span));
+    }
+    let (name, generics, mut args) = if selection.builtin() {
+        ("dict_put".into(), vec![], vec![base, key])
+    } else {
+        let args = custom_operands(base, key, key_was_ref, &selection, true, span)?;
+        (format!("{}__put", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), args)
+    };
+    args.push(value);
+    Ok(Stmt::Expr(call(name, generics, args, span)))
+}
+
+fn lower_block(block: &mut Block, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    for st in &mut block.stmts {
+        if let Stmt::Assign { target, value, .. } = st {
+            if let Some(selection) = selected(target, true, types, env)? {
+                *st = write(target, value.clone(), selection, types, env)?;
+                continue;
+            }
+        }
+        match st {
+            Stmt::Let { init, .. } => visit(init, types, env)?,
+            Stmt::Assign { target, value, .. } => { visit(target, types, env)?; visit(value, types, env)?; }
+            Stmt::Expr(e) => visit(e, types, env)?,
+            Stmt::Return { value: Some(v), .. } => visit(v, types, env)?,
+            Stmt::While { cond, body, .. } => { visit(cond, types, env)?; lower_block(body, types, env)?; }
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut block.tail { visit(t, types, env)?; }
+    Ok(())
+}
+fn visit(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    if let Some(selection) = selected(e, false, types, env)? {
+        return read(e, selection, types, env);
+    }
+    match e {
+        Expr::Call { func, args, .. } => {
+            // d.len() is a method, not a read of key "len".
+            if let Expr::Field { base, .. } = func.as_mut() {
+                visit(base, types, env)?;
+            } else { visit(func, types, env)?; }
+            for a in args { visit(a, types, env)?; }
+        }
+        Expr::Field { base, .. } => visit(base, types, env)?,
+        Expr::Binary { left, right, .. } => { visit(left, types, env)?; visit(right, types, env)?; }
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => visit(expr, types, env)?,
+        Expr::Lambda { body, .. } => visit(body, types, env)?,
+        Expr::Block(b) | Expr::On { body: b, .. } => lower_block(b, types, env)?,
+        Expr::TensorLit { rows, .. } => { for row in rows { for c in row { visit(c, types, env)?; } } }
+        Expr::Match { scrutinee, arms, .. } => {
+            visit(scrutinee, types, env)?;
+            for a in arms { visit(&mut a.body, types, env)?; }
+        }
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            visit(cond, types, env)?;
+            lower_block(then_block, types, env)?;
+            for a in elsifs { visit(&mut a.cond, types, env)?; lower_block(&mut a.body, types, env)?; }
+            if let Some(b) = else_block { lower_block(b, types, env)?; }
+        }
+        _ => {}
+    }
+    Ok(())
+}
