@@ -10,6 +10,16 @@ pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
 pub(crate) const MAPPING_IN: &str = "$mapping_in";
 pub(crate) const MAPPING_NOT_IN: &str = "$mapping_not_in";
 pub(crate) const MAPPING_DELETE: &str = "$mapping_delete";
+pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
+    Some(match name {
+        "$mapping_add_assign" => (BinOp::Add, "+="),
+        "$mapping_sub_assign" => (BinOp::Sub, "-="),
+        "$mapping_mul_assign" => (BinOp::Mul, "*="),
+        "$mapping_div_assign" => (BinOp::Div, "/="),
+        "$mapping_mod_assign" => (BinOp::Mod, "%="),
+        _ => return None,
+    })
+}
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
@@ -1322,6 +1332,32 @@ impl Parser {
                 continue;
             }
             let expr = self.parse_expr()?;
+            let compound = match self.peek().kind {
+                TokenKind::PlusEq => Some("$mapping_add_assign"),
+                TokenKind::MinusEq => Some("$mapping_sub_assign"),
+                TokenKind::StarEq => Some("$mapping_mul_assign"),
+                TokenKind::SlashEq => Some("$mapping_div_assign"),
+                TokenKind::PercentEq => Some("$mapping_mod_assign"),
+                _ => None,
+            };
+            if let Some(name) = compound {
+                if !matches!(&expr, Expr::Field { .. })
+                    && !matches!(&expr, Expr::Call { func, args, .. }
+                        if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "compound assignment currently requires a mapping entry", expr.span()));
+                }
+                if let Some(e) = pending_expr.take() { stmts.push(Stmt::Expr(e)); }
+                let op = self.bump().span;
+                let rhs = self.parse_expr()?;
+                let span = Span::merge(expr.span(), rhs.span());
+                stmts.push(Stmt::Expr(Expr::Call {
+                    func: Box::new(Expr::Ident { name: name.into(), span: op }),
+                    type_args: vec![], args: vec![expr, rhs], span,
+                }));
+                self.skip_newlines();
+                continue;
+            }
             if self.at(TokenKind::Eq) && is_lvalue(&expr) {
                 if let Some(e) = pending_expr.take() {
                     stmts.push(Stmt::Expr(e));
@@ -2594,6 +2630,11 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (Question, Question)
         | (Dot, Dot)
         | (Eq, Eq)
+        | (PlusEq, PlusEq)
+        | (MinusEq, MinusEq)
+        | (StarEq, StarEq)
+        | (SlashEq, SlashEq)
+        | (PercentEq, PercentEq)
         | (Plus, Plus)
         | (Minus, Minus)
         | (Star, Star)
