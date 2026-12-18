@@ -4306,7 +4306,7 @@ fn matmul_runtime_name(tensors: &HashMap<String, TensorInfo>, lhs: &str) -> Stri
 }
 
 fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
-    if matches!(fname, "$dict_nested_index" | "$dict_nested_put") {
+    if matches!(fname, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove") {
         return format!("sal_{}", &fname[1..]);
     }
     if matches!(fname, "dict_at" | "dict_index") {
@@ -4498,6 +4498,8 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_index"
             | "$dict_nested_index"
             | "$dict_nested_put"
+            | "$dict_nested_has"
+            | "$dict_nested_remove"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
