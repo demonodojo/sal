@@ -448,11 +448,21 @@ fn qualify_program(
                 for field in &mut s.fields {
                     qualify_type(&mut field.ty, &ctx)?;
                 }
+                for claim in &mut s.protocols {
+                    for arg in &mut claim.args {
+                        qualify_type(arg, &ctx)?;
+                    }
+                }
             }
             Item::Enum(e) => {
                 for v in &mut e.variants {
                     for t in &mut v.fields {
                         qualify_type(t, &ctx)?;
+                    }
+                }
+                for claim in &mut e.protocols {
+                    for arg in &mut claim.args {
+                        qualify_type(arg, &ctx)?;
                     }
                 }
             }
@@ -545,11 +555,26 @@ fn rename_clashing_defs(
                 for field in &mut s.fields {
                     rename_type_refs(&mut field.ty, &renames);
                 }
+                for claim in &mut s.protocols {
+                    // A receiver parameter is not the module's homonymous type.
+                    let mut visible = renames.clone();
+                    for param in &s.type_params { visible.remove(param); }
+                    for arg in &mut claim.args {
+                        rename_type_refs(arg, &visible);
+                    }
+                }
             }
             Item::Enum(e) => {
                 for v in &mut e.variants {
                     for t in &mut v.fields {
                         rename_type_refs(t, &renames);
+                    }
+                }
+                for claim in &mut e.protocols {
+                    let mut visible = renames.clone();
+                    for param in &e.type_params { visible.remove(param); }
+                    for arg in &mut claim.args {
+                        rename_type_refs(arg, &visible);
                     }
                 }
             }
