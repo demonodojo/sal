@@ -292,7 +292,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
     let mut generated = Vec::new();
     for item in &prog.items {
         let (type_name, claims): (&str, &[ProtocolClaim]) = match item {
-            // Generic claims initially support required instance methods only.
+            // Generic claims initially support required methods and statics only.
             // Do not generate a provided method with an unparameterized self.
             Item::Struct(s) if s.type_params.is_empty() => (&s.name, &s.protocols),
             Item::Enum(e) => (&e.name, &e.protocols),
@@ -556,11 +556,11 @@ fn check_type_protocols(
                 claim.span,
             )]);
         }
-        // First cut: parameterized, required instance contracts. Generic
-        // dynamic dispatch, defaults and builder statics have separate work.
-        if generic && (pdef.type_params.is_empty() || pdef.methods.iter().any(|m| m.is_static || m.body.is_some() || !m.type_params.is_empty())) {
+        // Generic claims use explicit type arguments for required statics.
+        // Provided bodies and method-local generics still need specialization.
+        if generic && (pdef.type_params.is_empty() || pdef.methods.iter().any(|m| m.body.is_some() || !m.type_params.is_empty())) {
             return Err(vec![Diagnostic::new(ErrorCode::EType,
-                "generic impl currently requires a parameterized protocol with required non-generic instance methods", claim.span)]);
+                "generic impl currently requires a parameterized protocol with required methods and statics", claim.span)]);
         }
         let receiver_args: Vec<Type> = type_params.iter().map(|name| Type::Named {
             name: name.clone(), args: vec![], span: claim.span,
@@ -886,5 +886,24 @@ mod generic_nominal_claim_tests {
     #[test]
     fn generic_claim_rejects_missing_method() {
         assert!(validate("protocol Read[V]\n    method at(&self) -> &V\nstruct Slot[V] impl Read[V]\n    value: V\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod generic_builder_claim_tests {
+    use super::*;
+
+    #[test]
+    fn generic_builder_static_returns_parameterized_self() {
+        let src = "protocol Builder[K, V]\n    static build_empty() -> Self ! alloc\nstruct Store[A, B] impl Builder[A, B]\n    entries: Dict[A, B]\nstatic Store.build_empty() -> Store[A, B] ! alloc\n    Store(Dict.new[A, B]())\n";
+        let validate = |s: &str| -> DiagResult<()> {
+            let mut p = crate::parser::parse(s).map_err(|d| vec![d])?;
+            crate::methods::desugar_method_defs(&mut p)?;
+            let env = crate::infer::type_env_of_program(&p);
+            check_program_protocols(&p, &env)
+        };
+        assert!(validate(src).is_ok());
+        assert!(validate(&src.replace("-> Store[A, B]", "-> Store[B, A]")).is_err());
+        assert!(validate(&src.replace("static Store.build_empty() -> Store[A, B] ! alloc", "static Store.build_empty() -> Store[A, B]")).is_err());
     }
 }
