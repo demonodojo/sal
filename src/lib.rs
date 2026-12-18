@@ -22,6 +22,7 @@ pub mod threads;
 pub mod infer;
 pub mod methods;
 mod mapping_literals;
+mod mapping_access;
 pub mod modules;
 pub mod ir;
 pub mod layout;
