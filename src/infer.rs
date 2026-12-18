@@ -30,6 +30,8 @@ pub struct TypeEnv {
     /// first parameter declared with that same type (the call's result type).
     pub generic_ret: HashMap<String, usize>,
     pub target: crate::target::Target,
+    /// Only the contextual mapping lowering pass may infer raw access sugar.
+    pub(crate) mapping_syntax: bool,
     /// `p.m(args)` calls resolved while inferring: call span → `T__m`.
     /// `crate::methods::resolve_method_calls` rewrites them to direct calls.
     pub method_calls: std::cell::RefCell<crate::methods::Resolved>,
@@ -77,6 +79,7 @@ impl Default for TypeEnv {
             fns: HashMap::new(),
             generic_ret: HashMap::new(),
             target: crate::target::Target::host(),
+            mapping_syntax: false,
             method_calls: Default::default(),
             statics: Default::default(),
             protocols: HashMap::new(),
@@ -755,6 +758,22 @@ fn check_stmt(
             Ok(false)
         }
         Stmt::Assign { target, value, .. } => {
+            if let Some((base, key, field)) = crate::mapping_access::parts(target) {
+                let bt = check_expr(base, env, ctx, types, entries)?;
+                if let Some(selection) = crate::mapping_access::select(types, &bt, field, true, target.span())? {
+                    if !types.mapping_syntax {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment must be lowered before type checking", target.span())]);
+                    }
+                    check_mapping_key(key, &selection, env, ctx, types, entries)?;
+                    let vt = check_expr_expected(value, Some(&selection.value), env, ctx, types, entries)?;
+                    if !crate::protocols::types_equal_modulo_span(&vt, &selection.value) {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment value type mismatch", value.span())]);
+                    }
+                    return Ok(false);
+                } else if key.is_some() {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "subscript assignment requires MutableMapping", target.span())]);
+                }
+            }
             let expected = match target {
                 Expr::Ident { name, .. } => env.get(name),
                 _ => None,
@@ -1227,7 +1246,11 @@ Expr::Int { .. } => Type::Named {
         }
         Expr::Field { base, field, span } => {
             let base_ty = check_expr(base, env, ctx, types, entries)?;
-            resolve_field(peel_refs(&base_ty), field, types, *span)?
+            if let Some(selection) = crate::mapping_access::select(types, &base_ty, Some(field), false, *span)? {
+                mapping_read_type(&selection, types, *span)?
+            } else {
+                resolve_field(peel_refs(&base_ty), field, types, *span)?
+            }
         }
         Expr::Match {
             scrutinee,
@@ -2408,6 +2431,16 @@ fn infer_call(
     }
     match name {
         crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
+        crate::parser::MAPPING_INDEX => {
+            if args.len() != 2 {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid mapping subscript", span)]);
+            }
+            let bt = check_expr(&args[0], env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select(types, &bt, None, false, span)?
+                .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "subscript requires Mapping", span)])?;
+            check_mapping_key(Some(&args[1]), &selection, env, ctx, types, entries)?;
+            mapping_read_type(&selection, types, span)
+        }
         "relu" | "silu" | "rope" => infer_unary_tensor(args, env, ctx, types, entries, span),
         "softmax" => infer_softmax(args, env, ctx, types, entries, span),
         "reduce" => infer_reduce(args, env, ctx, types, entries, span),
@@ -2843,7 +2876,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
-        "dict_at" | "dict_at_mut" => infer_dict_at(name, args, env, ctx, types, entries, span),
+        "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
                 && types.target != crate::target::Target::Linux
@@ -5166,6 +5199,37 @@ fn dict_shared_lookup_supported(ty: &Type) -> bool {
     }
 }
 
+fn check_mapping_key(
+    key: Option<&Expr>,
+    selection: &crate::mapping_access::Selection,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<()> {
+    if let Some(key) = key {
+        let kt = check_expr(key, env, ctx, types, entries)?;
+        if !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping key type mismatch", key.span())]);
+        }
+    }
+    Ok(())
+}
+
+fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeEnv, span: Span) -> DiagResult<Type> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    if !types.mapping_syntax {
+        return Err(err("mapping read must be lowered before type checking"));
+    }
+    if crate::mapping_access::scalar(&selection.value) {
+        return Ok(selection.value.clone());
+    }
+    if selection.builtin() && dict_shared_lookup_supported(&selection.value) {
+        return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
+    }
+    Err(err("borrowed indexing of this mapping value representation is not yet enabled"))
+}
+
 fn infer_dict_at(
     fname: &str,
     args: &[Expr],
@@ -5187,6 +5251,12 @@ fn infer_dict_at(
     }
     let scalar = matches!(&vty, Type::Named { name, args, .. }
         if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"));
+    if fname == "dict_index" {
+        if !scalar {
+            return Err(err("dictionary copied indexing requires a primitive scalar value", span));
+        }
+        return Ok(vty);
+    }
     if fname == "dict_at_mut" && !scalar {
         return Err(err("mutable dictionary slot lookup currently supports primitive scalar values only", span));
     }
