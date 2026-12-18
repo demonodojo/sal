@@ -2431,6 +2431,26 @@ fn infer_call(
     }
     match name {
         crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
+        crate::parser::MAPPING_IN | crate::parser::MAPPING_NOT_IN | crate::parser::MAPPING_DELETE => {
+            let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+            if !types.mapping_syntax {
+                return Err(err("mapping operator must be lowered before type checking"));
+            }
+            let deletion = name == crate::parser::MAPPING_DELETE;
+            let (base, key, field) = if deletion {
+                if args.len() != 1 { return Err(err("invalid delete operand")); }
+                crate::mapping_access::parts(&args[0]).ok_or_else(|| err("delete requires a mapping entry"))?
+            } else {
+                if args.len() != 2 { return Err(err("invalid membership operands")); }
+                (&args[1], Some(&args[0]), None)
+            };
+            let bt = check_expr(base, env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select_operation(types, &bt, field,
+                if deletion { "remove" } else { "has" }, span)?
+                .ok_or_else(|| err("operator requires a mapping protocol"))?;
+            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            Ok(named0("Bool", span))
+        }
         crate::parser::MAPPING_INDEX => {
             if args.len() != 2 {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid mapping subscript", span)]);
@@ -2830,6 +2850,19 @@ fn infer_call(
         // Internal: the `for x in xs` that consumes `xs` (`for_loops::resolve_owned`).
         "list_reverse" => infer_list_pop(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_has" => infer_dict_has(args, env, ctx, types, entries, span),
+        "dict_contains_key" => {
+            if args.len() != 2 {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "dict_contains_key expects a key and a Dict", span)]);
+            }
+            let kt = check_expr(&args[0], env, ctx, types, entries)?;
+            let bt = check_expr(&args[1], env, ctx, types, entries)?;
+            let (key, _) = dict_kv(&bt).ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "membership expects Dict", span)])?;
+            if !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &key)
+                || matches!(&kt, Type::Ref { mutable: true, .. }) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "membership key type mismatch", args[0].span())]);
+            }
+            Ok(named0("Bool", span))
+        }
         "dict_len" | "dict_remove" | "dict_clear" | "dict_keys" | "dict_values" => {
             infer_dict_extra(name, args, env, ctx, types, entries, span)
         }
