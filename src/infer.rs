@@ -5061,8 +5061,22 @@ fn infer_dict_put(
     Ok(peel_refs(&dty).clone())
 }
 
-// Only primitive values are exposed in this first cut. A mutable owned
-// value needs drop-aware storage and a separate representation audit.
+// Only representations with a known borrowed ABI may be exposed. A
+// shared String/container is its existing handle, not an owned clone.
+// Mutable owned values and nominal layouts are still gated.
+fn dict_shared_lookup_supported(ty: &Type) -> bool {
+    match ty {
+        Type::Named { name, args, .. } => match name.as_str() {
+            "Int" | "Float" | "Bool" | "Symbol" | "String" | "Bytes" => args.is_empty(),
+            "List" => args.len() == 1 && dict_shared_lookup_supported(&args[0]),
+            "Dict" => args.len() == 2 && is_dict_key_type(&args[0])
+                && dict_shared_lookup_supported(&args[1]),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn infer_dict_at(
     fname: &str,
     args: &[Expr],
@@ -5082,9 +5096,13 @@ fn infer_dict_at(
     if !dict_key_ok(&kt, &kty) || matches!(kt, Type::Ref { mutable: true, .. }) {
         return Err(err("dictionary slot lookup key type mismatch or mutable key reference", args[1].span()));
     }
-    if !matches!(&vty, Type::Named { name, args, .. }
-        if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol")) {
-        return Err(err("dictionary slot lookup currently supports primitive scalar values only", span));
+    let scalar = matches!(&vty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"));
+    if fname == "dict_at_mut" && !scalar {
+        return Err(err("mutable dictionary slot lookup currently supports primitive scalar values only", span));
+    }
+    if fname == "dict_at" && !dict_shared_lookup_supported(&vty) {
+        return Err(err("dictionary shared lookup does not yet support this value representation", span));
     }
     Ok(Type::Ref { mutable: fname == "dict_at_mut", lifetime: None, inner: Box::new(vty), span })
 }
