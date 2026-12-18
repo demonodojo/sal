@@ -235,33 +235,48 @@ fn custom_operands(
     Ok(vec![borrowed(base, mutable), if key_was_ref { key } else { borrowed(key, false) }])
 }
 
-/// A two-level operation never publishes a pointer to the interior map.
+/// A nested operation never publishes a pointer to the interior map.
 /// Restrict intermediate keys to inert literals or ordinary identifiers;
 /// otherwise the source would require a lookup between key evaluations.
 fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: bool)
-    -> DiagResult<Option<(Expr, Expr)>> {
-    let Some((root, _, field)) = parts(receiver) else { return Ok(None) };
-    let Some(root_ty) = ty_at(root, types) else { return Ok(None) };
-    let Some(s) = select_operation(env, root_ty, field,
-        if mutable { "at_mut" } else { "at" }, receiver.span())? else { return Ok(None) };
-    if !s.builtin() || !matches!(&s.value, Type::Named { name, args, .. } if name == "Dict" && args.len() == 2) {
-        return Err(error("nested map operations currently require builtin Dict receivers", receiver.span()));
-    }
-    let (root, key) = operands(receiver);
-    // A dotted path may syntactically look stable while actually indexing
-    // another map. Never pass an unlowered third-level lookup to the ABI.
-    let mut cursor = &root;
-    while let Expr::Field { base, field, .. } = cursor {
-        let bt = ty_at(base, types).ok_or_else(|| error("cannot resolve outer map field", cursor.span()))?;
-        if select_operation(env, bt, Some(field), "at", cursor.span())?.is_some() {
-            return Err(error("nested map operations currently support two mapping levels", cursor.span()));
+    -> DiagResult<Option<Vec<Expr>>> {
+    let mut cursor = receiver;
+    let mut keys = Vec::new();
+    while let Some((base, _, field)) = parts(cursor) {
+        let Some(base_ty) = ty_at(base, types) else {
+            return Err(error("cannot resolve nested map receiver", cursor.span()));
+        };
+        let Some(selection) = select_operation(env, base_ty, field,
+            if mutable { "at_mut" } else { "at" }, cursor.span())? else { break };
+        if !selection.builtin() || !matches!(&selection.value, Type::Named { name, args, .. }
+            if name == "Dict" && args.len() == 2) {
+            return Err(error("nested traversal currently requires builtin Dict-valued entries", cursor.span()));
         }
+        let (_, key) = operands(cursor);
+        if !nested_key(&key, types) {
+            return Err(error("nested traversal requires inert keys", key.span()));
+        }
+        keys.push(key);
         cursor = base;
     }
-    if !stable(&root) || !nested_key(&key, types) {
-        return Err(error("nested map operations require a stable outer map and an inert outer key", receiver.span()));
+    if keys.is_empty() { return Ok(None); }
+    // The remaining path must be a physical place, not another lookup
+    // hidden behind a struct field or a temporary.
+    if !stable(cursor) {
+        return Err(error("nested traversal requires a stable outer map", cursor.span()));
     }
-    Ok(Some((borrowed(root, mutable), key)))
+    let mut physical = cursor;
+    while let Expr::Field { base, field, .. } = physical {
+        let bt = ty_at(base, types).ok_or_else(|| error("cannot resolve outer map field", physical.span()))?;
+        if select_operation(env, bt, Some(field), "at", physical.span())?.is_some() {
+            return Err(error("map lookup behind a physical field is not yet a stable place", physical.span()));
+        }
+        physical = base;
+    }
+    keys.reverse();
+    let mut args = vec![borrowed(cursor.clone(), mutable)];
+    args.extend(keys);
+    Ok(Some(args))
 }
 
 fn nested_key(key: &Expr, types: &ExprTypes) -> bool {
@@ -273,11 +288,12 @@ fn nested_key(key: &Expr, types: &ExprTypes) -> bool {
 fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     let span = e.span();
     let (mut base, mut key) = operands(e);
-    if let Some((root, outer_key)) = nested_operands(&base, types, env, false)? {
+    if let Some(mut path) = nested_operands(&base, types, env, false)? {
         if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) {
             return Err(error("nested indexing currently requires an inert key and a scalar Dict value", span));
         }
-        *e = call("$dict_nested_index".into(), vec![], vec![root, outer_key, key], span);
+        path.push(key);
+        *e = call("$dict_nested_index".into(), vec![], path, span);
         return Ok(());
     }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
@@ -321,13 +337,14 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
 fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
     let span = Span::merge(target.span(), value.span());
     let (mut base, mut key) = operands(target);
-    if let Some((root, outer_key)) = nested_operands(&base, types, env, true)? {
+    if let Some(mut path) = nested_operands(&base, types, env, true)? {
         if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) || !nested_key(&value, types) {
             return Err(error("nested assignment currently requires inert keys and a scalar inert value", span));
         }
         // The entire runtime traversal and store occur under one root loan.
         // No intermediate handle can escape or be freed by SAL code.
-        return Ok(Stmt::Expr(call("$dict_nested_put".into(), vec![], vec![root, outer_key, key, value], span)));
+        path.extend([key, value]);
+        return Ok(Stmt::Expr(call("$dict_nested_put".into(), vec![], path, span)));
     }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
@@ -470,6 +487,17 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
     let operation = if deletion { "remove" } else { "has" };
     let selection = select_operation(env, receiver, field, operation, span)?
         .ok_or_else(|| error("operator requires a mapping protocol", span))?;
+    if let Some(mut path) = nested_operands(&base, types, env, deletion)? {
+        if !selection.builtin() || !nested_key(&key, types) {
+            return Err(error("nested membership/deletion requires builtin Dict and inert keys", span));
+        }
+        path.push(key);
+        let name = if deletion { "$dict_nested_remove" } else { "$dict_nested_has" };
+        let inner_span = if negated { Span { start: span.start.saturating_add(1), ..span } } else { span };
+        let inner = call(name.into(), vec![], path, inner_span);
+        *e = if negated { Expr::Unary { op: UnOp::Not, expr: Box::new(inner), span } } else { inner };
+        return Ok(());
+    }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
