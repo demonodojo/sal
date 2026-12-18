@@ -248,6 +248,16 @@ fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: b
         return Err(error("nested map operations currently require builtin Dict receivers", receiver.span()));
     }
     let (root, key) = operands(receiver);
+    // A dotted path may syntactically look stable while actually indexing
+    // another map. Never pass an unlowered third-level lookup to the ABI.
+    let mut cursor = &root;
+    while let Expr::Field { base, field, .. } = cursor {
+        let bt = ty_at(base, types).ok_or_else(|| error("cannot resolve outer map field", cursor.span()))?;
+        if select_operation(env, bt, Some(field), "at", cursor.span())?.is_some() {
+            return Err(error("nested map operations currently support two mapping levels", cursor.span()));
+        }
+        cursor = base;
+    }
     if !stable(&root) || !nested_key(&key, types) {
         return Err(error("nested map operations require a stable outer map and an inert outer key", receiver.span()));
     }
