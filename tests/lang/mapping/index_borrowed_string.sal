@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {answer: d"answer"}
+    r = d.answer
+    if r.len() != 6
+        return 1
+    42
