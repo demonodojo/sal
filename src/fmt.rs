@@ -644,6 +644,12 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
         Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if crate::parser::compound_op(name).is_some()) => {
+            let Expr::Ident { name, .. } = func.as_ref() else { unreachable!() };
+            let (_, op) = crate::parser::compound_op(name).unwrap();
+            format!("{} {} {}", format_expr(&args[0], indent), op, format_expr(&args[1], indent))
+        }
+        Expr::Call { func, args, .. }
             if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN || name == crate::parser::MAPPING_NOT_IN) => {
             let op = if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN) { "in" } else { "not in" };
             format!("{} {} {}", format_operand(&args[0], 3, indent), op, format_operand(&args[1], 4, indent))
