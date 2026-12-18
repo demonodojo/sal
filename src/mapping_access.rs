@@ -28,6 +28,19 @@ fn error(message: &str, span: Span) -> Vec<Diagnostic> {
     vec![Diagnostic::new(ErrorCode::EType, message, span)]
 }
 
+/// During preliminary inference, a mapping entry used as a receiver of
+/// mutation is an exclusive place, not a shared value read. Restrict this
+/// initial path to the builtin adapter until nominal reborrows are audited.
+pub(crate) fn nested_receiver(
+    types: &TypeEnv, receiver: &Type, field: Option<&str>, span: Span,
+) -> DiagResult<Option<Type>> {
+    let Some(s) = select_operation(types, receiver, field, "at_mut", span)? else { return Ok(None) };
+    if !s.builtin() || !matches!(&s.value, Type::Named { name, args, .. } if name == "Dict" && args.len() == 2) {
+        return Err(error("nested mutation currently requires a Dict-valued Dict entry", span));
+    }
+    Ok(Some(Type::Ref { mutable: true, lifetime: None, inner: Box::new(s.value), span }))
+}
+
 pub(crate) fn select(
     types: &TypeEnv, receiver: &Type, field: Option<&str>, mutable: bool, span: Span,
 ) -> DiagResult<Option<Selection>> {
@@ -222,9 +235,41 @@ fn custom_operands(
     Ok(vec![borrowed(base, mutable), if key_was_ref { key } else { borrowed(key, false) }])
 }
 
+/// A two-level operation never publishes a pointer to the interior map.
+/// Restrict intermediate keys to inert literals or ordinary identifiers;
+/// otherwise the source would require a lookup between key evaluations.
+fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: bool)
+    -> DiagResult<Option<(Expr, Expr)>> {
+    let Some((root, _, field)) = parts(receiver) else { return Ok(None) };
+    let Some(root_ty) = ty_at(root, types) else { return Ok(None) };
+    let Some(s) = select_operation(env, root_ty, field,
+        if mutable { "at_mut" } else { "at" }, receiver.span())? else { return Ok(None) };
+    if !s.builtin() || !matches!(&s.value, Type::Named { name, args, .. } if name == "Dict" && args.len() == 2) {
+        return Err(error("nested map operations currently require builtin Dict receivers", receiver.span()));
+    }
+    let (root, key) = operands(receiver);
+    if !stable(&root) || !nested_key(&key, types) {
+        return Err(error("nested map operations require a stable outer map and an inert outer key", receiver.span()));
+    }
+    Ok(Some((borrowed(root, mutable), key)))
+}
+
+fn nested_key(key: &Expr, types: &ExprTypes) -> bool {
+    // No field chains: an apparent field may itself be mapping sugar.
+    if matches!(key, Expr::Field { .. }) { return false; }
+    inert_key(key) && !matches!(ty_at(key, types), Some(Type::Ref { mutable: true, .. }))
+}
+
 fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     let span = e.span();
     let (mut base, mut key) = operands(e);
+    if let Some((root, outer_key)) = nested_operands(&base, types, env, false)? {
+        if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) {
+            return Err(error("nested indexing currently requires an inert key and a scalar Dict value", span));
+        }
+        *e = call("$dict_nested_index".into(), vec![], vec![root, outer_key, key], span);
+        return Ok(());
+    }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
@@ -266,6 +311,14 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
 fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
     let span = Span::merge(target.span(), value.span());
     let (mut base, mut key) = operands(target);
+    if let Some((root, outer_key)) = nested_operands(&base, types, env, true)? {
+        if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) || !nested_key(&value, types) {
+            return Err(error("nested assignment currently requires inert keys and a scalar inert value", span));
+        }
+        // The entire runtime traversal and store occur under one root loan.
+        // No intermediate handle can escape or be freed by SAL code.
+        return Ok(Stmt::Expr(call("$dict_nested_put".into(), vec![], vec![root, outer_key, key, value], span)));
+    }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
