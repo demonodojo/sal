@@ -1,0 +1,6 @@
+# exit: 42
+fn delete(x: Int) -> Int
+    x
+
+fn main() -> Int
+    delete(42)
