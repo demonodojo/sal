@@ -6,6 +6,7 @@ use crate::span::Span;
 /// Internal AST marker: the spelling cannot be written as a SAL identifier.
 /// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
 pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
@@ -1737,6 +1738,23 @@ impl Parser {
             }
             match self.peek().kind {
                 TokenKind::LBracket => {
+                    // Preserve existing explicit generic calls: f[T](...)
+                    // or T.new[K,V](...). Otherwise [] is a subscript.
+                    if !self.brackets_followed_by_call() {
+                        self.bump();
+                        self.enter_group();
+                        let key = self.parse_expr()?;
+                        self.skip_group_newlines();
+                        let close = self.expect(TokenKind::RBracket, "expected ] after mapping index")?.span;
+                        self.leave_group();
+                        let mut span = Span::merge(e.span(), close);
+                        span.end = span.end.max(close.start + 1);
+                        e = Expr::Call {
+                            func: Box::new(Expr::Ident { name: MAPPING_INDEX.into(), span }),
+                            type_args: vec![], args: vec![e, key], span,
+                        };
+                        continue;
+                    }
                     let sp = self.bump().span;
                     self.enter_group();
                     self.skip_group_newlines();
@@ -1834,6 +1852,33 @@ impl Parser {
             }
         }
         Ok(e)
+    }
+
+    /// A balanced bracket list immediately followed by '(' stays generic
+    /// call syntax, including nested type arguments. Across a statement
+    /// newline only a containing expression group may continue.
+    fn brackets_followed_by_call(&self) -> bool {
+        let mut depth = 0usize;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.kind {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let mut next = i + 1;
+                        if self.group > 0 {
+                            while self.tokens.get(next).is_some_and(|t| t.kind == TokenKind::Newline) {
+                                next += 1;
+                            }
+                        }
+                        return self.tokens.get(next).is_some_and(|t| t.kind == TokenKind::LParen);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn trailing_lambda_ahead(&self) -> bool {
@@ -2364,6 +2409,10 @@ impl Parser {
 }
 
 fn is_lvalue(e: &Expr) -> bool {
+    if matches!(e, Expr::Call { func, args, .. }
+        if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+        return true;
+    }
     matches!(
         e,
         Expr::Ident { .. }
@@ -2599,5 +2648,31 @@ mod mapping_literal_parser_tests {
         for src in ["{1: 2}", "{[1] 2}", "{:ok}", "{name:}", "{name: 1 other: 2}"] {
             assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mapping_index_parser_tests {
+    use super::*;
+    fn body(src: &str) -> Block {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        f.body.clone()
+    }
+    #[test]
+    fn subscript_and_subscript_assignment_are_distinct_from_generic_calls() {
+        let b = body("d[key + 1] = 42\n    d[:ok]");
+        assert!(matches!(&b.stmts[0], Stmt::Assign { target: Expr::Call { func, args, .. }, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        let b = body("factory[Dict[String, Int]]()");
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { type_args, args, .. }) if type_args.len() == 1 && args.is_empty()));
+    }
+    #[test]
+    fn chained_indexes_and_method_calls_parse() {
+        let b = body("d[1][2].len()");
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Field { field, .. } if field == "len")));
     }
 }
