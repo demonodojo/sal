@@ -1,0 +1,13 @@
+# exit: 42
+struct Holder
+    data: Dict[Int, Int]
+    tag: Int
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    d.put(1, 10)
+    h = Holder(d, 1)
+    r = h.data.at_mut(1)
+    *r = 42
+    v = h.data.at(1)
+    *v
