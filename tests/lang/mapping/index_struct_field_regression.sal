@@ -1,0 +1,9 @@
+# exit: 42
+struct Record
+    port: Int
+    timeout: Int
+
+fn main() -> Int
+    r = Record(1, 2)
+    r.port = 42
+    r.port
