@@ -91,6 +91,12 @@ fn check_protocol_bodies(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
     let mut synthetic = Vec::new();
     for item in &prog.items {
         let Item::Protocol(protocol) = item else { continue };
+        // A pure required contract has no body to check. In particular a
+        // generic factory with no parameters cannot infer its type arguments
+        // from the synthetic recursive stub used for provided bodies.
+        if !protocol.methods.iter().any(|m| m.body.is_some()) {
+            continue;
+        }
         let pspan = protocol.span;
         let any_p = Type::Named {
             name: "any".into(),
