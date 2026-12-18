@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {:ok: 42, :"not ok": 1}
+    r = d.at(:ok)
+    *r
