@@ -377,23 +377,28 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     let receiver_type = ty_at(receiver, types).ok_or_else(|| error("cannot resolve compound assignment receiver", *span))?;
     let selection = select_operation(env, receiver_type, field, "at_mut", *span)?
         .ok_or_else(|| error("compound assignment requires MutableMapping", *span))?;
-    // Reborrows and nested map entries need the separate place/lifetime
-    // extension. Do not generate a slot pointer for those yet.
-    if !stable(receiver) || matches!(receiver_type, Type::Ref { .. }) {
+    let nested = nested_operands(receiver, types, env, true)?;
+    // Direct reborrows remain gated; nested slots are lent from their
+    // original owned root and never from an intermediate temporary.
+    if nested.is_none() && (!stable(receiver) || matches!(receiver_type, Type::Ref { .. })) {
         return Err(error("compound assignment currently requires an owned local mapping or its owned field", *span));
     }
     let (mut base, mut key) = operands(target);
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     let mut rhs = args[1].clone();
-    visit(&mut base, types, env)?;
-    visit(&mut key, types, env)?;
+    if nested.is_none() {
+        visit(&mut base, types, env)?;
+        visit(&mut key, types, env)?;
+    } else if !selection.builtin() || !nested_key(&key, types) {
+        return Err(error("nested compound updates require a builtin Dict and inert path keys", *span));
+    }
     visit(&mut rhs, types, env)?;
     let mut out = vec![];
     let temp = format!("$map_slot_{}_{}", span.start, span.end);
     // Materialize an effectful scalar key before taking the slot loan.
     // The receiver is a stable place, and the borrow checker checks its
     // subsequent use. Inert owned keys are lent without moving them.
-    if !inert_key(&key) {
+    if nested.is_none() && !inert_key(&key) {
         if key_was_ref || !scalar(&selection.key) {
             return Err(error("bind an owned computed compound assignment key to a local first", key.span()));
         }
@@ -403,7 +408,20 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
             frozen: false, stack: false, span: ks });
         key = Expr::Ident { name: kn, span: Span { start: ks.end, end: ks.end, ..ks } };
     }
-    let (callee, generics, operands) = if selection.builtin() {
+    let (callee, generics, operands) = if let Some(mut path) = nested {
+        // The slot borrow is minted by the call, not by a short-lived
+        // explicit &mut argument. Keep the existing at_mut origin rule.
+        let Expr::Unary { op: UnOp::RefMut, expr, .. } = path.remove(0) else {
+            return Err(error("nested slot requires an owned root", *span));
+        };
+        let root_ty = ty_at(&expr, types).ok_or_else(|| error("cannot resolve nested slot root", *span))?;
+        if matches!(root_ty, Type::Ref { .. }) {
+            return Err(error("nested compound updates currently require an owned root", *span));
+        }
+        path.insert(0, *expr);
+        path.push(key);
+        ("$dict_nested_slot".into(), vec![], path)
+    } else if selection.builtin() {
         ("dict_at_mut".into(), vec![], vec![base, key])
     } else {
         let operands = custom_operands(base, key, key_was_ref, &selection, true, *span)?;
