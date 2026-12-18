@@ -800,6 +800,83 @@ pub fn type_claims_protocol(types: &TypeEnv, type_name: &str, protocol: &str) ->
     false
 }
 
+/// Resolve a nominal protocol claim for a particular receiver type, before
+/// lowering syntax to methods. Unlike type_claims_protocol this preserves
+/// generic arguments. It never accepts a type just because it has methods
+/// with matching names. Builtin claims require separate explicit registration.
+pub(crate) fn nominal_protocol_args(
+    types: &TypeEnv,
+    receiver: &Type,
+    protocol: &str,
+) -> DiagResult<Option<Vec<Type>>> {
+    let mut receiver = receiver;
+    while let Type::Ref { inner, .. } = receiver {
+        receiver = inner;
+    }
+    let Type::Named { name, args, span } = receiver else { return Ok(None) };
+    let (params, claims) = if let Some(s) = types.structs.get(name) {
+        (&s.type_params, &s.protocols)
+    } else if let Some(e) = types.enums.get(name) {
+        (&e.type_params, &e.protocols)
+    } else {
+        return Ok(None);
+    };
+    if params.len() != args.len() {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            format!("cannot resolve protocol `{protocol}` on incompletely applied type `{name}`"), *span)]);
+    }
+    let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
+    let mut found: Option<Vec<Type>> = None;
+    for claim in claims.iter().filter(|c| c.name == protocol) {
+        let instantiated: Vec<Type> = claim.args.iter()
+            .map(|arg| crate::specialize::subst(arg, &sub)).collect();
+        if let Some(previous) = &found {
+            if previous.len() != instantiated.len()
+                || !previous.iter().zip(&instantiated).all(|(a, b)| types_equal_modulo_span(a, b)) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType,
+                    format!("conflicting claims of `{protocol}` on `{name}`"), claim.span)]);
+            }
+        } else {
+            found = Some(instantiated);
+        }
+    }
+    Ok(found)
+}
+
+/// A MutableMapping claim must agree with the Mapping claim on both key and
+/// value. This check is intentionally independent of concrete type names.
+pub(crate) fn nominal_mapping_args(
+    types: &TypeEnv,
+    receiver: &Type,
+    mutable: bool,
+) -> DiagResult<Option<(Type, Type)>> {
+    let shared = nominal_protocol_args(types, receiver, "Mapping")?;
+    let write = if mutable {
+        nominal_protocol_args(types, receiver, "MutableMapping")?
+    } else {
+        None
+    };
+    let Some(shared) = shared else {
+        if write.is_some() {
+            return Err(vec![Diagnostic::new(ErrorCode::EType,
+                "MutableMapping requires a matching Mapping claim", receiver.span())]);
+        }
+        return Ok(None);
+    };
+    if shared.len() != 2 {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "Mapping requires key and value type arguments", receiver.span())]);
+    }
+    if mutable {
+        let Some(write) = write else { return Ok(None) };
+        if write.len() != 2 || !shared.iter().zip(&write).all(|(a, b)| types_equal_modulo_span(a, b)) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType,
+                "MutableMapping key/value arguments must match Mapping", receiver.span())]);
+        }
+    }
+    Ok(Some((shared[0].clone(), shared[1].clone())))
+}
+
 pub fn protocol_def<'a>(types: &'a TypeEnv, name: &str) -> Option<&'a ProtocolDef> {
     types.protocols.get(name)
 }
@@ -912,5 +989,37 @@ mod generic_builder_claim_tests {
         assert!(validate(src).is_ok());
         assert!(validate(&src.replace("-> Store[A, B]", "-> Store[B, A]")).is_err());
         assert!(validate(&src.replace("static Store.build_empty() -> Store[A, B] ! alloc", "static Store.build_empty() -> Store[A, B]")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod nominal_mapping_resolution_tests {
+    use super::*;
+
+    fn env(src: &str) -> TypeEnv {
+        let program = crate::parser::parse(src).unwrap();
+        crate::infer::type_env_of_program(&program)
+    }
+
+    fn named(name: &str, args: Vec<Type>) -> Type {
+        Type::Named { name: name.into(), args, span: Span::default() }
+    }
+
+    #[test]
+    fn resolves_receiver_parameters_not_protocol_parameter_names() {
+        let types = env("struct Store[A, B] impl Mapping[B, A], MutableMapping[B, A]\n    key: B\n    value: A\n");
+        let store = named("Store", vec![named("Int", vec![]), named("String", vec![])]);
+        let (key, value) = nominal_mapping_args(&types, &store, true).unwrap().unwrap();
+        assert!(types_equal_modulo_span(&key, &named("String", vec![])));
+        assert!(types_equal_modulo_span(&value, &named("Int", vec![])));
+    }
+
+    #[test]
+    fn rejects_inconsistent_mutable_claim_and_requires_nominal_conformance() {
+        let types = env("struct Store[A, B] impl Mapping[A, B], MutableMapping[B, A]\n    key: A\n    value: B\nstruct Lookalike\n    value: Int\n");
+        let store = named("Store", vec![named("Int", vec![]), named("String", vec![])]);
+        assert!(nominal_mapping_args(&types, &store, true).is_err());
+        assert!(nominal_mapping_args(&types, &store, false).unwrap().is_some());
+        assert!(nominal_mapping_args(&types, &named("Lookalike", vec![]), false).unwrap().is_none());
     }
 }
