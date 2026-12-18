@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn remove(d: &Dict[String, Dict[String, Int]]) -> Bool ! panic
+    delete d.server.port
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 42}}
+    remove(&d)
+    0
