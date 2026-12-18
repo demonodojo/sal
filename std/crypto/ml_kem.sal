@@ -119,7 +119,10 @@ method MlKem.keygen(&self, d: &Bytes, z: &Bytes) -> MlKemKeyPair ! alloc
 method MlKem.keygen_random(&self) -> MlKemKeyPair ! io, alloc
     d = rand_bytes(32)
     z = rand_bytes(32)
-    self.keygen(&d, &z)
+    if d.len() != 32 || z.len() != 32
+        MlKemKeyPair(Bytes.new(0), Bytes.new(0))
+    else
+        self.keygen(&d, &z)
 
 method MlKem.encapsulate(&self, ek: &Bytes, m: &Bytes) -> MlKemEncapsulation ! alloc
     if ek.len() != self.encapsulation_key_bytes() || m.len() != 32
@@ -141,7 +144,10 @@ method MlKem.encapsulate(&self, ek: &Bytes, m: &Bytes) -> MlKemEncapsulation ! a
 
 method MlKem.encapsulate_random(&self, ek: &Bytes) -> MlKemEncapsulation ! io, alloc
     m = rand_bytes(32)
-    self.encapsulate(ek, &m)
+    if m.len() != 32
+        kem_invalid_result()
+    else
+        self.encapsulate(ek, &m)
 
 method MlKem.decapsulate(&self, dk: &Bytes, c: &Bytes) -> Bytes ! alloc
     if dk.len() != self.decapsulation_key_bytes() || c.len() != self.ciphertext_bytes()
