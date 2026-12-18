@@ -794,6 +794,9 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_len(ptr)\n");
     s.push_str("declare i64 @sal_dict_remove(ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_clear_entries(ptr)\n");
+    s.push_str("declare i64 @sal_dict_borrow_raw(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_borrow_slot(ptr, ptr)\n");
     s.push_str("declare ptr @sal_dict_keys(ptr)\n");
     s.push_str("declare ptr @sal_dict_values(ptr)\n");
     s.push_str("declare ptr @sal_list_set(ptr, i64, i64)\n");
@@ -4812,6 +4815,22 @@ fn emit_runtime_or_user_call(
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @sal_dict_len(ptr {a})\n"));
+            }
+        }
+        "sal_dict_clear_entries" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_dict_clear_entries(ptr {a})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_dict_borrow_raw" | "sal_dict_borrow_slot" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a}, ptr {k})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @{func}(ptr {a}, ptr {k})\n"));
             }
         }
         "sal_dict_remove" => {
