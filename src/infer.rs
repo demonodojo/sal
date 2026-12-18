@@ -31,7 +31,7 @@ pub struct TypeEnv {
     pub generic_ret: HashMap<String, usize>,
     pub target: crate::target::Target,
     /// Only the contextual mapping lowering pass may infer raw access sugar.
-    pub(crate) mapping_syntax: bool,
+    pub mapping_syntax: bool,
     /// `p.m(args)` calls resolved while inferring: call span → `T__m`.
     /// `crate::methods::resolve_method_calls` rewrites them to direct calls.
     pub method_calls: std::cell::RefCell<crate::methods::Resolved>,
@@ -3354,7 +3354,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -5209,7 +5209,7 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        if !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
+        if matches!(&kt, Type::Ref { mutable: true, .. }) || !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
             return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping key type mismatch", key.span())]);
         }
     }
