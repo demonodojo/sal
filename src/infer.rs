@@ -707,7 +707,7 @@ fn check_block(
                 t.span(),
             )]);
         }
-        let ty = check_expr(t, env, &ctx, types, entries)?;
+        let ty = check_expr_expected(t, Some(expected), env, &ctx, types, entries)?;
         if let Err(d) = types_compatible_or_any_coerce_owned(&ty, expected, t.span(), ctx, types) {
             return Err(vec![d]);
         }
@@ -737,7 +737,7 @@ fn check_stmt(
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => Ok(false),
         Stmt::Let { name, ty, init, .. } => {
-            let ity = check_expr(init, env, ctx, types, entries)?;
+            let ity = check_expr_expected(init, ty.as_ref(), env, ctx, types, entries)?;
             if let Some(decl) = ty {
                 if contains_fn_type(decl) {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, "function types are only allowed as parameter types", decl.span())]);
@@ -755,7 +755,11 @@ fn check_stmt(
             Ok(false)
         }
         Stmt::Assign { target, value, .. } => {
-            let vty = check_expr(value, env, ctx, types, entries)?;
+            let expected = match target {
+                Expr::Ident { name, .. } => env.get(name),
+                _ => None,
+            };
+            let vty = check_expr_expected(value, expected, env, ctx, types, entries)?;
             if let Expr::Ident { name, span, .. } = target {
                 if !env.contains_key(name) && types.consts.contains_key(name) {
                     return Err(vec![Diagnostic::new(
@@ -839,7 +843,7 @@ fn check_stmt(
             }
             match value {
                 Some(v) => {
-                    let vty = check_expr(v, env, ctx, types, entries)?;
+                    let vty = check_expr_expected(v, Some(ctx.fn_ret), env, ctx, types, entries)?;
                     let coerced = !types_compatible(&vty, ctx.fn_ret)
                         && match types_compatible_or_any_coerce_owned(&vty, ctx.fn_ret, v.span(), ctx, types) {
                             Ok(()) => true,
@@ -894,6 +898,27 @@ fn contains_fn_type(ty: &Type) -> bool {
         Type::Ref { inner, .. } => contains_fn_type(inner),
         Type::Tensor { .. } => false,
     }
+}
+
+/// Context is consumed only by mapping literals; other expressions retain
+/// their ordinary inference rules. Record the original literal span, so the
+/// later lowering pass can choose the same builder without re-evaluating keys.
+fn check_expr_expected(
+    e: &Expr,
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if let Expr::Call { func, args, span, .. } = e {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) {
+            let ty = infer_mapping_literal(args, expected, env, ctx, types, entries, *span)?;
+            entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
+            return Ok(ty);
+        }
+    }
+    check_expr(e, env, ctx, types, entries)
 }
 
 fn check_expr(
@@ -2382,6 +2407,7 @@ fn infer_call(
         }
     }
     match name {
+        crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
         "relu" | "silu" | "rope" => infer_unary_tensor(args, env, ctx, types, entries, span),
         "softmax" => infer_softmax(args, env, ctx, types, entries, span),
         "reduce" => infer_reduce(args, env, ctx, types, entries, span),
@@ -4959,6 +4985,69 @@ fn infer_dict_extra(
             Ok(named("Bool"))
         }
     }
+}
+
+/// A literal uses its owned contextual builder if one is supplied;
+/// otherwise the first complete key/value pair determines Dict[K,V].
+fn infer_mapping_literal(
+    args: &[Expr],
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if args.len() % 2 != 0 {
+        return Err(err("invalid mapping literal entry list", span));
+    }
+    // Erased generic parameters cannot choose a concrete builder yet.
+    fn known(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name != "Unknown" && args.iter().all(known),
+            Type::Ref { inner, .. } => known(inner),
+            _ => true,
+        }
+    }
+    let mut kv = if let Some(target) = expected {
+        if !matches!(target, Type::Named { .. }) || !known(target) {
+            return Err(err("mapping literal requires an owned concrete target type", span));
+        }
+        let pair = match target {
+            Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 =>
+                Some((args[0].clone(), args[1].clone())),
+            _ => crate::protocols::nominal_mapping_builder_args(types, target)?,
+        };
+        Some(pair.ok_or_else(|| err("mapping literal target must implement MappingBuilder and Mapping", span))?)
+    } else {
+        None
+    };
+    for pair in args.chunks_exact(2) {
+        let kt = check_expr(&pair[0], env, ctx, types, entries)?;
+        let vt = check_expr_expected(&pair[1], kv.as_ref().map(|(_, v)| v), env, ctx, types, entries)?;
+        let key = peel_one_ref(&kt).clone();
+        if !known(&key) || !known(&vt) || matches!(vt, Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. }) {
+            return Err(err("mapping literal requires concrete owned values", pair[1].span()));
+        }
+        if let Some((k, v)) = &kv {
+            if !types_compatible(&key, k) {
+                return Err(err("mapping literal key type mismatch", pair[0].span()));
+            }
+            if !types_compatible(&vt, v) {
+                return Err(err("mapping literal value type mismatch", pair[1].span()));
+            }
+        } else {
+            kv = Some((key, vt));
+        }
+    }
+    let (key, value) = kv.ok_or_else(|| err("empty mapping literal requires a contextual type", span))?;
+    let builtin = expected.is_none() || matches!(expected, Some(Type::Named { name, .. }) if name == "Dict");
+    if builtin && (!is_dict_key_type(&key) || matches!(value, Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. })) {
+        return Err(err("Dict literal requires Int, String or Symbol keys and owned supported values", span));
+    }
+    Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
 }
 
 fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
