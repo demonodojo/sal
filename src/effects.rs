@@ -285,7 +285,8 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                         used.alloc = true;
                     }
                     "syscall" => used.io = true,
-                    "panic" | "dict_at" | "dict_at_mut" | "dict_index" => used.panic = true,
+                    "panic" | "dict_at" | "dict_at_mut" | "dict_index" | "$dict_nested_index" => used.panic = true,
+                    "$dict_nested_put" => { used.panic = true; used.alloc = true; }
                     _ => {}
                 }
             }
