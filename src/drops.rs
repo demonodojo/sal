@@ -1237,6 +1237,7 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "dict_has"
             | "dict_len"
             | "dict_remove"
+            | "dict_clear"
             | "dict_keys"
             | "dict_values"
             | "enum_owns"
