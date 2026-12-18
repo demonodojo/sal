@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {load: 1.5}}
+    d.server.load *= 2.0
+    if d.server.load == 3.0
+        return 42
+    1
