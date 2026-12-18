@@ -797,6 +797,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_remove(ptr, ptr)\n");
     s.push_str("declare void @sal_dict_clear_entries(ptr)\n");
     s.push_str("declare i64 @sal_dict_borrow_raw(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_nested_index(ptr, ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_nested_put(ptr, ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_borrow_slot(ptr, ptr)\n");
     s.push_str("declare ptr @sal_dict_keys(ptr)\n");
     s.push_str("declare ptr @sal_dict_values(ptr)\n");
@@ -4823,6 +4825,20 @@ fn emit_runtime_or_user_call(
             s.push_str(&format!("  call void @sal_dict_clear_entries(ptr {a})\n"));
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_dict_nested_index" | "sal_dict_nested_put" => {
+            let outer = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let k1 = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let k2 = args.get(2).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            if func == "sal_dict_nested_put" {
+                let v = args.get(3).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
+                s.push_str(&format!("  call void @sal_dict_nested_put(ptr {outer}, ptr {k1}, ptr {k2}, i64 {v})\n"));
+                if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
+            } else if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @sal_dict_nested_index(ptr {outer}, ptr {k1}, ptr {k2})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @sal_dict_nested_index(ptr {outer}, ptr {k1}, ptr {k2})\n"));
             }
         }
         "sal_dict_borrow_raw" | "sal_dict_borrow_slot" => {
