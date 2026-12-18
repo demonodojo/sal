@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn main() -> Int ! alloc
+    d = {[1]: 42}
+    if "1" in d
+        return 1
+    0
