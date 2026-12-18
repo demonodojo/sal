@@ -1,0 +1,53 @@
+name: Recover native Soso package v0.9.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recover-soso-0.9.0.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the already released tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'v0.9.0^{commit}')" = 13242fba043c00b56e3251d2fec7c61ab85bc1c1
+          gh release view v0.9.0 --repo "$GITHUB_REPOSITORY" --json assets |
+            jq -e '.assets | any(.name == "sal-0.9.0-linux-x86_64")' >/dev/null
+          if test -e paquetes/sal/0.9.0; then
+            test -s paquetes/sal/0.9.0/paquete.txt
+            test -s paquetes/sal/0.9.0/paquete.pack
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  native:
+    needs: verify
+    if: needs.verify.outputs.needed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-soso-native.yml
+    with:
+      version: '0.9.0'
+      source_sha: 13242fba043c00b56e3251d2fec7c61ab85bc1c1
