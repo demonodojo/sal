@@ -689,7 +689,7 @@ impl Cx<'_> {
                     };
                     if let Some(p) = place {
                         if self.root_binding(&p).is_some() {
-                            out.new.push((p, fname == Some("dict_at_mut"), receiver.span()));
+                            out.new.push((p, fname == Some("dict_at_mut"), e.span()));
                         }
                     }
                     return out;
@@ -1130,6 +1130,17 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
+                // First cut: a slot loan may only originate at an owned
+                // named map. Do not accept temporary maps, fields, or
+                // reborrows until alias tracking for them is audited.
+                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) {
+                    let valid = matches!(args.first(), Some(Expr::Ident { name, .. })
+                        if self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
+                    if !valid {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "dictionary slot lookup currently requires a named owned receiver", *span));
+                    }
+                }
                 // A temporary `&` passed as an argument lives until the call returns.
                 let call_end = span.end;
                 if fname.is_none() {
