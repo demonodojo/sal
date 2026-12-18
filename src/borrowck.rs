@@ -624,6 +624,9 @@ impl Cx<'_> {
                 None => ParamKind::Unknown,
             };
         }
+        if i < 2 && n == "dict_contains_key" {
+            return ParamKind::Shared;
+        }
         if i == 0 && crate::ownership::mutates_container(n) {
             return ParamKind::Mut;
         }
