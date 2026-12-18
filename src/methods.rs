@@ -165,8 +165,8 @@ pub fn has_methods(prog: &Program) -> bool {
 }
 
 /// `method T.m` → `fn T__m(self: T, …)`; `static T.m` → `fn T__m(…)`;
-/// `init T` → `fn T__new(…) -> T`. Generic struct instance methods inherit
-/// the receiver's type parameters; statics and init still require a non-generic receiver.
+/// `init T` → `fn T__new(…) -> T`. Generic struct instance and static methods
+/// inherit the receiver's type parameters; init still requires a non-generic receiver.
 pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
     let mut types: HashSet<String> = HashSet::new();
     let mut generic_structs: HashMap<String, Vec<String>> = HashMap::new();
@@ -197,10 +197,10 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         let Item::Fn(f) = item else { continue };
         let Some(recv) = f.receiver.take() else { continue };
         let generic_params = generic_structs.get(&recv);
-        if !types.contains(&recv) && !(generic_params.is_some() && f.method_kind == MethodKind::Method) {
+        if !types.contains(&recv) && !(generic_params.is_some() && matches!(f.method_kind, MethodKind::Method | MethodKind::Static)) {
             return err(
                 format!(
-                    "method receiver `{recv}` must be a local struct (generic only for instance methods), non-generic enum or frame"
+                    "method receiver `{recv}` must be a local struct (generic for instance/static methods), non-generic enum or frame"
                 ),
                 f.span,
             );
@@ -215,8 +215,7 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         if fn_names.contains(&mangled) || !seen.insert(mangled.clone()) {
             return err(format!("method `{recv}.{}` is already defined", f.name), f.span);
         }
-        if f.method_kind == MethodKind::Method {
-            let receiver_args = if let Some(params) = generic_params {
+        let receiver_args = if let Some(params) = generic_params {
                 if params.iter().any(|p| f.type_params.contains(p)) {
                     return err(format!("method type parameter shadows a receiver parameter of `{recv}`"), f.span);
                 }
@@ -228,7 +227,8 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
                 }).collect()
             } else {
                 vec![]
-            };
+        };
+        if f.method_kind == MethodKind::Method {
             let named = Type::Named { name: recv, args: receiver_args, span: f.span };
             let ty = match f.self_ref {
                 1 => Type::Ref {
@@ -431,8 +431,15 @@ mod generic_receiver_tests {
     }
 
     #[test]
-    fn generic_static_is_not_accidentally_enabled() {
+    fn generic_static_inherits_parameters_without_receiver() {
         let mut p = crate::parser::parse("struct Store[V]\n    value: V\nstatic Store.zero() -> Int\n    0\n").unwrap();
-        assert!(desugar_method_defs(&mut p).is_err());
+        desugar_method_defs(&mut p).unwrap();
+        let method = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Store__zero" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert_eq!(method.type_params, vec!["V".to_string()]);
+        assert!(method.params.is_empty());
+        assert_eq!(method.method_kind, MethodKind::Static);
     }
 }
