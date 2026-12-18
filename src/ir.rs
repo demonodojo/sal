@@ -1296,7 +1296,7 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_at_mut") => {
+        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
                 if crate::scalarize::is_cell_type(inner, &strings.structs))
         }
@@ -4306,7 +4306,7 @@ fn matmul_runtime_name(tensors: &HashMap<String, TensorInfo>, lhs: &str) -> Stri
 }
 
 fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
-    if matches!(fname, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove") {
+    if matches!(fname, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
         return format!("sal_{}", &fname[1..]);
     }
     if matches!(fname, "dict_at" | "dict_index") {
@@ -4500,6 +4500,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "$dict_nested_put"
             | "$dict_nested_has"
             | "$dict_nested_remove"
+            | "$dict_nested_slot"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
