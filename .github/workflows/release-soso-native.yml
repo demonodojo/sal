@@ -1,0 +1,185 @@
+name: native Soso package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Actualizar juntos tras validar la receta del port. No usar main flotante.
+  SOSO_REV: 6cda5733607e30a1922b993f22741b21d85aef4a
+  RUST_REV: 32d94cc9be3f6e6c3fa1deaea9e0ab93c4980dba
+  SAL_LLVM_CONFIG: /usr/lib/llvm-19/bin/llvm-config
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sal
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: demonodojo/soso
+          ref: 6cda5733607e30a1922b993f22741b21d85aef4a
+          path: soso
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm-19 llvm-19-dev libclang-19-dev \
+            gcc g++ make cmake pkg-config libzstd-dev zlib1g-dev libedit-dev \
+            libxml2-dev libssl-dev rsync python3 qemu-system-x86 ovmf gdisk zstd
+          echo "SOSO_RUST_VENDOR=$HOME/.cache/soso-rust-vendor" >> "$GITHUB_ENV"
+      - name: Install Soso Rust host tools
+        working-directory: soso
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-none x86_64-unknown-uefi
+          rustup toolchain install stable --profile minimal
+          cargo +stable install wild-linker --locked
+          cargo fetch --locked
+          (cd user && cargo fetch --locked)
+      - name: Restore native Rust sysroot
+        id: sysroot
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/soso-rust-vendor
+          key: soso-sysroot-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOSO_REV }}-${{ env.RUST_REV }}
+      - name: Bootstrap native Rust sysroot
+        if: steps.sysroot.outputs.cache-hit != 'true'
+        working-directory: soso
+        run: |
+          set -euo pipefail
+          mkdir -p "$SOSO_RUST_VENDOR"
+          git -C "$SOSO_RUST_VENDOR" init
+          git -C "$SOSO_RUST_VENDOR" remote add origin https://github.com/rust-lang/rust
+          git -C "$SOSO_RUST_VENDOR" fetch --depth=1 origin "$RUST_REV"
+          git -C "$SOSO_RUST_VENDOR" checkout --detach FETCH_HEAD
+          cargo xtask rust-build-std
+      - name: Validate toolchain provenance
+        working-directory: soso
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOSO_REV" ]]
+          [[ "$(git -C "$SOSO_RUST_VENDOR" rev-parse HEAD)" == "$RUST_REV" ]]
+          "$SAL_LLVM_CONFIG" --version | grep -E '^19\.'
+      - name: Build immutable native package
+        working-directory: soso
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(git -C ../sal rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          cargo xtask sal-paquete --fuente "$GITHUB_WORKSPACE/sal" --out "$RUNNER_TEMP/sal-catalog"
+          test -s "$RUNNER_TEMP/sal-catalog/sal/$VERSION/paquete.pack"
+          test -s "$RUNNER_TEMP/sal-catalog/sal/$VERSION/paquete.txt"
+      - name: Test packaged compiler in QEMU (offline)
+        working-directory: soso
+        env:
+          VERSION: ${{ inputs.version }}
+          SOSO_SAL_SOURCE: ${{ github.workspace }}/sal
+          SOSO_FIRMWARE: uefi
+        run: |
+          set -euo pipefail
+          # Compilar utilidades de prueba con el mismo código; NO reconstruir el
+          # compilador nativo. QEMU usa exactamente los binarios y SDK del pack.
+          cargo xtask sal-build --cross-only
+          area="target/sal-paquete/$VERSION"
+          mkdir -p target/sal/native
+          cp "$area/native/sal" "$area/native/sal-llc" target/sal/native/
+          for file in runtime.o kernels.o libsal-soso.a link.ld sal_runtime.h manifest.txt; do
+            cp "$area/sdk/$file" "target/sal/sdk/$file"
+          done
+          cargo xtask build
+          (cd user && cargo build --release && cargo build --release -p sal-runtime --example sonda)
+          mkdir -p rootfs/bin
+          for name in init sosh echo cat rm mkdir cp wild-soso halt; do
+            cp "user/target/x86_64-soso-user/release/$name" "rootfs/bin/$name"
+          done
+          cargo build --release -p mkfs-soso
+          python3 tests/sal/probar.py
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soso-native-logs-${{ inputs.version }}
+          path: |
+            soso/target/self-improvement/tasks/T39/build-std.txt
+            soso/target/sal/test/serial.log
+          if-no-files-found: ignore
+      - name: Upload verified package
+        uses: actions/upload-artifact@v4
+        with:
+          name: soso-native-${{ inputs.version }}
+          path: ${{ runner.temp }}/sal-catalog/sal/${{ inputs.version }}/
+          if-no-files-found: error
+
+  publish:
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: catalog
+          ref: main
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: demonodojo/soso
+          ref: 6cda5733607e30a1922b993f22741b21d85aef4a
+          path: soso
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: soso-native-${{ inputs.version }}
+          path: ${{ runner.temp }}/verified-sal
+      - name: Install catalog toolchain
+        working-directory: soso
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Publish versioned catalog without replacing existing packages
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git -C catalog fetch origin main --tags
+          git -C catalog reset --hard origin/main
+          [[ "$(git -C catalog rev-parse "v$VERSION^{commit}")" == "$SOURCE_SHA" ]]
+          dest="$GITHUB_WORKSPACE/catalog/paquetes/sal/$VERSION"
+          incoming="$RUNNER_TEMP/verified-sal"
+          if [[ -e "$dest" ]]; then
+            cmp "$incoming/paquete.txt" "$dest/paquete.txt"
+            cmp "$incoming/paquete.pack" "$dest/paquete.pack"
+            echo "Paquete ya publicado, idéntico."
+            exit 0
+          fi
+          mkdir -p "$dest"
+          cp "$incoming/paquete.txt" "$incoming/paquete.pack" "$dest/"
+          (cd soso && cargo xtask pkg-indice "$GITHUB_WORKSPACE/catalog/paquetes")
+          cd catalog
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "paquetes/sal/$VERSION" paquetes/indice.txt
+          git commit -m "Paquete soso v$VERSION [skip ci]"
+          # No force: si main cambia durante la generación del índice, fallar.
+          git push origin HEAD:main
