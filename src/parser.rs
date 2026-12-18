@@ -3,6 +3,10 @@ use crate::diag::{Diagnostic, ErrorCode};
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
+/// Internal AST marker: the spelling cannot be written as a SAL identifier.
+/// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
+pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
@@ -1854,6 +1858,7 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind.clone() {
+            TokenKind::LBrace => self.parse_mapping_literal(),
             TokenKind::Int(n) => {
                 let sp = self.bump().span;
                 Ok(Expr::Int { value: n, span: sp })
@@ -1957,6 +1962,65 @@ impl Parser {
                 self.peek().span,
             )),
         }
+    }
+
+    /// JavaScript-style literal keys, native symbols, and bracketed computed
+    /// keys. The parser does not choose an implementation or evaluate a key.
+    fn parse_mapping_literal(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span;
+        self.enter_group();
+        self.skip_group_newlines();
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RBrace) {
+            let (key, shorthand) = match self.peek().kind.clone() {
+                TokenKind::Ident(name) => {
+                    let sp = self.bump().span;
+                    self.skip_group_newlines();
+                    let key = Expr::String { value: name.clone(), parts: Vec::new(), span: sp };
+                    (key, Some(Expr::Ident { name, span: sp }))
+                }
+                TokenKind::String(_) | TokenKind::Symbol(_) => (self.parse_primary()?, None),
+                TokenKind::LBracket => {
+                    self.bump();
+                    self.enter_group();
+                    let key = self.parse_expr()?;
+                    self.skip_group_newlines();
+                    self.expect(TokenKind::RBracket, "expected ] after computed mapping key")?;
+                    self.leave_group();
+                    (key, None)
+                }
+                _ => return Err(Diagnostic::new(ErrorCode::EParse,
+                    "expected identifier, String, Symbol or [expression] mapping key", self.peek().span)),
+            };
+            self.skip_group_newlines();
+            let value = if self.at(TokenKind::Colon) {
+                self.bump();
+                self.parse_expr()?
+            } else if let Some(value) = shorthand {
+                if !self.at(TokenKind::Comma) && !self.at(TokenKind::RBrace) {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "expected : or a shorthand mapping entry", self.peek().span));
+                }
+                value
+            } else {
+                return Err(Diagnostic::new(ErrorCode::EParse,
+                    "expected : after mapping key", self.peek().span));
+            };
+            args.push(key);
+            args.push(value);
+            self.skip_group_newlines();
+            if !self.at(TokenKind::Comma) { break; }
+            self.bump();
+            self.skip_group_newlines();
+        }
+        let close = self.expect(TokenKind::RBrace, "expected } after mapping entries")?.span;
+        self.leave_group();
+        let mut span = Span::merge(start, close);
+        span.end = span.end.max(close.start + 1);
+        Ok(Expr::Call {
+            func: Box::new(Expr::Ident { name: MAPPING_LITERAL.into(), span: start }),
+            args, type_args: Vec::new(), span,
+        })
     }
 
     fn parse_tensor_lit(&mut self, span: Span) -> Result<Expr, Diagnostic> {
@@ -2492,5 +2556,44 @@ mod mapping_contract_parser_tests {
         assert!(token_eq(&TokenKind::RBrace, &TokenKind::RBrace));
         assert!(!token_eq(&TokenKind::LBrace, &TokenKind::LBracket));
         assert!(!token_eq(&TokenKind::RBrace, &TokenKind::RBracket));
+    }
+}
+
+#[cfg(test)]
+mod mapping_literal_parser_tests {
+    use super::*;
+
+    fn literal(src: &str) -> Expr {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        *f.body.tail.clone().unwrap()
+    }
+
+    #[test]
+    fn native_literal_keys_and_computed_keys() {
+        let e = literal(r#"{port: 80, "timeout": 30, :ok: 200, [1]: "one", [key]: value, workers}"#);
+        let Expr::Call { func, args, .. } = e else { panic!("expected literal") };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL));
+        assert_eq!(args.len(), 12);
+        assert!(matches!(&args[0], Expr::String { value, .. } if value == "port"));
+        assert!(matches!(&args[4], Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")));
+        assert!(matches!(&args[6], Expr::Int { value: 1, .. }));
+        assert!(matches!(&args[8], Expr::Ident { name, .. } if name == "key"));
+        assert!(matches!(&args[10], Expr::String { value, .. } if value == "workers"));
+        assert!(matches!(&args[11], Expr::Ident { name, .. } if name == "workers"));
+    }
+
+    #[test]
+    fn empty_nested_and_multiline_literals() {
+        assert!(matches!(literal("{}"), Expr::Call { args, .. } if args.is_empty()));
+        assert!(matches!(literal("{\n        nested: {state: :ok},\n        other: {},\n    }"),
+            Expr::Call { args, .. } if args.len() == 4));
+    }
+
+    #[test]
+    fn bare_numeric_and_missing_separator_are_rejected() {
+        for src in ["{1: 2}", "{[1] 2}", "{:ok}", "{name:}", "{name: 1 other: 2}"] {
+            assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
+        }
     }
 }
