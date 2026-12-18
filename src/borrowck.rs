@@ -624,6 +624,13 @@ impl Cx<'_> {
                 None => ParamKind::Unknown,
             };
         }
+        if matches!(n, "$dict_nested_index" | "$dict_nested_put") {
+            return match i {
+                0 if n == "$dict_nested_put" => ParamKind::Mut,
+                0..=2 => ParamKind::Shared,
+                _ => ParamKind::Value,
+            };
+        }
         if i < 2 && n == "dict_contains_key" {
             return ParamKind::Shared;
         }
