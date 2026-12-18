@@ -2446,7 +2446,7 @@ fn infer_call(
                 if args.len() != 2 { return Err(err("invalid membership operands")); }
                 (&args[1], Some(&args[0]), None)
             };
-            let bt = check_expr(base, env, ctx, types, entries)?;
+            let bt = if deletion { check_mapping_mut_receiver(base, env, ctx, types, entries)? } else { check_expr(base, env, ctx, types, entries)? };
             let selection = crate::mapping_access::select_operation(types, &bt, field,
                 if deletion { "remove" } else { "has" }, span)?
                 .ok_or_else(|| err("operator requires a mapping protocol"))?;
@@ -2931,7 +2931,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
-        "$dict_nested_index" | "$dict_nested_put" => infer_nested_dict(name, args, env, ctx, types, entries, span),
+        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
@@ -3410,7 +3410,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -5262,7 +5262,7 @@ fn check_mapping_mut_receiver(
     types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>,
 ) -> DiagResult<Type> {
     if let Some((root, key, field)) = crate::mapping_access::parts(e) {
-        let rt = check_expr(root, env, ctx, types, entries)?;
+        let rt = check_mapping_mut_receiver(root, env, ctx, types, entries)?;
         if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
             let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
                 .expect("checked nested receiver");
@@ -5281,31 +5281,43 @@ fn infer_nested_dict(
 ) -> DiagResult<Type> {
     let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
     let write = name == "$dict_nested_put";
-    if args.len() != if write { 4 } else { 3 } {
-        return Err(err("invalid internal nested dictionary operation"));
+    let remove = name == "$dict_nested_remove";
+    let predicate = remove || name == "$dict_nested_has";
+    let key_end = args.len().saturating_sub(usize::from(write));
+    if key_end < 3 {
+        return Err(err("nested dictionary operation requires at least two keys"));
     }
     let root = check_expr(&args[0], env, ctx, types, entries)?;
-    if !matches!(&root, Type::Ref { mutable, .. } if !write || *mutable) {
+    if !matches!(&root, Type::Ref { mutable, .. } if !(write || remove) || *mutable) {
         return Err(err("nested dictionary operation requires a root loan"));
     }
-    let (outer_key, inner) = dict_kv(&root).ok_or_else(|| err("nested operation expects Dict"))?;
-    let (inner_key, value) = dict_kv(&inner).ok_or_else(|| err("outer value must be Dict"))?;
-    for (arg, want) in args[1..3].iter().zip([outer_key, inner_key]) {
+    // Require a fully applied owned Dict at every step. The ordinary
+    // dict_kv fallback for legacy untyped Dict is not safe for raw traversal.
+    let mut current = peel_refs(&root).clone();
+    for arg in &args[1..key_end] {
+        let Type::Named { name, args: kv, .. } = &current else {
+            return Err(err("nested dictionary path must traverse owned Dict values"));
+        };
+        if name != "Dict" || kv.len() != 2 || !is_dict_key_type(&kv[0]) {
+            return Err(err("nested dictionary path requires a fully typed Dict"));
+        }
         let actual = check_expr(arg, env, ctx, types, entries)?;
-        if matches!(&actual, Type::Ref { mutable: true, .. }) || !dict_key_ok(&actual, &want) {
+        if matches!(&actual, Type::Ref { mutable: true, .. }) || !dict_key_ok(&actual, &kv[0]) {
             return Err(err("nested dictionary key type mismatch"));
         }
+        current = kv[1].clone();
     }
-    if !crate::mapping_access::scalar(&value) {
+    if predicate { return Ok(named0("Bool", span)); }
+    if !crate::mapping_access::scalar(&current) {
         return Err(err("nested dictionary operation requires a scalar value"));
     }
     if write {
-        let rhs = check_expr(&args[3], env, ctx, types, entries)?;
-        if !crate::protocols::types_equal_modulo_span(&rhs, &value) {
+        let rhs = check_expr(&args[key_end], env, ctx, types, entries)?;
+        if !crate::protocols::types_equal_modulo_span(&rhs, &current) {
             return Err(err("nested dictionary assignment value type mismatch"));
         }
         Ok(unit_type(span))
-    } else { Ok(value) }
+    } else { Ok(current) }
 }
 
 fn check_mapping_key(
