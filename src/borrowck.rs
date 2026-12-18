@@ -1141,7 +1141,8 @@ impl Cx<'_> {
                 // reborrows until alias tracking for them is audited.
                 if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) {
                     let valid = matches!(args.first(), Some(Expr::Ident { name, .. })
-                        if self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
+                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                            && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
                     if !valid {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
                             "dictionary slot lookup currently requires a named owned receiver", *span));
