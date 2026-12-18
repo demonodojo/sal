@@ -4346,7 +4346,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if matches!(
         fname,
         "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
-            | "dict_put" | "dict_get" | "dict_has" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
+            | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
         return format!("sal_{fname}");
@@ -4487,6 +4487,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_put"
             | "dict_get"
             | "dict_has"
+            | "dict_contains_key"
             | "dict_len"
             | "dict_remove"
             | "dict_clear"
