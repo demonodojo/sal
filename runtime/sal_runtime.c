@@ -4158,6 +4158,20 @@ int64_t sal_dict_borrow_raw(void *dp, const char *key) {
     return d->slots[at].val;
 }
 
+/* Compiler-internal operations: type checking proves the outer entry is
+ * an owned Dict, and the caller holds its root loan throughout traversal.
+ * No interior handle is returned. The scalar store uses ordinary put,
+ * preserving the inner dictionary's allocator and replacement semantics. */
+int64_t sal_dict_nested_index(void *outer, const char *outer_key, const char *inner_key) {
+    void *inner = (void *)(uintptr_t)sal_dict_borrow_raw(outer, outer_key);
+    return sal_dict_borrow_raw(inner, inner_key);
+}
+
+void sal_dict_nested_put(void *outer, const char *outer_key, const char *inner_key, int64_t value) {
+    void *inner = (void *)(uintptr_t)sal_dict_borrow_raw(outer, outer_key);
+    sal_dict_put(inner, inner_key, value);
+}
+
 /* A mutable cell is only for primitive scalar values. Writing an owned
  * handle directly would skip its drop glue. Insertion, removal, clear and
  * resize invalidate the address: callers must enforce an exclusive loan. */
