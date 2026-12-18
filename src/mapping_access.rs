@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use crate::ast::*;
 use crate::diag::{DiagResult, Diagnostic, ErrorCode};
 use crate::infer::{infer_program_with_env, TypeEnv};
-use crate::parser::MAPPING_INDEX;
+use crate::parser::{MAPPING_INDEX, MAPPING_IN, MAPPING_NOT_IN, MAPPING_DELETE};
 use crate::span::Span;
 
 type ExprTypes = HashMap<(u32, u32), Type>;
@@ -31,6 +31,13 @@ fn error(message: &str, span: Span) -> Vec<Diagnostic> {
 pub(crate) fn select(
     types: &TypeEnv, receiver: &Type, field: Option<&str>, mutable: bool, span: Span,
 ) -> DiagResult<Option<Selection>> {
+    select_operation(types, receiver, field, if mutable { "put" } else { "at" }, span)
+}
+
+pub(crate) fn select_operation(
+    types: &TypeEnv, receiver: &Type, field: Option<&str>, operation: &str, span: Span,
+) -> DiagResult<Option<Selection>> {
+    let mutable = matches!(operation, "put" | "remove");
     let mut ty = receiver;
     let mut shared = false;
     while let Type::Ref { inner, mutable, .. } = ty {
@@ -62,7 +69,7 @@ pub(crate) fn select(
     }
     let selection = Selection { name: name.clone(), args: args.clone(), key, value };
     if !selection.builtin() {
-        check_custom_operation(types, ty, &selection, mutable, span)?;
+        check_custom_operation(types, ty, &selection, operation, span)?;
     }
     Ok(Some(selection))
 }
@@ -71,9 +78,10 @@ pub(crate) fn select(
 /// lowering. Verify the concrete operation signature as well as the
 /// nominal claim. The ordinary protocol pass still checks conformance.
 fn check_custom_operation(
-    types: &TypeEnv, receiver: &Type, s: &Selection, mutable: bool, span: Span,
+    types: &TypeEnv, receiver: &Type, s: &Selection, operation: &str, span: Span,
 ) -> DiagResult<()> {
-    let name = format!("{}__{}", s.name, if mutable { "put" } else { "at" });
+    let mutable = matches!(operation, "put" | "remove");
+    let name = format!("{}__{}", s.name, operation);
     let f = types.fn_defs.get(&name)
         .ok_or_else(|| error("mapping claim has no required indexing operation", span))?;
     let params = crate::specialize::type_params_of(f);
@@ -85,17 +93,18 @@ fn check_custom_operation(
         mutable, lifetime: None, inner: Box::new(inner), span,
     };
     let mut want = vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)];
-    let ret = if mutable {
-        want.push(s.value.clone());
-        Type::Named { name: "Unit".into(), args: vec![], span }
-    } else {
-        reference(s.value.clone(), false)
+    let (ret, effects) = match operation {
+        "put" => {
+            want.push(s.value.clone());
+            (Type::Named { name: "Unit".into(), args: vec![], span }, vec![Effect::Alloc])
+        }
+        "has" | "remove" => (Type::Named { name: "Bool".into(), args: vec![], span }, vec![]),
+        _ => (reference(s.value.clone(), false), vec![Effect::Panic]),
     };
-    let effect = if mutable { Effect::Alloc } else { Effect::Panic };
     if f.params.len() != want.len()
         || !f.params.iter().zip(&want).all(|(p, t)| crate::protocols::types_equal_modulo_span(&crate::specialize::subst(&p.ty, &sub), t))
         || !crate::protocols::types_equal_modulo_span(&crate::specialize::subst(&f.ret, &sub), &ret)
-        || f.effects != vec![effect] {
+        || f.effects != effects {
         return Err(error("mapping operation does not match the indexing contract", span));
     }
     Ok(())
@@ -114,13 +123,18 @@ pub(crate) fn parts(e: &Expr) -> Option<(&Expr, Option<&Expr>, Option<&str>)> {
     }
 }
 
+fn is_operator(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. }
+        if matches!(name.as_str(), MAPPING_IN | MAPPING_NOT_IN | MAPPING_DELETE)))
+}
+
 fn scan(program: &Program, explicit_only: bool) -> bool {
     program.items.iter().any(|item| {
         let Item::Fn(f) = item else { return false };
         let mut b = f.body.clone();
         let mut found = false;
         crate::specialize::walk_block(&mut b, &mut |e| {
-            found |= is_index(e) || (!explicit_only && matches!(e, Expr::Field { .. }));
+            found |= is_index(e) || is_operator(e) || (!explicit_only && matches!(e, Expr::Field { .. }));
         }, &mut |_| {});
         found
     })
@@ -288,7 +302,70 @@ fn lower_block(block: &mut Block, types: &ExprTypes, env: &TypeEnv) -> DiagResul
     if let Some(t) = &mut block.tail { visit(t, types, env)?; }
     Ok(())
 }
+/// Membership is key-first in source. Builtin lookup retains that order
+/// via its typed adapter. Custom lookup currently accepts only inert keys,
+/// so rearranging them into method receiver order cannot move side effects.
+fn inert_key(e: &Expr) -> bool {
+    match e {
+        Expr::Ident { .. } | Expr::Int { .. } | Expr::Bool { .. } | Expr::Float { .. } => true,
+        Expr::String { parts, .. } => parts.is_empty(),
+        Expr::Field { base, .. } => stable(base),
+        Expr::Call { func, args, .. } => matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")
+            && matches!(args.as_slice(), [Expr::String { parts, .. }] if parts.is_empty()),
+        _ => false,
+    }
+}
+
+fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    let span = e.span();
+    let Expr::Call { func, args, .. } = e else { unreachable!() };
+    let Expr::Ident { name, .. } = func.as_ref() else { unreachable!() };
+    let deletion = name == MAPPING_DELETE;
+    let negated = name == MAPPING_NOT_IN;
+    let (mut base, mut key, field) = if deletion {
+        let target = &args[0];
+        let (_, _, field) = parts(target).ok_or_else(|| error("delete requires a mapping entry", span))?;
+        let (base, key) = operands(target);
+        (base, key, field)
+    } else { (args[1].clone(), args[0].clone(), None) };
+    let receiver = ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver", span))?;
+    let operation = if deletion { "remove" } else { "has" };
+    let selection = select_operation(env, receiver, field, operation, span)?
+        .ok_or_else(|| error("operator requires a mapping protocol", span))?;
+    let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
+    visit(&mut base, types, env)?;
+    visit(&mut key, types, env)?;
+    if !stable(&base) {
+        return Err(error("bind the mapping receiver to a local before this operation", span));
+    }
+    let lowered = if selection.builtin() {
+        if deletion {
+            call("dict_remove".into(), vec![], vec![borrowed(base, true), key], span)
+        } else {
+            // Key evaluation comes before receiver evaluation. No persistent
+            // reference is returned; the operation only borrows for its call.
+            call("dict_contains_key".into(), vec![], vec![key, borrowed(base, false)], span)
+        }
+    } else {
+        if !deletion && !inert_key(&key) {
+            return Err(error("bind a computed custom membership key to a local first", span));
+        }
+        let args = custom_operands(base, key, key_was_ref, &selection, deletion, span)?;
+        call(format!("{}__{operation}", selection.name),
+            selection.args.into_iter().map(TypeArg::Type).collect(), args, span)
+    };
+    *e = if negated {
+        let mut inner = lowered;
+        if let Expr::Call { span: sp, .. } = &mut inner {
+            sp.start = sp.start.saturating_add(1);
+        }
+        Expr::Unary { op: UnOp::Not, expr: Box::new(inner), span }
+    } else { lowered };
+    Ok(())
+}
+
 fn visit(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
+    if is_operator(e) { return lower_operator(e, types, env); }
     if let Some(selection) = selected(e, false, types, env)? {
         return read(e, selection, types, env);
     }
