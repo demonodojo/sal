@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    k = 7
+    d = {[k]: 42, [8]: 5}
+    r = d.at(7)
+    *r
