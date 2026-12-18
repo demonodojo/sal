@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {[1]: 42}
+    v = d[1]
+    d.clear()
+    v
