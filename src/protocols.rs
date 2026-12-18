@@ -368,12 +368,20 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
 
 fn impl_type_params(target: &Type) -> Option<Vec<String>> {
     let Type::Named { name, args, .. } = target else { return None };
-    // `impl List[T] P` and `impl Mutex[T] P` (SPEC «Hilos»): one type parameter.
-    if !matches!(name.as_str(), "List" | "Mutex") || args.len() != 1 { return None; }
-    match &args[0] {
-        Type::Named { name, args, .. } if args.is_empty() => Some(vec![name.clone()]),
+    // Generic builtin impls carry all container parameters, including both
+    // key and value for Dict. The parameters must be distinct.
+    let arity = match name.as_str() {
+        "List" | "Mutex" => 1,
+        "Dict" => 2,
+        _ => return None,
+    };
+    if args.len() != arity { return None; }
+    let params: Vec<String> = args.iter().map(|arg| match arg {
+        Type::Named { name, args, .. } if args.is_empty() => Some(name.clone()),
         _ => None,
-    }
+    }).collect::<Option<_>>()?;
+    if params.iter().collect::<HashSet<_>>().len() != params.len() { return None; }
+    Some(params)
 }
 
 fn check_impl(prog: &Program, imp: &ImplDef, types: &TypeEnv, protocols: &HashMap<String, ProtocolDef>) -> DiagResult<()> {
@@ -432,12 +440,19 @@ fn check_builtin_impl(prog: &Program, imp: &ImplDef, protocols: &HashMap<String,
             let span = method.span;
             let int = Type::Named { name: "Int".into(), args: vec![], span };
             let unit = Type::Named { name: "Unit".into(), args: vec![], span };
+            let boolean = Type::Named { name: "Bool".into(), args: vec![], span };
+            let key_ref = Type::Ref { mutable: false, lifetime: None, inner: Box::new(elem.clone()), span };
             let (self_ref, params, ret) = match (target_name.as_str(), method.name.as_str()) {
                 ("List", "len") => (1, vec![], int.clone()),
                 ("List", "get") => (1, vec![int.clone()], Type::Ref { mutable: false, lifetime: None, inner: Box::new(elem.clone()), span }),
                 ("List", "set") => (2, vec![int, elem.clone()], unit.clone()),
                 ("List", "push") => (2, vec![elem.clone()], unit),
                 ("List", "pop") => (2, vec![], elem.clone()),
+                // Existing Dict methods only. Borrowed slots and builder
+                // statics must be implemented before the full Mapping claim.
+                ("Dict", "len") => (1, vec![], int.clone()),
+                ("Dict", "has") => (1, vec![key_ref.clone()], boolean.clone()),
+                ("Dict", "remove") => (2, vec![key_ref], boolean),
                 ("Mutex", "enter") => (1, vec![], Type::Ref { mutable: true, lifetime: None, inner: Box::new(elem.clone()), span }),
                 ("Mutex", "leave") => (1, vec![], unit),
                 _ => return Err(vec![Diagnostic::new(ErrorCode::EType, format!("{target_name} has no builtin method `{}`", method.name), span)]),
@@ -796,4 +811,37 @@ pub fn vtable_entries(type_name: &str, protocol: &ProtocolDef) -> Vec<String> {
         .collect();
     out.push(format!("sal_any_drop_{type_name}"));
     out
+}
+
+#[cfg(test)]
+mod dict_protocol_tests {
+    use super::*;
+
+    fn validate(source: &str) -> DiagResult<()> {
+        let prog = crate::parser::parse(source).map_err(|d| vec![d])?;
+        let protocols = collect_protocols(&prog);
+        let imp = prog.items.iter().find_map(|item| match item {
+            Item::Impl(i) => Some(i),
+            _ => None,
+        }).expect("impl");
+        check_builtin_impl(&prog, imp, &protocols)
+    }
+
+    #[test]
+    fn dict_builtin_accepts_two_generic_arguments_and_existing_queries() {
+        assert!(validate("protocol Query[K, V]\n    method len(&self) -> Int\n    method has(&self, key: &K) -> Bool\nimpl Dict[A, B] Query[A, B]\n").is_ok());
+    }
+
+    #[test]
+    fn dict_builtin_checks_key_type_and_mutable_receiver() {
+        assert!(validate("protocol Query[K, V]\n    method has(&self, key: &V) -> Bool\nimpl Dict[A, B] Query[A, B]\n").is_err());
+        assert!(validate("protocol Query[K, V]\n    method remove(&self, key: &K) -> Bool\nimpl Dict[A, B] Query[A, B]\n").is_err());
+        assert!(validate("protocol Query[K, V]\n    method remove(&mut self, key: &K) -> Bool\nimpl Dict[A, B] Query[A, B]\n").is_ok());
+    }
+
+    #[test]
+    fn dict_builtin_rejects_repeated_type_parameter_and_unknown_method() {
+        assert!(validate("protocol Query[K, V]\n    method len(&self) -> Int\nimpl Dict[A, A] Query[A, A]\n").is_err());
+        assert!(validate("protocol Query[K, V]\n    method unknown(&self) -> Int\nimpl Dict[A, B] Query[A, B]\n").is_err());
+    }
 }
