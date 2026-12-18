@@ -62,10 +62,10 @@ Include two non-Dict implementations in the acceptance suite, a Mapping-only imp
 
 ## Bootstrap progress (not CI-validated)
 
-- Generic struct instance methods now inherit the receiver's type parameters in desugaring. Generic statics and init remain gated.
-- Required parameterized instance protocol claims on generic structs are parsed and checked against unerased signatures. Generic Drop, non-parameterized protocols, provided bodies, static requirements and method-local generic parameters remain gated in this first cut.
+- Generic struct instance and static methods now inherit the receiver's type parameters in desugaring. Generic init remains gated. Explicit calls such as Store.build_empty[String, Int]() and empty[Int]() bind all type arguments, even for zero value arguments, and monomorphization removes the type arguments from the specialized call.
+- Required parameterized instance and static protocol claims on generic structs are parsed and checked against unerased signatures (including parameterized Self). Generic Drop, non-parameterized protocols, provided bodies and method-local generic parameters remain gated in this first cut.
 - Concrete struct instances substitute protocol arguments, and module qualification traverses nominal claim arguments.
-- Unit tests cover receiver parameters, signature mismatch, missing methods and specialization of claims. End-to-end dispatch, generic static builders, borrowed Dict lookup, and selfhost parity are still outstanding. Do not mark P0 complete until those are verified.
+- Unit tests cover receiver parameters, signature mismatch, missing methods, specialization of claims and factory statics. Added five language conformance cases for explicit generic factories, nominal generic builder construction and invalid arguments. These are not yet executed; end-to-end dispatch, borrowed Dict lookup, full MappingBuilder integration and selfhost parity remain outstanding. Do not mark P0 complete until those are verified.
 
 ## Implementation constraints
 
