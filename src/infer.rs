@@ -2460,7 +2460,7 @@ fn infer_call(
             }
             let (base, key, field) = crate::mapping_access::parts(&args[0])
                 .ok_or_else(|| err("compound assignment requires a mapping entry"))?;
-            let bt = check_expr(base, env, ctx, types, entries)?;
+            let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
             let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
                 .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
             check_mapping_key(key, &selection, env, ctx, types, entries)?;
@@ -2931,7 +2931,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
-        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" => infer_nested_dict(name, args, env, ctx, types, entries, span),
+        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
@@ -3410,7 +3410,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -5282,13 +5282,18 @@ fn infer_nested_dict(
     let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
     let write = name == "$dict_nested_put";
     let remove = name == "$dict_nested_remove";
+    let slot = name == "$dict_nested_slot";
     let predicate = remove || name == "$dict_nested_has";
     let key_end = args.len().saturating_sub(usize::from(write));
     if key_end < 3 {
         return Err(err("nested dictionary operation requires at least two keys"));
     }
     let root = check_expr(&args[0], env, ctx, types, entries)?;
-    if !matches!(&root, Type::Ref { mutable, .. } if !(write || remove) || *mutable) {
+    if slot {
+        if matches!(&root, Type::Ref { .. }) {
+            return Err(err("nested dictionary slot requires an owned root"));
+        }
+    } else if !matches!(&root, Type::Ref { mutable, .. } if !(write || remove) || *mutable) {
         return Err(err("nested dictionary operation requires a root loan"));
     }
     // Require a fully applied owned Dict at every step. The ordinary
@@ -5317,6 +5322,8 @@ fn infer_nested_dict(
             return Err(err("nested dictionary assignment value type mismatch"));
         }
         Ok(unit_type(span))
+    } else if slot {
+        Ok(Type::Ref { mutable: true, lifetime: None, inner: Box::new(current), span })
     } else { Ok(current) }
 }
 
