@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {[1]: 42}
+    key = 1
+    r = &mut key
+    d[r]
