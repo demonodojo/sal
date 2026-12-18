@@ -50,6 +50,8 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("List", "set") => "list_set",
         ("List", "pop") => "list_pop",
         ("Dict", "get") => "dict_get",
+        ("Dict", "at") => "dict_at",
+        ("Dict", "at_mut") => "dict_at_mut",
         ("Dict", "put") => "dict_put",
         ("Dict", "has") => "dict_has",
         ("Dict", "len") => "dict_len",
