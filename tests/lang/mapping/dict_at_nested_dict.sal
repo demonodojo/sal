@@ -1,0 +1,12 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    outer = Dict.new[String, Dict[String, Int]]()
+    inner = Dict.new[String, Int]()
+    inner.put("answer", 42)
+    outer.put("nested", inner)
+    r = outer.at("nested")
+    if !r.has("answer")
+        return 1
+    if r.len() != 1
+        return 2
+    42
