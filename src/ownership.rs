@@ -478,6 +478,7 @@ fn is_borrow_fn(name: &str) -> bool {
             | "list_pop"
             | "list_reverse"
             | "dict_has"
+            | "dict_contains_key"
             | "dict_len"
             | "dict_remove"
             | "dict_clear"
