@@ -24,7 +24,11 @@ fn format_marked(p: &Program, item_starts: Option<&[u32]>) -> String {
     // The mode analysis runs the semantic passes, which only see a program after
     // `inline for` is unrolled and `parallel` and `for` rewritten; such a program is written as
     // parsed.
-    if crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
+    if p.items.iter().any(|item| match item {
+        Item::Fn(f) => !f.generic_bounds.is_empty(),
+        Item::Struct(s) => !s.generic_bounds.is_empty(),
+        _ => false,
+    }) || crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
         return format_program_raw(p, item_starts);
     }
     let annotated = infer_param_modes(p);
@@ -271,6 +275,14 @@ fn deprecated_line(msg: &Option<String>) -> String {
     }
 }
 
+fn format_generic_parameter(name: &str, bounds: &[GenericBound]) -> String {
+    match bounds.iter().find(|b| b.parameter == name) {
+        Some(b) => format!("{}: {}", name, b.protocols.iter()
+            .map(|p| format_type_name(&p.name, &p.args)).collect::<Vec<_>>().join(" + ")),
+        None => name.to_string(),
+    }
+}
+
 fn format_struct(s: &StructDef) -> String {
     let mut out = deprecated_line(&s.deprecated);
     if s.layout_c {
@@ -278,7 +290,8 @@ fn format_struct(s: &StructDef) -> String {
     }
     out.push_str(&format!("struct {}", s.name));
     // The lifetimes (`struct V['a]`) are kept apart from the type parameters; they go first.
-    let params: Vec<&str> = s.lifetimes.iter().chain(&s.type_params).map(String::as_str).collect();
+    let params: Vec<String> = s.lifetimes.iter().chain(&s.type_params)
+        .map(|p| format_generic_parameter(p, &s.generic_bounds)).collect();
     if !params.is_empty() {
         out.push('[');
         out.push_str(&params.join(", "));
@@ -432,7 +445,7 @@ fn format_fn(f: &FnDef) -> String {
     }
     if !f.type_params.is_empty() {
         s.push('[');
-        s.push_str(&f.type_params.join(", "));
+        s.push_str(&f.type_params.iter().map(|p| format_generic_parameter(p, &f.generic_bounds)).collect::<Vec<_>>().join(", "));
         s.push(']');
     }
     s.push('(');
@@ -643,6 +656,38 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::Unit { .. } => "()".to_string(),
         Expr::String { value, parts, .. } => format_string_literal(value, parts),
         Expr::Ident { name, .. } => name.clone(),
+        Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if crate::parser::compound_op(name).is_some()) => {
+            let Expr::Ident { name, .. } = func.as_ref() else { unreachable!() };
+            let (_, op) = crate::parser::compound_op(name).unwrap();
+            format!("{} {} {}", format_expr(&args[0], indent), op, format_expr(&args[1], indent))
+        }
+        Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN || name == crate::parser::MAPPING_NOT_IN) => {
+            let op = if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN) { "in" } else { "not in" };
+            format!("{} {} {}", format_operand(&args[0], 3, indent), op, format_operand(&args[1], 4, indent))
+        }
+        Expr::Call { func, args, .. }
+            if args.len() == 1 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_DELETE) => {
+            format!("delete {}", format_expr(&args[0], indent))
+        }
+        Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) => {
+            format!("{}[{}]", format_postfix_base(&args[0], indent), format_expr(&args[1], indent))
+        }
+        Expr::Call { func, args, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) => {
+            let entries = args.chunks_exact(2).map(|pair| {
+                let key = match &pair[0] {
+                    Expr::String { value, parts, .. } if parts.is_empty() => format_string_literal(value, parts),
+                    Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() =>
+                        format_symbol(symbol_literal(func, args).unwrap()),
+                    other => format!("[{}]", format_expr(other, indent)),
+                };
+                format!("{}: {}", key, format_expr(&pair[1], indent))
+            }).collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(", "))
+        }
         Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() => {
             format_symbol(symbol_literal(func, args).unwrap_or_default())
         }
@@ -1130,6 +1175,7 @@ fn binop_prec(op: &BinOp) -> u8 {
 fn expr_prec(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => binop_prec(op),
+        Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_IN || name == crate::parser::MAPPING_NOT_IN) => 3,
         // `try` and lambdas bind looser than every binary operator; `to` and
         // blocks that span lines are wrapped too so they stay one operand.
         Expr::Lambda { .. } | Expr::Try { .. } => 0,
@@ -1177,5 +1223,60 @@ fn format_operand(e: &Expr, min: u8, indent: usize) -> String {
         format!("({s})")
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod mapping_literal_format_tests {
+    use super::*;
+
+    #[test]
+    fn mapping_literal_round_trips_without_internal_marker() {
+        let source = "fn main() -> Int\n    {port: 80, :ok: 200, [key]: value, workers, nested: {}}\n";
+        let program = crate::parser::parse(source).unwrap();
+        let formatted = format_program(&program);
+        assert!(formatted.contains(r#"{"port": 80, :ok: 200, [key]: value, "workers": workers, "nested": {}}"#));
+        assert!(!formatted.contains(crate::parser::MAPPING_LITERAL));
+        let reparsed = crate::parser::parse(&formatted).unwrap();
+        assert_eq!(format_program(&reparsed), formatted);
+    }
+}
+
+#[cfg(test)]
+mod mapping_index_format_tests {
+    use super::*;
+    #[test]
+    fn index_format_round_trips_with_generic_calls() {
+        let p = crate::parser::parse("fn main() -> Int\n    d[key+1] = make[Int]()\n    d[:ok]\n").unwrap();
+        let text = format_program(&p);
+        assert!(text.contains("d[key + 1] = make[Int]()"));
+        assert!(text.contains("d[:ok]"));
+        assert_eq!(format_program(&crate::parser::parse(&text).unwrap()), text);
+    }
+}
+
+#[cfg(test)]
+mod mapping_operator_format_tests {
+    use super::*;
+    #[test]
+    fn membership_and_delete_round_trip() {
+        let p = crate::parser::parse("fn main() -> Bool\n    delete d.port\n    !(1 in d) || 2 not in d\n").unwrap();
+        let s = format_program(&p);
+        assert!(s.contains("delete d.port"));
+        assert!(s.contains("!(1 in d) || 2 not in d"));
+        assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
+    }
+}
+
+#[cfg(test)]
+mod compound_mapping_format_tests {
+    use super::*;
+    #[test]
+    fn compound_arithmetic_round_trip() {
+        let p = crate::parser::parse("fn main() -> Int\n    d[key()]+=2\n    d.port*=3\n    d.port\n").unwrap();
+        let s = format_program(&p);
+        assert!(s.contains("d[key()] += 2"));
+        assert!(s.contains("d.port *= 3"));
+        assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
     }
 }

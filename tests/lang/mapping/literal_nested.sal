@@ -1,0 +1,12 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {
+        server: {port: 42},
+        client: {port: 5},
+    }
+    r = d.at("server")
+    if !r.has("port")
+        return 1
+    if r.len() != 1
+        return 2
+    42

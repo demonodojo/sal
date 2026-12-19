@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    xs = List.new[Int]()
+    xs.push(42)
+    d = {[1]: xs.get(0)}
+    d[1]

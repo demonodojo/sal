@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc
+    count({answer: 42})

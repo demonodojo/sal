@@ -1,0 +1,9 @@
+# error: E_TYPE
+protocol Probe
+    method probe(&self) -> Int
+impl Int Probe
+method Int.probe(&self) -> Bool
+    true
+
+fn main() -> Int
+    0

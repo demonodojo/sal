@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    replacement = List.new[Int]()
+    d.server.name = replacement
+    0

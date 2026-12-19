@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"answer"}}
+    name = d.server.name
+    name.len() + 36

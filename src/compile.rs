@@ -101,6 +101,11 @@ fn compile_program_at(
         std::path::PathBuf::from("<input>"),
         program,
     )]));
+    if crate::mapping_literals::has_literals(program) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "mapping literals must pass through contextual builder lowering before compilation",
+            Default::default())]);
+    }
     let infer_out = infer_program(program)?;
     let strings_for_attrs = StringEnv::from_program(program).with_infer(&infer_out);
     crate::attrs::check_layout_structs(program)?;

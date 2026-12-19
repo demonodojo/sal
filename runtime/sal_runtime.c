@@ -3844,8 +3844,10 @@ static void dict_val_release_in(const SalDict *d, int64_t val) {
     dict_val_release(d->val_kind, val);
 }
 
-/* Frees a dict with its String keys (its own copies) and owned values. */
-void sal_dict_free(void *dp) {
+/* Release every entry exactly once, retaining the table and its value glue.
+ * The caller must hold an exclusive loan of the dict (slots may be invalidated).
+ * Keep the allocator and capacity, including for arena-backed dictionaries. */
+void sal_dict_clear_entries(void *dp) {
     SalDict *d = (SalDict *)dp;
     if (!d) {
         return;
@@ -3857,8 +3859,21 @@ void sal_dict_free(void *dp) {
             if (str) {
                 sal_free((void *)(uintptr_t)d->slots[i].key);
             }
+            d->ctrl[i] = 0;
+            d->slots[i].key = 0;
+            d->slots[i].val = 0;
         }
     }
+    d->fill = 0;
+}
+
+/* Frees a dict with its String keys (its own copies) and owned values. */
+void sal_dict_free(void *dp) {
+    SalDict *d = (SalDict *)dp;
+    if (!d) {
+        return;
+    }
+    sal_dict_clear_entries(d);
     sal_xfree(d->slots);
     sal_xfree(d);
 }
@@ -4121,6 +4136,58 @@ static int64_t sal_dict_lookup(const SalDict *d, const char *key) {
 
 int64_t sal_dict_has(void *dp, const char *key) {
     return sal_dict_lookup((const SalDict *)dp, key) >= 0;
+}
+
+/* Membership syntax evaluates the key before the map. Neither is consumed. */
+int64_t sal_dict_contains_key(const char *key, void *dp) {
+    return sal_dict_has(dp, key);
+}
+
+/* Internal lowering entry points, not SAL-callable builtins.
+ * The raw word is either a Copy scalar or the existing owned value's handle.
+ * Nothing is cloned, allocated, or transferred. For boxed values the caller
+ * must retain a loan of the map for the entire lifetime of the handle.
+ * A missing key panics even if the table is empty. */
+int64_t sal_dict_borrow_raw(void *dp, const char *key) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        sal_panic("dict_at: missing key");
+        return 0;
+    }
+    return d->slots[at].val;
+}
+
+/* Compiler-internal operations: type checking proves the outer entry is
+ * an owned Dict, and the caller holds its root loan throughout traversal.
+ * No interior handle is returned. The scalar store uses ordinary put,
+ * preserving the inner dictionary's allocator and replacement semantics. */
+int64_t sal_dict_nested_index(void *outer, const char *outer_key, const char *inner_key) {
+    void *inner = (void *)(uintptr_t)sal_dict_borrow_raw(outer, outer_key);
+    return sal_dict_borrow_raw(inner, inner_key);
+}
+
+void sal_dict_nested_put(void *outer, const char *outer_key, const char *inner_key, int64_t value) {
+    void *inner = (void *)(uintptr_t)sal_dict_borrow_raw(outer, outer_key);
+    sal_dict_put(inner, inner_key, value);
+}
+
+/* A mutable cell is only for primitive scalar values. Writing an owned
+ * handle directly would skip its drop glue. Insertion, removal, clear and
+ * resize invalidate the address: callers must enforce an exclusive loan. */
+int64_t sal_dict_borrow_slot(void *dp, const char *key) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        sal_panic("dict_at_mut: missing key");
+        return 0;
+    }
+    if (d->val_drop || d->val_clone ||
+        (d->val_kind != 0 && d->val_kind != 1 && d->val_kind != 2)) {
+        sal_panic("dict_at_mut: value is not a primitive cell");
+        return 0;
+    }
+    return (int64_t)(uintptr_t)&d->slots[at].val;
 }
 
 /* Returns the prelude `Option[V]`: `None` (variant 0, no fields) is the tag 0 and

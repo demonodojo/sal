@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {value: 1.5}
+    d.value *= 2.0
+    if d.value == 3.0
+        return 42
+    1

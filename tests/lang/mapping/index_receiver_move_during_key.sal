@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn consume(d: Dict[Int, Int]) -> Int
+    drop(d)
+    1
+
+fn main() -> Int ! alloc, panic
+    d = {[1]: 42}
+    d[consume(d)]

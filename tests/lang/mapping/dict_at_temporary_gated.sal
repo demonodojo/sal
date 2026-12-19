@@ -1,0 +1,4 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    r = Dict.new[Int, Int]().at(1)
+    *r

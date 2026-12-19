@@ -1,0 +1,6 @@
+# exit: 42
+# Regression: this three-level path was previously rejected.
+fn main() -> Int ! alloc, panic
+    d = {server: {network: {port: 10}}}
+    d.server.network.port = 42
+    d.server.network.port

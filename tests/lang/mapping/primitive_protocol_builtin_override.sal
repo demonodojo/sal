@@ -1,0 +1,9 @@
+# error: E_TYPE
+protocol Probe
+    method len(&self) -> Int
+impl String Probe
+method String.len(&self) -> Int
+    42
+
+fn main() -> Int
+    0

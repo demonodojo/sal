@@ -1,0 +1,5 @@
+# error: E_TYPE
+fn main() -> Int ! alloc
+    d = {port: 42}
+    d.port = "wrong"
+    0

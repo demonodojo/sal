@@ -1,0 +1,8 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = Dict.new[String, Int]()
+    d.put("key", 42)
+    key = d"key"
+    r = d.at(key)
+    drop(key)
+    *r

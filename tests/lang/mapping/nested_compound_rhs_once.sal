@@ -1,0 +1,12 @@
+# exit: 42
+fn bump(c: &mut Int) -> Int
+    *c = *c + 1
+    2
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 40}}
+    c = 0
+    d.server.port += bump(&mut c)
+    if c != 1
+        return 1
+    d.server.port

@@ -1,0 +1,9 @@
+# exit: 42
+fn build() -> Dict[String, Int] ! alloc
+    {}
+
+fn main() -> Int ! alloc, panic
+    d = build()
+    d.put("answer", 42)
+    r = d.at("answer")
+    *r

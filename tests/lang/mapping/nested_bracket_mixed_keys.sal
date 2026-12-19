@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {[1]: {:ok: 10}}
+    d[1][:ok] = 42
+    d[1][:ok]

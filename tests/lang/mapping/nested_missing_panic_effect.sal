@@ -1,0 +1,4 @@
+# error: E_EFFECT
+fn main() -> Int ! alloc
+    d = {server: {port: 42}}
+    d.server.port

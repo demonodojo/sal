@@ -1296,6 +1296,10 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
+        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
+            matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
+                if crate::scalarize::is_cell_type(inner, &strings.structs))
+        }
         // SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose T has no block of its own is the
         // mutex's cell, which a `&mut T` parameter receives as is.
         Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "mutex_enter") => {
@@ -4302,6 +4306,18 @@ fn matmul_runtime_name(tensors: &HashMap<String, TensorInfo>, lhs: &str) -> Stri
 }
 
 fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
+    if matches!(fname, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
+        return format!("sal_{}", &fname[1..]);
+    }
+    if matches!(fname, "dict_at" | "dict_index") {
+        return "sal_dict_borrow_raw".into();
+    }
+    if fname == "dict_at_mut" {
+        return "sal_dict_borrow_slot".into();
+    }
+    if fname == "dict_clear" {
+        return "sal_dict_clear_entries".into();
+    }
     // Drop glue (`drop.<S>`) is an IR function: the drops pass calls it by that name.
     if fname.starts_with("drop.") {
         return fname.to_string();
@@ -4333,7 +4349,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if matches!(
         fname,
         "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
-            | "dict_put" | "dict_get" | "dict_has" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
+            | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
         return format!("sal_{fname}");
@@ -4474,8 +4490,20 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_put"
             | "dict_get"
             | "dict_has"
+            | "dict_contains_key"
             | "dict_len"
             | "dict_remove"
+            | "dict_clear"
+            | "dict_at"
+            | "dict_index"
+            | "$dict_nested_at"
+            | "$dict_nested_index"
+            | "$dict_nested_put"
+            | "$dict_nested_put_owned"
+            | "$dict_nested_has"
+            | "$dict_nested_remove"
+            | "$dict_nested_slot"
+            | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
             | "list_set"

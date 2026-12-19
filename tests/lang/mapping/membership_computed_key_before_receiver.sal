@@ -1,0 +1,10 @@
+# exit: 42
+fn insert_key(d: &mut Dict[Int, Int]) -> Int ! alloc
+    d.put(7, 42)
+    7
+
+fn main() -> Int ! alloc
+    let d: Dict[Int, Int] = {}
+    if insert_key(&mut d) in d
+        return 42
+    1

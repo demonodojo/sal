@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    let d: Dict[String, Int] = {}
+    d.len = 42
+    if d.len() != 1
+        return 1
+    d.len

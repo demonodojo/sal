@@ -792,8 +792,14 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_dict_put(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_len(ptr)\n");
     s.push_str("declare i64 @sal_dict_remove(ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_clear_entries(ptr)\n");
+    s.push_str("declare i64 @sal_dict_borrow_raw(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_nested_index(ptr, ptr, ptr)\n");
+    s.push_str("declare void @sal_dict_nested_put(ptr, ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_borrow_slot(ptr, ptr)\n");
     s.push_str("declare ptr @sal_dict_keys(ptr)\n");
     s.push_str("declare ptr @sal_dict_values(ptr)\n");
     s.push_str("declare ptr @sal_list_set(ptr, i64, i64)\n");
@@ -4801,17 +4807,67 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  call i64 @{func}(ptr {a})\n"));
             }
         }
-        "sal_dict_has" => {
+        "sal_dict_has" | "sal_dict_contains_key" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
-                s.push_str(&format!("  %{d} = call i64 @sal_dict_has(ptr {a}, ptr {k})\n"));
+                s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a}, ptr {k})\n"));
             }
         }
         "sal_dict_len" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @sal_dict_len(ptr {a})\n"));
+            }
+        }
+        "sal_dict_clear_entries" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_dict_clear_entries(ptr {a})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_dict_nested_at" | "sal_dict_nested_index" | "sal_dict_nested_put" | "sal_dict_nested_put_owned" | "sal_dict_nested_has" | "sal_dict_nested_remove" | "sal_dict_nested_slot" => {
+            let store = matches!(func, "sal_dict_nested_put" | "sal_dict_nested_put_owned");
+            let key_end = args.len() - usize::from(store);
+            assert!(key_end >= 3, "typed nested map path");
+            let mut receiver = ptr_arg(&args[0], s, tmp);
+            // Every intermediate value is an owned Dict by the typed path
+            // check. Keep its handle private to this instruction sequence.
+            for arg in &args[1..key_end - 1] {
+                let key = ptr_arg(arg, s, tmp);
+                *tmp += 1;
+                let id = *tmp;
+                s.push_str(&format!("  %ndword{id} = call i64 @sal_dict_borrow_raw(ptr {receiver}, ptr {key})\n"));
+                s.push_str(&format!("  %ndmap{id} = inttoptr i64 %ndword{id} to ptr\n"));
+                receiver = format!("%ndmap{id}");
+            }
+            let key = ptr_arg(&args[key_end - 1], s, tmp);
+            if store {
+                let value = i64_operand(&args[key_end], consts);
+                s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
+            } else {
+                let callee = match func {
+                    "sal_dict_nested_has" => "sal_dict_has",
+                    "sal_dict_nested_remove" => "sal_dict_remove",
+                    "sal_dict_nested_slot" => "sal_dict_borrow_slot",
+                    _ => "sal_dict_borrow_raw",
+                };
+                if let Some(d) = dest {
+                    s.push_str(&format!("  %{d} = call i64 @{callee}(ptr {receiver}, ptr {key})\n"));
+                } else {
+                    s.push_str(&format!("  call i64 @{callee}(ptr {receiver}, ptr {key})\n"));
+                }
+            }
+        }
+        "sal_dict_borrow_raw" | "sal_dict_borrow_slot" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a}, ptr {k})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @{func}(ptr {a}, ptr {k})\n"));
             }
         }
         "sal_dict_remove" => {

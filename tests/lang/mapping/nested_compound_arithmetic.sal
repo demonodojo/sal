@@ -1,0 +1,9 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {network: {port: 20}}}
+    d.server.network.port += 2
+    d.server.network["port"] *= 4
+    d.server.network.port -= 4
+    d.server.network.port /= 2
+    d.server.network.port %= 43
+    d.server.network.port

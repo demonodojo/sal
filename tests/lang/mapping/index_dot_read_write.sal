@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {port: 10}
+    d.port = 42
+    d["port"]

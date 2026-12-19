@@ -3,7 +3,42 @@ use crate::diag::{Diagnostic, ErrorCode};
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
+/// Internal AST marker: the spelling cannot be written as a SAL identifier.
+/// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
+pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
+pub(crate) const MAPPING_IN: &str = "$mapping_in";
+pub(crate) const MAPPING_NOT_IN: &str = "$mapping_not_in";
+pub(crate) const MAPPING_DELETE: &str = "$mapping_delete";
+pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
+    Some(match name {
+        "$mapping_add_assign" => (BinOp::Add, "+="),
+        "$mapping_sub_assign" => (BinOp::Sub, "-="),
+        "$mapping_mul_assign" => (BinOp::Mul, "*="),
+        "$mapping_div_assign" => (BinOp::Div, "/="),
+        "$mapping_mod_assign" => (BinOp::Mod, "%="),
+        _ => return None,
+    })
+}
+
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
+    let program = parse_with_generic_bounds(source)?;
+    for item in &program.items {
+        let bounds = match item {
+            Item::Fn(f) => &f.generic_bounds,
+            Item::Struct(s) => &s.generic_bounds,
+            _ => continue,
+        };
+        if let Some(bound) = bounds.first() {
+            return Err(Diagnostic::new(ErrorCode::EParse,
+                "generic protocol constraints are not yet enabled", bound.span));
+        }
+    }
+    Ok(program)
+}
+
+/// Syntax-only entry point for tooling; ordinary compilation still rejects bounds.
+pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
         tokens,
@@ -27,7 +62,7 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// Depth of `(` and `[`. Inside it, newlines are not statement breaks.
+    /// Depth of expression groups. Inside them, newlines are not statement breaks.
     group: i32,
     /// The message of an `@deprecated("…")` read by `parse_attrs`, taken by the item it precedes.
     deprecated: Option<String>,
@@ -499,19 +534,58 @@ impl Parser {
     }
 
     fn parse_type_params(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let (params, bounds) = self.parse_type_parameter_declaration()?;
+        // Never discard a parsed constraint: until declaration storage and
+        // semantic checking are wired up, fail closed at this boundary.
+        if let Some(bound) = bounds.first() {
+            return Err(Diagnostic::new(ErrorCode::EParse,
+                "generic protocol constraints are not yet enabled", bound.span));
+        }
+        Ok(params)
+    }
+
+    fn parse_type_parameter_declaration(&mut self) -> Result<(Vec<String>, Vec<GenericBound>), Diagnostic> {
         if !self.at(TokenKind::LBracket) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         self.bump();
         self.enter_group();
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         self.skip_group_newlines();
         while !self.at(TokenKind::RBracket) {
-            if self.at(TokenKind::Tick) {
-                params.push(format!("'{}", self.parse_lifetime_name()?));
+            let span = self.peek().span;
+            let name = if self.at(TokenKind::Tick) {
+                format!("'{}", self.parse_lifetime_name()?)
             } else {
-                params.push(self.parse_ident()?);
+                self.parse_ident()?
+            };
+            self.skip_group_newlines();
+            if self.at(TokenKind::Colon) {
+                if name.starts_with('\'') {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "protocol bounds cannot constrain lifetimes", span));
+                }
+                self.bump();
+                self.skip_group_newlines();
+                let mut protocols = Vec::new();
+                loop {
+                    let sp = self.peek().span;
+                    let Type::Named { name, args, .. } = self.parse_type()? else {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "expected protocol bound", sp));
+                    };
+                    if protocols.iter().any(|p: &ProtocolClaim| p.name == name) {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "duplicate protocol bound", sp));
+                    }
+                    protocols.push(ProtocolClaim { name, args, span: sp });
+                    self.skip_group_newlines();
+                    if !self.at(TokenKind::Plus) { break; }
+                    self.bump();
+                    self.skip_group_newlines();
+                }
+                bounds.push(GenericBound { parameter: name.clone(), protocols, span });
             }
+            params.push(name);
             self.skip_group_newlines();
             if self.at(TokenKind::Comma) {
                 self.bump();
@@ -523,7 +597,14 @@ impl Parser {
         self.skip_group_newlines();
         self.expect(TokenKind::RBracket, "expected ] after type parameters")?;
         self.leave_group();
-        Ok(params)
+        if !bounds.is_empty() {
+            for (i, name) in params.iter().enumerate() {
+                if params[..i].contains(name) {
+                    return Err(Diagnostic::new(ErrorCode::EParse, "duplicate generic parameter", bounds[0].span));
+                }
+            }
+        }
+        Ok((params, bounds))
     }
 
     fn parse_column_elem(&mut self) -> Result<ColumnElem, Diagnostic> {
@@ -583,14 +664,17 @@ impl Parser {
                 sp,
             ));
         }
+        let (declared_params, generic_bounds) = self.parse_type_parameter_declaration()?;
         let (lifetimes, type_params): (Vec<String>, Vec<String>) =
-            self.parse_type_params()?.into_iter().partition(|p| p.starts_with('\''));
+            declared_params.into_iter().partition(|p| p.starts_with('\''));
         let protocols = self.parse_impl_clause()?;
-        if !type_params.is_empty() && !protocols.is_empty() {
+        // Generic structs can claim parameterized instance protocols.
+        // Semantic validation checks the supported contract and method signatures.
+        if !type_params.is_empty() && protocols.iter().any(|p| p.name == "Drop") {
             return Err(Diagnostic::new(
                 ErrorCode::EParse,
-                "generic struct cannot declare protocol impl",
-                protocols[0].span,
+                "generic struct cannot implement Drop",
+                protocols.iter().find(|p| p.name == "Drop").unwrap().span,
             ));
         }
         self.expect(TokenKind::Newline, "expected newline after struct header")?;
@@ -616,6 +700,7 @@ impl Parser {
             name,
             lifetimes,
             type_params,
+            generic_bounds,
             protocols,
             fields,
             layout_c: false,
@@ -690,9 +775,13 @@ impl Parser {
     /// followed by `take` or `borrow`; it sets the mode of the implicit `self`.
     /// With `init`, the name is `new`, there is no `->` and the result is `init`.
     fn parse_fn_after_kw_as(&mut self, method: bool, init: Option<&str>) -> Result<FnDef, Diagnostic> {
-        let (name, type_params) = match init {
-            Some(_) => ("new".to_string(), Vec::new()),
-            None => (self.parse_ident()?, self.parse_type_params()?),
+        let (name, type_params, generic_bounds) = match init {
+            Some(_) => ("new".to_string(), Vec::new(), Vec::new()),
+            None => {
+                let name = self.parse_ident()?;
+                let (params, bounds) = self.parse_type_parameter_declaration()?;
+                (name, params, bounds)
+            }
         };
         self.expect(TokenKind::LParen, "expected (")?;
         self.skip_soft_layout();
@@ -781,6 +870,7 @@ impl Parser {
             self_ref,
             method_kind: MethodKind::Method,
             type_params,
+            generic_bounds,
             params,
             ret,
             effects,
@@ -848,6 +938,7 @@ impl Parser {
             self_ref: 0,
             method_kind: MethodKind::Method,
             type_params: Vec::new(),
+            generic_bounds: Vec::new(),
             params,
             ret,
             effects,
@@ -1312,6 +1403,32 @@ impl Parser {
                 continue;
             }
             let expr = self.parse_expr()?;
+            let compound = match self.peek().kind {
+                TokenKind::PlusEq => Some("$mapping_add_assign"),
+                TokenKind::MinusEq => Some("$mapping_sub_assign"),
+                TokenKind::StarEq => Some("$mapping_mul_assign"),
+                TokenKind::SlashEq => Some("$mapping_div_assign"),
+                TokenKind::PercentEq => Some("$mapping_mod_assign"),
+                _ => None,
+            };
+            if let Some(name) = compound {
+                if !matches!(&expr, Expr::Field { .. })
+                    && !matches!(&expr, Expr::Call { func, args, .. }
+                        if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "compound assignment currently requires a mapping entry", expr.span()));
+                }
+                if let Some(e) = pending_expr.take() { stmts.push(Stmt::Expr(e)); }
+                let op = self.bump().span;
+                let rhs = self.parse_expr()?;
+                let span = Span::merge(expr.span(), rhs.span());
+                stmts.push(Stmt::Expr(Expr::Call {
+                    func: Box::new(Expr::Ident { name: name.into(), span: op }),
+                    type_args: vec![], args: vec![expr, rhs], span,
+                }));
+                self.skip_newlines();
+                continue;
+            }
             if self.at(TokenKind::Eq) && is_lvalue(&expr) {
                 if let Some(e) = pending_expr.take() {
                     stmts.push(Stmt::Expr(e));
@@ -1519,6 +1636,21 @@ impl Parser {
         let mut left = self.parse_bor()?;
         loop {
             self.skip_group_newlines();
+            let negated = matches!(&self.peek().kind, TokenKind::Ident(n) if n == "not")
+                && self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == TokenKind::In);
+            if self.at(TokenKind::In) || negated {
+                self.bump();
+                if negated { self.bump(); }
+                let right = self.parse_bor()?;
+                let span = Span::merge(left.span(), right.span());
+                left = Expr::Call {
+                    func: Box::new(Expr::Ident {
+                        name: if negated { MAPPING_NOT_IN } else { MAPPING_IN }.into(), span,
+                    }),
+                    type_args: vec![], args: vec![left, right], span,
+                };
+                continue;
+            }
             let op = match self.peek().kind {
                 TokenKind::EqEq => BinOp::Eq,
                 TokenKind::Ne => BinOp::Ne,
@@ -1669,6 +1801,23 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
         self.skip_group_newlines();
+        // Contextual prefix: existing delete(...) calls and bindings named
+        // delete still parse as before. The first cut takes a postfix place.
+        if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "delete")
+            && self.tokens.get(self.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_))) {
+            let start = self.bump().span;
+            let target = self.parse_postfix()?;
+            if !matches!(&target, Expr::Field { .. })
+                && !matches!(&target, Expr::Call { func, args, .. }
+                    if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+                return Err(Diagnostic::new(ErrorCode::EParse, "delete expects a mapping entry", target.span()));
+            }
+            let span = Span::merge(start, target.span());
+            return Ok(Expr::Call {
+                func: Box::new(Expr::Ident { name: MAPPING_DELETE.into(), span: start }),
+                type_args: vec![], args: vec![target], span,
+            });
+        }
         match self.peek().kind {
             TokenKind::Minus => {
                 let sp = self.bump().span;
@@ -1731,6 +1880,23 @@ impl Parser {
             }
             match self.peek().kind {
                 TokenKind::LBracket => {
+                    // Preserve existing explicit generic calls: f[T](...)
+                    // or T.new[K,V](...). Otherwise [] is a subscript.
+                    if !self.brackets_followed_by_call() {
+                        self.bump();
+                        self.enter_group();
+                        let key = self.parse_expr()?;
+                        self.skip_group_newlines();
+                        let close = self.expect(TokenKind::RBracket, "expected ] after mapping index")?.span;
+                        self.leave_group();
+                        let mut span = Span::merge(e.span(), close);
+                        span.end = span.end.max(close.start + 1);
+                        e = Expr::Call {
+                            func: Box::new(Expr::Ident { name: MAPPING_INDEX.into(), span }),
+                            type_args: vec![], args: vec![e, key], span,
+                        };
+                        continue;
+                    }
                     let sp = self.bump().span;
                     self.enter_group();
                     self.skip_group_newlines();
@@ -1830,6 +1996,33 @@ impl Parser {
         Ok(e)
     }
 
+    /// A balanced bracket list immediately followed by '(' stays generic
+    /// call syntax, including nested type arguments. Across a statement
+    /// newline only a containing expression group may continue.
+    fn brackets_followed_by_call(&self) -> bool {
+        let mut depth = 0usize;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.kind {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let mut next = i + 1;
+                        if self.group > 0 {
+                            while self.tokens.get(next).is_some_and(|t| t.kind == TokenKind::Newline) {
+                                next += 1;
+                            }
+                        }
+                        return self.tokens.get(next).is_some_and(|t| t.kind == TokenKind::LParen);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn trailing_lambda_ahead(&self) -> bool {
         if matches!(self.peek().kind, TokenKind::Ident(_)) {
             return self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == TokenKind::FatArrow);
@@ -1852,6 +2045,7 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind.clone() {
+            TokenKind::LBrace => self.parse_mapping_literal(),
             TokenKind::Int(n) => {
                 let sp = self.bump().span;
                 Ok(Expr::Int { value: n, span: sp })
@@ -1955,6 +2149,69 @@ impl Parser {
                 self.peek().span,
             )),
         }
+    }
+
+    /// JavaScript-style literal keys, native symbols, and bracketed computed
+    /// keys. The parser does not choose an implementation or evaluate a key.
+    fn parse_mapping_literal(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span;
+        self.enter_group();
+        self.skip_group_newlines();
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RBrace) {
+            let (key, shorthand) = match self.peek().kind.clone() {
+                TokenKind::Ident(name) => {
+                    let sp = self.bump().span;
+                    self.skip_group_newlines();
+                    // Shorthand contains a literal String and a value lookup
+                    // at one token. Give the synthetic key a separate span
+                    // so span-keyed type/ownership tables never confuse them.
+                    let key_span = Span { end: sp.start, ..sp };
+                    let key = Expr::String { value: name.clone(), parts: Vec::new(), span: key_span };
+                    (key, Some(Expr::Ident { name, span: sp }))
+                }
+                TokenKind::String(_) | TokenKind::Symbol(_) => (self.parse_primary()?, None),
+                TokenKind::LBracket => {
+                    self.bump();
+                    self.enter_group();
+                    let key = self.parse_expr()?;
+                    self.skip_group_newlines();
+                    self.expect(TokenKind::RBracket, "expected ] after computed mapping key")?;
+                    self.leave_group();
+                    (key, None)
+                }
+                _ => return Err(Diagnostic::new(ErrorCode::EParse,
+                    "expected identifier, String, Symbol or [expression] mapping key", self.peek().span)),
+            };
+            self.skip_group_newlines();
+            let value = if self.at(TokenKind::Colon) {
+                self.bump();
+                self.parse_expr()?
+            } else if let Some(value) = shorthand {
+                if !self.at(TokenKind::Comma) && !self.at(TokenKind::RBrace) {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "expected : or a shorthand mapping entry", self.peek().span));
+                }
+                value
+            } else {
+                return Err(Diagnostic::new(ErrorCode::EParse,
+                    "expected : after mapping key", self.peek().span));
+            };
+            args.push(key);
+            args.push(value);
+            self.skip_group_newlines();
+            if !self.at(TokenKind::Comma) { break; }
+            self.bump();
+            self.skip_group_newlines();
+        }
+        let close = self.expect(TokenKind::RBrace, "expected } after mapping entries")?.span;
+        self.leave_group();
+        let mut span = Span::merge(start, close);
+        span.end = span.end.max(close.start + 1);
+        Ok(Expr::Call {
+            func: Box::new(Expr::Ident { name: MAPPING_LITERAL.into(), span: start }),
+            args, type_args: Vec::new(), span,
+        })
     }
 
     fn parse_tensor_lit(&mut self, span: Span) -> Result<Expr, Diagnostic> {
@@ -2294,6 +2551,10 @@ impl Parser {
 }
 
 fn is_lvalue(e: &Expr) -> bool {
+    if matches!(e, Expr::Call { func, args, .. }
+        if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)) {
+        return true;
+    }
     matches!(
         e,
         Expr::Ident { .. }
@@ -2435,9 +2696,16 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (RParen, RParen)
         | (LBracket, LBracket)
         | (RBracket, RBracket)
+        | (LBrace, LBrace)
+        | (RBrace, RBrace)
         | (Question, Question)
         | (Dot, Dot)
         | (Eq, Eq)
+        | (PlusEq, PlusEq)
+        | (MinusEq, MinusEq)
+        | (StarEq, StarEq)
+        | (SlashEq, SlashEq)
+        | (PercentEq, PercentEq)
         | (Plus, Plus)
         | (Minus, Minus)
         | (Star, Star)
@@ -2460,5 +2728,195 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (FatArrow, FatArrow)
         | (DotDot, DotDot) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod mapping_contract_parser_tests {
+    use super::*;
+
+    #[test]
+    fn mapping_contracts_use_existing_generic_protocol_grammar() {
+        let program = parse(include_str!("../std/collections/mapping.sal")).unwrap();
+        let protocols: Vec<_> = program.items.iter().filter_map(|item| match item {
+            Item::Protocol(p) => Some(p),
+            _ => None,
+        }).collect();
+        assert_eq!(protocols.len(), 3);
+        assert_eq!(protocols[0].name, "Mapping");
+        assert_eq!(protocols[1].name, "MutableMapping");
+        assert_eq!(protocols[2].name, "MappingBuilder");
+        assert!(protocols.iter().all(|p| p.type_params == vec!["K".to_string(), "V".to_string()]));
+        assert!(protocols[2].methods.iter().any(|m| m.is_static && m.name == "build_empty"));
+    }
+
+    #[test]
+    fn brace_tokens_are_distinct_group_delimiters() {
+        assert!(token_eq(&TokenKind::LBrace, &TokenKind::LBrace));
+        assert!(token_eq(&TokenKind::RBrace, &TokenKind::RBrace));
+        assert!(!token_eq(&TokenKind::LBrace, &TokenKind::LBracket));
+        assert!(!token_eq(&TokenKind::RBrace, &TokenKind::RBracket));
+    }
+}
+
+#[cfg(test)]
+mod mapping_literal_parser_tests {
+    use super::*;
+
+    fn literal(src: &str) -> Expr {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        *f.body.tail.clone().unwrap()
+    }
+
+    #[test]
+    fn native_literal_keys_and_computed_keys() {
+        let e = literal(r#"{port: 80, "timeout": 30, :ok: 200, [1]: "one", [key]: value, workers}"#);
+        let Expr::Call { func, args, .. } = e else { panic!("expected literal") };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL));
+        assert_eq!(args.len(), 12);
+        assert!(matches!(&args[0], Expr::String { value, .. } if value == "port"));
+        assert!(matches!(&args[4], Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "__symbol")));
+        assert!(matches!(&args[6], Expr::Int { value: 1, .. }));
+        assert!(matches!(&args[8], Expr::Ident { name, .. } if name == "key"));
+        assert!(matches!(&args[10], Expr::String { value, .. } if value == "workers"));
+        assert!(matches!(&args[11], Expr::Ident { name, .. } if name == "workers"));
+    }
+
+    #[test]
+    fn empty_nested_and_multiline_literals() {
+        assert!(matches!(literal("{}"), Expr::Call { args, .. } if args.is_empty()));
+        assert!(matches!(literal("{\n        nested: {state: :ok},\n        other: {},\n    }"),
+            Expr::Call { args, .. } if args.len() == 4));
+    }
+
+    #[test]
+    fn bare_numeric_and_missing_separator_are_rejected() {
+        for src in ["{1: 2}", "{[1] 2}", "{:ok}", "{name:}", "{name: 1 other: 2}"] {
+            assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod mapping_index_parser_tests {
+    use super::*;
+    fn body(src: &str) -> Block {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        f.body.clone()
+    }
+    #[test]
+    fn subscript_and_subscript_assignment_are_distinct_from_generic_calls() {
+        let b = body("d[key + 1] = 42\n    d[:ok]");
+        assert!(matches!(&b.stmts[0], Stmt::Assign { target: Expr::Call { func, args, .. }, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        let b = body("factory[Dict[String, Int]]()");
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { type_args, args, .. }) if type_args.len() == 1 && args.is_empty()));
+    }
+    #[test]
+    fn chained_indexes_and_method_calls_parse() {
+        let b = body("d[1][2].len()");
+        assert!(matches!(b.tail.as_deref(), Some(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Field { field, .. } if field == "len")));
+    }
+}
+
+#[cfg(test)]
+mod mapping_operator_parser_tests {
+    use super::*;
+    #[test]
+    fn membership_comparison_precedence_and_contextual_delete() {
+        let p = parse("fn main() -> Bool\n    delete d.port\n    1 + 2 in d && 4 not in d\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(&f.body.stmts[0], Stmt::Expr(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_DELETE)));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::And, left, right, .. })
+            if matches!(left.as_ref(), Expr::Call { func, args, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_IN) && matches!(&args[0], Expr::Binary { op: BinOp::Add, .. }))
+            && matches!(right.as_ref(), Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_NOT_IN))));
+    }
+    #[test]
+    fn old_delete_function_call_is_not_prefix_sugar() {
+        let p = parse("fn main() -> Int\n    delete(1)\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "delete")));
+    }
+}
+
+#[cfg(test)]
+mod compound_mapping_parser_tests {
+    use super::*;
+    #[test]
+    fn arithmetic_compound_assignments_keep_one_target() {
+        let p = parse("fn main() -> Int\n    d[key()] += 2\n    d.port *= 3\n    d.port\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert_eq!(f.body.stmts.len(), 2);
+        for (i, op) in ["+=", "*="].iter().enumerate() {
+            assert!(matches!(&f.body.stmts[i], Stmt::Expr(Expr::Call { func, args, .. })
+                if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. }
+                    if compound_op(name).is_some_and(|(_, spelling)| spelling == *op))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod generic_bound_parser_tests {
+    use super::*;
+
+    fn declaration(source: &str) -> Result<(Vec<String>, Vec<GenericBound>), Diagnostic> {
+        let mut p = Parser {
+            tokens: crate::lexer::lex(source)?,
+            pos: 0,
+            group: 0,
+            deprecated: None,
+        };
+        p.parse_type_parameter_declaration()
+    }
+
+    #[test]
+    fn structured_bounds_keep_parameter_names_and_protocol_arguments() {
+        let (params, bounds) = declaration("[K: Ord + Mapping[Int, String], V]").unwrap();
+        assert_eq!(params, vec!["K", "V"]);
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].parameter, "K");
+        assert_eq!(bounds[0].protocols[0].name, "Ord");
+        assert_eq!(bounds[0].protocols[1].args.len(), 2);
+    }
+
+    #[test]
+    fn rejects_invalid_bound_lists() {
+        assert!(declaration("[K: Ord + Ord]").is_err());
+        assert!(declaration("[K: Ord, K]").is_err());
+        assert!(declaration("[K: Ord + ]").is_err());
+        assert!(declaration("['a: Ord]").is_err());
+    }
+
+    #[test]
+    fn bounds_fail_closed_until_semantic_enforcement() {
+        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_err());
+        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_err());
+        assert!(parse("fn f[T](x: T) -> Int\n    42\n").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod generic_bound_declaration_tests {
+    use super::*;
+    #[test]
+    fn tooling_preserves_bounds_on_declarations() {
+        let p = parse_with_generic_bounds("struct Store[K: Ord, V]\n    key: K\n    value: V\nfn f[T: Ord + Clone](x: T) -> Int\n    42\n").unwrap();
+        let Item::Struct(s) = &p.items[0] else { panic!("struct") };
+        assert_eq!(s.generic_bounds[0].parameter, "K");
+        let Item::Fn(f) = &p.items[1] else { panic!("function") };
+        assert_eq!(f.signature().generic_bounds, f.generic_bounds);
+        assert_eq!(f.generic_bounds[0].protocols.len(), 2);
+        let formatted = crate::fmt::format_program(&p);
+        assert!(formatted.contains("Store[K: Ord, V]"));
+        assert!(formatted.contains("f[T: Ord + Clone]"));
+        assert!(parse_with_generic_bounds(&formatted).is_ok());
+        assert!(parse(&formatted).is_err());
     }
 }

@@ -1,0 +1,6 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    d = {answer: d"answer"}
+    r = d["answer"]
+    d.remove("answer")
+    r.len()

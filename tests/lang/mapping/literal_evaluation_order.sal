@@ -1,0 +1,17 @@
+# exit: 42
+fn bump(counter: &mut Int) -> Int
+    *counter = *counter + 1
+    *counter
+
+fn main() -> Int ! alloc, panic
+    counter = 0
+    d = {[bump(&mut counter)]: bump(&mut counter), [bump(&mut counter)]: bump(&mut counter)}
+    if counter != 4
+        return 1
+    r = d.at(1)
+    if *r != 2
+        return 2
+    s = d.at(3)
+    if *s != 4
+        return 3
+    42

@@ -50,10 +50,13 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("List", "set") => "list_set",
         ("List", "pop") => "list_pop",
         ("Dict", "get") => "dict_get",
+        ("Dict", "at") => "dict_at",
+        ("Dict", "at_mut") => "dict_at_mut",
         ("Dict", "put") => "dict_put",
         ("Dict", "has") => "dict_has",
         ("Dict", "len") => "dict_len",
         ("Dict", "remove") => "dict_remove",
+        ("Dict", "clear") => "dict_clear",
         ("Dict", "keys") => "dict_keys",
         ("Dict", "values") => "dict_values",
         ("Bytes", "len") => "bytes_len",
@@ -165,15 +168,42 @@ pub fn has_methods(prog: &Program) -> bool {
 }
 
 /// `method T.m` → `fn T__m(self: T, …)`; `static T.m` → `fn T__m(…)`;
-/// `init T` → `fn T__new(…) -> T`. The receiver has to be a non-generic
-/// `struct`, `enum` or `frame` defined in this module.
+/// `init T` → `fn T__new(…) -> T`. Generic struct instance and static methods
+/// inherit the receiver's type parameters; init still requires a non-generic receiver.
+pub(crate) fn primitive_protocol_receiver(name: &str) -> bool {
+    matches!(name, "Int" | "String" | "Bool" | "Float" | "Symbol" | "Bytes")
+}
+
 pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
+    // Primitive extensions must be required by a protocol defined in this
+    // module and explicitly claimed here. Do not permit arbitrary extensions.
+    let mut primitive_methods = HashSet::new();
+    for item in &prog.items {
+        let Item::Impl(imp) = item else { continue };
+        let Type::Named { name, args, .. } = &imp.target else { continue };
+        if !args.is_empty() || !primitive_protocol_receiver(name) { continue; }
+        for claim in &imp.protocols {
+            for item in &prog.items {
+                let Item::Protocol(protocol) = item else { continue };
+                if protocol.name != claim.name { continue; }
+                for method in &protocol.methods {
+                    if !method.is_static && method.body.is_none() {
+                        primitive_methods.insert((name.clone(), method.name.clone()));
+                    }
+                }
+            }
+        }
+    }
     let mut types: HashSet<String> = HashSet::new();
+    let mut generic_structs: HashMap<String, (Vec<String>, Vec<GenericBound>)> = HashMap::new();
     let mut fn_names: HashSet<String> = HashSet::new();
     for item in &prog.items {
         match item {
             Item::Struct(s) if s.type_params.is_empty() => {
                 types.insert(s.name.clone());
+            }
+            Item::Struct(s) => {
+                generic_structs.insert(s.name.clone(), (s.type_params.clone(), s.generic_bounds.clone()));
             }
             Item::Enum(e) if e.type_params.is_empty() => {
                 types.insert(e.name.clone());
@@ -192,10 +222,17 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
     for item in &mut prog.items {
         let Item::Fn(f) = item else { continue };
         let Some(recv) = f.receiver.take() else { continue };
-        if !types.contains(&recv) {
+        let generic_params = generic_structs.get(&recv);
+        let primitive = primitive_protocol_receiver(&recv);
+        if primitive && (f.method_kind != MethodKind::Method
+            || !primitive_methods.contains(&(recv.clone(), f.name.clone()))
+            || builtin_method(&recv, &f.name).is_some()) {
+            return err(format!("primitive method `{recv}.{}` must implement a local protocol requirement and cannot replace a builtin", f.name), f.span);
+        }
+        if !primitive && !types.contains(&recv) && !(generic_params.is_some() && matches!(f.method_kind, MethodKind::Method | MethodKind::Static)) {
             return err(
                 format!(
-                    "method receiver `{recv}` must be a non-generic struct, enum or frame defined in this module"
+                    "method receiver `{recv}` must be a local struct (generic for instance/static methods), non-generic enum or frame"
                 ),
                 f.span,
             );
@@ -210,8 +247,24 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         if fn_names.contains(&mangled) || !seen.insert(mangled.clone()) {
             return err(format!("method `{recv}.{}` is already defined", f.name), f.span);
         }
+        let receiver_args = if let Some((params, bounds)) = generic_params {
+                if params.iter().any(|p| f.type_params.contains(p)) {
+                    return err(format!("method type parameter shadows a receiver parameter of `{recv}`"), f.span);
+                }
+                let mut all = params.clone();
+                all.append(&mut f.type_params);
+                f.type_params = all;
+                let mut inherited = bounds.clone();
+                inherited.append(&mut f.generic_bounds);
+                f.generic_bounds = inherited;
+                params.iter().map(|name| Type::Named {
+                    name: name.clone(), args: vec![], span: f.span,
+                }).collect()
+            } else {
+                vec![]
+        };
         if f.method_kind == MethodKind::Method {
-            let named = Type::Named { name: recv, args: vec![], span: f.span };
+            let named = Type::Named { name: recv, args: receiver_args, span: f.span };
             let ty = match f.self_ref {
                 1 => Type::Ref {
                     mutable: false,
@@ -262,7 +315,11 @@ pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
 
 /// Single-file entry: desugar the definitions, then resolve the calls.
 pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
-    if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog) {
+    let protocols = type_env_of_program(prog).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(prog, &protocols)?;
+    crate::protocols::reject_unenabled_implicit_bounds(prog)?;
+    if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
+        && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
         crate::specialize::monomorphize_program(prog)?;
         crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
             let mut env = type_env_of_program(p);
@@ -278,6 +335,16 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         crate::protocols::instantiate_provided(prog);
         let types = type_env_of_program(prog);
         crate::protocols::check_program_protocols(prog, &types)?;
+    }
+    if crate::mapping_literals::has_literals(prog) {
+        let mut env = type_env_of_program(prog);
+        env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
+        crate::mapping_literals::lower(prog, &env)?;
+    }
+    if crate::mapping_access::has_candidates(prog) {
+        let mut env = type_env_of_program(prog);
+        env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
+        crate::mapping_access::lower(prog, &env)?;
     }
     if has_methods(prog) || has_field_calls(prog) {
         resolve_methods(prog, &type_env_of_program(prog));
@@ -391,5 +458,55 @@ fn expr(e: &mut Expr, r: &Resolved) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod generic_receiver_tests {
+    use super::*;
+
+    #[test]
+    fn generic_instance_method_inherits_receiver_parameters() {
+        let mut p = crate::parser::parse("struct Store[K, V]\n    key: K\n    value: V\nmethod Store.read(&self) -> &V\n    &self.value\n").unwrap();
+        desugar_method_defs(&mut p).unwrap();
+        let method = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Store__read" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert_eq!(method.type_params, vec!["K".to_string(), "V".to_string()]);
+        assert!(matches!(&method.params[0].ty, Type::Ref { mutable: false, inner, .. }
+            if matches!(inner.as_ref(), Type::Named { name, args, .. }
+                if name == "Store" && args.len() == 2)));
+    }
+
+    #[test]
+    fn generic_static_inherits_parameters_without_receiver() {
+        let mut p = crate::parser::parse("struct Store[V]\n    value: V\nstatic Store.zero() -> Int\n    0\n").unwrap();
+        desugar_method_defs(&mut p).unwrap();
+        let method = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Store__zero" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert_eq!(method.type_params, vec!["V".to_string()]);
+        assert!(method.params.is_empty());
+        assert_eq!(method.method_kind, MethodKind::Static);
+    }
+}
+
+#[cfg(test)]
+mod generic_receiver_bound_tests {
+    use super::*;
+    #[test]
+    fn instance_and_static_methods_inherit_receiver_bounds() {
+        let mut p = crate::parser::parse_with_generic_bounds("struct Store[K: Ord, V]\n    key: K\n    value: V\nmethod Store.read(&self) -> Int\n    42\nstatic Store.zero() -> Int\n    0\n").unwrap();
+        desugar_method_defs(&mut p).unwrap();
+        for item in &p.items {
+            if let Item::Fn(f) = item {
+                assert_eq!(f.type_params, vec!["K", "V"]);
+                assert_eq!(f.generic_bounds.len(), 1);
+                assert_eq!(f.generic_bounds[0].parameter, "K");
+                assert_eq!(f.generic_bounds[0].protocols[0].name, "Ord");
+            }
+        }
     }
 }

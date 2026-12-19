@@ -1,0 +1,7 @@
+# error: E_TYPE
+struct Lookalike
+    value: Int
+
+fn main() -> Int ! alloc
+    let d: Lookalike = {value: 42}
+    0

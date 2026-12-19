@@ -1,0 +1,10 @@
+# error: E_BORROW
+fn change(d: &mut Dict[Int, Int]) -> Unit ! panic
+    r = d.at_mut(1)
+    *r = 42
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    d.put(1, 1)
+    change(&mut d)
+    0

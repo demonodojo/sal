@@ -1,0 +1,7 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, String]()
+    d.put(1, d"old")
+    r = d.at_mut(1)
+    *r = d"new"
+    0

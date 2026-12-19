@@ -90,6 +90,7 @@ struct Cx<'a> {
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
     ret_refs: bool,
+    slot_initializer: Option<(u32, u32)>,
     scopes: Vec<Scope>,
     loans: Vec<Loan>,
     events: Vec<Event>,
@@ -448,6 +449,7 @@ fn run_fn<'a>(
         structs,
         sigs,
         ret_refs: false,
+        slot_initializer: None,
         scopes: vec![Scope { vars: HashMap::new(), end: u32::MAX }],
         loans: Vec::new(),
         events: Vec::new(),
@@ -622,19 +624,29 @@ impl Cx<'_> {
                 None => ParamKind::Unknown,
             };
         }
+        if matches!(n, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
+            // Path keys are lent. The owned store's final operand moves
+            // via operand_is_moved, before the Shared default is applied.
+            return if i == 0 && matches!(n, "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_remove" | "$dict_nested_slot") {
+                ParamKind::Mut
+            } else { ParamKind::Shared };
+        }
+        if i < 2 && n == "dict_contains_key" {
+            return ParamKind::Shared;
+        }
         if i == 0 && crate::ownership::mutates_container(n) {
             return ParamKind::Mut;
         }
         // The key of a dict operation is lent: the dict keeps its own copy (SPEC «Memoria»).
-        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove") {
+        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index") {
             return ParamKind::Shared;
         }
-        if i == 0 && matches!(n, "list_get" | "dict_get") {
+        if i == 0 && matches!(n, "list_get" | "dict_get" | "dict_at" | "dict_index") {
             return ParamKind::Shared;
         }
         // SPEC «Hilos»: what `m.enter()` hands out is exclusive until its last use, so the
         // lock cannot be left (`m.leave()` lends `m`) while it is still reachable.
-        if i == 0 && n == "mutex_enter" {
+        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut") {
             return ParamKind::Mut;
         }
         ParamKind::Unknown
@@ -678,6 +690,22 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
+                // Dict slot references originate exclusively in the receiver.
+                // The key is read during lookup and never retained by the loan.
+                if matches!(fname, Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                    let Some(receiver) = args.first() else { return Src::default() };
+                    let mut out = self.sources(receiver);
+                    let place = match receiver {
+                        Expr::Unary { op: UnOp::Ref | UnOp::RefMut, expr, .. } => place_of(expr),
+                        _ => place_of(receiver),
+                    };
+                    if let Some(p) = place {
+                        if self.root_binding(&p).is_some() {
+                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), e.span()));
+                        }
+                    }
+                    return out;
+                }
                 // `thread_spawn(f(a…))`: the thread keeps every loan its arguments carry or make
                 // (`&x` lends `x` to the thread), whatever `f` returns.
                 if fname == Some("thread_spawn") {
@@ -781,7 +809,11 @@ impl Cx<'_> {
     /// that declared the name replaces its loans; one in an inner scope (a branch, a loop body)
     /// adds to them, since the outer value may still be the old one.
     fn bind_value(&mut self, name: &str, anno: &Option<Type>, value: &Expr, span: Span, limit: u32) {
+        let old_slot = self.slot_initializer;
+        let at = value.span();
+        self.slot_initializer = Some((at.start, at.end));
         self.walk_expr(value, Use::Move, limit);
+        self.slot_initializer = old_slot;
         let src = self.sources(value);
         let ids = self.mint(src, value.span().end);
         let ty = self.bound_ty(anno, value, span);
@@ -840,7 +872,7 @@ impl Cx<'_> {
             Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
             Expr::Call { func, .. } => {
                 is_ref_ty(self.ty_of(e))
-                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut"))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
             }
             _ => false,
         }
@@ -1114,6 +1146,46 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
+                // A named local and an owned field of it are stable places.
+                // Keep reference paths, temporary maps and parameters gated
+                // until the reborrow/escape rules are fully audited.
+                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                    let valid = args.first().is_some_and(|receiver| {
+                        place_of(receiver).is_some_and(|place| {
+                            let root = place.split('.').next().unwrap_or(&place);
+                            self.lookup_depth(root).is_some_and(|depth| depth > 0)
+                                && self.root_binding(&place).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
+                                && !self.behind_ref(receiver)
+                                && !self.behind_shared(receiver)
+                        })
+                    });
+                    if !valid {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "dictionary slot lookup currently requires an owned local receiver or its owned field", *span));
+                    }
+                    if self.slot_initializer != Some((span.start, span.end)) {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "bind the dictionary slot reference to a local before using it", *span));
+                    }
+                }
+                if fname.as_deref() == Some("$dict_nested_put_owned") {
+                    let valid_root = matches!(args.first(),
+                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. })
+                        if matches!(expr.as_ref(), Expr::Ident { name, .. }
+                            if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                                && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))));
+                    if !valid_root {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "nested owned assignment currently requires a local owned map", *span));
+                    }
+                    let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
+                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                            && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
+                    if !valid_value {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "nested owned assignment currently requires a local owned replacement", *span));
+                    }
+                }
                 // A temporary `&` passed as an argument lives until the call returns.
                 let call_end = span.end;
                 if fname.is_none() {
@@ -1165,11 +1237,22 @@ impl Cx<'_> {
                     let at = Span { start: call_end, end: call_end, ..sp };
                     self.event(place, at, EventKind::Mutation);
                 }
+                // A nested slot lookup is a temporary loan until its parent
+                // call finishes. Without it, f(d.at_mut(k), d.at_mut(j))
+                // could pass overlapping mutable references.
+                for arg in args {
+                    if matches!(arg, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))) {
+                        let src = self.sources(arg);
+                        self.mint(src, call_end);
+                    }
+                }
                 // A reference stored into a container makes the container hold its loans.
                 if let Some(n) = fname.as_deref() {
                     let stored = match n {
                         "list_push" => args.get(1),
                         "list_set" | "dict_put" => args.get(2),
+                        "$dict_nested_put_owned" => args.last(),
                         _ => None,
                     };
                     if let (Some(v), Some(dst)) = (stored, args.first()) {
