@@ -2882,3 +2882,29 @@ fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
         let _ = fs::remove_file(path);
     }
 }
+
+#[test]
+fn selfhost_mapping_membership_and_delete_semantic_gates() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn has(d: &Dict[Int, Int]) -> Bool\n    1 in d\n", "mapping membership requires contextual lowering"),
+        ("fn has(d: &Dict[Int, Int]) -> Bool\n    1 not in d\n", "mapping membership requires contextual lowering"),
+        ("fn has(d: &Dict[String, Int]) -> Bool\n    1 in d\n", "mapping membership key type mismatch"),
+        ("fn has(d: &List[Int]) -> Bool\n    1 in d\n", "membership requires a Mapping receiver"),
+        ("fn erase(d: &mut Dict[Int, Int]) -> Bool\n    delete d[1]\n", "mapping delete requires contextual lowering"),
+        ("fn erase(d: &Dict[Int, Int]) -> Bool\n    delete d[1]\n", "cannot mutate a shared mapping"),
+        ("fn erase(d: &mut Dict[String, Int]) -> Bool\n    delete d[1]\n", "mapping delete key type mismatch"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-operators-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+    let path = write_temp_sal("fn delete(x: Int) -> Int\n    x\nfn main() -> Int\n    delete(42)\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_delete"));
+    let _ = fs::remove_file(path);
+}

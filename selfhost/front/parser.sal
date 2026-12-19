@@ -380,6 +380,8 @@ fn binop_prec(k: Int) -> Int
         1
     elsif k == TK_ANDAND()
         2
+    elsif k == TK_IN()
+        3
     elsif k == TK_EQEQ()
         3
     elsif k == TK_NE()
@@ -592,7 +594,9 @@ fn parse_lambda_group_params_go(pr: &mut Parser, acc: String) -> String ! alloc
 fn parse_unary(pr: &mut Parser) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     k = tok_kind(pr, p_peek(pr))
-    if k == TK_MINUS()
+    if k == TK_IDENT() && tok_text(pr, p_peek(pr)).eq("delete") == 1 && tok_kind(pr, p_peek(pr) + 1) == TK_IDENT()
+        parse_mapping_delete(pr)
+    elsif k == TK_MINUS()
         _a = p_advance(pr)
         XUnary("neg", parse_unary(pr))
     elsif k == TK_BANG()
@@ -611,6 +615,26 @@ fn parse_unary(pr: &mut Parser) -> Expr ! alloc
         XUnary("deref", parse_unary(pr))
     else
         parse_postfix(pr)
+
+# Contextual prefix: delete(...) and a local named delete retain their
+# old meaning. Preserve the entry place until semantic selection.
+fn parse_mapping_delete(pr: &mut Parser) -> Expr ! alloc
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    place = parse_postfix(pr)
+    valid = match place
+        XField(base, fld) => 1
+        XCall(name, args, targs, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                1
+            else
+                0
+        _ => 0
+    if valid == 0
+        p_set_err(pr, "parse error: delete expects a mapping entry")
+    args = List.new[Expr]()
+    args.push(place)
+    XCall("$mapping_delete", args, "", xp)
 
 # `&x` or `&mut x`. `mut` is only the word after `&`, not a keyword.
 fn parse_unary_ref(pr: &mut Parser) -> Expr ! alloc
@@ -843,11 +867,28 @@ fn parse_binary_loop(pr: &mut Parser, min_prec: Int, left: Expr) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     t = p_peek(pr)
     k = tok_kind(pr, t)
-    prec = binop_prec(k)
+    negated = k == TK_IDENT() && tok_text(pr, t).eq("not") == 1 && tok_kind(pr, t + 1) == TK_IN()
+    prec = if negated
+        3
+    else
+        binop_prec(k)
     if prec == 0
         left
     elsif prec < min_prec
         left
+    elsif k == TK_IN() || negated
+        xp = pr.offs.get(p_advance(pr))
+        if negated
+            p_advance(pr)
+        right = parse_binary(pr, prec + 1)
+        args = List.new[Expr]()
+        args.push(left)
+        args.push(right)
+        name = if negated
+            "$mapping_not_in"
+        else
+            "$mapping_in"
+        parse_binary_loop(pr, min_prec, XCall(name, args, "", xp))
     else
         _a = p_advance(pr)
         op = binop_name(k)

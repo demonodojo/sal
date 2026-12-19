@@ -1345,6 +1345,106 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
     0
 
+# Membership is key-first, unlike at/put. Neither operand is consumed.
+# Validate the selected nominal operation before any later rewriting.
+fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid mapping membership")
+        return "Unknown"
+    key = infer_expr(c, &args.get(0))
+    receiver = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        ic_fail(c, &"E_TYPE: membership requires a Mapping receiver")
+        return "Unknown"
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping membership key type mismatch")
+        return "Unknown"
+    if mapping_bool_contract(c, &target, &pair, &"has", 0) == 0
+        ic_fail(c, &"E_TYPE: mapping has operation does not match the membership contract")
+        return "Unknown"
+    if c.rec == 2
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    ic_fail(c, &"E_TYPE: mapping membership requires contextual lowering")
+    "Bool"
+
+fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &String, mutating: Int) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__" + op))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if mutating == 1
+        if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0
+            return 0
+    elsif mapping_shared_type_matches(&self_ty, target) == 0
+        return 0
+    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || ret.eq("Bool") == 0 || f.fx.len() != 5
+        return 0
+    i = 0
+    while i < f.fx.len()
+        if f.fx.get(i) != 0
+            return 0
+        i = i + 1
+    1
+
+fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 1
+        ic_fail(c, &"E_TYPE: invalid mapping delete")
+        return "Unknown"
+    match args.get(0)
+        XCall(name, operands, targs, at) =>
+            if name.eq("$mapping_index") == 1 && operands.len() == 2
+                mapping_delete_operands(c, &operands.get(0), &operands.get(1), xp)
+            else
+                ic_fail(c, &"E_TYPE: delete expects a mapping entry")
+                "Unknown"
+        XField(base, fld) =>
+            # Structural fields are not deletable. Dot sugar is deferred.
+            ic_fail(c, &"E_TYPE: mapping dot deletion requires contextual lowering")
+            "Unknown"
+        _ =>
+            ic_fail(c, &"E_TYPE: delete expects a mapping entry")
+            "Unknown"
+
+fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
+    receiver = infer_expr(c, base)
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        ic_fail(c, &"E_TYPE: delete requires MutableMapping")
+        return "Unknown"
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+        return "Unknown"
+    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return "Unknown"
+    key = infer_expr(c, key_expr)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping delete key type mismatch")
+        return "Unknown"
+    if mapping_bool_contract(c, &target, &write, &"remove", 1) == 0
+        ic_fail(c, &"E_TYPE: mapping remove operation does not match the deletion contract")
+        return "Unknown"
+    if c.rec == 2
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    ic_fail(c, &"E_TYPE: mapping delete requires contextual lowering")
+    "Bool"
+
 fn mapping_index_result(value: &String) -> String ! alloc
     v = trim_spaces(value.dup())
     if v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol") > 0
@@ -1516,6 +1616,10 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         mapping_literal_checked(c, args, &"", at)
     elsif name.eq("$mapping_index") == 1
         mapping_index_checked(c, args, at)
+    elsif name.eq("$mapping_in") + name.eq("$mapping_not_in") > 0
+        mapping_membership_checked(c, args, at)
+    elsif name.eq("$mapping_delete") == 1
+        mapping_delete_checked(c, args, at)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
     elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
