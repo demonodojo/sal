@@ -245,7 +245,7 @@ fn is_ownable_struct(name: &str) -> bool {
 
 /// The callee takes ownership of a describable struct's box (`list_push`, a ctor, …).
 fn callee_transfers_struct_box(name: &str) -> bool {
-    matches!(name, "list_push" | "list_set" | "dict_put") || is_ownable_struct(name)
+    matches!(name, "list_push" | "list_set" | "dict_put" | "$dict_nested_put_owned") || is_ownable_struct(name)
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -289,7 +289,10 @@ fn reads_string_arg(name: &str) -> bool {
 
 /// The key of `dict_put` / `dict_get` / `dict_has` / `dict_remove` is only read: the dict keeps
 /// its own copy (SPEC «Memoria»: a `Dict` owns its `String` keys), so the caller still owns it.
-fn reads_key_arg(name: &str, i: usize) -> bool {
+fn reads_key_arg(name: &str, i: usize, nargs: usize) -> bool {
+    if name == "$dict_nested_put_owned" {
+        return i > 0 && i < nargs.saturating_sub(1);
+    }
     (matches!(name, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") && i > 0) || (i == 0 && name == "dict_contains_key") || i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index")
 }
 
@@ -324,7 +327,7 @@ fn user_container_call(e: &Expr) -> bool {
 /// The first argument of a builtin that only reads a container (`xs.len()`, `d.get(k)`): a
 /// temporary passed there is still the caller's to release.
 fn reads_container_arg(name: &str, i: usize) -> bool {
-    (i == 0 && matches!(name, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")) || (i == 1 && name == "dict_contains_key") || i == 0
+    (i == 0 && matches!(name, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")) || (i == 1 && name == "dict_contains_key") || i == 0
         && matches!(
             name,
             "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
@@ -512,6 +515,7 @@ impl Hoist {
                     _ => String::new(),
                 };
                 let reads = reads_string_arg(&callee);
+                let nargs = args.len();
                 let args = args
                     .into_iter()
                     .enumerate()
@@ -520,7 +524,7 @@ impl Hoist {
                         // `enc(..).ciphertext.len()`: a field of a struct with glue a fn hands
                         // over, read by a builtin that only reads it; the struct is a temporary
                         // dropped after the statement (the field is not moved out).
-                        let reader = reads || reads_key_arg(&callee, i) || reads_container_arg(&callee, i);
+                        let reader = reads || reads_key_arg(&callee, i, nargs) || reads_container_arg(&callee, i);
                         let a = match a {
                             Expr::Field { base, field, span: fsp } if reader && user_struct_temp(&base).is_some() => {
                                 let sn = user_struct_temp(&base).expect("struct");
@@ -561,7 +565,7 @@ impl Hoist {
                                 return Expr::Ident { name, span: asp };
                             }
                         }
-                        if ((reads || reads_key_arg(&callee, i)) && is_fresh_temp(&a)) || any_temp || lent {
+                        if ((reads || reads_key_arg(&callee, i, nargs)) && is_fresh_temp(&a)) || any_temp || lent {
                             self.n += 1;
                             let name = format!("__tmp{}", self.n);
                             let asp = a.span();
@@ -1243,6 +1247,7 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "dict_index"
             | "$dict_nested_index"
             | "$dict_nested_put"
+            | "$dict_nested_put_owned"
             | "$dict_nested_has"
             | "$dict_nested_remove"
             | "$dict_nested_slot"
@@ -1722,18 +1727,21 @@ fn expr(e: &Expr, f: &mut Facts) {
                 let enum_set_borrow = callee == "enum_set" && i != 2;
                 // `dict_put(d, k, v)` reads the key (the dict stores its own copy) and moves `v`.
                 // `ch.send(v)` lends the channel and moves `v`.
-                let dict_key = reads_key_arg(callee, i) || (callee == "chan_send" && i == 0);
+                let dict_key = reads_key_arg(callee, i, args.len()) || (callee == "chan_send" && i == 0);
                 // A `Dict` value, a `List` element, a `vec_push`/`map_put` value or a variant
                 // payload stores the handle as a plain `Int` and owns no text: the String is
                 // released in its scope (SPEC «Frontera de asas»).
-                let stores = ((callee == "dict_put" && i == 2)
+                let stores = ((callee == "$dict_nested_put_owned" && i + 1 == args.len())
+                    || (callee == "dict_put" && i == 2)
                     || (callee == "list_push" && i == 1)
                     || (callee == "list_set" && i == 2)
                     || (callee == "vec_push" && i == 1)
                     || (callee == "map_put" && i == 2)
                     || f.variants.contains_key(callee))
                     && str_handle_local(a).is_some();
-                let mov = if enum_set_take {
+                let mov = if callee == "$dict_nested_put_owned" && i + 1 == args.len() && !stores {
+                    ArgMove::TransferBox
+                } else if enum_set_take {
                     ArgMove::TransferBox
                 } else if stores || enum_set_borrow || dict_key || borrow || reads {
                     ArgMove::Read
@@ -2136,7 +2144,7 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
     let Expr::Call { func, args, .. } = e else {
         return false;
     };
-    if !matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_push" | "list_set" | "dict_put"))
+    if !matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_push" | "list_set" | "dict_put" | "$dict_nested_put_owned"))
         || args.is_empty()
     {
         return false;
@@ -2163,7 +2171,7 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
             || (callee == "vec_push" && i == 1)
             || (callee == "map_put" && i == 2))
             && str_handle_local(a).is_some();
-        let mov = if reads_key_arg(callee, i) || stores { ArgMove::Read } else { ArgMove::TransferBox };
+        let mov = if reads_key_arg(callee, i, args.len()) || stores { ArgMove::Read } else { ArgMove::TransferBox };
         if mov != ArgMove::Read && move_at_use(a, mov, f) {
             continue;
         }
