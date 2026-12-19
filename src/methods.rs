@@ -315,6 +315,9 @@ pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
 
 /// Single-file entry: desugar the definitions, then resolve the calls.
 pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
+    let protocols = type_env_of_program(prog).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(prog, &protocols)?;
+    crate::protocols::reject_unenabled_implicit_bounds(prog)?;
     if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
         && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
         crate::specialize::monomorphize_program(prog)?;

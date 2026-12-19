@@ -143,6 +143,11 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
         order,
     };
     crate::qualify::qualify_module_graph(&mut graph)?;
+    for i in 0..graph.order.len() {
+        let protocols = type_env_for_module(&graph.order[i], &graph)?.protocols;
+        crate::protocols::lower_implicit_protocol_parameters(&mut graph.order[i].program, &protocols)?;
+        crate::protocols::reject_unenabled_implicit_bounds(&graph.order[i].program)?;
+    }
     prepare_graph_protocols(&mut graph)?;
     for i in 0..graph.order.len() {
         if crate::mapping_literals::has_literals(&graph.order[i].program) {
