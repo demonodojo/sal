@@ -1487,6 +1487,98 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
     "Bool"
 
+fn mapping_compound_op(name: &String) -> String ! alloc
+    match name
+        "$mapping_add_assign" => "add"
+        "$mapping_sub_assign" => "sub"
+        "$mapping_mul_assign" => "mul"
+        "$mapping_div_assign" => "div"
+        "$mapping_mod_assign" => "mod"
+        _ => ""
+
+# Compound operations require a mutable slot, not a read followed by put.
+# Verify the actual method signature independently of protocol spelling.
+fn mapping_slot_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__at_mut"))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0
+        return 0
+    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || ty_is_mut_ref(&ret) == 0 || mapping_type_equal(&ty_peel_ref(&ret), &pair.get(1)) == 0
+        return 0
+    mapping_panic_only(&f.fx)
+
+fn mapping_compound_checked(c: &mut IC, name: &String, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid mapping compound assignment")
+        return "Unknown"
+    match args.get(0)
+        XCall(marker, operands, targs, at) =>
+            if marker.eq("$mapping_index") == 1 && operands.len() == 2
+                mapping_compound_operands(c, name, &operands, &args.get(1), xp)
+            else
+                ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
+                "Unknown"
+        _ =>
+            ic_fail(c, &"E_TYPE: mapping dot compound assignment requires contextual lowering")
+            "Unknown"
+
+fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
+    receiver = infer_expr(c, &operands.get(0))
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        ic_fail(c, &"E_TYPE: compound assignment requires MutableMapping")
+        return "Unknown"
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+        return "Unknown"
+    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return "Unknown"
+    if mapping_slot_contract(c, &target, &write) == 0
+        ic_fail(c, &"E_TYPE: mapping at_mut operation does not match the compound assignment contract")
+        return "Unknown"
+    key = infer_expr(c, &operands.get(1))
+    value = infer_expr(c, rhs)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment key type mismatch")
+        return "Unknown"
+    expected = trim_spaces(write.get(1).dup())
+    # Initial arithmetic-only subset. Owned replacements and conversions
+    # must not enter the raw scalar slot path.
+    if expected.eq("Int") + expected.eq("Float") == 0 || mapping_type_equal(&value, &expected) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires matching numeric scalar values")
+        return "Unknown"
+    if name.eq("$mapping_mod_assign") == 1 && expected.eq("Int") == 0
+        ic_fail(c, &"E_TYPE: compound remainder requires Int values")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires panic effect")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires concrete mapping types")
+        return "Unknown"
+    if c.rec == 2
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
+    # No raw slot is emitted until receiver-origin loans are integrated.
+    ic_fail(c, &"E_TYPE: mapping compound assignment requires contextual lowering")
+    "Unit"
+
 fn mapping_index_result(value: &String) -> String ! alloc
     v = trim_spaces(value.dup())
     if v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol") > 0
@@ -1662,6 +1754,8 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         mapping_membership_checked(c, args, at)
     elsif name.eq("$mapping_delete") == 1
         mapping_delete_checked(c, args, at)
+    elsif mapping_compound_op(name).len() > 0
+        mapping_compound_checked(c, name, args, at)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
     elsif name.eq("$dict_membership") == 1

@@ -1582,10 +1582,49 @@ fn parse_let(pr: &mut Parser, stmts: List[TStmt], flags: Int) -> TBlock ! alloc
 
 fn parse_block_expr(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
     ex = parse_expr(pr)
-    if p_accept(pr, TK_EQ()) == 1
+    op = parse_compound_name(tok_kind(pr, p_peek(pr)))
+    if op.len() > 0
+        parse_compound_stmt(pr, stmts, ex, &op)
+    elsif p_accept(pr, TK_EQ()) == 1
         parse_assign_stmt(pr, stmts, ex)
     else
         parse_block_expr_tail(pr, stmts, ex)
+
+fn parse_compound_name(k: Int) -> String ! alloc
+    if k == TK_PLUS_EQ()
+        "$mapping_add_assign"
+    elsif k == TK_MINUS_EQ()
+        "$mapping_sub_assign"
+    elsif k == TK_STAR_EQ()
+        "$mapping_mul_assign"
+    elsif k == TK_SLASH_EQ()
+        "$mapping_div_assign"
+    elsif k == TK_PERCENT_EQ()
+        "$mapping_mod_assign"
+    else
+        ""
+
+# Keep one target and one RHS. In particular, do not desugar
+# d[key()] += rhs into two occurrences of key().
+fn parse_compound_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr, op: &String) -> TBlock ! alloc
+    valid = match target
+        XField(base, fld) => 1
+        XCall(name, args, targs, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                1
+            else
+                0
+        _ => 0
+    if valid == 0
+        p_set_err(pr, "parse error: compound assignment currently requires a mapping entry")
+    xp = pr.offs.get(p_advance(pr))
+    rhs = parse_expr(pr)
+    args = List.new[Expr]()
+    args.push(target)
+    args.push(rhs)
+    stmts.push(mk_stmt(pr, 0, "", XCall(op.dup(), args, "", xp)))
+    p_skip_nls(pr)
+    parse_block_go(pr, stmts)
 
 # `lvalue = expr`: the lvalue is an identifier, a chain of fields or `*p`.
 fn parse_assign_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr) -> TBlock ! alloc

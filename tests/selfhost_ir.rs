@@ -2929,3 +2929,32 @@ fn selfhost_mapping_membership_and_delete_runtime() {
         let _ = fs::remove_file(path);
     }
 }
+
+#[test]
+fn selfhost_mapping_compound_assignment_checks_before_lowering() {
+    let stage1 = compile_selfhost(false);
+    for op in ["+=", "-=", "*=", "/=", "%="] {
+        let source = format!("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] {op} 2\n    0\n");
+        let path = write_temp_sal(&source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping compound assignment requires contextual lowering"), "{}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", "mapping compound assignment requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[\"x\"] += 2\n    0\n", "mapping compound assignment key type mismatch"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] += true\n    0\n", "compound assignment requires matching numeric scalar values"),
+        ("fn main() -> Int\n    n = 1\n    n += 2\n    n\n", "compound assignment currently requires a mapping entry"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

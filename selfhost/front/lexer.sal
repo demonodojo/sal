@@ -203,6 +203,21 @@ fn TK_LBRACE() -> Int
 fn TK_RBRACE() -> Int
     66
 
+fn TK_PLUS_EQ() -> Int
+    67
+
+fn TK_MINUS_EQ() -> Int
+    68
+
+fn TK_STAR_EQ() -> Int
+    69
+
+fn TK_SLASH_EQ() -> Int
+    70
+
+fn TK_PERCENT_EQ() -> Int
+    71
+
 fn is_digit(c: Int) -> Int
     if c < 48 || c > 57
         0
@@ -661,14 +676,11 @@ fn lex_tok_rest4(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
         else
             lex_simple(src, i, n, out, st, TK_GT(), 1)
     elsif c == 43
-        _p = tok_push(out, TK_PLUS(), &"", 0)
-        lex_go(src, i + 1, n, out, st, 0)
+        lex_pair(src, i, n, out, st, 61, TK_PLUS(), TK_PLUS_EQ())
     elsif c == 42
-        _p = tok_push(out, TK_STAR(), &"", 0)
-        lex_go(src, i + 1, n, out, st, 0)
+        lex_pair(src, i, n, out, st, 61, TK_STAR(), TK_STAR_EQ())
     elsif c == 47
-        _p = tok_push(out, TK_SLASH(), &"", 0)
-        lex_go(src, i + 1, n, out, st, 0)
+        lex_pair(src, i, n, out, st, 61, TK_SLASH(), TK_SLASH_EQ())
     else
         lex_tok_rest5(src, i, n, out, st, c)
 
@@ -829,7 +841,7 @@ fn lex_tok_rest5(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
         push_number_tok(out, src, i, end, 0)
         lex_go(src, end, n, out, st, 0)
     elsif c == 45
-        lex_simple(src, i, n, out, st, TK_MINUS(), 1)
+        lex_pair(src, i, n, out, st, 61, TK_MINUS(), TK_MINUS_EQ())
     elsif c == 46 && i + 1 < n && src.char(i + 1) == 46
         _p = tok_push(out, TK_DOTDOT, &"", 0)
         lex_go(src, i + 2, n, out, st, 0)
@@ -841,7 +853,7 @@ fn lex_tok_rest5(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
         _p = tok_push(out, TK_DOT(), &"", 0)
         lex_go(src, i + 1, n, out, st, 0)
     elsif c == 37
-        lex_simple(src, i, n, out, st, TK_PERCENT(), 1)
+        lex_pair(src, i, n, out, st, 61, TK_PERCENT(), TK_PERCENT_EQ())
     elsif c == 38
         lex_pair(src, i, n, out, st, 38, TK_AMP(), TK_ANDAND())
     elsif c == 124
