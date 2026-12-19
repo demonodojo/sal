@@ -838,6 +838,15 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
 pub(crate) fn validate_concrete_bounds(
     env: &TypeEnv, bounds: &[GenericBound], sub: &HashMap<String, Type>, span: Span,
 ) -> DiagResult<()> {
+    validate_bounds_in_scope(env, bounds, sub, &[], &[], span)
+}
+
+/// Abstract parameters shadow concrete names. A forwarded argument is
+/// accepted only when the caller's own declaration entails the same claim.
+pub(crate) fn validate_bounds_in_scope(
+    env: &TypeEnv, bounds: &[GenericBound], sub: &HashMap<String, Type>,
+    caller_params: &[String], caller_bounds: &[GenericBound], span: Span,
+) -> DiagResult<()> {
     for bound in bounds {
         let Some(ty) = sub.get(&bound.parameter) else {
             return Err(vec![Diagnostic::new(ErrorCode::EType,
@@ -849,7 +858,19 @@ pub(crate) fn validate_concrete_bounds(
                 args: claim.args.iter().map(|arg| crate::specialize::subst(arg, sub)).collect(),
                 span: claim.span,
             };
-            if !concrete_protocol_evidence(env, ty, &want) {
+            let abstract_name = match ty {
+                Type::Named { name, args, .. } if args.is_empty() && caller_params.contains(name) => Some(name),
+                _ => None,
+            };
+            let evidence = if let Some(name) = abstract_name {
+                env.protocols.get(&want.name).is_some_and(|p| p.type_params.len() == want.args.len())
+                    && caller_bounds.iter().filter(|b| &b.parameter == name)
+                        .flat_map(|b| &b.protocols)
+                        .any(|c| c.name == want.name && same_protocol_args(&c.args, &want.args))
+            } else {
+                concrete_protocol_evidence(env, ty, &want)
+            };
+            if !evidence {
                 return Err(vec![Diagnostic::new(ErrorCode::EType,
                     format!("type argument for `{}` does not implement protocol `{}`", bound.parameter, claim.name), span)]);
             }
@@ -1198,5 +1219,33 @@ mod generic_struct_bound_tests {
         assert!(validate_struct_bounds(&env, def, &[named("String"), named("Int")], def.span).is_err());
         assert!(validate_struct_bounds(&env, def, &[named("Unknown"), named("Int")], def.span).is_err());
         assert!(validate_struct_bounds(&env, def, &[named("Int")], def.span).is_err());
+    }
+}
+
+#[cfg(test)]
+mod forwarded_generic_bound_tests {
+    use super::*;
+    #[test]
+    fn forwarding_requires_matching_nominal_claim_and_arguments() {
+        let p = crate::parser::parse_with_generic_bounds("protocol P[V]\n    method len(&self) -> Int\nfn target[T: P[V], V](x: T, y: V) -> Int\n    42\nfn caller[K: P[W], W](x: K, y: W) -> Int\n    0\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let target = &env.fn_defs["target"];
+        let caller = &env.fn_defs["caller"];
+        let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: target.span };
+        let sub = HashMap::from([("T".into(), named("K")), ("V".into(), named("W"))]);
+        assert!(validate_bounds_in_scope(&env, &target.generic_bounds, &sub, &caller.type_params, &caller.generic_bounds, target.span).is_ok());
+        assert!(validate_bounds_in_scope(&env, &target.generic_bounds, &sub, &caller.type_params, &[], target.span).is_err());
+        let mismatch = HashMap::from([("T".into(), named("K")), ("V".into(), named("Int"))]);
+        assert!(validate_bounds_in_scope(&env, &target.generic_bounds, &mismatch, &caller.type_params, &caller.generic_bounds, target.span).is_err());
+    }
+
+    #[test]
+    fn abstract_parameter_does_not_inherit_homonymous_concrete_claim() {
+        let p = crate::parser::parse_with_generic_bounds("protocol P\n    method len(&self) -> Int\nstruct K impl P\n    value: Int\nfn target[T: P](x: T) -> Int\n    42\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let target = &env.fn_defs["target"];
+        let sub = HashMap::from([("T".into(), Type::Named { name: "K".into(), args: vec![], span: target.span })]);
+        assert!(validate_concrete_bounds(&env, &target.generic_bounds, &sub, target.span).is_ok());
+        assert!(validate_bounds_in_scope(&env, &target.generic_bounds, &sub, &["K".into()], &[], target.span).is_err());
     }
 }

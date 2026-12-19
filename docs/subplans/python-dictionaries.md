@@ -217,3 +217,5 @@ Accumulate commits in one draft PR, every commit with [skip ci]. Do not manually
 ## Validation checklist
 
 Positive and negative conformance cases for every syntax; evaluation order with side effects; duplicate key drops; empty/contextual inference; nested owned values, move/borrow and clone restrictions; absence and effect diagnostics; iterator invalidation; ordering after resize, removal and clone; formatter round-trip and parity; sanitizer/instrumentation and Soso target when CI is enabled.
+
+G2 forwarding increment (unvalidated): a scoped bound validator now accepts abstract arguments only with matching explicit caller evidence, including substituted protocol arguments, and prevents a generic parameter from inheriting claims of a homonymous concrete type. Ordinary function-call validation uses the caller scope. The existing generic-body erasure still loses abstract type identities, so full forwarding and constructor integration require the G3 abstract typing pass. The compilation gate remains closed.
