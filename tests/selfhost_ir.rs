@@ -2696,8 +2696,8 @@ fn selfhost_mapping_index_reaches_semantic_gate() {
     // mapping lowering is implemented and replace it with a successful build.
     let stage1 = compile_selfhost(false);
     for source in [
-        "fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1]\n",
-        "struct Store\n    entries: Dict[Int, Int]\nfn read(s: &Store) -> Int ! panic\n    s.entries[1]\n",
+        "fn read(d: &Dict[Int, String]) -> &String ! panic\n    d[1]\n",
+        "struct Store\n    entries: Dict[Int, String]\nfn read(s: &Store) -> &String ! panic\n    s.entries[1]\n",
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -2815,4 +2815,33 @@ fn selfhost_nominal_index_write_remains_gated() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index assignment requires MutableMapping lowering"));
     let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_dict_scalar_index_runtime() {
+    let stage1 = compile_selfhost(false);
+    for (source, want) in [
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.put(7, 42)\n    d[7]\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    d[\"port\"]\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[7]\n", None),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        assert!(ir.contains("sal_dict_borrow_raw"));
+        assert!(!ir.contains("$mapping_index"));
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("dict-scalar-index")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&bin).output().unwrap();
+        if let Some(code) = want {
+            assert_eq!(out.status.code(), Some(code));
+        } else {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("missing key"));
+        }
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
 }

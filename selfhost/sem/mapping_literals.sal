@@ -28,6 +28,13 @@ fn mapping_inert_read_key(e: &Expr) -> Int ! alloc
         XFloat(bits, txt) => 1
         XBool(v) => 1
         XStr(s) => 1
+        XCall(name, args, targs, xp) =>
+            if name.eq("__symbol") == 1 && args.len() == 1
+                match args.get(0)
+                    XStr(s) => 1
+                    _ => 0
+            else
+                0
         _ => mapping_stable_key(e)
 
 fn mapping_index_place(e: &Expr) -> Int ! alloc
@@ -223,7 +230,7 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
-    if base.eq("Dict") == 1 || tg_is_ref(&result_ty) == 1 || mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
+    if tg_is_ref(&result_ty) == 1 || mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
         errs.push("E_TYPE: mapping index requires contextual lowering")
         return XNone
     actual = List.new[Expr]()
@@ -233,6 +240,12 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
     else
         actual.push(XUnary("ref", receiver))
     key = tc_expr(&args.get(1))
+    if base.eq("Dict") == 1
+        if tg_is_ref(&key_ty) == 1
+            errs.push("E_TYPE: borrowed Dict index keys require contextual lowering")
+            return XNone
+        actual.push(key)
+        return XCall("$dict_scalar_index", actual, "", mapping_fresh_offset(counter))
     if tg_is_ref(&key_ty) == 1
         actual.push(key)
     else

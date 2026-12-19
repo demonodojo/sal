@@ -1282,13 +1282,47 @@ fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! all
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
-    # Initially lower only scalar nominal reads. Builtin runtime slots and
-    # persistent receiver-origin loans require their own checked adapters.
-    if c.rec != 2 || ty_base(&target).eq("Dict") == 1 || tg_is_ref(&result) == 1
+    # Scalar Dict reads use a private checked runtime adapter. Persistent
+    # receiver-origin loans and borrowed keys still require their own ABI.
+    if c.rec != 2 || tg_is_ref(&result) == 1
         ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    elsif ty_base(&target).eq("Dict") == 1 && (mapping_dict_key_supported(&key) == 0)
+        ic_fail(c, &"E_TYPE: Dict scalar indexing requires an owned Int, String or Symbol key")
     elsif mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
         ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert key")
     result
+
+fn mapping_dict_key_supported(key: &String) -> Int ! alloc
+    k = trim_spaces(key.dup())
+    if k.eq("Int") + k.eq("String") + k.eq("Symbol") > 0
+        1
+    else
+        0
+
+# Only compiler-generated calls reach this adapter. Recheck the concrete
+# receiver and key and disallow returning a raw owned handle as a value.
+fn infer_dict_scalar_index(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict scalar index")
+        return "Unknown"
+    receiver = infer_expr(c, &args.get(0))
+    key = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if tg_is_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict index requires a borrowed Dict")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict index key type mismatch")
+        return "Unknown"
+    value = mapping_index_result(&pair.get(1))
+    if tg_is_ref(&value) == 1
+        ic_fail(c, &"E_TYPE: internal Dict scalar index cannot return an owned handle")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires panic effect")
+        return "Unknown"
+    value
 
 fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
     match expr
@@ -1384,6 +1418,8 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         mapping_literal_checked(c, args, &"", at)
     elsif name.eq("$mapping_index") == 1
         mapping_index_checked(c, args, at)
+    elsif name.eq("$dict_scalar_index") == 1
+        infer_dict_scalar_index(c, args)
     elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
         # The container builtins keep their own typing over the prelude's stubs (`dict_get` there
         # is declared over `Dict[String, Int]`).
@@ -1478,6 +1514,8 @@ fn lowering_only_runtime_fn(name: &String) -> Int ! alloc
         "str_append" => 1
         "str_append_n" => 1
         "str_concat_n" => 1
+        "dict_borrow_raw" => 1
+        "sal_dict_borrow_raw" => 1
         _ => 0
 
 # ---- typed builtins ----
