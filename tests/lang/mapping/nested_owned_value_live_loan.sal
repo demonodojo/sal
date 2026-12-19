@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    old = List.new[Int]()
+    d = {server: {ports: old}}
+    replacement = List.new[Int]()
+    r = &replacement
+    d.server.ports = replacement
+    r.len()
