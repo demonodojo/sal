@@ -79,6 +79,21 @@ pub fn bind_all(decl: &[Type], actual: &[Type], tps: &[String]) -> Option<Vec<Ty
     tps.iter().map(|t| binds.get(t).filter(|ty| is_concrete(ty)).cloned()).collect()
 }
 
+/// Validate a call before recording a specialization, including unused bounds.
+pub(crate) fn validate_generic_call_bounds(
+    types: &TypeEnv, callee: &FnDef, actual: &[Type], explicit: bool, span: Span,
+) -> DiagResult<()> {
+    if callee.generic_bounds.is_empty() { return Ok(()); }
+    let params = type_params_of(callee);
+    let sub: HashMap<String, Type> = if explicit {
+        params.into_iter().zip(actual.iter().cloned()).collect()
+    } else {
+        let decl: Vec<Type> = callee.params.iter().map(|p| p.ty.clone()).collect();
+        bind_partial(&decl, actual, &params)
+    };
+    crate::protocols::validate_concrete_bounds(types, &callee.generic_bounds, &sub, span)
+}
+
 pub(crate) fn bind_partial(decl: &[Type], actual: &[Type], tps: &[String]) -> HashMap<String, Type> {
     let mut binds = HashMap::new();
     for (d, a) in decl.iter().zip(actual) {
@@ -1383,5 +1398,23 @@ mod explicit_generic_factory_tests {
         rename_call_block(&mut f.body, (at.start, at.end), "make", "make__Int");
         assert!(matches!(f.body.tail.as_deref(), Some(Expr::Call { func, type_args, .. })
             if type_args.is_empty() && matches!(func.as_ref(), Expr::Ident { name, .. } if name == "make__Int")));
+    }
+}
+
+#[cfg(test)]
+mod generic_call_bound_tests {
+    use super::*;
+    #[test]
+    fn checks_explicit_and_inferred_arguments_even_for_unused_bounds() {
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nfn check[T: Ord](x: T) -> Int\n    42\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let f = &env.fn_defs["check"];
+        for explicit in [false, true] {
+            for (name, expected) in [("Int", true), ("String", false), ("Unknown", false)] {
+                let t = Type::Named { name: name.into(), args: vec![], span: f.span };
+                assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span).is_ok(), expected);
+            }
+            assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
+        }
     }
 }

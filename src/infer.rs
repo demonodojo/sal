@@ -3303,6 +3303,7 @@ fn infer_call(
                             return Err(vec![d]);
                         }
                     }
+                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span)?;
                     return Ok(crate::specialize::record_explicit_generic_call(types, fd, &actual, span));
                 }
                 let mut arg_tys: Vec<Type> = Vec::new();
@@ -3344,6 +3345,9 @@ fn infer_call(
                             )]);
                         }
                     }
+                }
+                if let Some(fd) = types.fn_defs.get(name) {
+                    crate::specialize::validate_generic_call_bounds(types, fd, &arg_tys, false, span)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
                     if let Some(fd) = types.fn_defs.get(name) {
