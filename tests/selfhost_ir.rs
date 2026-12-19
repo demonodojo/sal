@@ -2773,3 +2773,24 @@ fn selfhost_mapping_literal_return_and_argument_boundary() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("bind a mapping literal to a local"));
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn selfhost_mapping_index_checks_nominal_contract_before_lowering() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc, panic\n    xs = List.new[Int]()\n    xs[0]\n", "indexing requires a Mapping receiver"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d[1]\n", "mapping index key type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1]\n", "mapping index requires panic effect"),
+        ("struct Fake\n    x: Int\nmethod Fake.at(&self, key: &Int) -> &Int ! panic\n    &self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "indexing requires a Mapping receiver"),
+        ("protocol Mapping[K, V]\n    method at(&self, key: &K) -> V ! panic\nstruct Fake impl Mapping[Int, Int]\n    x: Int\nmethod Fake.at(&self, key: &Int) -> Int ! panic\n    self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "mapping operation does not match the indexing contract"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-contract")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
