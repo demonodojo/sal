@@ -239,3 +239,15 @@ G3 concrete dispatch increment (unvalidated): each specialization round now lowe
 G1 protocol identity increment (unvalidated): protocol definitions participate in the existing module export/link collision machinery; local and flat-imported nominal claim names are rewritten to their module link names before bound checking, and direct parameter shorthand follows those links while preserving explicit generic shadowing. Added isolated tests for homonymous protocol identities and flat reference rewriting. Qualified bound syntax and aliased-protocol environment/implementation evidence, remaining type positions, and full graph regression tests still need integration. The bounded compilation gate stays closed.
 
 G1 qualified-claim increment (unvalidated): source protocol claims accept alias.P and retain type arguments; module linking resolves qualified claims using the protocol-specific export namespace, and canonical declarations/explicit implementations are available from transitive imports including alias paths. Added declaration-level visibility checks for bare protocol names and unit coverage for alias qualification and rejection of missing qualifiers. Local body annotation/any visibility, aliased nominal type evidence and end-to-end module tests remain to audit; the bounded compilation gate stays closed. No tests run.
+
+
+## Continuation after PR #33
+
+PR #33 merged with the bounded compilation gate still closed. Continue from main in a new draft PR with incremental [skip ci] commits. Priorities:
+1. Audit and fix build/CI regressions from the merged bootstrap changes.
+2. Finish protocol namespace visibility inside function bodies, including annotations and aliased imports; add graph-level positive and negative regressions.
+3. Validate complete bound declarations and ensure concrete method dispatch, ownership, effects and specialization are enforced before enabling either explicit bounds or protocol parameter shorthand.
+4. Implement independent ordered TreeMap in SAL using a B-tree, with nominal Mapping/MutableMapping/MappingBuilder conformance.
+5. Add shared Dict/TreeMap syntax and ownership tests; complete selfhost and Linux/Soso parity, then run CI and stabilize.
+
+No claim of passing tests is made by this checkpoint.
