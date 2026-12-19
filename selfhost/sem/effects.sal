@@ -88,7 +88,7 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         fx_mark(used, 1)
     elsif str_eq(name, "syscall") == 1
         fx_mark(used, 0)
-    elsif str_eq(name, "panic") + str_eq(name, "$dict_scalar_index") > 0
+    elsif str_eq(name, "panic") + str_eq(name, "$dict_scalar_index") + str_eq(name, "$dict_scalar_slot") > 0
         fx_mark(used, 2)
     else
         0

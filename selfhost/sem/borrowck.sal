@@ -86,6 +86,11 @@ fn bk_reset_clock(c: &mut BK) -> Int ! alloc
 # Records each fn of `fns` whose result is a reference and the parameter it borrows from: the
 # one whose lifetime the result names, else `&self`, else the only reference parameter.
 fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
+    # Internal scalar slot adapter lends from its first argument. The
+    # same last-use calculation used for ordinary at_mut calls applies.
+    c.rf_name.push("$dict_scalar_slot")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
     i = 0
     while i < fns.len()
         f = fns.get(i)

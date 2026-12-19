@@ -530,7 +530,14 @@ fn tt_any_call(env: &TEnv, name: &String, args: &List[Expr]) -> String ! alloc
             d""
 
 fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
-    if tt_call_returns_string(name) == 1
+    if name.eq("$dict_scalar_slot") == 1 && args.len() == 2
+        d = ty_deref(&texpr_type(env, &args.get(0)))
+        val = tt_arg(&d, 1)
+        if val.len() > 0
+            "&mut " + val
+        else
+            ""
+    elsif tt_call_returns_string(name) == 1
         "String"
     elsif name.eq("enum_take") == 1 && targs.eq("1") == 1
         # A `String` payload moved out of a box (its release kind travels in `targs`).

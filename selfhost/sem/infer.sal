@@ -1487,15 +1487,6 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
     "Bool"
 
-fn mapping_compound_op(name: &String) -> String ! alloc
-    match name
-        "$mapping_add_assign" => "add"
-        "$mapping_sub_assign" => "sub"
-        "$mapping_mul_assign" => "mul"
-        "$mapping_div_assign" => "div"
-        "$mapping_mod_assign" => "mod"
-        _ => ""
-
 # Compound operations require a mutable slot, not a read followed by put.
 # Verify the actual method signature independently of protocol spelling.
 fn mapping_slot_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
@@ -1571,13 +1562,46 @@ fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], r
     if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0
         ic_fail(c, &"E_TYPE: compound assignment requires concrete mapping types")
         return "Unknown"
-    if c.rec == 2
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
-    # No raw slot is emitted until receiver-origin loans are integrated.
-    ic_fail(c, &"E_TYPE: mapping compound assignment requires contextual lowering")
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires contextual lowering")
+        return "Unknown"
+    # Initial scope: an owned local and inert key/RHS. In particular
+    # no calls on the RHS may resize the table while its slot is lent.
+    if tg_is_ref(&receiver) == 1 || mapping_direct_local(&operands.get(0)) == 0 || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires an owned local receiver and inert operands")
+        return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict compound assignment requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
     "Unit"
+
+# Private scalar slot ABI, minted only by contextual lowering.
+# The result is a mutable loan of the first argument, not an owned handle.
+fn infer_dict_scalar_slot(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict slot")
+        return "Unknown"
+    receiver = infer_expr(c, &args.get(0))
+    key = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if ty_is_mut_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict slot requires an exclusive Dict loan")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict slot key type mismatch")
+        return "Unknown"
+    val = trim_spaces(pair.get(1).dup())
+    if val.eq("Int") + val.eq("Float") == 0
+        ic_fail(c, &"E_TYPE: internal Dict slot requires a numeric scalar")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires panic effect")
+        return "Unknown"
+    "&mut " + val
 
 fn mapping_index_result(value: &String) -> String ! alloc
     v = trim_spaces(value.dup())
@@ -1758,6 +1782,8 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         mapping_compound_checked(c, name, args, at)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
+    elsif name.eq("$dict_scalar_slot") == 1
+        infer_dict_scalar_slot(c, args)
     elsif name.eq("$dict_membership") == 1
         infer_dict_membership(c, args)
     elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
@@ -1856,6 +1882,8 @@ fn lowering_only_runtime_fn(name: &String) -> Int ! alloc
         "str_concat_n" => 1
         "dict_borrow_raw" => 1
         "sal_dict_borrow_raw" => 1
+        "dict_borrow_slot" => 1
+        "sal_dict_borrow_slot" => 1
         _ => 0
 
 # ---- typed builtins ----

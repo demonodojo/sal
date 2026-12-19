@@ -2931,18 +2931,8 @@ fn selfhost_mapping_membership_and_delete_runtime() {
 }
 
 #[test]
-fn selfhost_mapping_compound_assignment_checks_before_lowering() {
+fn selfhost_mapping_compound_assignment_diagnostics() {
     let stage1 = compile_selfhost(false);
-    for op in ["+=", "-=", "*=", "/=", "%="] {
-        let source = format!("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] {op} 2\n    0\n");
-        let path = write_temp_sal(&source);
-        let mut cmd = Command::new(&stage1);
-        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-gate")).current_dir(root());
-        let out = stage1_output(cmd);
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping compound assignment requires contextual lowering"), "{}", String::from_utf8_lossy(&out.stderr));
-        let _ = fs::remove_file(path);
-    }
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", "mapping compound assignment requires panic effect"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[\"x\"] += 2\n    0\n", "mapping compound assignment key type mismatch"),
@@ -2955,6 +2945,34 @@ fn selfhost_mapping_compound_assignment_checks_before_lowering() {
         let out = stage1_output(cmd);
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_compound_scalar_slot_runtime() {
+    let stage1 = compile_selfhost(false);
+    for (source, want) in [
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.put(1, 40)\n    d[1] += 4\n    d[1] -= 2\n    d[1] *= 3\n    d[1] /= 2\n    d[1] %= 43\n    d[1] + 22\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", None),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        assert!(ir.contains("sal_dict_borrow_slot"));
+        assert!(!ir.contains("$mapping_add_assign"));
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-slot")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&bin).output().unwrap();
+        if let Some(code) = want {
+            assert_eq!(out.status.code(), Some(code));
+        } else {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("missing key"));
+        }
+        let _ = fs::remove_file(bin);
         let _ = fs::remove_file(path);
     }
 }

@@ -681,6 +681,8 @@ fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
         str_own(&"sal_dict_borrow_raw")
     elsif str_eq(fname, "$dict_membership") == 1
         str_own(&"sal_dict_contains_key")
+    elsif str_eq(fname, "$dict_scalar_slot") == 1
+        str_own(&"sal_dict_borrow_slot")
     elsif str_from_int(fname).slice(0, 5).eq("drop.") == 1
         fname
     elsif str_eq(str_from_int(fname), "list_clone") == 1

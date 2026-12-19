@@ -142,7 +142,9 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
-        if st.kind == 3 && mapping_index_place(&st.target) == 1
+        if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
+            mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
+        elsif st.kind == 3 && mapping_index_place(&st.target) == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
         else
             value = if st.kind == 1 || st.kind == 2
@@ -388,3 +390,75 @@ fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT
         XCall("dict_remove", actual, "", at)
     else
         XCall(base + "__remove", actual, mapping_type_args(&target), at)
+
+fn mapping_compound_op(name: &String) -> String ! alloc
+    match name
+        "$mapping_add_assign" => "add"
+        "$mapping_sub_assign" => "sub"
+        "$mapping_mul_assign" => "mul"
+        "$mapping_div_assign" => "div"
+        "$mapping_mod_assign" => "mod"
+        _ => ""
+
+fn mapping_compound_marker(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if mapping_compound_op(&name).len() > 0
+                1
+            else
+                0
+        _ => 0
+
+# Only a statement can mint a slot. Keep it in the same lexical block
+# and make the last use the store through the temporary reference.
+fn mapping_lower_compound(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if args.len() != 2
+                errs.push("E_TYPE: invalid mapping compound assignment")
+                return 0
+            match args.get(0)
+                XCall(marker, operands, ta, at) =>
+                    if marker.eq("$mapping_index") == 1
+                        mapping_lower_slot(&name, &operands, &args.get(1), fname, xp, records, counter, out, errs)
+                    else
+                        errs.push("E_TYPE: compound assignment requires a mapping entry")
+                        0
+                _ =>
+                    errs.push("E_TYPE: compound assignment requires a mapping entry")
+                    0
+        _ =>
+            errs.push("E_TYPE: invalid mapping compound assignment")
+            0
+
+fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    val_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    op = mapping_compound_op(name)
+    if operands.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || op.len() == 0 || val_ty.eq("Int") + val_ty.eq("Float") == 0
+        errs.push("E_TYPE: mapping compound assignment has no resolved slot")
+        return 0
+    if tg_is_ref(&receiver_ty) == 1 || mapping_direct_local(&operands.get(0)) == 0 || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
+        errs.push("E_TYPE: compound assignment requires an owned local receiver and inert operands")
+        return 0
+    base = ty_base(&receiver_ty)
+    actual = List.new[Expr]()
+    actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
+    key = tc_expr(&operands.get(1))
+    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    at = mapping_fresh_offset(counter)
+    slot = "$map_slot_" + at.to_str()
+    call = if base.eq("Dict") == 1
+        XCall("$dict_scalar_slot", actual, "", at)
+    else
+        XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
+    out.push(mapping_bind(&slot, &("&mut " + val_ty), call))
+    left = XUnary("deref", XIdent(slot.dup()))
+    value = XBin(op, left, tc_expr(rhs))
+    dest = XUnary("deref", XIdent(slot))
+    out.push(TStmt(3, "", value, "", 0, dest, 0, 0, 0))
+    0
