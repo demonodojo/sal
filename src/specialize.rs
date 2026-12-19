@@ -280,7 +280,8 @@ pub fn monomorphize(
     }
     // A program that does not type-check as written keeps its errors for the
     // regular inference, which reports them in order.
-    let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
+    let Some(mut env) = make_env(prog) else { return Ok(Vec::new()) };
+    env.defer_generic_dict_keys = true;
     if infer_program_with_env(prog, &env).is_err() {
         return Ok(Vec::new());
     }
@@ -697,7 +698,8 @@ fn run(
     let stride = max_span_end(p).max(ext_end) as u64 + 1;
     let mut copy_count: u64 = 0;
     for _round in 0..256 {
-        let Some(env) = make_env(p) else { return Ok(Outcome::Abort) };
+        let Some(mut env) = make_env(p) else { return Ok(Outcome::Abort) };
+        env.defer_generic_dict_keys = true;
         env.generic_calls.borrow_mut().clear();
         env.method_calls.borrow_mut().clear();
         // A copy that does not type-check is an error of that instantiation.
@@ -1621,5 +1623,27 @@ mod concrete_bound_dispatch_tests {
                 && args.len() == 2));
         let env = crate::infer::type_env_of_program(&p);
         infer_program_with_env(&p, &env).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod generic_dict_factory_regressions {
+    use super::*;
+    #[test]
+    fn generic_static_factory_specializes_before_validating_dict_key() {
+        let src = "struct Store[K, V]\n    entries: Dict[K, V]\nstatic Store.build_empty() -> Store[K, V] ! alloc\n    Store(Dict.new[K, V]())\nfn main() -> Int ! alloc\n    store = Store.build_empty[String, Int]()\n    store.entries.len()\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name.starts_with("Store__build_empty__") && type_params_of(f).is_empty())));
+        crate::infer::infer_program(&p).unwrap();
+        let bad = src.replace("build_empty[String, Int]", "build_empty[Bool, Int]");
+        let mut p = crate::parser::parse(&bad).unwrap();
+        assert!(crate::methods::prepare_program(&mut p).is_err() || crate::infer::infer_program(&p).is_err());
+    }
+
+    #[test]
+    fn ordinary_inference_does_not_accept_unknown_dict_keys() {
+        let p = crate::parser::parse("fn main() -> Int ! alloc\n    d = Dict.new[Unknown, Int]()\n    0\n").unwrap();
+        assert!(crate::infer::infer_program(&p).is_err());
     }
 }

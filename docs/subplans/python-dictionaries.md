@@ -253,3 +253,5 @@ PR #33 merged with the bounded compilation gate still closed. Continue from main
 No claim of passing tests is made by this checkpoint.
 
 Post-merge CI triage (run 50537886162): semantics had one obsolete generic receiver rejection test; rest had two shared failures from parsing a leading borrow after a dedented if as binary AND; language conformance also reported that parser failure, missing ordering imports (runner starts in target/test-lang), and generic static builder dispatch. The first two root causes and source-relative ordering imports have targeted fixes in PR #36. Generic static builder dispatch and remaining CI jobs still need review. Fixes not rerun yet.
+
+Post-merge generic factory fix (unvalidated): preliminary method resolution and function monomorphization may defer an erased Unknown Dict key in an original generic body. Ordinary inference and every concrete specialization still reject unsupported keys. Added positive static factory and negative Bool/Unknown key regressions. This targets the reported build_empty error; confirmation awaits CI.

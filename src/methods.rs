@@ -300,9 +300,12 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
 /// what resolved before an error is rewritten, the rest keeps its `Call{Field}`
 /// and fails there with the real diagnostic.
 pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
-    env.method_calls.borrow_mut().clear();
-    let _ = infer_program_with_env(prog, env);
-    let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
+    // Method resolution precedes concrete specialization.
+    let mut preliminary = env.clone();
+    preliminary.defer_generic_dict_keys = true;
+    preliminary.method_calls.borrow_mut().clear();
+    let _ = infer_program_with_env(prog, &preliminary);
+    let resolved = std::mem::take(&mut *preliminary.method_calls.borrow_mut());
     if resolved.is_empty() {
         return;
     }

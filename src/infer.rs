@@ -32,6 +32,8 @@ pub struct TypeEnv {
     pub target: crate::target::Target,
     /// Only the contextual mapping lowering pass may infer raw access sugar.
     pub mapping_syntax: bool,
+    /// Only preparatory inference may defer an erased generic Dict key.
+    pub(crate) defer_generic_dict_keys: bool,
     /// `p.m(args)` calls resolved while inferring: call span → `T__m`.
     /// `crate::methods::resolve_method_calls` rewrites them to direct calls.
     pub method_calls: std::cell::RefCell<crate::methods::Resolved>,
@@ -82,6 +84,7 @@ impl Default for TypeEnv {
             generic_ret: HashMap::new(),
             target: crate::target::Target::host(),
             mapping_syntax: false,
+            defer_generic_dict_keys: false,
             method_calls: Default::default(),
             statics: Default::default(),
             protocols: HashMap::new(),
@@ -2982,7 +2985,7 @@ fn infer_call(
                 span,
             })
         }
-        "dict_new" => infer_dict_new(type_args, span),
+        "dict_new" => infer_dict_new(type_args, types, span),
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
@@ -5199,7 +5202,7 @@ fn infer_mapping_literal(
     Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
 }
 
-fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
+fn infer_dict_new(type_args: &[TypeArg], types: &TypeEnv, span: Span) -> DiagResult<Type> {
     if type_args.len() >= 2 {
         let k = match &type_args[0] {
             TypeArg::Type(t) => t.clone(),
@@ -5221,7 +5224,15 @@ fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
                 )])
             }
         };
-        if !is_dict_key_type(&k) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
+        // The original generic body is provisionally checked with erased
+        // parameters. Only that preparatory pass may defer key validation.
+        // Every concrete copy and ordinary final inference still reject
+        // unsupported or unknown keys.
+        let deferred = types.defer_generic_dict_keys
+            && matches!(&k, Type::Named { name, args, .. } if name == "Unknown" && args.is_empty())
+            && types.fn_defs.get(types.current_fn.borrow().as_str())
+                .is_some_and(|f| !crate::specialize::type_params_of(f).is_empty());
+        if (!is_dict_key_type(&k) && !deferred) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EType,
                 "Dict[K, V]: K is Int, String or Symbol; V is not a Tensor or a function",
