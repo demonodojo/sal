@@ -599,6 +599,15 @@ pub struct ProtocolClaim {
     pub span: Span,
 }
 
+/// Bounds on a declaration parameter, separate from its substitution name.
+/// Protocol arguments remain structured types for qualification and specialization.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GenericBound {
+    pub parameter: String,
+    pub protocols: Vec<ProtocolClaim>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProtocolDef {
     pub name: String,

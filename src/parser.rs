@@ -517,19 +517,58 @@ impl Parser {
     }
 
     fn parse_type_params(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let (params, bounds) = self.parse_type_parameter_declaration()?;
+        // Never discard a parsed constraint: until declaration storage and
+        // semantic checking are wired up, fail closed at this boundary.
+        if let Some(bound) = bounds.first() {
+            return Err(Diagnostic::new(ErrorCode::EParse,
+                "generic protocol constraints are not yet enabled", bound.span));
+        }
+        Ok(params)
+    }
+
+    fn parse_type_parameter_declaration(&mut self) -> Result<(Vec<String>, Vec<GenericBound>), Diagnostic> {
         if !self.at(TokenKind::LBracket) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         self.bump();
         self.enter_group();
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         self.skip_group_newlines();
         while !self.at(TokenKind::RBracket) {
-            if self.at(TokenKind::Tick) {
-                params.push(format!("'{}", self.parse_lifetime_name()?));
+            let span = self.peek().span;
+            let name = if self.at(TokenKind::Tick) {
+                format!("'{}", self.parse_lifetime_name()?)
             } else {
-                params.push(self.parse_ident()?);
+                self.parse_ident()?
+            };
+            self.skip_group_newlines();
+            if self.at(TokenKind::Colon) {
+                if name.starts_with('\'') {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "protocol bounds cannot constrain lifetimes", span));
+                }
+                self.bump();
+                self.skip_group_newlines();
+                let mut protocols = Vec::new();
+                loop {
+                    let sp = self.peek().span;
+                    let Type::Named { name, args, .. } = self.parse_type()? else {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "expected protocol bound", sp));
+                    };
+                    if protocols.iter().any(|p: &ProtocolClaim| p.name == name) {
+                        return Err(Diagnostic::new(ErrorCode::EParse, "duplicate protocol bound", sp));
+                    }
+                    protocols.push(ProtocolClaim { name, args, span: sp });
+                    self.skip_group_newlines();
+                    if !self.at(TokenKind::Plus) { break; }
+                    self.bump();
+                    self.skip_group_newlines();
+                }
+                bounds.push(GenericBound { parameter: name.clone(), protocols, span });
             }
+            params.push(name);
             self.skip_group_newlines();
             if self.at(TokenKind::Comma) {
                 self.bump();
@@ -541,7 +580,14 @@ impl Parser {
         self.skip_group_newlines();
         self.expect(TokenKind::RBracket, "expected ] after type parameters")?;
         self.leave_group();
-        Ok(params)
+        if !bounds.is_empty() {
+            for (i, name) in params.iter().enumerate() {
+                if params[..i].contains(name) {
+                    return Err(Diagnostic::new(ErrorCode::EParse, "duplicate generic parameter", bounds[0].span));
+                }
+            }
+        }
+        Ok((params, bounds))
     }
 
     fn parse_column_elem(&mut self) -> Result<ColumnElem, Diagnostic> {
@@ -2788,5 +2834,45 @@ mod compound_mapping_parser_tests {
                 if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. }
                     if compound_op(name).is_some_and(|(_, spelling)| spelling == *op))));
         }
+    }
+}
+
+#[cfg(test)]
+mod generic_bound_parser_tests {
+    use super::*;
+
+    fn declaration(source: &str) -> Result<(Vec<String>, Vec<GenericBound>), Diagnostic> {
+        let mut p = Parser {
+            tokens: crate::lexer::lex(source)?,
+            pos: 0,
+            group: 0,
+            deprecated: None,
+        };
+        p.parse_type_parameter_declaration()
+    }
+
+    #[test]
+    fn structured_bounds_keep_parameter_names_and_protocol_arguments() {
+        let (params, bounds) = declaration("[K: Ord + Mapping[Int, String], V]").unwrap();
+        assert_eq!(params, vec!["K", "V"]);
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].parameter, "K");
+        assert_eq!(bounds[0].protocols[0].name, "Ord");
+        assert_eq!(bounds[0].protocols[1].args.len(), 2);
+    }
+
+    #[test]
+    fn rejects_invalid_bound_lists() {
+        assert!(declaration("[K: Ord + Ord]").is_err());
+        assert!(declaration("[K: Ord, K]").is_err());
+        assert!(declaration("[K: Ord + ]").is_err());
+        assert!(declaration("['a: Ord]").is_err());
+    }
+
+    #[test]
+    fn bounds_fail_closed_until_semantic_enforcement() {
+        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_err());
+        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_err());
+        assert!(parse("fn f[T](x: T) -> Int\n    42\n").is_ok());
     }
 }
