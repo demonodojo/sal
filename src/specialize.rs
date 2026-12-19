@@ -1097,7 +1097,7 @@ pub fn canonical_instance(t: &Type) -> Option<Type> {
 }
 
 /// What one module's struct monomorphization sees of the rest of the graph (`MonoCtx` for structs).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StructCtx {
     /// Generic structs of the other modules, by name.
     pub externals: HashMap<String, StructDef>,
@@ -1127,6 +1127,29 @@ pub fn monomorphize_structs_program(prog: &mut Program) -> DiagResult<()> {
 /// functions are monomorphized, so a copy's types are already concrete. Returns the instances
 /// made of this module's own generic structs.
 pub fn monomorphize_structs(
+    prog: &mut Program,
+    ctx: &mut StructCtx,
+    make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
+) -> DiagResult<Vec<((String, Vec<String>), String)>> {
+    // Keep failed specialization from publishing partially rewritten types
+    // or leaving stale names in the compilation-wide instance table.
+    let mut candidate = prog.clone();
+    let mut candidate_ctx = ctx.clone();
+    let previous = INSTANCES.with(|m| m.borrow().clone());
+    match monomorphize_structs_inner(&mut candidate, &mut candidate_ctx, make_env) {
+        Ok(made) => {
+            *prog = candidate;
+            *ctx = candidate_ctx;
+            Ok(made)
+        }
+        Err(err) => {
+            INSTANCES.with(|m| *m.borrow_mut() = previous);
+            Err(err)
+        }
+    }
+}
+
+fn monomorphize_structs_inner(
     prog: &mut Program,
     ctx: &mut StructCtx,
     make_env: &dyn Fn(&Program) -> Option<TypeEnv>,
@@ -1163,7 +1186,7 @@ pub fn monomorphize_structs(
             _ => {}
         }
     }
-    let mut inst = Instancer { generics: &generics, own: &own, ctx, made: Vec::new(), new_structs: Vec::new(), names: HashMap::new() };
+    let mut inst = Instancer { generics: &generics, own: &own, env: &env, ctx, made: Vec::new(), new_structs: Vec::new(), names: HashMap::new() };
     // The constructions, in a stable order (fn, then span).
     let mut keys: Vec<_> = ctors.into_iter().collect();
     keys.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1173,50 +1196,50 @@ pub fn monomorphize_structs(
         if !generics.contains_key(&g) {
             continue;
         }
-        let name = inst.instance(&g, &args);
+        let name = inst.instance(&g, &args)?;
         renames.entry(caller).or_default().push((s, e, g, name));
     }
     for item in &mut prog.items {
         match item {
             Item::Fn(f) if type_params_of(f).is_empty() => {
                 for p in &mut f.params {
-                    p.ty = inst.rewrite(&p.ty);
+                    p.ty = inst.rewrite(&p.ty)?;
                 }
-                f.ret = inst.rewrite(&f.ret);
+                f.ret = inst.rewrite(&f.ret)?;
                 if let Some(rs) = renames.get(&f.name) {
                     for (s, e, from, to) in rs {
                         rename_call_block(&mut f.body, (*s, *e), from, to);
                     }
                 }
                 let mut body = std::mem::replace(&mut f.body, Block { stmts: vec![], tail: None, span: f.span });
-                rewrite_block_types(&mut body, &mut inst);
+                rewrite_block_types(&mut body, &mut inst)?;
                 f.body = body;
             }
             Item::Struct(s) if s.type_params.is_empty() => {
                 for fld in &mut s.fields {
-                    fld.ty = inst.rewrite(&fld.ty);
+                    fld.ty = inst.rewrite(&fld.ty)?;
                 }
                 for claim in &mut s.protocols {
                     for arg in &mut claim.args {
-                        *arg = inst.rewrite(arg);
+                        *arg = inst.rewrite(arg)?;
                     }
                 }
             }
             Item::Enum(en) if en.type_params.is_empty() => {
                 for v in &mut en.variants {
                     for t in &mut v.fields {
-                        *t = inst.rewrite(t);
+                        *t = inst.rewrite(t)?;
                     }
                 }
                 for claim in &mut en.protocols {
                     for arg in &mut claim.args {
-                        *arg = inst.rewrite(arg);
+                        *arg = inst.rewrite(arg)?;
                     }
                 }
             }
             Item::Const(c) => {
                 if let Some(t) = &c.ty {
-                    c.ty = Some(inst.rewrite(t));
+                    c.ty = Some(inst.rewrite(t)?);
                 }
             }
             _ => {}
@@ -1244,6 +1267,7 @@ pub fn monomorphize_structs(
 struct Instancer<'a> {
     generics: &'a HashMap<String, StructDef>,
     own: &'a HashMap<String, StructDef>,
+    env: &'a TypeEnv,
     ctx: &'a mut StructCtx,
     made: Vec<((String, Vec<String>), String)>,
     new_structs: Vec<(String, StructDef)>,
@@ -1252,16 +1276,25 @@ struct Instancer<'a> {
 
 impl Instancer<'_> {
     /// The instance of `g` for `args` (concrete), made when it does not exist yet.
-    fn instance(&mut self, g: &str, args: &[Type]) -> String {
+    fn instance(&mut self, g: &str, args: &[Type]) -> DiagResult<String> {
+        let def = self.generics[g].clone();
+        if !def.generic_bounds.is_empty() {
+            if def.type_params.len() != args.len() || !args.iter().all(is_concrete) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType,
+                    format!("cannot specialize constrained struct `{g}` without all concrete type arguments"), def.span)]);
+            }
+            let sub = def.type_params.iter().cloned().zip(args.iter().cloned()).collect();
+            crate::protocols::validate_concrete_bounds(self.env, &def.generic_bounds, &sub, def.span)?;
+        }
         let key = (g.to_string(), args.iter().map(mangle_ty).collect::<Vec<_>>());
         if let Some(n) = self.names.get(&key) {
-            return n.clone();
+            return Ok(n.clone());
         }
         if !self.own.contains_key(g) {
             if let Some(n) = self.ctx.existing.get(&key) {
                 INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
                 self.names.insert(key, n.clone());
-                return n.clone();
+                return Ok(n.clone());
             }
         }
         let mut n = mangled_name(g, args);
@@ -1274,79 +1307,88 @@ impl Instancer<'_> {
         if self.own.contains_key(g) {
             self.made.push((key, n.clone()));
         }
-        let def = self.generics[g].clone();
         let sub: HashMap<String, Type> = def.type_params.iter().cloned().zip(args.iter().cloned()).collect();
         let mut sd = def.clone();
         sd.name = n.clone();
         sd.type_params.clear();
+        sd.generic_bounds.clear();
         let fields: Vec<Type> = def.fields.iter().map(|f| subst(&f.ty, &sub)).collect();
         for (fld, t) in sd.fields.iter_mut().zip(fields) {
-            fld.ty = self.rewrite(&t);
+            fld.ty = self.rewrite(&t)?;
         }
         // Protocol arguments belong to the concrete instance, just like
         // fields. Leaving K/V in an instance would make mapping dispatch
         // see an unresolved key or value type.
         for claim in &mut sd.protocols {
             for arg in &mut claim.args {
-                *arg = self.rewrite(&subst(arg, &sub));
+                *arg = self.rewrite(&subst(arg, &sub))?;
             }
         }
         self.new_structs.push((g.to_string(), sd));
-        n
+        Ok(n)
     }
 
     /// `t` with every `G[tipos concretos]` replaced by its instance.
-    fn rewrite(&mut self, t: &Type) -> Type {
-        match t {
+    fn rewrite(&mut self, t: &Type) -> DiagResult<Type> {
+        Ok(match t {
             Type::Named { name, args, span } => {
                 if !args.is_empty() && self.generics.contains_key(name) && args.iter().all(is_concrete) {
-                    let n = self.instance(name, args);
-                    return Type::Named { name: n, args: vec![], span: *span };
+                    let n = self.instance(name, args)?;
+                    return Ok(Type::Named { name: n, args: vec![], span: *span });
                 }
-                Type::Named { name: name.clone(), args: args.iter().map(|a| self.rewrite(a)).collect(), span: *span }
+                Type::Named { name: name.clone(), args: args.iter().map(|a| self.rewrite(a)).collect::<DiagResult<Vec<_>>>()?, span: *span }
             }
             Type::Qualified { qual, name, args, span } => Type::Qualified {
                 qual: qual.clone(),
                 name: name.clone(),
-                args: args.iter().map(|a| self.rewrite(a)).collect(),
+                args: args.iter().map(|a| self.rewrite(a)).collect::<DiagResult<Vec<_>>>()?,
                 span: *span,
             },
             Type::Ref { mutable, lifetime, inner, span } => Type::Ref {
                 mutable: *mutable,
                 lifetime: lifetime.clone(),
-                inner: Box::new(self.rewrite(inner)),
+                inner: Box::new(self.rewrite(inner)?),
                 span: *span,
             },
             Type::Fn { params, ret, effects, span } => Type::Fn {
-                params: params.iter().map(|p| self.rewrite(p)).collect(),
-                ret: Box::new(self.rewrite(ret)),
+                params: params.iter().map(|p| self.rewrite(p)).collect::<DiagResult<Vec<_>>>()?,
+                ret: Box::new(self.rewrite(ret)?),
                 effects: effects.clone(),
                 span: *span,
             },
             other => other.clone(),
-        }
+        })
     }
 }
 
-fn rewrite_block_types(b: &mut Block, inst: &mut Instancer<'_>) {
+fn rewrite_block_types(b: &mut Block, inst: &mut Instancer<'_>) -> DiagResult<()> {
     let cell = std::cell::RefCell::new(inst);
+    let status = std::cell::RefCell::new(Ok(()));
+    let rewrite = |t: &mut Type| {
+        if status.borrow().is_err() { return; }
+        match cell.borrow_mut().rewrite(t) {
+            Ok(ty) => *t = ty,
+            Err(err) => *status.borrow_mut() = Err(err),
+        }
+    };
     walk_block(
         b,
         &mut |e| {
             if let Expr::Call { type_args, .. } = e {
                 for ta in type_args.iter_mut() {
                     if let TypeArg::Type(t) = ta {
-                        *t = cell.borrow_mut().rewrite(t);
+                        rewrite(t);
                     }
                 }
             }
         },
         &mut |st| {
             if let Stmt::Let { ty: Some(t), .. } = st {
-                *t = cell.borrow_mut().rewrite(t);
+                rewrite(t);
             }
         },
     );
+    status.into_inner()
 }
 
 /// Removes the generic structs that no type of the graph names any more.
@@ -1417,10 +1459,11 @@ mod generic_claim_tests {
         store.protocols = claims;
         let defs = HashMap::from([(store.name.clone(), store.clone())]);
         let mut ctx = StructCtx::default();
-        let mut inst = Instancer { generics: &defs, own: &defs, ctx: &mut ctx,
+        let env = crate::infer::type_env_of_program(&p);
+        let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
             made: vec![], new_structs: vec![], names: HashMap::new() };
         let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
-        let instance = inst.instance("Store", &[named("String"), named("Int")]);
+        let instance = inst.instance("Store", &[named("String"), named("Int")]).unwrap();
         assert_eq!(instance, "Store__String_Int");
         let s = &inst.new_structs[0].1;
         assert!(s.type_params.is_empty());
@@ -1507,5 +1550,31 @@ mod concrete_specialization_bound_tests {
         assert_eq!(mangle_ty(&copy.params[0].ty), "Int");
         assert_eq!(mangle_ty(&copy.ret), "Int");
         assert!(!f.generic_bounds.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod concrete_struct_specialization_bound_tests {
+    use super::*;
+    #[test]
+    fn checks_bounds_before_registering_an_instance() {
+        reset_instances();
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nstruct Store[K: Ord]\n    key: K\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let defs = HashMap::from([("Store".into(), env.structs["Store"].clone())]);
+        let mut ctx = StructCtx::default();
+        let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
+            made: vec![], new_structs: vec![], names: HashMap::new() };
+        let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
+        assert!(inst.instance("Store", &[named("String")]).is_err());
+        assert!(inst.instance("Store", &[]).is_err());
+        assert!(inst.names.is_empty());
+        assert!(inst.new_structs.is_empty());
+        assert!(INSTANCES.with(|m| m.borrow().is_empty()));
+        assert_eq!(inst.instance("Store", &[named("Int")]).unwrap(), "Store__Int");
+        assert!(inst.new_structs[0].1.generic_bounds.is_empty());
+        assert!(inst.new_structs[0].1.type_params.is_empty());
+        assert!(!defs["Store"].generic_bounds.is_empty());
+        reset_instances();
     }
 }
