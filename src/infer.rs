@@ -1912,10 +1912,11 @@ fn infer_generic_struct_constructor(
     }
     crate::protocols::validate_struct_bounds(types, def, &targs, span)?;
     let caller = types.current_fn.borrow().clone();
+    let concrete = targs.iter().all(|t| crate::specialize::concrete_in_caller(types, t));
     types
         .generic_ctors
         .borrow_mut()
-        .insert((caller, span.start, span.end), (def.name.clone(), Some(targs.clone())));
+        .insert((caller, span.start, span.end), (def.name.clone(), concrete.then(|| targs.clone())));
     Ok(Type::Named { name: def.name.clone(), args: targs, span })
 }
 

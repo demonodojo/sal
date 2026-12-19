@@ -41,7 +41,7 @@ pub fn record_generic_call(types: &TypeEnv, callee: &FnDef, arg_tys: &[Type], sp
     }
     let args: Option<Vec<Type>> = tps
         .iter()
-        .map(|t| binds.get(t).filter(|ty| is_concrete(ty)).cloned())
+        .map(|t| binds.get(t).filter(|ty| concrete_in_caller(types, ty)).cloned())
         .collect();
     let caller = types.current_fn.borrow().clone();
     types
@@ -62,7 +62,7 @@ pub fn record_explicit_generic_call(types: &TypeEnv, callee: &FnDef, args: &[Typ
     let tps = type_params_of(callee);
     debug_assert_eq!(tps.len(), args.len());
     let sub: HashMap<String, Type> = tps.into_iter().zip(args.iter().cloned()).collect();
-    let concrete = args.iter().all(is_concrete).then(|| args.iter().map(strip_span).collect());
+    let concrete = args.iter().all(|t| concrete_in_caller(types, t)).then(|| args.iter().map(strip_span).collect());
     let caller = types.current_fn.borrow().clone();
     types.generic_calls.borrow_mut().insert(
         (caller, span.start, span.end), (callee.name.clone(), concrete));
@@ -161,6 +161,25 @@ fn is_concrete(t: &Type) -> bool {
         Type::Ref { inner, .. } => is_concrete(inner),
         Type::Tensor { .. } | Type::Fn { .. } => false,
     }
+}
+
+/// A named caller parameter is symbolic, even if its spelling happens to
+/// match a real type. Do not generate a concrete specialization for it.
+pub(crate) fn concrete_in_caller(env: &TypeEnv, ty: &Type) -> bool {
+    fn mentions_parameter(t: &Type, params: &[String]) -> bool {
+        match t {
+            Type::Named { name, args, .. } => (args.is_empty() && params.contains(name))
+                || args.iter().any(|a| mentions_parameter(a, params)),
+            Type::Qualified { args, .. } => args.iter().any(|a| mentions_parameter(a, params)),
+            Type::Ref { inner, .. } => mentions_parameter(inner, params),
+            Type::Fn { params: ps, ret, .. } => ps.iter().any(|a| mentions_parameter(a, params))
+                || mentions_parameter(ret, params),
+            _ => false,
+        }
+    }
+    let caller = env.current_fn.borrow();
+    is_concrete(ty) && !env.fn_defs.get(caller.as_str())
+        .is_some_and(|f| mentions_parameter(ty, &f.type_params))
 }
 
 fn strip_span(t: &Type) -> Type {
@@ -1421,5 +1440,27 @@ mod generic_call_bound_tests {
             }
             assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod symbolic_specialization_tests {
+    use super::*;
+    #[test]
+    fn symbolic_arguments_are_not_concrete_specializations() {
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nfn target[T: Ord](x: T) -> T\n    x\nfn caller[K: Ord](x: K) -> K\n    x\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let target = &env.fn_defs["target"];
+        *env.current_fn.borrow_mut() = "caller".into();
+        let k = Type::Named { name: "K".into(), args: vec![], span: target.span };
+        let nested = Type::Named { name: "List".into(), args: vec![k.clone()], span: target.span };
+        assert!(!concrete_in_caller(&env, &nested));
+        assert!(record_generic_call(&env, target, &[k.clone()], target.span).is_some());
+        assert!(env.generic_calls.borrow().values().all(|(_, args)| args.is_none()));
+        record_explicit_generic_call(&env, target, &[k], target.span);
+        assert!(env.generic_calls.borrow().values().all(|(_, args)| args.is_none()));
+        let int = Type::Named { name: "Int".into(), args: vec![], span: target.span };
+        record_explicit_generic_call(&env, target, &[int], target.span);
+        assert!(env.generic_calls.borrow().values().all(|(_, args)| args.is_some()));
     }
 }

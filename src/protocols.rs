@@ -955,6 +955,11 @@ pub(crate) fn validate_struct_bounds(
             format!("struct `{}` has incorrect type argument count", def.name), span)]);
     }
     let sub: HashMap<String, Type> = def.type_params.iter().cloned().zip(args.iter().cloned()).collect();
+    let caller_name = env.current_fn.borrow();
+    if let Some(caller) = env.fn_defs.get(caller_name.as_str()) {
+        return validate_bounds_in_scope(env, &def.generic_bounds, &sub,
+            &caller.type_params, &caller.generic_bounds, span);
+    }
     validate_concrete_bounds(env, &def.generic_bounds, &sub, span)
 }
 
@@ -2661,5 +2666,21 @@ mod implicit_protocol_parameter_tests {
         assert!(matches!(&f.generic_bounds[0].protocols[0].args[0], Type::Named { name, .. } if name == "T"));
         let Item::Fn(shadow) = &p.items[2] else { panic!("function") };
         assert!(shadow.generic_bounds.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod symbolic_struct_bound_tests {
+    use super::*;
+    #[test]
+    fn struct_application_uses_caller_evidence() {
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nstruct Store[K: Ord]\n    key: K\nfn good[T: Ord](x: T) -> Int\n    42\nfn bad[T](x: T) -> Int\n    42\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let def = &env.structs["Store"];
+        let t = Type::Named { name: "T".into(), args: vec![], span: def.span };
+        *env.current_fn.borrow_mut() = "good".into();
+        assert!(validate_struct_bounds(&env, def, &[t.clone()], def.span).is_ok());
+        *env.current_fn.borrow_mut() = "bad".into();
+        assert!(validate_struct_bounds(&env, def, &[t], def.span).is_err());
     }
 }
