@@ -126,6 +126,7 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
     match name {
         "list_push" => return i == 1,
         "list_set" | "dict_put" => return i == 2,
+        "$dict_nested_put_owned" => return nargs >= 4 && i == nargs - 1,
         // `enum_set(e, i, v)` stores `v` in payload `i` of the box (and releases the old one).
         "enum_set" => return i == 2,
         // SPEC «Hilos»: `t.join()` consumes the thread; `ch.send(v)` moves `v` into the channel;
@@ -175,6 +176,9 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
 /// so a move under a live loan is `E_BORROW`). Borrowing builtins and unknown
 /// callees do not.
 pub(crate) fn operand_is_moved(name: &str, i: usize, nargs: usize) -> bool {
+    if name == "$dict_nested_put_owned" {
+        return nargs >= 4 && i == nargs - 1;
+    }
     if is_free_fn(name) {
         true
     } else if name == "list_set" && i == 2 {
@@ -489,6 +493,7 @@ fn is_borrow_fn(name: &str) -> bool {
             | "$dict_nested_remove"
             | "$dict_nested_slot"
             | "$dict_nested_put"
+            | "$dict_nested_put_owned"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
@@ -666,6 +671,7 @@ pub(crate) fn mutates_container(name: &str) -> bool {
             | "dict_remove"
             | "dict_clear"
             | "$dict_nested_put"
+            | "$dict_nested_put_owned"
             | "$dict_nested_remove"
             | "$dict_nested_slot"
             | "bytes_set_u8"
