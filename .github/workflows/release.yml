@@ -3,6 +3,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [Cargo.toml]
   workflow_dispatch:
     inputs:
       version:
@@ -30,6 +32,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       sha: ${{ steps.ver.outputs.sha }}
+      publish: ${{ steps.ver.outputs.publish }}
     defaults:
       run:
         working-directory: sal
@@ -43,51 +46,102 @@ jobs:
         id: ver
         env:
           REQUESTED: ${{ inputs.version }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          crate_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1; }
+          git fetch origin main --tags
+          auto=0
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            auto=1
+            git checkout --detach "$GITHUB_SHA"
+            version=$(crate_version)
+            previous=$(git show "$BEFORE:Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"/\1/p' | head -n1 || true)
+            if [[ "$previous" == "$version" ]]; then
+              echo "Sin cambio de versión: no se publica."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             version="${GITHUB_REF_NAME#v}"
           else
             version="$REQUESTED"
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"
-          git fetch origin main --tags
-          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
-            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
-            git checkout -B main origin/main
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [[ "$auto" == 1 ]]; then
+              echo "La etiqueta $tag ya existe; no se vuelve a publicar automáticamente."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git checkout --detach "$tag"
+          else
             latest=$(git tag -l 'v*' | sed 's/^v//' | sort -V | tail -n1)
             if [[ -n "$latest" && ( "$latest" == "$version" || "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n1)" != "$version" ) ]]; then
               echo "La versión no es posterior a $latest" >&2
               exit 1
             fi
-            sed -i "s/^version = \".*\"/version = \"$version\"/" Cargo.toml
-            cargo update -p sal --precise "$version"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add Cargo.toml Cargo.lock
-            git commit -m "Release sal $version"
-            git tag -a "$tag" -m "sal $version"
-            git push --atomic origin HEAD:main "refs/tags/$tag"
+            if [[ "$auto" == 0 ]]; then
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+              git checkout -B main origin/main
+              if [[ "$(crate_version)" != "$version" ]]; then
+                sed -i "s/^version = \".*\"/version = \"$version\"/" Cargo.toml
+                cargo update -p sal --precise "$version"
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git add Cargo.toml Cargo.lock
+                git commit -m "Release sal $version"
+                git push origin HEAD:main
+              fi
+            fi
           fi
-          git checkout --detach "$tag"
-          crate_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          [[ "$crate_version" == "$version" ]]
+          [[ "$(crate_version)" == "$version" ]]
           grep -A1 'name = "sal"' Cargo.lock | grep -q "version = \"$version\""
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
   # Una etiqueta creada por GITHUB_TOKEN no vuelve a disparar el workflow.
-  # Los dos caminos (push y dispatch) continúan aquí en la misma ejecución.
+  # Los tres caminos continúan aquí en la misma ejecución.
   test:
     needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
     uses: ./.github/workflows/ci.yml
     with:
       source_ref: ${{ needs.prepare.outputs.sha }}
 
-  native:
+  # Do not tag an untested commit. Preserve existing tags and verify their target.
+  tag:
     needs: [prepare, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - name: Create or verify release tag
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "$TAG^{commit}")" == "$SOURCE_SHA" ]]
+          else
+            git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" "$SOURCE_SHA" -m "sal ${TAG#v}"
+            git push origin "refs/tags/$TAG"
+          fi
+
+  native:
+    needs: [prepare, test, tag]
     uses: ./.github/workflows/release-soso-native.yml
     permissions:
       contents: write
@@ -96,7 +150,7 @@ jobs:
       source_sha: ${{ needs.prepare.outputs.sha }}
 
   release:
-    needs: [prepare, test, native]
+    needs: [prepare, test, tag, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
