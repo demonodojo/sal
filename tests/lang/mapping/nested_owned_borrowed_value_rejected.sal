@@ -1,0 +1,7 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    replacement = d"answer"
+    r = &replacement
+    d.server.name = r
+    0
