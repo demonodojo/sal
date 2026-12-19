@@ -624,10 +624,10 @@ impl Cx<'_> {
                 None => ParamKind::Unknown,
             };
         }
-        if matches!(n, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
+        if matches!(n, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
             // Path keys are lent. The store's final operand is a Copy
             // scalar, so treating it as a read is sufficient as well.
-            return if i == 0 && matches!(n, "$dict_nested_put" | "$dict_nested_remove" | "$dict_nested_slot") {
+            return if i == 0 && matches!(n, "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_remove" | "$dict_nested_slot") {
                 ParamKind::Mut
             } else { ParamKind::Shared };
         }
@@ -1168,6 +1168,17 @@ impl Cx<'_> {
                             "bind the dictionary slot reference to a local before using it", *span));
                     }
                 }
+                if fname.as_deref() == Some("$dict_nested_put_owned") {
+                    let valid_root = matches!(args.first(),
+                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. })
+                        if matches!(expr.as_ref(), Expr::Ident { name, .. }
+                            if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                                && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))));
+                    if !valid_root {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "nested owned assignment currently requires a local owned map", *span));
+                    }
+                }
                 // A temporary `&` passed as an argument lives until the call returns.
                 let call_end = span.end;
                 if fname.is_none() {
@@ -1234,6 +1245,7 @@ impl Cx<'_> {
                     let stored = match n {
                         "list_push" => args.get(1),
                         "list_set" | "dict_put" => args.get(2),
+                        "$dict_nested_put_owned" => args.last(),
                         _ => None,
                     };
                     if let (Some(v), Some(dst)) = (stored, args.first()) {
