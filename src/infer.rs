@@ -385,7 +385,7 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     // A generic body is checked once with its type parameters erased, also where
     // the body names them (`let xs: List[T]`, `List.new[T]()`).
     let erased;
-    let f = if crate::specialize::type_params_of(f).is_empty() {
+    let f = if crate::specialize::type_params_of(f).is_empty() || !f.generic_bounds.is_empty() {
         f
     } else {
         erased = crate::specialize::erase_body(f);
@@ -393,7 +393,12 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     };
     check_lifetime_elision(f)?;
     let mut env: HashMap<String, Type> = HashMap::new();
-    let (ptys, ret) = fn_signature(f);
+    let (ptys, ret) = if f.generic_bounds.is_empty() {
+        fn_signature(f)
+    } else {
+        // Preserve abstract identities instead of treating them as Unknown.
+        (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
+    };
     for (p, ty) in f.params.iter().zip(ptys) {
         if !matches!(ty, Type::Fn { .. }) && contains_fn_type(&ty) {
             return Err(vec![Diagnostic::new(ErrorCode::EType, "function types are only allowed as parameter types", p.span)]);
@@ -476,6 +481,9 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
             )
         }
         Type::Named { name, args, span } => {
+            if args.is_empty() && active_bounded_function(types).is_some_and(|f| f.type_params.contains(name)) {
+                return Ok(());
+            }
             if name == "any" {
                 if args.len() != 1 {
                     return Err(vec![Diagnostic::new(
@@ -2174,6 +2182,11 @@ fn infer_any_method_call(
 }
 
 /// `base.field(args)`: the method `T__field` of the receiver's nominal type `T`.
+fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
+    let caller = types.current_fn.borrow();
+    types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+}
+
 fn infer_method_call(
     base: &Expr,
     field: &str,
@@ -2248,6 +2261,29 @@ fn infer_method_call(
     }
     let bty_full = check_expr(base, env, ctx, types, entries)?;
     let bty = peel_refs(&bty_full).clone();
+    if let Some(caller) = active_bounded_function(types) {
+        if matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
+            let method = crate::protocols::abstract_method_signature(types, caller, &bty, field, span)?;
+            if args.len() != method.params.len() {
+                return err(format!("constrained method `{field}` has incorrect argument count"), span);
+            }
+            for (arg, param) in args.iter().zip(&method.params) {
+                let actual = check_expr(arg, env, ctx, types, entries)?;
+                if !crate::protocols::types_equal_modulo_span(&actual, &param.ty)
+                    && !matches!((&actual, &param.ty),
+                        (Type::Ref { mutable: true, inner: a, .. }, Type::Ref { mutable: false, inner: b, .. })
+                        if crate::protocols::types_equal_modulo_span(a, b)) {
+                    return err(format!("constrained method `{field}` argument type mismatch"), arg.span());
+                }
+            }
+            if method.effects.iter().any(|e| !ctx.fn_effects.contains(e)) {
+                return Err(vec![Diagnostic::new(ErrorCode::EEffect, format!("constrained method `{field}` requires undeclared effects"), span)]);
+            }
+            // Keep the AST method call intact: only a concrete specialization
+            // may record a mangled method target. Never emit an any box here.
+            return Ok(method.ret);
+        }
+    }
     if let Type::Named { name, args: any_args, .. } = &bty {
         if name == "any" && any_args.len() == 1 {
             return infer_any_method_call(
@@ -5597,5 +5633,37 @@ fn field_chain_root(e: &Expr) -> &Expr {
     match e {
         Expr::Field { base, .. } => field_chain_root(base),
         _ => e,
+    }
+}
+
+#[cfg(test)]
+mod abstract_bound_inference_tests {
+    use super::*;
+    fn check(source: &str) -> DiagResult<Vec<ExprTypeEntry>> {
+        let prog = crate::parser::parse_with_generic_bounds(source).unwrap();
+        let types = type_env_of_program(&prog);
+        let f = &types.fn_defs["check"];
+        let full = prog.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "check" => Some(f), _ => None,
+        }).unwrap();
+        *types.current_fn.borrow_mut() = f.name.clone();
+        let result = infer_fn(full, &types);
+        assert!(types.method_calls.borrow().is_empty());
+        assert!(types.protocol_calls.borrow().is_empty());
+        result
+    }
+
+    #[test]
+    fn abstract_compare_uses_self_and_keeps_static_dispatch_unresolved() {
+        let prefix = "protocol Ord\n    method compare(&self, other: &Self) -> Int\n";
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K, b: &K) -> Int\n    a.compare(b)\n")).is_ok());
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K, b: &Int) -> Int\n    a.compare(b)\n")).is_err());
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K) -> Int\n    a.unavailable()\n")).is_err());
+    }
+
+    #[test]
+    fn abstract_method_rejects_ambiguous_evidence() {
+        let source = "protocol P\n    method read(&self) -> Int\nprotocol Q\n    method read(&self) -> Int\nfn check[K: P + Q](a: &K) -> Int\n    a.read()\n";
+        assert!(check(source).is_err());
     }
 }

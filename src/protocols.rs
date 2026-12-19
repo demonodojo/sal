@@ -881,6 +881,46 @@ pub(crate) fn validate_bounds_in_scope(
 
 /// A bounded struct must satisfy its contract even when it is only
 /// mentioned in a type annotation and no constructor or method is invoked.
+/// Resolve a required method using only the caller's declared evidence.
+pub(crate) fn abstract_method_signature(
+    env: &TypeEnv, caller: &FnDef, receiver: &Type, field: &str, span: Span,
+) -> DiagResult<ProtocolMethod> {
+    let Type::Named { name, args, .. } = receiver else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "expected abstract type parameter", span)]);
+    };
+    if !args.is_empty() || !caller.type_params.contains(name) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "expected abstract type parameter", span)]);
+    }
+    let mut found = None;
+    for bound in caller.generic_bounds.iter().filter(|b| &b.parameter == name) {
+        for claim in &bound.protocols {
+            let Some(protocol) = env.protocols.get(&claim.name) else {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, format!("unknown protocol `{}`", claim.name), claim.span)]);
+            };
+            if protocol.type_params.len() != claim.args.len() {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "incorrect protocol argument count", claim.span)]);
+            }
+            for method in protocol.methods.iter().filter(|m| m.name == field && !m.is_static) {
+                if found.is_some() {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, format!("ambiguous constrained method `{field}`"), span)]);
+                }
+                if !method.type_params.is_empty() || method.self_ref != 1 {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "initial constrained dispatch supports shared non-generic instance methods only", span)]);
+                }
+                let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
+                sub.insert("Self".into(), receiver.clone());
+                let mut signature = method.clone();
+                for p in &mut signature.params {
+                    p.ty = crate::specialize::subst(&p.ty, &sub);
+                }
+                signature.ret = crate::specialize::subst(&signature.ret, &sub);
+                found = Some(signature);
+            }
+        }
+    }
+    found.ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, format!("type parameter `{name}` has no bound providing method `{field}`"), span)])
+}
+
 pub(crate) fn validate_struct_bounds(
     env: &TypeEnv, def: &StructDef, args: &[Type], span: Span,
 ) -> DiagResult<()> {
