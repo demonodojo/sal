@@ -155,6 +155,12 @@ Include two non-Dict implementations in the acceptance suite, a Mapping-only imp
 - Added twelve language fixtures covering String/List/Dict replacement, insertion and deletion, retained keys, use-after-move, live loans, borrowed receivers/values, parameter roots and type mismatches. Added compiler unit tests for the type gate, lowering and move/drop classification. Two additional language fixtures now cover Bytes replacement (including payload verification) and insertion/deletion/clear. Both remain unexecuted. No build, tests or CI have been run.
 - Remaining: general owned RHS expressions and nested borrowed reads, actual cross-arena export, nominal nested Mapping dispatch, effectful paths, insertion ordering, iteration, selfhost and end-to-end memory validation. The intended ownership invariants require execution before this phase can be closed.
 
+## Nested shared owned reads (bootstrap, unvalidated)
+
+- Introduces a private nested shared lookup marker for supported String, Bytes, List and Dict leaves, traversing builtin Dict paths with inert keys and a stable owned root. The marker returns a shared reference and reuses the checked raw lookup ABI rather than cloning the leaf. The existing direct local initializer and owned receiver restrictions apply.
+- Extends type inference, borrow provenance, effects, ownership, drops and LLVM dispatch. The intended loan originates at the root and excludes keys; no new runtime ABI is introduced.
+- Nine fixtures cover dynamic/static strings, Bytes, List, Dict, root clear, leaf replacement/deletion conflicts and key lifetime. No build or tests have run; validate before considering this safe or complete. Custom mapping chains and general reborrows remain gated.
+
 ## Implementation constraints
 
 Braces delimit expressions only, never blocks. Preserve existing grammar for symbols (colon before a symbol name versus separator after a key), type arguments and bitwise operators. Do not silently change existing dictionary method signatures. Use existing effect system, ownership/drop glue, and region allocator. Reject invalid key types, mixed types without explicit Value variants, insufficient empty-literal context, invalid borrow/move and missing effects. No implicit deep copy for indexing. Preserve the existing key-copy behavior of put. For iterators, do not allow mutation while a borrowed slot is live; avoid invalidation during growth. Check all runtime targets and both compilers before marking a phase done.

@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    xs = List.new[Int]()
+    xs.push(42)
+    d = {server: {ports: xs}}
+    ports = d.server.ports
+    ports.get(0)
