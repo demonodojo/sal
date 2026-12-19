@@ -196,6 +196,13 @@ TK_DOTDOT = 63
 # `:nombre` / `:"texto"` (subplan 19): the token's text is the name, without the colon.
 TK_SYMBOL = 64
 
+# Mapping literal delimiters participate in soft layout like brackets.
+fn TK_LBRACE() -> Int
+    65
+
+fn TK_RBRACE() -> Int
+    66
+
 fn is_digit(c: Int) -> Int
     if c < 48 || c > 57
         0
@@ -587,6 +594,14 @@ fn lex_tok_rest(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int]
         lex_go(src, i + 1, n, out, st, 0)
     elsif c == 93
         _p = tok_push(out, TK_RBRACK(), &"", 0)
+        _g = group_leave(st)
+        lex_go(src, i + 1, n, out, st, 0)
+    elsif c == 123
+        _p = tok_push(out, TK_LBRACE(), &"", 0)
+        _g = group_enter(st)
+        lex_go(src, i + 1, n, out, st, 0)
+    elsif c == 125
+        _p = tok_push(out, TK_RBRACE(), &"", 0)
         _g = group_leave(st)
         lex_go(src, i + 1, n, out, st, 0)
     else

@@ -1117,7 +1117,10 @@ fn infer_call_ta(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$mapping_index") == 1
+    if name.eq("$mapping_literal") == 1
+        ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
+        "Unknown"
+    elsif name.eq("$mapping_index") == 1
         # The parser now preserves the place. Until contextual lowering exists,
         # reject it rather than guessing a Dict operation or emitting a call.
         ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")

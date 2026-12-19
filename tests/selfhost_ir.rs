@@ -2709,3 +2709,32 @@ fn selfhost_mapping_index_reaches_semantic_gate() {
         let _ = fs::remove_file(path);
     }
 }
+
+#[test]
+fn selfhost_mapping_literals_reach_semantic_gate() {
+    // Replace these temporary gate checks with end-to-end execution tests
+    // once the contextual builder pass is available.
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {}\n    0\n",
+        "fn main() -> Int ! alloc\n    port = 42\n    d = {port, \"host\": 1, [\"other\"]: 2, port: 3}\n    0\n",
+        "fn main() -> Int ! alloc\n    d = {\n        :port: 42,\n        :host: 1,\n    }\n    0\n",
+        "fn main() -> Int ! alloc\n    d = {outer: {inner: 42}}\n    0\n",
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping literal requires contextual lowering"),
+            "unexpected diagnostic: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+    let path = write_temp_sal("fn main() -> Int ! alloc\n    d = {[\"x\"]}\n    0\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-invalid")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected : after mapping key"));
+    let _ = fs::remove_file(path);
+}
