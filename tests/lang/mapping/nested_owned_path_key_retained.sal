@@ -1,0 +1,10 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    outer = d"server"
+    key = d"name"
+    replacement = d"answer"
+    d[outer][key] = replacement
+    if outer.len() == 6 && key.len() == 4 && key in d[outer]
+        return 42
+    0
