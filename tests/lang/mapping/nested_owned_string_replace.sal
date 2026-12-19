@@ -9,8 +9,5 @@ fn main() -> Int ! alloc, panic
     d.server.name = replacement
     inner = d.server
     match inner.get("name")
-        Some(s) => if s.len() == 6
-            42
-        else
-            1
+        Some(s) => s.len() + 36
         None => 2
