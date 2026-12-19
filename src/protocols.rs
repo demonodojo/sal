@@ -402,6 +402,23 @@ fn check_impl(prog: &Program, imp: &ImplDef, types: &TypeEnv, protocols: &HashMa
     if !args.is_empty() {
         return Err(vec![Diagnostic::new(ErrorCode::EType, "unsupported impl target", imp.span)]);
     }
+    if crate::methods::primitive_protocol_receiver(name) {
+        for claim in &imp.protocols {
+            let Some(protocol) = prog.items.iter().find_map(|item| match item {
+                Item::Protocol(p) if p.name == claim.name => Some(p),
+                _ => None,
+            }) else {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "primitive impl must be in the protocol module", imp.span)]);
+            };
+            // Initial support is for explicit required instance methods.
+            // Provided bodies and statics need separate dispatch auditing.
+            if protocol.methods.iter().any(|m| m.is_static || m.body.is_some()
+                || crate::methods::builtin_method(name, &m.name).is_some()) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "primitive impl requires explicit non-builtin instance methods", imp.span)]);
+            }
+        }
+        return check_type_protocols(name, &imp.protocols, &[], imp.span, types, protocols);
+    }
     let type_params = if let Some(s) = types.structs.get(name) {
         &s.type_params
     } else if let Some(e) = types.enums.get(name) {

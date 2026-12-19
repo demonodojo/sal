@@ -23,3 +23,9 @@ struct OrderedInt impl Ord
 
 method OrderedInt.compare(&self, other: &OrderedInt) -> Int
     compare_int(self.value, other.value)
+
+# Direct primitive implementation through ordinary protocol methods.
+impl Int Ord
+
+method Int.compare(&self, other: &Int) -> Int
+    compare_int(*self, *other)

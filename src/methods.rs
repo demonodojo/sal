@@ -170,7 +170,30 @@ pub fn has_methods(prog: &Program) -> bool {
 /// `method T.m` → `fn T__m(self: T, …)`; `static T.m` → `fn T__m(…)`;
 /// `init T` → `fn T__new(…) -> T`. Generic struct instance and static methods
 /// inherit the receiver's type parameters; init still requires a non-generic receiver.
+pub(crate) fn primitive_protocol_receiver(name: &str) -> bool {
+    matches!(name, "Int" | "String" | "Bool" | "Float" | "Symbol" | "Bytes")
+}
+
 pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
+    // Primitive extensions must be required by a protocol defined in this
+    // module and explicitly claimed here. Do not permit arbitrary extensions.
+    let mut primitive_methods = HashSet::new();
+    for item in &prog.items {
+        let Item::Impl(imp) = item else { continue };
+        let Type::Named { name, args, .. } = &imp.target else { continue };
+        if !args.is_empty() || !primitive_protocol_receiver(name) { continue; }
+        for claim in &imp.protocols {
+            for item in &prog.items {
+                let Item::Protocol(protocol) = item else { continue };
+                if protocol.name != claim.name { continue; }
+                for method in &protocol.methods {
+                    if !method.is_static && method.body.is_none() {
+                        primitive_methods.insert((name.clone(), method.name.clone()));
+                    }
+                }
+            }
+        }
+    }
     let mut types: HashSet<String> = HashSet::new();
     let mut generic_structs: HashMap<String, Vec<String>> = HashMap::new();
     let mut fn_names: HashSet<String> = HashSet::new();
@@ -200,7 +223,13 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         let Item::Fn(f) = item else { continue };
         let Some(recv) = f.receiver.take() else { continue };
         let generic_params = generic_structs.get(&recv);
-        if !types.contains(&recv) && !(generic_params.is_some() && matches!(f.method_kind, MethodKind::Method | MethodKind::Static)) {
+        let primitive = primitive_protocol_receiver(&recv);
+        if primitive && (f.method_kind != MethodKind::Method
+            || !primitive_methods.contains(&(recv.clone(), f.name.clone()))
+            || builtin_method(&recv, &f.name).is_some()) {
+            return err(format!("primitive method `{recv}.{}` must implement a local protocol requirement and cannot replace a builtin", f.name), f.span);
+        }
+        if !primitive && !types.contains(&recv) && !(generic_params.is_some() && matches!(f.method_kind, MethodKind::Method | MethodKind::Static)) {
             return err(
                 format!(
                     "method receiver `{recv}` must be a local struct (generic for instance/static methods), non-generic enum or frame"
