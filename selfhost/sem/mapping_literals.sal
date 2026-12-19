@@ -345,6 +345,14 @@ fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp
     else
         call
 
+# Normalize dot mutation to the same operands as bracket mutation.
+# Inference has already checked that the dot is not a real field.
+fn mapping_dot_operands(base: &Expr, fld: &String) -> List[Expr] ! alloc
+    operands = List.new[Expr]()
+    operands.push(tc_expr(base))
+    operands.push(XStr(fld.dup()))
+    operands
+
 fn mapping_lower_delete(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     if args.len() != 1
         errs.push("E_TYPE: invalid mapping delete")
@@ -356,8 +364,11 @@ fn mapping_lower_delete(args: &List[Expr], fname: &String, xp: Int, records: &HT
             else
                 errs.push("E_TYPE: delete expects a mapping entry")
                 XNone
+        XField(base, fld) =>
+            operands = mapping_dot_operands(&base, &fld)
+            mapping_lower_remove(&operands, fname, xp, records, counter, errs)
         _ =>
-            errs.push("E_TYPE: mapping dot deletion requires contextual lowering")
+            errs.push("E_TYPE: delete expects a mapping entry")
             XNone
 
 fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
@@ -424,6 +435,9 @@ fn mapping_lower_compound(e: &Expr, fname: &String, records: &HT, counter: &mut 
                     else
                         errs.push("E_TYPE: compound assignment requires a mapping entry")
                         0
+                XField(base, fld) =>
+                    operands = mapping_dot_operands(&base, &fld)
+                    mapping_lower_slot(&name, &operands, &args.get(1), fname, xp, records, counter, out, errs)
                 _ =>
                     errs.push("E_TYPE: compound assignment requires a mapping entry")
                     0

@@ -2976,3 +2976,43 @@ fn selfhost_mapping_compound_scalar_slot_runtime() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_mutation_runtime() {
+    let stage1 = compile_selfhost(false);
+    let source = "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 40)\n    d.port += 2\n    if d[\"port\"] != 42\n        return 1\n    if !delete d.port\n        return 2\n    if \"port\" in d || delete d.port\n        return 3\n    42\n";
+    let path = write_temp_sal(source);
+    let bin = path.with_extension("bin");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(ir.contains("sal_dict_borrow_slot"));
+    assert!(!ir.contains("$mapping_add_assign"));
+    assert!(!ir.contains("$mapping_delete"));
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-mutation")).current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+    let _ = fs::remove_file(bin);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_dot_mutation_respects_key_type_and_fields() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    delete d.port\n    0\n", "mapping dot mutation requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Symbol, Int]()\n    d.port += 2\n    0\n", "mapping dot mutation requires String keys"),
+        ("struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(1)\n    delete s.port\n    0\n", "mapping dot mutation cannot target a structural field"),
+        ("struct Slot\n    port: Int\nfn main() -> Int ! panic\n    s = Slot(1)\n    s.port += 2\n    0\n", "mapping dot mutation cannot target a structural field"),
+        ("fn erase(d: &Dict[String, Int]) -> Bool\n    delete d.port\n", "cannot mutate a shared mapping"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

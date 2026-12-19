@@ -1427,6 +1427,24 @@ fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &
         i = i + 1
     1
 
+# Dot mutation may select a String key only if no physical field exists.
+# Restrict this increment to direct locals, as for indexed mutation.
+fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String) -> Int ! alloc
+    if mapping_direct_local(base) == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires a local receiver")
+        return 0
+    target = ty_deref(&infer_expr(c, base))
+    bn = ty_base(&target)
+    if tt_struct_find(&c.env.structs, &bn) >= 0
+        if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            ic_fail(c, &"E_TYPE: mapping dot mutation cannot target a structural field; use brackets for a key")
+            return 0
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2 || mapping_type_equal(&pair.get(0), &"String") == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires String keys")
+        return 0
+    1
+
 fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
     if args.len() != 1
         ic_fail(c, &"E_TYPE: invalid mapping delete")
@@ -1439,9 +1457,11 @@ fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! al
                 ic_fail(c, &"E_TYPE: delete expects a mapping entry")
                 "Unknown"
         XField(base, fld) =>
-            # Structural fields are not deletable. Dot sugar is deferred.
-            ic_fail(c, &"E_TYPE: mapping dot deletion requires contextual lowering")
-            "Unknown"
+            if mapping_dot_mutation_ok(c, &base, &fld) == 0
+                "Unknown"
+            else
+                key = XStr(fld.dup())
+                mapping_delete_operands(c, &base, &key, xp)
         _ =>
             ic_fail(c, &"E_TYPE: delete expects a mapping entry")
             "Unknown"
@@ -1521,8 +1541,14 @@ fn mapping_compound_checked(c: &mut IC, name: &String, args: &List[Expr], xp: In
             else
                 ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
                 "Unknown"
+        XField(base, fld) =>
+            if mapping_dot_mutation_ok(c, &base, &fld) == 0
+                "Unknown"
+            else
+                operands = mapping_dot_operands(&base, &fld)
+                mapping_compound_operands(c, name, &operands, &args.get(1), xp)
         _ =>
-            ic_fail(c, &"E_TYPE: mapping dot compound assignment requires contextual lowering")
+            ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
             "Unknown"
 
 fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
