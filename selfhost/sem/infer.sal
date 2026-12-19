@@ -1117,7 +1117,12 @@ fn infer_call_ta(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
+    if name.eq("$mapping_index") == 1
+        # The parser now preserves the place. Until contextual lowering exists,
+        # reject it rather than guessing a Dict operation or emitting a call.
+        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+        "Unknown"
+    elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
         # The container builtins keep their own typing over the prelude's stubs (`dict_get` there
         # is declared over `Dict[String, Int]`).
         infer_args(c, args, 0, args.len(), tys)

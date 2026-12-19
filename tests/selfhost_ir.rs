@@ -2689,3 +2689,23 @@ fn selfhost_deprecation_warnings_match_bootstrap() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selfhost_mapping_index_reaches_semantic_gate() {
+    // Temporary gate regression: remove the gate assertion when contextual
+    // mapping lowering is implemented and replace it with a successful build.
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1]\n",
+        "struct Store\n    entries: Dict[Int, Int]\nfn read(s: &Store) -> Int ! panic\n    s.entries[1]\n",
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index requires contextual lowering"),
+            "unexpected diagnostic: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

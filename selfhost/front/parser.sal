@@ -479,6 +479,11 @@ fn assign_kind(e: &Expr) -> Int ! alloc
     match e
         XIdent(s) => 1
         XField(b, f) => 3
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                3
+            else
+                0
         XUnary(op, inner) =>
             if op.eq("deref") == 1
                 3
@@ -632,6 +637,44 @@ fn call_name_from_expr(e: &Expr) -> String ! alloc
         XField(base, fld) => qualified_name(&ident_of(&base), &fld)
         _ => ""
 
+# A balanced [...] followed by ( is an explicit generic call; otherwise
+# it is an index. Look ahead without consuming tokens or changing layout.
+fn parse_brackets_followed_by_call(pr: &Parser) -> Int ! alloc
+    i = p_peek(pr)
+    depth = 0
+    while tok_kind(pr, i) != TK_EOF()
+        k = tok_kind(pr, i)
+        if k == TK_LBRACK()
+            depth = depth + 1
+        elsif k == TK_RBRACK()
+            depth = depth - 1
+            if depth == 0
+                next = i + 1
+                if p_group(pr) > 0
+                    while tok_kind(pr, next) == TK_NL()
+                        next = next + 1
+                if tok_kind(pr, next) == TK_LPAREN()
+                    return 1
+                return 0
+        i = i + 1
+    0
+
+# Retain a compiler-only marker until the contextual mapping pass resolves
+# the nominal receiver, its key type and ownership. Never assume Dict here.
+fn parse_mapping_index(pr: &mut Parser, base: Expr) -> Expr ! alloc
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    _g = p_enter_group(pr)
+    key = parse_expr(pr)
+    _n = p_skip_group_nls(pr)
+    if p_accept(pr, TK_RBRACK()) == 0
+        p_set_err(pr, "parse error: expected ] after mapping index")
+    _h = p_leave_group(pr)
+    args = List.new[Expr]()
+    args.push(base)
+    args.push(key)
+    parse_postfix_go(pr, XCall("$mapping_index", args, "", xp))
+
 fn parse_postfix_go(pr: &mut Parser, e: Expr) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     if tok_kind(pr, p_peek(pr)) == TK_DOT()
@@ -654,6 +697,8 @@ fn parse_postfix_go(pr: &mut Parser, e: Expr) -> Expr ! alloc
             # `1.2.3`, `x.3`: a dot needs a name after it.
             p_set_err(pr, "parse error: expected identifier")
             e
+    elsif tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+        parse_mapping_index(pr, e)
     elsif tok_kind(pr, p_peek(pr)) == TK_LPAREN() && parse_lambda_group_ahead(pr) == 0
         nm = call_name_from_expr(&e)
         if str_len(nm) > 0
@@ -720,7 +765,7 @@ fn parse_trailing_bare(pr: &mut Parser, name: &String) -> Expr ! alloc
 
 # After `e.name`: a method call (with optional type arguments, `List.new[Int]()`) or a field.
 fn parse_postfix_member(pr: &mut Parser, e: Expr, fld: &String) -> Expr ! alloc
-    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK() && parse_brackets_followed_by_call(pr) == 1
         p_advance(pr)
         text = parse_type_text_go(pr, 1, "")
         parse_method_call(pr, e, fld, &trim_closing_bracket(&text))
@@ -789,6 +834,12 @@ fn parse_binary(pr: &mut Parser, min_prec: Int) -> Expr ! alloc
     parse_binary_loop(pr, min_prec, left)
 
 fn parse_binary_loop(pr: &mut Parser, min_prec: Int, left: Expr) -> Expr ! alloc
+    # A borrow beginning a new statement after a dedented block is not AND.
+    at = p_peek(pr)
+    if p_group(pr) == 0 && at > 0 && tok_kind(pr, at) == TK_AMP()
+        prev = tok_kind(pr, at - 1)
+        if prev == TK_DEDENT() || prev == TK_NL()
+            return left
     _s = p_skip_group_nls(pr)
     t = p_peek(pr)
     k = tok_kind(pr, t)
@@ -1222,7 +1273,7 @@ fn parse_ident_primary(pr: &mut Parser) -> Expr ! alloc
         parse_ident_or_call(pr, &name)
 
 fn parse_ident_or_call(pr: &mut Parser, name: &String) -> Expr ! alloc
-    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK() && parse_brackets_followed_by_call(pr) == 1
         _a = p_advance(pr)
         text = parse_type_text_go(pr, 1, "")
         parse_call_with_type_args(pr, name, &trim_closing_bracket(&text))
