@@ -1,0 +1,108 @@
+# Contextual mapping literal materialization. No emitter-specific operations:
+# the ordinary checked calls own, lend and release their arguments.
+import "../ast/tast.sal"
+import "../ast/tygeneric.sal"
+import "../ast/thash.sal"
+
+# The records share the inference table with dotted method resolutions;
+# namespaced keys keep literals separate, including nested expressions.
+fn mapping_record_key(fname: &String, xp: Int, entry: Int) -> String ! alloc
+    "$mapping:" + fname + ":" + xp.to_str() + ":" + entry.to_str()
+
+fn mapping_literal_marker(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("$mapping_literal")
+        _ => 0
+
+fn mapping_stable_key(e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => 1
+        XField(base, fld) => mapping_stable_key(&base)
+        _ => 0
+
+fn mapping_fresh_offset(counter: &mut List[Int]) -> Int ! alloc
+    n = counter.get(0) + 1
+    counter.set(0, n)
+    # A separate range, beyond realistic source offsets, for calls inserted
+    # by this pass. The caller shares the counter throughout each function.
+    1099511627776 + n
+
+fn mapping_type_args(target: &String) -> String ! alloc
+    args = tg_args(target)
+    result = ""
+    i = 0
+    while i < args.len()
+        if i > 0
+            result = result + ", "
+        result = result + args.get(i)
+        i = i + 1
+    result
+
+fn mapping_bind(name: &String, ty: &String, value: Expr) -> TStmt ! alloc
+    TStmt(1, name.dup(), value, ty.dup(), 1, XNone, 0, 0, 0)
+
+# Direct values only. A future block traversal must reject any marker left
+# inside unsupported expression contexts, rather than hoisting it across
+# unrelated evaluations.
+fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    target = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if target.len() == 0 || args.len() % 2 != 0
+        errs.push("E_TYPE: mapping literal has no resolved construction type")
+        return XNone
+    base = ty_base(&target)
+    builtin = base.eq("Dict") == 1
+    type_args = mapping_type_args(&target)
+    at = mapping_fresh_offset(counter)
+    local = "$map_" + at.to_str()
+    constructor = if builtin
+        "dict_new"
+    else
+        base + "__build_empty"
+    out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
+    i = 0
+    while i < args.len() && errs.len() == 0
+        key = tc_expr(&args.get(i))
+        raw_ty = records.get(&mapping_record_key(fname, xp, i))
+        if raw_ty.len() == 0
+            errs.push("E_TYPE: mapping literal has no resolved key type")
+            return XNone
+        nested = mapping_literal_marker(&args.get(i + 1))
+        if !builtin || nested == 1
+            key_name = local + "_key_" + i.to_str()
+            already_ref = tg_is_ref(&raw_ty) == 1
+            borrowed_place = mapping_stable_key(&key) == 1 && !already_ref
+            key_init = if borrowed_place
+                XUnary("ref", key)
+            else
+                key
+            out.push(mapping_bind(&key_name, &"", key_init))
+            key = if !builtin && !already_ref && !borrowed_place
+                XUnary("ref", XIdent(key_name))
+            else
+                XIdent(key_name)
+        value = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
+        if errs.len() > 0
+            return XNone
+        actual = List.new[Expr]()
+        actual.push(XIdent(local.dup()))
+        actual.push(key)
+        actual.push(value)
+        insert_at = mapping_fresh_offset(counter)
+        if builtin
+            out.push(TStmt(0, "", XCall("dict_put", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        else
+            # Consuming builder: assign the returned Self back into the
+            # generated local. No implicit clone or MutableMapping required.
+            insert = base + "__build_insert"
+            out.push(TStmt(1, local.dup(), XCall(insert, actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
+        i = i + 2
+    XIdent(local)

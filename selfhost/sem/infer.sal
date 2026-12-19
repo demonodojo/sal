@@ -10,6 +10,7 @@ import "../ast/thash.sal"
 import "../ast/tytext.sal"
 import protocols
 import provided_copy
+import mapping_literals
 import consteval
 import "../ast/tygeneric.sal"
 
@@ -1182,12 +1183,12 @@ fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> Str
     match expr
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_literal") == 1
-                mapping_literal_type(c, &args, expected)
+                mapping_literal_type(c, &args, expected, xp)
             else
                 infer_expr(c, expr)
         _ => infer_expr(c, expr)
 
-fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String) -> String ! alloc
+fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
     if args.len() % 2 != 0
         ic_fail(c, &"E_TYPE: invalid mapping literal entry list")
         return "Unknown"
@@ -1207,7 +1208,10 @@ fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String) -> Str
             return "Unknown"
     i = 0
     while i < args.len()
-        key = ty_deref(&infer_expr(c, &args.get(i)))
+        raw_key = infer_expr(c, &args.get(i))
+        key = ty_peel_ref(&raw_key)
+        if c.rec == 2
+            c.res.put(&mapping_record_key(&c.cur.get(0), xp, i), &raw_key)
         want = if pair.len() == 2
             pair.get(1).dup()
         else
@@ -1237,23 +1241,27 @@ fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String) -> Str
         if key.eq("Int") + key.eq("String") + key.eq("Symbol") == 0
             ic_fail(c, &"E_TYPE: Dict literal requires Int, String or Symbol keys")
             return "Unknown"
-    if target.len() == 0
+    result = if target.len() == 0
         "Dict[" + pair.get(0) + ", " + pair.get(1) + "]"
     else
         target
+    if c.rec == 2 && ic_failed(c) == 0
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
+    result
 
 # Successful selection is still gated until the AST is rewritten into
 # checked constructor calls. Never allow the marker to reach emission.
-fn mapping_literal_checked(c: &mut IC, args: &List[Expr], expected: &String) -> String ! alloc
-    ty = mapping_literal_type(c, args, expected)
-    ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
+fn mapping_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
+    ty = mapping_literal_type(c, args, expected, xp)
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
     ty
 
 fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
     match expr
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_literal") == 1
-                mapping_literal_checked(c, &args, expected)
+                mapping_literal_checked(c, &args, expected, xp)
             else
                 infer_expr(c, expr)
         _ => infer_expr(c, expr)
@@ -1262,7 +1270,7 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
     if name.eq("$mapping_literal") == 1
-        mapping_literal_checked(c, args, &"")
+        mapping_literal_checked(c, args, &"", at)
     elsif name.eq("$mapping_index") == 1
         # The parser now preserves the place. Until contextual lowering exists,
         # reject it rather than guessing a Dict operation or emitting a call.
