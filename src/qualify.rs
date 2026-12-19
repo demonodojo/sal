@@ -39,11 +39,15 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
     // Compute against the original graph, before any definition is renamed.
     let protocol_links = graph.order.iter().map(|m| visible_protocol_links(m, graph, &export_links))
         .collect::<Result<Vec<_>, _>>()?;
+    let known_protocols: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
+        .filter_map(|i| match i { Item::Protocol(p) => Some(p.name.clone()), _ => None }).collect();
     let n = graph.order.len();
     for i in 0..n {
         let qualifiers = module_qualifiers(&graph.order[i], graph)?;
         let path = graph.order[i].path.clone();
         let scope = &scopes[i];
+        check_protocol_reference_scope(&graph.order[i].program, &protocol_links[i], &known_protocols)?;
+        rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
         qualify_program(
             &mut graph.order[i].program,
             &qualifiers,
@@ -51,7 +55,6 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
             &variant_links,
             scope,
         )?;
-        rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
         rename_clashing_defs(&mut graph.order[i].program, &clashes, &modids, &path);
     }
     Ok(())
@@ -169,7 +172,76 @@ fn visible_protocol_links(
             }
         }
     }
+    let qualifiers = module_qualifiers(module, graph)?;
+    for (alias, key) in qualifiers.explicit.iter().chain(
+        qualifiers.implicit.iter().filter(|(alias, _)| !qualifiers.explicit.contains_key(*alias))) {
+        let Some(dep) = graph.order.iter().find(|m| path_key(&m.path) == *key) else { continue };
+        for item in &dep.program.items {
+            let Item::Protocol(p) = item else { continue };
+            if p.name == "Drop" { continue; }
+            if let Some(link) = links.get(key).and_then(|l| l.get(&p.name)) {
+                visible.insert(format!("{alias}.{}", p.name), link.clone());
+            }
+        }
+    }
     Ok(visible)
+}
+
+// The type environment contains canonical protocol declarations required by
+// aliased dependencies. Source claims must still obey the import namespace.
+fn check_protocol_reference_scope(
+    prog: &Program, visible: &HashMap<String, String>, known: &HashSet<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    fn claims(cs: &[ProtocolClaim], visible: &HashMap<String, String>, known: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
+        for c in cs {
+            if (c.name.contains('.') || (known.contains(&c.name) && c.name != "Drop"))
+                && !visible.contains_key(&c.name) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType,
+                    format!("protocol `{}` is not visible in this module", c.name), c.span)]);
+            }
+        }
+        Ok(())
+    }
+    fn ty(t: &Type, params: &[String], visible: &HashMap<String, String>, known: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
+        match t {
+            Type::Named { name, args, span } => {
+                if known.contains(name) && !params.contains(name) && !visible.contains_key(name) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType,
+                        format!("protocol `{name}` requires an import qualifier"), *span)]);
+                }
+                for a in args { ty(a, params, visible, known)?; }
+            }
+            Type::Qualified { args, .. } => { for a in args { ty(a, params, visible, known)?; } }
+            Type::Ref { inner, .. } => ty(inner, params, visible, known)?,
+            Type::Fn { params: ps, ret, .. } => {
+                for p in ps { ty(p, params, visible, known)?; }
+                ty(ret, params, visible, known)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                for b in &f.generic_bounds { claims(&b.protocols, visible, known)?; }
+                for p in &f.params { ty(&p.ty, &f.type_params, visible, known)?; }
+                ty(&f.ret, &f.type_params, visible, known)?;
+            }
+            Item::Struct(s) => {
+                for b in &s.generic_bounds { claims(&b.protocols, visible, known)?; }
+                claims(&s.protocols, visible, known)?;
+                for f in &s.fields { ty(&f.ty, &s.type_params, visible, known)?; }
+            }
+            Item::Enum(e) => {
+                claims(&e.protocols, visible, known)?;
+                for v in &e.variants { for t in &v.fields { ty(t, &e.type_params, visible, known)?; } }
+            }
+            Item::Impl(i) => claims(&i.protocols, visible, known)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn rename_protocol_claim_names(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
@@ -1283,5 +1355,23 @@ mod protocol_identity_tests {
             if matches!(inner.as_ref(), Type::Named { name, .. } if name == "lib__P")));
         let Item::Fn(f) = &p.items[1] else { panic!("function") };
         assert!(matches!(&f.params[0].ty, Type::Named { name, .. } if name == "P"));
+    }
+}
+
+#[cfg(test)]
+mod alias_protocol_scope_tests {
+    use super::*;
+    #[test]
+    fn qualified_bounds_resolve_and_bare_alias_names_do_not_leak() {
+        let links = HashMap::from([("lib.P".into(), "lib__P".into())]);
+        let known = HashSet::from(["P".into()]);
+        let mut p = crate::parser::parse_with_generic_bounds("fn check[T: lib.P](x: &T) -> Int\n    0\n").unwrap();
+        check_protocol_reference_scope(&p, &links, &known).unwrap();
+        rename_visible_protocol_refs(&mut p, &links);
+        assert!(matches!(&p.items[0], Item::Fn(f) if f.generic_bounds[0].protocols[0].name == "lib__P"));
+        for source in ["fn check[T: P](x: T) -> Int\n    0\n", "fn check(x: &P) -> Int\n    0\n", "fn check[T: missing.P](x: T) -> Int\n    0\n"] {
+            let bad = crate::parser::parse_with_generic_bounds(source).unwrap();
+            assert!(check_protocol_reference_scope(&bad, &links, &known).is_err());
+        }
     }
 }

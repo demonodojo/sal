@@ -673,6 +673,15 @@ pub fn type_env_for_module(
     env.enums = imports.enums.clone();
     env.frames = imports.frames.clone();
     env.protocols = imports.protocols.clone();
+    // Canonical protocol declarations are needed even when reached by an
+    // aliased signature. qualify checks bare source names before this step.
+    for dep in transitive_import_modules(module, graph)? {
+        for item in &dep.program.items {
+            if let Item::Protocol(p) = item {
+                env.protocols.entry(p.name.clone()).or_insert_with(|| p.clone());
+            }
+        }
+    }
     env.consts = imports.consts.clone();
     for f in imports.fns.values() {
         crate::infer::register_fn(&mut env, f);
@@ -820,7 +829,7 @@ pub fn type_env_for_module(
             )]);
         }
     }
-    for dep in flat_transitive_import_modules(module, graph)? {
+    for dep in transitive_import_modules(module, graph)? {
         apply_foreign_impls(&mut env, &dep.program);
     }
     apply_foreign_impls(&mut env, &module.program);

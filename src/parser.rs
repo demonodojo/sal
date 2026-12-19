@@ -364,14 +364,20 @@ impl Parser {
         self.parse_protocol_claims()
     }
 
+    // Keep a qualified claim in source form until module linking resolves it.
+    fn parse_protocol_name(&mut self, sp: Span) -> Result<(String, Vec<Type>), Diagnostic> {
+        match self.parse_type()? {
+            Type::Named { name, args, .. } => Ok((name, args)),
+            Type::Qualified { qual, name, args, .. } => Ok((format!("{qual}.{name}"), args)),
+            _ => Err(Diagnostic::new(ErrorCode::EParse, "expected protocol name", sp)),
+        }
+    }
+
     fn parse_protocol_claims(&mut self) -> Result<Vec<ProtocolClaim>, Diagnostic> {
         let mut list = Vec::new();
         loop {
             let sp = self.peek().span;
-            let ty = self.parse_type()?;
-            let Type::Named { name, args, .. } = ty else {
-                return Err(Diagnostic::new(ErrorCode::EParse, "expected protocol name", sp));
-            };
+            let (name, args) = self.parse_protocol_name(sp)?;
             list.push(ProtocolClaim { name, args, span: sp });
             if self.at(TokenKind::Comma) {
                 self.bump();
@@ -571,9 +577,7 @@ impl Parser {
                 let mut protocols = Vec::new();
                 loop {
                     let sp = self.peek().span;
-                    let Type::Named { name, args, .. } = self.parse_type()? else {
-                        return Err(Diagnostic::new(ErrorCode::EParse, "expected protocol bound", sp));
-                    };
+                    let (name, args) = self.parse_protocol_name(sp)?;
                     if protocols.iter().any(|p: &ProtocolClaim| p.name == name) {
                         return Err(Diagnostic::new(ErrorCode::EParse, "duplicate protocol bound", sp));
                     }
@@ -2918,5 +2922,19 @@ mod generic_bound_declaration_tests {
         assert!(formatted.contains("f[T: Ord + Clone]"));
         assert!(parse_with_generic_bounds(&formatted).is_ok());
         assert!(parse(&formatted).is_err());
+    }
+}
+
+#[cfg(test)]
+mod qualified_protocol_claim_tests {
+    use super::*;
+    #[test]
+    fn qualified_claims_preserve_source_name_and_arguments() {
+        let p = parse_with_generic_bounds("struct Store impl maps.Mapping[Int, String]\n    key: Int\nfn check[T: maps.Ord](x: &T) -> Int\n    0\n").unwrap();
+        let Item::Struct(s) = &p.items[0] else { panic!("struct") };
+        assert_eq!(s.protocols[0].name, "maps.Mapping");
+        assert_eq!(s.protocols[0].args.len(), 2);
+        let Item::Fn(f) = &p.items[1] else { panic!("fn") };
+        assert_eq!(f.generic_bounds[0].protocols[0].name, "maps.Ord");
     }
 }
