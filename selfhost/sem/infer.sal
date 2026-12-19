@@ -1247,6 +1247,104 @@ fn mapping_read_contract(c: &mut IC, target: &String, pair: &List[String]) -> In
 
 # The bootstrap copies only these scalar values. Owned values must remain
 # shared loans from the receiver; String is deliberately not a scalar here.
+# MutableMapping must agree with the Mapping key/value pair. Do not
+# infer writability from the mere presence of a method named put.
+fn mapping_write_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    if base.eq("Dict") == 1
+        return actual
+    if proto_find(&c.protocols, &"MutableMapping", 0, c.protocols.len()) < 0
+        return List.new[String]()
+    si = tt_struct_find(&c.env.structs, &base)
+    if si >= 0
+        st = c.env.structs.get(si)
+        tps = tg_type_params(&st.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &st.protocols, &"MutableMapping", &tps, &actual)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        tps = tg_type_params(&en.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &en.protocols, &"MutableMapping", &tps, &actual)
+    List.new[String]()
+
+fn mapping_write_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__put"))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 3 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    val_ty = tg_subst(&f.params.get(2).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || mapping_type_equal(&val_ty, &pair.get(1)) == 0 || ret.eq("Unit") == 0
+        return 0
+    if f.fx.len() != 5
+        return 0
+    i = 0
+    while i < f.fx.len()
+        want = if i == 1
+            1
+        else
+            0
+        if f.fx.get(i) != want
+            return 0
+        i = i + 1
+    1
+
+fn mapping_index_assign(c: &mut IC, place: &Expr, value: &Expr) -> Int ! alloc
+    match place
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && c.rec == 2
+                mapping_index_assign_args(c, &args, value, xp)
+            else
+                ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
+        _ => ic_fail(c, &"E_TYPE: nested mapping index assignment requires contextual lowering")
+
+fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+    receiver = infer_expr(c, &args.get(0))
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        return ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping")
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        return ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+    if mapping_write_contract(c, &target, &write) == 0
+        return ic_fail(c, &"E_TYPE: mapping put operation does not match the indexing contract")
+    key = infer_expr(c, &args.get(1))
+    vt = infer_expr(c, value)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+        return ic_fail(c, &"E_TYPE: mapping index key type mismatch")
+    if mapping_type_equal(&vt, &write.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: mapping index value type mismatch")
+    if c.cur_fx.get(1) == 0
+        return ic_fail(c, &"E_TYPE: mapping index assignment requires alloc effect")
+    # Limit the initial write path to direct local places and scalar values.
+    # This avoids moving owned handles or evaluating arbitrary code during
+    # an exclusive receiver loan until those cases have dedicated coverage.
+    if mapping_direct_local(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0 || mapping_inert_read_key(value) == 0 || tg_is_ref(&mapping_index_result(&vt)) == 1
+        return ic_fail(c, &"E_TYPE: mapping assignment requires a local receiver and inert scalar value")
+    if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
+        return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        return ic_fail(c, &"E_TYPE: Dict assignment requires an owned Int, String or Symbol key")
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
+    0
+
 fn mapping_index_result(value: &String) -> String ! alloc
     v = trim_spaces(value.dup())
     if v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol") > 0
@@ -3237,8 +3335,7 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
         infer_binding(c, st)
     elsif st.kind == 3
         if mapping_index_place(&st.target) == 1
-            ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
-            return 0
+            return mapping_index_assign(c, &st.target, &st.expr)
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)

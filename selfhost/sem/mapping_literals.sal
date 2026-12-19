@@ -37,6 +37,11 @@ fn mapping_inert_read_key(e: &Expr) -> Int ! alloc
                 0
         _ => mapping_stable_key(e)
 
+fn mapping_direct_local(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        _ => 0
+
 fn mapping_index_place(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => name.eq("$mapping_index")
@@ -137,12 +142,15 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
-        value = if st.kind == 1 || st.kind == 2
-            mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
+        if st.kind == 3 && mapping_index_place(&st.target) == 1
+            out.push(mapping_lower_write(&st, fname, records, counter, errs))
         else
-            mapping_visit(&st.expr, fname, records, counter, errs)
-        target = mapping_visit(&st.target, fname, records, counter, errs)
-        out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
+            value = if st.kind == 1 || st.kind == 2
+                mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
+            else
+                mapping_visit(&st.expr, fname, records, counter, errs)
+            target = mapping_visit(&st.target, fname, records, counter, errs)
+            out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
         i = i + 1
     tail = mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
     TBlock(out, tail, b.id)
@@ -253,3 +261,42 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
     at = mapping_fresh_offset(counter)
     call = XCall(base + "__at", actual, mapping_type_args(&target), at)
     XUnary("deref", call)
+
+fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
+    match st.target
+        XCall(name, args, targs, xp) =>
+            call = mapping_lower_put(&args, &st.expr, fname, xp, records, counter, errs)
+            TStmt(0, "", call, "", 0, XNone, 0, 0, st.id)
+        _ =>
+            errs.push("E_TYPE: nested mapping index assignment requires contextual lowering")
+            tc_stmt(st)
+
+fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || result_ty.eq("Unit") == 0
+        errs.push("E_TYPE: mapping write has no resolved operation")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    actual = List.new[Expr]()
+    receiver = tc_expr(&args.get(0))
+    if tg_is_ref(&receiver_ty) == 1
+        if ty_is_mut_ref(&receiver_ty) == 0
+            errs.push("E_BORROW: cannot mutate a shared mapping")
+            return XNone
+        actual.push(receiver)
+    else
+        actual.push(XUnary("refmut", receiver))
+    key = tc_expr(&args.get(1))
+    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    actual.push(tc_expr(value))
+    at = mapping_fresh_offset(counter)
+    if base.eq("Dict") == 1
+        XCall("dict_put", actual, "", at)
+    else
+        XCall(base + "__put", actual, mapping_type_args(&target), at)

@@ -2806,14 +2806,14 @@ fn selfhost_nominal_scalar_index_lowers_to_checked_at_call() {
 }
 
 #[test]
-fn selfhost_nominal_index_write_remains_gated() {
+fn selfhost_nominal_index_write_requires_mutable_mapping() {
     let stage1 = compile_selfhost(false);
     let path = write_temp_sal("protocol Mapping[K, V]\n    method at(&self, key: &K) -> &V ! panic\nstruct Slot impl Mapping[Int, Int]\n    value: Int\nmethod Slot.at(&self, key: &Int) -> &Int ! panic\n    &self.value\nfn main() -> Int ! panic\n    s = Slot(1)\n    s[1] = 42\n    0\n");
     let mut cmd = Command::new(&stage1);
     cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-write-gate")).current_dir(root());
     let out = stage1_output(cmd);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index assignment requires MutableMapping lowering"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index assignment requires MutableMapping"));
     let _ = fs::remove_file(path);
 }
 
@@ -2842,6 +2842,43 @@ fn selfhost_dict_scalar_index_runtime() {
             assert!(String::from_utf8_lossy(&out.stderr).contains("missing key"));
         }
         let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_scalar_writes_lower_to_put() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] = 2\n    d[1] = 42\n    d[1]\n",
+        include_str!("lang/mapping/index_custom_mutable_map.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-scalar-write")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn set(d: &Dict[Int, Int]) -> Unit ! alloc\n    d[1] = 42\n", "cannot mutate a shared mapping"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] = true\n    0\n", "mapping index value type mismatch"),
+        ("fn set(d: &mut Dict[Int, Int]) -> Unit\n    d[1] = 42\n", "mapping index assignment requires alloc effect"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-write-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "{}", String::from_utf8_lossy(&out.stderr));
         let _ = fs::remove_file(path);
     }
 }
