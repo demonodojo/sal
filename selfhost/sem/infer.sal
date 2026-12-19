@@ -1114,12 +1114,155 @@ fn infer_call_ta(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -
     list_free(tys)
     r
 
+# Mapping entries need structural type equality, not the permissive
+# compatibility used by some legacy erased generic operations.
+fn mapping_type_equal(a: &String, b: &String) -> Int ! alloc
+    x = trim_spaces(a.dup())
+    y = trim_spaces(b.dup())
+    if x.eq(&y) == 1
+        return 1
+    if tg_is_ref(&x) == 1 || tg_is_ref(&y) == 1
+        return 0
+    if ty_base(&x).eq(&ty_base(&y)) == 0
+        return 0
+    xa = tg_args(&x)
+    ya = tg_args(&y)
+    if xa.len() != ya.len() || xa.len() == 0
+        return 0
+    i = 0
+    while i < xa.len()
+        if mapping_type_equal(&xa.get(i), &ya.get(i)) == 0
+            return 0
+        i = i + 1
+    1
+
+# Empty means no usable claim. Reject repeated claims rather than silently
+# selecting one. Generic receiver substitutions retain the nominal identity.
+fn mapping_claim_pair(c: &mut IC, claims: &List[String], proto: &String, tps: &List[String], actual: &List[String]) -> List[String] ! alloc
+    pair = List.new[String]()
+    found = 0
+    i = 0
+    while i < claims.len()
+        claim = claims.get(i)
+        if ty_base(&claim).eq(proto) == 1
+            if found == 1
+                ic_fail(c, &"E_TYPE: ambiguous mapping protocol claim")
+                return List.new[String]()
+            found = 1
+            instantiated = tg_subst(&claim, tps, actual)
+            pair = tg_args(&instantiated)
+            if pair.len() != 2
+                ic_fail(c, &"E_TYPE: mapping protocol requires key and value arguments")
+                return List.new[String]()
+        i = i + 1
+    pair
+
+fn mapping_nominal_builder_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    si = tt_struct_find(&c.env.structs, &base)
+    if si < 0
+        return List.new[String]()
+    st = c.env.structs.get(si)
+    tps = tg_type_params(&st.tparams)
+    if tps.len() != actual.len()
+        return List.new[String]()
+    if proto_find(&c.protocols, &"Mapping", 0, c.protocols.len()) < 0 || proto_find(&c.protocols, &"MappingBuilder", 0, c.protocols.len()) < 0
+        return List.new[String]()
+    read = mapping_claim_pair(c, &st.protocols, &"Mapping", &tps, &actual)
+    build = mapping_claim_pair(c, &st.protocols, &"MappingBuilder", &tps, &actual)
+    if read.len() != 2 || build.len() != 2
+        return List.new[String]()
+    if mapping_type_equal(&read.get(0), &build.get(0)) == 0 || mapping_type_equal(&read.get(1), &build.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MappingBuilder key/value arguments must match Mapping")
+        return List.new[String]()
+    read
+
+fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
+    match expr
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_literal_type(c, &args, expected)
+            else
+                infer_expr(c, expr)
+        _ => infer_expr(c, expr)
+
+fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String) -> String ! alloc
+    if args.len() % 2 != 0
+        ic_fail(c, &"E_TYPE: invalid mapping literal entry list")
+        return "Unknown"
+    target = trim_spaces(expected.dup())
+    builtin = target.len() == 0 || ty_base(&target).eq("Dict") == 1
+    pair = List.new[String]()
+    if target.len() > 0
+        if tg_is_ref(&target) == 1 || tg_concrete(&target) == 0
+            ic_fail(c, &"E_TYPE: mapping literal requires an owned concrete target type")
+            return "Unknown"
+        if builtin
+            pair = tg_args(&target)
+        else
+            pair = mapping_nominal_builder_pair(c, &target)
+        if pair.len() != 2
+            ic_fail(c, &"E_TYPE: mapping literal target must implement MappingBuilder and Mapping")
+            return "Unknown"
+    i = 0
+    while i < args.len()
+        key = ty_deref(&infer_expr(c, &args.get(i)))
+        want = if pair.len() == 2
+            pair.get(1).dup()
+        else
+            ""
+        value = mapping_literal_value_type(c, &args.get(i + 1), &want)
+        if tg_concrete(&key) == 0 || tg_concrete(&value) == 0 || tg_is_ref(&value) == 1
+            ic_fail(c, &"E_TYPE: mapping literal requires concrete owned values")
+            return "Unknown"
+        if pair.len() == 0
+            pair.push(key.dup())
+            pair.push(value.dup())
+        elsif mapping_type_equal(&key, &pair.get(0)) == 0
+            ic_fail(c, &"E_TYPE: mapping literal key type mismatch")
+            return "Unknown"
+        elsif mapping_type_equal(&value, &pair.get(1)) == 0
+            ic_fail(c, &"E_TYPE: mapping literal value type mismatch")
+            return "Unknown"
+        i = i + 2
+    if pair.len() != 2
+        ic_fail(c, &"E_TYPE: empty mapping literal requires a contextual type")
+        return "Unknown"
+    if tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0 || tg_is_ref(&pair.get(1)) == 1
+        ic_fail(c, &"E_TYPE: mapping literal requires concrete owned values")
+        return "Unknown"
+    if builtin
+        key = trim_spaces(pair.get(0).dup())
+        if key.eq("Int") + key.eq("String") + key.eq("Symbol") == 0
+            ic_fail(c, &"E_TYPE: Dict literal requires Int, String or Symbol keys")
+            return "Unknown"
+    if target.len() == 0
+        "Dict[" + pair.get(0) + ", " + pair.get(1) + "]"
+    else
+        target
+
+# Successful selection is still gated until the AST is rewritten into
+# checked constructor calls. Never allow the marker to reach emission.
+fn mapping_literal_checked(c: &mut IC, args: &List[Expr], expected: &String) -> String ! alloc
+    ty = mapping_literal_type(c, args, expected)
+    ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
+    ty
+
+fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
+    match expr
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_literal_checked(c, &args, expected)
+            else
+                infer_expr(c, expr)
+        _ => infer_expr(c, expr)
+
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
     if name.eq("$mapping_literal") == 1
-        ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
-        "Unknown"
+        mapping_literal_checked(c, args, &"")
     elsif name.eq("$mapping_index") == 1
         # The parser now preserves the place. Until contextual lowering exists,
         # reject it rather than guessing a Dict operation or emitting a call.
@@ -1458,7 +1601,7 @@ fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mu
         ty = if infer_is_fn_type(&expected) == 1
             infer_callback_expected(c, &arg, &expected)
         else
-            infer_expr(c, &arg)
+            infer_mapping_expected(c, &arg, &expected)
         tys.push(ty.dup())
         infer_user_call_args(c, f, args, i + 1, tys)
 
@@ -3005,7 +3148,7 @@ fn infer_return(c: &mut IC, ex: &Expr) -> Int ! alloc
             _ => infer_return_value(c, ex)
 
 fn infer_return_value(c: &mut IC, ex: &Expr) -> Int ! alloc
-    vt = infer_expr(c, ex)
+    vt = infer_mapping_expected(c, ex, &ic_ret(c))
     if ty_compat_or_any_owned(c, &vt, &ic_ret(c)) == 0
         ic_fail(c, &("return type mismatch: expected " + ty_msg(&ic_ret(c)) + ", found " + ty_msg(&vt)))
     else
@@ -3022,7 +3165,7 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
         if ce_has(&c.cvals, &st.name) == 1
             if tt_index_of(&c.env.names, &st.name, 0, (&c.env.names).len()) < 0
                 _k = ic_fail(c, &("`" + st.name + "` is a constant and cannot be assigned"))
-    ty = infer_expr(c, &st.expr)
+    ty = infer_mapping_expected(c, &st.expr, &st.ty)
     if st.ty.len() != 0
         _k = infer_check_known(c, &st.ty)
         infer_declared(c, &ty, &st.ty)
@@ -3094,7 +3237,7 @@ fn infer_while_value(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
     infer_missing_value(c, ret)
 
 fn infer_tail_matches(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
-    ty = infer_expr(c, tail)
+    ty = infer_mapping_expected(c, tail, ret)
     if ty_compat_or_any_owned(c, &ty, ret) == 0
         ic_fail(c, &("expected " + ty_msg(ret) + ", found " + ty_msg(&ty)))
     else

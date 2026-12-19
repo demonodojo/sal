@@ -2738,3 +2738,25 @@ fn selfhost_mapping_literals_reach_semantic_gate() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("expected : after mapping key"));
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn selfhost_mapping_literal_validates_entries_before_lowering() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = {}\n    0\n", "empty mapping literal requires a contextual type"),
+        ("fn main() -> Int ! alloc\n    d = {x: 1, y: true}\n    0\n", "mapping literal value type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = {x: 1, [2]: 2}\n    0\n", "mapping literal key type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = {[true]: 1}\n    0\n", "Dict literal requires Int, String or Symbol keys"),
+        ("fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {port: true}\n    0\n", "mapping literal value type mismatch"),
+        ("fn make() -> Dict[String, Int] ! alloc\n    {}\n", "mapping literal requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-types")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
