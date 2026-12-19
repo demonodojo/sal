@@ -938,3 +938,17 @@ pub(crate) fn check_arena_params(prog: &Program, infer: &crate::infer::InferOutp
     Ok(())
 }
 
+
+#[cfg(test)]
+mod nested_owned_store_move_tests {
+    use super::*;
+    #[test]
+    fn nested_owned_store_transfers_only_last_operand() {
+        for nargs in 4..9 {
+            for i in 0..nargs {
+                assert_eq!(operand_is_moved("$dict_nested_put_owned", i, nargs), i + 1 == nargs);
+            }
+        }
+        assert!(!operand_is_moved("$dict_nested_put", 3, 4));
+    }
+}
