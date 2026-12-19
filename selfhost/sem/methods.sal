@@ -65,12 +65,42 @@ fn methods_check_go(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> I
         _c = methods_check_fn(tp, &list_get(&tp.fns, i), i, errs)
         methods_check_go(tp, i + 1, n, errs)
 
+# Primitive extensions are permitted only for an explicitly claimed local
+# protocol requirement. Builtin method names remain reserved.
+fn methods_primitive_claim_ok(tp: &TProgram, target: &String, part: &String, i: Int) -> Int ! alloc
+    if i >= tp.impls.len()
+        0
+    else
+        imp = tp.impls.get(i)
+        if imp.target.eq(target) == 1
+            if methods_primitive_requirement(tp, &imp.protocols, part, 0) == 1
+                return 1
+        methods_primitive_claim_ok(tp, target, part, i + 1)
+
+fn methods_primitive_requirement(tp: &TProgram, claims: &List[String], part: &String, i: Int) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        claim = ty_base(&claims.get(i))
+        pi = proto_find(&tp.protocols, &claim, 0, tp.protocols.len())
+        if pi >= 0
+            p = tp.protocols.get(pi)
+            mi = proto_method_slot(&p.methods, part, 0, p.methods.len())
+            if mi >= 0
+                pm = p.methods.get(mi)
+                if pm.is_static == 0 && pm.has_body == 0
+                    return 1
+        methods_primitive_requirement(tp, claims, part, i + 1)
+
 fn methods_check_fn(tp: &TProgram, f: &TFn, at: Int, errs: &mut List[String]) -> Int ! alloc
     if f.mkind == 0
         0
     else
         part = str_slice(f.name, str_len(f.recv) + 2, str_len(f.name))
-        if methods_struct_ok(&tp.structs, &f.recv, 0, list_len(&tp.structs)) + methods_enum_ok(&tp.enums, &f.recv, 0, list_len(&tp.enums)) == 0
+        primitive = primitive_protocol_target(&f.recv)
+        if primitive == 1 && (f.mkind != 1 || mth_builtin(&f.recv, &part).len() > 0 || methods_primitive_claim_ok(tp, &f.recv, &part, 0) == 0)
+            mr_fail(errs, &"E_TYPE: primitive method must implement a local protocol requirement and cannot replace a builtin")
+        elsif primitive == 0 && methods_struct_ok(&tp.structs, &f.recv, 0, list_len(&tp.structs)) + methods_enum_ok(&tp.enums, &f.recv, 0, list_len(&tp.enums)) == 0
             mr_fail(errs, &("method receiver `" + f.recv + "` must be a non-generic struct, enum or frame defined in this module"))
         elsif str_contains(f.recv, "__") + str_contains(part, "__") > 0
             mr_fail(errs, &("`__` is reserved: method `" + f.recv + "." + part + "`"))

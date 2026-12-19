@@ -288,6 +288,31 @@ fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! allo
     check_enums(tp, 0, (&tp.enums).len(), errs)
     check_builtin_impls(tp, 0, errs)
 
+# Non-generic primitive targets use ordinary explicit protocol methods.
+fn primitive_protocol_target(name: &String) -> Int
+    name.eq("Int") + name.eq("String") + name.eq("Bool") + name.eq("Float") + name.eq("Symbol") + name.eq("Bytes")
+
+fn primitive_protocol_requirements(p: &TProtocol, i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= p.methods.len()
+        0
+    else
+        m = p.methods.get(i)
+        if m.is_static == 1 || m.has_body == 1
+            errs.push("E_TYPE: primitive impl requires explicit non-builtin instance methods")
+        primitive_protocol_requirements(p, i + 1, errs)
+
+fn check_primitive_claims(tp: &TProgram, claims: &List[String], i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        name = ty_base(&claims.get(i))
+        pi = proto_find(&tp.protocols, &name, 0, tp.protocols.len())
+        if pi < 0
+            errs.push("E_TYPE: primitive impl must be in the protocol module")
+        else
+            _c = primitive_protocol_requirements(&tp.protocols.get(pi), 0, errs)
+        check_primitive_claims(tp, claims, i + 1, errs)
+
 fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! alloc
     if i >= tp.impls.len()
         0
@@ -297,6 +322,9 @@ fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! 
         target = ty_base(&imp.target)
         if builtin_impl_target(&target) == 1 && tps.len() == 1
             _c = check_builtin_claims(tp, &imp, &tps.get(0), 0, errs)
+        elsif tps.len() == 0 && primitive_protocol_target(&target) == 1
+            _v = check_primitive_claims(tp, &imp.protocols, 0, errs)
+            _c = check_claims(tp, &target, &imp.protocols, 0, imp.protocols.len(), errs)
         elsif tps.len() == 0
             _c = check_claims(tp, &target, &imp.protocols, 0, imp.protocols.len(), errs)
         else
@@ -310,7 +338,7 @@ fn check_builtin_impl_origins(tp: &TProgram, i: Int, errs: &mut List[String]) ->
     else
         imp = tp.impls.get(i)
         target = ty_base(&imp.target)
-        if builtin_impl_target(&target) == 1
+        if builtin_impl_target(&target) == 1 || primitive_protocol_target(&target) == 1
             _a = check_builtin_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
         elsif tt_struct_find(&tp.structs, &target) < 0 && enum_find(&tp.enums, &target, 0, tp.enums.len()) < 0
             _a = check_nominal_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
