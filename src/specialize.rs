@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::diag::DiagResult;
+use crate::diag::{DiagResult, Diagnostic, ErrorCode};
 use crate::infer::{infer_program_with_env, TypeEnv};
 use crate::span::Span;
 
@@ -712,7 +712,15 @@ fn run(
                 // Inside a generic original, which goes away.
                 continue;
             }
-            let Some(args) = args else { return Ok(Outcome::Erase(callee)) };
+            let Some(args) = args else {
+                if !g.generic_bounds.is_empty() {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType,
+                        format!("cannot specialize constrained function `{callee}` without concrete type arguments"), g.span)]);
+                }
+                return Ok(Outcome::Erase(callee));
+            };
+            // Discharge the declaration's bounds before reusing or creating a copy.
+            validate_specialization_bounds(&env, g, &args)?;
             let key = (callee.clone(), args.iter().map(mangle_ty).collect::<Vec<_>>());
             let name = if let Some(n) = copies.get(&key) {
                 n.clone()
@@ -778,12 +786,25 @@ pub fn erase_body(f: &FnDef) -> FnDef {
     g
 }
 
+fn validate_specialization_bounds(env: &TypeEnv, g: &FnDef, args: &[Type]) -> DiagResult<()> {
+    if g.generic_bounds.is_empty() { return Ok(()); }
+    let params = type_params_of(g);
+    if params.len() != args.len() || !args.iter().all(is_concrete) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            format!("cannot specialize constrained function `{}` without all concrete type arguments", g.name), g.span)]);
+    }
+    let sub: HashMap<String, Type> = params.into_iter().zip(args.iter().cloned()).collect();
+    crate::protocols::validate_concrete_bounds(env, &g.generic_bounds, &sub, g.span)
+}
+
+/// Called only after concrete specialization bounds have been discharged.
 fn instantiate(g: &FnDef, name: &str, args: &[Type]) -> FnDef {
     let tps = type_params_of(g);
     let sub: HashMap<String, Type> = tps.into_iter().zip(args.iter().cloned()).collect();
     let mut f = g.clone();
     f.name = name.to_string();
     f.type_params.retain(|p| p.starts_with('\''));
+    f.generic_bounds.clear();
     for p in &mut f.params {
         p.ty = subst(&p.ty, &sub);
     }
@@ -1462,5 +1483,29 @@ mod symbolic_specialization_tests {
         let int = Type::Named { name: "Int".into(), args: vec![], span: target.span };
         record_explicit_generic_call(&env, target, &[int], target.span);
         assert!(env.generic_calls.borrow().values().all(|(_, args)| args.is_some()));
+    }
+}
+
+#[cfg(test)]
+mod concrete_specialization_bound_tests {
+    use super::*;
+
+    #[test]
+    fn concrete_copy_discharges_bounds_before_erasing_them() {
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nfn check[T: Ord](x: T) -> T\n    x\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let f = &env.fn_defs["check"];
+        let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: f.span };
+        let int = named("Int");
+        assert!(validate_specialization_bounds(&env, f, &[int.clone()]).is_ok());
+        assert!(validate_specialization_bounds(&env, f, &[named("String")]).is_err());
+        assert!(validate_specialization_bounds(&env, f, &[named("Unknown")]).is_err());
+        assert!(validate_specialization_bounds(&env, f, &[]).is_err());
+        let copy = instantiate(f, "check__Int", &[int]);
+        assert!(copy.generic_bounds.is_empty());
+        assert!(type_params_of(&copy).is_empty());
+        assert_eq!(mangle_ty(&copy.params[0].ty), "Int");
+        assert_eq!(mangle_ty(&copy.ret), "Int");
+        assert!(!f.generic_bounds.is_empty());
     }
 }
