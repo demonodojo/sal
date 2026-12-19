@@ -1282,9 +1282,12 @@ fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! all
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
-    # Runtime slot access and receiver-origin loans are not yet lowered.
-    # Reject even a well-typed index until those checks can run on real AST.
-    ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    # Initially lower only scalar nominal reads. Builtin runtime slots and
+    # persistent receiver-origin loans require their own checked adapters.
+    if c.rec != 2 || ty_base(&target).eq("Dict") == 1 || tg_is_ref(&result) == 1
+        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    elsif mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert key")
     result
 
 fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
@@ -2946,6 +2949,9 @@ fn infer_tensor_lit(nr: Int, nc: Int) -> String ! alloc
     "Tensor[F32, " + nr.to_str() + ", " + nc.to_str() + "] on cpu"
 
 fn infer_unary(c: &mut IC, op: &String, inner: &Expr) -> String ! alloc
+    if op.eq("ref") + op.eq("refmut") > 0 && mapping_index_place(inner) == 1
+        ic_fail(c, &"E_TYPE: explicit mapping index loans require contextual lowering")
+        return "Unknown"
     ut = infer_expr(c, inner)
     match op
         "not" =>
@@ -3192,6 +3198,9 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
     elsif st.kind == 1
         infer_binding(c, st)
     elsif st.kind == 3
+        if mapping_index_place(&st.target) == 1
+            ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
+            return 0
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)

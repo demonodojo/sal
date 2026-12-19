@@ -2794,3 +2794,25 @@ fn selfhost_mapping_index_checks_nominal_contract_before_lowering() {
         let _ = fs::remove_file(path);
     }
 }
+
+#[test]
+fn selfhost_nominal_scalar_index_lowers_to_checked_at_call() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("protocol Mapping[K, V]\n    method at(&self, key: &K) -> &V ! panic\nstruct Slot impl Mapping[Int, Int]\n    value: Int\nmethod Slot.at(&self, key: &Int) -> &Int ! panic\n    &self.value\nfn main() -> Int ! panic\n    s = Slot(42)\n    s[1]\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(ir.contains("Slot__at"));
+    assert!(!ir.contains("$mapping_index"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_nominal_index_write_remains_gated() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("protocol Mapping[K, V]\n    method at(&self, key: &K) -> &V ! panic\nstruct Slot impl Mapping[Int, Int]\n    value: Int\nmethod Slot.at(&self, key: &Int) -> &Int ! panic\n    &self.value\nfn main() -> Int ! panic\n    s = Slot(1)\n    s[1] = 42\n    0\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-write-gate")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index assignment requires MutableMapping lowering"));
+    let _ = fs::remove_file(path);
+}

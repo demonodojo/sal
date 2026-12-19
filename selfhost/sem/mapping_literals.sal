@@ -20,6 +20,23 @@ fn mapping_stable_key(e: &Expr) -> Int ! alloc
         XField(base, fld) => mapping_stable_key(&base)
         _ => 0
 
+# Do not hoist key evaluation across a receiver loan. The first read
+# increment accepts stable places and inert scalar/string literals only.
+fn mapping_inert_read_key(e: &Expr) -> Int ! alloc
+    match e
+        XInt(v) => 1
+        XFloat(bits, txt) => 1
+        XBool(v) => 1
+        XStr(s) => 1
+        _ => mapping_stable_key(e)
+
+fn mapping_index_place(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("$mapping_index")
+        XField(base, fld) => mapping_index_place(&base)
+        XUnary(op, inner) => mapping_index_place(&inner)
+        _ => 0
+
 fn mapping_fresh_offset(counter: &mut List[Int]) -> Int ! alloc
     n = counter.get(0) + 1
     counter.set(0, n)
@@ -162,6 +179,8 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
             if name.eq("$mapping_literal") == 1
                 errs.push("E_TYPE: bind a mapping literal to a local before using it in this expression")
                 XNone
+            elsif name.eq("$mapping_index") == 1
+                mapping_lower_read(&args, fname, xp, records, counter, errs)
             else
                 XCall(name.dup(), mapping_visit_args(&args, fname, records, counter, errs), targs.dup(), xp)
         XBin(op, l, r) =>
@@ -191,3 +210,33 @@ fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! all
     counter.push(0)
     body = mapping_lower_block(&f.body, &f.name, records, &mut counter, errs)
     TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
+
+# Scalar nominal reads are ordinary calls returning a shared reference,
+# followed immediately by a scalar dereference. The regular ownership
+# and effect passes see both the actual receiver and key.
+fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || result_ty.len() == 0
+        errs.push("E_TYPE: mapping read has no resolved operation")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    if base.eq("Dict") == 1 || tg_is_ref(&result_ty) == 1 || mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
+        errs.push("E_TYPE: mapping index requires contextual lowering")
+        return XNone
+    actual = List.new[Expr]()
+    receiver = tc_expr(&args.get(0))
+    if tg_is_ref(&receiver_ty) == 1
+        actual.push(receiver)
+    else
+        actual.push(XUnary("ref", receiver))
+    key = tc_expr(&args.get(1))
+    if tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    at = mapping_fresh_offset(counter)
+    call = XCall(base + "__at", actual, mapping_type_args(&target), at)
+    XUnary("deref", call)

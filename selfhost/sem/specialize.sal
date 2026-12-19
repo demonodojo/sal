@@ -1195,7 +1195,10 @@ fn sp_keep_named(xs: &List[TStruct], named: &List[String], i: Int, out: &mut Lis
 fn mapping_has_literals(fns: &List[TFn]) -> Int ! alloc
     calls = List.new[String]()
     sp_called_names(fns, &mut calls)
-    sp_has(&calls, &"$mapping_literal")
+    if sp_has(&calls, &"$mapping_literal") + sp_has(&calls, &"$mapping_index") > 0
+        1
+    else
+        0
 
 fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
     i = 0
@@ -1203,7 +1206,7 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
         f = fns.get(i)
         calls = List.new[String]()
         sp_called_block(&f.body, &mut calls)
-        if sp_has(&calls, &"$mapping_literal") == 1
+        if sp_has(&calls, &"$mapping_literal") + sp_has(&calls, &"$mapping_index") > 0
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1
                 errs.push(result_err_text(&r))
@@ -1211,8 +1214,8 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
                 lowered = mapping_lower_fn(&f, &c.res, errs)
                 remaining = List.new[String]()
                 sp_called_block(&lowered.body, &mut remaining)
-                if sp_has(&remaining, &"$mapping_literal") == 1
-                    errs.push("E_TYPE: mapping literal remains in an unsupported expression context")
+                if sp_has(&remaining, &"$mapping_literal") + sp_has(&remaining, &"$mapping_index") > 0
+                    errs.push("E_TYPE: mapping syntax remains in an unsupported expression context")
                 if errs.len() == 0
                     fns.set(i, lowered)
         i = i + 1
