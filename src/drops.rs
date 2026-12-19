@@ -2165,7 +2165,8 @@ fn push_stmt(e: &Expr, f: &mut Facts) -> bool {
         // The key of `dict_put` is only read: the dict stores its own copy.
         // A container stores the handle as a plain `Int` and owns no text: the String is
         // released in its scope (SPEC «Frontera de asas»).
-        let stores = ((callee == "dict_put" && i == 2)
+        let stores = ((callee == "$dict_nested_put_owned" && i + 1 == args.len())
+            || (callee == "dict_put" && i == 2)
             || (callee == "list_push" && i == 1)
             || (callee == "list_set" && i == 2)
             || (callee == "vec_push" && i == 1)
@@ -4817,3 +4818,19 @@ fn is_recv_call(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_get" || name == "chan_recv"))
 }
 
+
+#[cfg(test)]
+mod nested_owned_drop_classification_tests {
+    use super::*;
+    #[test]
+    fn only_path_keys_are_read_not_the_owned_payload() {
+        for nargs in 4..9 {
+            assert!(reads_container_arg("$dict_nested_put_owned", 0));
+            for i in 1..nargs - 1 {
+                assert!(reads_key_arg("$dict_nested_put_owned", i, nargs));
+            }
+            assert!(!reads_key_arg("$dict_nested_put_owned", nargs - 1, nargs));
+            assert!(!reads_container_arg("$dict_nested_put_owned", nargs - 1));
+        }
+    }
+}
