@@ -3016,3 +3016,47 @@ fn selfhost_mapping_dot_mutation_respects_key_type_and_fields() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_assignment_and_struct_field_assignment() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.port = 1\n    d.port = 42\n    d[\"port\"]\n",
+        // No explicit mapping syntax marker: the candidate scan must find
+        // the assignment independently of literals, indexing and delete.
+        "fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port = 1\n    d.port = 42\n    if d.len() != 1\n        return 1\n    42\n",
+        "struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(1)\n    s.port = 42\n    s.port\n",
+        // Both receiver kinds in the same function.
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(1)\n    d = Dict.new[String, Int]()\n    s.port = 20\n    d.port = 22\n    s.port + d[\"port\"]\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-write")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_assignment_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d.port = 42\n    0\n", "mapping dot mutation requires String keys"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port = true\n    0\n", "mapping index value type mismatch"),
+        ("fn set(d: &Dict[String, Int]) -> Unit ! alloc\n    d.port = 42\n", "cannot mutate a shared mapping"),
+        ("fn set(d: &mut Dict[String, Int]) -> Unit\n    d.port = 42\n", "mapping index assignment requires alloc effect"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-write-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

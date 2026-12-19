@@ -698,6 +698,11 @@ fn sp_called_stmts(xs: &List[TStmt], i: Int, out: &mut List[String]) -> Int ! al
         0
     else
         st = xs.get(i)
+        # Only the mapping discovery pass opts into collecting field
+        # assignment candidates. Ordinary call-graph scans stay unchanged.
+        if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_write_place(&st) == 1
+            if sp_has(out, &"$mapping_dot_candidate") == 0
+                out.push("$mapping_dot_candidate")
         sp_called_expr(&st.expr, out)
         sp_called_expr(&st.target, out)
         sp_called_stmts(xs, i + 1, out)
@@ -1205,8 +1210,9 @@ fn mapping_has_markers(calls: &List[String]) -> Int ! alloc
 # Recheck the rewritten program through ordinary inference after this pass.
 fn mapping_has_literals(fns: &List[TFn]) -> Int ! alloc
     calls = List.new[String]()
+    calls.push("$scan_mapping_dots")
     sp_called_names(fns, &mut calls)
-    if mapping_has_markers(&calls) > 0
+    if mapping_has_markers(&calls) > 0 || sp_has(&calls, &"$mapping_dot_candidate") == 1
         1
     else
         0
@@ -1216,19 +1222,26 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
     while i < fns.len() && errs.len() == 0
         f = fns.get(i)
         calls = List.new[String]()
+        calls.push("$scan_mapping_dots")
         sp_called_block(&f.body, &mut calls)
-        if mapping_has_markers(&calls) > 0
+        explicit = mapping_has_markers(&calls)
+        if explicit > 0 || sp_has(&calls, &"$mapping_dot_candidate") == 1
+            c.res.put(&mapping_dot_selected_key(&f.name), &"0")
             r = infer_fn(c, &f)
-            if result_is_err(&r) == 1
-                errs.push(result_err_text(&r))
-            else
-                lowered = mapping_lower_fn(&f, &c.res, errs)
-                remaining = List.new[String]()
-                sp_called_block(&lowered.body, &mut remaining)
-                if mapping_has_markers(&remaining) > 0
-                    errs.push("E_TYPE: mapping syntax remains in an unsupported expression context")
-                if errs.len() == 0
-                    fns.set(i, lowered)
+            selected = c.res.get(&mapping_dot_selected_key(&f.name)).eq("1")
+            # A candidate-only function with no selected mapping write
+            # stays on the normal compiler path, including its diagnostics.
+            if explicit > 0 || selected == 1
+                if result_is_err(&r) == 1
+                    errs.push(result_err_text(&r))
+                else
+                    lowered = mapping_lower_fn(&f, &c.res, errs)
+                    remaining = List.new[String]()
+                    sp_called_block(&lowered.body, &mut remaining)
+                    if mapping_has_markers(&remaining) > 0
+                        errs.push("E_TYPE: mapping syntax remains in an unsupported expression context")
+                    if errs.len() == 0
+                        fns.set(i, lowered)
         i = i + 1
     0
 

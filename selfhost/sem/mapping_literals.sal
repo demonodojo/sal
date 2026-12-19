@@ -42,6 +42,21 @@ fn mapping_direct_local(e: &Expr) -> Int
         XIdent(name) => 1
         _ => 0
 
+# Field assignments carry a parser statement ID even though XField has
+# no source offset. Use a separate negative record namespace for writes.
+fn mapping_dot_stmt_offset(id: Int) -> Int
+    0 - id - 1
+
+fn mapping_dot_selected_key(fname: &String) -> String ! alloc
+    "$mapping-dot-write:" + fname
+
+fn mapping_dot_write_place(st: &TStmt) -> Int
+    if st.kind != 3 || st.id <= 0
+        return 0
+    match st.target
+        XField(base, fld) => mapping_direct_local(&base)
+        _ => 0
+
 fn mapping_index_place(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => name.eq("$mapping_index")
@@ -145,6 +160,8 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
             mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
         elsif st.kind == 3 && mapping_index_place(&st.target) == 1
+            out.push(mapping_lower_write(&st, fname, records, counter, errs))
+        elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
         else
             value = if st.kind == 1 || st.kind == 2
@@ -272,6 +289,10 @@ fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut L
     match st.target
         XCall(name, args, targs, xp) =>
             call = mapping_lower_put(&args, &st.expr, fname, xp, records, counter, errs)
+            TStmt(0, "", call, "", 0, XNone, 0, 0, st.id)
+        XField(base, fld) =>
+            operands = mapping_dot_operands(&base, &fld)
+            call = mapping_lower_put(&operands, &st.expr, fname, mapping_dot_stmt_offset(st.id), records, counter, errs)
             TStmt(0, "", call, "", 0, XNone, 0, 0, st.id)
         _ =>
             errs.push("E_TYPE: nested mapping index assignment requires contextual lowering")
