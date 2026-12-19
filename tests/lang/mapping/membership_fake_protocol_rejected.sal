@@ -1,0 +1,15 @@
+# error: E_TYPE
+protocol Mapping[K, V]
+    method has(&self, key: &K) -> Int
+
+struct Fake impl Mapping[Int, Int]
+    value: Int
+
+method Fake.has(&self, key: &Int) -> Int
+    self.value
+
+fn main() -> Int
+    m = Fake(42)
+    if 1 in m
+        return 42
+    0

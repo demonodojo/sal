@@ -1,0 +1,7 @@
+# error: E_TYPE
+fn empty[T]() -> List[T] ! alloc
+    List.new[T]()
+
+fn main() -> Int ! alloc
+    xs = empty[Int, String]()
+    xs.len()

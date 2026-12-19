@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    d.put(1, 42)
+    r = d.at(1)
+    *r

@@ -143,7 +143,24 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
         order,
     };
     crate::qualify::qualify_module_graph(&mut graph)?;
+    for i in 0..graph.order.len() {
+        let protocols = type_env_for_module(&graph.order[i], &graph)?.protocols;
+        crate::protocols::lower_implicit_protocol_parameters(&mut graph.order[i].program, &protocols)?;
+        crate::protocols::reject_unenabled_implicit_bounds(&graph.order[i].program)?;
+    }
     prepare_graph_protocols(&mut graph)?;
+    for i in 0..graph.order.len() {
+        if crate::mapping_literals::has_literals(&graph.order[i].program) {
+            let env = type_env_for_module(&graph.order[i], &graph)?;
+            crate::mapping_literals::lower(&mut graph.order[i].program, &env)?;
+        }
+    }
+    for i in 0..graph.order.len() {
+        if crate::mapping_access::has_candidates(&graph.order[i].program) {
+            let env = type_env_for_module(&graph.order[i], &graph)?;
+            crate::mapping_access::lower(&mut graph.order[i].program, &env)?;
+        }
+    }
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph)?;
     resolve_graph_for(&mut graph)?;
@@ -656,6 +673,15 @@ pub fn type_env_for_module(
     env.enums = imports.enums.clone();
     env.frames = imports.frames.clone();
     env.protocols = imports.protocols.clone();
+    // Canonical protocol declarations are needed even when reached by an
+    // aliased signature. qualify checks bare source names before this step.
+    for dep in transitive_import_modules(module, graph)? {
+        for item in &dep.program.items {
+            if let Item::Protocol(p) = item {
+                env.protocols.entry(p.name.clone()).or_insert_with(|| p.clone());
+            }
+        }
+    }
     env.consts = imports.consts.clone();
     for f in imports.fns.values() {
         crate::infer::register_fn(&mut env, f);
@@ -803,7 +829,7 @@ pub fn type_env_for_module(
             )]);
         }
     }
-    for dep in flat_transitive_import_modules(module, graph)? {
+    for dep in transitive_import_modules(module, graph)? {
         apply_foreign_impls(&mut env, &dep.program);
     }
     apply_foreign_impls(&mut env, &module.program);
@@ -813,6 +839,7 @@ pub fn type_env_for_module(
 }
 
 fn apply_foreign_impls(env: &mut crate::infer::TypeEnv, program: &Program) {
+    crate::protocols::record_primitive_claims(env, program);
     for item in &program.items {
         let Item::Impl(imp) = item else { continue };
         let crate::ast::Type::Named { name, args, .. } = &imp.target else { continue };

@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn invalid(d: &Dict[Int, Int]) -> Unit
+    d.clear()
+
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    invalid(&d)
+    0

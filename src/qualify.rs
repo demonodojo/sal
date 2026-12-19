@@ -36,11 +36,18 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
     }
 
     let scopes = call_scopes(graph);
+    // Compute against the original graph, before any definition is renamed.
+    let protocol_links = graph.order.iter().map(|m| visible_protocol_links(m, graph, &export_links))
+        .collect::<Result<Vec<_>, _>>()?;
+    let known_protocols: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
+        .filter_map(|i| match i { Item::Protocol(p) => Some(p.name.clone()), _ => None }).collect();
     let n = graph.order.len();
     for i in 0..n {
         let qualifiers = module_qualifiers(&graph.order[i], graph)?;
         let path = graph.order[i].path.clone();
         let scope = &scopes[i];
+        check_protocol_reference_scope(&graph.order[i].program, &protocol_links[i], &known_protocols)?;
+        rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
         qualify_program(
             &mut graph.order[i].program,
             &qualifiers,
@@ -135,10 +142,134 @@ fn export_item_names(prog: &Program) -> Vec<String> {
             Item::Enum(e) => out.push(e.name.clone()),
             Item::Frame(f) => out.push(f.name.clone()),
             Item::Const(c) => out.push(c.name.clone()),
+            Item::Protocol(p) => out.push(p.name.clone()),
             _ => {}
         }
     }
     out
+}
+
+/// Resolve bare protocol names using only the declaring module and its flat
+/// imports. Aliased imports do not introduce a bare protocol name.
+fn visible_protocol_links(
+    module: &LoadedModule, graph: &ModuleGraph,
+    links: &HashMap<PathBuf, HashMap<String, String>>,
+) -> Result<HashMap<String, String>, Vec<Diagnostic>> {
+    let mut visible = HashMap::new();
+    let mut modules = crate::modules::flat_transitive_import_modules(module, graph)?;
+    modules.push(module);
+    for m in modules {
+        for item in &m.program.items {
+            let Item::Protocol(p) = item else { continue };
+            // Drop remains a compiler-reserved protocol, not a module export.
+            if p.name == "Drop" { continue; }
+            let Some(link) = links.get(&path_key(&m.path)).and_then(|l| l.get(&p.name)) else { continue };
+            if let Some(previous) = visible.insert(p.name.clone(), link.clone()) {
+                if previous != *link {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType,
+                        format!("ambiguous imported protocol `{}`", p.name), p.span)]);
+                }
+            }
+        }
+    }
+    let qualifiers = module_qualifiers(module, graph)?;
+    for (alias, key) in qualifiers.explicit.iter().chain(
+        qualifiers.implicit.iter().filter(|(alias, _)| !qualifiers.explicit.contains_key(*alias))) {
+        let Some(dep) = graph.order.iter().find(|m| path_key(&m.path) == *key) else { continue };
+        for item in &dep.program.items {
+            let Item::Protocol(p) = item else { continue };
+            if p.name == "Drop" { continue; }
+            if let Some(link) = links.get(key).and_then(|l| l.get(&p.name)) {
+                visible.insert(format!("{alias}.{}", p.name), link.clone());
+            }
+        }
+    }
+    Ok(visible)
+}
+
+// The type environment contains canonical protocol declarations required by
+// aliased dependencies. Source claims must still obey the import namespace.
+fn check_protocol_reference_scope(
+    prog: &Program, visible: &HashMap<String, String>, known: &HashSet<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    fn claims(cs: &[ProtocolClaim], visible: &HashMap<String, String>, known: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
+        for c in cs {
+            if (c.name.contains('.') || (known.contains(&c.name) && c.name != "Drop"))
+                && !visible.contains_key(&c.name) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType,
+                    format!("protocol `{}` is not visible in this module", c.name), c.span)]);
+            }
+        }
+        Ok(())
+    }
+    fn ty(t: &Type, params: &[String], visible: &HashMap<String, String>, known: &HashSet<String>) -> Result<(), Vec<Diagnostic>> {
+        match t {
+            Type::Named { name, args, span } => {
+                if known.contains(name) && !params.contains(name) && !visible.contains_key(name) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType,
+                        format!("protocol `{name}` requires an import qualifier"), *span)]);
+                }
+                for a in args { ty(a, params, visible, known)?; }
+            }
+            Type::Qualified { args, .. } => { for a in args { ty(a, params, visible, known)?; } }
+            Type::Ref { inner, .. } => ty(inner, params, visible, known)?,
+            Type::Fn { params: ps, ret, .. } => {
+                for p in ps { ty(p, params, visible, known)?; }
+                ty(ret, params, visible, known)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                for b in &f.generic_bounds { claims(&b.protocols, visible, known)?; }
+                for p in &f.params { ty(&p.ty, &f.type_params, visible, known)?; }
+                ty(&f.ret, &f.type_params, visible, known)?;
+            }
+            Item::Struct(s) => {
+                for b in &s.generic_bounds { claims(&b.protocols, visible, known)?; }
+                claims(&s.protocols, visible, known)?;
+                for f in &s.fields { ty(&f.ty, &s.type_params, visible, known)?; }
+            }
+            Item::Enum(e) => {
+                claims(&e.protocols, visible, known)?;
+                for v in &e.variants { for t in &v.fields { ty(t, &e.type_params, visible, known)?; } }
+            }
+            Item::Impl(i) => claims(&i.protocols, visible, known)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn rename_protocol_claim_names(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
+    for claim in claims {
+        if let Some(link) = links.get(&claim.name) { claim.name = link.clone(); }
+    }
+}
+
+fn rename_visible_protocol_refs(prog: &mut Program, links: &HashMap<String, String>) {
+    for item in &mut prog.items {
+        match item {
+            Item::Fn(f) => {
+                for b in &mut f.generic_bounds { rename_protocol_claim_names(&mut b.protocols, links); }
+                // Bare protocol shorthand and any[P] appear in parameter types.
+                let mut visible = links.clone();
+                for p in &f.type_params { visible.remove(p); }
+                for p in &mut f.params { rename_type_refs(&mut p.ty, &visible); }
+                rename_type_refs(&mut f.ret, &visible);
+            }
+            Item::Struct(s) => {
+                for b in &mut s.generic_bounds { rename_protocol_claim_names(&mut b.protocols, links); }
+                rename_protocol_claim_names(&mut s.protocols, links);
+            }
+            Item::Enum(e) => rename_protocol_claim_names(&mut e.protocols, links),
+            Item::Impl(i) => rename_protocol_claim_names(&mut i.protocols, links),
+            _ => {}
+        }
+    }
 }
 
 fn check_flat_import_export_clashes(
@@ -422,6 +553,32 @@ fn qualifier_dep(ctx: &QualifyCtx<'_>, qual: &str) -> Option<PathBuf> {
         .cloned()
 }
 
+// Preserve the parameter identity; only protocol argument types are
+// qualified here. Canonical protocol-name resolution is a separate gate.
+fn qualify_generic_bounds(bounds: &mut [GenericBound], ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnostic>> {
+    for bound in bounds {
+        for claim in &mut bound.protocols {
+            for arg in &mut claim.args {
+                qualify_type(arg, ctx)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rename_generic_bound_arguments(bounds: &mut [GenericBound], params: &[String], renames: &HashMap<String, String>) {
+    let mut visible = renames.clone();
+    for param in params { visible.remove(param); }
+    for bound in bounds {
+        rename_protocol_claim_names(&mut bound.protocols, renames);
+        for claim in &mut bound.protocols {
+            for arg in &mut claim.args {
+                rename_type_refs(arg, &visible);
+            }
+        }
+    }
+}
+
 fn qualify_program(
     prog: &mut Program,
     qualifiers: &ModuleQualifiers,
@@ -438,6 +595,7 @@ fn qualify_program(
     for item in &mut prog.items {
         match item {
             Item::Fn(f) => {
+                qualify_generic_bounds(&mut f.generic_bounds, &ctx)?;
                 qualify_type(&mut f.ret, &ctx)?;
                 for p in &mut f.params {
                     qualify_type(&mut p.ty, &ctx)?;
@@ -445,14 +603,25 @@ fn qualify_program(
                 qualify_block(&mut f.body, &ctx)?;
             }
             Item::Struct(s) => {
+                qualify_generic_bounds(&mut s.generic_bounds, &ctx)?;
                 for field in &mut s.fields {
                     qualify_type(&mut field.ty, &ctx)?;
+                }
+                for claim in &mut s.protocols {
+                    for arg in &mut claim.args {
+                        qualify_type(arg, &ctx)?;
+                    }
                 }
             }
             Item::Enum(e) => {
                 for v in &mut e.variants {
                     for t in &mut v.fields {
                         qualify_type(t, &ctx)?;
+                    }
+                }
+                for claim in &mut e.protocols {
+                    for arg in &mut claim.args {
+                        qualify_type(arg, &ctx)?;
                     }
                 }
             }
@@ -518,6 +687,11 @@ fn rename_clashing_defs(
                 renames.insert(f.name.clone(), new.clone());
                 f.name = new;
             }
+            Item::Protocol(p) if p.name != "Drop" && clashes.contains(&p.name) => {
+                let new = link_name(&modid, &p.name, true);
+                renames.insert(p.name.clone(), new.clone());
+                p.name = new;
+            }
             Item::Const(c) if clashes.contains(&c.name) => {
                 let new = link_name(&modid, &c.name, true);
                 renames.insert(c.name.clone(), new.clone());
@@ -533,6 +707,7 @@ fn rename_clashing_defs(
     for item in &mut prog.items {
         match item {
             Item::Fn(f) => {
+                rename_generic_bound_arguments(&mut f.generic_bounds, &f.type_params, &renames);
                 rename_type_refs(&mut f.ret, &renames);
                 let mut bound = HashSet::new();
                 for p in &mut f.params {
@@ -542,14 +717,32 @@ fn rename_clashing_defs(
                 rename_block_refs(&mut f.body, &renames, &mut bound);
             }
             Item::Struct(s) => {
+                rename_generic_bound_arguments(&mut s.generic_bounds, &s.type_params, &renames);
                 for field in &mut s.fields {
                     rename_type_refs(&mut field.ty, &renames);
+                }
+                rename_protocol_claim_names(&mut s.protocols, &renames);
+                for claim in &mut s.protocols {
+                    // A receiver parameter is not the module's homonymous type.
+                    let mut visible = renames.clone();
+                    for param in &s.type_params { visible.remove(param); }
+                    for arg in &mut claim.args {
+                        rename_type_refs(arg, &visible);
+                    }
                 }
             }
             Item::Enum(e) => {
                 for v in &mut e.variants {
                     for t in &mut v.fields {
                         rename_type_refs(t, &renames);
+                    }
+                }
+                rename_protocol_claim_names(&mut e.protocols, &renames);
+                for claim in &mut e.protocols {
+                    let mut visible = renames.clone();
+                    for param in &e.type_params { visible.remove(param); }
+                    for arg in &mut claim.args {
+                        rename_type_refs(arg, &visible);
                     }
                 }
             }
@@ -574,6 +767,7 @@ fn rename_clashing_defs(
             }
             Item::Impl(imp) => {
                 rename_type_refs(&mut imp.target, &renames);
+                rename_protocol_claim_names(&mut imp.protocols, &renames);
                 for claim in &mut imp.protocols {
                     for arg in &mut claim.args { rename_type_refs(arg, &renames); }
                 }
@@ -1112,4 +1306,72 @@ fn bound_names_of(prog: &Program) -> HashSet<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod generic_bound_argument_tests {
+    use super::*;
+    #[test]
+    fn renaming_preserves_parameters_and_updates_concrete_arguments() {
+        let mut p = crate::parser::parse_with_generic_bounds("fn f[T: Mapping[T, Value]](x: T) -> Int\n    0\n").unwrap();
+        let Item::Fn(f) = &mut p.items[0] else { panic!("function") };
+        let renames = HashMap::from([("T".into(), "other_T".into()), ("Value".into(), "other_Value".into())]);
+        rename_generic_bound_arguments(&mut f.generic_bounds, &f.type_params, &renames);
+        let claim = &f.generic_bounds[0].protocols[0];
+        assert_eq!(claim.name, "Mapping");
+        assert!(matches!(&claim.args[0], Type::Named { name, .. } if name == "T"));
+        assert!(matches!(&claim.args[1], Type::Named { name, .. } if name == "other_Value"));
+    }
+}
+
+#[cfg(test)]
+mod protocol_identity_tests {
+    use super::*;
+    #[test]
+    fn homonymous_protocols_get_distinct_local_links_and_claims() {
+        let src = "protocol P\n    method len(&self) -> Int\nstruct Store impl P\n    value: Int\nfn check[T: P](x: T) -> Int\n    42\n";
+        let mut a = crate::parser::parse_with_generic_bounds(src).unwrap();
+        let mut b = a.clone();
+        let pa = PathBuf::from("a.sal");
+        let pb = PathBuf::from("b.sal");
+        let modids = HashMap::from([(path_key(&pa), "a".into()), (path_key(&pb), "b".into())]);
+        let clashes = HashSet::from(["P".into()]);
+        rename_clashing_defs(&mut a, &clashes, &modids, &pa);
+        rename_clashing_defs(&mut b, &clashes, &modids, &pb);
+        for (p, expected) in [(&a, "a__P"), (&b, "b__P")] {
+            assert!(matches!(&p.items[0], Item::Protocol(d) if d.name == expected));
+            assert!(matches!(&p.items[1], Item::Struct(d) if d.protocols[0].name == expected));
+            assert!(matches!(&p.items[2], Item::Fn(f) if f.generic_bounds[0].protocols[0].name == expected));
+        }
+    }
+
+    #[test]
+    fn flat_protocol_link_preserves_generic_parameter_shadowing() {
+        let mut p = crate::parser::parse_with_generic_bounds("fn check[T: P](x: T, y: &P) -> Int\n    0\nfn shadow[P](x: P) -> Int\n    0\n").unwrap();
+        rename_visible_protocol_refs(&mut p, &HashMap::from([("P".into(), "lib__P".into())]));
+        let Item::Fn(f) = &p.items[0] else { panic!("function") };
+        assert_eq!(f.generic_bounds[0].protocols[0].name, "lib__P");
+        assert!(matches!(&f.params[1].ty, Type::Ref { inner, .. }
+            if matches!(inner.as_ref(), Type::Named { name, .. } if name == "lib__P")));
+        let Item::Fn(f) = &p.items[1] else { panic!("function") };
+        assert!(matches!(&f.params[0].ty, Type::Named { name, .. } if name == "P"));
+    }
+}
+
+#[cfg(test)]
+mod alias_protocol_scope_tests {
+    use super::*;
+    #[test]
+    fn qualified_bounds_resolve_and_bare_alias_names_do_not_leak() {
+        let links = HashMap::from([("lib.P".into(), "lib__P".into())]);
+        let known = HashSet::from(["P".into()]);
+        let mut p = crate::parser::parse_with_generic_bounds("fn check[T: lib.P](x: &T) -> Int\n    0\n").unwrap();
+        check_protocol_reference_scope(&p, &links, &known).unwrap();
+        rename_visible_protocol_refs(&mut p, &links);
+        assert!(matches!(&p.items[0], Item::Fn(f) if f.generic_bounds[0].protocols[0].name == "lib__P"));
+        for source in ["fn check[T: P](x: T) -> Int\n    0\n", "fn check(x: &P) -> Int\n    0\n", "fn check[T: missing.P](x: T) -> Int\n    0\n"] {
+            let bad = crate::parser::parse_with_generic_bounds(source).unwrap();
+            assert!(check_protocol_reference_scope(&bad, &links, &known).is_err());
+        }
+    }
 }

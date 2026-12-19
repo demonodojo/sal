@@ -1,0 +1,5 @@
+# error: E_TYPE
+fn main() -> Int ! alloc, panic
+    d = {port: 42}
+    d.port += 1.5
+    0

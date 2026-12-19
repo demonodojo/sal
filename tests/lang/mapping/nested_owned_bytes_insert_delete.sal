@@ -1,0 +1,14 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    let inner: Dict[String, Bytes] = {}
+    d = {server: inner}
+    b = Bytes.new(4)
+    d.server.data = b
+    if "data" not in d.server
+        return 1
+    if !delete d.server.data
+        return 2
+    if "data" in d.server
+        return 3
+    d.clear()
+    42

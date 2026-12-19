@@ -48,9 +48,16 @@ pub enum TokenKind {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Question,
     Dot,
     Eq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
     Plus,
     Minus,
     Star,
@@ -133,6 +140,9 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
     let mut col = 1u32;
     let mut indent_stack = vec![0usize];
     let mut group: i32 = 0;
+    // (group depth, waiting for the key/value separator). A colon at
+    // the end of a literal key is punctuation, even in `{key :value}`.
+    let mut dict_groups: Vec<(i32, bool)> = Vec::new();
 
     while i < bytes.len() {
         // Skip comment
@@ -172,7 +182,7 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                     col,
                 },
             });
-            // Inside `(…)` or `[…]` a newline does not open or close a block.
+            // Inside `(…)`, `[…]` or `{…}` a newline does not open or close a block.
             if group > 0 {
                 continue;
             }
@@ -261,6 +271,11 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
         if i + 1 < bytes.len() {
             let two = &bytes[i..i + 2];
             let kind = match two {
+                b"+=" => Some(TokenKind::PlusEq),
+                b"-=" => Some(TokenKind::MinusEq),
+                b"*=" => Some(TokenKind::StarEq),
+                b"/=" => Some(TokenKind::SlashEq),
+                b"%=" => Some(TokenKind::PercentEq),
                 b"->" => Some(TokenKind::Arrow),
                 b"=>" => Some(TokenKind::FatArrow),
                 b"==" => Some(TokenKind::EqEq),
@@ -293,7 +308,18 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
         let ch = bytes[i];
         // `:nombre` / `:"texto"`: a colon glued to a name or a quote, that follows no name,
         // `)`, `]` or `"` (so `x:Int` stays an annotation). SPEC «Tipos», `Symbol`.
-        if ch == b':' {
+        let dict_separator = ch == b':'
+            && dict_groups.last().is_some_and(|(depth, key)| *depth == group && *key)
+            && tokens.iter().rev().find(|t| t.kind != TokenKind::Newline)
+                .is_some_and(|t| matches!(&t.kind,
+                    TokenKind::Ident(_) | TokenKind::String(_) | TokenKind::Symbol(_)
+                    | TokenKind::RBracket));
+        if dict_separator {
+            if let Some((_, key)) = dict_groups.last_mut() {
+                *key = false;
+            }
+        }
+        if ch == b':' && !dict_separator {
             let next = bytes.get(i + 1).copied();
             let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
             let glued = next.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'"');
@@ -330,7 +356,14 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
             && !(i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b')' | b']' | b'"')));
         let single = match ch {
             b'!' => TokenKind::Bang,
-            b',' => TokenKind::Comma,
+            b',' => {
+                if let Some((depth, key)) = dict_groups.last_mut() {
+                    if *depth == group {
+                        *key = true;
+                    }
+                }
+                TokenKind::Comma
+            }
             b':' => TokenKind::Colon,
             b'(' => {
                 group += 1;
@@ -351,6 +384,20 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                     group -= 1;
                 }
                 TokenKind::RBracket
+            }
+            b'{' => {
+                group += 1;
+                dict_groups.push((group, true));
+                TokenKind::LBrace
+            }
+            b'}' => {
+                if dict_groups.last().is_some_and(|(depth, _)| *depth == group) {
+                    dict_groups.pop();
+                }
+                if group > 0 {
+                    group -= 1;
+                }
+                TokenKind::RBrace
             }
             b'?' => TokenKind::Question,
             b'.' if !dot_num => TokenKind::Dot,
@@ -668,4 +715,51 @@ fn unescape_string(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod dict_lexer_tests {
+    use super::*;
+
+    fn kinds(source: &str) -> Vec<TokenKind> {
+        lex(source).unwrap().into_iter()
+            .map(|t| t.kind)
+            .filter(|t| !matches!(t, TokenKind::Eof | TokenKind::Newline))
+            .collect()
+    }
+
+    #[test]
+    fn dictionary_keys_and_separator_are_distinct() {
+        use TokenKind::*;
+        assert_eq!(kinds(r#"{port :value, :ok :status, :"some name": :ok, [1]: "one"}"#),
+            vec![LBrace, Ident("port".into()), Colon, Ident("value".into()), Comma,
+                 Symbol("ok".into()), Colon, Ident("status".into()), Comma,
+                 Symbol("some name".into()), Colon, Symbol("ok".into()), Comma,
+                 LBracket, Int(1), RBracket, Colon, String("one".into()), RBrace]);
+    }
+
+    #[test]
+    fn dictionary_braces_group_multiline_and_nested_entries() {
+        use TokenKind::*;
+        assert_eq!(kinds("{\n    outer: {inner :value},\n    state: :ok,\n}"),
+            vec![LBrace, Ident("outer".into()), Colon, LBrace, Ident("inner".into()),
+                 Colon, Ident("value".into()), RBrace, Comma, Ident("state".into()),
+                 Colon, Symbol("ok".into()), Comma, RBrace]);
+    }
+
+    #[test]
+    fn dictionary_computed_keys_and_symbol_values() {
+        use TokenKind::*;
+        assert_eq!(kinds("{[key(:ok)] :value, name::ok}"),
+            vec![LBrace, LBracket, Ident("key".into()), LParen, Symbol("ok".into()),
+                 RParen, RBracket, Colon, Ident("value".into()), Comma,
+                 Ident("name".into()), Colon, Symbol("ok".into()), RBrace]);
+    }
+
+    #[test]
+    fn existing_symbol_and_annotation_lexing_is_unchanged() {
+        use TokenKind::*;
+        assert_eq!(kinds("x:Int = :ok"), vec![Ident("x".into()), Colon,
+            Ident("Int".into()), Eq, Symbol("ok".into())]);
+    }
 }

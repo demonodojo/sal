@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {port: 42, "timeout": 30}
+    if d.len() != 2
+        return 1
+    r = d.at("port")
+    *r

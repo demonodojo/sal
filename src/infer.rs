@@ -30,12 +30,16 @@ pub struct TypeEnv {
     /// first parameter declared with that same type (the call's result type).
     pub generic_ret: HashMap<String, usize>,
     pub target: crate::target::Target,
+    /// Only the contextual mapping lowering pass may infer raw access sugar.
+    pub mapping_syntax: bool,
     /// `p.m(args)` calls resolved while inferring: call span → `T__m`.
     /// `crate::methods::resolve_method_calls` rewrites them to direct calls.
     pub method_calls: std::cell::RefCell<crate::methods::Resolved>,
     /// Mangled names of `static` and `init` fns (`T__name`): they have no `self`.
     pub statics: std::collections::HashSet<String>,
     pub protocols: HashMap<String, ProtocolDef>,
+    /// Explicit primitive claims visible in the current module; never inferred from method names.
+    pub primitive_protocols: HashMap<String, Vec<ProtocolClaim>>,
     /// `FnDef` for signature checks (protocols, effects on methods); bodies are empty
     /// (`FnDef::signature`), except in a fn with a callback parameter.
     pub fn_defs: HashMap<String, FnDef>,
@@ -77,9 +81,11 @@ impl Default for TypeEnv {
             fns: HashMap::new(),
             generic_ret: HashMap::new(),
             target: crate::target::Target::host(),
+            mapping_syntax: false,
             method_calls: Default::default(),
             statics: Default::default(),
             protocols: HashMap::new(),
+            primitive_protocols: HashMap::new(),
             fn_defs: HashMap::new(),
             protocol_calls: Default::default(),
             any_coercions: Default::default(),
@@ -125,6 +131,7 @@ pub fn type_env_of_program(prog: &Program) -> TypeEnv {
             _ => {}
         }
     }
+    crate::protocols::record_primitive_claims(&mut types, prog);
     types
 }
 
@@ -277,6 +284,18 @@ fn check_lifetime_elision(f: &FnDef) -> DiagResult<()> {
 }
 
 pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<InferOutput> {
+    // Syntax-only ASTs may also arrive through tooling or deserialization.
+    for item in &prog.items {
+        let bounds = match item {
+            Item::Fn(f) => &f.generic_bounds,
+            Item::Struct(s) => &s.generic_bounds,
+            _ => continue,
+        };
+        if let Some(bound) = bounds.first() {
+            return Err(vec![Diagnostic::new(ErrorCode::EType,
+                "generic protocol constraints are not yet enforced", bound.span)]);
+        }
+    }
     for item in &prog.items {
         if let Item::Struct(s) = item {
             let declared = declared_lifetimes(&s.lifetimes);
@@ -366,7 +385,7 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     // A generic body is checked once with its type parameters erased, also where
     // the body names them (`let xs: List[T]`, `List.new[T]()`).
     let erased;
-    let f = if crate::specialize::type_params_of(f).is_empty() {
+    let f = if crate::specialize::type_params_of(f).is_empty() || !f.generic_bounds.is_empty() {
         f
     } else {
         erased = crate::specialize::erase_body(f);
@@ -374,7 +393,12 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     };
     check_lifetime_elision(f)?;
     let mut env: HashMap<String, Type> = HashMap::new();
-    let (ptys, ret) = fn_signature(f);
+    let (ptys, ret) = if f.generic_bounds.is_empty() {
+        fn_signature(f)
+    } else {
+        // Preserve abstract identities instead of treating them as Unknown.
+        (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
+    };
     for (p, ty) in f.params.iter().zip(ptys) {
         if !matches!(ty, Type::Fn { .. }) && contains_fn_type(&ty) {
             return Err(vec![Diagnostic::new(ErrorCode::EType, "function types are only allowed as parameter types", p.span)]);
@@ -457,6 +481,9 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
             )
         }
         Type::Named { name, args, span } => {
+            if args.is_empty() && active_bounded_function(types).is_some_and(|f| f.type_params.contains(name)) {
+                return Ok(());
+            }
             if name == "any" {
                 if args.len() != 1 {
                     return Err(vec![Diagnostic::new(
@@ -517,6 +544,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
                             *span,
                         )]);
                     }
+                    crate::protocols::validate_struct_bounds(types, def, args, *span)?;
                 } else if let Some(def) = types.enum_named(name, true) {
                     if args.len() != def.type_params.len() {
                         return Err(vec![Diagnostic::new(
@@ -707,7 +735,7 @@ fn check_block(
                 t.span(),
             )]);
         }
-        let ty = check_expr(t, env, &ctx, types, entries)?;
+        let ty = check_expr_expected(t, Some(expected), env, &ctx, types, entries)?;
         if let Err(d) = types_compatible_or_any_coerce_owned(&ty, expected, t.span(), ctx, types) {
             return Err(vec![d]);
         }
@@ -737,7 +765,7 @@ fn check_stmt(
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => Ok(false),
         Stmt::Let { name, ty, init, .. } => {
-            let ity = check_expr(init, env, ctx, types, entries)?;
+            let ity = check_expr_expected(init, ty.as_ref(), env, ctx, types, entries)?;
             if let Some(decl) = ty {
                 if contains_fn_type(decl) {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, "function types are only allowed as parameter types", decl.span())]);
@@ -755,7 +783,29 @@ fn check_stmt(
             Ok(false)
         }
         Stmt::Assign { target, value, .. } => {
-            let vty = check_expr(value, env, ctx, types, entries)?;
+            if let Some((base, key, field)) = crate::mapping_access::parts(target) {
+                let bt = if types.mapping_syntax {
+                    check_mapping_mut_receiver(base, env, ctx, types, entries)?
+                } else { check_expr(base, env, ctx, types, entries)? };
+                if let Some(selection) = crate::mapping_access::select(types, &bt, field, true, target.span())? {
+                    if !types.mapping_syntax {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment must be lowered before type checking", target.span())]);
+                    }
+                    check_mapping_key(key, &selection, env, ctx, types, entries)?;
+                    let vt = check_expr_expected(value, Some(&selection.value), env, ctx, types, entries)?;
+                    if !crate::protocols::types_equal_modulo_span(&vt, &selection.value) {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment value type mismatch", value.span())]);
+                    }
+                    return Ok(false);
+                } else if key.is_some() {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "subscript assignment requires MutableMapping", target.span())]);
+                }
+            }
+            let expected = match target {
+                Expr::Ident { name, .. } => env.get(name),
+                _ => None,
+            };
+            let vty = check_expr_expected(value, expected, env, ctx, types, entries)?;
             if let Expr::Ident { name, span, .. } = target {
                 if !env.contains_key(name) && types.consts.contains_key(name) {
                     return Err(vec![Diagnostic::new(
@@ -839,7 +889,7 @@ fn check_stmt(
             }
             match value {
                 Some(v) => {
-                    let vty = check_expr(v, env, ctx, types, entries)?;
+                    let vty = check_expr_expected(v, Some(ctx.fn_ret), env, ctx, types, entries)?;
                     let coerced = !types_compatible(&vty, ctx.fn_ret)
                         && match types_compatible_or_any_coerce_owned(&vty, ctx.fn_ret, v.span(), ctx, types) {
                             Ok(()) => true,
@@ -894,6 +944,27 @@ fn contains_fn_type(ty: &Type) -> bool {
         Type::Ref { inner, .. } => contains_fn_type(inner),
         Type::Tensor { .. } => false,
     }
+}
+
+/// Context is consumed only by mapping literals; other expressions retain
+/// their ordinary inference rules. Record the original literal span, so the
+/// later lowering pass can choose the same builder without re-evaluating keys.
+fn check_expr_expected(
+    e: &Expr,
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if let Expr::Call { func, args, span, .. } = e {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) {
+            let ty = infer_mapping_literal(args, expected, env, ctx, types, entries, *span)?;
+            entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
+            return Ok(ty);
+        }
+    }
+    check_expr(e, env, ctx, types, entries)
 }
 
 fn check_expr(
@@ -1202,7 +1273,11 @@ Expr::Int { .. } => Type::Named {
         }
         Expr::Field { base, field, span } => {
             let base_ty = check_expr(base, env, ctx, types, entries)?;
-            resolve_field(peel_refs(&base_ty), field, types, *span)?
+            if let Some(selection) = crate::mapping_access::select(types, &base_ty, Some(field), false, *span)? {
+                mapping_read_type(&selection, types, *span)?
+            } else {
+                resolve_field(peel_refs(&base_ty), field, types, *span)?
+            }
         }
         Expr::Match {
             scrutinee,
@@ -1805,7 +1880,7 @@ fn infer_generic_struct_constructor(
     let Some(targs) = crate::specialize::bind_all(&field_tys, &arg_tys, &def.type_params) else {
         // Inside a generic body checked erased, an argument of unknown type leaves the
         // parameter unknown; with every argument known, an unfixed parameter is an error.
-        if arg_tys.iter().any(crate::specialize::mentions_unknown) {
+        if arg_tys.iter().any(crate::specialize::mentions_unknown) && def.generic_bounds.is_empty() {
             let unknown = Type::Named { name: "Unknown".into(), args: vec![], span };
             return Ok(Type::Named {
                 name: def.name.clone(),
@@ -1835,11 +1910,13 @@ fn infer_generic_struct_constructor(
             )]);
         }
     }
+    crate::protocols::validate_struct_bounds(types, def, &targs, span)?;
     let caller = types.current_fn.borrow().clone();
+    let concrete = targs.iter().all(|t| crate::specialize::concrete_in_caller(types, t));
     types
         .generic_ctors
         .borrow_mut()
-        .insert((caller, span.start, span.end), (def.name.clone(), Some(targs.clone())));
+        .insert((caller, span.start, span.end), (def.name.clone(), concrete.then(|| targs.clone())));
     Ok(Type::Named { name: def.name.clone(), args: targs, span })
 }
 
@@ -2106,6 +2183,11 @@ fn infer_any_method_call(
 }
 
 /// `base.field(args)`: the method `T__field` of the receiver's nominal type `T`.
+fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
+    let caller = types.current_fn.borrow();
+    types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+}
+
 fn infer_method_call(
     base: &Expr,
     field: &str,
@@ -2155,6 +2237,19 @@ fn infer_method_call(
                 return err(format!("type `{tname}` has no static `{field}`"), span);
             }
             if types.structs.contains_key(tname) || types.enums.contains_key(tname) {
+                if let Some(def) = types.structs.get(tname).filter(|s| !s.type_params.is_empty()) {
+                    let mangled = format!("{tname}__{field}");
+                    if !types.statics.contains(&mangled) {
+                        return err(format!("type `{tname}` has no static `{field}`"), span);
+                    }
+                    if type_args.len() != def.type_params.len() {
+                        return err(format!("`{tname}.{field}` requires {} explicit receiver type arguments", def.type_params.len()), span);
+                    }
+                    let callee = Expr::Ident { name: mangled.clone(), span };
+                    let ty = infer_call(&callee, type_args, args, env, ctx, types, entries, span)?;
+                    types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, true));
+                    return Ok(ty);
+                }
                 if !type_args.is_empty() {
                     return err(format!("`{tname}.{field}` takes no type arguments"), span);
                 }
@@ -2167,6 +2262,29 @@ fn infer_method_call(
     }
     let bty_full = check_expr(base, env, ctx, types, entries)?;
     let bty = peel_refs(&bty_full).clone();
+    if let Some(caller) = active_bounded_function(types) {
+        if matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
+            let method = crate::protocols::abstract_method_signature(types, caller, &bty, field, span)?;
+            if args.len() != method.params.len() {
+                return err(format!("constrained method `{field}` has incorrect argument count"), span);
+            }
+            for (arg, param) in args.iter().zip(&method.params) {
+                let actual = check_expr(arg, env, ctx, types, entries)?;
+                if !crate::protocols::types_equal_modulo_span(&actual, &param.ty)
+                    && !matches!((&actual, &param.ty),
+                        (Type::Ref { mutable: true, inner: a, .. }, Type::Ref { mutable: false, inner: b, .. })
+                        if crate::protocols::types_equal_modulo_span(a, b)) {
+                    return err(format!("constrained method `{field}` argument type mismatch"), arg.span());
+                }
+            }
+            if method.effects.iter().any(|e| !ctx.fn_effects.contains(e)) {
+                return Err(vec![Diagnostic::new(ErrorCode::EEffect, format!("constrained method `{field}` requires undeclared effects"), span)]);
+            }
+            // Keep the AST method call intact: only a concrete specialization
+            // may record a mangled method target. Never emit an any box here.
+            return Ok(method.ret);
+        }
+    }
     if let Type::Named { name, args: any_args, .. } = &bty {
         if name == "any" && any_args.len() == 1 {
             return infer_any_method_call(
@@ -2369,6 +2487,57 @@ fn infer_call(
         }
     }
     match name {
+        crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
+        crate::parser::MAPPING_IN | crate::parser::MAPPING_NOT_IN | crate::parser::MAPPING_DELETE => {
+            let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+            if !types.mapping_syntax {
+                return Err(err("mapping operator must be lowered before type checking"));
+            }
+            let deletion = name == crate::parser::MAPPING_DELETE;
+            let (base, key, field) = if deletion {
+                if args.len() != 1 { return Err(err("invalid delete operand")); }
+                crate::mapping_access::parts(&args[0]).ok_or_else(|| err("delete requires a mapping entry"))?
+            } else {
+                if args.len() != 2 { return Err(err("invalid membership operands")); }
+                (&args[1], Some(&args[0]), None)
+            };
+            let bt = if deletion { check_mapping_mut_receiver(base, env, ctx, types, entries)? } else { check_expr(base, env, ctx, types, entries)? };
+            let selection = crate::mapping_access::select_operation(types, &bt, field,
+                if deletion { "remove" } else { "has" }, span)?
+                .ok_or_else(|| err("operator requires a mapping protocol"))?;
+            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            Ok(named0("Bool", span))
+        }
+        name if crate::parser::compound_op(name).is_some() => {
+            let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+            if !types.mapping_syntax || args.len() != 2 {
+                return Err(err("compound mapping assignment must be lowered before type checking"));
+            }
+            let (base, key, field) = crate::mapping_access::parts(&args[0])
+                .ok_or_else(|| err("compound assignment requires a mapping entry"))?;
+            let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
+                .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
+            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            let rhs = check_expr(&args[1], env, ctx, types, entries)?;
+            let (op, _) = crate::parser::compound_op(name).unwrap();
+            if !matches!(&selection.value, Type::Named { name, args, .. }
+                if args.is_empty() && (name == "Int" || (name == "Float" && op != BinOp::Mod)))
+                || !crate::protocols::types_equal_modulo_span(&rhs, &selection.value) {
+                return Err(err("compound assignment requires matching Int or Float operands (remainder requires Int)"));
+            }
+            Ok(unit_type(span))
+        }
+        crate::parser::MAPPING_INDEX => {
+            if args.len() != 2 {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid mapping subscript", span)]);
+            }
+            let bt = check_expr(&args[0], env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select(types, &bt, None, false, span)?
+                .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "subscript requires Mapping", span)])?;
+            check_mapping_key(Some(&args[1]), &selection, env, ctx, types, entries)?;
+            mapping_read_type(&selection, types, span)
+        }
         "relu" | "silu" | "rope" => infer_unary_tensor(args, env, ctx, types, entries, span),
         "softmax" => infer_softmax(args, env, ctx, types, entries, span),
         "reduce" => infer_reduce(args, env, ctx, types, entries, span),
@@ -2758,7 +2927,20 @@ fn infer_call(
         // Internal: the `for x in xs` that consumes `xs` (`for_loops::resolve_owned`).
         "list_reverse" => infer_list_pop(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_has" => infer_dict_has(args, env, ctx, types, entries, span),
-        "dict_len" | "dict_remove" | "dict_keys" | "dict_values" => {
+        "dict_contains_key" => {
+            if args.len() != 2 {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "dict_contains_key expects a key and a Dict", span)]);
+            }
+            let kt = check_expr(&args[0], env, ctx, types, entries)?;
+            let bt = check_expr(&args[1], env, ctx, types, entries)?;
+            let (key, _) = dict_kv(&bt).ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "membership expects Dict", span)])?;
+            if !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &key)
+                || matches!(&kt, Type::Ref { mutable: true, .. }) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "membership key type mismatch", args[0].span())]);
+            }
+            Ok(named0("Bool", span))
+        }
+        "dict_len" | "dict_remove" | "dict_clear" | "dict_keys" | "dict_values" => {
             infer_dict_extra(name, args, env, ctx, types, entries, span)
         }
         "list_len" => {
@@ -2804,6 +2986,8 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
+        "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
+        "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
                 && types.target != crate::target::Target::Linux
@@ -3137,6 +3321,30 @@ fn infer_call(
                         span,
                     )]);
                 }
+                if !type_args.is_empty() {
+                    let Some(fd) = types.fn_defs.get(name) else {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType, "explicit type arguments require a declared generic function", span)]);
+                    };
+                    let tps = crate::specialize::type_params_of(fd);
+                    let actual: Vec<Type> = type_args.iter().filter_map(|a| match a {
+                        TypeArg::Type(t) => Some(t.clone()),
+                        _ => None,
+                    }).collect();
+                    if tps.is_empty() || actual.len() != tps.len() || actual.len() != type_args.len() {
+                        return Err(vec![Diagnostic::new(ErrorCode::EType,
+                            format!("function `{name}` expects {} type argument(s)", tps.len()), span)]);
+                    }
+                    let sub: HashMap<String, Type> = tps.into_iter().zip(actual.iter().cloned()).collect();
+                    for (a, p) in args.iter().zip(&fd.params) {
+                        let pt = crate::specialize::subst(&p.ty, &sub);
+                        let aty = check_expr(a, env, ctx, types, entries)?;
+                        if let Err(d) = types_compatible_or_any_coerce(&aty, &pt, a.span(), ctx, types) {
+                            return Err(vec![d]);
+                        }
+                    }
+                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span)?;
+                    return Ok(crate::specialize::record_explicit_generic_call(types, fd, &actual, span));
+                }
                 let mut arg_tys: Vec<Type> = Vec::new();
                 for (i, (a, pt)) in args.iter().zip(params.iter()).enumerate() {
                     let inferred_param = types.fn_defs.get(name).and_then(|fd| {
@@ -3176,6 +3384,9 @@ fn infer_call(
                             )]);
                         }
                     }
+                }
+                if let Some(fd) = types.fn_defs.get(name) {
+                    crate::specialize::validate_generic_call_bounds(types, fd, &arg_tys, false, span)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
                     if let Some(fd) = types.fn_defs.get(name) {
@@ -3258,13 +3469,16 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
 /// `str_append`). They consume or reuse a `String` block, which only a moved accumulator may do.
 fn lowering_only_runtime_fn(name: &str) -> bool {
-    matches!(name, "str_append" | "str_append_n" | "str_concat_n")
+    matches!(name, "str_append" | "str_append_n" | "str_concat_n"
+        // Raw dict access exposes storage without a language-level loan.
+        // Never allow these runtime names through the Unknown fallback.
+        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_at" | "dict_nested_index" | "dict_nested_put")
 }
 
 /// Lambda `x => body` or `(x, y) => body`.
@@ -3484,6 +3698,7 @@ pub fn frame_as_struct(f: &FrameDef) -> StructDef {
         deprecated: None,
         name: f.name.clone(),
         type_params: f.type_params.clone(),
+        generic_bounds: Vec::new(),
         protocols: Vec::new(),
         fields,
         layout_c: false,
@@ -4904,6 +5119,7 @@ fn infer_dict_extra(
     let named = |n: &str| Type::Named { name: n.into(), args: vec![], span };
     match fname {
         "dict_len" => Ok(named("Int")),
+        "dict_clear" => Ok(unit_type(span)),
         "dict_keys" => Ok(list_type(kty, span)),
         "dict_values" => Ok(list_type(vty, span)),
         _ => {
@@ -4918,6 +5134,69 @@ fn infer_dict_extra(
             Ok(named("Bool"))
         }
     }
+}
+
+/// A literal uses its owned contextual builder if one is supplied;
+/// otherwise the first complete key/value pair determines Dict[K,V].
+fn infer_mapping_literal(
+    args: &[Expr],
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if args.len() % 2 != 0 {
+        return Err(err("invalid mapping literal entry list", span));
+    }
+    // Erased generic parameters cannot choose a concrete builder yet.
+    fn known(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name != "Unknown" && args.iter().all(known),
+            Type::Ref { inner, .. } => known(inner),
+            _ => true,
+        }
+    }
+    let mut kv = if let Some(target) = expected {
+        if !matches!(target, Type::Named { .. }) || !known(target) {
+            return Err(err("mapping literal requires an owned concrete target type", span));
+        }
+        let pair = match target {
+            Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 =>
+                Some((args[0].clone(), args[1].clone())),
+            _ => crate::protocols::nominal_mapping_builder_args(types, target)?,
+        };
+        Some(pair.ok_or_else(|| err("mapping literal target must implement MappingBuilder and Mapping", span))?)
+    } else {
+        None
+    };
+    for pair in args.chunks_exact(2) {
+        let kt = check_expr(&pair[0], env, ctx, types, entries)?;
+        let vt = check_expr_expected(&pair[1], kv.as_ref().map(|(_, v)| v), env, ctx, types, entries)?;
+        let key = peel_one_ref(&kt).clone();
+        if !known(&key) || !known(&vt) || matches!(vt, Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. }) {
+            return Err(err("mapping literal requires concrete owned values", pair[1].span()));
+        }
+        if let Some((k, v)) = &kv {
+            if !types_compatible(&key, k) {
+                return Err(err("mapping literal key type mismatch", pair[0].span()));
+            }
+            if !types_compatible(&vt, v) {
+                return Err(err("mapping literal value type mismatch", pair[1].span()));
+            }
+        } else {
+            kv = Some((key, vt));
+        }
+    }
+    let (key, value) = kv.ok_or_else(|| err("empty mapping literal requires a contextual type", span))?;
+    let builtin = expected.is_none() || matches!(expected, Some(Type::Named { name, .. }) if name == "Dict");
+    if builtin && (!is_dict_key_type(&key) || matches!(value, Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. })) {
+        return Err(err("Dict literal requires Int, String or Symbol keys and owned supported values", span));
+    }
+    Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
 }
 
 fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
@@ -5018,6 +5297,172 @@ fn infer_dict_put(
         }
     }
     Ok(peel_refs(&dty).clone())
+}
+
+// Only representations with a known borrowed ABI may be exposed. A
+// shared String/container is its existing handle, not an owned clone.
+// Mutable owned values and nominal layouts are still gated.
+fn dict_shared_lookup_supported(ty: &Type) -> bool {
+    match ty {
+        Type::Named { name, args, .. } => match name.as_str() {
+            "Int" | "Float" | "Bool" | "Symbol" | "String" | "Bytes" => args.is_empty(),
+            "List" => args.len() == 1 && dict_shared_lookup_supported(&args[0]),
+            "Dict" => args.len() == 2 && is_dict_key_type(&args[0])
+                && dict_shared_lookup_supported(&args[1]),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// A nested assignment must not first infer its intermediate map entry
+// as an immutable borrow. Only the preliminary syntax pass may do this.
+fn check_mapping_mut_receiver(
+    e: &Expr, env: &HashMap<String, Type>, ctx: &ReturnCtx<'_>,
+    types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if let Some((root, key, field)) = crate::mapping_access::parts(e) {
+        let rt = check_mapping_mut_receiver(root, env, ctx, types, entries)?;
+        if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
+            let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
+                .expect("checked nested receiver");
+            check_mapping_key(key, &s, env, ctx, types, entries)?;
+            let sp = e.span();
+            entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
+            return Ok(t);
+        }
+    }
+    check_expr(e, env, ctx, types, entries)
+}
+
+fn infer_nested_dict(
+    name: &str, args: &[Expr], env: &HashMap<String, Type>, ctx: &ReturnCtx<'_>,
+    types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>, span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    let owned_store = name == "$dict_nested_put_owned";
+    let write = owned_store || name == "$dict_nested_put";
+    let remove = name == "$dict_nested_remove";
+    let slot = name == "$dict_nested_slot";
+    let shared = name == "$dict_nested_at";
+    let predicate = remove || name == "$dict_nested_has";
+    let key_end = args.len().saturating_sub(usize::from(write));
+    if key_end < 3 {
+        return Err(err("nested dictionary operation requires at least two keys"));
+    }
+    let root = check_expr(&args[0], env, ctx, types, entries)?;
+    if slot || shared {
+        if matches!(&root, Type::Ref { .. }) {
+            return Err(err("nested dictionary slot requires an owned root"));
+        }
+    } else if !matches!(&root, Type::Ref { mutable, .. } if !(write || remove) || *mutable) {
+        return Err(err("nested dictionary operation requires a root loan"));
+    }
+    // Require a fully applied owned Dict at every step. The ordinary
+    // dict_kv fallback for legacy untyped Dict is not safe for raw traversal.
+    let mut current = peel_refs(&root).clone();
+    for arg in &args[1..key_end] {
+        let Type::Named { name, args: kv, .. } = &current else {
+            return Err(err("nested dictionary path must traverse owned Dict values"));
+        };
+        if name != "Dict" || kv.len() != 2 || !is_dict_key_type(&kv[0]) {
+            return Err(err("nested dictionary path requires a fully typed Dict"));
+        }
+        let actual = check_expr(arg, env, ctx, types, entries)?;
+        if matches!(&actual, Type::Ref { mutable: true, .. }) || !dict_key_ok(&actual, &kv[0]) {
+            return Err(err("nested dictionary key type mismatch"));
+        }
+        current = kv[1].clone();
+    }
+    if predicate { return Ok(named0("Bool", span)); }
+    if owned_store {
+        if !crate::mapping_access::owned_nested_value(&current)
+            || !matches!(&args[key_end], Expr::Ident { .. }) {
+            return Err(err("nested owned store requires a supported owned local value"));
+        }
+    } else if shared {
+        if !crate::mapping_access::owned_nested_value(&current) {
+            return Err(err("nested shared lookup requires a supported owned value"));
+        }
+    } else if !crate::mapping_access::scalar(&current) {
+        return Err(err("nested dictionary operation requires a scalar value"));
+    }
+    if write {
+        let rhs = check_expr(&args[key_end], env, ctx, types, entries)?;
+        if matches!(&rhs, Type::Ref { .. }) || !crate::protocols::types_equal_modulo_span(&rhs, &current) {
+            return Err(err("nested dictionary assignment value type mismatch"));
+        }
+        Ok(unit_type(span))
+    } else if slot || shared {
+        Ok(Type::Ref { mutable: slot, lifetime: None, inner: Box::new(current), span })
+    } else { Ok(current) }
+}
+
+fn check_mapping_key(
+    key: Option<&Expr>,
+    selection: &crate::mapping_access::Selection,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<()> {
+    if let Some(key) = key {
+        let kt = check_expr(key, env, ctx, types, entries)?;
+        if matches!(&kt, Type::Ref { mutable: true, .. }) || !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping key type mismatch", key.span())]);
+        }
+    }
+    Ok(())
+}
+
+fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeEnv, span: Span) -> DiagResult<Type> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    if !types.mapping_syntax {
+        return Err(err("mapping read must be lowered before type checking"));
+    }
+    if crate::mapping_access::scalar(&selection.value) {
+        return Ok(selection.value.clone());
+    }
+    if selection.builtin() && dict_shared_lookup_supported(&selection.value) {
+        return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
+    }
+    Err(err("borrowed indexing of this mapping value representation is not yet enabled"))
+}
+
+fn infer_dict_at(
+    fname: &str,
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if args.len() != 2 {
+        return Err(err("dictionary slot lookup expects a receiver and key", span));
+    }
+    let dty = check_expr(&args[0], env, ctx, types, entries)?;
+    let (kty, vty) = dict_kv(&dty).ok_or_else(|| err("dictionary slot lookup expects a Dict", span))?;
+    let kt = check_expr(&args[1], env, ctx, types, entries)?;
+    if !dict_key_ok(&kt, &kty) || matches!(kt, Type::Ref { mutable: true, .. }) {
+        return Err(err("dictionary slot lookup key type mismatch or mutable key reference", args[1].span()));
+    }
+    let scalar = matches!(&vty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"));
+    if fname == "dict_index" {
+        if !scalar {
+            return Err(err("dictionary copied indexing requires a primitive scalar value", span));
+        }
+        return Ok(vty);
+    }
+    if fname == "dict_at_mut" && !scalar {
+        return Err(err("mutable dictionary slot lookup currently supports primitive scalar values only", span));
+    }
+    if fname == "dict_at" && !dict_shared_lookup_supported(&vty) {
+        return Err(err("dictionary shared lookup does not yet support this value representation", span));
+    }
+    Ok(Type::Ref { mutable: fname == "dict_at_mut", lifetime: None, inner: Box::new(vty), span })
 }
 
 fn infer_dict_get(
@@ -5189,5 +5634,37 @@ fn field_chain_root(e: &Expr) -> &Expr {
     match e {
         Expr::Field { base, .. } => field_chain_root(base),
         _ => e,
+    }
+}
+
+#[cfg(test)]
+mod abstract_bound_inference_tests {
+    use super::*;
+    fn check(source: &str) -> DiagResult<Vec<ExprTypeEntry>> {
+        let prog = crate::parser::parse_with_generic_bounds(source).unwrap();
+        let types = type_env_of_program(&prog);
+        let f = &types.fn_defs["check"];
+        let full = prog.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "check" => Some(f), _ => None,
+        }).unwrap();
+        *types.current_fn.borrow_mut() = f.name.clone();
+        let result = infer_fn(full, &types);
+        assert!(types.method_calls.borrow().is_empty());
+        assert!(types.protocol_calls.borrow().is_empty());
+        result
+    }
+
+    #[test]
+    fn abstract_compare_uses_self_and_keeps_static_dispatch_unresolved() {
+        let prefix = "protocol Ord\n    method compare(&self, other: &Self) -> Int\n";
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K, b: &K) -> Int\n    a.compare(b)\n")).is_ok());
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K, b: &Int) -> Int\n    a.compare(b)\n")).is_err());
+        assert!(check(&format!("{prefix}fn check[K: Ord](a: &K) -> Int\n    a.unavailable()\n")).is_err());
+    }
+
+    #[test]
+    fn abstract_method_rejects_ambiguous_evidence() {
+        let source = "protocol P\n    method read(&self) -> Int\nprotocol Q\n    method read(&self) -> Int\nfn check[K: P + Q](a: &K) -> Int\n    a.read()\n";
+        assert!(check(source).is_err());
     }
 }

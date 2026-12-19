@@ -1,0 +1,20 @@
+# exit: 42
+enum Option[T]
+    None
+    Some(T)
+
+protocol Builder[K, V]
+    static build_empty() -> Self ! alloc
+
+struct Store[A, B] impl Builder[A, B]
+    entries: Dict[A, B]
+
+static Store.build_empty() -> Store[A, B] ! alloc
+    Store(Dict.new[A, B]())
+
+fn main() -> Int ! alloc
+    store = Store.build_empty[String, Int]()
+    store.entries.put("answer", 42)
+    match store.entries.get("answer")
+        Some(v) => v
+        None => 1

@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {[7]: {:net: {port: 1}}}}
+    d.server[7][:net].port = 42
+    d["server"][7][:net]["port"]

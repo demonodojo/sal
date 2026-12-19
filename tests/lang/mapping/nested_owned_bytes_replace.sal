@@ -1,0 +1,16 @@
+# exit: 42
+enum Option[T]
+    None
+    Some(T)
+
+fn main() -> Int ! alloc, panic
+    old = Bytes.new(1)
+    old.set_u8(0, 7)
+    d = {server: {data: old}}
+    replacement = Bytes.new(1)
+    replacement.set_u8(0, 42)
+    d.server.data = replacement
+    inner = d.server
+    match inner.get("data")
+        Some(b) => b.get_u8(0)
+        None => 1

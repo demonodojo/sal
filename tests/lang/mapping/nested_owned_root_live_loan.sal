@@ -1,0 +1,7 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    r = d.server
+    replacement = d"answer"
+    d.server.name = replacement
+    r.len()

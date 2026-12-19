@@ -1,0 +1,9 @@
+# error: E_BORROW
+fn change(d: Dict[String, Dict[String, String]]) -> Unit ! alloc, panic
+    replacement = d"answer"
+    d.server.name = replacement
+
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    change(d)
+    0

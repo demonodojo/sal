@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn invalid(d: &Dict[String, Int]) -> Unit ! alloc
+    d.port = 42
+
+fn main() -> Int ! alloc
+    d = {port: 1}
+    invalid(&d)
+    0

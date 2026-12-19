@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    workers = 42
+    d = {workers}
+    r = d.at("workers")
+    *r

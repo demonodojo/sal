@@ -1,0 +1,9 @@
+# exit: 42
+fn main() -> Int ! alloc
+    config = {port: 42}
+    status = {:ok: 200}
+    numbers = {[1]: "one"}
+    if "port" in config && :ok in status && 1 in numbers
+        if "missing" not in config && :error not in status && 2 not in numbers
+            return 42
+    1

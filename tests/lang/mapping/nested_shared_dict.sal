@@ -1,0 +1,5 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {config: {port: 42}}}
+    config = d.server.config
+    config.len() + 41

@@ -1,0 +1,5 @@
+# error: E_EFFECT
+fn main() -> Int ! alloc
+    d = {port: 40}
+    d.port += 2
+    0

@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    d.put(1, 42)
+    r = d.at_mut(1)
+    d.put(2, 20)
+    *r = 8
+    0

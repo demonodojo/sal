@@ -1,0 +1,6 @@
+# error: E_TYPE
+method Int.extra(&self) -> Int
+    42
+
+fn main() -> Int
+    0

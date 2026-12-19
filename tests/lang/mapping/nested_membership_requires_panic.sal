@@ -1,0 +1,6 @@
+# error: E_EFFECT
+fn main() -> Int ! alloc
+    d = {server: {port: 42}}
+    if "port" in d.server
+        return 42
+    0

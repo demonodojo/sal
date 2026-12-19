@@ -1,0 +1,6 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    d = {port: 40}
+    r = d.at("port")
+    d.port += 2
+    *r

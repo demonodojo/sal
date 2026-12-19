@@ -1,0 +1,8 @@
+# error: E_MOVED
+fn main() -> Int ! alloc, panic
+    old = List.new[Int]()
+    d = {server: {ports: old}}
+    replacement = List.new[Int]()
+    replacement.push(42)
+    d.server.ports = replacement
+    replacement.len()

@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {network: {port: 1}}}
+    replacement = {port: 42}
+    d.server.network = replacement
+    d.server.network.port

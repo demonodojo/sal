@@ -1,0 +1,13 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    d = {server: {network: {port: 10}}}
+    if "port" not in d.server.network
+        return 1
+    if !delete d.server.network.port
+        return 2
+    if "port" in d.server.network
+        return 3
+    if delete d.server.network.port
+        return 4
+    d.server.network.port = 42
+    d.server.network.port
