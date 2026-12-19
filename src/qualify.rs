@@ -422,6 +422,31 @@ fn qualifier_dep(ctx: &QualifyCtx<'_>, qual: &str) -> Option<PathBuf> {
         .cloned()
 }
 
+// Preserve the parameter identity; only protocol argument types are
+// qualified here. Canonical protocol-name resolution is a separate gate.
+fn qualify_generic_bounds(bounds: &mut [GenericBound], ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnostic>> {
+    for bound in bounds {
+        for claim in &mut bound.protocols {
+            for arg in &mut claim.args {
+                qualify_type(arg, ctx)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rename_generic_bound_arguments(bounds: &mut [GenericBound], params: &[String], renames: &HashMap<String, String>) {
+    let mut visible = renames.clone();
+    for param in params { visible.remove(param); }
+    for bound in bounds {
+        for claim in &mut bound.protocols {
+            for arg in &mut claim.args {
+                rename_type_refs(arg, &visible);
+            }
+        }
+    }
+}
+
 fn qualify_program(
     prog: &mut Program,
     qualifiers: &ModuleQualifiers,
@@ -438,6 +463,7 @@ fn qualify_program(
     for item in &mut prog.items {
         match item {
             Item::Fn(f) => {
+                qualify_generic_bounds(&mut f.generic_bounds, &ctx)?;
                 qualify_type(&mut f.ret, &ctx)?;
                 for p in &mut f.params {
                     qualify_type(&mut p.ty, &ctx)?;
@@ -445,6 +471,7 @@ fn qualify_program(
                 qualify_block(&mut f.body, &ctx)?;
             }
             Item::Struct(s) => {
+                qualify_generic_bounds(&mut s.generic_bounds, &ctx)?;
                 for field in &mut s.fields {
                     qualify_type(&mut field.ty, &ctx)?;
                 }
@@ -543,6 +570,7 @@ fn rename_clashing_defs(
     for item in &mut prog.items {
         match item {
             Item::Fn(f) => {
+                rename_generic_bound_arguments(&mut f.generic_bounds, &f.type_params, &renames);
                 rename_type_refs(&mut f.ret, &renames);
                 let mut bound = HashSet::new();
                 for p in &mut f.params {
@@ -552,6 +580,7 @@ fn rename_clashing_defs(
                 rename_block_refs(&mut f.body, &renames, &mut bound);
             }
             Item::Struct(s) => {
+                rename_generic_bound_arguments(&mut s.generic_bounds, &s.type_params, &renames);
                 for field in &mut s.fields {
                     rename_type_refs(&mut field.ty, &renames);
                 }
@@ -1137,4 +1166,20 @@ fn bound_names_of(prog: &Program) -> HashSet<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod generic_bound_argument_tests {
+    use super::*;
+    #[test]
+    fn renaming_preserves_parameters_and_updates_concrete_arguments() {
+        let mut p = crate::parser::parse_with_generic_bounds("fn f[T: Mapping[T, Value]](x: T) -> Int\n    0\n").unwrap();
+        let Item::Fn(f) = &mut p.items[0] else { panic!("function") };
+        let renames = HashMap::from([("T".into(), "other_T".into()), ("Value".into(), "other_Value".into())]);
+        rename_generic_bound_arguments(&mut f.generic_bounds, &f.type_params, &renames);
+        let claim = &f.generic_bounds[0].protocols[0];
+        assert_eq!(claim.name, "Mapping");
+        assert!(matches!(&claim.args[0], Type::Named { name, .. } if name == "T"));
+        assert!(matches!(&claim.args[1], Type::Named { name, .. } if name == "other_Value"));
+    }
 }

@@ -195,7 +195,7 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         }
     }
     let mut types: HashSet<String> = HashSet::new();
-    let mut generic_structs: HashMap<String, Vec<String>> = HashMap::new();
+    let mut generic_structs: HashMap<String, (Vec<String>, Vec<GenericBound>)> = HashMap::new();
     let mut fn_names: HashSet<String> = HashSet::new();
     for item in &prog.items {
         match item {
@@ -203,7 +203,7 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
                 types.insert(s.name.clone());
             }
             Item::Struct(s) => {
-                generic_structs.insert(s.name.clone(), s.type_params.clone());
+                generic_structs.insert(s.name.clone(), (s.type_params.clone(), s.generic_bounds.clone()));
             }
             Item::Enum(e) if e.type_params.is_empty() => {
                 types.insert(e.name.clone());
@@ -247,13 +247,16 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
         if fn_names.contains(&mangled) || !seen.insert(mangled.clone()) {
             return err(format!("method `{recv}.{}` is already defined", f.name), f.span);
         }
-        let receiver_args = if let Some(params) = generic_params {
+        let receiver_args = if let Some((params, bounds)) = generic_params {
                 if params.iter().any(|p| f.type_params.contains(p)) {
                     return err(format!("method type parameter shadows a receiver parameter of `{recv}`"), f.span);
                 }
                 let mut all = params.clone();
                 all.append(&mut f.type_params);
                 f.type_params = all;
+                let mut inherited = bounds.clone();
+                inherited.append(&mut f.generic_bounds);
+                f.generic_bounds = inherited;
                 params.iter().map(|name| Type::Named {
                     name: name.clone(), args: vec![], span: f.span,
                 }).collect()
@@ -484,5 +487,23 @@ mod generic_receiver_tests {
         assert_eq!(method.type_params, vec!["V".to_string()]);
         assert!(method.params.is_empty());
         assert_eq!(method.method_kind, MethodKind::Static);
+    }
+}
+
+#[cfg(test)]
+mod generic_receiver_bound_tests {
+    use super::*;
+    #[test]
+    fn instance_and_static_methods_inherit_receiver_bounds() {
+        let mut p = crate::parser::parse_with_generic_bounds("struct Store[K: Ord, V]\n    key: K\n    value: V\nmethod Store.read(&self) -> Int\n    42\nstatic Store.zero() -> Int\n    0\n").unwrap();
+        desugar_method_defs(&mut p).unwrap();
+        for item in &p.items {
+            if let Item::Fn(f) = item {
+                assert_eq!(f.type_params, vec!["K", "V"]);
+                assert_eq!(f.generic_bounds.len(), 1);
+                assert_eq!(f.generic_bounds[0].parameter, "K");
+                assert_eq!(f.generic_bounds[0].protocols[0].name, "Ord");
+            }
+        }
     }
 }
