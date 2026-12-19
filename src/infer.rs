@@ -2931,7 +2931,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
-        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
+        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
@@ -3410,7 +3410,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -5280,7 +5280,8 @@ fn infer_nested_dict(
     types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>, span: Span,
 ) -> DiagResult<Type> {
     let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
-    let write = name == "$dict_nested_put";
+    let owned_store = name == "$dict_nested_put_owned";
+    let write = owned_store || name == "$dict_nested_put";
     let remove = name == "$dict_nested_remove";
     let slot = name == "$dict_nested_slot";
     let predicate = remove || name == "$dict_nested_has";
@@ -5313,12 +5314,17 @@ fn infer_nested_dict(
         current = kv[1].clone();
     }
     if predicate { return Ok(named0("Bool", span)); }
-    if !crate::mapping_access::scalar(&current) {
+    if owned_store {
+        if !crate::mapping_access::owned_nested_value(&current)
+            || !matches!(&args[key_end], Expr::Ident { .. }) {
+            return Err(err("nested owned store requires a supported owned local value"));
+        }
+    } else if !crate::mapping_access::scalar(&current) {
         return Err(err("nested dictionary operation requires a scalar value"));
     }
     if write {
         let rhs = check_expr(&args[key_end], env, ctx, types, entries)?;
-        if !crate::protocols::types_equal_modulo_span(&rhs, &current) {
+        if matches!(&rhs, Type::Ref { .. }) || !crate::protocols::types_equal_modulo_span(&rhs, &current) {
             return Err(err("nested dictionary assignment value type mismatch"));
         }
         Ok(unit_type(span))
