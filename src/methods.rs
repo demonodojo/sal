@@ -313,6 +313,12 @@ pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
     }
 }
 
+/// Lower only method calls already checked by inference in this body.
+/// Specialization needs this between inference and generic-call renaming.
+pub(crate) fn lower_recorded_calls(f: &mut FnDef, resolved: &Resolved) {
+    block(&mut f.body, resolved);
+}
+
 /// Single-file entry: desugar the definitions, then resolve the calls.
 pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     let protocols = type_env_of_program(prog).protocols;

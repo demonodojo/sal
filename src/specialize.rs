@@ -699,8 +699,20 @@ fn run(
     for _round in 0..256 {
         let Some(env) = make_env(p) else { return Ok(Outcome::Abort) };
         env.generic_calls.borrow_mut().clear();
+        env.method_calls.borrow_mut().clear();
         // A copy that does not type-check is an error of that instantiation.
         infer_program_with_env(p, &env)?;
+        // New copies may contain field calls that were deliberately left
+        // unresolved in the abstract body. Lower the checked concrete calls
+        // before renaming generic targets: rename_call_block expects an Ident.
+        let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
+        for item in &mut p.items {
+            if let Item::Fn(f) = item {
+                if type_params_of(f).is_empty() {
+                    crate::methods::lower_recorded_calls(f, &resolved);
+                }
+            }
+        }
         let calls = std::mem::take(&mut *env.generic_calls.borrow_mut());
         let mut keys: Vec<_> = calls.into_iter().collect();
         keys.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1576,5 +1588,38 @@ mod concrete_struct_specialization_bound_tests {
         assert!(inst.new_structs[0].1.type_params.is_empty());
         assert!(!defs["Store"].generic_bounds.is_empty());
         reset_instances();
+    }
+}
+
+#[cfg(test)]
+mod concrete_bound_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn discharged_copy_resolves_protocol_method_to_direct_call() {
+        let src = "protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nmethod Int.compare(&self, other: &Int) -> Int\n    0\nfn check[T: Ord](a: &T, b: &T) -> Int\n    a.compare(b)\n";
+        let mut p = crate::parser::parse_with_generic_bounds(src).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let original = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "check" => Some(f.clone()), _ => None,
+        }).unwrap();
+        let int = Type::Named { name: "Int".into(), args: vec![], span: original.span };
+        validate_specialization_bounds(&env, &original, &[int.clone()]).unwrap();
+        let copy = instantiate(&original, "check__Int", &[int]);
+        p.items.retain(|i| !matches!(i, Item::Fn(f) if f.name == "check"));
+        p.items.push(Item::Fn(copy));
+        let env = crate::infer::type_env_of_program(&p);
+        crate::protocols::check_program_protocols(&p, &env).unwrap();
+        infer_program_with_env(&p, &env).unwrap();
+        let resolved = env.method_calls.borrow();
+        assert!(env.protocol_calls.borrow().is_empty());
+        let Item::Fn(copy) = p.items.last_mut().unwrap() else { panic!("copy") };
+        crate::methods::lower_recorded_calls(copy, &resolved);
+        assert!(matches!(copy.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "Int__compare")
+                && args.len() == 2));
+        let env = crate::infer::type_env_of_program(&p);
+        infer_program_with_env(&p, &env).unwrap();
     }
 }
