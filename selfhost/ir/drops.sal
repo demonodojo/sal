@@ -1337,7 +1337,8 @@ fn dr_binder_structs(vm: Int, params: &List[TParam], body: &TBlock, out: &mut NM
 fn dr_scrut_types(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     cnt = nm_new()
     tys = nm_new()
-    dr_tk_scan_block(vm, body, &mut cnt, &mut tys, 2)
+    empty = nm_new()
+    dr_tk_scan_block(vm, body, &mut cnt, &mut tys, 2, &empty)
     i = 0
     while i < params.len()
         p = params.get(i)
@@ -6184,8 +6185,8 @@ fn dr_tk_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
         i = i + 1
     cnt = nm_new()
     cls = nm_new()
-    dr_tk_scan_block(vm, body, &mut cnt, &mut cls, 0)
     tys = dr_scrut_types(vm, params, body)
+    dr_tk_scan_block(vm, body, &mut cnt, &mut cls, 0, &tys)
     j = 0
     while j < cnt.names.len()
         name = cnt.names.get(j)
@@ -6197,14 +6198,14 @@ fn dr_tk_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
     own
 
 # Counts the bindings of each name at any depth (`binding_inits`) and classifies them.
-fn dr_tk_scan_block(vm: Int, b: &TBlock, cnt: &mut NM, cls: &mut NM, mode: Int) -> Int ! alloc
+fn dr_tk_scan_block(vm: Int, b: &TBlock, cnt: &mut NM, cls: &mut NM, mode: Int, tys: &NM) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
         if st.kind == 1
             k = nm_get(cnt, &st.name)
             nm_put(cnt, &st.name, k + 1)
-            here = dr_tk_class(vm, &st.expr, mode)
+            here = dr_tk_class(vm, &st.expr, mode, tys)
             if k == 0
                 nm_put(cls, &st.name, here)
             elsif mode == 0
@@ -6213,55 +6214,82 @@ fn dr_tk_scan_block(vm: Int, b: &TBlock, cnt: &mut NM, cls: &mut NM, mode: Int) 
                 old = nm_get(cls, &st.name)
                 both = if old == 0 || here == 0
                     0
-                elsif here == 1
+                elsif old != here
                     1
                 else
                     old
                 nm_put(cls, &st.name, both)
             elsif mode == 2 && nm_get(cls, &st.name) != here
                 nm_put(cls, &st.name, 1)
-        dr_tk_scan_expr(vm, &st.expr, cnt, cls, mode)
+        dr_tk_scan_expr(vm, &st.expr, cnt, cls, mode, tys)
         i = i + 1
-    dr_tk_scan_expr(vm, &b.tail, cnt, cls, mode)
+    dr_tk_scan_expr(vm, &b.tail, cnt, cls, mode, tys)
 
-fn dr_tk_scan_expr(vm: Int, e: &Expr, cnt: &mut NM, cls: &mut NM, mode: Int) -> Int ! alloc
+fn dr_tk_scan_expr(vm: Int, e: &Expr, cnt: &mut NM, cls: &mut NM, mode: Int, tys: &NM) -> Int ! alloc
     match e
-        XBlock(body) => dr_tk_scan_block(vm, &body, cnt, cls, mode)
-        XOn(place, body, kern, idx) => dr_tk_scan_block(vm, &body, cnt, cls, mode)
-        XWhile(cond, body) => dr_tk_scan_block(vm, &body, cnt, cls, mode)
-        XIf(cond, then_b, else_b, has_else, elsifs) => dr_tk_scan_if(vm, &then_b, &else_b, &elsifs, cnt, cls, mode)
-        XMatch(scrut, arms) => dr_tk_scan_arms(vm, &arms, cnt, cls, mode)
+        XBlock(body) => dr_tk_scan_block(vm, &body, cnt, cls, mode, tys)
+        XOn(place, body, kern, idx) => dr_tk_scan_block(vm, &body, cnt, cls, mode, tys)
+        XWhile(cond, body) => dr_tk_scan_block(vm, &body, cnt, cls, mode, tys)
+        XIf(cond, then_b, else_b, has_else, elsifs) => dr_tk_scan_if(vm, &then_b, &else_b, &elsifs, cnt, cls, mode, tys)
+        XMatch(scrut, arms) => dr_tk_scan_arms(vm, &arms, cnt, cls, mode, tys)
         _ => 0
 
-fn dr_tk_scan_if(vm: Int, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], cnt: &mut NM, cls: &mut NM, mode: Int) -> Int ! alloc
-    dr_tk_scan_block(vm, then_b, cnt, cls, mode)
+fn dr_tk_scan_if(vm: Int, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], cnt: &mut NM, cls: &mut NM, mode: Int, tys: &NM) -> Int ! alloc
+    dr_tk_scan_block(vm, then_b, cnt, cls, mode, tys)
     i = 0
     while i < elsifs.len()
-        dr_tk_scan_block(vm, &elsifs.get(i).body, cnt, cls, mode)
+        dr_tk_scan_block(vm, &elsifs.get(i).body, cnt, cls, mode, tys)
         i = i + 1
-    dr_tk_scan_block(vm, else_b, cnt, cls, mode)
+    dr_tk_scan_block(vm, else_b, cnt, cls, mode, tys)
 
-fn dr_tk_scan_arms(vm: Int, arms: &List[TArm], cnt: &mut NM, cls: &mut NM, mode: Int) -> Int ! alloc
+fn dr_tk_scan_arms(vm: Int, arms: &List[TArm], cnt: &mut NM, cls: &mut NM, mode: Int, tys: &NM) -> Int ! alloc
     i = 0
     while i < arms.len()
         a = arms.get(i)
         if a.has_suite == 1
-            dr_tk_scan_block(vm, &a.suite, cnt, cls, mode)
+            dr_tk_scan_block(vm, &a.suite, cnt, cls, mode, tys)
         else
-            dr_tk_scan_expr(vm, &a.body, cnt, cls, mode)
+            dr_tk_scan_expr(vm, &a.body, cnt, cls, mode, tys)
         i = i + 1
     0
 
 # A binding to a variant with fields (1) or to a user fn that builds the enum (with its type
 # arguments' release kinds); 0 otherwise.
-fn dr_tk_class(vm: Int, e: &Expr, mode: Int) -> Int ! alloc
+fn dr_tk_class(vm: Int, e: &Expr, mode: Int, tys: &NM) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => dr_tk_call_class(vm, &name, mode)
+        XCall(name, args, targs, xp) =>
+            if mode == 0 && name.eq("dict_get") + name.eq("chan_recv") > 0
+                dr_tk_runtime_option(vm, &name, &args, tys)
+            elsif mode == 2 && name.eq("dict_new") == 1 && targs.len() > 0
+                str_own(&("Dict[" + targs + "]"))
+            elsif mode == 2 && name.eq("chan_new") == 1 && targs.len() > 0
+                str_own(&("Chan[" + targs + "]"))
+            else
+                dr_tk_call_class(vm, &name, mode)
         _ =>
             if mode == 2
                 1
             else
                 0
+
+# Runtime lookups/receives hand out a fresh Option, whose payload type comes
+# from the receiver, not a user function's declared return type.
+fn dr_tk_runtime_option(vm: Int, name: &String, args: &List[Expr], tys: &NM) -> Int ! alloc
+    if args.len() == 0
+        return 1
+    h = nm_get(tys, &dr_ref_root(args.get(0)))
+    if h <= 1
+        return 1
+    ty = trim_type_piece(&ty_deref(&str_from_int(h)))
+    idx = if name.eq("dict_get") == 1
+        1
+    else
+        0
+    arg = ty_type_arg(&ty, idx)
+    if arg.len() == 0
+        1
+    else
+        3 + 4 * dr_tk_ty_kind(vm, &arg)
 
 fn dr_tk_call_class(vm: Int, name: &String, mode: Int) -> Int ! alloc
     rec = map_get_str(vm, name)
@@ -6817,7 +6845,8 @@ fn dr_pm_owned(vm: Int, params: &List[TParam], body: &TBlock) -> NM ! alloc
         i = i + 1
     cnt = nm_new()
     cls = nm_new()
-    dr_tk_scan_block(vm, body, &mut cnt, &mut cls, 1)
+    empty = nm_new()
+    dr_tk_scan_block(vm, body, &mut cnt, &mut cls, 1, &empty)
     j = 0
     while j < cnt.names.len()
         name = cnt.names.get(j)
