@@ -1,0 +1,16 @@
+# exit: 42
+enum Option[T]
+    None
+    Some(T)
+
+fn main() -> Int ! alloc, panic
+    old = List.new[Int]()
+    old.push(1)
+    d = {server: {ports: old}}
+    replacement = List.new[Int]()
+    replacement.push(42)
+    d.server.ports = replacement
+    inner = d.server
+    match inner.get("ports")
+        Some(xs) => xs.get(0)
+        None => 1
