@@ -858,6 +858,20 @@ pub(crate) fn validate_concrete_bounds(
     Ok(())
 }
 
+/// A bounded struct must satisfy its contract even when it is only
+/// mentioned in a type annotation and no constructor or method is invoked.
+pub(crate) fn validate_struct_bounds(
+    env: &TypeEnv, def: &StructDef, args: &[Type], span: Span,
+) -> DiagResult<()> {
+    if def.generic_bounds.is_empty() { return Ok(()); }
+    if def.type_params.len() != args.len() {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            format!("struct `{}` has incorrect type argument count", def.name), span)]);
+    }
+    let sub: HashMap<String, Type> = def.type_params.iter().cloned().zip(args.iter().cloned()).collect();
+    validate_concrete_bounds(env, &def.generic_bounds, &sub, span)
+}
+
 pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (
@@ -1168,5 +1182,21 @@ mod concrete_generic_bound_tests {
             assert_eq!(validate_concrete_bounds(&env, &f.generic_bounds, &sub, f.span).is_ok(), expected);
         }
         assert!(validate_concrete_bounds(&env, &f.generic_bounds, &HashMap::new(), f.span).is_err());
+    }
+}
+
+#[cfg(test)]
+mod generic_struct_bound_tests {
+    use super::*;
+    #[test]
+    fn bounded_struct_arguments_require_nominal_evidence() {
+        let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nstruct Store[K: Ord, V]\n    key: K\n    value: V\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let def = &env.structs["Store"];
+        let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: def.span };
+        assert!(validate_struct_bounds(&env, def, &[named("Int"), named("String")], def.span).is_ok());
+        assert!(validate_struct_bounds(&env, def, &[named("String"), named("Int")], def.span).is_err());
+        assert!(validate_struct_bounds(&env, def, &[named("Unknown"), named("Int")], def.span).is_err());
+        assert!(validate_struct_bounds(&env, def, &[named("Int")], def.span).is_err());
     }
 }

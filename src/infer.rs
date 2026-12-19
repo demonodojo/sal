@@ -536,6 +536,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
                             *span,
                         )]);
                     }
+                    crate::protocols::validate_struct_bounds(types, def, args, *span)?;
                 } else if let Some(def) = types.enum_named(name, true) {
                     if args.len() != def.type_params.len() {
                         return Err(vec![Diagnostic::new(
@@ -1871,7 +1872,7 @@ fn infer_generic_struct_constructor(
     let Some(targs) = crate::specialize::bind_all(&field_tys, &arg_tys, &def.type_params) else {
         // Inside a generic body checked erased, an argument of unknown type leaves the
         // parameter unknown; with every argument known, an unfixed parameter is an error.
-        if arg_tys.iter().any(crate::specialize::mentions_unknown) {
+        if arg_tys.iter().any(crate::specialize::mentions_unknown) && def.generic_bounds.is_empty() {
             let unknown = Type::Named { name: "Unknown".into(), args: vec![], span };
             return Ok(Type::Named {
                 name: def.name.clone(),
@@ -1901,6 +1902,7 @@ fn infer_generic_struct_constructor(
             )]);
         }
     }
+    crate::protocols::validate_struct_bounds(types, def, &targs, span)?;
     let caller = types.current_fn.borrow().clone();
     types
         .generic_ctors
