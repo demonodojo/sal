@@ -311,6 +311,8 @@ fn emit_c_syscall(args: &List[String], stmts: &mut List[String]) -> String ! all
 fn emit_c_runtime_name(fname: &String) -> String ! alloc
     if fname.eq("$dict_scalar_index") == 1
         "sal_dict_borrow_raw"
+    elsif fname.eq("$dict_membership") == 1
+        "sal_dict_contains_key"
     elsif fname.eq("list_clone") == 1
         "sal_list_clone_val"
     elsif fname.eq("dict_clone") == 1

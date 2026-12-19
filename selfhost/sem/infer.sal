@@ -1364,10 +1364,38 @@ fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String 
     if mapping_bool_contract(c, &target, &pair, &"has", 0) == 0
         ic_fail(c, &"E_TYPE: mapping has operation does not match the membership contract")
         return "Unknown"
-    if c.rec == 2
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
-    ic_fail(c, &"E_TYPE: mapping membership requires contextual lowering")
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping membership requires contextual lowering")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
+        ic_fail(c, &"E_TYPE: membership requires concrete mapping types")
+        return "Unknown"
+    if mapping_direct_local(&args.get(1)) == 0 || mapping_inert_read_key(&args.get(0)) == 0
+        ic_fail(c, &"E_TYPE: membership requires a local receiver and inert key")
+        return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict membership requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    "Bool"
+
+# Internal key-first adapter: the generated call preserves source evaluation
+# order and does not expose a raw value or transfer either operand.
+fn infer_dict_membership(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict membership")
+        return "Unknown"
+    key = infer_expr(c, &args.get(0))
+    receiver = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if tg_is_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict membership requires a borrowed Dict")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict membership key type mismatch")
+        return "Unknown"
     "Bool"
 
 fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &String, mutating: Int) -> Int ! alloc
@@ -1439,10 +1467,24 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     if mapping_bool_contract(c, &target, &write, &"remove", 1) == 0
         ic_fail(c, &"E_TYPE: mapping remove operation does not match the deletion contract")
         return "Unknown"
-    if c.rec == 2
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
-    ic_fail(c, &"E_TYPE: mapping delete requires contextual lowering")
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping delete requires contextual lowering")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0 || tg_concrete(&write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: delete requires concrete mapping types")
+        return "Unknown"
+    if mapping_direct_local(base) == 0 || mapping_inert_read_key(key_expr) == 0
+        ic_fail(c, &"E_TYPE: delete requires a local receiver and inert key")
+        return "Unknown"
+    # Owned-value deletion needs a separate drop/effect audit.
+    if tg_is_ref(&mapping_index_result(&write.get(1))) == 1
+        ic_fail(c, &"E_TYPE: deletion of owned mapping values requires contextual lowering")
+        return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict deletion requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
     "Bool"
 
 fn mapping_index_result(value: &String) -> String ! alloc
@@ -1622,6 +1664,8 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         mapping_delete_checked(c, args, at)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
+    elsif name.eq("$dict_membership") == 1
+        infer_dict_membership(c, args)
     elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
         # The container builtins keep their own typing over the prelude's stubs (`dict_get` there
         # is declared over `Dict[String, Int]`).

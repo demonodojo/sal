@@ -2884,14 +2884,11 @@ fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
 }
 
 #[test]
-fn selfhost_mapping_membership_and_delete_semantic_gates() {
+fn selfhost_mapping_membership_and_delete_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn has(d: &Dict[Int, Int]) -> Bool\n    1 in d\n", "mapping membership requires contextual lowering"),
-        ("fn has(d: &Dict[Int, Int]) -> Bool\n    1 not in d\n", "mapping membership requires contextual lowering"),
         ("fn has(d: &Dict[String, Int]) -> Bool\n    1 in d\n", "mapping membership key type mismatch"),
         ("fn has(d: &List[Int]) -> Bool\n    1 in d\n", "membership requires a Mapping receiver"),
-        ("fn erase(d: &mut Dict[Int, Int]) -> Bool\n    delete d[1]\n", "mapping delete requires contextual lowering"),
         ("fn erase(d: &Dict[Int, Int]) -> Bool\n    delete d[1]\n", "cannot mutate a shared mapping"),
         ("fn erase(d: &mut Dict[String, Int]) -> Bool\n    delete d[1]\n", "mapping delete key type mismatch"),
     ] {
@@ -2907,4 +2904,28 @@ fn selfhost_mapping_membership_and_delete_semantic_gates() {
     let ir = run_emit_ir(&stage1, &path);
     assert!(!ir.contains("$mapping_delete"));
     let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_membership_and_delete_runtime() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d.put(1, 42)\n    if 1 not in d || 2 in d\n        return 1\n    if !delete d[1]\n        return 2\n    if 1 in d || delete d[1]\n        return 3\n    42\n",
+        include_str!("lang/mapping/membership_custom_frozen_map.sal"),
+        include_str!("lang/mapping/delete_custom_mutable_map.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        for marker in ["$mapping_in", "$mapping_not_in", "$mapping_delete"] {
+            assert!(!ir.contains(marker));
+        }
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-operators-runtime")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
 }
