@@ -3658,11 +3658,45 @@ fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) ->
     mapping_index_assign_args(c, &operands, &st.expr, mapping_dot_stmt_offset(st.id))
     1
 
+# Only direct binding/return values have a source identity available here.
+# All other fields retain normal inference; no global name-based resolution.
+fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String ! alloc
+    if mapping_dot_read_place(st) == 0
+        return infer_mapping_expected(c, &st.expr, expected)
+    match st.expr
+        XField(base, fld) => mapping_dot_read_field(c, st, &base, &fld, expected)
+        _ => infer_mapping_expected(c, &st.expr, expected)
+
+fn mapping_dot_read_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String, expected: &String) -> String ! alloc
+    name = match base
+        XIdent(n) => n.dup()
+        _ => ""
+    receiver = tenv_type(&c.env, &name)
+    if receiver.len() == 0
+        return infer_mapping_expected(c, &st.expr, expected)
+    target = ty_deref(&receiver)
+    bn = ty_base(&target)
+    if tt_struct_find(&c.env.structs, &bn) >= 0
+        if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            return infer_mapping_expected(c, &st.expr, expected)
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        return infer_mapping_expected(c, &st.expr, expected)
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping dot read requires contextual lowering")
+        return "Unknown"
+    c.res.put(&mapping_dot_selected_key(&c.cur.get(0)), &"1")
+    if mapping_type_equal(&pair.get(0), &"String") == 0
+        ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
+        return "Unknown"
+    operands = mapping_dot_operands(base, fld)
+    mapping_index_checked(c, &operands, mapping_dot_stmt_offset(st.id))
+
 # ---- statements ----
 # Returns 1 when the statement diverges.
 fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
     if st.kind == 2
-        _f = infer_return(c, &st.expr)
+        _f = infer_return(c, st)
         1
     elsif st.kind == 1
         infer_binding(c, st)
@@ -3731,16 +3765,16 @@ fn infer_place_assign(c: &mut IC, vt: &String, tt: &String) -> Int ! alloc
     else
         0
 
-fn infer_return(c: &mut IC, ex: &Expr) -> Int ! alloc
+fn infer_return(c: &mut IC, st: &TStmt) -> Int ! alloc
     if (&c.allow).get(0) == 0
         ic_fail(c, &"return not allowed here")
     else
-        match ex
+        match st.expr
             XNone => infer_return_unit(c)
-            _ => infer_return_value(c, ex)
+            _ => infer_return_value(c, st)
 
-fn infer_return_value(c: &mut IC, ex: &Expr) -> Int ! alloc
-    vt = infer_mapping_expected(c, ex, &ic_ret(c))
+fn infer_return_value(c: &mut IC, st: &TStmt) -> Int ! alloc
+    vt = mapping_dot_read_checked(c, st, &ic_ret(c))
     if ty_compat_or_any_owned(c, &vt, &ic_ret(c)) == 0
         ic_fail(c, &("return type mismatch: expected " + ty_msg(&ic_ret(c)) + ", found " + ty_msg(&vt)))
     else
@@ -3757,7 +3791,7 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
         if ce_has(&c.cvals, &st.name) == 1
             if tt_index_of(&c.env.names, &st.name, 0, (&c.env.names).len()) < 0
                 _k = ic_fail(c, &("`" + st.name + "` is a constant and cannot be assigned"))
-    ty = infer_mapping_expected(c, &st.expr, &st.ty)
+    ty = mapping_dot_read_checked(c, st, &st.ty)
     if st.ty.len() != 0
         _k = infer_check_known(c, &st.ty)
         infer_declared(c, &ty, &st.ty)

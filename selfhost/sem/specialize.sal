@@ -700,7 +700,7 @@ fn sp_called_stmts(xs: &List[TStmt], i: Int, out: &mut List[String]) -> Int ! al
         st = xs.get(i)
         # Only the mapping discovery pass opts into collecting field
         # assignment candidates. Ordinary call-graph scans stay unchanged.
-        if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_write_place(&st) == 1
+        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) > 0)
             if sp_has(out, &"$mapping_dot_candidate") == 0
                 out.push("$mapping_dot_candidate")
         sp_called_expr(&st.expr, out)
@@ -1229,7 +1229,7 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
             c.res.put(&mapping_dot_selected_key(&f.name), &"0")
             r = infer_fn(c, &f)
             selected = c.res.get(&mapping_dot_selected_key(&f.name)).eq("1")
-            # A candidate-only function with no selected mapping write
+            # A candidate-only function with no selected mapping access
             # stays on the normal compiler path, including its diagnostics.
             if explicit > 0 || selected == 1
                 if result_is_err(&r) == 1

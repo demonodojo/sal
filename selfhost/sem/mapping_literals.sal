@@ -57,6 +57,15 @@ fn mapping_dot_write_place(st: &TStmt) -> Int
         XField(base, fld) => mapping_direct_local(&base)
         _ => 0
 
+# Binding and return expressions have stable source statement IDs too.
+# Do not classify nested fields or explicit reference expressions as reads.
+fn mapping_dot_read_place(st: &TStmt) -> Int
+    if st.id <= 0 || (st.kind != 1 && st.kind != 2)
+        return 0
+    match st.expr
+        XField(base, fld) => mapping_direct_local(&base)
+        _ => 0
+
 fn mapping_index_place(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => name.eq("$mapping_index")
@@ -164,7 +173,9 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
         else
-            value = if st.kind == 1 || st.kind == 2
+            value = if mapping_dot_read_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).len() > 0
+                mapping_lower_dot_read(&st, fname, records, counter, errs)
+            elsif st.kind == 1 || st.kind == 2
                 mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
             else
                 mapping_visit(&st.expr, fname, records, counter, errs)
@@ -284,6 +295,15 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
     at = mapping_fresh_offset(counter)
     call = XCall(base + "__at", actual, mapping_type_args(&target), at)
     XUnary("deref", call)
+
+fn mapping_lower_dot_read(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match st.expr
+        XField(base, fld) =>
+            operands = mapping_dot_operands(&base, &fld)
+            mapping_lower_read(&operands, fname, mapping_dot_stmt_offset(st.id), records, counter, errs)
+        _ =>
+            errs.push("E_TYPE: invalid resolved mapping dot read")
+            XNone
 
 fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
     match st.target
