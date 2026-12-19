@@ -4391,6 +4391,9 @@ fn owned_enum_locals(f: &FnDef, variants: &Variants) -> HashMap<String, bool> {
             let Expr::Ident { name: callee, .. } = func.as_ref() else { return None };
             if variants.get(callee.as_str()).is_some_and(|v| !v.is_empty()) {
                 Some(false)
+            } else if is_fresh_option(e) {
+                // The runtime returns an owned Option with a typed payload.
+                Some(true)
             } else {
                 let fresh = USER_FNS.with(|u| u.borrow().contains(callee))
                     && matches!(type_at(e), Some(Type::Named { name, .. }) if is_ownable_enum(&name));
