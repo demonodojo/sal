@@ -1,0 +1,32 @@
+# exit: 0
+enum Option[T]
+    None
+    Some(T)
+
+fn lookup(d: &Dict[String, String], k: &String, dflt: &String) -> String ! alloc
+    match d.get(k)
+        Some(v) => v
+        None => dflt.clone()
+
+fn lookup_local(d: &Dict[String, String], k: &String, dflt: &String) -> String ! alloc
+    item = d.get(k)
+    match item
+        Some(v) => v
+        None => dflt.clone()
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, String]()
+    d.put(&"key", "value".clone())
+    v = lookup(&d, &"key", &"fallback")
+    w = lookup_local(&d, &"key", &"fallback")
+    x = lookup(&d, &"missing", &"fallback")
+    y = lookup_local(&d, &"missing", &"fallback")
+    if str_eq(&v, &"value") == 0
+        return 1
+    if str_eq(&w, &"value") == 0
+        return 2
+    if str_eq(&x, &"fallback") == 0
+        return 3
+    if str_eq(&y, &"fallback") == 0
+        return 4
+    0
