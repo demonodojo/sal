@@ -1,0 +1,8 @@
+# Total ordering contract for ordered collections.
+# Explicit import; generic bounds and builtin implementations are pending.
+# compare returns negative, zero or positive (not necessarily -1/0/1).
+# Zero defines key equivalence. Implementations must be deterministic,
+# reflexive at equality, sign-antisymmetric and transitive.
+# Comparison must not allocate, mutate either operand or require effects.
+protocol Ord
+    method compare(&self, other: &Self) -> Int
