@@ -625,8 +625,8 @@ impl Cx<'_> {
             };
         }
         if matches!(n, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
-            // Path keys are lent. The store's final operand is a Copy
-            // scalar, so treating it as a read is sufficient as well.
+            // Path keys are lent. The owned store's final operand moves
+            // via operand_is_moved, before the Shared default is applied.
             return if i == 0 && matches!(n, "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_remove" | "$dict_nested_slot") {
                 ParamKind::Mut
             } else { ParamKind::Shared };
@@ -1177,6 +1177,13 @@ impl Cx<'_> {
                     if !valid_root {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
                             "nested owned assignment currently requires a local owned map", *span));
+                    }
+                    let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
+                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                            && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
+                    if !valid_value {
+                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
+                            "nested owned assignment currently requires a local owned replacement", *span));
                     }
                 }
                 // A temporary `&` passed as an argument lives until the call returns.
