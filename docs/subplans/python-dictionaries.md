@@ -178,6 +178,32 @@ T0 initial increment (unvalidated): added overflow-safe Int comparison and a con
 
 Prioritize the independent map before completing general iteration/comprehensions. The node layout and degree are provisional engineering choices; do not add special syntax or unsafe raw storage to bypass generic language limitations. Keep commits in PR #33 with [skip ci] until the requested validation gate.
 
+
+### Generic protocol constraints: implementation contract
+
+Target syntax (not yet accepted by the compiler):
+
+```sal
+struct TreeMap[K: Ord, V]
+    size: Int
+
+fn compare_keys[K: Ord](a: &K, b: &K) -> Int
+    a.compare(b)
+
+fn example[T: Ord + Clone](value: T) -> T
+    value
+```
+
+Clone above is illustrative, not an existing nominal protocol requirement.
+
+- G0: introduce structured bounds attached to generic declarations; preserve existing parameter names and lifetime parameters separately. Parse colon and plus only in declaration parameter lists, not type applications. Initially accept nominal protocol names and parameterized protocol claims; reject bounds on lifetimes, duplicate parameters/bounds, unknown protocols, wrong arity and unsupported declaration forms. Format and qualify bounds and substitute their type arguments.
+- G1: maintain bound evidence through module environments, generic receiver method desugaring and AST serialization. Do not encode constraints inside parameter-name strings. Generic declarations must preserve bounds after cloning/qualification; specialization may erase them only after successful validation.
+- G2: validate explicit and inferred concrete arguments at every function call and struct instantiation, even if the body never invokes a constrained operation. Nominal claims only; a coincidentally named method is not evidence. Forwarding a type parameter requires evidence entailed by its own bounds. Reject ambiguous/incompatible claims.
+- G3: resolve calls on abstract constrained receivers using the protocol signature with Self and protocol arguments substituted. Resolve to ordinary concrete methods when specializing, with effects and ownership checked again. Reject ambiguous methods across bounds. Do not use any[P] boxing as an implementation shortcut.
+- G4: ensure imported protocols are identified canonically rather than by their short names, and test module boundaries, renamed imports, generic method inheritance, explicit/inferred arguments, nested generic types, forwarded bounds, formatter and serialization. Bootstrap/selfhost parity remains a release gate.
+
+Implementation audit: FnDef, StructDef and other declaration nodes currently store Vec<String> type parameters, with lifetimes handled separately or by a prefix. Parser parse_type_params is shared by functions, structs, enums, frames and protocol declarations. The formatter joins these names directly; specialization uses them as substitution keys. A separate structured bounds field requires updating construction sites, module qualification, method receiver inheritance and specialization. Do not enable parsing that silently discards constraints or accept bounded programs before semantic enforcement exists.
+
 ## Implementation constraints
 
 Braces delimit expressions only, never blocks. Preserve existing grammar for symbols (colon before a symbol name versus separator after a key), type arguments and bitwise operators. Do not silently change existing dictionary method signatures. Use existing effect system, ownership/drop glue, and region allocator. Reject invalid key types, mixed types without explicit Value variants, insufficient empty-literal context, invalid borrow/move and missing effects. No implicit deep copy for indexing. Preserve the existing key-copy behavior of put. For iterators, do not allow mutation while a borrowed slot is live; avoid invalidation during growth. Check all runtime targets and both compilers before marking a phase done.
