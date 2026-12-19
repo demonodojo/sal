@@ -1720,6 +1720,12 @@ impl Parser {
     fn parse_band(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_shift()?;
         loop {
+            // An indented expression consumes its closing Dedent and newline.
+            // A leading & on the next statement is a borrow, not a binary AND.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             if !self.at(TokenKind::Amp) {
                 break;
@@ -2936,5 +2942,23 @@ mod qualified_protocol_claim_tests {
         assert_eq!(s.protocols[0].args.len(), 2);
         let Item::Fn(f) = &p.items[1] else { panic!("fn") };
         assert_eq!(f.generic_bounds[0].protocols[0].name, "maps.Ord");
+    }
+}
+
+#[cfg(test)]
+mod borrow_after_block_tests {
+    use super::*;
+    #[test]
+    fn borrow_after_if_is_a_separate_tail_expression() {
+        let p = parse("fn read(x: &Int, missing: Bool) -> &Int\n    if missing\n        return x\n    &*x\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("fn") };
+        assert!(matches!(f.body.stmts.as_slice(), [Stmt::Expr(Expr::If { .. })]));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Unary { op: UnOp::Ref, .. })));
+    }
+    #[test]
+    fn ordinary_bitwise_and_is_unchanged() {
+        let p = parse("fn mask(x: Int) -> Int\n    x & 7\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("fn") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::Band, .. })));
     }
 }
