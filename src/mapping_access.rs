@@ -799,3 +799,35 @@ mod nested_compound_lowering_tests {
         assert!(!has_indexes(&p));
     }
 }
+
+#[cfg(test)]
+mod nested_owned_store_lowering_tests {
+    use super::*;
+    #[test]
+    fn supported_owned_values_are_not_references_or_scalar_cells() {
+        let span = Span::default();
+        let named = |name: &str, args: Vec<Type>| Type::Named { name: name.into(), args, span };
+        let string = named("String", vec![]);
+        let int = named("Int", vec![]);
+        assert!(owned_nested_value(&string));
+        assert!(owned_nested_value(&named("Bytes", vec![])));
+        assert!(owned_nested_value(&named("List", vec![string.clone()])));
+        assert!(owned_nested_value(&named("Dict", vec![int.clone(), string.clone()])));
+        assert!(!owned_nested_value(&int));
+        assert!(!owned_nested_value(&Type::Ref { mutable: false, lifetime: None, inner: Box::new(string.clone()), span }));
+        assert!(!owned_nested_value(&named("Opaque", vec![])));
+    }
+    #[test]
+    fn nested_owned_store_keeps_root_and_keys_separate_from_last_operand() {
+        let src = "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Dict[String, String]]()\n    replacement = d\"answer\"\n    d.server.name = replacement\n    42\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        assert!(matches!(&f.body.stmts[2], Stmt::Expr(Expr::Call { func, args, .. })
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_put_owned")
+                && args.len() == 4
+                && matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. })
+                && matches!(&args[3], Expr::Ident { name, .. } if name == "replacement")));
+    }
+}
