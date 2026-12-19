@@ -1,0 +1,13 @@
+# exit: 42
+import "std/collections/ordering.sal"
+
+fn main() -> Int ! alloc
+    a = d"alpha"
+    b = d"beta"
+    if a.compare(&b) != -1
+        return 1
+    if b.compare(&a) != 1
+        return 2
+    if a.compare(&a) != 0
+        return 3
+    a.len() + b.len() + 33

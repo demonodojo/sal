@@ -29,3 +29,27 @@ impl Int Ord
 
 method Int.compare(&self, other: &Int) -> Int
     compare_int(*self, *other)
+
+# Lexicographic order over unsigned bytes, including embedded NUL.
+# Both strings are borrowed and their lengths are evaluated once.
+fn compare_string(a: &String, b: &String) -> Int
+    an = a.len()
+    bn = b.len()
+    n = an
+    if bn < n
+        n = bn
+    i = 0
+    while i < n
+        ac = a.char(i)
+        bc = b.char(i)
+        if ac < bc
+            return -1
+        if ac > bc
+            return 1
+        i = i + 1
+    compare_int(an, bn)
+
+impl String Ord
+
+method String.compare(&self, other: &String) -> Int
+    compare_string(self, other)
