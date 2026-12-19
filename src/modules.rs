@@ -825,6 +825,7 @@ pub fn type_env_for_module(
 }
 
 fn apply_foreign_impls(env: &mut crate::infer::TypeEnv, program: &Program) {
+    crate::protocols::record_primitive_claims(env, program);
     for item in &program.items {
         let Item::Impl(imp) = item else { continue };
         let crate::ast::Type::Named { name, args, .. } = &imp.target else { continue };

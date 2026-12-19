@@ -788,6 +788,76 @@ fn static_matches_protocol(
     Ok(())
 }
 
+/// Collect only explicit primitive claims; their signatures are checked by
+/// check_program_protocols before this evidence can be used by compilation.
+pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
+    for item in &prog.items {
+        let Item::Impl(imp) = item else { continue };
+        let Type::Named { name, args, .. } = &imp.target else { continue };
+        if !args.is_empty() || !crate::methods::primitive_protocol_receiver(name) { continue; }
+        let claims = env.primitive_protocols.entry(name.clone()).or_default();
+        for claim in &imp.protocols {
+            if !claims.iter().any(|c| c.name == claim.name && same_protocol_args(&c.args, &claim.args)) {
+                claims.push(claim.clone());
+            }
+        }
+    }
+}
+
+fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| types_equal_modulo_span(a, b))
+}
+
+/// Check concrete nominal evidence (not structural method-name matching).
+/// Generic container builtin claims and abstract forwarding are not yet
+/// supported here. The bounded compilation gate stays closed.
+pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &ProtocolClaim) -> bool {
+    let Some(protocol) = env.protocols.get(&want.name) else { return false };
+    if protocol.type_params.len() != want.args.len() { return false; }
+    let Type::Named { name, args, .. } = ty else { return false };
+    let (claims, params): (&[ProtocolClaim], &[String]) = if let Some(s) = env.structs.get(name) {
+        (&s.protocols, &s.type_params)
+    } else if let Some(e) = env.enums.get(name).or_else(|| env.opaque_enums.get(name)) {
+        (&e.protocols, &e.type_params)
+    } else if let Some(p) = env.primitive_protocols.get(name) {
+        (p, &[])
+    } else {
+        return false;
+    };
+    if params.len() != args.len() { return false; }
+    let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
+    claims.iter().any(|claim| {
+        claim.name == want.name && same_protocol_args(
+            &claim.args.iter().map(|a| crate::specialize::subst(a, &sub)).collect::<Vec<_>>(),
+            &want.args)
+    })
+}
+
+/// Check already-bound concrete arguments against every declared constraint,
+/// including constraints that are unused in the function body.
+pub(crate) fn validate_concrete_bounds(
+    env: &TypeEnv, bounds: &[GenericBound], sub: &HashMap<String, Type>, span: Span,
+) -> DiagResult<()> {
+    for bound in bounds {
+        let Some(ty) = sub.get(&bound.parameter) else {
+            return Err(vec![Diagnostic::new(ErrorCode::EType,
+                format!("missing type argument for constrained parameter `{}`", bound.parameter), span)]);
+        };
+        for claim in &bound.protocols {
+            let want = ProtocolClaim {
+                name: claim.name.clone(),
+                args: claim.args.iter().map(|arg| crate::specialize::subst(arg, sub)).collect(),
+                span: claim.span,
+            };
+            if !concrete_protocol_evidence(env, ty, &want) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType,
+                    format!("type argument for `{}` does not implement protocol `{}`", bound.parameter, claim.name), span)]);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (
@@ -1078,5 +1148,25 @@ mod nominal_mapping_resolution_tests {
         assert!(nominal_mapping_args(&types, &store, true).is_err());
         assert!(nominal_mapping_args(&types, &store, false).unwrap().is_some());
         assert!(nominal_mapping_args(&types, &named("Lookalike", vec![]), false).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod concrete_generic_bound_tests {
+    use super::*;
+    #[test]
+    fn nominal_evidence_not_method_names() {
+        let src = "protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nstruct Good impl Ord\n    value: Int\nstruct Bad\n    value: Int\nmethod Bad.compare(&self, other: &Bad) -> Int\n    0\nfn check[T: Ord](x: T) -> Int\n    42\n";
+        let p = crate::parser::parse_with_generic_bounds(src).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let f = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "check" => Some(f), _ => None,
+        }).unwrap();
+        for (name, expected) in [("Int", true), ("Good", true), ("Bad", false), ("String", false)] {
+            let ty = Type::Named { name: name.into(), args: vec![], span: f.span };
+            let sub = HashMap::from([("T".into(), ty)]);
+            assert_eq!(validate_concrete_bounds(&env, &f.generic_bounds, &sub, f.span).is_ok(), expected);
+        }
+        assert!(validate_concrete_bounds(&env, &f.generic_bounds, &HashMap::new(), f.span).is_err());
     }
 }

@@ -38,6 +38,8 @@ pub struct TypeEnv {
     /// Mangled names of `static` and `init` fns (`T__name`): they have no `self`.
     pub statics: std::collections::HashSet<String>,
     pub protocols: HashMap<String, ProtocolDef>,
+    /// Explicit primitive claims visible in the current module; never inferred from method names.
+    pub primitive_protocols: HashMap<String, Vec<ProtocolClaim>>,
     /// `FnDef` for signature checks (protocols, effects on methods); bodies are empty
     /// (`FnDef::signature`), except in a fn with a callback parameter.
     pub fn_defs: HashMap<String, FnDef>,
@@ -83,6 +85,7 @@ impl Default for TypeEnv {
             method_calls: Default::default(),
             statics: Default::default(),
             protocols: HashMap::new(),
+            primitive_protocols: HashMap::new(),
             fn_defs: HashMap::new(),
             protocol_calls: Default::default(),
             any_coercions: Default::default(),
@@ -128,6 +131,7 @@ pub fn type_env_of_program(prog: &Program) -> TypeEnv {
             _ => {}
         }
     }
+    crate::protocols::record_primitive_claims(&mut types, prog);
     types
 }
 
