@@ -624,7 +624,7 @@ impl Cx<'_> {
                 None => ParamKind::Unknown,
             };
         }
-        if matches!(n, "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
+        if matches!(n, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") {
             // Path keys are lent. The owned store's final operand moves
             // via operand_is_moved, before the Shared default is applied.
             return if i == 0 && matches!(n, "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_remove" | "$dict_nested_slot") {
@@ -692,7 +692,7 @@ impl Cx<'_> {
                 };
                 // Dict slot references originate exclusively in the receiver.
                 // The key is read during lookup and never retained by the loan.
-                if matches!(fname, Some("dict_at" | "dict_at_mut" | "$dict_nested_slot")) {
+                if matches!(fname, Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
                     let Some(receiver) = args.first() else { return Src::default() };
                     let mut out = self.sources(receiver);
                     let place = match receiver {
@@ -872,7 +872,7 @@ impl Cx<'_> {
             Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
             Expr::Call { func, .. } => {
                 is_ref_ty(self.ty_of(e))
-                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_slot"))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
             }
             _ => false,
         }
@@ -1149,7 +1149,7 @@ impl Cx<'_> {
                 // A named local and an owned field of it are stable places.
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
-                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_slot")) {
+                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
                     let valid = args.first().is_some_and(|receiver| {
                         place_of(receiver).is_some_and(|place| {
                             let root = place.split('.').next().unwrap_or(&place);
@@ -1242,7 +1242,7 @@ impl Cx<'_> {
                 // could pass overlapping mutable references.
                 for arg in args {
                     if matches!(arg, Expr::Call { func, .. }
-                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "$dict_nested_slot"))) {
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))) {
                         let src = self.sources(arg);
                         self.mint(src, call_end);
                     }

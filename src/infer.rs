@@ -2931,7 +2931,7 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
-        "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
+        "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
             if types.target != crate::target::Target::Soso
@@ -3410,7 +3410,7 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -3419,7 +3419,7 @@ fn lowering_only_runtime_fn(name: &str) -> bool {
     matches!(name, "str_append" | "str_append_n" | "str_concat_n"
         // Raw dict access exposes storage without a language-level loan.
         // Never allow these runtime names through the Unknown fallback.
-        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_index" | "dict_nested_put")
+        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_at" | "dict_nested_index" | "dict_nested_put")
 }
 
 /// Lambda `x => body` or `(x, y) => body`.
@@ -5284,13 +5284,14 @@ fn infer_nested_dict(
     let write = owned_store || name == "$dict_nested_put";
     let remove = name == "$dict_nested_remove";
     let slot = name == "$dict_nested_slot";
+    let shared = name == "$dict_nested_at";
     let predicate = remove || name == "$dict_nested_has";
     let key_end = args.len().saturating_sub(usize::from(write));
     if key_end < 3 {
         return Err(err("nested dictionary operation requires at least two keys"));
     }
     let root = check_expr(&args[0], env, ctx, types, entries)?;
-    if slot {
+    if slot || shared {
         if matches!(&root, Type::Ref { .. }) {
             return Err(err("nested dictionary slot requires an owned root"));
         }
@@ -5319,6 +5320,10 @@ fn infer_nested_dict(
             || !matches!(&args[key_end], Expr::Ident { .. }) {
             return Err(err("nested owned store requires a supported owned local value"));
         }
+    } else if shared {
+        if !crate::mapping_access::owned_nested_value(&current) {
+            return Err(err("nested shared lookup requires a supported owned value"));
+        }
     } else if !crate::mapping_access::scalar(&current) {
         return Err(err("nested dictionary operation requires a scalar value"));
     }
@@ -5328,8 +5333,8 @@ fn infer_nested_dict(
             return Err(err("nested dictionary assignment value type mismatch"));
         }
         Ok(unit_type(span))
-    } else if slot {
-        Ok(Type::Ref { mutable: true, lifetime: None, inner: Box::new(current), span })
+    } else if slot || shared {
+        Ok(Type::Ref { mutable: slot, lifetime: None, inner: Box::new(current), span })
     } else { Ok(current) }
 }
 

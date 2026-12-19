@@ -302,11 +302,26 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
     let span = e.span();
     let (mut base, mut key) = operands(e);
     if let Some(mut path) = nested_operands(&base, types, env, false)? {
-        if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) {
-            return Err(error("nested indexing currently requires an inert key and a scalar Dict value", span));
+        if !selection.builtin() || !nested_key(&key, types) {
+            return Err(error("nested indexing currently requires builtin Dict and inert keys", span));
         }
+        let marker = if scalar(&selection.value) {
+            "$dict_nested_index"
+        } else if owned_nested_value(&selection.value) {
+            let Expr::Unary { op: UnOp::Ref, expr, .. } = path.remove(0) else {
+                return Err(error("nested shared lookup requires a stable root", span));
+            };
+            let root_ty = ty_at(&expr, types).ok_or_else(|| error("cannot resolve nested shared lookup root", span))?;
+            if matches!(root_ty, Type::Ref { .. }) {
+                return Err(error("nested shared lookup requires an owned root", span));
+            }
+            path.insert(0, *expr);
+            "$dict_nested_at"
+        } else {
+            return Err(error("nested shared lookup requires a supported builtin value", span));
+        };
         path.push(key);
-        *e = call("$dict_nested_index".into(), vec![], path, span);
+        *e = call(marker.into(), vec![], path, span);
         return Ok(());
     }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));

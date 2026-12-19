@@ -488,6 +488,7 @@ fn is_borrow_fn(name: &str) -> bool {
             | "dict_clear"
             | "dict_at"
             | "dict_index"
+            | "$dict_nested_at"
             | "$dict_nested_index"
             | "$dict_nested_has"
             | "$dict_nested_remove"

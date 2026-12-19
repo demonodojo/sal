@@ -1,0 +1,7 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    b = Bytes.new(1)
+    b.set_u8(0, 42)
+    d = {server: {data: b}}
+    data = d.server.data
+    data.get_u8(0)
