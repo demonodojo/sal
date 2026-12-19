@@ -50,8 +50,8 @@ fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut Lis
             if name.eq("$mapping_literal") == 1
                 mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
             else
-                tc_expr(e)
-        _ => tc_expr(e)
+                mapping_visit(e, fname, records, counter, errs)
+        _ => mapping_visit(e, fname, records, counter, errs)
 
 fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     target = records.get(&mapping_record_key(fname, xp, 0 - 1))
@@ -70,7 +70,7 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
     out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
     i = 0
     while i < args.len() && errs.len() == 0
-        key = tc_expr(&args.get(i))
+        key = mapping_visit(&args.get(i), fname, records, counter, errs)
         raw_ty = records.get(&mapping_record_key(fname, xp, i))
         if raw_ty.len() == 0
             errs.push("E_TYPE: mapping literal has no resolved key type")
@@ -106,3 +106,88 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
             out.push(TStmt(1, local.dup(), XCall(insert, actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
         i = i + 2
     XIdent(local)
+
+# Rebuild blocks without moving evaluations across conditionals or calls.
+fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        value = if st.kind == 1 || st.kind == 2
+            mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
+        else
+            mapping_visit(&st.expr, fname, records, counter, errs)
+        target = mapping_visit(&st.target, fname, records, counter, errs)
+        out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
+        i = i + 1
+    tail = mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
+    TBlock(out, tail, b.id)
+
+fn mapping_visit_args(xs: &List[Expr], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        out.push(mapping_visit(&xs.get(i), fname, records, counter, errs))
+        i = i + 1
+    out
+
+fn mapping_visit_elsifs(xs: &List[TElsif], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        cond = mapping_visit(&a.cond, fname, records, counter, errs)
+        body = mapping_lower_block(&a.body, fname, records, counter, errs)
+        out.push(TElsif(cond, body))
+        i = i + 1
+    out
+
+fn mapping_visit_arms(xs: &List[TArm], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            suite = mapping_lower_block(&a.suite, fname, records, counter, errs)
+            out.push(TArm(tc_pat(&a.pat), tc_expr(&a.body), suite, a.has_suite))
+        else
+            body = mapping_visit(&a.body, fname, records, counter, errs)
+            out.push(TArm(tc_pat(&a.pat), body, tc_block(&a.suite), a.has_suite))
+        i = i + 1
+    out
+
+fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                errs.push("E_TYPE: bind a mapping literal to a local before using it in this expression")
+                XNone
+            else
+                XCall(name.dup(), mapping_visit_args(&args, fname, records, counter, errs), targs.dup(), xp)
+        XBin(op, l, r) =>
+            left = mapping_visit(&l, fname, records, counter, errs)
+            right = mapping_visit(&r, fname, records, counter, errs)
+            XBin(op.dup(), left, right)
+        XField(base, fld) => XField(mapping_visit(&base, fname, records, counter, errs), fld.dup())
+        XUnary(op, inner) => XUnary(op.dup(), mapping_visit(&inner, fname, records, counter, errs))
+        XTo(place, inner) => XTo(place.dup(), mapping_visit(&inner, fname, records, counter, errs))
+        XTry(inner) => XTry(mapping_visit(&inner, fname, records, counter, errs))
+        XBlock(body) => XBlock(mapping_lower_block(&body, fname, records, counter, errs))
+        XOn(place, body, kern, idx) => XOn(place.dup(), mapping_lower_block(&body, fname, records, counter, errs), kern, idx)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            test = mapping_visit(&cond, fname, records, counter, errs)
+            yes = mapping_lower_block(&then_b, fname, records, counter, errs)
+            no = mapping_lower_block(&else_b, fname, records, counter, errs)
+            rest = mapping_visit_elsifs(&elsifs, fname, records, counter, errs)
+            XIf(test, yes, no, has_else, rest)
+        XWhile(cond, body) => XWhile(mapping_visit(&cond, fname, records, counter, errs), mapping_lower_block(&body, fname, records, counter, errs))
+        XMatch(scrut, arms) => XMatch(mapping_visit(&scrut, fname, records, counter, errs), mapping_visit_arms(&arms, fname, records, counter, errs))
+        XLambda(param, body) => XLambda(param.dup(), mapping_visit(&body, fname, records, counter, errs))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), mapping_lower_block(&body, fname, records, counter, errs))
+        _ => tc_expr(e)
+
+fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! alloc
+    counter = List.new[Int]()
+    counter.push(0)
+    body = mapping_lower_block(&f.body, &f.name, records, &mut counter, errs)
+    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())

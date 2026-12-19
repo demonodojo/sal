@@ -2711,9 +2711,7 @@ fn selfhost_mapping_index_reaches_semantic_gate() {
 }
 
 #[test]
-fn selfhost_mapping_literals_reach_semantic_gate() {
-    // Replace these temporary gate checks with end-to-end execution tests
-    // once the contextual builder pass is available.
+fn selfhost_mapping_literals_lower_before_emission() {
     let stage1 = compile_selfhost(false);
     for source in [
         "fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {}\n    0\n",
@@ -2725,9 +2723,9 @@ fn selfhost_mapping_literals_reach_semantic_gate() {
         let mut cmd = Command::new(&stage1);
         cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-gate")).current_dir(root());
         let out = stage1_output(cmd);
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping literal requires contextual lowering"),
-            "unexpected diagnostic: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(),
+            "literal lowering failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("$mapping_literal"));
         let _ = fs::remove_file(path);
     }
     let path = write_temp_sal("fn main() -> Int ! alloc\n    d = {[\"x\"]}\n    0\n");
@@ -2748,7 +2746,6 @@ fn selfhost_mapping_literal_validates_entries_before_lowering() {
         ("fn main() -> Int ! alloc\n    d = {x: 1, [2]: 2}\n    0\n", "mapping literal key type mismatch"),
         ("fn main() -> Int ! alloc\n    d = {[true]: 1}\n    0\n", "Dict literal requires Int, String or Symbol keys"),
         ("fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {port: true}\n    0\n", "mapping literal value type mismatch"),
-        ("fn make() -> Dict[String, Int] ! alloc\n    {}\n", "mapping literal requires contextual lowering"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -2759,4 +2756,20 @@ fn selfhost_mapping_literal_validates_entries_before_lowering() {
             "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
         let _ = fs::remove_file(path);
     }
+}
+
+#[test]
+fn selfhost_mapping_literal_return_and_argument_boundary() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("fn make() -> Dict[String, Int] ! alloc\n    {port: 42}\nfn main() -> Int ! alloc\n    d = make()\n    d.len()\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_literal"));
+    let _ = fs::remove_file(path);
+    let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    size({port: 42})\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-argument-boundary")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bind a mapping literal to a local"));
+    let _ = fs::remove_file(path);
 }

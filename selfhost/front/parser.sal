@@ -2629,6 +2629,13 @@ fn parse_program_with_protocols(tp: TProgram, errs: &mut List[String], ndots: In
 fn parse_program_resolve_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
     if list_len(errs) > 0
         tp
+    else
+        lowered = mapping_prepare_program(tp, errs)
+        parse_program_resolve_lowered(lowered, errs, ndots)
+
+fn parse_program_resolve_lowered(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
+    if list_len(errs) > 0
+        tp
     elsif ndots > 0
         prepared = prepare_methods(tp, ndots, errs)
         specialized = monomorphize_all(specialize_lambdas(&prepared, errs), errs)

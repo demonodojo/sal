@@ -46,18 +46,25 @@ fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &
             if result_is_err(&protocols) == 1
                 protocols
             else
-                _m = methods_resolve_graph(order)
-                l = lambda_specialize_graph(order)
-                if result_is_err(&l) == 1
-                    l
+                maps = mapping_prepare_graph(order)
+                if result_is_err(&maps) == 1
+                    maps
                 else
-                    mono = monomorphize_graph(order)
-                    if result_is_err(&mono) == 1
-                        mono
-                    else
-                        _m2 = methods_resolve_graph(order)
-                        for_resolve_graph(order)
-                        mono
+                    resolve_lowered_graph(order)
+
+fn resolve_lowered_graph(order: &mut Graph) -> Result[Int, String] ! io, alloc
+    _m = methods_resolve_graph(order)
+    l = lambda_specialize_graph(order)
+    if result_is_err(&l) == 1
+        l
+    else
+        mono = monomorphize_graph(order)
+        if result_is_err(&mono) == 1
+            mono
+        else
+            _m2 = methods_resolve_graph(order)
+            for_resolve_graph(order)
+            mono
 
 fn emit_ir_from_prog(tp: &mut TProgram) -> String ! alloc
     _f = ce_prepare_one(tp)
