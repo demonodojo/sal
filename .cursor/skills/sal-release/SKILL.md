@@ -16,10 +16,12 @@ No hagas `cargo publish`: este paquete no sale a crates.io.
 
 - **Tests:** [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) en `pull_request` y `push` a `main`: jobs por área en paralelo (`scripts/test-area.sh`, con `--locked`; `selfhost_ir` repartido en `selfhost-*` y `rest` para los tests que ningún área nombra) y un job `gate` que solo exige que todas pasen. El release llama a este mismo workflow (`workflow_call`) como puerta del tag. No clona repos hermanos.
 - **Release:** [`.github/workflows/release.yml`](../../../.github/workflows/release.yml):
-  - Push de tag `vX.Y.Z` → job `verify` (tag = `Cargo.toml`), job `test` (llama a `ci.yml`: las áreas en paralelo y `gate`) y, si pasa, job `release`: `cargo build --locked --release --bin sal --bin standard`, `gh release create` con `sal-X.Y.Z-linux-x86_64` y `standard-X.Y.Z-linux-x86_64`.
-  - `workflow_dispatch` (Actions → Release, input `version` = `X.Y.Z`) → bump de `Cargo.toml`/`Cargo.lock`, commit `Release sal X.Y.Z`, tag anotado, push a `main` y del tag; el push del tag dispara el job de release anterior. Si `main` tiene branch protection que bloquea a `github-actions[bot]`, hay que permitir ese actor o usar un PAT en el checkout del job `prepare`.
+  - Push a `main` que cambia la versión de `Cargo.toml` → `prepare` verifica la versión y el lock del SHA del push; si la versión no cambia o su tag ya existe, no publica.
+  - Push de tag `vX.Y.Z` → comprueba la versión y el lock del commit etiquetado.
+  - `workflow_dispatch` (Actions → Release, input `version` = `X.Y.Z`) → reutiliza el tag existente o prepara el bump en main solo si es necesario.
+  - Los tres caminos ejecutan `test` (CI completo del SHA exacto), `tag` (crea la etiqueta si no existe, solo después de pasar CI), `native` (paquetes nativos verificados) y `release` (binarios Linux, adjuntos nativos y catálogo de soso). Las etiquetas existentes no se mueven.
 
-Si el usuario pide publicar vía CI, preferir el `workflow_dispatch` (o el tag tras un bump local) en lugar de `gh release create` a mano.
+Para publicar desde un PR, incrementa conjuntamente `Cargo.toml` y `Cargo.lock` y fusiona tras pasar el CI. Usa `workflow_dispatch` para recuperar una publicación incompleta. No hace falta crear el tag manualmente tras el merge. Los permisos de escritura de GitHub Actions y las reglas de protección deben permitir las operaciones del workflow.
 
 ## Versión canónica
 
