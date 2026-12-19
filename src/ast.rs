@@ -108,6 +108,8 @@ pub struct FnDef {
     pub method_kind: MethodKind,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_bounds: Vec<GenericBound>,
     pub params: Vec<Param>,
     pub ret: Type,
     pub effects: Vec<Effect>,
@@ -144,6 +146,7 @@ impl FnDef {
             self_ref: self.self_ref,
             method_kind: self.method_kind,
             type_params: self.type_params.clone(),
+            generic_bounds: self.generic_bounds.clone(),
             params: self.params.clone(),
             ret: self.ret.clone(),
             effects: self.effects.clone(),
@@ -536,6 +539,8 @@ pub struct StructDef {
     pub name: String,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_bounds: Vec<GenericBound>,
     /// Lifetime parameters (`struct V['a]`), kept apart from the type parameters: a lifetime is
     /// not a type argument (SPEC «Memoria»).
     #[serde(default)]

@@ -22,6 +22,23 @@ pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
 }
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
+    let program = parse_with_generic_bounds(source)?;
+    for item in &program.items {
+        let bounds = match item {
+            Item::Fn(f) => &f.generic_bounds,
+            Item::Struct(s) => &s.generic_bounds,
+            _ => continue,
+        };
+        if let Some(bound) = bounds.first() {
+            return Err(Diagnostic::new(ErrorCode::EParse,
+                "generic protocol constraints are not yet enabled", bound.span));
+        }
+    }
+    Ok(program)
+}
+
+/// Syntax-only entry point for tooling; ordinary compilation still rejects bounds.
+pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
         tokens,
@@ -647,8 +664,9 @@ impl Parser {
                 sp,
             ));
         }
+        let (declared_params, generic_bounds) = self.parse_type_parameter_declaration()?;
         let (lifetimes, type_params): (Vec<String>, Vec<String>) =
-            self.parse_type_params()?.into_iter().partition(|p| p.starts_with('\''));
+            declared_params.into_iter().partition(|p| p.starts_with('\''));
         let protocols = self.parse_impl_clause()?;
         // Generic structs can claim parameterized instance protocols.
         // Semantic validation checks the supported contract and method signatures.
@@ -682,6 +700,7 @@ impl Parser {
             name,
             lifetimes,
             type_params,
+            generic_bounds,
             protocols,
             fields,
             layout_c: false,
@@ -756,9 +775,13 @@ impl Parser {
     /// followed by `take` or `borrow`; it sets the mode of the implicit `self`.
     /// With `init`, the name is `new`, there is no `->` and the result is `init`.
     fn parse_fn_after_kw_as(&mut self, method: bool, init: Option<&str>) -> Result<FnDef, Diagnostic> {
-        let (name, type_params) = match init {
-            Some(_) => ("new".to_string(), Vec::new()),
-            None => (self.parse_ident()?, self.parse_type_params()?),
+        let (name, type_params, generic_bounds) = match init {
+            Some(_) => ("new".to_string(), Vec::new(), Vec::new()),
+            None => {
+                let name = self.parse_ident()?;
+                let (params, bounds) = self.parse_type_parameter_declaration()?;
+                (name, params, bounds)
+            }
         };
         self.expect(TokenKind::LParen, "expected (")?;
         self.skip_soft_layout();
@@ -847,6 +870,7 @@ impl Parser {
             self_ref,
             method_kind: MethodKind::Method,
             type_params,
+            generic_bounds,
             params,
             ret,
             effects,
@@ -914,6 +938,7 @@ impl Parser {
             self_ref: 0,
             method_kind: MethodKind::Method,
             type_params: Vec::new(),
+            generic_bounds: Vec::new(),
             params,
             ret,
             effects,
@@ -2874,5 +2899,24 @@ mod generic_bound_parser_tests {
         assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_err());
         assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_err());
         assert!(parse("fn f[T](x: T) -> Int\n    42\n").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod generic_bound_declaration_tests {
+    use super::*;
+    #[test]
+    fn tooling_preserves_bounds_on_declarations() {
+        let p = parse_with_generic_bounds("struct Store[K: Ord, V]\n    key: K\n    value: V\nfn f[T: Ord + Clone](x: T) -> Int\n    42\n").unwrap();
+        let Item::Struct(s) = &p.items[0] else { panic!("struct") };
+        assert_eq!(s.generic_bounds[0].parameter, "K");
+        let Item::Fn(f) = &p.items[1] else { panic!("function") };
+        assert_eq!(f.signature().generic_bounds, f.generic_bounds);
+        assert_eq!(f.generic_bounds[0].protocols.len(), 2);
+        let formatted = crate::fmt::format_program(&p);
+        assert!(formatted.contains("Store[K: Ord, V]"));
+        assert!(formatted.contains("f[T: Ord + Clone]"));
+        assert!(parse_with_generic_bounds(&formatted).is_ok());
+        assert!(parse(&formatted).is_err());
     }
 }

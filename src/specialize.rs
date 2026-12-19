@@ -387,6 +387,7 @@ fn specialize_lambdas_inner(
         let lifted = FnDef {
             name: lambda_name.clone(), receiver: None, self_mode: ParamMode::Inferred,
             self_ref: 0, method_kind: MethodKind::Method, type_params: Vec::new(),
+            generic_bounds: Vec::new(),
             params: cap_params.iter().cloned().chain(params.iter().zip(lambda_params).map(|(name, ty)| Param {
                 name: name.clone(), ty: ty.clone(), mode: ParamMode::Inferred, span: lambda_span,
             })).collect(),

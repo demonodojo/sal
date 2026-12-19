@@ -24,7 +24,11 @@ fn format_marked(p: &Program, item_starts: Option<&[u32]>) -> String {
     // The mode analysis runs the semantic passes, which only see a program after
     // `inline for` is unrolled and `parallel` and `for` rewritten; such a program is written as
     // parsed.
-    if crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
+    if p.items.iter().any(|item| match item {
+        Item::Fn(f) => !f.generic_bounds.is_empty(),
+        Item::Struct(s) => !s.generic_bounds.is_empty(),
+        _ => false,
+    }) || crate::inline_for::has_inline_for(p) || crate::threads::has_parallel(p) || crate::for_loops::has_for(p) {
         return format_program_raw(p, item_starts);
     }
     let annotated = infer_param_modes(p);
@@ -271,6 +275,14 @@ fn deprecated_line(msg: &Option<String>) -> String {
     }
 }
 
+fn format_generic_parameter(name: &str, bounds: &[GenericBound]) -> String {
+    match bounds.iter().find(|b| b.parameter == name) {
+        Some(b) => format!("{}: {}", name, b.protocols.iter()
+            .map(|p| format_type_name(&p.name, &p.args)).collect::<Vec<_>>().join(" + ")),
+        None => name.to_string(),
+    }
+}
+
 fn format_struct(s: &StructDef) -> String {
     let mut out = deprecated_line(&s.deprecated);
     if s.layout_c {
@@ -278,7 +290,8 @@ fn format_struct(s: &StructDef) -> String {
     }
     out.push_str(&format!("struct {}", s.name));
     // The lifetimes (`struct V['a]`) are kept apart from the type parameters; they go first.
-    let params: Vec<&str> = s.lifetimes.iter().chain(&s.type_params).map(String::as_str).collect();
+    let params: Vec<String> = s.lifetimes.iter().chain(&s.type_params)
+        .map(|p| format_generic_parameter(p, &s.generic_bounds)).collect();
     if !params.is_empty() {
         out.push('[');
         out.push_str(&params.join(", "));
@@ -432,7 +445,7 @@ fn format_fn(f: &FnDef) -> String {
     }
     if !f.type_params.is_empty() {
         s.push('[');
-        s.push_str(&f.type_params.join(", "));
+        s.push_str(&f.type_params.iter().map(|p| format_generic_parameter(p, &f.generic_bounds)).collect::<Vec<_>>().join(", "));
         s.push(']');
     }
     s.push('(');
