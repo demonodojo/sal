@@ -174,6 +174,8 @@ Supersedes the HashMap proposal: Dict already uses hashing. Add a standard-libra
 - T5: run the same literal/access/membership/delete/compound/clear/iteration/comprehension fixtures for Dict and TreeMap; assert each implementation's distinct order. Add custom ordered key tests and rejection of missing ordering evidence, loan conflicts, drops and structural invariants. Keep FrozenBoolMap/PairMap as additional small nominal cases.
 - T6: explicit standard-library import first; document O(log n) worst-case search/insertion/deletion for fixed node capacity, O(n) traversal, ordering semantics, ownership and effect contracts. Validate bootstrap, selfhost, Linux and Soso.
 
+T0 initial increment (unvalidated): added overflow-safe Int comparison and a concrete OrderedInt nominal Ord implementation as a conformance example. Primitive impl validation currently recognizes container builtins only, and generic bounds/evidence remain pending; OrderedInt is a temporary testable adapter, not the intended public key restriction. String comparison must be allocation-free and length-aware (including embedded NUL), not pointer comparison. Added positive comparison and nominal-method fixtures; no compiler or CI execution.
+
 Prioritize the independent map before completing general iteration/comprehensions. The node layout and degree are provisional engineering choices; do not add special syntax or unsafe raw storage to bypass generic language limitations. Keep commits in PR #33 with [skip ci] until the requested validation gate.
 
 ## Implementation constraints

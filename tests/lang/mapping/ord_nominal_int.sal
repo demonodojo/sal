@@ -1,0 +1,13 @@
+# exit: 42
+import "std/collections/ordering.sal"
+
+fn main() -> Int
+    a = OrderedInt(10)
+    b = OrderedInt(20)
+    if a.compare(&b) != -1
+        return 1
+    if b.compare(&a) != 1
+        return 2
+    if a.compare(&a) != 0
+        return 3
+    42

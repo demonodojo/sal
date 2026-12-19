@@ -1,0 +1,11 @@
+# exit: 42
+import "std/collections/ordering.sal"
+
+fn main() -> Int
+    if compare_int(-9223372036854775807, 9223372036854775807) != -1
+        return 1
+    if compare_int(9223372036854775807, -9223372036854775807) != 1
+        return 2
+    if compare_int(0, 0) != 0
+        return 3
+    42

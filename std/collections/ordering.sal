@@ -6,3 +6,20 @@
 # Comparison must not allocate, mutate either operand or require effects.
 protocol Ord
     method compare(&self, other: &Self) -> Int
+
+# Initial concrete comparison helper. Avoid subtraction: it can overflow
+# when the operands span the signed Int range.
+fn compare_int(a: Int, b: Int) -> Int
+    if a < b
+        return -1
+    if a > b
+        return 1
+    0
+
+# Nominal conformance example while primitive impl and generic bounds
+# are being implemented. This is not a requirement to wrap TreeMap keys.
+struct OrderedInt impl Ord
+    value: Int
+
+method OrderedInt.compare(&self, other: &OrderedInt) -> Int
+    compare_int(self.value, other.value)
