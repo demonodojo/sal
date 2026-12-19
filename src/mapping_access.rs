@@ -175,6 +175,19 @@ pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
         let Item::Fn(f) = item else { continue };
         if let Some(types) = per_fn.get(&f.name) {
             lower_block(&mut f.body, types, env)?;
+            // Cross-arena moves need export into the actual destination
+            // inner map, not the outer map. Do not silently skip that step.
+            if f.arena || f.params.iter().any(|p| p.mode == ParamMode::Keep) {
+                let mut body = f.body.clone();
+                let mut owned_store = false;
+                crate::specialize::walk_block(&mut body, &mut |e| {
+                    owned_store |= matches!(e, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_put_owned"));
+                }, &mut |_| {});
+                if owned_store {
+                    return Err(error("nested owned assignment in @arena/keep functions is not yet supported", f.span));
+                }
+            }
         }
     }
     if has_indexes(program) {
@@ -334,17 +347,54 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
     Ok(())
 }
 
+/// Only representations with established builtin drop glue. In particular,
+/// do not admit references, tensors or nominal values through this adapter.
+pub(crate) fn owned_nested_value(ty: &Type) -> bool {
+    let Type::Named { name, args, .. } = ty else { return false };
+    match name.as_str() {
+        "String" | "Bytes" => args.is_empty(),
+        "List" => args.len() == 1 && (scalar(&args[0]) || owned_nested_value(&args[0])),
+        "Dict" => args.len() == 2
+            && matches!(&args[0], Type::Named { name, args, .. } if args.is_empty() && matches!(name.as_str(), "String" | "Int" | "Symbol"))
+            && (scalar(&args[1]) || owned_nested_value(&args[1])),
+        _ => false,
+    }
+}
+
 fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
     let span = Span::merge(target.span(), value.span());
     let (mut base, mut key) = operands(target);
     if let Some(mut path) = nested_operands(&base, types, env, true)? {
-        if !selection.builtin() || !scalar(&selection.value) || !nested_key(&key, types) || !nested_key(&value, types) {
-            return Err(error("nested assignment currently requires inert keys and a scalar inert value", span));
+        if !selection.builtin() || !nested_key(&key, types) {
+            return Err(error("nested assignment requires builtin Dict and inert path keys", span));
         }
-        // The entire runtime traversal and store occur under one root loan.
-        // No intermediate handle can escape or be freed by SAL code.
+        let name = if scalar(&selection.value) {
+            if !nested_key(&value, types) {
+                return Err(error("nested scalar assignment requires an inert value", span));
+            }
+            "$dict_nested_put"
+        } else {
+            // Keep the first owned-value path deliberately narrow: a move
+            // from a named owned local into a map owned by this scope.
+            // No temporary, borrowed handle, field move or implicit clone.
+            if !owned_nested_value(&selection.value)
+                || !matches!(&value, Expr::Ident { .. })
+                || matches!(ty_at(&value, types), None | Some(Type::Ref { .. })) {
+                return Err(error("bind the replacement to an owned local of a supported builtin type first", value.span()));
+            }
+            let Expr::Unary { op: UnOp::RefMut, expr, .. } = &path[0] else {
+                return Err(error("nested owned assignment requires a root loan", span));
+            };
+            if !matches!(expr.as_ref(), Expr::Ident { .. })
+                || matches!(ty_at(expr, types), None | Some(Type::Ref { .. })) {
+                return Err(error("nested owned assignment requires a named owned root", expr.span()));
+            }
+            "$dict_nested_put_owned"
+        };
+        // The entire traversal and store occur under one root loan.
+        // Ordinary dict_put releases the old leaf and takes the new value.
         path.extend([key, value]);
-        return Ok(Stmt::Expr(call("$dict_nested_put".into(), vec![], path, span)));
+        return Ok(Stmt::Expr(call(name.into(), vec![], path, span)));
     }
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
