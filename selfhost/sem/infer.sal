@@ -3147,7 +3147,7 @@ fn infer_tail_type(c: &mut IC, b: &TBlock) -> String ! alloc
     match b.tail
         XNone => "Unit"
         XWhile(cond, body) => infer_while_tail(c, &b.tail)
-        _ => infer_expr(c, &b.tail)
+        _ => mapping_dot_tail_checked(c, b, &"")
 
 fn infer_while_tail(c: &mut IC, e: &Expr) -> String ! alloc
     infer_expr(c, e)
@@ -3567,10 +3567,10 @@ fn infer_match_pat_ok(c: &mut IC, p: &TPat, sty: &String) -> Int ! alloc
 fn infer_tail_expr(c: &mut IC, b: &TBlock) -> Int ! alloc
     match b.tail
         XNone => 0
-        _ => infer_tail_value(c, &b.tail)
+        _ => infer_tail_value(c, b)
 
-fn infer_tail_value(c: &mut IC, e: &Expr) -> Int ! alloc
-    _t = infer_expr(c, e)
+fn infer_tail_value(c: &mut IC, b: &TBlock) -> Int ! alloc
+    _t = mapping_dot_tail_checked(c, b, &"")
     0
 
 fn infer_pattern_binds(c: &mut IC, p: &TPat) -> Int ! alloc
@@ -3658,30 +3658,38 @@ fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) ->
     mapping_index_assign_args(c, &operands, &st.expr, mapping_dot_stmt_offset(st.id))
     1
 
-# Only direct binding/return values have a source identity available here.
-# All other fields retain normal inference; no global name-based resolution.
+# Source statement and tail identities share the parser counter.
+# Other fields retain normal inference; no global name-based resolution.
 fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String ! alloc
     if mapping_dot_read_place(st) == 0
         return infer_mapping_expected(c, &st.expr, expected)
-    match st.expr
-        XField(base, fld) => mapping_dot_read_field(c, st, &base, &fld, expected)
-        _ => infer_mapping_expected(c, &st.expr, expected)
+    mapping_dot_value_checked(c, &st.expr, st.id, expected)
 
-fn mapping_dot_read_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String, expected: &String) -> String ! alloc
+fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
+    if mapping_dot_tail_place(b) == 0
+        return infer_mapping_expected(c, &b.tail, expected)
+    mapping_dot_value_checked(c, &b.tail, 0 - b.id, expected)
+
+fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
+    match e
+        XField(base, fld) => mapping_dot_read_field(c, e, id, &base, &fld, expected)
+        _ => infer_mapping_expected(c, e, expected)
+
+fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String) -> String ! alloc
     name = match base
         XIdent(n) => n.dup()
         _ => ""
     receiver = tenv_type(&c.env, &name)
     if receiver.len() == 0
-        return infer_mapping_expected(c, &st.expr, expected)
+        return infer_mapping_expected(c, e, expected)
     target = ty_deref(&receiver)
     bn = ty_base(&target)
     if tt_struct_find(&c.env.structs, &bn) >= 0
         if tt_field_type(&c.env.structs, &bn, fld).len() > 0
-            return infer_mapping_expected(c, &st.expr, expected)
+            return infer_mapping_expected(c, e, expected)
     pair = mapping_read_pair(c, &target)
     if pair.len() != 2
-        return infer_mapping_expected(c, &st.expr, expected)
+        return infer_mapping_expected(c, e, expected)
     if c.rec != 2
         ic_fail(c, &"E_TYPE: mapping dot read requires contextual lowering")
         return "Unknown"
@@ -3690,7 +3698,7 @@ fn mapping_dot_read_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String, exp
         ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
         return "Unknown"
     operands = mapping_dot_operands(base, fld)
-    mapping_index_checked(c, &operands, mapping_dot_stmt_offset(st.id))
+    mapping_index_checked(c, &operands, mapping_dot_stmt_offset(id))
 
 # ---- statements ----
 # Returns 1 when the statement diverges.
@@ -3842,7 +3850,7 @@ fn infer_fn_body(c: &mut IC, f: &TFn) -> Int ! alloc
     else
         match f.body.tail
             XNone => infer_no_tail(c, div, &f.ret)
-            _ => infer_with_tail(c, &f.body.tail, div, &f.ret)
+            _ => infer_with_tail(c, &f.body, div, &f.ret)
 
 fn infer_no_tail(c: &mut IC, div: Int, ret: &String) -> Int ! alloc
     if div == 0
@@ -3850,20 +3858,20 @@ fn infer_no_tail(c: &mut IC, div: Int, ret: &String) -> Int ! alloc
     else
         0
 
-fn infer_with_tail(c: &mut IC, tail: &Expr, div: Int, ret: &String) -> Int ! alloc
+fn infer_with_tail(c: &mut IC, b: &TBlock, div: Int, ret: &String) -> Int ! alloc
     if div == 1
         ic_fail(c, &"unreachable code after return")
     else
-        match tail
-            XWhile(cond, body) => infer_while_value(c, tail, ret)
-            _ => infer_tail_matches(c, tail, ret)
+        match b.tail
+            XWhile(cond, body) => infer_while_value(c, &b.tail, ret)
+            _ => infer_tail_matches(c, b, ret)
 
 fn infer_while_value(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
     infer_expr(c, tail)
     infer_missing_value(c, ret)
 
-fn infer_tail_matches(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
-    ty = infer_mapping_expected(c, tail, ret)
+fn infer_tail_matches(c: &mut IC, b: &TBlock, ret: &String) -> Int ! alloc
+    ty = mapping_dot_tail_checked(c, b, ret)
     if ty_compat_or_any_owned(c, &ty, ret) == 0
         ic_fail(c, &("expected " + ty_msg(ret) + ", found " + ty_msg(&ty)))
     else

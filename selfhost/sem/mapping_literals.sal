@@ -66,6 +66,16 @@ fn mapping_dot_read_place(st: &TStmt) -> Int
         XField(base, fld) => mapping_direct_local(&base)
         _ => 0
 
+# Only source tails with a dedicated negative parser identity qualify.
+# The same parser counter supplies statement IDs, so their records cannot
+# collide, even in nested scopes. Positive move IDs are never consulted.
+fn mapping_dot_tail_place(b: &TBlock) -> Int
+    if b.id >= 0
+        return 0
+    match b.tail
+        XField(base, fld) => mapping_direct_local(&base)
+        _ => 0
+
 fn mapping_index_place(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => name.eq("$mapping_index")
@@ -182,7 +192,10 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
             target = mapping_visit(&st.target, fname, records, counter, errs)
             out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
         i = i + 1
-    tail = mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
+    tail = if mapping_dot_tail_place(b) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(0 - b.id), 0 - 1)).len() > 0
+        mapping_lower_dot_value(&b.tail, 0 - b.id, fname, records, counter, errs)
+    else
+        mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
     TBlock(out, tail, b.id)
 
 fn mapping_visit_args(xs: &List[Expr], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
@@ -297,10 +310,13 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
     XUnary("deref", call)
 
 fn mapping_lower_dot_read(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
-    match st.expr
+    mapping_lower_dot_value(&st.expr, st.id, fname, records, counter, errs)
+
+fn mapping_lower_dot_value(e: &Expr, id: Int, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match e
         XField(base, fld) =>
             operands = mapping_dot_operands(&base, &fld)
-            mapping_lower_read(&operands, fname, mapping_dot_stmt_offset(st.id), records, counter, errs)
+            mapping_lower_read(&operands, fname, mapping_dot_stmt_offset(id), records, counter, errs)
         _ =>
             errs.push("E_TYPE: invalid resolved mapping dot read")
             XNone

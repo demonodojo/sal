@@ -122,8 +122,9 @@ struct TElsif
 struct TBlock
     stmts: List[TStmt]
     tail: Expr
-    # Names the block across the passes after the move desugaring (`tree_ids`), 0 before it:
-    # the borrow checker publishes the moves of its tail under it.
+    # Positive after move desugaring (tree_ids): the borrow checker
+    # publishes tail moves under it. Before that, 0 or a negative parser
+    # identity for contextual mapping tail selection; tree_ids replaces both.
     id: Int
 
 # `kind` 0 expression, 1 binding or assignment (`is_let` tells them apart), 2 `return`, 3 field assignment.

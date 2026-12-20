@@ -690,6 +690,9 @@ fn sp_called_fns(fns: &List[TFn], i: Int, out: &mut List[String]) -> Int ! alloc
         sp_called_fns(fns, i + 1, out)
 
 fn sp_called_block(b: &TBlock, out: &mut List[String]) -> Int ! alloc
+    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) == 1
+        if sp_has(out, &"$mapping_dot_candidate") == 0
+            out.push("$mapping_dot_candidate")
     sp_called_stmts(&b.stmts, 0, out)
     sp_called_expr(&b.tail, out)
 
