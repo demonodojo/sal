@@ -993,7 +993,7 @@ fn parse_mapping_entry(pr: &mut Parser, args: &mut List[Expr]) -> Int ! alloc
         elsif tok_kind(pr, p_peek(pr)) == TK_COMMA() || tok_kind(pr, p_peek(pr)) == TK_RBRACE()
             args.push(XIdent(name))
         else
-            _e = p_set_err(pr, "parse error: expected : or a shorthand mapping entry")
+            let _parse_err1 = p_set_err(pr, "parse error: expected : or a shorthand mapping entry")
     elsif k == TK_STRING() || k == TK_SYMBOL || k == TK_LBRACK()
         if k == TK_LBRACK()
             p_advance(pr)
@@ -1001,7 +1001,7 @@ fn parse_mapping_entry(pr: &mut Parser, args: &mut List[Expr]) -> Int ! alloc
             key = parse_expr(pr)
             p_skip_group_nls(pr)
             if p_accept(pr, TK_RBRACK()) == 0
-                _e = p_set_err(pr, "parse error: expected ] after computed mapping key")
+                let _parse_err2 = p_set_err(pr, "parse error: expected ] after computed mapping key")
             p_leave_group(pr)
             args.push(key)
         else
@@ -1010,9 +1010,9 @@ fn parse_mapping_entry(pr: &mut Parser, args: &mut List[Expr]) -> Int ! alloc
         if p_accept(pr, TK_COLON()) == 1
             args.push(parse_expr(pr))
         else
-            _e = p_set_err(pr, "parse error: expected : after mapping key")
+            let _parse_err3 = p_set_err(pr, "parse error: expected : after mapping key")
     else
-        _e = p_set_err(pr, "parse error: expected identifier, String, Symbol or [expression] mapping key")
+        let _parse_err4 = p_set_err(pr, "parse error: expected identifier, String, Symbol or [expression] mapping key")
     0
 
 fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
@@ -1028,7 +1028,7 @@ fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
         more = p_accept(pr, TK_COMMA())
         p_skip_group_nls(pr)
     if p_has_err(pr) == 0 && p_accept(pr, TK_RBRACE()) == 0
-        _e = p_set_err(pr, "parse error: expected } after mapping entries")
+        let _parse_err5 = p_set_err(pr, "parse error: expected } after mapping entries")
     p_leave_group(pr)
     XCall("$mapping_literal", args, "", xp)
 
