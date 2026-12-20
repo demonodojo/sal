@@ -7113,7 +7113,7 @@ fn lower_match_switch(
                 };
                 let mut body = Vec::new();
                 let mut arm_env = env.clone();
-                note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
+                let ref_cells = note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
                 bind_variant_pattern_args(&scrut, args, &mut body, &mut arm_env, counter);
                 let value = lower_expr(
                     &arm.body,
@@ -7127,6 +7127,12 @@ fn lower_match_switch(
                     host_literals,
                     strings,
                 );
+                REF_CELLS.with(|cells| {
+                    let mut cells = cells.borrow_mut();
+                    for name in ref_cells {
+                        cells.remove(&name);
+                    }
+                });
                 switch_arms.push(SwitchArm { tag, body, value });
             }
             _ => {}
@@ -7146,12 +7152,12 @@ fn lower_match_switch(
 
 /// `Some(p)` over a struct payload: `p.field` needs to know `p` is that struct. A
 /// generic field (`Option[T]`) takes its type from the scrutinee's type arguments.
-fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) {
+fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) -> Vec<String> {
     let Pattern::Variant { name, args, .. } = pat else {
-        return;
+        return Vec::new();
     };
     let Some((edef, vdef)) = find_variant_in_enums(name, &strings.enums) else {
-        return;
+        return Vec::new();
     };
     let scrut_args: &[Type] = match scrut_ty {
         Some(Type::Named { args, .. }) => args,
@@ -7188,12 +7194,16 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
     for (bind, sn) in named {
         strings.struct_types.insert(bind, sn);
     }
+    let mut added_cell_refs = Vec::new();
     REF_CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
         for bind in cell_refs {
-            cells.insert(bind);
+            if cells.insert(bind.clone()) {
+                added_cell_refs.push(bind);
+            }
         }
     });
+    added_cell_refs
 }
 
 /// Bind names from a variant's payload fields (`EnumField` per index). Nested
