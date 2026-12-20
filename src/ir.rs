@@ -1297,7 +1297,8 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
         Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_option_get_mut") => {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
-                if crate::scalarize::is_cell_type(inner, &strings.structs))
+                if crate::scalarize::is_cell_type(inner, &strings.structs)
+                    || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name)))
         }
         Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
@@ -4335,6 +4336,8 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "vec_set"
             | "vec_len"
             | "vec_free"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "list_free"
             | "dict_free"
             | "enum_free"
@@ -5251,6 +5254,22 @@ fn lower_expr_inner(
                 instructions.push(IrInst::Call {
                     dest: Some(dest.clone()),
                     func: "sal_list_slot".into(),
+                    args: arg_names,
+                });
+                return dest;
+            }
+            // Mutable Option payloads use a slot for cell/enum values, but the object handle
+            // itself for non-transparent structs (matching the language's reference ABI).
+            if fname == "list_option_get_mut" && arg_names.len() == 2 {
+                let slot_ref = matches!(
+                    strings.types.get(&(span.start, span.end)),
+                    Some(Type::Ref { mutable: true, inner, .. })
+                        if crate::scalarize::is_cell_type(inner, &strings.structs)
+                            || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name))
+                );
+                instructions.push(IrInst::Call {
+                    dest: Some(dest.clone()),
+                    func: if slot_ref { "sal_list_option_get_mut" } else { "sal_list_option_get_ref" }.into(),
                     args: arg_names,
                 });
                 return dest;
