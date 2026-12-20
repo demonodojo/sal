@@ -472,3 +472,7 @@ The exact #307 HEAD (`903e3d6`) narrowed the remaining failures to these causes:
 - Alias-qualified enum constructor lookup now includes opaque imported enum signatures, while unqualified payload patterns remain rejected.
 
 The full next CI gate must validate the exact new HEAD. In particular inspect `area-lang`, `area-toolchain`, `area-selfhost-inst-*`, `area-selfhost-parity`, and `area-memory`; do not infer success from one area. Continue with `[skip ci]` commits while isolating failures, then open a fresh full gate. PR #36 must remain open and unmerged.
+
+## CI #308 compile blocker
+
+The full #308 matrix stopped at a Rust lifetime error in `protocol_name_matches`: a local closure returned a borrowed `&str` without a sufficiently general lifetime. The helper now strips the canonical Mapping prefix directly from each input, with no returning closure. All #308 job failures shared this compile blocker; they do not provide a valid functional test result. The next full run must be used to evaluate the functional fixes recorded above.
