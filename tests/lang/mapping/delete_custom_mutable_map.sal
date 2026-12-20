@@ -74,7 +74,7 @@ fn pair_map_new() -> PairMap ! alloc
     present.push(false)
     PairMap(values, present)
 
-fn main() -> Int
+fn main() -> Int ! alloc
     m = pair_map_new()
     m.put(true, 42)
     if true not in m
