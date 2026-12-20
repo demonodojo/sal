@@ -445,3 +445,16 @@ The first full gate exposed additional issues before the run was superseded by f
 - The unqualified enum lookup now excludes module-qualified enum definitions; the generic-bound regression test's embedded source was corrected and uses a borrowed comparison argument.
 
 The next full gate must validate these corrections and the generic-bound forwarding regression. No merge.
+
+## CI #306 root-cause fixes and next full gate
+
+The exact #306 HEAD (`d791bb3`) exposed the following independent failures:
+
+- Selfhost's typed-function rebuilders in `sem/consteval.sal` and `sem/mapping_literals.sal` still used the pre-bounds `TFn` constructor shape. Both now preserve `generic_bounds`; this was the common cause behind the stage-2, parity, and sanitizer selfhost failures.
+- TreeMap imported a nonexistent `std/option.sal`; `Option` is supplied by the prelude, so the invalid import was removed.
+- Custom Bool-map tests used `return` inside value-producing `if` tails, turning the tail type into `Unit`. They now leave the Bool/map values as branch expressions. Frozen-map builders also use the actual `false_present`/`true_present` fields.
+- Dict supported-key tests now borrow local key variables rather than references to temporary literals.
+- Alias-only transitive enum types are registered as opaque signature types, not unqualified variants. Pattern inference now diagnoses an unqualified payload variant from such a type; module-local and flat-import enum constructors remain visible. Foreign protocol claims are also attached to opaque enums.
+- The unforwarded-bound fixture now uses the same borrowed `Comparable` method shape as the passing Rust inference regression, so it tests the call-bound check rather than a separate by-value method issue.
+
+Development changes are incremental and use `[skip ci]`. The next commit opens a fresh full CI gate. Validate the exact resulting SHA across language conformance, selfhost stage 2, selfhost IR parity, memory/ASAN, and all other required jobs. Fix any remaining root cause before opening another full gate. Keep PR #36 open; do not merge.
