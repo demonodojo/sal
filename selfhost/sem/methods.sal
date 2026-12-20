@@ -84,7 +84,6 @@ fn methods_bind_struct_params_go(fns: &mut List[TFn], structs: &List[TStruct], i
                             args = methods_join_type_names(&st.tparams, 0, "")
                             prefix = ty.slice(0, ty.len() - inner.len())
                             selfp.ty = prefix + f.recv + "[" + args + "]"
-                            f.params.set(0, selfp)
         fns.set(i, f)
         methods_bind_struct_params_go(fns, structs, i + 1)
 
