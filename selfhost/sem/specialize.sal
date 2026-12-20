@@ -918,7 +918,7 @@ fn monomorphize_structs(tp: TProgram, cx: &mut MonoCtx, errs: &mut List[String])
         renames = List.new[String]()
         sp_ctor_renames(&mut sm, &recs, 0, &mut renames)
         tp2 = sp_rename_program(tp.clone(), &renames)
-        tp3 = sm.rw_program(&tp2)
+        tp3 = sp_mono_struct_program(tp2, &mut sm, &u.fns)
         tp4 = sp_place_structs(&tp3, &sm.news, &sm.news_from)
         sp_append_strs(&mut cx.made, &sm.made, 0, sm.made.len())
         # `sm.taken` began as a copy of `cx.taken` and only grew: the new names go on the end (a
@@ -926,6 +926,70 @@ fn monomorphize_structs(tp: TProgram, cx: &mut MonoCtx, errs: &mut List[String])
         had = cx.taken.len()
         sp_append_strs(&mut cx.taken, &sm.taken, had, sm.taken.len())
         sp_finish_structs(tp4.clone(), cx.remove)
+
+# Concrete receiver methods are vtable slots even when the program never calls them directly.
+# Add their copies before rewriting bodies so nested generic struct types are discovered as well.
+fn sp_mono_struct_program(tp: TProgram, sm: &mut StructMono, methods: &List[TFn]) -> TProgram ! alloc
+    sorted = sp_sorted_fns(methods)
+    cur = tp
+    done = 0
+    first = 1
+    while first == 1 || done < sm.news.len()
+        end = sm.news.len()
+        cur = sp_append_struct_method_copies(cur, sm, methods, &sorted, done, end)
+        done = end
+        cur = sm.rw_program(&cur)
+        first = 0
+    cur
+
+fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[TFn], sorted: &List[TFn], start: Int, end: Int) -> TProgram ! alloc
+    fns = tp.fns.clone()
+    i = start
+    while i < end
+        receiver = sm.news_from.get(i)
+        instance = sm.news.get(i).name
+        gi = sm_struct_index(&sm.gens, &receiver, 0)
+        if gi >= 0
+            g = sm.gens.get(gi)
+            params = tg_type_params(&g.tparams)
+            vals = sp_split_tabs(&sm.news_args.get(i))
+            prefix = receiver + "__"
+            j = 0
+            while j < sorted.len()
+                f = sorted.get(j)
+                tps = tg_type_params(&f.tparams)
+                if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
+                    method = f.name.slice(prefix.len(), f.name.len())
+                    name = instance + "__" + method
+                    if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, methods.len()) < 0
+                        fns.push(sp_instantiate(&f, &name, &vals))
+                j = j + 1
+        i = i + 1
+    TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+
+# Stable alphabetical method order, matching Rust's sorted FnDef candidates.
+fn sp_sorted_fns(xs: &List[TFn]) -> List[TFn] ! alloc
+    out = List.new[TFn]()
+    i = 0
+    while i < xs.len()
+        f = xs.get(i)
+        pos = sp_fn_name_pos(&out, &f.name, 0, out.len())
+        tail = List.new[TFn]()
+        while out.len() > pos
+            tail.push(out.pop())
+        out.push(f.clone())
+        while tail.len() > 0
+            out.push(tail.pop())
+        i = i + 1
+    out
+
+fn sp_fn_name_pos(xs: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        n
+    elsif name.lt(&xs.get(i).name) == 1
+        i
+    else
+        sp_fn_name_pos(xs, name, i + 1, n)
 
 fn sp_generic_structs(xs: &List[TStruct], out: &mut List[TStruct]) -> Int ! alloc
     if xs.len() == 0
