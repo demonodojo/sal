@@ -60,7 +60,8 @@ pub fn has_protocols(prog: &Program) -> bool {
     prog.items.iter().any(|i| {
         matches!(i, Item::Protocol(_))
             || matches!(i, Item::Impl(_))
-            || matches!(i, Item::Struct(s) if !s.protocols.is_empty())
+            || matches!(i, Item::Fn(f) if !f.generic_bounds.is_empty())
+            || matches!(i, Item::Struct(s) if !s.protocols.is_empty() || !s.generic_bounds.is_empty())
             || matches!(i, Item::Enum(e) if !e.protocols.is_empty())
     })
 }
@@ -108,8 +109,48 @@ pub fn desugar_drop_calls(prog: &mut Program) {
     }
 }
 
+fn check_generic_bound_declarations(
+    bounds: &[GenericBound],
+    type_params: &[String],
+    protocols: &HashMap<String, ProtocolDef>,
+) -> DiagResult<()> {
+    for bound in bounds {
+        if !type_params.contains(&bound.parameter) {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("generic bound refers to undeclared type parameter `{}`", bound.parameter),
+                bound.span,
+            )]);
+        }
+        for claim in &bound.protocols {
+            let Some(protocol) = protocols.get(&claim.name) else {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("unknown protocol `{}`", claim.name),
+                    claim.span,
+                )]);
+            };
+            if protocol.type_params.len() != claim.args.len() {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("protocol `{}` expects {} type argument(s)", claim.name, protocol.type_params.len()),
+                    claim.span,
+                )]);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// After `desugar_method_defs`, verify every `impl P` against existing `method T.m`.
 pub fn check_program_protocols(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => check_generic_bound_declarations(&f.generic_bounds, &f.type_params, &types.protocols)?,
+            Item::Struct(s) => check_generic_bound_declarations(&s.generic_bounds, &s.type_params, &types.protocols)?,
+            _ => {}
+        }
+    }
     check_protocol_bodies(prog, types)?;
     let protocols = &types.protocols;
     if let Some(p) = prog.items.iter().find_map(|i| match i {
