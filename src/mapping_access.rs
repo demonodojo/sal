@@ -236,8 +236,16 @@ fn borrowed(e: Expr, mutable: bool) -> Expr {
         span: Span { end: span.end.saturating_add(1), ..span },
     }
 }
+
+fn borrowed_receiver(e: Expr, receiver_ty: &Type, mutable: bool) -> Expr {
+    if matches!(receiver_ty, Type::Ref { mutable: existing, .. } if !mutable || *existing) {
+        e
+    } else {
+        borrowed(e, mutable)
+    }
+}
 fn custom_operands(
-    base: Expr, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, owned_key: bool, span: Span,
+    base: Expr, receiver_ty: &Type, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, owned_key: bool, span: Span,
 ) -> DiagResult<Vec<Expr>> {
     if !stable(&base) {
         return Err(error("bind the custom mapping receiver to a local before indexing", span));
@@ -246,7 +254,7 @@ fn custom_operands(
         && !matches!(&key, Expr::String { parts, .. } if parts.is_empty()) {
         return Err(error("bind an owned computed custom mapping key to a local before indexing", key.span()));
     }
-    Ok(vec![borrowed(base, mutable), if owned_key || key_was_ref { key } else { borrowed(key, false) }])
+    Ok(vec![borrowed_receiver(base, receiver_ty, mutable), if owned_key || key_was_ref { key } else { borrowed(key, false) }])
 }
 
 /// A nested operation never publishes a pointer to the interior map.
@@ -288,7 +296,8 @@ fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: b
         physical = base;
     }
     keys.reverse();
-    let mut args = vec![borrowed(cursor.clone(), mutable)];
+    let receiver_ty = ty_at(cursor, types).ok_or_else(|| error("cannot resolve nested map receiver type", cursor.span()))?;
+    let mut args = vec![borrowed_receiver(cursor.clone(), receiver_ty, mutable)];
     args.extend(keys);
     Ok(Some(args))
 }
@@ -336,7 +345,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
             if !stable(&base) {
                 return Err(error("bind the mapping receiver to a local before indexing", span));
             }
-            call("dict_index".into(), vec![], vec![borrowed(base, false), key], span)
+            call("dict_index".into(), vec![], vec![borrowed_receiver(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, false), key], span)
         } else {
             // dict_at currently mints a long-lived loan from an owned place.
             // A key expression must not mutate/drop that place before lookup.
@@ -420,9 +429,9 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
         return Err(error("bind the mapping receiver to an owned local or field before assignment", span));
     }
     let (name, generics, mut args) = if selection.builtin() {
-        ("dict_put".into(), vec![], vec![borrowed(base, true), key])
+        ("dict_put".into(), vec![], vec![borrowed_receiver(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, true), key])
     } else {
-        let args = custom_operands(base, key, key_was_ref, &selection, true, true, span)?;
+        let args = custom_operands(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, key, key_was_ref, &selection, true, true, span)?;
         (format!("{}__put", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), args)
     };
     args.push(value);
@@ -590,17 +599,17 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
     }
     let lowered = if selection.builtin() {
         if deletion {
-            call("dict_remove".into(), vec![], vec![borrowed(base, true), key], span)
+            call("dict_remove".into(), vec![], vec![borrowed_receiver(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, true), key], span)
         } else {
             // Key evaluation comes before receiver evaluation. No persistent
             // reference is returned; the operation only borrows for its call.
-            call("dict_contains_key".into(), vec![], vec![key, borrowed(base, false)], span)
+            call("dict_contains_key".into(), vec![], vec![key, borrowed_receiver(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, false)], span)
         }
     } else {
         if !deletion && !inert_key(&key) {
             return Err(error("bind a computed custom membership key to a local first", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, deletion, false, span)?;
+        let args = custom_operands(base, ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?, key, key_was_ref, &selection, deletion, false, span)?;
         call(format!("{}__{operation}", selection.name),
             selection.args.into_iter().map(TypeArg::Type).collect(), args, span)
     };
