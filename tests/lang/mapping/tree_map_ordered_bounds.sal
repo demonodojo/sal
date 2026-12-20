@@ -1,0 +1,27 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+fn key_or_zero(value: Option[&Int]) -> Int
+    match value
+        Some(key) => *key
+        None => 0
+
+fn main() -> Int ! alloc, panic
+    m: TreeMap[Int, Int] = {[7]: 70, [3]: 30, [9]: 90, [5]: 50}
+    first = key_or_zero(m.first_key())
+    last = key_or_zero(m.last_key())
+    low = key_or_zero(m.lower_bound(&4))
+    high = key_or_zero(m.upper_bound(&5))
+    next = key_or_zero(m.next_key(&5))
+    previous = key_or_zero(m.previous_key(&7))
+    no_low = match m.lower_bound(&10)
+        Some(_) => 0
+        None => 1
+    no_high = match m.upper_bound(&9)
+        Some(_) => 0
+        None => 1
+    if first == 3 && last == 9 && low == 5 && high == 7
+        && next == 7 && previous == 5 && no_low == 1 && no_high == 1
+        42
+    else
+        0

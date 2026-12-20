@@ -209,6 +209,82 @@ fn tree_min[K, V](arena: &TreeArena[K, V], root: Int) -> Int
     else
         tree_min(arena, left)
 
+fn tree_max[K, V](arena: &TreeArena[K, V], root: Int) -> Int
+    right = arena.nodes.get(root).right
+    if right < 0
+        root
+    else
+        tree_max(arena, right)
+
+fn tree_lower_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
+    if root < 0
+        -1
+    else
+        entry = arena.nodes.get(root).entry
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(existing)
+                if cmp == 0
+                    root
+                elsif cmp < 0
+                    left = arena.nodes.get(root).left
+                    candidate = tree_lower_bound(arena, left, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    right = arena.nodes.get(root).right
+                    tree_lower_bound(arena, right, key)
+            None => -1
+
+fn tree_upper_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
+    if root < 0
+        -1
+    else
+        entry = arena.nodes.get(root).entry
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(existing)
+                if cmp < 0
+                    left = arena.nodes.get(root).left
+                    candidate = tree_upper_bound(arena, left, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    right = arena.nodes.get(root).right
+                    tree_upper_bound(arena, right, key)
+            None => -1
+
+fn tree_predecessor[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
+    if root < 0
+        -1
+    else
+        entry = arena.nodes.get(root).entry
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(existing)
+                if cmp > 0
+                    right = arena.nodes.get(root).right
+                    candidate = tree_predecessor(arena, right, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    left = arena.nodes.get(root).left
+                    tree_predecessor(arena, left, key)
+            None => -1
+
+fn tree_key_at[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
+    if index < 0
+        None
+    else
+        entry = arena.nodes.get(index).entry
+        tree_entry_key(arena, entry)
+
 fn tree_remove_min[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
     left = arena.nodes.get(root).left
     if left < 0
@@ -256,6 +332,34 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
                 new_right = tree_remove_min(arena, right)
                 arena.nodes.get_mut(root).right = new_right
                 tree_rebalance(arena, root)
+
+method TreeMap.first_key(&self) -> Option[&K]
+    if self.root < 0
+        None
+    else
+        tree_key_at(&self.arena, tree_min(&self.arena, self.root))
+
+method TreeMap.last_key(&self) -> Option[&K]
+    if self.root < 0
+        None
+    else
+        tree_key_at(&self.arena, tree_max(&self.arena, self.root))
+
+# Smallest key >= key.
+method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
+    tree_key_at(&self.arena, tree_lower_bound(&self.arena, self.root, key))
+
+# Smallest key > key.
+method TreeMap.upper_bound(&self, key: &K) -> Option[&K]
+    tree_key_at(&self.arena, tree_upper_bound(&self.arena, self.root, key))
+
+# Borrowed successor/predecessor steps allow ordered traversal without cloning keys.
+# Each step is O(log n); a stack-backed cursor can be added with a general iterator contract.
+method TreeMap.next_key(&self, after: &K) -> Option[&K]
+    tree_key_at(&self.arena, tree_upper_bound(&self.arena, self.root, after))
+
+method TreeMap.previous_key(&self, before: &K) -> Option[&K]
+    tree_key_at(&self.arena, tree_predecessor(&self.arena, self.root, before))
 
 method TreeMap.len(&self) -> Int
     self.size

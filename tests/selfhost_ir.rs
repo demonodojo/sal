@@ -1726,6 +1726,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/mapping/tree_map_literal.sal",
     "tests/lang/mapping/tree_map_membership_delete.sal",
     "tests/lang/mapping/tree_map_mutations.sal",
+    "tests/lang/mapping/tree_map_ordered_bounds.sal",
     "tests/lang/mapping/tree_map_protocols.sal",
     "tests/lang/mapping/tree_map_stress.sal",
     // Type arguments of `map[U]`/`reduce[U]` bound through a lambda (`x * 10` with `x: &Int`
