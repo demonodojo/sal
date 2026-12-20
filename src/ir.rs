@@ -4874,7 +4874,10 @@ fn lower_expr_inner(
             }
             let fname = match func.as_ref() {
                 Expr::Ident { name, .. } => name.clone(),
-                _ => "unknown".into(),
+                other => {
+                    eprintln!("unresolved non-identifier call callee at {}..{}: {:?}", span.start, span.end, other);
+                    "unknown".into()
+                }
             };
             // SPEC «Hilos»: `thread_spawn(f(a…))` does not run the call here. The arguments are
             // evaluated as for `f(a…)` and go with `f` to `sal_thread_spawn`, which runs `f` on a
