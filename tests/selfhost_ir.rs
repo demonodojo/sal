@@ -312,6 +312,24 @@ fn compile_selfhost_to(out: &Path, instrument: bool) {
         skip_link: false,
     };
     let art = compile_file(&root().join("selfhost/main.sal"), &opts).expect("compile selfhost");
+    if instrument {
+        let mut current = String::new();
+        let mut calls: Vec<(String, usize, usize)> = Vec::new();
+        for line in art.llvm.lines() {
+            if line.starts_with("define ") {
+                current = line.split('@').nth(1).and_then(|s| s.split('(').next())
+                    .unwrap_or("").to_string();
+            }
+            if line.contains("call void @sal_arena_enter") || line.contains("call void @sal_arena_leave") {
+                if let Some((_, enters, leaves)) = calls.iter_mut().find(|(name, _, _)| *name == current) {
+                    if line.contains("@sal_arena_enter") { *enters += 1; } else { *leaves += 1; }
+                } else {
+                    calls.push((current.clone(), usize::from(line.contains("@sal_arena_enter")), usize::from(line.contains("@sal_arena_leave"))));
+                }
+            }
+        }
+        eprintln!("SELFHOST ARENA CALL COUNTS: {:?}", calls);
+    }
     assert_eq!(
         art.binary.as_deref(),
         Some(out),
