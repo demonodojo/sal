@@ -1292,7 +1292,12 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Unary { op: UnOp::RefMut, expr, .. } => {
             matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
         }
-        Expr::Ident { name, .. } => is_ref_cell(name),
+        Expr::Ident { name, span } => {
+            is_ref_cell(name)
+                || matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
+                    if crate::scalarize::is_cell_type(inner, &strings.structs)
+                        || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name)))
+        },
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
         // Any call returning a mutable reference to a cell-represented value returns the cell
