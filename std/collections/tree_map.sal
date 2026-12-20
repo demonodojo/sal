@@ -61,7 +61,8 @@ fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int 
         *key_slot = Some(key)
         value_slot = arena.values.get_mut(index)
         *value_slot = Some(value)
-        arena.entry_next.get_mut(index) = -1
+        next_slot = arena.entry_next.get_mut(index)
+        *next_slot = -1
         index
     else
         index = arena.keys.len()
@@ -89,9 +90,12 @@ fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
 
 fn tree_free_node[K, V](arena: &mut TreeArena[K, V], index: Int) -> Int
     entry = arena.nodes.get(index).entry
-    arena.keys.get_mut(entry) = None
-    arena.values.get_mut(entry) = None
-    arena.entry_next.get_mut(entry) = arena.free_entry_head
+    key_slot = arena.keys.get_mut(entry)
+    *key_slot = None
+    value_slot = arena.values.get_mut(entry)
+    *value_slot = None
+    next_slot = arena.entry_next.get_mut(entry)
+    *next_slot = arena.free_entry_head
     arena.free_entry_head = entry
     arena.nodes.get_mut(index).entry = -1
     arena.nodes.get_mut(index).left = -1
@@ -115,9 +119,12 @@ fn tree_arena_clear[K, V](arena: &mut TreeArena[K, V]) -> Unit
     arena.free_entry_head = -1
     i = 0
     while i < arena.keys.len()
-        arena.keys.get_mut(i) = None
-        arena.values.get_mut(i) = None
-        arena.entry_next.get_mut(i) = arena.free_entry_head
+        key_slot = arena.keys.get_mut(i)
+        *key_slot = None
+        value_slot = arena.values.get_mut(i)
+        *value_slot = None
+        next_slot = arena.entry_next.get_mut(i)
+        *next_slot = arena.free_entry_head
         arena.free_entry_head = i
         i = i + 1
 
