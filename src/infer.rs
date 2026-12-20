@@ -1779,7 +1779,7 @@ fn find_enum_variant_call<'a>(
     variant: &str,
     types: &'a TypeEnv,
 ) -> Option<(&'a EnumDef, &'a crate::ast::EnumVariant)> {
-    for edef in types.enums.values().chain(types.opaque_enums.values()) {
+    for edef in types.enums.values() {
         if let Some(v) = edef.variants.iter().find(|v| v.name == variant) {
             return Some((edef, v));
         }
