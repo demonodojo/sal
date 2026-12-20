@@ -1494,11 +1494,11 @@ mod generic_provided_method_tests {
             _ => None,
         }).expect("generic provided method");
         assert_eq!(method.type_params, vec!["T"]);
-        assert!(matches!(&method.params[0].ty,
-            Type::Ref { inner, .. } if matches!(inner.as_ref(),
-                Type::Named { name, args, .. } if name == "Box" && args == &vec![
-                    Type::Named { name: "T".into(), args: vec![], span: args[0].span }
-                ])));
+        let Type::Ref { inner, .. } = &method.params[0].ty else { panic!("shared self") };
+        let Type::Named { name, args, .. } = inner.as_ref() else { panic!("Box self type") };
+        assert_eq!(name, "Box");
+        assert_eq!(args.len(), 1);
+        assert!(matches!(&args[0], Type::Named { name, args, .. } if name == "T" && args.is_empty()));
         assert!(matches!(&method.ret, Type::Named { name, args, .. } if name == "T" && args.is_empty()));
     }
 }
