@@ -225,7 +225,7 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
             _ => 0
     inner = lower_expr(cx, operand)
     copy_ty = ty_deref(&texpr_type(&cx.env, operand))
-    if op.eq("deref") == 1 && is_local_cell_ref(cx, operand) == 1
+    if op.eq("deref") == 1 && is_cell_handle(cx, operand) == 1
         d = fresh(cx)
         argv = vec_new()
         vec_push(argv, inner)
@@ -289,7 +289,7 @@ fn lower_field_moved(cx: &mut Cx, e: &Expr, base: &Expr, field: &String) -> Int 
 
 fn lower_field(cx: &mut Cx, base: &Expr, field: &String) -> Int ! alloc
     b = lower_expr(cx, base)
-    if is_local_cell_ref(cx, base) == 1
+    if is_cell_handle(cx, base) == 1
         val = fresh(cx)
         argv = vec_new()
         vec_push(argv, b)
@@ -3120,7 +3120,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     else
         lower_expr(cx, &st.expr)
     v_low = v0
-    if param_cell.len() == 0 && is_local_cell_ref(cx, &st.expr) == 0
+    if param_cell.len() == 0 && is_cell_handle(cx, &st.expr) == 0
         v0 = copy_flat_struct_ident(cx, &st.expr, v0)
     # A reassignment of a local declared `any[P]` boxes the new value too.
     want = if st.ty.len() == 0 && st.is_let == 0
@@ -3147,7 +3147,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     tenv_bind(&mut cx.env, &st.name, &h1574_2)
     vty = variant_enum_type(cx, &st.expr)
     tenv_bind(&mut cx.env, &("vty:" + st.name), &vty)
-    marker = if param_cell.len() > 0 || is_local_cell_ref(cx, &st.expr) == 1 || local_cell_ref_expr(cx, &st.expr) == 1
+    marker = if param_cell.len() > 0 || is_cell_handle(cx, &st.expr) == 1
         "cell"
     else
         ""
@@ -3336,7 +3336,7 @@ fn lower_deref_assign(cx: &mut Cx, st: &TStmt, inner: &Expr) -> Int ! alloc
     match inner
         XIdent(name) => lower_deref_assign_named(cx, st, &name)
         _ =>
-            if is_local_cell_ref(cx, inner) == 1
+            if is_cell_handle(cx, inner) == 1
                 v = lower_expr(cx, &st.expr)
                 cell = lower_expr(cx, inner)
                 deref_string_drop(cx, inner, cell)
@@ -3418,7 +3418,7 @@ fn local_cell_ref_expr(cx: &Cx, e: &Expr) -> Int ! alloc
 # `list_get(&mut xs, i)` (`xs.get_mut(i)`) of a `T` without a block of its own: the `&mut T` is
 # the element's word, a cell (`is_list_slot_call` in src/ir.rs).
 fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
-    if name.eq("list_get") == 0 || args.len() != 2
+    if (name.eq("list_get") + name.eq("list_option_get_mut") == 0) || args.len() != 2
         0
     else
         match args.get(0)
@@ -3426,11 +3426,15 @@ fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
                 if op.eq("refmut") == 0
                     0
                 else
-                    t = tt_list_elem(&trim_spaces(ty_deref(&texpr_type(&cx.env, &inner))))
-                    if t.len() == 0
+                    elem = tt_list_elem(&trim_spaces(ty_deref(&texpr_type(&cx.env, &inner))))
+                    if elem.len() == 0
                         0
+                    elsif name.eq("list_option_get_mut") == 1
+                        value_ty = ty_type_arg(&elem, 0)
+                        base = ty_base(&value_ty)
+                        tt_is_cell(&cx.env.structs, &value_ty) + if enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0 1 else 0
                     else
-                        tt_is_cell(&cx.env.structs, &t)
+                        tt_is_cell(&cx.env.structs, &elem)
             _ => 0
 
 # SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose `T` has no block of its own is the mutex's
@@ -3499,7 +3503,16 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     if is_local_cell_ref(cx, expr) == 1 || local_cell_ref_expr(cx, expr) == 1
         1
     else
-        0
+        match expr
+            XCall(name, args, targs, xp) =>
+                ty = texpr_type(&cx.env, expr)
+                if ty_is_mut_ref(&ty) == 0
+                    0
+                else
+                    value_ty = ty_deref(&ty)
+                    base = ty_base(&value_ty)
+                    tt_is_cell(&cx_structs(cx), &value_ty) + if enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0 1 else 0
+            _ => 0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
     fi = cx_fn_index(cx, name)
