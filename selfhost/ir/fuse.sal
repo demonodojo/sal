@@ -1098,7 +1098,7 @@ fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, des
         value_ty = ty_type_arg(&option_ty, 0)
         base = ty_base(&value_ty)
         structs = cx_structs(cx)
-        cell = tt_is_cell(&structs, &value_ty)
+        cell = tt_is_cell(structs, &value_ty)
         is_enum = enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
         fname = if cell == 1 || is_enum == 1
             "sal_list_option_get_mut"
@@ -3266,7 +3266,7 @@ fn lower_borrowed_field_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         ok = 1
         i = 0
         while i < names.len() && ok == 1
-            si = tt_struct_find(&structs, &ty)
+            si = tt_struct_find(structs, &ty)
             if si < 0
                 ok = 0
             else
@@ -3787,7 +3787,7 @@ fn field_path_steps(cx: &Cx, target: &Expr, sis: &mut List[Int], idxs: &mut List
         ok = 1
         i = 0
         while i < names.len() && ok == 1
-            si = tt_struct_find(&structs, &ty)
+            si = tt_struct_find(structs, &ty)
             if si < 0
                 ok = 0
             else
@@ -4218,7 +4218,7 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
         b = cx_find(cx, nm)
         if b != 0
             si = tt_struct_find(&cx.env.structs, &trim_spaces(ty_deref(&tenv_type(&cx.env, &str_from_int(nm)))))
-            sd = (&cx_structs(cx)).get(si)
+            sd = cx_structs(cx).get(si)
             base = bind_ssa(cx, b)
             cell = local_cell(cx, &str_from_int(nm))
             if cell != 0
@@ -4887,19 +4887,19 @@ fn lower_list_struct_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
     else
         structs = cx_structs(cx)
         t = trim_type_piece(txt)
-        i = struct_index_named(&structs, &t, 0)
+        i = struct_index_named(structs, &t, 0)
         if i < 0
             0
         elsif structs.get(i).tparams.len() != 0
             0
-        elsif struct_frees_t(&structs.get(i), &structs, &cx.enums) == 0
+        elsif struct_frees_t(&structs.get(i), structs, &cx.enums) == 0
             0
         elsif struct_is_boxed_t(&structs.get(i)) == 1
             _sd = list_set_drop_call(cx, d, &("drop.elem." + t))
-            list_set_clone_call(cx, &structs, d, &t)
+            list_set_clone_call(cx, structs, d, &t)
         else
             _sd = list_set_drop_call(cx, d, &("drop." + t))
-            list_set_clone_call(cx, &structs, d, &t)
+            list_set_clone_call(cx, structs, d, &t)
 
 # `xs.clone()` copies each element with the glue of its type (`sal_list_set_clone`).
 fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String) -> Int ! alloc
@@ -4950,10 +4950,10 @@ fn dict_set_container_glue(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
 
 fn dict_set_struct_drop(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
     structs = cx_structs(cx)
-    i = struct_index_named(&structs, v, 0)
+    i = struct_index_named(structs, v, 0)
     if i < 0 || find_char(v, 91, 0, v.len()) >= 0
         0
-    elsif ty_holds_drop(&structs, &cx.enums, v, 0) == 0
+    elsif ty_holds_drop(structs, &cx.enums, v, 0) == 0
         0
     else
         glue = if struct_is_boxed_t(&structs.get(i)) == 1
