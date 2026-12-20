@@ -1,0 +1,21 @@
+# exit: 42
+import "../../../std/collections/mapping.sal"
+
+fn read_int(m: &Mapping[Int, Int]) -> Int ! panic
+    *m.at(&1)
+
+fn read_string(m: &Mapping[String, Int]) -> Int ! panic
+    *m.at(&"x")
+
+fn read_symbol(m: &Mapping[Symbol, Int]) -> Int ! panic
+    key = :ok
+    *m.at(&key)
+
+fn main() -> Int ! alloc, panic
+    ints = Dict.new[Int, Int]()
+    strings = Dict.new[String, Int]()
+    symbols = Dict.new[Symbol, Int]()
+    ints.put(1, 10)
+    strings.put("x", 11)
+    symbols.put(:ok, 21)
+    read_int(&ints) + read_string(&strings) + read_symbol(&symbols)
