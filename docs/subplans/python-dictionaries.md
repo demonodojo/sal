@@ -641,3 +641,11 @@ The independent language-conformance failures and follow-up corrections are:
 The #326 language log also reported `tree_map_stress.sal`'s numeric-operation type error after the unresolved TreeEntry calls. The parallel Option-slot rewrite is intended to remove that unknown-value cascade; this remains unverified until the next run. The arena retention, custom compound update, all TreeMap runtime/AVL/order/reuse tests, and the complete selfhost matrix likewise remain unverified on these fixes.
 
 All development commits after #326 use `[skip ci]`. This documentation commit opens a fresh full pull-request CI gate on the exact new HEAD. Inspect every job, read the first concrete failure in each remaining area, and fix causes incrementally before another gate. Do not merge PR #36.
+
+
+
+## CI #327 first failure and correction
+
+CI #327 ran against `a270217af7e6ac5fdfb796af7a2e0ad4383fe21b`. The first new blocker was in the stage-2 selfhost build: `selfhost/pkg/qualify.sal:is_std_mapping_protocol` calls `String.slice` to compare the standard Mapping module suffix but omitted `! alloc`. The same diagnostic caused `area-toolchain` to fail in `sal_selfhost_builds_stage2` and `area-memory` to fail while preparing the sanitized selfhost binary; the latter is not an independent memory regression. Added the missing effect in `ebe688d3a9219ea8e2064a64de6538e48805f4aa` (`[skip ci]`).
+
+Before this blocker, #327 passed `area-frontend`, `area-standard` (43 tests), `area-kernels`, `area-target`, and `area-ir` (16 tests). The other matrix areas were still queued or in progress when the fix was committed, so #327 is not a full validation result. This documentation commit opens a fresh full matrix on the corrected exact HEAD. Recheck all selfhost stages, language conformance (including TreeMap stress and protocol dispatch), memory/ASan, parity, and every remaining required area. Do not merge PR #36.
