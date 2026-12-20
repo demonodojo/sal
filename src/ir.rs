@@ -8140,6 +8140,21 @@ mod arena_export_emission_tests {
     use super::*;
 
     #[test]
+    fn int_to_string_expression_has_owned_string_export_tag() {
+        let source = "fn main() -> Int ! alloc\\n    s = int_to_str(42)\\n    0\\n";
+        let prog = crate::parser::parse(source).unwrap();
+        let inferred = crate::infer::infer_program(&prog).unwrap();
+        let strings = StringEnv::from_program(&prog).with_infer(&inferred);
+        let Item::Fn(main) = prog.items.iter().find(|item| matches!(item, Item::Fn(f) if f.name == "main")).unwrap() else {
+            panic!("main function missing");
+        };
+        let Stmt::Let { init, .. } = &main.body.stmts[0] else {
+            panic!("expected local string binding");
+        };
+        assert_eq!(export_tag(init, &strings), Some((1, String::new())));
+    }
+
+    #[test]
     fn arena_dict_method_emits_allocator_aware_value_export() {
         let source = "@arena\nfn handle(cache: &mut Dict[String, String]) -> Int ! alloc\n    _a = cache.put(\"k\", int_to_str(42))\n    0\n";
         let mut prog = crate::parser::parse(source).unwrap();
