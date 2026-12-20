@@ -330,7 +330,7 @@ fn reads_container_arg(name: &str, i: usize) -> bool {
     (i == 0 && matches!(name, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")) || (i == 1 && name == "dict_contains_key") || i == 0
         && matches!(
             name,
-            "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
+            "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
                 | "bytes_get_i64" | "bytes_to_str" | "bytes_view"
         )
@@ -371,7 +371,7 @@ fn is_lent_place(e: &Expr) -> bool {
 /// A call whose result is a reference: `list_get`/`list_get_mut`, or one typed `&T`.
 fn lends_result(e: &Expr) -> bool {
     let Expr::Call { func, .. } = e else { return false };
-    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut"))
+    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut"))
         || matches!(type_at(e), Some(Type::Ref { .. }))
 }
 
@@ -482,7 +482,7 @@ fn list_elem_structs(f: &FnDef) -> HashMap<String, String> {
 
 /// `list_get(..)` or `list_pop(..)`: a read of an element of a list.
 fn is_elem_read(e: &Expr) -> bool {
-    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get" || name == "list_pop"))
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop")))
 }
 
 /// `dict_get(..)` or `chan_recv(..)`: the runtime hands out a fresh `Option` that owns a copy
@@ -3187,7 +3187,7 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
             let Expr::Ident { name, .. } = func.as_ref() else {
                 return None;
             };
-            if name == "list_get" {
+            if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") {
                 if let Some(Expr::Ident { name: xs, .. }) = args.first() {
                     if SHARED_LISTS.with(|s| s.borrow().contains(xs)) {
                         return None;
