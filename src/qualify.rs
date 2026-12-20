@@ -59,6 +59,7 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
         check_protocol_reference_scope(&graph.order[i].program, &protocol_links[i], &known_protocols)?;
         check_type_reference_scope(&graph.order[i].program, &type_links[i], &known_types)?;
         rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
+        rename_visible_type_refs(&mut graph.order[i].program, &type_links[i]);
         qualify_program(
             &mut graph.order[i].program,
             &qualifiers,
@@ -398,6 +399,75 @@ fn check_type_reference_scope(
 fn rename_protocol_claim_names(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
     for claim in claims {
         if let Some(link) = links.get(&claim.name) { claim.name = link.clone(); }
+    }
+}
+
+fn rename_visible_type_refs(prog: &mut Program, links: &HashMap<String, String>) {
+    fn rename_claim_args(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
+        for claim in claims {
+            for arg in &mut claim.args {
+                rename_type_refs(arg, links);
+            }
+        }
+    }
+    for item in &mut prog.items {
+        match item {
+            Item::Fn(f) => {
+                let mut visible = links.clone();
+                for param in &f.type_params {
+                    visible.remove(param);
+                }
+                for bound in &mut f.generic_bounds {
+                    rename_claim_args(&mut bound.protocols, &visible);
+                }
+                for param in &mut f.params {
+                    rename_type_refs(&mut param.ty, &visible);
+                }
+                rename_type_refs(&mut f.ret, &visible);
+            }
+            Item::Struct(s) => {
+                let mut visible = links.clone();
+                for param in &s.type_params {
+                    visible.remove(param);
+                }
+                for bound in &mut s.generic_bounds {
+                    rename_claim_args(&mut bound.protocols, &visible);
+                }
+                rename_claim_args(&mut s.protocols, &visible);
+                for field in &mut s.fields {
+                    rename_type_refs(&mut field.ty, &visible);
+                }
+            }
+            Item::Enum(e) => {
+                let mut visible = links.clone();
+                for param in &e.type_params {
+                    visible.remove(param);
+                }
+                rename_claim_args(&mut e.protocols, &visible);
+                for variant in &mut e.variants {
+                    for field in &mut variant.fields {
+                        rename_type_refs(field, &visible);
+                    }
+                }
+            }
+            Item::Protocol(p) => {
+                for method in &mut p.methods {
+                    let mut visible = links.clone();
+                    for param in &method.type_params {
+                        visible.remove(param);
+                    }
+                    for param in &mut method.params {
+                        rename_type_refs(&mut param.ty, &visible);
+                    }
+                    rename_type_refs(&mut method.ret, &visible);
+                }
+            }
+            Item::Impl(imp) => {
+                rename_type_refs(&mut imp.target, links);
+                rename_claim_args(&mut imp.protocols, links);
+            }
+            Item::Frame(_) | Item::Const(_) | Item::Import(_) => {}
+        }
     }
 }
 
