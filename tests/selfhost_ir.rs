@@ -1718,6 +1718,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/protocols/generic_protocol_parameter_ref.sal",
     "tests/lang/protocols/generic_struct_bound.sal",
     "tests/lang/mapping/generic_mapping_builder_dispatch.sal",
+    "tests/lang/mapping/dict_mapping_supported_keys.sal",
     "tests/lang/mapping/tree_map_basic.sal",
     "tests/lang/mapping/tree_map_compound.sal",
     "tests/lang/mapping/tree_map_custom_key.sal",
