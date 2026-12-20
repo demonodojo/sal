@@ -2047,6 +2047,11 @@ fn bind_variant_payloads(cx: &mut Cx, scrut: Int, sty: &String, vname: &String, 
             cx_bind(cx, str_own(&a.name), d)
             h1061_1 = fuse_variant_field_type_in(cx, sty, vname, i)
             tenv_bind(&mut cx.env, &a.name, &h1061_1)
+            if ty_is_mut_ref(&h1061_1) == 1
+                value_ty = ty_deref(&h1061_1)
+                base = ty_base(&value_ty)
+                if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                    tenv_bind(&mut cx.env, &("refcell:" + a.name), &"cell")
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
         elsif a.kind == 3
             # A nested variant binds from the field it names (`bind_one_match_payload` in src/ir.rs).
