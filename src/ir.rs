@@ -1694,7 +1694,7 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
 fn arena_keep_root(e: &Expr) -> Option<&str> {
     match e {
         Expr::Ident { name, .. } => Some(name.as_str()),
-        Expr::Unary { op: UnOp::Ref | UnOp::RefMut, expr, .. } => arena_keep_root(expr),
+        Expr::Unary { op: UnOp::Ref | UnOp::RefMut | UnOp::Deref, expr, .. } => arena_keep_root(expr),
         _ => None,
     }
 }
