@@ -15,6 +15,8 @@ struct StructMono
     # The instances made here, in order, and the generic each one comes from.
     news: List[TStruct]
     news_from: List[String]
+    # Original type arguments for each new instance, tab-separated (not mangled).
+    news_args: List[String]
     # Type names already taken in the graph (instances included).
     taken: List[String]
     # Instances the defining modules already made (`MonoCtx.existing`).
@@ -44,6 +46,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
         protocols = sm_subst_protocols(&g.protocols, &g.tparams, vals, 0)
         self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), List.new[TGenericBound](), g.is_frame, protocols, g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
         self.news_from.push(g.name.dup())
+        self.news_args.push(sm_join_raw(vals, 0, ""))
         name
 
 # An instance of another module's generic that the defining module made.
@@ -350,6 +353,15 @@ fn sm_index_of(xs: &List[String], s: &String, i: Int) -> Int ! alloc
         sm_index_of(xs, s, i + 1)
 
 # `G \t mangled…`, the key of an instance.
+# Preserve raw generic type arguments so concrete receiver methods can be instantiated.
+fn sm_join_raw(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        sm_join_raw(xs, i + 1, xs.get(i).dup())
+    else
+        sm_join_raw(xs, i + 1, acc + "\t" + xs.get(i))
+
 fn sm_join(xs: &List[String], i: Int, acc: String) -> String ! alloc
     if i >= xs.len()
         acc
