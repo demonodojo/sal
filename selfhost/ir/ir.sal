@@ -252,8 +252,8 @@ fn vrec_nfields(cx: &Cx, r: Int) -> Int ! alloc
 fn vrec_tag(cx: &Cx, r: Int) -> Int ! alloc
     cx.variants.get(r - 1).tag
 
-fn cx_structs(cx: &Cx) -> List[TStruct] ! alloc
-    cx.env.structs.clone()
+fn cx_structs(cx: &Cx) -> &List[TStruct] ! alloc
+    &cx.env.structs
 
 # Name of the binding an `x = x + ...` chain accumulates into (0 when none).
 fn cx_acc(cx: &Cx) -> Int ! alloc
