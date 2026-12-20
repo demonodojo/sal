@@ -476,3 +476,16 @@ The full next CI gate must validate the exact new HEAD. In particular inspect `a
 ## CI #308 compile blocker
 
 The full #308 matrix stopped at a Rust lifetime error in `protocol_name_matches`: a local closure returned a borrowed `&str` without a sufficiently general lifetime. The helper now strips the canonical Mapping prefix directly from each input, with no returning closure. All #308 job failures shared this compile blocker; they do not provide a valid functional test result. The next full run must be used to evaluate the functional fixes recorded above.
+
+## CI #309 functional failures and fixes for the next gate
+
+After the Rust lifetime fix, #309 compiled the Rust toolchain and passed target, frontend, LLVM, builtins, IR, instrumentation, drops, standard-library, semantics, and kernel areas. It exposed these remaining failures:
+
+- The selfhost constrained-method scan still had a nested Int-valued branch whose if expression ended in Unit. All branches now explicitly produce Int, including the duplicate-claim and append paths.
+- The arena-owned Dict regression showed that a dict_put receiver can be nested under &mut *cache; arena-root discovery now unwraps dereference as well as borrow operators before matching the @arena Keep parameter.
+- Mutable and immutable custom mapping fixtures used early returns inside conditional lookup/removal methods, generating invalid LLVM phi inputs. Those methods now use value-producing branches or direct Bool expressions; the immutable builder updates a consumed local map.
+- Dict supported-key protocol fixtures now pass an owned generic Mapping receiver, avoiding the builtin Dict slot fast path's intentionally restricted borrowed-receiver case.
+- TreeMap comparison calls now pass the borrowed key operand expected by Ord. Value updates go through the mutable value slot rather than passing an owned TreeEntry where a mutable reference is required. The custom-key literal test binds its computed key before indexing.
+- Generic call-bound argument recovery now preserves a caller's abstract type parameter when the inferred approximation is Unknown, a type parameter, or a reference to one, without replacing an already concrete argument type.
+
+The next gate must validate the exact new HEAD and confirm the earlier mapping protocol identity and enum-alias fixes still pass. No merge.
