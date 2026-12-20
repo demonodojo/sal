@@ -1359,7 +1359,12 @@ fn monomorphize_structs_inner(
         let end = inst.new_structs.len();
         inst.materialize_receiver_methods(processed_structs, end, true)?;
         processed_structs = end;
-        for method in std::mem::take(&mut inst.new_methods) {
+        for mut method in std::mem::take(&mut inst.new_methods) {
+            for param in &mut method.params {
+                param.ty = inst.rewrite(&param.ty)?;
+            }
+            method.ret = inst.rewrite(&method.ret)?;
+            rewrite_block_types(&mut method.body, &mut inst)?;
             prog.items.push(Item::Fn(method));
         }
     }
