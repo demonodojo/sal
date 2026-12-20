@@ -610,3 +610,16 @@ CI #321 ran against `938f4481a76187b4b63f7eafab7e32a69b0e52a3`. Eleven areas pas
 - The new String-tag unit test expected an explicit `Stmt::Let`; its fixture now uses `let s = int_to_str(42)`.
 
 The parser's mapping error branches now use explicit `let` bindings for discarded `p_set_err` results, and delete/compound parser checks clone AST nodes before appending the originals. All code fixes remain incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the arena runtime fixture, String-tag/IR emission unit tests, Bool-key mutable slot tests, generic Mapping/MutableMapping dispatch, all TreeMap constructor/AVL/stress/loan tests, all selfhost stages and parity, memory/ASan, and every other required area. Do not merge PR #36.
+
+
+## CI #324 triage and next validation gate
+
+CI #324 ran on `4c9a7f7f67b1c2dba5770c913e88fcfbc1508f85`. Eleven areas passed; the language and selfhost stages still exposed these issues:
+
+- Arena retention still failed because the receiver can be passed as a typed reference even when it is not classified as a local cell. Export lowering now also detects a `Type::Ref` receiver and loads its handle before allocator lookup; it similarly loads a cell-backed value before export. The runtime fixture `attr_arena_mut_dict` remains the acceptance test.
+- The non-Copy PairValue test initially updated its List with a bare Int. Its `put` now replaces the slot with `PairValue(value)`, while `at_mut` borrows the nested Int field.
+- TreeMap generic constructor temporaries used type ascriptions without the required `let` binding. They now use `let fresh_entry: TreeEntry[K,V]`, `let appended_entry: TreeEntry[K,V]`, and `let appended_slot: TreeEntrySlot[K,V]`. Removed the stale non-unique assignment helper; only the uniquely named internal slot helpers remain.
+- The selfhost graph borrow persisted across the caller's later mutable traversal even after cloning the lists inline. The protocol-origin scan is now isolated behind `graph_check_builtin_impl_origins(order, i, ...)`; the shared graph borrow ends when that helper returns, before dependency traversal mutably borrows the graph.
+- The arena String-tag test now uses an explicit `let` binding; the previous failure was fixture AST shape, not the export-tag implementation.
+
+All these corrections are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the arena runtime fixture and both arena IR/tag unit tests, all custom Bool-key Mapping/MutableMapping operations, generic Mapping dispatch, TreeMap generic construction/AVL/order/stress/removal/reuse/borrow tests, selfhost graph preparation and all four selfhost stages, emitted-IR parity, memory/ASan, and all other required areas. Do not merge PR #36.
