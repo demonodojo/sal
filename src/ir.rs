@@ -835,6 +835,13 @@ pub fn lower_program_with_callables_env(
             if f.is_extern() {
                 continue;
             }
+            // Generic definitions are compile-time templates. The module graph retains them
+            // for downstream instantiation, but only concrete monomorphized copies are emitted.
+            // Emitting an unused generic original would lower its abstract protocol calls to
+            // sal_unknown even when every reachable concrete call has been specialized.
+            if !crate::specialize::type_params_of(f).is_empty() {
+                continue;
+            }
             functions.push(lower_fn(f, &fn_names, &strings, &param_modes));
         }
     }
@@ -1885,7 +1892,7 @@ fn lower_fn(
 
     let unresolved: Vec<String> = instructions.iter().filter_map(|inst| {
         if let IrInst::Call { func, .. } = inst {
-            if func == "sal_unknown" { return Some(func.clone()); }
+            if func == "sal_unknown" || func == "unknown" { return Some(func.clone()); }
         }
         None
     }).collect();
