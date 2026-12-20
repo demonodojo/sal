@@ -100,7 +100,7 @@ pub(crate) fn validate_generic_call_bounds(
             )]);
         }
     }
-    if let Some(caller) = types.fn_defs.get(caller_name) {
+    if let Some(caller) = types.fn_def(caller_name) {
         return crate::protocols::validate_bounds_in_scope(types, &callee.generic_bounds,
             &sub, &caller.type_params, &caller.generic_bounds, span);
     }
