@@ -842,21 +842,27 @@ fn infer_constrained_method_claims(c: &mut IC, base: &String, fld: &String, clai
         pi = proto_find(&c.protocols, &pname, 0, c.protocols.len())
         if pi < 0
             ic_fail(c, &("E_TYPE: unknown protocol " + pname + " in bound on " + base))
+            0
         else
             p = c.protocols.get(pi)
             args = tg_args(&claim)
             if args.len() != p.tparams.len()
                 ic_fail(c, &("E_TYPE: protocol " + pname + " has incorrect type argument count"))
+                0
             else
                 mi = infer_protocol_instance_method(&p.methods, fld, 0)
                 if mi >= 0
                     if found.len() > 0
                         ic_fail(c, &("E_TYPE: ambiguous constrained method " + fld + " for " + base))
+                        0
                     else
                         tps = with_self(&tg_type_params(&p.tparams), &"Self")
                         vals = with_self(&args, base)
                         pm = proto_subst_method(&p.methods.get(mi), &tps, &vals)
                         _p = found.push(pm)
+                        0
+                else
+                    0
         infer_constrained_method_claims(c, base, fld, claims, i + 1, found)
 
 fn infer_protocol_instance_method(methods: &List[TProtocolMethod], name: &String, i: Int) -> Int ! alloc
