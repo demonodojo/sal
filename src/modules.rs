@@ -878,6 +878,8 @@ fn apply_foreign_impls(env: &mut crate::infer::TypeEnv, program: &Program) {
             &mut s.protocols
         } else if let Some(e) = env.enums.get_mut(name) {
             &mut e.protocols
+        } else if let Some(e) = env.opaque_enums.get_mut(name) {
+            &mut e.protocols
         } else {
             continue;
         };
