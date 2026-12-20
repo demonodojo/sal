@@ -388,11 +388,9 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
     }).collect();
     let mut generated = Vec::new();
     for item in &prog.items {
-        let (type_name, claims): (&str, &[ProtocolClaim]) = match item {
-            // Generic claims initially support required methods and statics only.
-            // Do not generate a provided method with an unparameterized self.
-            Item::Struct(s) if s.type_params.is_empty() => (&s.name, &s.protocols),
-            Item::Enum(e) => (&e.name, &e.protocols),
+        let (type_name, claims, receiver_params, receiver_bounds): (&str, &[ProtocolClaim], &[String], &[GenericBound]) = match item {
+            Item::Struct(s) => (&s.name, &s.protocols, &s.type_params, &s.generic_bounds),
+            Item::Enum(e) => (&e.name, &e.protocols, &e.type_params, &[]),
             Item::Impl(imp) => {
                 if impl_type_params(&imp.target).is_some() {
                     instantiate_builtin_provided(imp, protocols, &own_methods, &mut generated);
@@ -400,9 +398,17 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                 }
                 let Type::Named { name, args, .. } = &imp.target else { continue };
                 if !args.is_empty() { continue; }
-                (name, &imp.protocols)
+                (name, &imp.protocols, &[], &[])
             }
             _ => continue,
+        };
+        let receiver_params: Vec<String> = receiver_params.iter()
+            .filter(|p| !p.starts_with('\'')).cloned().collect();
+        let receiver_args: Vec<Type> = receiver_params.iter().map(|p| Type::Named {
+            name: p.clone(), args: vec![], span: Span::default(),
+        }).collect();
+        let self_type = Type::Named {
+            name: type_name.into(), args: receiver_args, span: Span::default(),
         };
         for claim in claims {
             let Some(protocol) = protocols.get(&claim.name) else { continue };
@@ -410,7 +416,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                 continue;
             }
             let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
-            sub.insert("Self".into(), Type::Named { name: type_name.into(), args: vec![], span: claim.span });
+            sub.insert("Self".into(), with_span(&self_type, claim.span));
             for method in &protocol.methods {
                 let Some(body) = &method.body else { continue };
                 let name = format!("{type_name}__{}", method.name);
@@ -418,7 +424,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     continue;
                 }
                 let span = method.span;
-                let named = Type::Named { name: type_name.into(), args: vec![], span };
+                let named = with_span(&self_type, span);
                 let self_ty = match method.self_ref {
                     1 => Type::Ref { mutable: false, lifetime: None, inner: Box::new(named), span },
                     2 => Type::Ref { mutable: true, lifetime: None, inner: Box::new(named), span },
@@ -441,8 +447,8 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     self_mode: method.self_mode,
                     self_ref: if method.is_static { 0 } else { method.self_ref },
                     method_kind: if method.is_static { MethodKind::Static } else { MethodKind::Method },
-                    type_params: method.type_params.clone(),
-                    generic_bounds: Vec::new(),
+                    type_params: receiver_params.iter().cloned().chain(method.type_params.iter().cloned()).collect(),
+                    generic_bounds: receiver_bounds.to_vec(),
                     params,
                     ret: crate::specialize::subst(&method.ret, &sub),
                     effects: method.effects.clone(),
