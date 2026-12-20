@@ -1704,6 +1704,7 @@ const PARITY_FILES: &[&str] = &[
     // The Rust bootstrap and selfhost compiler must agree on generic protocol
     // shorthand, alias-qualified protocols, and the independent ordered map.
     "tests/lang/modules/protocol_alias_claim.sal",
+    "tests/lang/modules/generic_protocol_name_shadow.sal",
     "tests/lang/modules/protocol_alias_any.sal",
     "tests/lang/protocols/generic_any_protocol_parameter.sal",
     "tests/lang/protocols/generic_bound_consuming_method.sal",

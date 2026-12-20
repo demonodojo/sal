@@ -1,0 +1,9 @@
+# exit: 42
+import "mods/protocol_value.sal"
+import "mods/protocol_value_other.sal" as b
+
+fn identity[Value](value: Value) -> Value
+    value
+
+fn main() -> Int
+    identity(42)

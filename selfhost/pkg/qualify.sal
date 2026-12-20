@@ -34,6 +34,8 @@ struct QualCtx
     own: List[String]
     alias_deps: List[String]
     flat: List[String]
+    # Explicit generic type parameters shadow flat-imported protocol names in type positions.
+    type_params: List[String]
 
 fn str_replace_chr(s: &String, ch: Int, rep: &String) -> String ! alloc
     str_replace_chr_go(s, 0, str_len(s), ch, rep, "")
@@ -389,7 +391,7 @@ fn module_qualifiers(order: &Graph, mi: Int, proot: &String, out: &mut List[Qual
 
 fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, explicit: List[Qual], implicit: List[Qual], out: &mut List[QualCtx]) -> Result[Int, String] ! io, alloc
     if i >= n
-        out.push(QualCtx(explicit, implicit, List.new[Rename](), List.new[String](), List.new[String](), List.new[String](), List.new[String]()))
+        out.push(QualCtx(explicit, implicit, List.new[Rename](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]()))
         result_ok(0)
     else
         imp = list_get(&tp.imports, i)
@@ -490,11 +492,14 @@ fn qualify_type_atom(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! 
     dot = qual_dot(s)
     if dot < 0
         atom = ty_trim_go(s.clone())
-        local = rename_lookup(&ctx.renames, &atom)
-        if local.len() > 0
-            local
+        if list_has_str(&ctx.type_params, &atom) == 1
+            ""
         else
-            resolve_flat_item(ctx, links, &atom)
+            local = rename_lookup(&ctx.renames, &atom)
+            if local.len() > 0
+                local
+            else
+                resolve_flat_item(ctx, links, &atom)
     else
         resolve_qualified_item(ctx, links, &s.slice(0, dot), &s.slice(dot + 1, s.len()))
 
@@ -861,11 +866,17 @@ fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &mut QualCtx, links: &List[L
         0
     else
         f = list_get(&mut fns, i)
-        n_params = list_len(&f.params)
+        old_type_params = ctx.type_params.clone()
+        # Protocol names in bounds use the protocol namespace; explicit type parameters
+        # only shadow names in ordinary parameter/return/body type positions.
+        ctx.type_params = List.new[String]()
         _b = qx_generic_bounds(&mut f.generic_bounds, 0, f.generic_bounds.len(), ctx, links)
+        ctx.type_params = f.tparams.clone()
+        n_params = list_len(&f.params)
         _p = qx_params(&mut f.params, 0, n_params, ctx, links)
         qx_block(&mut f.body, ctx, links)
         f.ret = qx_apply_ty(&f.ret, ctx, links)
+        ctx.type_params = old_type_params
         qx_fns(fns, i + 1, n, ctx, links)
 
 fn qx_type_list(xs: &mut List[String], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -1202,7 +1213,7 @@ fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[L
         alias_dep_keys(&base, &tp.aliases, &mut deps)
         flat = List.new[String]()
         _fl = flat_keys(order, mi, proot, &mut flat)
-        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), List.new[String](), own, deps, flat)
+        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), List.new[String](), own, deps, flat, List.new[String]())
         _q = qualify_typed(order, mi, &mut ctx, links)
         if ctx.errs.len() > 0
             result_err_str(&ctx.errs.get(0))
