@@ -324,7 +324,9 @@ fn compile_selfhost_to(out: &Path, instrument: bool) {
                 if let Some((_, enters, leaves)) = calls.iter_mut().find(|(name, _, _)| *name == current) {
                     if line.contains("@sal_arena_enter") { *enters += 1; } else { *leaves += 1; }
                 } else {
-                    calls.push((current.clone(), usize::from(line.contains("@sal_arena_enter")), usize::from(line.contains("@sal_arena_leave"))));
+                    let enters = if line.contains("@sal_arena_enter") { 1 } else { 0 };
+                    let leaves = if line.contains("@sal_arena_leave") { 1 } else { 0 };
+                    calls.push((current.clone(), enters, leaves));
                 }
             }
         }
