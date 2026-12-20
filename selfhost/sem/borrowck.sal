@@ -690,7 +690,7 @@ fn bk_behind_ref(c: &BK, e: &Expr) -> Int ! alloc
         XField(base, field) => bk_behind_ref(c, &base)
         XUnary(op, inner) => op.eq("ref") + op.eq("refmut")
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") + name.eq("list_get_mut") > 0
+            if name.eq("list_get") + name.eq("list_get_mut") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
                 1
             else
                 own_ty_is_ref(&texpr_type(&c.env, e))
@@ -1468,7 +1468,7 @@ fn bk_enter_place(e: &Expr) -> String ! alloc
         XCall(name, args, targs, xp) =>
             if name.eq("mutex_enter") == 1 && args.len() == 1
                 bk_place(&args.get(0))
-            elsif name.eq("list_get") == 1 && args.len() == 2
+            elsif name.eq("list_get") + name.eq("list_option_get_mut") > 0 && args.len() == 2
                 bk_list_place(&args.get(0))
             else
                 ""
@@ -1496,7 +1496,9 @@ fn bk_list_place(e: &Expr) -> String ! alloc
 fn bk_is_get_ref(c: &BK, st: &TStmt) -> Int ! alloc
     match st.expr
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") == 0 || args.len() != 2 || bk_ref_mut(&args.get(0)) == 1
+            if name.eq("list_option_get_ref") == 1 && args.len() == 2
+                1
+            elsif name.eq("list_get") == 0 || args.len() != 2 || bk_ref_mut(&args.get(0)) == 1
                 0
             else
                 ty = bk_bound_ty(c, st)
@@ -1509,7 +1511,7 @@ fn bk_is_get_ref(c: &BK, st: &TStmt) -> Int ! alloc
 fn bk_is_get_mut(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") == 1 && args.len() == 2 && bk_ref_mut(&args.get(0)) == 1
+            if (name.eq("list_get") + name.eq("list_option_get_mut") > 0) && args.len() == 2 && bk_ref_mut(&args.get(0)) == 1
                 1
             else
                 0
