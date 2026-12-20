@@ -410,3 +410,11 @@ CI #303 follow-up and scope completion:
 - Aliased type references now receive stable module-qualified identities. The module type environment registers those canonical imported struct/enum/frame definitions without making their short names visible to alias-only imports. This closes the `alias.Type` path used by protocol arguments and method signatures.
 - Generic bound declarations are now checked even when unused: the protocol must exist, the protocol argument arity must match, and the bound parameter must be declared. Generic function bodies retain abstract type-parameter identities during inference, so a generic caller cannot forward an unconstrained parameter to a bounded callee.
 - The next commit opens a fresh full CI gate for both compilers, language conformance, formatter round-trips, TreeMap/Dict protocol compatibility, memory tests and IR parity. Keep the PR open and do not merge.
+
+
+CI #304 refinement:
+
+- A first attempt to give every alias-qualified type an unconditional module-prefixed identity exposed duplicate identities when the same module was also imported flat (notably in selfhost). The implementation now uses the same resolved type link for both paths: short names when unambiguous, module-qualified names only on real collisions. Alias-only short names are rejected by a dedicated visibility check; qualified references resolve through the same export map. Type declarations, generic bounds, protocol signatures and constant annotations participate in this check.
+- Preserving abstract generic identities for every unbounded generic body caused unrelated regressions in static factory specialization and standard-library clone use. That global change was reverted. Bound validation now recovers the original caller type parameter only for an erased identifier argument at a bounded generic call, preserving the existing generic inference/specialization behavior while still rejecting unforwarded bounds.
+- User-facing type diagnostics now hide internal module prefixes while internal type identity remains unchanged.
+- The next full CI run must verify the corrected alias/flat identity handling, generic bound negatives and positives, TreeMap/Dict compatibility, selfhost compilation, sanitizer memory tests and IR parity. PR #36 remains open and must not be merged.
