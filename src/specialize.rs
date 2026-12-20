@@ -1524,7 +1524,7 @@ mod generic_call_bound_tests {
                 let t = Type::Named { name: name.into(), args: vec![], span: f.span };
                 assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span, "check").is_ok(), expected);
             }
-            assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
+            assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span, "check").is_err());
         }
     }
 
