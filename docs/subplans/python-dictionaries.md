@@ -741,3 +741,21 @@ CI #335 ran on `7b8b45d8dec3e5e7007833d6382ddb3a5ec497f7`. The mutable custom-ma
 - `area-lang` still reports unresolved `sal_unknown` calls across TreeMap, plus a numeric type cascade in `tree_map_stress`. A temporary diagnostic now prints the exact non-identifier callee AST at IR lowering so the next run identifies the remaining method call rather than guessing. Remove this diagnostic once the method-resolution cause is fixed.
 
 The next full CI gate must include the parser/impl alias changes, the two revised TreeMap fixtures, the Dict arena growth fix and regression, and the temporary unresolved-callee diagnostic. No merge.
+
+
+
+## CI #336 method-dispatch diagnosis and correction
+
+CI #336 ran on `4d48ddec43ae94a7558475ae7134352a4dd53286`. Its diagnostic established the remaining TreeMap backend error precisely: all six unresolved field calls were `key.compare(...)` in the generic `K: Ord` helpers (`tree_find`, lower/upper bound, predecessor and removal). The generic-bound method itself was correctly type-checked but deliberately left abstract. The specialized function copy later made the receiver concrete; inference recorded the concrete method call, but the monomorphizer returned at its fixed point before re-inferring the newly rewritten call as a generic function call. The result was an unspecialized method target and an IR `sal_unknown`.
+
+Corrected the pass boundary:
+
+- `methods::lower_recorded_calls` now reports whether it actually rewrote a call.
+- `specialize::monomorphize` runs another inference round when concrete method lowering exposed a new call to a generic function, even if the current round created no generic copies. This lets the next round specialize the concrete target and continue recursively.
+- Module graph compilation also resolves concrete receiver calls before the first monomorphization pass, while retaining the later resolution pass for newly specialized bodies.
+
+The same issue affected the generic `MappingBuilder` test's `m.build_insert(...)`; it should now be handled by the same fixed-point correction. The temporary IR diagnostic that printed non-identifier callees has been removed.
+
+CI #336 also caught test-fixture issues, not implementation regressions: the new arena-resize test needed to import `std/prelude.sal` to provide the `Option` variants expected by `dict_get`; the TreeMap fixtures treated `at_mut` as `Option`, but Mapping defines it as a direct `&mut V` result (and `at` as `&V`). They now use direct references and typed mutation helpers.
+
+This correction set is incremental and remains unverified until the next complete gate. In particular, verify generic MappingBuilder dispatch, all TreeMap comparison paths, the String/non-transparent-struct mutable-value fixtures, `attr_arena_mut_dict` and the 32-entry arena-resize regression, plus both selfhost compilers, parity, memory/ASan and the aggregate gate. Do not merge PR #36.
