@@ -374,15 +374,21 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
         check_extern_fn(f, types)?;
         return Ok(Vec::new());
     }
-    // Preserve generic parameter identities while checking every generic body.
-    // This is required to reject forwarding an unconstrained T to a callee that
-    // requires a protocol bound; erasing T to Unknown would hide that violation.
+    // Generic bodies without declared bounds retain the established erased
+    // checking mode; constrained generic bodies keep their abstract identities.
+    let erased;
+    let f = if crate::specialize::type_params_of(f).is_empty() || !f.generic_bounds.is_empty() {
+        f
+    } else {
+        erased = crate::specialize::erase_body(f);
+        &erased
+    };
     check_lifetime_elision(f)?;
     let mut env: HashMap<String, Type> = HashMap::new();
-    let (ptys, ret) = if !crate::specialize::type_params_of(f).is_empty() {
-        (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
-    } else {
+    let (ptys, ret) = if f.generic_bounds.is_empty() {
         fn_signature(f)
+    } else {
+        (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
     };
     for (p, ty) in f.params.iter().zip(ptys) {
         if !matches!(ty, Type::Fn { .. }) && contains_fn_type(&ty) {
@@ -466,7 +472,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
             )
         }
         Type::Named { name, args, span } => {
-            if args.is_empty() && active_generic_function(types).is_some_and(|f| f.type_params.contains(name)) {
+            if args.is_empty() && active_bounded_function(types).is_some_and(|f| f.type_params.contains(name)) {
                 return Ok(());
             }
             if name == "any" {
@@ -2168,9 +2174,32 @@ fn infer_any_method_call(
 }
 
 /// `base.field(args)`: the method `T__field` of the receiver's nominal type `T`.
-fn active_generic_function(types: &TypeEnv) -> Option<&FnDef> {
+fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
     let caller = types.current_fn.borrow();
-    types.fn_defs.get(caller.as_str()).filter(|f| !crate::specialize::type_params_of(f).is_empty())
+    types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+}
+
+fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv) -> Vec<Type> {
+    let caller_name = types.current_fn.borrow();
+    let Some(caller) = types.fn_defs.get(caller_name.as_str()) else {
+        return inferred.to_vec();
+    };
+    let params = crate::specialize::type_params_of(caller);
+    args.iter()
+        .zip(inferred)
+        .map(|(arg, ty)| {
+            if is_unknown_type(ty) {
+                if let Expr::Ident { name, .. } = arg {
+                    if let Some(param) = caller.params.iter().find(|p| p.name == *name) {
+                        if matches!(&param.ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name)) {
+                            return param.ty.clone();
+                        }
+                    }
+                }
+            }
+            ty.clone()
+        })
+        .collect()
 }
 
 fn infer_method_call(
@@ -2247,7 +2276,7 @@ fn infer_method_call(
     }
     let bty_full = check_expr(base, env, ctx, types, entries)?;
     let bty = peel_refs(&bty_full).clone();
-    if let Some(caller) = active_generic_function(types) {
+    if let Some(caller) = active_bounded_function(types) {
         if matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
             let method = crate::protocols::abstract_method_signature(types, caller, &bty, field, span)?;
             if args.len() != method.params.len() {
@@ -3371,7 +3400,8 @@ fn infer_call(
                     }
                 }
                 if let Some(fd) = types.fn_defs.get(name) {
-                    crate::specialize::validate_generic_call_bounds(types, fd, &arg_tys, false, span)?;
+                    let bound_arg_tys = generic_bound_argument_types(args, &arg_tys, types);
+                    crate::specialize::validate_generic_call_bounds(types, fd, &bound_arg_tys, false, span)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
                     if let Some(fd) = types.fn_defs.get(name) {
