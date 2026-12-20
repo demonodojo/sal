@@ -295,7 +295,7 @@ fn is_std_mapping_protocol(modid: &String, name: &String) -> Int
 
 fn protocol_link_name(modid: &String, name: &String, clash: Int) -> String ! alloc
     if is_std_mapping_protocol(modid, name) == 1
-        modid + "__" + name
+        "std__collections__mapping__" + name
     else
         link_name(modid, name, clash)
 
