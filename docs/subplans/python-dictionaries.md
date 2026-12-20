@@ -820,4 +820,4 @@ The follow-up pass addresses the failures left by CI #345 without changing any c
 
 A temporary diagnostic in the instrumented selfhost test reports LLVM functions containing `sal_arena_enter`/`sal_arena_leave` calls. Use its output to isolate the remaining `LEAK site arena` if it persists; remove the diagnostic once the cause is fixed.
 
-The current working head is being checked by the next full CI run. The required acceptance criteria remain unchanged: all TreeMap/Dict dispatch and literal tests, Rust/selfhost parity, the full language suite, instrumented selfhost leak checks, and `fuse.sal` below the existing RSS cap must pass on one exact SHA. Do not merge PR #36.
+The next commit starts the authoritative full CI matrix on the current working tree; the workflow head SHA, not an earlier queued run, is the acceptance reference. The required acceptance criteria remain unchanged: all TreeMap/Dict dispatch and literal tests, Rust/selfhost parity, the full language suite, instrumented selfhost leak checks, and `fuse.sal` below the existing RSS cap must pass on one exact SHA. Do not merge PR #36.
