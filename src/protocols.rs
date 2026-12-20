@@ -893,6 +893,12 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
     }
 }
 
+fn protocol_name_matches(actual: &str, requested: &str) -> bool {
+    actual == requested
+        || matches!(requested, "Mapping" | "MutableMapping" | "MappingBuilder")
+            && actual == format!("std__collections__mapping__{requested}")
+}
+
 fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| types_equal_modulo_span(a, b))
 }
@@ -919,7 +925,7 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
     if params.len() != args.len() { return false; }
     let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
     claims.iter().any(|claim| {
-        claim.name == want.name && same_protocol_args(
+        protocol_name_matches(&claim.name, &want.name) && same_protocol_args(
             &claim.args.iter().map(|a| crate::specialize::subst(a, &sub)).collect::<Vec<_>>(),
             &want.args)
     })
@@ -1069,10 +1075,10 @@ pub fn type_claims_protocol(types: &TypeEnv, type_name: &str, protocol: &str) ->
         return true;
     }
     if let Some(s) = types.structs.get(type_name) {
-        return s.protocols.iter().any(|p| p.name == protocol);
+        return s.protocols.iter().any(|p| protocol_name_matches(&p.name, protocol));
     }
     if let Some(e) = types.enums.get(type_name) {
-        return e.protocols.iter().any(|p| p.name == protocol);
+        return e.protocols.iter().any(|p| protocol_name_matches(&p.name, protocol));
     }
     false
 }
@@ -1098,7 +1104,7 @@ pub(crate) fn nominal_protocol_args(
     } else {
         return Ok(None);
     };
-    if !claims.iter().any(|c| c.name == protocol) {
+    if !claims.iter().any(|c| protocol_name_matches(&c.name, protocol)) {
         return Ok(None);
     }
     if params.len() != args.len() {
@@ -1107,7 +1113,7 @@ pub(crate) fn nominal_protocol_args(
     }
     let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
     let mut found: Option<Vec<Type>> = None;
-    for claim in claims.iter().filter(|c| c.name == protocol) {
+    for claim in claims.iter().filter(|c| protocol_name_matches(&c.name, protocol)) {
         let instantiated: Vec<Type> = claim.args.iter()
             .map(|arg| crate::specialize::subst(arg, &sub)).collect();
         if let Some(previous) = &found {
