@@ -154,6 +154,19 @@ fn export_item_names(prog: &Program) -> Vec<String> {
     out
 }
 
+fn export_type_names(prog: &Program) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) => out.push(s.name.clone()),
+            Item::Enum(e) => out.push(e.name.clone()),
+            Item::Frame(f) => out.push(f.name.clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Resolve bare protocol names using only the declaring module and its flat
 /// imports. Aliased imports do not introduce a bare protocol name.
 fn visible_protocol_links(
