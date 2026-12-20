@@ -3388,7 +3388,7 @@ fn infer_call(
                             return Err(vec![d]);
                         }
                     }
-                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span)?;
+                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span, ctx.fn_name)?;
                     return Ok(crate::specialize::record_explicit_generic_call(types, fd, &actual, span));
                 }
                 let mut arg_tys: Vec<Type> = Vec::new();
@@ -3551,6 +3551,7 @@ fn infer_lambda(
         fn_ret: ctx.fn_ret,
         allow_return: false,
         fn_effects: ctx.fn_effects,
+        fn_name: ctx.fn_name,
     };
     let body_ty = check_expr(body, &local, &body_ctx, types, entries)?;
     Ok(Type::Fn {
