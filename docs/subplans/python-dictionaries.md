@@ -669,3 +669,13 @@ The #328 selfhost-parity log exposed six borrow errors in `selfhost/pkg/qualify.
 The #328 language fixes are also committed: custom mutable-map fixtures now call the supported `list_get(&mut values, index)` builtin, and TreeMap uses `list_get(&keys, index)` / `list_get(&mut values, index)` so Copy Option elements remain borrowed slots rather than copied values. These changes address the unresolved `sal_list_get_mut` call and the cascading `Option[&Int]` / `&mut Int` type mismatches.
 
 #328's `area-lang` and `area-selfhost-parity` failed on these causes; other matrix jobs were cancelled or had not completed when the follow-up fixes were made. No full validation result is claimed. This documentation commit opens a fresh full matrix on the exact corrected HEAD. Verify the complete language suite, all selfhost stages, emitted-IR parity, memory/ASan, and every remaining required area. Do not merge PR #36.
+
+
+
+## CI #330 LLVM selfhost failure and diagnostic follow-up
+
+CI #330 advanced past the earlier selfhost effect and qualifier borrow errors. `area-toolchain` completed its 25-test frontend/unit portion, then `sal_selfhost_builds_stage2` failed when Clang parsed the generated incremental `module.ll`: `unable to create block named 'entry'` at line 720. `area-selfhost-parity` failed for the same stage-2 compiler error, so it is a cascade, not a separate parity mismatch. The relevant jobs were `area-toolchain` and `area-selfhost-parity`; the duplicate-block diagnostic is the first remaining blocker.
+
+The generated `module.ll` was not retained as a workflow artifact, so the exact enclosing function was not visible in the logs. The `sal_selfhost_builds_stage2` test now captures the compiler output and, on this failure, prints the enclosing LLVM function plus the source lines around the duplicate block. Diagnostic commit: `1609f7ff9fcd17a0a70c4c22f20698aba615327e` (`[skip ci]`). The next gate must include this instrumentation so the backend defect can be fixed from the actual emitted IR rather than guessed.
+
+The remaining #330 matrix jobs had not completed when the diagnostic follow-up was prepared. Re-run the complete matrix on the exact new HEAD; then fix the duplicate block at its source, and only afterward assess language conformance, parity and memory independently. Do not merge PR #36.
