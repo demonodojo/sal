@@ -37,6 +37,7 @@ struct IC
     aliases: List[String]
     protocols: List[TProtocol]
     structs: List[TStruct]
+    impls: List[TImpl]
     cur_fx: List[Int]
     cvals: List[CVal]
     # Calls to a generic fn (see `ic_record_generic`), for `specialize.sal`.
@@ -47,6 +48,7 @@ struct IC
     # Constructions of a generic struct (`Box(d"a", 2)`), recorded like `gcalls`.
     gctors: List[String]
     typevars: List[String]
+    typebounds: List[TGenericBound]
     # Each `for x in xs` still unresolved (`__forN_v`), as "fn\tlocal\ttype": `for_resolve`
     # (`for_loops.sal`) rewrites the loop by it.
     fors: List[String]
@@ -79,7 +81,7 @@ fn ic_build_vals(tp: &TProgram, nres: Int, rec: Int, vals: List[CVal]) -> IC ! a
     infer_names_enums(&mut names, &mut arity, &mut vtab, &mut tnames, &tp.enums, 0, (&tp.enums).len())
     infer_type_names_structs(&mut tnames, &tp.structs, 0, (&tp.structs).len())
     imports = (&tp.imports).len()
-    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[String]())
+    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String]())
 
 fn ic_cell_str() -> List[String] ! alloc
     xs = List.new[String]()
@@ -149,7 +151,7 @@ fn fx_has_alloc(fx: &List[Int]) -> Int ! alloc
         0
 
 fn ic_tp(c: &IC) -> TProgram ! alloc
-    TProgram(c.fns.clone(), List.new[String](), c.structs.clone(), c.aliases.clone(), c.enums.clone(), c.protocols.clone(), List.new[TConst](), List.new[TImpl]())
+    TProgram(c.fns.clone(), List.new[String](), c.structs.clone(), c.aliases.clone(), c.enums.clone(), c.protocols.clone(), List.new[TConst](), c.impls.clone())
 
 fn ty_compat_or_any(c: &mut IC, at: &String, pt: &String) -> Int ! alloc
     if ty_any_protocol(&ty_deref(pt)).len() > 0
@@ -205,6 +207,7 @@ fn ty_try_any_coerce(c: &mut IC, at: &String, pt: &String) -> Int ! alloc
 fn ic_reset(c: &mut IC) -> Int ! alloc
     tenv_truncate(&mut c.env, 0)
     ic_clear(&mut c.err)
+    c.typebounds = List.new[TGenericBound]()
     _c = c.allow.set(0, 1)
     0
 
@@ -530,9 +533,23 @@ fn infer_lifetime_arg_count(txt: &String, i: Int, n: Int, depth: Int, prev: Int,
 fn infer_check_targs(c: &mut IC, base: &String, txt: &String, want: Int) -> Int ! alloc
     got = infer_targ_count(txt, 0, txt.len(), 0, 0, 0) - infer_lifetime_arg_count(txt, 0, txt.len(), 0, 0, 0)
     if got == want
-        0
+        infer_check_struct_bound_args(c, base, txt)
     else
         ic_fail(c, &("`" + base + "` expects " + want.to_str() + " type argument(s), found " + got.to_str()))
+
+fn infer_check_struct_bound_args(c: &mut IC, base: &String, txt: &String) -> Int ! alloc
+    si = tt_struct_find(&c.structs, base)
+    if si < 0
+        0
+    else
+        sd = c.structs.get(si)
+        if sd.generic_bounds.len() == 0
+            0
+        else
+            args = tg_args(txt)
+            tps = tg_type_params(&sd.tparams)
+            _v = infer_validate_bound_values(c, &tps, &sd.generic_bounds, &args, &sd.name)
+            0
 
 fn infer_check_builtin_targs(c: &mut IC, base: &String, txt: &String) -> Int ! alloc
     match base
@@ -2261,9 +2278,127 @@ fn ic_record_generic(c: &mut IC, f: &TFn, tps: &List[String], tys: &List[String]
     vals = List.new[String]()
     ic_fill_empty(&mut vals, tps.len())
     ic_bind_params(&f.params, tys, 0, f.params.len(), tps, &mut vals)
+    _v = infer_validate_bound_values(c, tps, &f.generic_bounds, &vals, &f.name)
+    if ic_failed(c) == 1
+        return "Unknown"
     rec = c.cur.get(0) + "\t" + at.to_str() + "\t" + f.name
     c.gcalls.push(ic_join_concrete(&vals, 0, rec))
     tg_subst(&f.ret, tps, &vals)
+
+# Nominal bound evidence. A same-named method without an explicit claim is not evidence.
+fn infer_validate_bound_values(c: &mut IC, tps: &List[String], bounds: &List[TGenericBound], vals: &List[String], owner: &String) -> Int ! alloc
+    infer_validate_bound_values_go(c, tps, bounds, vals, owner, 0)
+
+fn infer_validate_bound_values_go(c: &mut IC, tps: &List[String], bounds: &List[TGenericBound], vals: &List[String], owner: &String, i: Int) -> Int ! alloc
+    if i >= bounds.len() || ic_failed(c) == 1
+        0
+    else
+        b = bounds.get(i)
+        k = tg_index(tps, &b.parameter, 0, tps.len())
+        if k < 0 || k >= vals.len() || vals.get(k).len() == 0 || vals.get(k).contains("Unknown") == 1
+            ic_fail(c, &("E_TYPE: missing type argument for constrained parameter " + b.parameter))
+        else
+            actual = vals.get(k)
+            _p = infer_validate_bound_claims(c, &actual, tps, vals, &b, owner, 0)
+        infer_validate_bound_values_go(c, tps, bounds, vals, owner, i + 1)
+
+fn infer_validate_bound_claims(c: &mut IC, actual: &String, tps: &List[String], vals: &List[String], b: &TGenericBound, owner: &String, i: Int) -> Int ! alloc
+    if i >= b.protocols.len() || ic_failed(c) == 1
+        0
+    else
+        want = tg_subst(&b.protocols.get(i), tps, vals)
+        if infer_bound_evidence(c, actual, &want) == 0
+            ic_fail(c, &("E_TYPE: type argument for " + b.parameter + " does not implement protocol " + ty_base(&want)))
+        infer_validate_bound_claims(c, actual, tps, vals, b, owner, i + 1)
+
+fn infer_bound_evidence(c: &mut IC, actual: &String, want: &String) -> Int ! alloc
+    pname = ty_base(want)
+    pi = proto_find(&c.protocols, &pname, 0, c.protocols.len())
+    if pi < 0
+        ic_fail(c, &("E_TYPE: unknown protocol " + pname))
+        0
+    else
+        p = c.protocols.get(pi)
+        args = tg_args(want)
+        if args.len() != p.tparams.len()
+            ic_fail(c, &("E_TYPE: protocol " + pname + " has incorrect type argument count"))
+            0
+        else
+            base = infer_type_base(actual.dup(), 0, actual.len())
+            if actual.eq(&base) == 1 && c.typevars.get(0).contains(&("|" + base + "|")) == 1
+                infer_scope_bound_evidence(c, &base, want, 0)
+            else
+                infer_concrete_bound_evidence(c, actual, want)
+
+fn infer_scope_bound_evidence(c: &IC, name: &String, want: &String, i: Int) -> Int ! alloc
+    if i >= c.typebounds.len()
+        0
+    else
+        b = c.typebounds.get(i)
+        empty = List.new[String]()
+        if b.parameter.eq(name) == 1 && infer_claim_list_has(&b.protocols, &empty, &empty, want, 0) == 1
+            1
+        else
+            infer_scope_bound_evidence(c, name, want, i + 1)
+
+fn infer_concrete_bound_evidence(c: &IC, actual: &String, want: &String) -> Int ! alloc
+    base = infer_type_base(actual.dup(), 0, actual.len())
+    args = tg_args(actual)
+    si = tt_struct_find(&c.structs, &base)
+    if si >= 0
+        s = c.structs.get(si)
+        tps = tg_type_params(&s.tparams)
+        infer_claim_list_has(&s.protocols, &tps, &args, want, 0)
+    else
+        ei = enum_find(&c.enums, &base, 0, c.enums.len())
+        if ei >= 0
+            e = c.enums.get(ei)
+            tps = tg_type_params(&e.tparams)
+            infer_claim_list_has(&e.protocols, &tps, &args, want, 0)
+        else
+            infer_impl_list_has(&c.impls, actual, want, 0)
+
+fn infer_claim_list_has(claims: &List[String], params: &List[String], vals: &List[String], want: &String, i: Int) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        claim = tg_subst(&claims.get(i), params, vals)
+        if infer_protocol_claim_equal(&claim, want) == 1
+            1
+        else
+            infer_claim_list_has(claims, params, vals, want, i + 1)
+
+fn infer_protocol_claim_equal(a: &String, b: &String) -> Int ! alloc
+    abase = ty_base(a)
+    bbase = ty_base(b)
+    if abase.eq(&bbase) == 0
+        0
+    else
+        aa = tg_args(a)
+        ba = tg_args(b)
+        if aa.len() != ba.len()
+            0
+        else
+            infer_protocol_claim_args_equal(&aa, &ba, 0)
+
+fn infer_protocol_claim_args_equal(a: &List[String], b: &List[String], i: Int) -> Int ! alloc
+    if i >= a.len()
+        1
+    elsif mapping_type_equal(&a.get(i), &b.get(i)) == 0
+        0
+    else
+        infer_protocol_claim_args_equal(a, b, i + 1)
+
+fn infer_impl_list_has(impls: &List[TImpl], actual: &String, want: &String, i: Int) -> Int ! alloc
+    if i >= impls.len()
+        0
+    else
+        imp = impls.get(i)
+        empty = List.new[String]()
+        if mapping_type_equal(&imp.target, actual) == 1 && infer_claim_list_has(&imp.protocols, &empty, &empty, want, 0) == 1
+            1
+        else
+            infer_impl_list_has(impls, actual, want, i + 1)
 
 fn ic_fill_empty(xs: &mut List[String], n: Int) -> Int ! alloc
     if n <= 0
@@ -2476,7 +2611,11 @@ fn infer_generic_struct(c: &mut IC, name: &String, sd: &TStruct, tys: &List[Stri
     vals = List.new[String]()
     ic_fill_empty(&mut vals, sd.tparams.len())
     infer_bind_fields(&sd.fields, tys, 0, &sd.tparams, &mut vals)
-    if infer_all_concrete(&vals, 0) == 1
+    tps = tg_type_params(&sd.tparams)
+    _v = infer_validate_bound_values(c, &tps, &sd.generic_bounds, &vals, name)
+    if ic_failed(c) == 1
+        name.dup()
+    elsif infer_all_concrete(&vals, 0) == 1
         rec = c.cur.get(0) + "\t" + c.xp.get(0).to_str() + "\t" + name
         c.gctors.push(ic_join_concrete(&vals, 0, rec))
         infer_type_with_args(name, &vals)
@@ -4025,6 +4164,7 @@ fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
     ic_reset(c)
     c.cur.set(0, f.name.dup())
     c.typevars.set(0, infer_typevars(&f.tparams, 0, "|"))
+    c.typebounds = f.generic_bounds.clone()
     _fx = ic_load_fx(c, &f.fx)
     infer_seed(c, &f.params, 0, (&f.params).len())
     if infer_is_fn_type(&f.ret) == 1
