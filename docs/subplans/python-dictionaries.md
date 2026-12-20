@@ -596,3 +596,17 @@ Other #320 findings and fixes:
 - The parser's moved `place`/`target` nodes are retained by matching clones before appending the original AST nodes.
 
 All of these changes are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Require the arena runtime fixture and the IR/tag tests to pass together, then verify Bool-key mutable Mapping, TreeMap parser/build/runtime/AVL/loan tests, all selfhost stages and parity, memory/ASan, and every other required area. Do not merge PR #36.
+
+
+## CI #321 triage and #322 gate
+
+CI #321 ran against `938f4481a76187b4b63f7eafab7e32a69b0e52a3`. Eleven areas passed; the remaining failures narrowed to these issues:
+
+- Selfhost module preparation held a borrow of `order.progs[i]` across later use of the import graph. The builtin-origin validator now accepts only the implementation/protocol/struct/enum lists it needs; the module pass snapshots those four lists before validating, avoiding a long-lived borrow of the graph.
+- The Rust arena IR emission test passed, but the runtime fixture still returned an invalid string. The receiver can be an explicit `&mut` reference parameter rather than a local cell; `is_cell_handle` now recognizes `RefMut` of a `REF_CELLS` parameter as well as a local cell, so `sal_arena_export` resolves the actual container handle before choosing the target allocator.
+- `List.get_mut`/ `list_get_mut` returns Copy scalar elements by value. The Bool-key test map now stores its Int in a non-Copy `PairValue` slot and returns a mutable reference to that field, exercising genuine exclusive slot borrowing rather than a Copy value.
+- Generic TreeMap entry constructors were still emitted as unresolved generic calls. `tree_alloc_entry` now gives both `TreeEntry[K,V]` and `TreeEntrySlot[K,V]` explicit contextual local types before insertion.
+- The generic Mapping protocol fixture passed a borrowed protocol parameter backed by builtin Dict; that currently hits the deliberately conservative Dict slot-loan gate. The fixture now passes the map by value to the generic `Mapping` reader, which borrows it locally for `at`. This still validates protocol-parameter dispatch across Dict and TreeMap. Borrowed-parameter Dict slot lookup remains gated and is not claimed complete.
+- The new String-tag unit test expected an explicit `Stmt::Let`; its fixture now uses `let s = int_to_str(42)`.
+
+The parser's mapping error branches now use explicit `let` bindings for discarded `p_set_err` results, and delete/compound parser checks clone AST nodes before appending the originals. All code fixes remain incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the arena runtime fixture, String-tag/IR emission unit tests, Bool-key mutable slot tests, generic Mapping/MutableMapping dispatch, all TreeMap constructor/AVL/stress/loan tests, all selfhost stages and parity, memory/ASan, and every other required area. Do not merge PR #36.
