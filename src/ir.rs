@@ -1602,9 +1602,15 @@ fn export_keep_args(
     if !ARENA_EXPORT.with(|active| *active.borrow()) {
         return;
     }
-    let Some(owner) = arg_names.first().cloned() else {
+    let Some(mut owner) = arg_names.first().cloned() else {
         return;
     };
+    // Mutable container receivers can be represented by a reference cell. The
+    // runtime export needs the container handle itself so it can find the
+    // allocator that owns the container, not the address of the reference cell.
+    if args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
+        owner = cell_get(&owner, counter, instructions);
+    }
     for &i in idxs {
         if i >= args.len() || i >= arg_names.len() {
             continue;
