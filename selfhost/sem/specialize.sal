@@ -479,7 +479,8 @@ fn sp_call(name: &String, args: &List[Expr], targs: &String, xp: Int, tps: &List
     nargs = List.new[Expr]()
     sp_exprs(args, 0, tps, vals, at, from, dst, &mut nargs)
     if at > 0 && xp == at && name.eq(from) == 1
-        XCall(dst.dup(), nargs, sp_ty(targs, tps, vals), xp)
+        # The specialized symbol already encodes explicit generic arguments.
+        XCall(dst.dup(), nargs, "", xp)
     else
         XCall(name.dup(), nargs, sp_ty(targs, tps, vals), xp)
 
