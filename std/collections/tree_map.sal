@@ -46,9 +46,12 @@ fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> Option
 fn tree_entry_noop() -> Unit
     let ignored = 0
 
+fn tree_value_slot_assign[V](slot: &mut V, value: V) -> Unit
+    *slot = value
+
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
     match tree_entry_value_mut(arena, index)
-        Some(slot) => *slot = value
+        Some(slot) => tree_value_slot_assign(slot, value)
         None => tree_entry_noop()
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
