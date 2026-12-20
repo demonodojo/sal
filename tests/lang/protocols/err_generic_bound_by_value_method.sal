@@ -5,7 +5,7 @@ protocol Consume
 struct Number impl Consume
     n: Int
 
-method Number.consume(self) -> Int
+method Number.consume(&self) -> Int
     self.n
 
 fn bad[T: Consume](x: T) -> Int

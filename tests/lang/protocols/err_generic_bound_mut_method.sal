@@ -5,7 +5,7 @@ protocol Mutate
 struct Number impl Mutate
     n: Int
 
-method Number.mutate(&mut self) -> Int
+method Number.mutate(&self) -> Int
     self.n
 
 fn bad[T: Mutate](x: T) -> Int

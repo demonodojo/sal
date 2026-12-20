@@ -1,0 +1,14 @@
+# exit: 42
+import "mods/protocol_value.sal" as a
+
+struct Number impl a.Value
+    n: Int
+
+method Number.value(&self) -> Int
+    self.n
+
+fn read(x: any[a.Value]) -> Int
+    x.value()
+
+fn main() -> Int
+    read(Number(42))

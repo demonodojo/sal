@@ -1,0 +1,23 @@
+# exit: 42
+protocol Value
+    method value(&self) -> Int
+
+struct Left impl Value
+    n: Int
+
+struct Right impl Value
+    n: Int
+
+method Left.value(&self) -> Int
+    self.n
+
+method Right.value(&self) -> Int
+    self.n
+
+fn sum(a: &Value, b: &Value) -> Int
+    a.value() + b.value()
+
+fn main() -> Int
+    left = Left(20)
+    right = Right(22)
+    sum(&left, &right)
