@@ -489,3 +489,16 @@ After the Rust lifetime fix, #309 compiled the Rust toolchain and passed target,
 - Generic call-bound argument recovery now preserves a caller's abstract type parameter when the inferred approximation is Unknown, a type parameter, or a reference to one, without replacing an already concrete argument type.
 
 The next gate must validate the exact new HEAD and confirm the earlier mapping protocol identity and enum-alias fixes still pass. No merge.
+
+## CI #310 follow-up and next gate
+
+The #310 Rust and standard-library areas passed, but the language suite and selfhost stages exposed the following remaining issues, now addressed in incremental commits:
+
+- Selfhost bound-value validation had another Int-returning recursive branch whose error and success paths ended in Unit. Both now return Int explicitly.
+- The arena Keep-root set is now derived from the inferred parameter-mode table passed to lowering, not only the mode field on the possibly transformed FnDef. Root tracing also follows Ref, RefMut, and Deref.
+- The custom-map LLVM failures came from nested panic/early-return control flow and conditional aggregate mutation. Lookup branches are now value-only, removal/membership use direct Bool expressions, and immutable builder fields are selected through a small Int helper before constructing the result.
+- Dict supported-key fixtures now copy the owned generic Mapping receiver into a local before invoking the builtin slot path.
+- TreeMap's match arm no longer contains an assignment expression: the mutable slot write is in a dedicated helper. The earlier borrowed Ord operands and computed-key local are retained.
+- Generic bound validation now receives the caller function name explicitly through ReturnCtx, rather than relying on mutable TypeEnv state. It also rejects bounded type parameters for which no type argument could be inferred, preventing an Unknown approximation from silently skipping a required protocol check.
+
+The next full gate must validate the exact new HEAD, with particular attention to language conformance, arena memory/ASAN, selfhost stage 2, selfhost parity, and all TreeMap protocol/borrow tests. Keep the PR open and unmerged.
