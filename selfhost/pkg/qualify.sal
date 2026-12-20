@@ -281,7 +281,7 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
         push_struct_links_go(order, n, key, mid, sts, i + 1, sn, links2)
 
 # Empty string when missing.
-fn is_std_mapping_protocol(modid: &String, name: &String) -> Int
+fn is_std_mapping_protocol(modid: &String, name: &String) -> Int ! alloc
     suffix = "__std__collections__mapping"
     n = modid.len()
     stable = modid.eq("std__collections__mapping") == 1
