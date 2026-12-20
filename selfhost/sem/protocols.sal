@@ -644,7 +644,7 @@ fn provided_builtin_methods(tp: &TProgram, target: &String, tps: &List[String], 
             provided_params(&pm.params, 0, &mut params)
             types = tps.clone()
             provided_type_params(&pm.tparams, 0, &mut types)
-            f = TFn(name, params, ProvidedCopy("", "", "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, List.new[TGenericBound](), "", 0, "", "", "")
+            f = TFn(name, params, ProvidedCopy("", "", "", List.new[String]()).block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, List.new[TGenericBound](), "", 0, "", "", "")
             out.push(f)
         provided_builtin_methods(tp, target, tps, p, args, i + 1, out)
 
