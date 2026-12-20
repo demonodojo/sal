@@ -309,9 +309,10 @@ fn lower_implicit_protocol_fns(fns: &mut List[TFn], i: Int, n: Int, protocols: &
     if i >= n
         0
     else
+        # A mutable list lookup already lends the element in place; do not try
+        # to insert that `&mut TFn` back into a list that owns `TFn` values.
         f = list_get(fns, i)
-        _l = lower_implicit_protocol_fn(&mut f, protocols, errs)
-        fns.set(i, f)
+        _l = lower_implicit_protocol_fn(f, protocols, errs)
         lower_implicit_protocol_fns(fns, i + 1, n, protocols, errs)
 
 fn lower_implicit_protocol_fn(f: &mut TFn, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
