@@ -488,6 +488,38 @@ fn resolve_flat_item_go(flat: &List[String], links: &List[Link], item: &String, 
         else
             link
 
+fn qualify_protocol_atom(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    dot = qual_dot(s)
+    if dot < 0
+        atom = ty_trim_go(s.clone())
+        local = rename_lookup(&ctx.renames, &atom)
+        if local.len() > 0
+            local
+        else
+            resolve_flat_item(ctx, links, &atom)
+    else
+        resolve_qualified_item(ctx, links, &s.slice(0, dot), &s.slice(dot + 1, s.len()))
+
+fn qualify_protocol_text(ty: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    t = ts_trim(ty)
+    open = ty_find_open(&t, 0)
+    if open < 0
+        qualify_protocol_atom(&t, ctx, links)
+    else
+        base = ty_base(&t)
+        base_neu = qualify_protocol_atom(&base, ctx, links)
+        args = tg_args(&t)
+        neu_args = List.new[String]()
+        _a = qx_qualified_type_args(&args, 0, ctx, links, &mut neu_args)
+        if base_neu.len() == 0 && qx_same_type_args(&args, &neu_args, 0) == 1
+            ""
+        else
+            out_base = if base_neu.len() == 0
+                base
+            else
+                base_neu
+            out_base + "[" + qx_join_type_args(&neu_args, 0, "") + "]"
+
 fn qualify_type_atom(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
     dot = qual_dot(s)
     if dot < 0
@@ -849,6 +881,16 @@ fn qx_apply_ty(cur: &String, ctx: &QualCtx, links: &List[Link]) -> String ! allo
         else
             neu
 
+fn qx_apply_protocol(cur: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    if cur.len() == 0
+        cur.dup()
+    else
+        neu = qualify_protocol_text(cur, ctx, links)
+        if neu.len() == 0
+            cur.dup()
+        else
+            neu
+
 fn qx_params(ps: &mut List[TParam], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
         0
@@ -867,11 +909,8 @@ fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &mut QualCtx, links: &List[L
     else
         f = list_get(&mut fns, i)
         old_type_params = ctx.type_params.clone()
-        # Protocol names in bounds use the protocol namespace; explicit type parameters
-        # only shadow names in ordinary parameter/return/body type positions.
-        ctx.type_params = List.new[String]()
-        _b = qx_generic_bounds(&mut f.generic_bounds, 0, f.generic_bounds.len(), ctx, links)
         ctx.type_params = f.tparams.clone()
+        _b = qx_generic_bounds(&mut f.generic_bounds, 0, f.generic_bounds.len(), ctx, links)
         n_params = list_len(&f.params)
         _p = qx_params(&mut f.params, 0, n_params, ctx, links)
         qx_block(&mut f.body, ctx, links)
@@ -883,7 +922,7 @@ fn qx_type_list(xs: &mut List[String], i: Int, n: Int, ctx: &mut QualCtx, links:
     if i >= n
         0
     else
-        xs.set(i, qx_apply_ty(&xs.get(i), ctx, links))
+        xs.set(i, qx_apply_protocol(&xs.get(i), ctx, links))
         qx_type_list(xs, i + 1, n, ctx, links)
 
 fn qx_generic_bounds(bs: &mut List[TGenericBound], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -899,8 +938,11 @@ fn qx_structs(sts: &mut List[TStruct], i: Int, n: Int, ctx: &mut QualCtx, links:
         0
     else
         s = list_get(&mut sts, i)
+        old_type_params = ctx.type_params.clone()
+        ctx.type_params = s.tparams.clone()
         _b = qx_generic_bounds(&mut s.generic_bounds, 0, s.generic_bounds.len(), ctx, links)
         _p = qx_type_list(&mut s.protocols, 0, s.protocols.len(), ctx, links)
+        ctx.type_params = old_type_params
         qx_structs(sts, i + 1, n, ctx, links)
 
 fn qx_enums(es: &mut List[TEnum], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -908,7 +950,10 @@ fn qx_enums(es: &mut List[TEnum], i: Int, n: Int, ctx: &mut QualCtx, links: &Lis
         0
     else
         e = list_get(&mut es, i)
+        old_type_params = ctx.type_params.clone()
+        ctx.type_params = e.tparams.clone()
         _p = qx_type_list(&mut e.protocols, 0, e.protocols.len(), ctx, links)
+        ctx.type_params = old_type_params
         qx_enums(es, i + 1, n, ctx, links)
 
 fn qx_impls(impls: &mut List[TImpl], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -925,8 +970,11 @@ fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &mut QualCtx, lin
         0
     else
         p = list_get(&mut ps, i)
+        old_type_params = ctx.type_params.clone()
+        ctx.type_params = p.tparams.clone()
         n_methods = list_len(&p.methods)
         _m = qx_protocol_methods(&mut p.methods, 0, n_methods, ctx, links)
+        ctx.type_params = old_type_params
         qx_protocols(ps, i + 1, n, ctx, links)
 
 fn qx_protocol_methods(ms: &mut List[TProtocolMethod], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -934,11 +982,19 @@ fn qx_protocol_methods(ms: &mut List[TProtocolMethod], i: Int, n: Int, ctx: &mut
         0
     else
         m = list_get(&mut ms, i)
+        old_type_params = ctx.type_params.clone()
+        j = 0
+        while j < m.tparams.len()
+            name = m.tparams.get(j)
+            if list_has_str(&ctx.type_params, &name) == 0
+                ctx.type_params.push(name.dup())
+            j += 1
         n_params = list_len(&m.params)
         _p = qx_params(&mut m.params, 0, n_params, ctx, links)
         m.ret = qx_apply_ty(&m.ret, ctx, links)
         if m.has_body == 1
             qx_block(&mut m.body, ctx, links)
+        ctx.type_params = old_type_params
         qx_protocol_methods(ms, i + 1, n, ctx, links)
 
 fn qx_rename_fns(fns: &mut List[TFn], i: Int, n: Int, r: &List[Rename]) -> Int ! alloc

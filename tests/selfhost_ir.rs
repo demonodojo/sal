@@ -1705,6 +1705,7 @@ const PARITY_FILES: &[&str] = &[
     // shorthand, alias-qualified protocols, and the independent ordered map.
     "tests/lang/modules/protocol_alias_claim.sal",
     "tests/lang/modules/generic_protocol_name_shadow.sal",
+    "tests/lang/modules/generic_protocol_bound_arg_shadow.sal",
     "tests/lang/modules/protocol_alias_any.sal",
     "tests/lang/protocols/generic_any_protocol_parameter.sal",
     "tests/lang/protocols/generic_bound_consuming_method.sal",
