@@ -1059,6 +1059,16 @@ fn mono_struct_modules(order: &mut Graph, i: Int, n: Int, taken: &mut List[Strin
             order.progs.set(i, tp)
         mono_struct_modules(order, i + 1, n, taken, existing, errs)
 
+# Lower mapping literals and index/dot operations using contextual inference records.
+fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < fns.len() && errs.len() == 0
+        f = fns.get(i)
+        lowered = mapping_lower_fn(&f, &c.res, errs)
+        fns.set(i, lowered)
+        i = i + 1
+    0
+
 # Contextual literal inference uses the same graph-wide type/signature view
 # as method resolution, but writes only the current module's own functions.
 fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
