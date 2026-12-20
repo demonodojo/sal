@@ -11,54 +11,71 @@ protocol MutableMapping[K, V]
     method clear(&mut self) -> Unit
 
 struct PairMap impl Mapping[Bool, Int], MutableMapping[Bool, Int]
-    first: Int
-    second: Int
-    first_present: Bool
-    second_present: Bool
+    values: List[Int]
+    present: List[Bool]
 
 method PairMap.len(&self) -> Int
     n = 0
-    if self.first_present
+    if *self.present.get(0)
         n = n + 1
-    if self.second_present
+    if *self.present.get(1)
         n = n + 1
     n
 
 method PairMap.has(&self, key: &Bool) -> Bool
-    (*key && self.second_present) || (!(*key) && self.first_present)
+    index = if *key
+        1
+    else
+        0
+    *self.present.get(index)
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
-    if *key
-        &self.second
+    index = if *key
+        1
     else
-        &self.first
+        0
+    self.values.get(index)
 
 method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
-    if key
-        self.second = value
-        self.second_present = true
+    index = if key
+        1
     else
-        self.first = value
-        self.first_present = true
+        0
+    self.values.set(index, value)
+    self.present.set(index, true)
 
 method PairMap.remove(&mut self, key: &Bool) -> Bool
-    found = (*key && self.second_present) || (!(*key) && self.first_present)
-    self.first_present = self.first_present && *key
-    self.second_present = self.second_present && !(*key)
+    index = if *key
+        1
+    else
+        0
+    found = *self.present.get(index)
+    self.present.set(index, false)
     found
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
-    if *key
-        &mut self.second
+    index = if *key
+        1
     else
-        &mut self.first
+        0
+    self.values.get_mut(index)
 
 method PairMap.clear(&mut self) -> Unit
-    self.first_present = false
-    self.second_present = false
+    self.present.set(0, false)
+    self.present.set(1, false)
+
+fn pair_map_new() -> PairMap ! alloc
+    values = List.new[Int]()
+    values.push(0)
+    values.push(0)
+    present = List.new[Bool]()
+    present.push(false)
+    present.push(false)
+    PairMap(values, present)
 
 fn main() -> Int
-    m = PairMap(0, 42, false, true)
+    m = pair_map_new()
+    m.put(true, 42)
     if true not in m
         return 1
     if !delete m[true]
