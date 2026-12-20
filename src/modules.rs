@@ -248,6 +248,55 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
     // have materialized their protocol-vtable entries. The sweep removes the templates
     // only after those concrete symbols have been emitted into the graph.
     monomorphize_graph_structs(graph)?;
+
+    // Generic receiver methods are emitted by struct monomorphization. Their
+    // concrete bodies can call generic helpers (TreeMap's AVL routines are a
+    // representative case), so run the generic-function pass once more before
+    // erasing templates. Existing copies from the first pass are reused.
+    for module in &graph.order {
+        for item in &module.program.items {
+            if let Item::Fn(f) = item {
+                ctx.taken.insert(f.name.clone());
+            }
+        }
+    }
+    for i in 0..graph.order.len() {
+        let mut externals = HashMap::new();
+        for (j, module) in graph.order.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            for item in &module.program.items {
+                if let Item::Fn(f) = item {
+                    if !crate::specialize::type_params_of(f).is_empty() {
+                        externals.insert(f.name.clone(), f.clone());
+                    }
+                }
+            }
+        }
+        ctx.externals = externals;
+        ctx.existing = existing.clone();
+        let mut prog = graph.order[i].program.clone();
+        let path = graph.order[i].path.clone();
+        let has_methods = graph.order[i].has_methods;
+        let g: &ModuleGraph = graph;
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
+        let made = crate::specialize::monomorphize(&mut prog, &mut ctx, &|p: &Program| {
+            let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
+            type_env_for_module(&m, g).ok()
+        })?;
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
+        crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
+            let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
+            type_env_for_module(&m, g).ok()
+        })?;
+        existing.extend(made);
+        graph.order[i].program = prog;
+    }
     {
         let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
         crate::specialize::sweep_generics(&mut progs);
