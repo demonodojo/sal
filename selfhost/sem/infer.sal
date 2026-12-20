@@ -798,6 +798,9 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     proto = ty_any_protocol(&ty_deref(rty))
     if proto.len() > 0
         infer_any_method(c, &proto, fld, args, id)
+    elsif fld.eq("clone") == 1
+        # Clone is a language builtin for generic values, not a user protocol bound.
+        infer_instance_nominal(c, rty, base, fld, args, id, kind)
     elsif c.typevars.get(0).contains("|" + base + "|") == 1
         infer_constrained_method(c, base, fld, args, id)
     else
@@ -905,6 +908,8 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
 fn clone_builtin_for(c: &IC, base: &String, fld: &String, bi: String) -> String ! alloc
     if bi.len() > 0 || fld.eq("clone") == 0
         bi
+    elsif c.typevars.get(0).contains("|" + base + "|") == 1
+        "struct_clone"
     elsif tt_struct_find(&c.env.structs, base) >= 0
         "struct_clone"
     elsif enum_find(&c.enums, base, 0, (&c.enums).len()) >= 0
