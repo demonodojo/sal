@@ -42,9 +42,12 @@ fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> Option
         Some(entry) => Some(entry.value)
         None => None
 
+fn tree_entry_assign_value[K, V](entry: &mut TreeEntry[K, V], value: V) -> Unit
+    entry.value = value
+
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
     match arena.entries.get_mut(index).entry
-        Some(entry) => entry.value = value
+        Some(entry) => tree_entry_assign_value(entry, value)
         None => return
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
