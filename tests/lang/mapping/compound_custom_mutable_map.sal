@@ -5,7 +5,7 @@ protocol Mapping[K, V]
     method at(&self, key: &K) -> &V ! panic
 
 protocol MutableMapping[K, V]
-    method put(&mut self, key: &K, value: V) -> Unit ! alloc
+    method put(&mut self, key: K, value: V) -> Unit ! alloc
     method remove(&mut self, key: &K) -> Bool
     method at_mut(&mut self, key: &K) -> &mut V ! panic
     method clear(&mut self) -> Unit
@@ -39,8 +39,8 @@ method PairMap.at(&self, key: &Bool) -> &Int ! panic
         panic("missing key")
     &self.first
 
-method PairMap.put(&mut self, key: &Bool, value: Int) -> Unit ! alloc
-    if *key
+method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
+    if key
         self.second = value
         self.second_present = true
     else
