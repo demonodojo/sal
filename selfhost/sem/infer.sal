@@ -1373,7 +1373,7 @@ fn mapping_read_contract(c: &mut IC, target: &String, pair: &List[String]) -> In
     self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
     key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
     ret = tg_subst(&f.ret, &tps, &actual)
-    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || mapping_shared_type_matches(&ret, &pair.get(1)) == 0
+    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_type_equal(&key_ty, &pair.get(0)) == 0 || mapping_shared_type_matches(&ret, &pair.get(1)) == 0
         return 0
     mapping_panic_only(&f.fx)
 
@@ -1457,7 +1457,7 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
         return ic_fail(c, &"E_TYPE: mapping put operation does not match the indexing contract")
     key = infer_expr(c, &args.get(1))
     vt = infer_expr(c, value)
-    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+    if mapping_type_equal(&key, &write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping index key type mismatch")
     if mapping_type_equal(&vt, &write.get(1)) == 0
         return ic_fail(c, &"E_TYPE: mapping index value type mismatch")

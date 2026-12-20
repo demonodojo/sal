@@ -146,17 +146,10 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
         nested = mapping_literal_marker(&args.get(i + 1))
         if !builtin || nested == 1
             key_name = local + "_key_" + i.to_str()
-            already_ref = tg_is_ref(&raw_ty) == 1
-            borrowed_place = mapping_stable_key(&key) == 1 && !already_ref
-            key_init = if borrowed_place
-                XUnary("ref", key)
-            else
-                key
-            out.push(mapping_bind(&key_name, &"", key_init))
-            key = if !builtin && !already_ref && !borrowed_place
-                XUnary("ref", XIdent(key_name))
-            else
-                XIdent(key_name)
+            # Builder insertion owns the key; bind it once before the value
+            # is materialized so source evaluation order remains unchanged.
+            out.push(mapping_bind(&key_name, &"", key))
+            key = XIdent(key_name)
         value = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
         if errs.len() > 0
             return XNone
@@ -384,10 +377,7 @@ fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, r
     else
         actual.push(XUnary("refmut", receiver))
     key = tc_expr(&args.get(1))
-    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
-        actual.push(key)
-    else
-        actual.push(XUnary("ref", key))
+    actual.push(key)
     actual.push(tc_expr(value))
     at = mapping_fresh_offset(counter)
     if base.eq("Dict") == 1
