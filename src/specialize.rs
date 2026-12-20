@@ -245,7 +245,7 @@ pub fn mangled_name(callee: &str, args: &[Type]) -> String {
 }
 
 /// A generic method on `G[K, ...]` is emitted beside its concrete receiver:
-/// `G__String_Int__get`, not `G__get__G_String_Int`. Mapping protocol
+/// `G__String_Int__get`, not `G__get__String_Int`. Mapping protocol
 /// lowering and ordinary method resolution use the concrete receiver name.
 fn specialized_name(g: &FnDef, args: &[Type], env: &TypeEnv) -> String {
     let Some((receiver, method)) = g.name.split_once("__") else {
