@@ -2,7 +2,7 @@
 import "../../../std/collections/tree_map.sal"
 
 fn main() -> Int ! alloc, panic
-    let mut m = TreeMap.build_empty[Int, String]()
+    m = TreeMap.build_empty[Int, String]()
     m.put(1, "x")
     match m.at_mut(&1)
         Some(value) => *value = "hello"
