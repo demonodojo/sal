@@ -181,7 +181,7 @@ fn tree_find[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
         entry = arena.nodes.get(root).entry
         match tree_entry_key(arena, entry)
             Some(existing) =>
-                cmp = key.compare(existing)
+                cmp = key.compare(&existing)
                 if cmp == 0
                     root
                 elsif cmp < 0
@@ -197,7 +197,7 @@ fn tree_insert[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: K, value:
     else
         entry = arena.nodes.get(root).entry
         cmp = match tree_entry_key(arena, entry)
-            Some(existing) => key.compare(existing)
+            Some(existing) => key.compare(&existing)
             None => -1
         if cmp < 0
             left = arena.nodes.get(root).left
@@ -233,7 +233,7 @@ fn tree_lower_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> I
         entry = arena.nodes.get(root).entry
         match tree_entry_key(arena, entry)
             Some(existing) =>
-                cmp = key.compare(existing)
+                cmp = key.compare(&existing)
                 if cmp == 0
                     root
                 elsif cmp < 0
@@ -255,7 +255,7 @@ fn tree_upper_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> I
         entry = arena.nodes.get(root).entry
         match tree_entry_key(arena, entry)
             Some(existing) =>
-                cmp = key.compare(existing)
+                cmp = key.compare(&existing)
                 if cmp < 0
                     left = arena.nodes.get(root).left
                     candidate = tree_upper_bound(arena, left, key)
@@ -275,7 +275,7 @@ fn tree_predecessor[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> I
         entry = arena.nodes.get(root).entry
         match tree_entry_key(arena, entry)
             Some(existing) =>
-                cmp = key.compare(existing)
+                cmp = key.compare(&existing)
                 if cmp > 0
                     right = arena.nodes.get(root).right
                     candidate = tree_predecessor(arena, right, key)
@@ -312,7 +312,7 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
     else
         entry = arena.nodes.get(root).entry
         cmp = match tree_entry_key(arena, entry)
-            Some(existing) => key.compare(existing)
+            Some(existing) => key.compare(&existing)
             None => 1
         if cmp < 0
             left = arena.nodes.get(root).left
