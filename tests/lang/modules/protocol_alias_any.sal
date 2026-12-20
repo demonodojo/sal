@@ -10,5 +10,9 @@ method Number.value(&self) -> Int
 fn read(x: any[a.Value]) -> Int
     x.value()
 
-fn main() -> Int
-    read(Number(42))
+fn read_local(n: Number) -> Int ! alloc
+    let boxed: any[a.Value] = n
+    boxed.value()
+
+fn main() -> Int ! alloc
+    read(Number(20)) + read_local(Number(22))

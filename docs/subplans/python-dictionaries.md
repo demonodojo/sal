@@ -345,3 +345,5 @@ Bootstrap/selfhost parity gate increment: added the new generic-bound and implic
 Nominal key-evidence coverage increment: added a positive protocol-dispatch fixture for all three builtin Dict key families (Int, String and Symbol), a negative case for unsupported Bool keys through the direct `Mapping[K,V]` parameter shorthand, and a negative TreeMap case proving that a coincidentally named `compare` method is not Ord evidence without an explicit nominal claim. No tests run.
 
 The positive Dict key-family protocol fixture is also included in the Rust-bootstrap/selfhost emitted-IR parity set.
+
+Module protocol namespace regressions now cover both forms that were still unpinned: an explicit generic bound `T: a.Marker[b.Tag]` alongside the implicit `a.Marker[b.Tag]` parameter shorthand, and a local `let` annotation `any[a.Value]` inside a function body in addition to an `any[a.Value]` parameter. This verifies alias qualification for protocol names nested under `any` and generic type arguments. No tests run.
