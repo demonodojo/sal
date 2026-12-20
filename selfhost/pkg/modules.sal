@@ -316,7 +316,7 @@ fn graph_check_builtin_impl_origins(order: &Graph, i: Int, origins: &mut List[St
     origin_protocols = order.progs.get(i).protocols.clone()
     origin_structs = order.progs.get(i).structs.clone()
     origin_enums = order.progs.get(i).enums.clone()
-    _a = check_builtin_impl_origins(&origin_impls, &origin_protocols, &origin_structs, &origin_enums, 0, origins)
+    let _a = check_builtin_impl_origins(&origin_impls, &origin_protocols, &origin_structs, &origin_enums, 0, origins)
 
 # Complete protocol claims after imports and qualification are available.
 fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[Int, String] ! io, alloc
