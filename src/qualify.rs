@@ -614,7 +614,7 @@ fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
 
 fn protocol_link_name(modid: &str, name: &str, clashing: bool) -> String {
     if is_std_mapping_protocol(modid, name) {
-        format!("{modid}__{name}")
+        format!("std__collections__mapping__{name}")
     } else {
         link_name(modid, name, clashing)
     }
