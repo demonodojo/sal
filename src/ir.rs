@@ -1298,7 +1298,8 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter")) =>
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter")
+                    || strings.fn_cell_rets.contains(name)) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
                 if crate::scalarize::is_cell_type(inner, &strings.structs)
@@ -4729,6 +4730,17 @@ fn lower_expr_inner(
                 if let Expr::Ident { name, .. } = expr.as_ref() {
                     if let Some(cell) = cell_local(name) {
                         return cell;
+                    }
+                }
+                // A transparent wrapper stored in a list slot has no separate block:
+                // borrowing its field mutably must return the slot cell, not a loaded copy.
+                if let Expr::Field { base, .. } = expr.as_ref() {
+                    if struct_name_of_base(base, strings)
+                        .and_then(|sn| strings.structs.get(&sn).cloned())
+                        .is_some_and(|sd| is_transparent_struct(&sd))
+                        && is_cell_handle(base, strings)
+                    {
+                        return lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
                     }
                 }
             }
