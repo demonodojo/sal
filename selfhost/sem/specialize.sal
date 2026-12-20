@@ -28,7 +28,7 @@ fn monomorphize_all(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
     if errs.len() > 0
         tp1
     else
-        structs = MonoCtx(sp_empty_program(), List.new[String](), first.taken.clone(), 1, List.new[String]())
+        structs = MonoCtx(sp_empty_program(), List.new[String](), first.taken.clone(), 0, List.new[String]())
         tp2 = monomorphize_structs(tp1, &mut structs, errs)
         if errs.len() > 0
             tp2
@@ -36,7 +36,14 @@ fn monomorphize_all(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
             tp3 = methods_resolve_fresh(tp2)
             finish = MonoCtx(sp_empty_program(), first.made.clone(), structs.taken.clone(), 1, List.new[String]())
             tp4 = monomorphize_ext(tp3, &mut finish, errs)
-            methods_resolve_fresh(tp4)
+            if errs.len() > 0
+                tp4
+            else
+                structs.existing = structs.made.clone()
+                structs.made = List.new[String]()
+                structs.remove = 1
+                tp5 = monomorphize_structs(tp4, &mut structs, errs)
+                methods_resolve_fresh(tp5)
 
 # Single program: nothing from other modules, and the originals go at the end.
 fn monomorphize(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
