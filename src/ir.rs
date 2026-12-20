@@ -1565,122 +1565,6 @@ pub fn sink_arena_leaves_module(m: &mut IrModule) {
     }
 }
 
-fn arena_keep_names(f: &FnDef) -> HashSet<String> {
-    let mut keep = HashSet::new();
-    if !f.arena {
-        return keep;
-    }
-    // A container parameter can outlive the arena even when its inferred mode is
-    // Borrow rather than Keep. Export writes through every parameter of an @arena fn.
-    for p in &f.params {
-        keep.insert(p.name.clone());
-    }
-    let mut pairs = Vec::new();
-    arena_alias_pairs(&f.body, &mut pairs);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (lhs, rhs) in &pairs {
-            if keep.contains(rhs) && !keep.contains(lhs) {
-                keep.insert(lhs.clone());
-                changed = true;
-            }
-        }
-    }
-    keep
-}
-
-fn arena_alias_pairs(b: &Block, out: &mut Vec<(String, String)>) {
-    for st in &b.stmts {
-        match st {
-            Stmt::InlineFor { .. } => unreachable!("inline for is unrolled before this pass"),
-            Stmt::For { .. } => unreachable!("for is rewritten before this pass"),
-            Stmt::Parallel { .. } => unreachable!("parallel is rewritten before this pass"),
-            Stmt::Let { name, init, .. } => {
-                if let Expr::Ident { name: rhs, .. } = init {
-                    out.push((name.clone(), rhs.clone()));
-                }
-                arena_alias_pairs_expr(init, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                if let (Expr::Ident { name: lhs, .. }, Expr::Ident { name: rhs, .. }) = (target, value) {
-                    out.push((lhs.clone(), rhs.clone()));
-                }
-                arena_alias_pairs_expr(target, out);
-                arena_alias_pairs_expr(value, out);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    arena_alias_pairs_expr(v, out);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                arena_alias_pairs_expr(cond, out);
-                arena_alias_pairs(body, out);
-            }
-            Stmt::Expr(e) => arena_alias_pairs_expr(e, out),
-            Stmt::Break { .. } => {}
-        }
-    }
-    if let Some(t) = &b.tail {
-        arena_alias_pairs_expr(t, out);
-    }
-}
-
-fn arena_alias_pairs_expr(e: &Expr, out: &mut Vec<(String, String)>) {
-    match e {
-        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. }
-        | Expr::String { .. } | Expr::Ident { .. } => {}
-        Expr::Call { func, args, .. } => {
-            arena_alias_pairs_expr(func, out);
-            for a in args {
-                arena_alias_pairs_expr(a, out);
-            }
-        }
-        Expr::Lambda { body, .. } => arena_alias_pairs_expr(body, out),
-        Expr::Binary { left, right, .. } => {
-            arena_alias_pairs_expr(left, out);
-            arena_alias_pairs_expr(right, out);
-        }
-        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => arena_alias_pairs_expr(expr, out),
-        Expr::Block(b) | Expr::On { body: b, .. } => arena_alias_pairs(b, out),
-        Expr::TensorLit { rows, .. } => {
-            for row in rows {
-                for cell in row {
-                    arena_alias_pairs_expr(cell, out);
-                }
-            }
-        }
-        Expr::Field { base, .. } => arena_alias_pairs_expr(base, out),
-        Expr::Match { scrutinee, arms, .. } => {
-            arena_alias_pairs_expr(scrutinee, out);
-            for arm in arms {
-                arena_alias_pairs_expr(&arm.body, out);
-            }
-        }
-        Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            arena_alias_pairs_expr(cond, out);
-            arena_alias_pairs(then_block, out);
-            for elsif in elsifs {
-                arena_alias_pairs_expr(&elsif.cond, out);
-                arena_alias_pairs(&elsif.body, out);
-            }
-            if let Some(b) = else_block {
-                arena_alias_pairs(b, out);
-            }
-        }
-    }
-}
-
-fn arena_keep_root(e: &Expr) -> Option<&str> {
-    match e {
-        Expr::Ident { name, .. } => Some(name.as_str()),
-        Expr::Field { base, .. } => arena_keep_root(base),
-        Expr::Unary { op: UnOp::Ref | UnOp::RefMut | UnOp::Deref, expr, .. } => arena_keep_root(expr),
-        _ => None,
-    }
-}
-
 fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     let ty = strings.expr_type(e)?;
     let (name, args) = match ty {
@@ -1715,10 +1599,7 @@ fn export_keep_args(
         "dict_put" => &[2],
         _ => return,
     };
-    let Some(root) = args.first().and_then(arena_keep_root) else {
-        return;
-    };
-    if !ARENA_KEEP.with(|keep| keep.borrow().contains(root)) {
+    if !ARENA_EXPORT.with(|active| *active.borrow()) {
         return;
     }
     let Some(owner) = arg_names.first().cloned() else {
@@ -1764,7 +1645,7 @@ struct ScopeCtx {
 }
 
 thread_local! {
-    static ARENA_KEEP: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static ARENA_EXPORT: RefCell<bool> = RefCell::new(false);
     static SCOPE_CTX: RefCell<Option<ScopeCtx>> = const { RefCell::new(None) };
     /// The `if` branches being lowered, outermost first, each with the names bound before it.
     /// A `return` releases their struct locals.
@@ -1777,7 +1658,7 @@ fn lower_fn(
     base: &StringEnv,
     param_modes: &Rc<HashMap<String, Vec<ParamMode>>>,
 ) -> IrFunction {
-    ARENA_KEEP.with(|keep| *keep.borrow_mut() = arena_keep_names(f));
+    ARENA_EXPORT.with(|active| *active.borrow_mut() = f.arena);
     SCOPE_CTX.with(|c| {
         *c.borrow_mut() = Some(ScopeCtx {
             f: f.clone(),
@@ -1998,7 +1879,7 @@ fn lower_fn(
         dim_params,
         host_literals,
     };
-    ARENA_KEEP.with(|keep| keep.borrow_mut().clear());
+    ARENA_EXPORT.with(|active| *active.borrow_mut() = false);
     lowered
 }
 
