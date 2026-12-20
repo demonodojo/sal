@@ -1,4 +1,5 @@
 import "mapping.sal"
+import "../prelude.sal"
 import "ordering.sal"
 
 struct TreeEntry[K, V]
@@ -371,7 +372,11 @@ method TreeMap.len(&self) -> Int
     self.size
 
 method TreeMap.has(&self, key: &K) -> Bool
-    tree_find(&self.arena, self.root, key) >= 0
+    index = tree_find(&self.arena, self.root, key)
+    if index < 0
+        false
+    else
+        true
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find(&self.arena, self.root, key)
