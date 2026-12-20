@@ -62,14 +62,6 @@ fn point(span: Span, at: u32) -> Span {
     Span { start: at, end: at, ..span }
 }
 
-fn is_place(e: &Expr) -> bool {
-    match e {
-        Expr::Ident { .. } => true,
-        Expr::Field { base, .. } => is_place(base),
-        _ => false,
-    }
-}
-
 /// Expand direct literal values to ordinary statements in the containing
 /// scope, not an opaque expression block (which would obscure moves/drops).
 /// Argument/condition literals are deliberately gated until expression

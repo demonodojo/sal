@@ -5,7 +5,7 @@ struct Box[T]
 method Box.get(&self) -> T
     self.value
 
-method Box.set(&mut self, value: T)
+method Box.set(&mut self, value: T) -> Unit
     self.value = value
 
 fn main() -> Int

@@ -287,18 +287,7 @@ fn check_lifetime_elision(f: &FnDef) -> DiagResult<()> {
 }
 
 pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<InferOutput> {
-    // Syntax-only ASTs may also arrive through tooling or deserialization.
-    for item in &prog.items {
-        let bounds = match item {
-            Item::Fn(f) => &f.generic_bounds,
-            Item::Struct(s) => &s.generic_bounds,
-            _ => continue,
-        };
-        if let Some(bound) = bounds.first() {
-            return Err(vec![Diagnostic::new(ErrorCode::EType,
-                "generic protocol constraints are not yet enforced", bound.span)]);
-        }
-    }
+    // Generic protocol bounds are validated at generic calls and concrete specialization.
     for item in &prog.items {
         if let Item::Struct(s) = item {
             let declared = declared_lifetimes(&s.lifetimes);

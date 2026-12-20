@@ -11,5 +11,5 @@ method Number.value(&self) -> Int
 fn read_any(x: any[Value]) -> Int
     x.value()
 
-fn main() -> Int
+fn main() -> Int ! alloc
     read_any(Number(42))
