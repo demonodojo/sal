@@ -322,10 +322,49 @@ fn sp_copy_for(tp: &TProgram, cx: &MonoCtx, g: &TFn, own: Int, vals: &List[Strin
         copies.push(key + "\t" + there)
         there
     else
-        name = sp_free_name(tp, cx, news, tg_copy_name(&g.name, vals))
+        copy_name = sp_method_copy_name(tp, cx, g, vals)
+        name = sp_free_name(tp, cx, news, copy_name)
         copies.push(key + "\t" + name)
         news.push(sp_instantiate(g, &name, vals))
         name
+
+# Generic receiver methods share the concrete struct's namespace:
+# TreeMap[K,V].put -> TreeMap__Int_String__put.
+fn sp_method_copy_name(tp: &TProgram, cx: &MonoCtx, g: &TFn, vals: &List[String]) -> String ! alloc
+    if g.recv.len() == 0
+        return tg_copy_name(&g.name, vals)
+    prefix = g.recv + "__"
+    if g.name.len() <= prefix.len() || g.name.slice(0, prefix.len()).eq(&prefix) == 0
+        return tg_copy_name(&g.name, vals)
+    arity = sp_struct_arity(&tp.structs, &g.recv, 0)
+    if arity == 0
+        arity = sp_struct_arity(&cx.ext.structs, &g.recv, 0)
+    if arity == 0 || vals.len() < arity
+        return tg_copy_name(&g.name, vals)
+    receiver_args = sp_mangle_values(vals, 0, arity, "")
+    method = g.name.slice(prefix.len(), g.name.len())
+    name = g.recv + "__" + receiver_args + "__" + method
+    if vals.len() > arity
+        name = name + "__" + sp_mangle_values(vals, arity, vals.len(), "")
+    name
+
+fn sp_struct_arity(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        s = xs.get(i)
+        if s.name.eq(name) == 1
+            tg_type_params(&s.tparams).len()
+        else
+            sp_struct_arity(xs, name, i + 1)
+
+fn sp_mangle_values(xs: &List[String], i: Int, n: Int, acc: String) -> String ! alloc
+    if i >= n
+        acc
+    elsif acc.len() == 0
+        sp_mangle_values(xs, i + 1, n, tg_mangle(&xs.get(i)))
+    else
+        sp_mangle_values(xs, i + 1, n, acc + "_" + tg_mangle(&xs.get(i)))
 
 fn sp_existing(cx: &MonoCtx, key: &String, own: Int) -> String ! alloc
     if own == 1
