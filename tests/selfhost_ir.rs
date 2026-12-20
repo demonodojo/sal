@@ -3347,3 +3347,25 @@ fn selfhost_generic_protocol_bound_parser_diagnostics() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_method_arguments() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    w.add(d.port)\n",
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    Worker(20).add(d.port)\n",
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(10)\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 12)\n    w.add(d.a + d.b)\n",
+        "struct Slot\n    value: Int\nstruct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    s = Slot(22)\n    w.add(s.value)\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-method-args")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}

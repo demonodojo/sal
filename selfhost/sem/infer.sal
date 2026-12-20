@@ -973,7 +973,11 @@ fn infer_recv_call(c: &mut IC, rty: &String, target: &String, args: &List[Expr],
     (&mut args2).push(XIdent("__recv"))
     infer_push_from(&mut args2, args, 1, args.len())
     # A fresh copy: the call's result may be an element of a list that the call frees.
-    res = infer_call(c, target, &args2)
+    dot_skip = if kind.eq("l") == 1
+        1
+    else
+        0
+    res = infer_call_ta_skip(c, target, &args2, &"", dot_skip)
     r = "" + res
     tenv_truncate(&mut c.env, mark)
     _r = infer_record(c, id, &(kind + target))
@@ -1235,8 +1239,11 @@ fn infer_call(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
 
 # `targs` is the text of the type arguments (`list_new[Int]()`).
 fn infer_call_ta(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
+    infer_call_ta_skip(c, name, args, targs, 0)
+
+fn infer_call_ta_skip(c: &mut IC, name: &String, args: &List[Expr], targs: &String, dot_skip: Int) -> String ! alloc
     tys = List.new[String]()
-    r = infer_call_go(c, name, args, &mut tys, targs)
+    r = infer_call_go_skip(c, name, args, &mut tys, targs, dot_skip)
     list_free(tys)
     r
 
@@ -1923,6 +1930,9 @@ fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String 
         _ => infer_expr(c, expr)
 
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
+    infer_call_go_skip(c, name, args, tys, targs, 0)
+
+fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
     if name.eq("$mapping_dot_condition") == 1
@@ -1951,7 +1961,9 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         infer_builtin_call(c, name, args, tys, targs)
     elsif si != 0
         if targs.len() > 0
-            infer_user_call_explicit(c, name, &c.fns.get(si - 1), args, tys, targs, at)
+            infer_user_call_explicit(c, name, &c.fns.get(si - 1), args, tys, targs, at, dot_skip)
+        elsif c.rec == 2 && at > 0 && t_dot_call_candidate(args) == 1
+            infer_user_call_with_dot_skip(c, name, &c.fns.get(si - 1), args, tys, at, dot_skip)
         else
             infer_user_call(c, name, &c.fns.get(si - 1), args, tys)
     elsif infer_is_fn_type(&tenv_type(&c.env, name)) == 1
@@ -2253,7 +2265,7 @@ fn infer_t_dict_val_ok(c: &mut IC, tys: &List[String], v: &String) -> Int ! allo
     else
         0
 
-fn infer_user_call_explicit(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], targs: &String, at: Int) -> String ! alloc
+fn infer_user_call_explicit(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], targs: &String, at: Int, dot_skip: Int) -> String ! alloc
     tps = tg_type_params(&f.tparams)
     vals = tg_args(&("X[" + targs + "]"))
     if tps.len() == 0 || vals.len() != tps.len()
@@ -2265,7 +2277,7 @@ fn infer_user_call_explicit(c: &mut IC, name: &String, f: &TFn, args: &List[Expr
         "Unknown"
     else
         _k = infer_explicit_type_args_known(c, &vals, 0)
-        _a = infer_user_call_args_explicit(c, f, args, 0, tys, &tps, &vals, at)
+        _a = infer_user_call_args_explicit(c, f, args, 0, tys, &tps, &vals, at, dot_skip)
         _t = infer_user_args_explicit(c, name, &f.params, tys, &tps, &vals, 0)
         _b = infer_validate_bound_values(c, &tps, &f.generic_bounds, &vals, name)
         if ic_failed(c) == 1
@@ -2282,7 +2294,7 @@ fn infer_explicit_type_args_known(c: &mut IC, vals: &List[String], i: Int) -> In
         _k = infer_check_known(c, &vals.get(i))
         infer_explicit_type_args_known(c, vals, i + 1)
 
-fn infer_user_call_args_explicit(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], tps: &List[String], vals: &List[String], at: Int) -> Int ! alloc
+fn infer_user_call_args_explicit(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], tps: &List[String], vals: &List[String], at: Int, dot_skip: Int) -> Int ! alloc
     if i >= args.len() || ic_failed(c) == 1
         0
     else
@@ -2291,11 +2303,11 @@ fn infer_user_call_args_explicit(c: &mut IC, f: &TFn, args: &List[Expr], i: Int,
         ty = if infer_is_fn_type(&expected) == 1
             infer_callback_expected(c, &arg, &expected)
         elsif at > 0 && t_dot_read_candidate(&arg) == 1
-            mapping_dot_value_at(c, &arg, at, &expected, &mapping_dot_arg_path(i))
+            mapping_dot_value_at(c, &arg, at, &expected, &mapping_dot_arg_path(i - dot_skip))
         else
             infer_mapping_expected(c, &arg, &expected)
         tys.push(ty.dup())
-        infer_user_call_args_explicit(c, f, args, i + 1, tys, tps, vals, at)
+        infer_user_call_args_explicit(c, f, args, i + 1, tys, tps, vals, at, dot_skip)
 
 fn infer_user_args_explicit(c: &mut IC, name: &String, params: &List[TParam], tys: &List[String], tps: &List[String], vals: &List[String], i: Int) -> Int ! alloc
     if i >= params.len() || ic_failed(c) == 1
@@ -2311,13 +2323,16 @@ fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &
     infer_user_call_with_dot(c, name, f, args, tys, 0)
 
 fn infer_user_call_with_dot(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], dot_at: Int) -> String ! alloc
+    infer_user_call_with_dot_skip(c, name, f, args, tys, dot_at, 0)
+
+fn infer_user_call_with_dot_skip(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], dot_at: Int, dot_skip: Int) -> String ! alloc
     at = c.xp.get(0)
     if args.len() != (&f.params).len()
         _a = infer_args(c, args, 0, args.len(), tys)
         _f = ic_fail(c, &("function `" + name + "` expects " + (&f.params).len().to_str() + " argument(s), found " + args.len().to_str()))
         "Unknown"
     else
-        _a = infer_user_call_args(c, f, args, 0, tys, dot_at)
+        _a = infer_user_call_args(c, f, args, 0, tys, dot_at, dot_skip)
         infer_user_args(c, name, &f.params, tys, 0, args.len())
         tps = tg_type_params(&f.tparams)
         if f.ret.len() == 0
@@ -2327,7 +2342,7 @@ fn infer_user_call_with_dot(c: &mut IC, name: &String, f: &TFn, args: &List[Expr
         else
             f.ret.dup()
 
-fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], dot_at: Int) -> Int ! alloc
+fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], dot_at: Int, dot_skip: Int) -> Int ! alloc
     if i >= args.len()
         0
     else
@@ -2340,11 +2355,11 @@ fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mu
         ty = if infer_is_fn_type(&expected) == 1
             infer_callback_expected(c, &arg, &expected)
         elsif dot_at > 0 && t_dot_read_candidate(&arg) == 1
-            mapping_dot_value_at(c, &arg, dot_at, &expected, &mapping_dot_arg_path(i))
+            mapping_dot_value_at(c, &arg, dot_at, &expected, &mapping_dot_arg_path(i - dot_skip))
         else
             infer_mapping_expected(c, &arg, &expected)
         tys.push(ty.dup())
-        infer_user_call_args(c, f, args, i + 1, tys, dot_at)
+        infer_user_call_args(c, f, args, i + 1, tys, dot_at, dot_skip)
 
 fn infer_callback_expected(c: &mut IC, arg: &Expr, expected: &String) -> String ! alloc
     op = expected.index_of("(")
