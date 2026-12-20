@@ -623,7 +623,7 @@ fn parse_mapping_delete(pr: &mut Parser) -> Expr ! alloc
     t = p_advance(pr)
     xp = pr.offs.get(t)
     place = parse_postfix(pr)
-    valid = match place
+    valid = match place.clone()
         XField(base, fld) => 1
         XCall(name, args, targs, at) =>
             if name.eq("$mapping_index") == 1 && args.len() == 2
@@ -1623,7 +1623,7 @@ fn parse_compound_name(k: Int) -> String ! alloc
 # Keep one target and one RHS. In particular, do not desugar
 # d[key()] += rhs into two occurrences of key().
 fn parse_compound_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr, op: &String) -> TBlock ! alloc
-    valid = match target
+    valid = match target.clone()
         XField(base, fld) => 1
         XCall(name, args, targs, at) =>
             if name.eq("$mapping_index") == 1 && args.len() == 2
