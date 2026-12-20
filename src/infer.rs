@@ -71,6 +71,16 @@ impl TypeEnv {
             .get(name)
             .or_else(|| if qualified { self.opaque_enums.get(name) } else { None })
     }
+
+    /// Resolve a function signature by its visible or module-qualified name.
+    pub(crate) fn fn_def(&self, name: &str) -> Option<&FnDef> {
+        self.fn_defs.get(name).or_else(|| {
+            let suffix = format!("__{name}");
+            let mut matches = self.fn_defs.values().filter(|f| f.name.ends_with(&suffix));
+            let first = matches.next()?;
+            if matches.next().is_none() { Some(first) } else { None }
+        })
+    }
 }
 
 impl Default for TypeEnv {
@@ -2206,7 +2216,7 @@ fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
 }
 
 fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv, caller_name: &str) -> Vec<Type> {
-    let Some(caller) = types.fn_defs.get(caller_name) else {
+    let Some(caller) = types.fn_def(caller_name) else {
         return inferred.to_vec();
     };
     let params = crate::specialize::type_params_of(caller);
@@ -3368,7 +3378,7 @@ fn infer_call(
                     )]);
                 }
                 if !type_args.is_empty() {
-                    let Some(fd) = types.fn_defs.get(name) else {
+                    let Some(fd) = types.fn_def(name) else {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "explicit type arguments require a declared generic function", span)]);
                     };
                     let tps = crate::specialize::type_params_of(fd);
