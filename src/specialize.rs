@@ -248,7 +248,7 @@ pub fn mangled_name(callee: &str, args: &[Type]) -> String {
 /// `G__String_Int__get`, not `G__get__String_Int`. Mapping protocol
 /// lowering and ordinary method resolution use the concrete receiver name.
 fn specialized_name(g: &FnDef, args: &[Type], env: &TypeEnv) -> String {
-    let Some((receiver, method)) = g.name.split_once("__") else {
+    let Some((receiver, method)) = g.name.rsplit_once("__") else {
         return mangled_name(&g.name, args);
     };
     let Some(def) = env.structs.get(receiver) else {
@@ -1726,5 +1726,21 @@ mod generic_dict_factory_regressions {
         }).unwrap();
         let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
         assert_eq!(specialized_name(f, &[int], &env), "identity__Int");
+    }
+
+    #[test]
+    fn qualified_generic_receiver_keeps_its_full_name() {
+        let mut p = crate::parser::parse("struct Box[T]\n    value: T\nmethod Box.peek(&self) -> Int\n    42\n").unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let mut env = crate::infer::type_env_of_program(&p);
+        let mut f = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Box__peek" => Some(f.clone()),
+            _ => None,
+        }).unwrap();
+        let def = env.structs.get("Box").unwrap().clone();
+        env.structs.insert("pkg__Box".into(), def);
+        f.name = "pkg__Box__peek".into();
+        let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
+        assert_eq!(specialized_name(&f, &[int], &env), "pkg__Box__Int__peek");
     }
 }
