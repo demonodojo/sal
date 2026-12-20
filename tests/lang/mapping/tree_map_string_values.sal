@@ -1,11 +1,14 @@
 # exit: 5
 import "../../../std/collections/tree_map.sal"
 
+fn set_value(value: &mut String) -> Unit ! alloc
+    *value = "hello"
+
 fn main() -> Int ! alloc, panic
     m = TreeMap.build_empty[Int, String]()
     m.put(1, "x")
     match m.at_mut(&1)
-        Some(value) => *value = "hello"
+        Some(value) => set_value(value)
         None => panic("TreeMap value missing")
     match m.at(&1)
         Some(value) => value.len()
