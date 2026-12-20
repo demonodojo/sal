@@ -1519,6 +1519,16 @@ mod generic_call_bound_tests {
             assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
         }
     }
+
+
+    #[test]
+    fn rejects_forwarding_an_unbounded_caller_parameter_to_a_bounded_callee() {
+        let p = crate::parser::parse_with_generic_bounds(
+            "protocol Comparable\\n    method compare(&self, other: Self) -> Int\\n\\nfn inner[T: Comparable](x: T) -> Int\\n    x.compare(x)\\n\\nfn outer[K](x: K) -> Int\\n    inner(x)\\n\\nfn main() -> Int\\n    0\\n"
+        ).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        assert!(crate::infer::infer_program_with_env(&p, &env).is_err());
+    }
 }
 
 #[cfg(test)]
