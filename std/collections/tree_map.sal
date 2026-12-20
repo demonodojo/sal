@@ -101,14 +101,14 @@ fn tree_arena_clear[K, V](arena: &mut TreeArena[K, V]) -> Unit
         arena.nodes.get_mut(i).height = 1
         arena.nodes.get_mut(i).next = arena.free_node_head
         arena.free_node_head = i
-        i += 1
+        i = i + 1
     arena.free_entry_head = -1
     i = 0
     while i < arena.entries.len()
         arena.entries.get_mut(i).entry = None
         arena.entries.get_mut(i).next = arena.free_entry_head
         arena.free_entry_head = i
-        i += 1
+        i = i + 1
 
 fn tree_height[K, V](arena: &TreeArena[K, V], index: Int) -> Int
     if index < 0
@@ -384,7 +384,7 @@ method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
         tree_entry_set_value(&mut self.arena, entry, value)
     else
         self.root = tree_insert(&mut self.arena, self.root, key, value)
-        self.size += 1
+        self.size = self.size + 1
 
 method TreeMap.remove(&mut self, key: &K) -> Bool
     index = tree_find(&self.arena, self.root, key)
@@ -392,7 +392,7 @@ method TreeMap.remove(&mut self, key: &K) -> Bool
         false
     else
         self.root = tree_remove(&mut self.arena, self.root, key)
-        self.size -= 1
+        self.size = self.size - 1
         true
 
 method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic

@@ -988,7 +988,7 @@ fn qx_protocol_methods(ms: &mut List[TProtocolMethod], i: Int, n: Int, ctx: &mut
             name = m.tparams.get(j)
             if list_has_str(&ctx.type_params, &name) == 0
                 ctx.type_params.push(name.dup())
-            j += 1
+            j = j + 1
         n_params = list_len(&m.params)
         _p = qx_params(&mut m.params, 0, n_params, ctx, links)
         m.ret = qx_apply_ty(&m.ret, ctx, links)
