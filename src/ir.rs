@@ -8148,6 +8148,12 @@ mod arena_export_emission_tests {
         let handle = ir.functions.iter().find(|f| f.name == "handle").unwrap();
         assert!(
             handle.instructions.iter().any(
+                |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_enter")
+            ),
+            "@arena must enter an arena in the lowered function"
+        );
+        assert!(
+            handle.instructions.iter().any(
                 |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_export")
             ),
             "an @arena Dict.put of an owned String must export the value to the container's allocator"
