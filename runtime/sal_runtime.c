@@ -1548,8 +1548,7 @@ static size_t sal_map_hash(const char *s) {
 
 static void sal_map_rehash(SalMap *m, size_t nslots) {
     size_t bytes = nslots * sizeof(SalMapSlot);
-    SalMapSlot *ns = (SalMapSlot *)(sal_ptr_in_any(m) ? sal_arena_alloc_in(m, (int64_t)bytes)
-                                                      : sal_xmalloc(bytes, "map"));
+    SalMapSlot *ns = (SalMapSlot *)sal_arena_alloc_in(m, (int64_t)bytes);
     if (!ns) {
         return;
     }
@@ -3806,8 +3805,7 @@ static size_t sal_dict_find(const SalDict *d, int64_t key, uint64_t h, int *foun
 /* Moves every entry into a table of `nslots` (a power of two), in the dict's allocator. */
 static void sal_dict_resize(SalDict *d, size_t nslots) {
     size_t bytes = nslots * (sizeof(SalDictSlot) + 1);
-    SalDictSlot *ns = (SalDictSlot *)(sal_ptr_in_any(d) ? sal_arena_alloc_in(d, (int64_t)bytes)
-                                                        : sal_xmalloc(bytes, "dict"));
+    SalDictSlot *ns = (SalDictSlot *)sal_arena_alloc_in(d, (int64_t)bytes);
     if (!ns) {
         sal_panic("oom");
     }
@@ -3841,8 +3839,7 @@ static void sal_dict_order_reserve(SalDict *d, size_t need) {
         cap *= 2;
     }
     size_t bytes = cap * sizeof(int64_t);
-    int64_t *next = (int64_t *)(sal_ptr_in_any(d) ? sal_arena_alloc_in(d, (int64_t)bytes)
-                                                  : sal_xmalloc(bytes, "dict order"));
+    int64_t *next = (int64_t *)sal_arena_alloc_in(d, (int64_t)bytes);
     if (!next) {
         sal_panic("oom");
     }
