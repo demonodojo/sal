@@ -460,7 +460,7 @@ fn check_fn_devices(f: &TFn) -> Result[Int, String] ! alloc
     _s = dv_seed(&mut c, &f.params, 0, list_len(&f.params))
     _t = dv_block(&mut c, &f.body)
     r = if dc_failed(&c) == 1
-        result_err_str(&list_get(&c.msg, 0))
+        result_err_int(&list_get(&c.msg, 0))
     else
         result_ok(0)
     _f = dc_free(&c)
