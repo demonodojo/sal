@@ -623,3 +623,21 @@ CI #324 ran on `4c9a7f7f67b1c2dba5770c913e88fcfbc1508f85`. Eleven areas passed; 
 - The arena String-tag test now uses an explicit `let` binding; the previous failure was fixture AST shape, not the export-tag implementation.
 
 All these corrections are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the arena runtime fixture and both arena IR/tag unit tests, all custom Bool-key Mapping/MutableMapping operations, generic Mapping dispatch, TreeMap generic construction/AVL/order/stress/removal/reuse/borrow tests, selfhost graph preparation and all four selfhost stages, emitted-IR parity, memory/ASan, and all other required areas. Do not merge PR #36.
+
+
+
+## CI #326 triage and next stabilization gate
+
+CI #326 ran on the exact HEAD `9abdf7f291f71afc324fcb225960cb89039aae27`. The first shared failure was a selfhost borrow-check error in `selfhost/pkg/modules.sal`: `prepare_graph_protocols` held a mutable borrow of `order.progs[i]` while calling `graph_protocol_import_fns(order, ...)`. This caused the stage-2, toolchain, selfhost parity, memory and selfhost-rest failures. The imported-function discovery now runs before taking the mutable program reference; fix commit `893320239114caef96b9f21c7d09a89f3500042b`.
+
+The independent language-conformance failures and follow-up corrections are:
+
+- `delete_custom_mutable_map.sal` used `alloc` in `main` without declaring it; the fixture now declares `! alloc`.
+- `compound_custom_mutable_map.sal` updated a field reached through the `List.get_mut` method path, which did not preserve the mutable slot. Both branches now use the explicit `list_get_mut(&mut self.values, index)` form with the non-Copy `PairValue` slot.
+- TreeMap's generic `TreeEntry` and `TreeEntrySlot` constructors remained unresolved in abstract helper bodies. The entry arena now uses parallel `List[Option[K]]` / `List[Option[V]]` slots and a shared integer free-list, preserving paired ownership, index reuse and drop-on-removal without generic wrapper constructors. Reads and writes explicitly match the Option slots by reference.
+- `tree_map_protocols.sal` passed the generic protocol parameter directly to `at`; the reader now moves it into an owned local and binds the returned slot locally before dereferencing, matching the current Dict slot-loan gate while still exercising both Dict and TreeMap protocol dispatch.
+- The arena runtime failure was caused by treating every typed reference receiver as a cell. A `&mut Dict` parameter already names the container handle; only expressions proven to be actual cell handles are now dereferenced before allocator lookup.
+
+The #326 language log also reported `tree_map_stress.sal`'s numeric-operation type error after the unresolved TreeEntry calls. The parallel Option-slot rewrite is intended to remove that unknown-value cascade; this remains unverified until the next run. The arena retention, custom compound update, all TreeMap runtime/AVL/order/reuse tests, and the complete selfhost matrix likewise remain unverified on these fixes.
+
+All development commits after #326 use `[skip ci]`. This documentation commit opens a fresh full pull-request CI gate on the exact new HEAD. Inspect every job, read the first concrete failure in each remaining area, and fix causes incrementally before another gate. Do not merge PR #36.
