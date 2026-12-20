@@ -659,3 +659,13 @@ CI #328 ran on `ee4f56b78133dff97e7d69d14072a255e5d63344`. The first language-co
 The remaining TreeMap diagnostics in the same log share one cause. The `List.get` / `List.get_mut` method path returns Copy `Option[K]` / `Option[V]` elements by value, so the parallel arena helpers inferred `Option[Int]` and `Int` where they must preserve `Option[&K]`, `Option[&V]`, and `&mut V`. All key/value reads, mutable slots, allocation, freeing and clear operations now use the reference-preserving `list_get(&list, index)` / `list_get(&mut list, index)` forms. This should also remove the cascading numeric-type error in `tree_map_stress` and restore the expected borrow diagnostics in the TreeMap loan fixtures.
 
 These corrections are incremental `[skip ci]` commits. The new gate must validate the exact updated HEAD; no claim of TreeMap or language-suite success is made until `area-lang`, standard-library, selfhost stages, parity, memory/ASan and the aggregate gate all pass. Do not merge PR #36.
+
+
+
+## CI #328 selfhost parity follow-up and next gate
+
+The #328 selfhost-parity log exposed six borrow errors in `selfhost/pkg/qualify.sal`. Each passed `&mut record.field` and `record.field.len()` in the same call, so the immutable length read overlapped the mutable field borrow. The qualifier now snapshots each list length into a local before passing the mutable list to `qx_generic_bounds` or `qx_type_list`. Fix commit: `c98f4d898eb5d38c6c52f06c1a7436227289dcc8` (`[skip ci]`).
+
+The #328 language fixes are also committed: custom mutable-map fixtures now call the supported `list_get(&mut values, index)` builtin, and TreeMap uses `list_get(&keys, index)` / `list_get(&mut values, index)` so Copy Option elements remain borrowed slots rather than copied values. These changes address the unresolved `sal_list_get_mut` call and the cascading `Option[&Int]` / `&mut Int` type mismatches.
+
+#328's `area-lang` and `area-selfhost-parity` failed on these causes; other matrix jobs were cancelled or had not completed when the follow-up fixes were made. No full validation result is claimed. This documentation commit opens a fresh full matrix on the exact corrected HEAD. Verify the complete language suite, all selfhost stages, emitted-IR parity, memory/ASan, and every remaining required area. Do not merge PR #36.
