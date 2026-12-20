@@ -310,17 +310,21 @@ struct Graph
 fn graph_new() -> Graph ! alloc
     Graph(list_new[Mod](), list_new[TProgram]())
 
+# Isolate shared reads of the module program before the graph is mutably traversed.
+fn graph_check_builtin_impl_origins(order: &Graph, i: Int, origins: &mut List[String]) -> Unit ! alloc
+    origin_impls = order.progs.get(i).impls.clone()
+    origin_protocols = order.progs.get(i).protocols.clone()
+    origin_structs = order.progs.get(i).structs.clone()
+    origin_enums = order.progs.get(i).enums.clone()
+    _a = check_builtin_impl_origins(&origin_impls, &origin_protocols, &origin_structs, &origin_enums, 0, origins)
+
 # Complete protocol claims after imports and qualification are available.
 fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[Int, String] ! io, alloc
     if i >= order.progs.len()
         result_ok(0)
     else
         origins = List.new[String]()
-        origin_impls = order.progs.get(i).impls.clone()
-        origin_protocols = order.progs.get(i).protocols.clone()
-        origin_structs = order.progs.get(i).structs.clone()
-        origin_enums = order.progs.get(i).enums.clone()
-        check_builtin_impl_origins(&origin_impls, &origin_protocols, &origin_structs, &origin_enums, 0, &mut origins)
+        graph_check_builtin_impl_origins(order, i, &mut origins)
         ids = List.new[Int]()
         deps = flat_transitive_import_modules(order, i, proot, &mut ids)
         if origins.len() > 0
