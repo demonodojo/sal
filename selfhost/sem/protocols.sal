@@ -468,17 +468,17 @@ fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! 
         check_builtin_impls(tp, i + 1, errs)
 
 # A builtin implementation belongs to the module defining its protocol.
-fn check_builtin_impl_origins(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! alloc
-    if i >= tp.impls.len()
+fn check_builtin_impl_origins(impls: &List[TImpl], protocols: &List[TProtocol], structs: &List[TStruct], enums: &List[TEnum], i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= impls.len()
         0
     else
-        imp = tp.impls.get(i)
+        imp = impls.get(i)
         target = ty_base(&imp.target)
         if builtin_impl_target(&target) == 1 || primitive_protocol_target(&target) == 1
-            _a = check_builtin_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
-        elsif tt_struct_find(&tp.structs, &target) < 0 && enum_find(&tp.enums, &target, 0, tp.enums.len()) < 0
-            _a = check_nominal_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
-        check_builtin_impl_origins(tp, i + 1, errs)
+            _a = check_builtin_origin_claims(protocols, &imp.protocols, 0, errs)
+        elsif tt_struct_find(structs, &target) < 0 && enum_find(enums, &target, 0, enums.len()) < 0
+            _a = check_nominal_origin_claims(protocols, &imp.protocols, 0, errs)
+        check_builtin_impl_origins(impls, protocols, structs, enums, i + 1, errs)
 
 fn check_nominal_origin_claims(protocols: &List[TProtocol], claims: &List[String], i: Int, errs: &mut List[String]) -> Int ! alloc
     if i >= claims.len()
