@@ -779,14 +779,21 @@ fn run(
             // Discharge the declaration's bounds before reusing or creating a copy.
             validate_specialization_bounds(&env, g, &args)?;
             let key = (callee.clone(), args.iter().map(mangle_ty).collect::<Vec<_>>());
+            let desired = specialized_name(g, &args, &env);
             let name = if let Some(n) = copies.get(&key) {
                 n.clone()
-            } else if let Some(n) = ctx.existing.get(&key).filter(|_| !own.contains_key(&callee)) {
-                // The defining module already has this copy: call it.
+            } else if let Some(n) = ctx.existing.get(&key) {
+                // A previous pass or the defining module already emitted this copy.
                 copies.insert(key, n.clone());
                 n.clone()
+            } else if p.items.iter().any(|item| matches!(item,
+                Item::Fn(f) if f.name == desired && type_params_of(f).is_empty())) {
+                // Struct monomorphization may have emitted a concrete receiver method
+                // after the first generic-function pass. Reuse that exact vtable symbol.
+                copies.insert(key, desired.clone());
+                desired
             } else {
-                let mut n = specialized_name(g, &args, &env);
+                let mut n = desired;
                 while taken.contains(&n) {
                     n.push('_');
                 }
