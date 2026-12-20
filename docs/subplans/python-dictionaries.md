@@ -791,3 +791,17 @@ Corrected both compiler paths:
 The #338 language failures were limited to the same `sal_unknown` backend error in generic MappingBuilder/TreeMap fixtures; the revised borrow-scoped String/struct fixtures no longer report borrow conflicts. The arena allocator regression had already passed `area-memory` in #337.
 
 Next gate: verify that generic protocol calls and every used TreeMap helper are instantiated before code generation; confirm no missing concrete callee is hidden by the template filter; run both selfhost parity stages and the full memory/ASan and aggregate gates. Remove the temporary diagnostics after the first clean language run, then rerun the complete matrix on the final exact SHA. Do not merge PR #36.
+
+
+## CI #339 diagnosis and corrective pass
+
+CI #339 ran against PR head `53895367427e4804d87b064ef9928c7ab12cc3f9` (workflow merge commit `a9235b...`). The first selfhost/toolchain failure was a linker error, not a missing runtime implementation: generic `result_err_str[T]` and `result_pass_err[T, U]` were emitted as calls without concrete symbols because their result-only type parameters could not be inferred. The compiler correctly skips uninstantiated generic templates after #338; the selfhost callers were relying on the old accidental template emission.
+
+Corrective changes:
+
+- Split the error constructors into concrete `result_err_int` and `result_err_string` helpers. Replaced the selfhost call sites according to their declared `Result[Int, String]` or `Result[String, String]` return type.
+- Replaced the two-parameter pass-through helper with `result_pass_err_string[T]`: its only generic parameter is present in the input, so normal argument inference can specialize it.
+- TreeMap dispatch expected concrete receiver-scoped symbols such as `TreeMap__Int_Int__at`, while the generic function specializer previously emitted the incompatible `TreeMap__at__TreeMap_Int_Int` form. Both Rust and selfhost now name generic receiver method copies in the concrete receiver namespace; the Rust tests cover static factory and instance method symbols.
+- `area-memory` measured `fuse.sal` at 160,088 KB against the 160,000 KB limit. Consolidated duplicate cell-handle classification and simplified the Option-list slot check without changing the cell/enum conditions or relaxing the limit.
+
+These changes are incremental and still require verification. The next complete gate must prove: no `sal_u_result_err_str`/`sal_u_result_pass_err` unresolved references in either selfhost build; all TreeMap and generic MappingBuilder dispatch fixtures compile and run; both compiler paths agree; `fuse.sal` stays below the existing RSS cap; and the full memory/ASan, parity, language and aggregate matrix passes on the exact final SHA. Do not merge PR #36.
