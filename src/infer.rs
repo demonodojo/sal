@@ -5639,14 +5639,16 @@ fn type_head(t: &Type) -> String {
 }
 
 /// A type as diagnostics print it, arguments included (`Result[Int, String]`), so two
-/// instantiations of one generic type read differently.
+/// instantiations of one generic type read differently. Internal module identities
+/// are deliberately hidden from user-facing diagnostics.
 pub fn type_name(t: &Type) -> String {
+    let display_name = |name: &str| name.rsplit_once("__").map(|(_, short)| short).unwrap_or(name).to_string();
     match t {
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } if !args.is_empty() => {
             let args: Vec<String> = args.iter().map(type_name).collect();
-            format!("{name}[{}]", args.join(", "))
+            format!("{}[{}]", display_name(name), args.join(", "))
         }
-        Type::Named { name, .. } | Type::Qualified { name, .. } => name.clone(),
+        Type::Named { name, .. } | Type::Qualified { name, .. } => display_name(name),
         Type::Tensor { elem, .. } => format!("Tensor[{elem:?}]"),
         Type::Fn { .. } => "fn".into(),
         Type::Ref { mutable, inner, .. } => {
