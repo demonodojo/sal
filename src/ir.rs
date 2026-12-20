@@ -7159,6 +7159,7 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
         _ => &[],
     };
     let mut named = Vec::new();
+    let mut cell_refs = Vec::new();
     for (arg, fty) in args.iter().zip(vdef.fields.iter()) {
         let Pattern::Ident(bind, _) = arg else {
             continue;
@@ -7170,8 +7171,15 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
                     None => Some(fty.clone()),
                 }
             }
-            _ => None,
+            _ => Some(fty.clone()),
         };
+        if let Some(Type::Ref { mutable: true, inner, .. }) = &resolved {
+            if crate::scalarize::is_cell_type(inner, &strings.structs)
+                || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name))
+            {
+                cell_refs.push(bind.clone());
+            }
+        }
         if let Some(Type::Named { name: sn, args: targs, .. }) = resolved {
             if targs.is_empty() && strings.structs.contains_key(&sn) {
                 named.push((bind.clone(), sn));
@@ -7181,6 +7189,12 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
     for (bind, sn) in named {
         strings.struct_types.insert(bind, sn);
     }
+    REF_CELLS.with(|cells| {
+        let mut cells = cells.borrow_mut();
+        for bind in cell_refs {
+            cells.insert(bind);
+        }
+    });
 }
 
 /// Bind names from a variant's payload fields (`EnumField` per index). Nested
