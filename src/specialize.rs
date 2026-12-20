@@ -244,6 +244,34 @@ pub fn mangled_name(callee: &str, args: &[Type]) -> String {
     format!("{callee}__{}", parts.join("_"))
 }
 
+/// A generic method on `G[K, ...]` is emitted beside its concrete receiver:
+/// `G__String_Int__get`, not `G__get__G_String_Int`. Mapping protocol
+/// lowering and ordinary method resolution use the concrete receiver name.
+fn specialized_name(g: &FnDef, args: &[Type], env: &TypeEnv) -> String {
+    let Some((receiver, method)) = g.name.split_once("__") else {
+        return mangled_name(&g.name, args);
+    };
+    let Some(def) = env.structs.get(receiver) else {
+        return mangled_name(&g.name, args);
+    };
+    let receiver_params: Vec<&String> = def.type_params.iter()
+        .filter(|p| !p.starts_with('\'')).collect();
+    let fn_params = type_params_of(g);
+    let n = receiver_params.len();
+    if n == 0 || args.len() < n || fn_params.len() < n
+        || !receiver_params.iter().zip(fn_params.iter()).all(|(a, b)| *a == b) {
+        return mangled_name(&g.name, args);
+    }
+    let receiver_args = args[..n].iter().map(mangle_ty).collect::<Vec<_>>().join("_");
+    let mut name = format!("{receiver}__{receiver_args}__{method}");
+    if args.len() > n {
+        let extra = args[n..].iter().map(mangle_ty).collect::<Vec<_>>().join("_");
+        name.push_str("__");
+        name.push_str(&extra);
+    }
+    name
+}
+
 /// What one module's monomorphization sees of the rest of the graph.
 #[derive(Default)]
 pub struct MonoCtx {
@@ -758,7 +786,7 @@ fn run(
                 copies.insert(key, n.clone());
                 n.clone()
             } else {
-                let mut n = mangled_name(&callee, &args);
+                let mut n = specialized_name(g, &args, &env);
                 while taken.contains(&n) {
                     n.push('_');
                 }
