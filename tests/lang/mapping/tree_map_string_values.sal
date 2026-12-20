@@ -4,9 +4,12 @@ import "../../../std/collections/tree_map.sal"
 fn set_value(value: &mut String) -> Unit ! alloc
     *value = "hello"
 
+fn update_map(m: &mut TreeMap[Int, String]) -> Unit ! alloc, panic
+    value = m.at_mut(&1)
+    set_value(value)
+
 fn main() -> Int ! alloc, panic
     m = TreeMap.build_empty[Int, String]()
     m.put(1, "x")
-    value = m.at_mut(&1)
-    set_value(value)
+    update_map(&mut m)
     m.at(&1).len()
