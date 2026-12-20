@@ -916,7 +916,8 @@ fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &mut QualCtx, links: &List[L
         f = list_get(&mut fns, i)
         old_type_params = ctx.type_params.clone()
         ctx.type_params = f.tparams.clone()
-        _b = qx_generic_bounds(&mut f.generic_bounds, 0, f.generic_bounds.len(), ctx, links)
+        n_bounds = f.generic_bounds.len()
+        _b = qx_generic_bounds(&mut f.generic_bounds, 0, n_bounds, ctx, links)
         n_params = list_len(&f.params)
         _p = qx_params(&mut f.params, 0, n_params, ctx, links)
         qx_block(&mut f.body, ctx, links)
@@ -936,7 +937,8 @@ fn qx_generic_bounds(bs: &mut List[TGenericBound], i: Int, n: Int, ctx: &mut Qua
         0
     else
         b = list_get(&mut bs, i)
-        _p = qx_type_list(&mut b.protocols, 0, b.protocols.len(), ctx, links)
+        n_protocols = b.protocols.len()
+        _p = qx_type_list(&mut b.protocols, 0, n_protocols, ctx, links)
         qx_generic_bounds(bs, i + 1, n, ctx, links)
 
 fn qx_structs(sts: &mut List[TStruct], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
@@ -946,8 +948,10 @@ fn qx_structs(sts: &mut List[TStruct], i: Int, n: Int, ctx: &mut QualCtx, links:
         s = list_get(&mut sts, i)
         old_type_params = ctx.type_params.clone()
         ctx.type_params = s.tparams.clone()
-        _b = qx_generic_bounds(&mut s.generic_bounds, 0, s.generic_bounds.len(), ctx, links)
-        _p = qx_type_list(&mut s.protocols, 0, s.protocols.len(), ctx, links)
+        n_bounds = s.generic_bounds.len()
+        _b = qx_generic_bounds(&mut s.generic_bounds, 0, n_bounds, ctx, links)
+        n_protocols = s.protocols.len()
+        _p = qx_type_list(&mut s.protocols, 0, n_protocols, ctx, links)
         ctx.type_params = old_type_params
         qx_structs(sts, i + 1, n, ctx, links)
 
@@ -958,7 +962,8 @@ fn qx_enums(es: &mut List[TEnum], i: Int, n: Int, ctx: &mut QualCtx, links: &Lis
         e = list_get(&mut es, i)
         old_type_params = ctx.type_params.clone()
         ctx.type_params = e.tparams.clone()
-        _p = qx_type_list(&mut e.protocols, 0, e.protocols.len(), ctx, links)
+        n_protocols = e.protocols.len()
+        _p = qx_type_list(&mut e.protocols, 0, n_protocols, ctx, links)
         ctx.type_params = old_type_params
         qx_enums(es, i + 1, n, ctx, links)
 
@@ -968,7 +973,8 @@ fn qx_impls(impls: &mut List[TImpl], i: Int, n: Int, ctx: &mut QualCtx, links: &
     else
         imp = list_get(&mut impls, i)
         imp.target = qx_apply_ty(&imp.target, ctx, links)
-        _p = qx_type_list(&mut imp.protocols, 0, imp.protocols.len(), ctx, links)
+        n_protocols = imp.protocols.len()
+        _p = qx_type_list(&mut imp.protocols, 0, n_protocols, ctx, links)
         qx_impls(impls, i + 1, n, ctx, links)
 
 fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
