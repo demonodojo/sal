@@ -5,10 +5,29 @@ import "../ast/ttypes.sal"
 import "../ast/tygeneric.sal"
 import "provided_copy.sal"
 
+fn proto_name_eq(a: &String, b: &String) -> Int ! alloc
+    prefix = "std__collections__mapping__"
+    if a.eq(b) == 1
+        1
+    elsif a.eq("Mapping") == 1 && b.eq(&(prefix + "Mapping")) == 1
+        1
+    elsif a.eq("MutableMapping") == 1 && b.eq(&(prefix + "MutableMapping")) == 1
+        1
+    elsif a.eq("MappingBuilder") == 1 && b.eq(&(prefix + "MappingBuilder")) == 1
+        1
+    elsif b.eq("Mapping") == 1 && a.eq(&(prefix + "Mapping")) == 1
+        1
+    elsif b.eq("MutableMapping") == 1 && a.eq(&(prefix + "MutableMapping")) == 1
+        1
+    elsif b.eq("MappingBuilder") == 1 && a.eq(&(prefix + "MappingBuilder")) == 1
+        1
+    else
+        0
+
 fn proto_find(ps: &List[TProtocol], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0 - 1
-    elsif ps.get(i).name.eq(name) == 1
+    elsif proto_name_eq(&ps.get(i).name, name) == 1
         i
     else
         proto_find(ps, name, i + 1, n)
