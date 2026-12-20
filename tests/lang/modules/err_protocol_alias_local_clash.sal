@@ -1,3 +1,4 @@
+# error: E_TYPE
 import "mods/protocol_marker_a.sal" as Marker
 
 protocol Marker
