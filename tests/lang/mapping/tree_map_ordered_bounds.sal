@@ -20,8 +20,7 @@ fn main() -> Int ! alloc, panic
     no_high = match m.upper_bound(&9)
         Some(_) => 0
         None => 1
-    if first == 3 && last == 9 && low == 5 && high == 7
-        && next == 7 && previous == 5 && no_low == 1 && no_high == 1
+    if first == 3 && last == 9 && low == 5 && high == 7 && next == 7 && previous == 5 && no_low == 1 && no_high == 1
         42
     else
         0
