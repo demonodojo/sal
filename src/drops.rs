@@ -1235,6 +1235,8 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "list_pop"
             | "list_reverse"
             | "dict_get"
