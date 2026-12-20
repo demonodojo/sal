@@ -25,18 +25,20 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
     size: Int
 
 fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
-    match arena.keys.get(index)
+    slot = arena.keys.get(index)
+    match &*slot
         Some(key) => Some(key)
         None => None
 
 fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
-    match arena.values.get(index)
+    slot = arena.values.get(index)
+    match &*slot
         Some(value) => Some(value)
         None => None
 
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
     slot = arena.values.get_mut(index)
-    match slot
+    match &mut *slot
         Some(value) => value
         None => panic("TreeMap entry not found")
 
@@ -48,7 +50,7 @@ fn tree_map_internal_noop_entry_slot_v1() -> Unit
 
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
     slot = arena.values.get_mut(index)
-    match slot
+    match &mut *slot
         Some(old) => tree_map_internal_assign_entry_value_v1(old, value)
         None => tree_map_internal_noop_entry_slot_v1()
 
