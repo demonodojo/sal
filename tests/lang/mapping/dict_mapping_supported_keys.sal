@@ -4,17 +4,20 @@ import "../../../std/collections/mapping.sal"
 fn read_int[T: Mapping[Int, Int]](m: T) -> Int ! panic
     local = m
     key = 1
-    *local.at(&key)
+    slot = local.at(&key)
+    *slot
 
 fn read_string[T: Mapping[String, Int]](m: T) -> Int ! panic
     local = m
     key = "x"
-    *local.at(&key)
+    slot = local.at(&key)
+    *slot
 
 fn read_symbol[T: Mapping[Symbol, Int]](m: T) -> Int ! panic
     local = m
     key = :ok
-    *local.at(&key)
+    slot = local.at(&key)
+    *slot
 
 fn main() -> Int ! alloc, panic
     ints = Dict.new[Int, Int]()
