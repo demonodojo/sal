@@ -1478,3 +1478,27 @@ mod builtin_mapping_identity_tests {
         assert!(!is_builtin_mapping_protocol("std__collections__mapping__MappingBuilder"));
     }
 }
+
+#[cfg(test)]
+mod generic_provided_method_tests {
+    use super::*;
+
+    #[test]
+    fn generic_struct_provided_method_uses_parameterized_self() {
+        let src = "protocol Readable[T]\n    method read(&self) -> T\n        self.item\nstruct Box[T] impl Readable[T]\n    item: T\n";
+        let mut prog = crate::parser::parse(src).unwrap();
+        let protocols = collect_protocols(&prog);
+        instantiate_provided_with_protocols(&mut prog, &protocols);
+        let method = prog.items.iter().find_map(|item| match item {
+            Item::Fn(f) if f.name == "Box__read" => Some(f),
+            _ => None,
+        }).expect("generic provided method");
+        assert_eq!(method.type_params, vec!["T"]);
+        assert!(matches!(&method.params[0].ty,
+            Type::Ref { inner, .. } if matches!(inner.as_ref(),
+                Type::Named { name, args, .. } if name == "Box" && args == &vec![
+                    Type::Named { name: "T".into(), args: vec![], span: args[0].span }
+                ])));
+        assert!(matches!(&method.ret, Type::Named { name, args, .. } if name == "T" && args.is_empty()));
+    }
+}
