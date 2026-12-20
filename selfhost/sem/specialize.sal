@@ -986,7 +986,7 @@ fn sp_sorted_fns(xs: &List[TFn]) -> List[TFn] ! alloc
 fn sp_fn_name_pos(xs: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         n
-    elsif name.lt(&xs.get(i).name) == 1
+    elsif sp_str_cmp(name, &xs.get(i).name, 0) < 0
         i
     else
         sp_fn_name_pos(xs, name, i + 1, n)
