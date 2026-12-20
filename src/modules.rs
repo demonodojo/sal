@@ -244,11 +244,15 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
     for module in &mut graph.order {
         module.program.items.retain(|item| !matches!(item, Item::Fn(f) if f.params.iter().any(|p| matches!(p.ty, crate::ast::Type::Fn { .. }))));
     }
+    // Keep generic receiver methods alive until concrete generic struct instances
+    // have materialized their protocol-vtable entries. The sweep removes the templates
+    // only after those concrete symbols have been emitted into the graph.
+    monomorphize_graph_structs(graph)?;
     {
         let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
         crate::specialize::sweep_generics(&mut progs);
     }
-    monomorphize_graph_structs(graph)
+    Ok(())
 }
 
 /// The same for generic structs, once the functions are concrete: a module instantiates its own
