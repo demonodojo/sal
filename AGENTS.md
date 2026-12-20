@@ -7,6 +7,8 @@ Compilador del lenguaje **sal** (ownership inferido, CPU/GPU/TPU en el tipo). Do
 
 Las guías detalladas por área están en `.cursor/skills/`, con enlaces en `.claude/skills/` (Claude Code) y `.agents/skills/` (Freebuff). Léelas antes de tocar el área correspondiente.
 
+Para medir rendimiento, comparar con Rust y registrar la evolución por característica, usa [sal-benchmarks](.cursor/skills/sal-benchmarks/SKILL.md).
+
 ## Autoridad
 
 1. [SPEC.md](SPEC.md) es la gramática y manda sobre todo.
