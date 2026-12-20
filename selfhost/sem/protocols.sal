@@ -303,7 +303,8 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
         proto_subst_params(src, tparams, args, i + 1, out)
 
 fn lower_implicit_protocol_parameters(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
-    lower_implicit_protocol_fns(&mut tp.fns, 0, tp.fns.len(), &tp.protocols, errs)
+    n = tp.fns.len()
+    lower_implicit_protocol_fns(&mut tp.fns, 0, n, &tp.protocols, errs)
 
 fn lower_implicit_protocol_fns(fns: &mut List[TFn], i: Int, n: Int, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
     if i >= n
