@@ -40,7 +40,7 @@ fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
         Some(entry) => Some(&entry.value)
         None => None
 
-fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V
+fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
     slot = arena.entries.get_mut(index)
     match &mut slot.entry
         Some(entry) => &mut entry.value
