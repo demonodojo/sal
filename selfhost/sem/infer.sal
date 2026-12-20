@@ -624,7 +624,28 @@ fn infer_record(c: &mut IC, id: &String, val: &String) -> Int ! alloc
 # Notes where the call is, for the record of a generic call (`ic_record_generic`).
 fn infer_call_at(c: &mut IC, name: &String, args: &List[Expr], targs: &String, xp: Int) -> String ! alloc
     c.xp.set(0, xp)
+    # Only ordinary direct calls with a concrete declared signature use
+    # this argument context. Methods, builtin special typing, callbacks
+    # and generic instantiation keep their existing paths.
+    if c.rec == 2 && xp > 0 && targs.len() == 0 && t_dot_call_candidate(args) == 1
+        si = mapping_dot_call_signature(c, name)
+        if si > 0
+            tys = List.new[String]()
+            return infer_user_call_with_dot(c, name, &c.fns.get(si - 1), args, &mut tys, xp)
     infer_call_t(c, name, args, targs)
+
+fn mapping_dot_call_signature(c: &IC, name: &String) -> Int ! alloc
+    if mth_dot(name, 0, name.len()) >= 0
+        return 0
+    if name.eq("list_new") + name.eq("dict_new") + infer_t_is_list(name) + infer_t_is_dict(name) > 0
+        return 0
+    si = ic_get(&c.sigs, name)
+    if si <= 0
+        return 0
+    f = c.fns.get(si - 1)
+    if f.mkind != 0 || f.tparams.len() > 0 || f.extern_sym.len() > 0
+        return 0
+    si
 
 fn infer_call_t(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     p = mth_dot(name, 0, name.len())
@@ -2124,13 +2145,16 @@ fn infer_t_dict_val_ok(c: &mut IC, tys: &List[String], v: &String) -> Int ! allo
         0
 
 fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String]) -> String ! alloc
+    infer_user_call_with_dot(c, name, f, args, tys, 0)
+
+fn infer_user_call_with_dot(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], dot_at: Int) -> String ! alloc
     at = c.xp.get(0)
     if args.len() != (&f.params).len()
         _a = infer_args(c, args, 0, args.len(), tys)
         _f = ic_fail(c, &("function `" + name + "` expects " + (&f.params).len().to_str() + " argument(s), found " + args.len().to_str()))
         "Unknown"
     else
-        _a = infer_user_call_args(c, f, args, 0, tys)
+        _a = infer_user_call_args(c, f, args, 0, tys, dot_at)
         infer_user_args(c, name, &f.params, tys, 0, args.len())
         tps = tg_type_params(&f.tparams)
         if f.ret.len() == 0
@@ -2140,7 +2164,7 @@ fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &
         else
             f.ret.dup()
 
-fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String]) -> Int ! alloc
+fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], dot_at: Int) -> Int ! alloc
     if i >= args.len()
         0
     else
@@ -2152,10 +2176,12 @@ fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mu
         arg = args.get(i)
         ty = if infer_is_fn_type(&expected) == 1
             infer_callback_expected(c, &arg, &expected)
+        elsif dot_at > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_dot_value_at(c, &arg, dot_at, &expected, &mapping_dot_arg_path(i))
         else
             infer_mapping_expected(c, &arg, &expected)
         tys.push(ty.dup())
-        infer_user_call_args(c, f, args, i + 1, tys)
+        infer_user_call_args(c, f, args, i + 1, tys, dot_at)
 
 fn infer_callback_expected(c: &mut IC, arg: &Expr, expected: &String) -> String ! alloc
     op = expected.index_of("(")

@@ -475,3 +475,13 @@ fn t_dot_read_candidate(e: &Expr) -> Int
             else
                 0
         _ => 0
+
+# Direct argument candidates use their enclosing call's source offset,
+# rather than a statement identity. Nested calls are scanned independently.
+fn t_dot_call_candidate(args: &List[Expr]) -> Int ! alloc
+    i = 0
+    while i < args.len()
+        if t_dot_read_candidate(&args.get(i)) == 1
+            return 1
+        i = i + 1
+    0

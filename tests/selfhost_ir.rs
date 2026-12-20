@@ -3183,3 +3183,45 @@ fn selfhost_mapping_dot_binary_diagnostics() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_call_arguments() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 20)\n    d.put(\"b\", 22)\n    add(d.a, d.b)\n",
+        "fn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 11)\n    add(d.a + d.b, add(d.a, d.b))\n",
+        "struct Slot\n    value: Int\nfn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    add(s.value, d.value)\n",
+        "fn choose(ok: Bool, value: Int) -> Int\n    if ok\n        value\n    else\n        0\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 42)\n    choose(true || d.missing == 0, d.value)\n",
+        "fn identity(x: Int) -> Int\n    x\nfn main() -> Int\n    s = Slot(42)\n    identity(s.value)\nstruct Slot\n    value: Int\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-args")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_call_argument_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    identity(d.port)\n", "mapping index requires panic effect"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    identity(d.port)\n", "mapping dot read requires String keys"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    identity(d.port)\n", "mapping index requires contextual lowering"),
+        ("fn identity(x: String) -> String\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    identity(d.port)\n    0\n", "argument type mismatch"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-args-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

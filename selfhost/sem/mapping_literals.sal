@@ -203,11 +203,21 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
     TBlock(out, tail, b.id)
 
-fn mapping_visit_args(xs: &List[Expr], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
+# C prefixes cannot collide with the L/R paths of source statements
+# and tails, even if a byte offset equals a parser statement ID.
+fn mapping_dot_arg_path(i: Int) -> String ! alloc
+    "C" + i.to_str() + "/"
+
+fn mapping_visit_args(xs: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()
     i = 0
     while i < xs.len()
-        out.push(mapping_visit(&xs.get(i), fname, records, counter, errs))
+        arg = xs.get(i)
+        value = if xp > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_lower_dot_at(&arg, xp, fname, &mapping_dot_arg_path(i), records, counter, errs)
+        else
+            mapping_visit(&arg, fname, records, counter, errs)
+        out.push(value)
         i = i + 1
     out
 
@@ -249,7 +259,7 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
             elsif name.eq("$mapping_delete") == 1
                 mapping_lower_delete(&args, fname, xp, records, counter, errs)
             else
-                XCall(name.dup(), mapping_visit_args(&args, fname, records, counter, errs), targs.dup(), xp)
+                XCall(name.dup(), mapping_visit_args(&args, fname, xp, records, counter, errs), targs.dup(), xp)
         XBin(op, l, r) =>
             left = mapping_visit(&l, fname, records, counter, errs)
             right = mapping_visit(&r, fname, records, counter, errs)
