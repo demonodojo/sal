@@ -1199,7 +1199,7 @@ fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
                     1
                 else
                     0
-            else
+            elsif f.eq("list_option_get_mut") + f.eq("list_get") + f.eq("dict_at_mut") + f.eq("$dict_nested_slot") > 0
                 ty = texpr_type(&tc.env, e)
                 if ty_is_mut_ref(&ty) == 0
                     0
@@ -1210,6 +1210,8 @@ fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
                         1
                     else
                         0
+            else
+                0
         _ => 0
 
 # `list_new[T]()` / `list_new_owned[T]()`: the element descriptor is a C string literal
