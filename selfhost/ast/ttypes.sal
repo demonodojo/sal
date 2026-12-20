@@ -77,7 +77,18 @@ fn tt_list_elem(t0: &String) -> String ! alloc
 # structs owns its own copies: sharing the definitions of another program would let its glue
 # release them while that program still uses them.
 fn tstruct_copy(s: &TStruct) -> TStruct ! alloc
-    TStruct(s.name.dup(), tfields_copy(&s.fields, 0, s.fields.len(), List.new[TField]()), s.layout_c, strs_copy(&s.tparams), s.is_frame, strs_copy(&s.protocols), s.deprecated.dup(), s.tyat.dup(), strs_copy(&s.lifetimes), s.stays)
+    TStruct(s.name.dup(), tfields_copy(&s.fields, 0, s.fields.len(), List.new[TField]()), s.layout_c, strs_copy(&s.tparams), tgeneric_bounds_copy(&s.generic_bounds), s.is_frame, strs_copy(&s.protocols), s.deprecated.dup(), s.tyat.dup(), strs_copy(&s.lifetimes), s.stays)
+
+fn tgeneric_bounds_copy(xs: &List[TGenericBound]) -> List[TGenericBound] ! alloc
+    tgeneric_bounds_copy_go(xs, 0, xs.len(), List.new[TGenericBound]())
+
+fn tgeneric_bounds_copy_go(xs: &List[TGenericBound], i: Int, n: Int, out: List[TGenericBound]) -> List[TGenericBound] ! alloc
+    if i >= n
+        out
+    else
+        b = xs.get(i)
+        out.push(TGenericBound(b.parameter.dup(), strs_copy(&b.protocols)))
+        tgeneric_bounds_copy_go(xs, i + 1, n, out)
 
 fn tstructs_copy(xs: &List[TStruct]) -> List[TStruct] ! alloc
     tstructs_copy_go(xs, 0, xs.len(), List.new[TStruct]())
