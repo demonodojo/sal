@@ -4467,7 +4467,7 @@ fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Result[I
             provided_params(&pm.params, 0, &mut params)
             tparams = p.tparams.clone()
             provided_type_params(&pm.tparams, 0, &mut tparams)
-            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name).block(&pm.body)
+            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name, p.tparams.clone()).block(&pm.body)
             f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, List.new[TGenericBound](), "", 0, "", "", "")
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1
