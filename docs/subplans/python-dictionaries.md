@@ -515,3 +515,10 @@ The #311 run confirmed the Rust unit regression for unbounded generic-bound forw
 - Selfhost generic-name collection now returns its List accumulator instead of passing a doubly borrowed mutable List through recursion. Constrained protocol method substitution clones the borrowed method return type instead of moving it.
 
 The next gate must recheck the full language suite, especially arena lifetime/export, custom mutable mapping operations, generic bound forwarding through module qualification, and TreeMap lookup/mutation/ordered bounds. It must also pass selfhost stage builds, memory/ASAN, and IR parity. Keep PR #36 open; do not merge.
+
+
+## CI #314 compile blocker and correction
+
+The exact #314 HEAD (`80a370a84e737a0f36e5b5aea9afddb98497c9a3`) failed before functional tests could run. The first concrete Rust diagnostic was `E0061` in `src/mapping_access.rs`: `custom_operands` had been extended to accept the receiver's resolved `&Type`, but two call sites still used the old arity. The missing argument appeared in custom mapping reads (`read`, around line 367) and custom compound assignment (`compound`, around line 504). The toolchain, language, selfhost-parity and memory job logs all showed the same two compile errors; their failures were cascading compile blockers, not independent test results.
+
+Fixed both call sites by passing the receiver type already resolved before expression lowering: `receiver_ty` in `read` and `receiver_type` in `compound`. This preserves the receiver-aware borrow logic introduced immediately before #314. Fix commit: `59bfa17155333df2c008e76253d877a477a3a10a` (`[skip ci]`). A fresh full CI gate must now establish whether any functional failures remain. Do not mark the branch stable until Rust/bootstrap, language conformance, both selfhost stages, emitted-IR parity, memory/ASAN, and TreeMap/Dict protocol and borrow tests pass on the exact final SHA. Keep PR #36 open and do not merge.
