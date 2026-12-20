@@ -1661,7 +1661,16 @@ fn bind_pattern(
                 )]);
             };
             let Some(edef) = types.enum_named(enum_name, qual.is_some()) else {
-                // Scrutinee is a named type we do not know as an enum — leave unbound.
+                // An alias-only enum is known from the imported function signature, but its
+                // variants are not in the caller's unqualified pattern namespace.
+                if qual.is_none()
+                    && types.opaque_enums.get(enum_name).is_some_and(|e| e.variants.iter().any(|v| v.name == *variant)) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("variant `{variant}` must be qualified through its import alias"),
+                        *span,
+                    )]);
+                }
                 return Ok(());
             };
             let Some(vdef) = edef.variants.iter().find(|v| v.name == *variant) else {
@@ -1782,7 +1791,7 @@ fn find_enum_variant_call<'a>(
     variant: &str,
     types: &'a TypeEnv,
 ) -> Option<(&'a EnumDef, &'a crate::ast::EnumVariant)> {
-    for edef in types.enums.values().filter(|e| !e.name.contains("__")) {
+    for edef in types.enums.values() {
         if let Some(v) = edef.variants.iter().find(|v| v.name == variant) {
             return Some((edef, v));
         }
