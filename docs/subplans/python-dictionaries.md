@@ -527,3 +527,18 @@ Fixed both call sites by passing the receiver type already resolved before expre
 ## CI #315 validation gate
 
 Opened a fresh full pull-request CI gate after the #314 compile-only blocker was fixed in `59bfa17155333df2c008e76253d877a477a3a10a`. This gate must run against the exact resulting branch HEAD and is the first meaningful functional validation after the receiver-aware `custom_operands` signature change. Review every required area, especially `area-toolchain`, `area-lang`, all selfhost stages, `area-selfhost-parity`, `area-memory`, and the aggregate gate. Treat no result from #314 as a functional pass. Keep the PR open and unmerged.
+
+
+## CI #315 failures and follow-up work
+
+The #315 run validated the exact SHA `29969287868ed4d3eba4d9346b19032f2b5db273`. It passed `area-ir`, `area-target` and `area-frontend`, but failed the remaining gate. The functional failures and current disposition are:
+
+- Selfhost's generic receiver rewrite took a mutable reference to the first `TParam` and then passed that reference to `List.set`, which expects an owned `TParam`. The field is now mutated in place; the redundant set is removed.
+- TreeMap's AVL search helpers passed the pattern-bound key as an owned value to `Ord.compare(&self, other: &K)`. All six comparison sites now explicitly borrow the key.
+- Three custom Bool-key Mapping fixtures had been changed to wrap `Dict[Bool, Int]`, contradicting the builtin Dict key restriction (Int/String/Symbol). They are restored to independent two-slot Bool maps, so the tests genuinely exercise custom Mapping/MutableMapping implementations.
+- The `mapping_access` unit test expected an extra borrow on an already borrowed Dict parameter. It now asserts that the existing shared/mutable receiver reference is forwarded exactly once.
+- `attr_arena_mut_dict` still returned `-1` after the previous Keep-root changes. Container value export no longer depends on compile-time root-name tracking: `sal_arena_export` now compares the container's owning arena with the current arena, retaining the raw value for equal lifetimes and copying it into the container allocator only when lifetimes differ. This is a runtime semantic change and remains unvalidated until the next language and sanitizer gates.
+- The language fixture `err_generic_bound_unforwarded` still compiled even though an unconstrained caller forwards its type parameter to a bounded callee. Added direct inference and post-`prepare_program` Rust regression tests to isolate the missing check. The implementation fix is still pending if either test reproduces the failure.
+- `tree_map_stress` reported an additional `unknown function TreeEntry` diagnostic in the generic AVL arena constructor, despite explicit `TreeEntry[K, V]` arguments. Revisit this after the comparison and selfhost blockers are removed; it has not yet been validated as resolved.
+
+All code and test corrections since #315 use incremental `[skip ci]` commits. This entry opens the next full gate; inspect the exact HEAD across every area, especially language conformance, generic-bound negatives, TreeMap stress/ordered traversal, arena memory, selfhost stages, IR parity and ASan/LSan. Do not merge PR #36.
