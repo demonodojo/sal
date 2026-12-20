@@ -33,9 +33,9 @@ method FrozenBoolMap.len(&self) -> Int
 
 method FrozenBoolMap.has(&self, key: &Bool) -> Bool
     if *key
-        self.true_present
+        return self.true_present
     else
-        self.false_present
+        return self.false_present
 
 method FrozenBoolMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
