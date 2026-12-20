@@ -569,3 +569,15 @@ CI #317 ran against `f8095e213577238741ed58fd95e4835ccc6a2eee`. At triage, eleve
 - Selfhost stage builds and parity failed at `selfhost/front/parser.sal` mapping-entry error branches: `p_set_err` returns Int inside branches that must be Unit. The parser now assigns those results to `_e` in all affected branches.
 
 The Rust generic-bound regression tests and the `mapping_access` receiver tests had passed in earlier gates; the language fixture now instantiates its unforwarded caller. All corrections after #317 use incremental `[skip ci]` commits. This entry opens the next full validation gate on the exact new HEAD. Verify the arena runtime test, all custom Bool-key operations, all TreeMap protocol/AVL/loan/stress tests, selfhost stages 1–4, parity, memory/ASan and every other required area. Do not merge PR #36.
+
+
+## CI #318 triage and next gate
+
+CI #318 completed on `bf767024586c5be585970308dfe2e0121970f0e1`: 11 areas passed; 10 failed, including the gate. The completed language/selfhost logs exposed the following:
+
+- Selfhost parser validation now reached the delete and compound-assignment branches. Matching `place` and `target` by value consumed the AST nodes before they were appended to the parsed argument list (E_MOVED). The parser now validates `place.clone()` and `target.clone()`, retaining the original nodes for lowering.
+- The custom Bool-key map's `List.get_mut` method path still returned a shared reference in the fixture. The `at_mut` implementation now uses the explicit mutable-list form `list_get(&mut self.values, index)`, with both branches selecting a fixed slot.
+- Renaming the generic TreeMap slot-assignment helper did not remove the module collision. Removed the helper entirely and now replace `entry.value` in place inside the `TreeEntrySlot` match, avoiding a globally imported helper symbol.
+- The arena runtime acceptance case still failed after the `@arena` emission-scope change. Added Rust IR unit coverage that separately asserts the `int_to_str` expression's String export tag, arena entry, and emitted `sal_arena_export` call. On emission-test failure, the assertion includes the lowered IR to distinguish missing type evidence, name dispatch, or arena scoping. Do not mark arena retention complete until both this unit test and `attr_arena_mut_dict` pass.
+
+The following areas passed in #318: LLVM, standard, target, std, instrumentation, kernels, frontend, builtins, semantics, IR and drops. The remaining selfhost stages, language, toolchain, memory and rest failures were downstream of the parser/arena issues above; recheck all of them on the new exact HEAD. Development corrections remain incremental `[skip ci]`; this entry opens the next full gate. Do not merge PR #36.
