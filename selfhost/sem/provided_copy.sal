@@ -89,6 +89,15 @@ method ProvidedCopy.targs(&self, targs: &String) -> String ! alloc
         targs.dup() + "~" + self.stamp
 
 # `Self.make` → `T.make`, or `<statics>__make`.
+method ProvidedCopy.call_targs(&self, name: &String, targs: &String) -> String ! alloc
+    if self.statics.len() > 0
+        if name.len() > 5 && name.slice(0, 5).eq("Self.") == 1
+            self.targs(targs)
+        else
+            targs.dup()
+    else
+        self.targs(targs)
+
 method ProvidedCopy.callee(&self, name: &String) -> String ! alloc
     if self.self_ty.len() == 0 || name.len() <= 5 || name.slice(0, 5).eq("Self.") == 0
         name.dup()
@@ -107,7 +116,7 @@ method ProvidedCopy.expr(&self, e: &Expr) -> Expr ! alloc
     match e
         XIdent(name) => XIdent(self.ident(&name))
         XBin(op, l, r) => XBin(op.dup(), self.expr(&l), self.expr(&r))
-        XCall(name, args, targs, xp) => XCall(self.callee(&name), self.list(&args), self.targs(&targs), xp)
+        XCall(name, args, targs, xp) => XCall(self.callee(&name), self.list(&args), self.call_targs(&name, &targs), xp)
         XTo(place, inner) => XTo(place.dup(), self.expr(&inner))
         XOn(place, body, kern, idx) => XOn(place.dup(), self.block(&body), kern, idx)
         XIf(cond, then_b, else_b, has_else, elsifs) => XIf(self.expr(&cond), self.block(&then_b), self.block(&else_b), has_else, self.elsifs(&elsifs))
