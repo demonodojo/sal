@@ -330,13 +330,19 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     crate::protocols::reject_unenabled_implicit_bounds(prog)?;
     if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
         && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
-        crate::specialize::monomorphize_program(prog)?;
+        crate::specialize::monomorphize_program_preserving(prog)?;
         crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
             let mut env = type_env_of_program(p);
             env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
             Some(env)
         })?;
         crate::specialize::monomorphize_structs_program(prog)?;
+        crate::specialize::finish_monomorphize_program(prog)?;
+        crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
+            let mut env = type_env_of_program(p);
+            env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+            Some(env)
+        })?;
         crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
         return Ok(());
     }
@@ -359,7 +365,7 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     if has_methods(prog) || has_field_calls(prog) {
         resolve_methods(prog, &type_env_of_program(prog));
     }
-    crate::specialize::monomorphize_program(prog)?;
+    crate::specialize::monomorphize_program_preserving(prog)?;
     resolve_methods(prog, &type_env_of_program(prog));
     crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
         let mut env = type_env_of_program(p);
@@ -367,6 +373,13 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         Some(env)
     })?;
     crate::specialize::monomorphize_structs_program(prog)?;
+    resolve_methods(prog, &type_env_of_program(prog));
+    crate::specialize::finish_monomorphize_program(prog)?;
+    crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
+        let mut env = type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
     crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
     Ok(())
 }
