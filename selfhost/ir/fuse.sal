@@ -3410,16 +3410,6 @@ fn local_cell_operand(cx: &Cx, e: &Expr) -> Int ! alloc
         XIdent(name) => local_cell(cx, &name)
         _ => 0
 
-fn local_cell_ref_expr(cx: &Cx, e: &Expr) -> Int ! alloc
-    match e
-        XUnary(op, inner) =>
-            if op.eq("refmut") == 1 && local_cell_operand(cx, &inner) != 0
-                1
-            else
-                0
-        XCall(name, args, targs, xp) => mutex_enter_cell(cx, &name, &args) + list_slot_call(cx, &name, &args)
-        _ => 0
-
 # `list_get(&mut xs, i)` (`xs.get_mut(i)`) of a `T` without a block of its own: the `&mut T` is
 # the element's word, a cell (`is_list_slot_call` in src/ir.rs).
 fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
@@ -3502,32 +3492,32 @@ fn local_cells_free(cx: &mut Cx) -> Int ! alloc
 fn is_cell_ref_name(cx: &Cx, name: &String) -> Int ! alloc
     tenv_type(&cx.env, &("refcell:" + name)).eq("cell")
 
-fn is_local_cell_ref(cx: &Cx, expr: &Expr) -> Int ! alloc
+fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     match expr
         XIdent(name) => is_cell_ref_name(cx, &name)
         XField(base, field) => tt_is_cell_param(&cx.env.structs, &texpr_type(&cx.env, expr))
-        _ => 0
-
-fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
-    if is_local_cell_ref(cx, expr) == 1 || local_cell_ref_expr(cx, expr) == 1
-        1
-    else
-        match expr
-            XCall(name, args, targs, xp) =>
-                if name.eq("dict_at_mut") + name.eq("$dict_nested_slot") == 0
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1 && local_cell_operand(cx, &inner) != 0
+                1
+            else
+                0
+        XCall(name, args, targs, xp) =>
+            if mutex_enter_cell(cx, &name, &args) + list_slot_call(cx, &name, &args) > 0
+                1
+            elsif name.eq("dict_at_mut") + name.eq("$dict_nested_slot") == 0
+                0
+            else
+                ty = texpr_type(&cx.env, expr)
+                if ty_is_mut_ref(&ty) == 0
                     0
                 else
-                    ty = texpr_type(&cx.env, expr)
-                    if ty_is_mut_ref(&ty) == 0
-                        0
+                    value_ty = ty_deref(&ty)
+                    base = ty_base(&value_ty)
+                    if tt_is_cell(&cx_structs(cx), &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                        1
                     else
-                        value_ty = ty_deref(&ty)
-                        base = ty_base(&value_ty)
-                        if tt_is_cell(&cx_structs(cx), &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
-                            1
-                        else
-                            0
-            _ => 0
+                        0
+        _ => 0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
     fi = cx_fn_index(cx, name)
