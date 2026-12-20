@@ -307,23 +307,11 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
 /// The same for generic structs, once the functions are concrete: a module instantiates its own
 /// generic structs and those of other modules that it names, reusing the instance the defining
 /// module made.
-fn monomorphize_graph_structs(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
-    crate::specialize::reset_instances();
-    let mut ctx = crate::specialize::StructCtx::default();
-    for m in &graph.order {
-        for item in &m.program.items {
-            match item {
-                Item::Struct(s) => {
-                    ctx.taken.insert(s.name.clone());
-                }
-                Item::Enum(e) => {
-                    ctx.taken.insert(e.name.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut existing: HashMap<(String, Vec<String>), String> = HashMap::new();
+fn monomorphize_graph_structs(
+    graph: &mut ModuleGraph,
+    ctx: &mut crate::specialize::StructCtx,
+    existing: &mut HashMap<(String, Vec<String>), String>,
+) -> Result<(), Vec<Diagnostic>> {
     for i in 0..graph.order.len() {
         let mut externals = HashMap::new();
         for (j, m) in graph.order.iter().enumerate() {
@@ -344,15 +332,13 @@ fn monomorphize_graph_structs(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnos
         let path = graph.order[i].path.clone();
         let has_methods = graph.order[i].has_methods;
         let g: &ModuleGraph = graph;
-        let made = crate::specialize::monomorphize_structs(&mut prog, &mut ctx, &|p: &Program| {
+        let made = crate::specialize::monomorphize_structs(&mut prog, ctx, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
         })?;
         existing.extend(made);
         graph.order[i].program = prog;
     }
-    let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
-    crate::specialize::sweep_generic_structs(&mut progs);
     Ok(())
 }
 
