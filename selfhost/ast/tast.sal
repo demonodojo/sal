@@ -459,3 +459,19 @@ fn text_is_word(text: &String, word: &String) -> Int ! alloc
         1
     else
         0
+
+# Direct local dot reads beneath binary operators are candidates for the
+# contextual mapping pass. A field's actual meaning is determined by types.
+# Calls, unary loans and nested receiver chains are deliberately excluded.
+fn t_dot_read_candidate(e: &Expr) -> Int
+    match e
+        XField(base, fld) =>
+            match base
+                XIdent(name) => 1
+                _ => 0
+        XBin(op, l, r) =>
+            if t_dot_read_candidate(&l) + t_dot_read_candidate(&r) > 0
+                1
+            else
+                0
+        _ => 0

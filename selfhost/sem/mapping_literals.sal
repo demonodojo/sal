@@ -62,9 +62,7 @@ fn mapping_dot_write_place(st: &TStmt) -> Int
 fn mapping_dot_read_place(st: &TStmt) -> Int
     if st.id <= 0 || (st.kind != 1 && st.kind != 2)
         return 0
-    match st.expr
-        XField(base, fld) => mapping_direct_local(&base)
-        _ => 0
+    t_dot_read_candidate(&st.expr)
 
 # Only source tails with a dedicated negative parser identity qualify.
 # The same parser counter supplies statement IDs, so their records cannot
@@ -72,9 +70,16 @@ fn mapping_dot_read_place(st: &TStmt) -> Int
 fn mapping_dot_tail_place(b: &TBlock) -> Int
     if b.id >= 0
         return 0
-    match b.tail
-        XField(base, fld) => mapping_direct_local(&base)
-        _ => 0
+    t_dot_read_candidate(&b.tail)
+
+# Each expression leaf has a distinct structural path relative to its
+# source statement/tail. No counter shared by inference and lowering, and
+# no hashes or integer overflow for deeply nested binary expressions.
+fn mapping_dot_record_fn(fname: &String, path: &String) -> String ! alloc
+    if path.len() == 0
+        fname.dup()
+    else
+        "$mapping-dot:" + fname + ":" + path
 
 fn mapping_index_place(e: &Expr) -> Int ! alloc
     match e
@@ -183,7 +188,7 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
         else
-            value = if mapping_dot_read_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).len() > 0
+            value = if mapping_dot_read_place(&st) == 1
                 mapping_lower_dot_read(&st, fname, records, counter, errs)
             elsif st.kind == 1 || st.kind == 2
                 mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
@@ -192,7 +197,7 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
             target = mapping_visit(&st.target, fname, records, counter, errs)
             out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
         i = i + 1
-    tail = if mapping_dot_tail_place(b) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(0 - b.id), 0 - 1)).len() > 0
+    tail = if mapping_dot_tail_place(b) == 1
         mapping_lower_dot_value(&b.tail, 0 - b.id, fname, records, counter, errs)
     else
         mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
@@ -313,13 +318,23 @@ fn mapping_lower_dot_read(st: &TStmt, fname: &String, records: &HT, counter: &mu
     mapping_lower_dot_value(&st.expr, st.id, fname, records, counter, errs)
 
 fn mapping_lower_dot_value(e: &Expr, id: Int, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    mapping_lower_dot_at(e, id, fname, &"", records, counter, errs)
+
+fn mapping_lower_dot_at(e: &Expr, id: Int, fname: &String, path: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     match e
+        XBin(op, l, r) =>
+            left = mapping_lower_dot_at(&l, id, fname, &(path + "L"), records, counter, errs)
+            right = mapping_lower_dot_at(&r, id, fname, &(path + "R"), records, counter, errs)
+            XBin(op.dup(), left, right)
         XField(base, fld) =>
-            operands = mapping_dot_operands(&base, &fld)
-            mapping_lower_read(&operands, fname, mapping_dot_stmt_offset(id), records, counter, errs)
-        _ =>
-            errs.push("E_TYPE: invalid resolved mapping dot read")
-            XNone
+            record_fn = mapping_dot_record_fn(fname, path)
+            xp = mapping_dot_stmt_offset(id)
+            if mapping_direct_local(&base) == 1 && records.get(&mapping_record_key(&record_fn, xp, 0 - 1)).len() > 0
+                operands = mapping_dot_operands(&base, &fld)
+                mapping_lower_read(&operands, &record_fn, xp, records, counter, errs)
+            else
+                mapping_visit(e, fname, records, counter, errs)
+        _ => mapping_visit(e, fname, records, counter, errs)
 
 fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
     match st.target

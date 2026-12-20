@@ -1637,6 +1637,10 @@ fn mapping_index_result(value: &String) -> String ! alloc
         "&" + v
 
 fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    record_fn = c.cur.get(0).dup()
+    mapping_index_checked_record(c, args, xp, &record_fn)
+
+fn mapping_index_checked_record(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String) -> String ! alloc
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid mapping index")
         return "Unknown"
@@ -1661,9 +1665,9 @@ fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! all
         return "Unknown"
     result = mapping_index_result(&pair.get(1))
     if c.rec == 2
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
-        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
+        c.res.put(&mapping_record_key(record_fn, xp, 0), &receiver)
+        c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
+        c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &result)
     # Scalar Dict reads use a private checked runtime adapter. Persistent
     # receiver-origin loans and borrowed keys still require their own ABI.
     if c.rec != 2 || tg_is_ref(&result) == 1
@@ -2960,19 +2964,22 @@ fn infer_matmul_type(pa: &List[String], pb: &List[String], ta: &String) -> Strin
 fn infer_binary(c: &mut IC, op: &String, l: &Expr, r: &Expr) -> String ! alloc
     lt = infer_expr(c, l)
     rt = infer_expr(c, r)
-    if ty_is_tensor(&lt) + ty_is_tensor(&rt) > 0
-        infer_scalar_left(c, op, &lt, &rt)
-        infer_tensor_binary(c, op, &lt, &rt)
+    infer_binary_types(c, op, &lt, &rt)
+
+fn infer_binary_types(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
+    if ty_is_tensor(lt) + ty_is_tensor(rt) > 0
+        infer_scalar_left(c, op, lt, rt)
+        infer_tensor_binary(c, op, lt, rt)
     elsif infer_is_logic(op) == 1
-        infer_logic(c, &lt, &rt)
+        infer_logic(c, lt, rt)
     elsif op.eq("add") == 1
-        infer_add(c, &lt, &rt)
+        infer_add(c, lt, rt)
     elsif infer_is_bitop(op) == 1
-        infer_bitop(c, &lt, &rt)
-    elsif ty_is(&ty_deref(&lt), &"Symbol") + ty_is(&ty_deref(&rt), &"Symbol") > 0
-        infer_symbol_cmp(c, op, &lt, &rt)
+        infer_bitop(c, lt, rt)
+    elsif ty_is(&ty_deref(lt), &"Symbol") + ty_is(&ty_deref(rt), &"Symbol") > 0
+        infer_symbol_cmp(c, op, lt, rt)
     else
-        infer_numeric(c, &lt, &rt)
+        infer_numeric(c, lt, rt)
 
 # A `Symbol` (subplan 19) only compares with `==` and `!=` against another `Symbol`, giving an
 # `Int` as a comparison of `Int`s does. Mirror of the `Symbol` arm of `src/infer.rs`.
@@ -3671,11 +3678,25 @@ fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String
     mapping_dot_value_checked(c, &b.tail, 0 - b.id, expected)
 
 fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
+    mapping_dot_value_at(c, e, id, expected, &"")
+
+fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: &String) -> String ! alloc
+    if ic_failed(c) == 1
+        return "Unknown"
     match e
-        XField(base, fld) => mapping_dot_read_field(c, e, id, &base, &fld, expected)
+        XBin(op, l, r) =>
+            lt = mapping_dot_value_at(c, &l, id, &"", &(path + "L"))
+            rt = mapping_dot_value_at(c, &r, id, &"", &(path + "R"))
+            infer_binary_types(c, &op, &lt, &rt)
+        XField(base, fld) =>
+            if mapping_direct_local(&base) == 1
+                record_fn = mapping_dot_record_fn(&c.cur.get(0), path)
+                mapping_dot_read_field(c, e, id, &base, &fld, expected, &record_fn)
+            else
+                infer_mapping_expected(c, e, expected)
         _ => infer_mapping_expected(c, e, expected)
 
-fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String) -> String ! alloc
+fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String, record_fn: &String) -> String ! alloc
     name = match base
         XIdent(n) => n.dup()
         _ => ""
@@ -3698,7 +3719,7 @@ fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &Stri
         ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
         return "Unknown"
     operands = mapping_dot_operands(base, fld)
-    mapping_index_checked(c, &operands, mapping_dot_stmt_offset(id))
+    mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
 
 # ---- statements ----
 # Returns 1 when the statement diverges.

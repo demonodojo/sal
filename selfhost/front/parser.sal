@@ -1648,12 +1648,10 @@ fn parse_block_expr_tail(pr: &mut Parser, stmts: List[TStmt], ex: Expr) -> TBloc
         _c = p_accept(pr, TK_DEDENT())
         # A negative parser identity is reserved for contextual tail
         # resolution. tree_ids replaces it with a fresh positive move ID.
-        id = match ex
-            XField(base, fld) =>
-                match base
-                    XIdent(name) => 0 - p_next_id(pr)
-                    _ => 0
-            _ => 0
+        id = if t_dot_read_candidate(&ex) == 1
+            0 - p_next_id(pr)
+        else
+            0
         TBlock(stmts, ex, id)
     else
         _d = list_push(&mut stmts, mk_stmt(pr, 0, "", ex))

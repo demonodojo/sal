@@ -3142,3 +3142,44 @@ fn selfhost_mapping_dot_tail_diagnostics() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_binary_reads() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 41)\n    d.port + 1\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 11)\n    x = (d.a + d.b) * 2\n    x\n",
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    return s.port + d.port\n",
+        "fn main() -> Int ! alloc, panic\n    a = Dict.new[String, Int]()\n    b = Dict.new[String, Int]()\n    a.put(\"port\", 20)\n    b.put(\"port\", 22)\n    return a.port + b.port\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    ok = true || d.missing == 0\n    if ok\n        return d.port + 0\n    1\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-binary")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_binary_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    1 + d.port\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    1 + d.port\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.port + 1\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-binary-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
