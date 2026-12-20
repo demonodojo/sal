@@ -1193,14 +1193,23 @@ fn emit_c_runtime1(rname: &String, a: &String, stmts: &mut List[String]) -> Stri
 fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
     match e
         XCall(f, args, _, _) =>
-            if f.eq("mutex_enter") == 0 || args.len() != 1
-                0
-            else
+            if f.eq("mutex_enter") == 1 && args.len() == 1
                 t = tt_arg(&ts_trim(&ty_deref(&texpr_type(&tc.env, &args.get(0)))), 0)
                 if t.len() == 0 || tt_is_cell(&tc.env.structs, &t) == 1
                     1
                 else
                     0
+            else
+                ty = texpr_type(&tc.env, e)
+                if ty_is_mut_ref(&ty) == 0
+                    0
+                else
+                    value_ty = ty_deref(&ty)
+                    base = ty_base(&value_ty)
+                    if tt_is_cell(&tc.env.structs, &value_ty) == 1 || enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+                        1
+                    else
+                        0
         _ => 0
 
 # `list_new[T]()` / `list_new_owned[T]()`: the element descriptor is a C string literal
@@ -1551,8 +1560,21 @@ fn emit_c_variant_binds(args: &List[TPat], i: Int, sname: &String, stmts: &mut L
     else
         sub = list_get(args, i)
         if sub.kind == 1 && ident_pat_is_variant(&sub, tc) == 0
-            _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             h1275_0 = variant_field_type(tc, vname, i, sty)
+            if ty_is_mut_ref(&h1275_0) == 1
+                value_ty = ty_deref(&h1275_0)
+                base = ty_base(&value_ty)
+                cell = tt_is_cell(&tc.env.structs, &value_ty)
+                is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+                if cell == 1 || is_enum == 1
+                    cell_name = sub.name + "__cell"
+                    _b = stmts.push("    int64_t " + cell_name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
+                    _g = stmts.push("    int64_t " + sub.name + " = sal_cell_get(" + cell_name + ");\n")
+                    tc.pool.cells.push(sub.name.dup())
+                else
+                    _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
+            else
+                _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             _t = tenv_bind(&mut tc.env, &sub.name, &h1275_0)
             emit_c_variant_binds(args, i + 1, sname, stmts, tc, vname, sty)
         elsif sub.kind == 3
