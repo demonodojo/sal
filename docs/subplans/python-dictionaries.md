@@ -799,7 +799,7 @@ CI #339 ran against PR head `53895367427e4804d87b064ef9928c7ab12cc3f9` (workflow
 
 Corrective changes:
 
-- Split the error constructors into concrete `result_err_int` and `result_err_string` helpers. Replaced the selfhost call sites according to their declared `Result[Int, String]` or `Result[String, String]` return type.
+- Split the error constructors into concrete `result_err_int` and `result_err_string` helpers. Replaced every call site according to its declared `Result[Int, String]` or `Result[String, String]` return type; the full 70-file selfhost source sweep also found and corrected remaining uses in `attrs.sal`, `borrowck.sal`, and `device.sal`.
 - Replaced the two-parameter pass-through helper with `result_pass_err_string[T]`: its only generic parameter is present in the input, so normal argument inference can specialize it.
 - TreeMap dispatch expected concrete receiver-scoped symbols such as `TreeMap__Int_Int__at`, while the generic function specializer used callee-first generic mangling (`TreeMap__at__…`) that did not match those dispatch targets. Both Rust and selfhost now name generic receiver method copies in the concrete receiver namespace; the Rust tests cover static factory and instance method symbols.
 - `area-rest`'s `each_selfhost_module_checks_under_memory_cap` measured `fuse.sal` at 160,088 KB against the 160,000 KB limit. Consolidated duplicate cell-handle classification and simplified the Option-list slot check without changing the cell/enum conditions or relaxing the limit.
