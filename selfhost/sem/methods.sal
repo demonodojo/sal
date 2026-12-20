@@ -35,12 +35,20 @@ fn methods_struct_ok(sts: &List[TStruct], name: &String, i: Int, n: Int) -> Int 
     if i >= n
         0
     elsif str_eq(list_get(sts, i).name, name) == 1
-        if list_len(&list_get(sts, i).tparams) == 0
+        1
+    else
+        methods_struct_ok(sts, name, i + 1, n)
+
+fn methods_struct_generic(sts: &List[TStruct], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    elsif str_eq(list_get(sts, i).name, name) == 1
+        if list_len(&list_get(sts, i).tparams) > 0
             1
         else
             0
     else
-        methods_struct_ok(sts, name, i + 1, n)
+        methods_struct_generic(sts, name, i + 1, n)
 
 # Is there another function called `name`, apart from the one at `at`?
 fn methods_dup(fns: &List[TFn], name: &String, at: Int, i: Int, n: Int) -> Int ! alloc
@@ -52,6 +60,41 @@ fn methods_dup(fns: &List[TFn], name: &String, at: Int, i: Int, n: Int) -> Int !
         1
     else
         methods_dup(fns, name, at, i + 1, n)
+
+fn methods_bind_struct_params(tp: &mut TProgram) -> Int ! alloc
+    methods_bind_struct_params_go(&mut tp.fns, &tp.structs, 0)
+
+fn methods_bind_struct_params_go(fns: &mut List[TFn], structs: &List[TStruct], i: Int) -> Int ! alloc
+    if i >= fns.len()
+        0
+    else
+        f = list_get(fns, i)
+        if (f.mkind == 1 || f.mkind == 2) && f.tparams.len() == 0
+            si = tt_struct_find(structs, &f.recv)
+            if si >= 0
+                st = structs.get(si)
+                if st.tparams.len() > 0
+                    f.tparams = st.tparams.clone()
+                    f.generic_bounds = st.generic_bounds.clone()
+                    if f.mkind == 1 && f.params.len() > 0
+                        selfp = list_get(&mut f.params, 0)
+                        ty = trim_spaces(selfp.ty.dup())
+                        inner = ty_deref(&ty)
+                        if ty_base(&inner).eq(&f.recv) == 1
+                            args = methods_join_type_names(&st.tparams, 0, "")
+                            prefix = ty.slice(0, ty.len() - inner.len())
+                            selfp.ty = prefix + f.recv + "[" + args + "]"
+                            f.params.set(0, selfp)
+        fns.set(i, f)
+        methods_bind_struct_params_go(fns, structs, i + 1)
+
+fn methods_join_type_names(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        methods_join_type_names(xs, i + 1, xs.get(i).dup())
+    else
+        methods_join_type_names(xs, i + 1, acc + ", " + xs.get(i))
 
 fn methods_check_defs(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
     methods_check_go(tp, 0, list_len(&tp.fns), errs)
@@ -101,7 +144,9 @@ fn methods_check_fn(tp: &TProgram, f: &TFn, at: Int, errs: &mut List[String]) ->
         if primitive == 1 && (f.mkind != 1 || mth_builtin(&f.recv, &part).len() > 0 || methods_primitive_claim_ok(tp, &f.recv, &part, 0) == 0)
             mr_fail(errs, &"E_TYPE: primitive method must implement a local protocol requirement and cannot replace a builtin")
         elsif primitive == 0 && methods_struct_ok(&tp.structs, &f.recv, 0, list_len(&tp.structs)) + methods_enum_ok(&tp.enums, &f.recv, 0, list_len(&tp.enums)) == 0
-            mr_fail(errs, &("method receiver `" + f.recv + "` must be a non-generic struct, enum or frame defined in this module"))
+            mr_fail(errs, &("method receiver `" + f.recv + "` must be a struct, enum or frame defined in this module"))
+        elsif f.mkind == 3 && methods_struct_generic(&tp.structs, &f.recv, 0, list_len(&tp.structs)) == 1
+            mr_fail(errs, &"E_TYPE: init methods cannot be defined on generic structs")
         elsif str_contains(f.recv, "__") + str_contains(part, "__") > 0
             mr_fail(errs, &("`__` is reserved: method `" + f.recv + "." + part + "`"))
         elsif methods_dup(&tp.fns, &f.name, at, 0, list_len(&tp.fns)) == 1
@@ -112,6 +157,7 @@ fn methods_check_fn(tp: &TProgram, f: &TFn, at: Int, errs: &mut List[String]) ->
 # ---- calls ----
 # `ndots` sizes the table of resolutions (the number of dotted calls and methods the parser saw).
 fn prepare_methods(tp: TProgram, ndots: Int, errs: &mut List[String]) -> TProgram ! alloc
+    _b = methods_bind_struct_params(&mut tp)
     _d = methods_check_defs(&tp, errs)
     if list_len(errs) > 0
         tp

@@ -117,7 +117,8 @@ fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod,
         0
     else
         f = (&tp.fns).get(fi)
-        want_self = provided_self_type(type_name, pm.self_ref)
+        self_type = protocol_struct_type(tp, type_name)
+        want_self = provided_self_type(&self_type, pm.self_ref)
         is_static = if f.mkind >= 2
             1
         else
@@ -271,7 +272,8 @@ fn check_proto_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &
         0
     else
         pm = (&p.methods).get(i)
-        inst = proto_subst_method(&pm, &with_self(&p.tparams, &"Self"), &with_self(args, type_name))
+        self_type = protocol_struct_type(tp, type_name)
+        inst = proto_subst_method(&pm, &with_self(&p.tparams, &"Self"), &with_self(args, &self_type))
         method_matches_proto(tp, type_name, &inst, errs)
         check_proto_methods(tp, type_name, p, args, i + 1, n, errs)
 
@@ -663,16 +665,59 @@ fn provided_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &Lis
         0
     else
         original = p.methods.get(i)
-        pm = proto_subst_method(&original, &with_self(&p.tparams, &"Self"), &with_self(args, type_name))
+        self_type = protocol_struct_type(tp, type_name)
+        pm = proto_subst_method(&original, &with_self(&p.tparams, &"Self"), &with_self(args, &self_type))
         name = type_name + "__" + pm.name
         if pm.has_body == 1 && fn_sig_index(&tp.fns, &name, 0, tp.fns.len()) < 0 && fn_sig_index(out, &name, 0, out.len()) < 0
             params = List.new[TParam]()
             if pm.is_static == 0
-                params.push(TParam("self", provided_self_type(type_name, pm.self_ref), pm.self_mode))
+                params.push(TParam("self", provided_self_type(&self_type, pm.self_ref), pm.self_mode))
             provided_params(&pm.params, 0, &mut params)
-            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), pm.tparams.clone(), List.new[TGenericBound](), type_name.dup(), pm.is_static + 1, "", "", "")
+            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), protocol_struct_tparams(tp, type_name, &pm.tparams), protocol_struct_bounds(tp, type_name), type_name.dup(), pm.is_static + 1, "", "", "")
             _c = out.push(f)
         provided_methods(tp, type_name, p, args, i + 1, out)
+
+fn protocol_struct_type(tp: &TProgram, type_name: &String) -> String ! alloc
+    si = tt_struct_find(&tp.structs, type_name)
+    if si < 0
+        type_name.dup()
+    else
+        st = tp.structs.get(si)
+        if st.tparams.len() == 0
+            type_name.dup()
+        else
+            type_name + "[" + protocol_join_type_names(&st.tparams, 0, "") + "]"
+
+fn protocol_join_type_names(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        protocol_join_type_names(xs, i + 1, xs.get(i).dup())
+    else
+        protocol_join_type_names(xs, i + 1, acc + ", " + xs.get(i))
+
+fn protocol_struct_tparams(tp: &TProgram, type_name: &String, method_params: &List[String]) -> List[String] ! alloc
+    out = List.new[String]()
+    si = tt_struct_find(&tp.structs, type_name)
+    if si >= 0
+        st = tp.structs.get(si)
+        _a = protocol_append_strings(&st.tparams, 0, &mut out)
+    protocol_append_strings(method_params, 0, &mut out)
+    out
+
+fn protocol_struct_bounds(tp: &TProgram, type_name: &String) -> List[TGenericBound] ! alloc
+    si = tt_struct_find(&tp.structs, type_name)
+    if si >= 0
+        tp.structs.get(si).generic_bounds.clone()
+    else
+        List.new[TGenericBound]()
+
+fn protocol_append_strings(xs: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        out.push(xs.get(i).dup())
+        protocol_append_strings(xs, i + 1, out)
 
 fn provided_self_type(type_name: &String, self_ref: Int) -> String ! alloc
     if self_ref == 2

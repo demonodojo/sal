@@ -339,12 +339,15 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
                 extra = provided_functions(&checked)
                 _f = provided_append(&mut tp.fns, &extra, 0)
                 provided_append(&mut checked.fns, &extra, 0)
+                _m = methods_bind_struct_params(&mut tp)
+                methods_bind_struct_params(&mut checked)
                 _i = attach_local_impls(&mut tp, 0)
                 attach_local_impls(&mut checked, 0)
                 _c = check_program_protocols(&checked, &mut errs)
             else
                 extra = provided_functions(&tp)
                 _f = provided_append(&mut tp.fns, &extra, 0)
+                _m = methods_bind_struct_params(&mut tp)
                 _i = attach_local_impls(&mut tp, 0)
                 _c = check_program_protocols(&tp, &mut errs)
             if errs.len() > 0

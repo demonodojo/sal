@@ -3311,6 +3311,25 @@ fn selfhost_mapping_dot_generic_call_diagnostics() {
 
 
 #[test]
+fn selfhost_generic_struct_methods() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nfn main() -> Int\n    Box(42).get()\n",
+        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nmethod Box.set(&mut self, value: T)\n    self.value = value\nfn main() -> Int\n    b = Box(1)\n    b.set(42)\n    b.get()\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-struct-method")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
 fn selfhost_generic_protocol_bounds_static_dispatch() {
     let stage1 = compile_selfhost(false);
     for source in [
