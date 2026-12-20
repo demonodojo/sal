@@ -1255,7 +1255,7 @@ fn monomorphize_structs_inner(
     let mut inst = Instancer {
         generics: &generics, own: &own, env: &env, ctx,
         made: Vec::new(), new_structs: Vec::new(), new_methods: Vec::new(),
-        names: HashMap::new(), span_stride, method_copy_count: 0,
+        new_struct_args: Vec::new(), names: HashMap::new(), span_stride, method_copy_count: 0,
     };
     // The constructions, in a stable order (fn, then span).
     let mut keys: Vec<_> = ctors.into_iter().collect();
@@ -1268,6 +1268,14 @@ fn monomorphize_structs_inner(
         }
         let name = inst.instance(&g, &args)?;
         renames.entry(caller).or_default().push((s, e, g, name));
+    }
+    // Mirror selfhost: add methods for instances discovered from constructors
+    // before rewriting the program, then process nested instances discovered
+    // while rewriting the concrete method bodies.
+    let initial_structs = inst.new_structs.len();
+    inst.materialize_receiver_methods(0, initial_structs)?;
+    for method in std::mem::take(&mut inst.new_methods) {
+        prog.items.push(Item::Fn(method));
     }
     for item in &mut prog.items {
         match item {
@@ -1315,8 +1323,16 @@ fn monomorphize_structs_inner(
             _ => {}
         }
     }
+    let mut processed_structs = initial_structs;
+    while processed_structs < inst.new_structs.len() {
+        let end = inst.new_structs.len();
+        inst.materialize_receiver_methods(processed_structs, end)?;
+        processed_structs = end;
+        for method in std::mem::take(&mut inst.new_methods) {
+            prog.items.push(Item::Fn(method));
+        }
+    }
     let new_structs = std::mem::take(&mut inst.new_structs);
-    let new_methods = std::mem::take(&mut inst.new_methods);
     let made = std::mem::take(&mut inst.made);
     // Each instance goes right after its generic and the instances of it made before.
     for (g, sd) in new_structs {
@@ -1357,6 +1373,7 @@ struct Instancer<'a> {
     made: Vec<((String, Vec<String>), String)>,
     new_structs: Vec<(String, StructDef)>,
     new_methods: Vec<FnDef>,
+    new_struct_args: Vec<Vec<Type>>,
     names: HashMap<(String, Vec<String>), String>,
     span_stride: u64,
     method_copy_count: u64,
@@ -1413,8 +1430,20 @@ impl Instancer<'_> {
             }
         }
         self.new_structs.push((g.to_string(), sd));
-        self.specialize_receiver_methods(g, &n, &def, args)?;
+        self.new_struct_args.push(args.to_vec());
         Ok(n)
+    }
+
+    /// Materialize receiver methods for a stable range of newly created structs.
+    /// The caller processes structs discovered by method bodies in a later round.
+    fn materialize_receiver_methods(&mut self, start: usize, end: usize) -> DiagResult<()> {
+        for i in start..end {
+            let (receiver, sd) = self.new_structs[i].clone();
+            let args = self.new_struct_args[i].clone();
+            let def = self.generics[&receiver].clone();
+            self.specialize_receiver_methods(&receiver, &sd.name, &def, &args)?;
+        }
+        Ok(())
     }
 
     /// Materialize all receiver methods of a used generic struct. Protocol
