@@ -1950,7 +1950,10 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
         c.xp.set(0, at)
         infer_builtin_call(c, name, args, tys, targs)
     elsif si != 0
-        infer_user_call(c, name, &c.fns.get(si - 1), args, tys)
+        if targs.len() > 0
+            infer_user_call_explicit(c, name, &c.fns.get(si - 1), args, tys, targs, at)
+        else
+            infer_user_call(c, name, &c.fns.get(si - 1), args, tys)
     elsif infer_is_fn_type(&tenv_type(&c.env, name)) == 1
         infer_fn_value_call(c, name, args, tys, &tenv_type(&c.env, name))
     elsif infer_is_lambda_marker(&tenv_type(&c.env, name)) == 1
@@ -2249,6 +2252,60 @@ fn infer_t_dict_val_ok(c: &mut IC, tys: &List[String], v: &String) -> Int ! allo
         ic_fail(c, &"dict value type mismatch")
     else
         0
+
+fn infer_user_call_explicit(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], targs: &String, at: Int) -> String ! alloc
+    tps = tg_type_params(&f.tparams)
+    vals = tg_args(&("X[" + targs + "]"))
+    if tps.len() == 0 || vals.len() != tps.len()
+        ic_fail(c, &("function " + name + " expects " + tps.len().to_str() + " explicit type argument(s), found " + vals.len().to_str()))
+        "Unknown"
+    elsif args.len() != f.params.len()
+        _a = infer_args(c, args, 0, args.len(), tys)
+        ic_fail(c, &("function " + name + " expects " + f.params.len().to_str() + " argument(s), found " + args.len().to_str()))
+        "Unknown"
+    else
+        _k = infer_explicit_type_args_known(c, &vals, 0)
+        _a = infer_user_call_args_explicit(c, f, args, 0, tys, &tps, &vals, at)
+        _t = infer_user_args_explicit(c, name, &f.params, tys, &tps, &vals, 0)
+        _b = infer_validate_bound_values(c, &tps, &f.generic_bounds, &vals, name)
+        if ic_failed(c) == 1
+            "Unknown"
+        else
+            rec = c.cur.get(0) + "\t" + at.to_str() + "\t" + f.name
+            c.gcalls.push(ic_join_concrete(&vals, 0, rec))
+            tg_subst(&f.ret, &tps, &vals)
+
+fn infer_explicit_type_args_known(c: &mut IC, vals: &List[String], i: Int) -> Int ! alloc
+    if i >= vals.len() || ic_failed(c) == 1
+        0
+    else
+        _k = infer_check_known(c, &vals.get(i))
+        infer_explicit_type_args_known(c, vals, i + 1)
+
+fn infer_user_call_args_explicit(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], tps: &List[String], vals: &List[String], at: Int) -> Int ! alloc
+    if i >= args.len() || ic_failed(c) == 1
+        0
+    else
+        expected = tg_subst(&f.params.get(i).ty, tps, vals)
+        arg = args.get(i)
+        ty = if infer_is_fn_type(&expected) == 1
+            infer_callback_expected(c, &arg, &expected)
+        elsif at > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_dot_value_at(c, &arg, at, &expected, &mapping_dot_arg_path(i))
+        else
+            infer_mapping_expected(c, &arg, &expected)
+        tys.push(ty.dup())
+        infer_user_call_args_explicit(c, f, args, i + 1, tys, tps, vals, at)
+
+fn infer_user_args_explicit(c: &mut IC, name: &String, params: &List[TParam], tys: &List[String], tps: &List[String], vals: &List[String], i: Int) -> Int ! alloc
+    if i >= params.len() || ic_failed(c) == 1
+        0
+    else
+        expected = tg_subst(&params.get(i).ty, tps, vals)
+        actual = tys.get(i)
+        if ty_compat_or_any(c, &actual, &expected) == 0
+            ic_fail(c, &("argument type mismatch calling " + name + ": expected " + ty_msg(&expected) + ", found " + ty_msg(&actual)))
+        infer_user_args_explicit(c, name, params, tys, tps, vals, i + 1)
 
 fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String]) -> String ! alloc
     infer_user_call_with_dot(c, name, f, args, tys, 0)
