@@ -6,8 +6,8 @@ import "../ast/thash.sal"
 
 # The records share the inference table with dotted method resolutions;
 # namespaced keys keep literals separate, including nested expressions.
-fn mapping_record_key(fname: &String, xp: Int, entry: Int) -> String ! alloc
-    "$mapping:" + fname + ":" + xp.to_str() + ":" + entry.to_str()
+fn mapping_record_key(fname: &String, xp: Int, slot_index: Int) -> String ! alloc
+    "$mapping:" + fname + ":" + xp.to_str() + ":" + slot_index.to_str()
 
 fn mapping_literal_marker(e: &Expr) -> Int ! alloc
     match e
