@@ -768,6 +768,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_list_len(ptr)\n");
     s.push_str("declare i64 @sal_list_get(ptr, i64)\n");
     s.push_str("declare i64 @sal_list_slot(ptr, i64)\n");
+    s.push_str("declare i64 @sal_list_option_get_ref(ptr, i64)\n");
+    s.push_str("declare i64 @sal_list_option_get_mut(ptr, i64)\n");
     s.push_str("declare i64 @sal_desc_copy(ptr, i64)\n");
     s.push_str("declare i64 @sal_list_clone_val(i64)\n");
     s.push_str("declare i64 @sal_dict_clone_val(i64)\n");
@@ -4561,7 +4563,7 @@ fn emit_runtime_or_user_call(
                 ));
             }
         }
-        "sal_list_get" | "sal_list_slot" => {
+        "sal_list_get" | "sal_list_slot" | "sal_list_option_get_ref" | "sal_list_option_get_mut" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let b = args.get(1).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
             if let Some(d) = dest {
