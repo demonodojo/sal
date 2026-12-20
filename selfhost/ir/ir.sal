@@ -656,6 +656,8 @@ fn is_container_op(fname: Int) -> Int ! alloc
         1
     elsif str_eq(fname, "list_get") == 1
         1
+    elsif str_eq(fname, "list_option_get_ref") + str_eq(fname, "list_option_get_mut") > 0
+        1
     elsif str_eq(fname, "dict_new") == 1
         1
     elsif str_eq(fname, "dict_put") == 1
