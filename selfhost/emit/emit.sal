@@ -247,6 +247,19 @@ fn emit_ir_from_path(source_path: String) -> Result[String, String] ! io, alloc
     else
         emit_ir_from_graph(&mut order, source_path)
 
+fn prepare_single_protocols(tp: &mut TProgram) -> Result[Int, String] ! alloc
+    errs = List.new[String]()
+    _l = lower_implicit_protocol_parameters(tp, &mut errs)
+    extra = provided_functions(tp)
+    _f = provided_append(&mut tp.fns, &extra, 0)
+    _m = methods_bind_struct_params(tp)
+    _i = attach_local_impls(tp, 0)
+    _c = check_program_protocols(tp, &mut errs)
+    if errs.len() > 0
+        result_err_int(&errs.get(0))
+    else
+        result_ok(0)
+
 fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     pre = preprocess(src)
     errs = list_new[String]()
@@ -255,7 +268,11 @@ fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     if str_len(msg) > 0
         result_err_string(&msg)
     else
-        emit_ir_cached(&mut tp, &pre)
+        protocols = prepare_single_protocols(&mut tp)
+        if result_is_err(&protocols) == 1
+            result_pass_err_string(&protocols)
+        else
+            emit_ir_cached(&mut tp, &pre)
 
 fn emit_ir_cached(tp: &mut TProgram, pre: &String) -> Result[String, String] ! io, alloc
     dir = cache_dir()
@@ -341,7 +358,11 @@ fn emit_c_from_prog_result(src: &String) -> Result[String, String] ! alloc
     if str_len(msg) > 0
         result_err_string(&msg)
     else
-        emit_c_checked(&mut tp)
+        protocols = prepare_single_protocols(&mut tp)
+        if result_is_err(&protocols) == 1
+            result_pass_err_string(&protocols)
+        else
+            emit_c_checked(&mut tp)
 
 fn emit_c_for_file(source_path: &String, src: &String, out_path: &String) -> Result[String, String] ! io, alloc
     if str_len(source_path) > 0
