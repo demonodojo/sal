@@ -1295,6 +1295,10 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
+        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_option_get_mut") => {
+            matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
+                if crate::scalarize::is_cell_type(inner, &strings.structs))
+        }
         Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
                 if crate::scalarize::is_cell_type(inner, &strings.structs))
@@ -2051,7 +2055,7 @@ fn box_places(f: &FnDef) -> HashSet<String> {
         }
     }
     fn is_get(e: &Expr) -> bool {
-        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get"))
+        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")))
     }
     fn block(b: &Block, out: &mut HashSet<String>) {
         for st in &b.stmts {
@@ -2098,7 +2102,7 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
         let Expr::Call { func, .. } = init else {
             return;
         };
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get") {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")) {
             out.insert(name.to_string());
         }
     }
@@ -4243,7 +4247,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     }
     if matches!(
         fname,
-        "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
+        "list_new" | "list_push" | "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
             | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
@@ -4381,6 +4385,8 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "dict_new"
             | "dict_put"
             | "dict_get"
@@ -6509,7 +6515,7 @@ fn lower_borrowed_field_assign(
 fn lends_struct_block(e: &Expr, strings: &StringEnv) -> bool {
     let Expr::Call { func, .. } = e else { return false };
     let Expr::Ident { name, .. } = func.as_ref() else { return false };
-    name == "list_get" || strings.fn_ref_rets.contains(name)
+    matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
 }
 
 /// The root local and the steps of a field chain `root.f1.….fk` whose every level is a known
@@ -6738,7 +6744,7 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
             // `list_get(xs, i).f`: the element type of `xs`. (A field shares its base's span,
             // so the call's own recorded type is shadowed by the field's.)
-            Expr::Ident { name, .. } if name == "list_get" || name == "list_pop" => {
+            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
                         match targs.first() {
