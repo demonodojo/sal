@@ -581,3 +581,18 @@ CI #318 completed on `bf767024586c5be585970308dfe2e0121970f0e1`: 11 areas passed
 - The arena runtime acceptance case still failed after the `@arena` emission-scope change. Added Rust IR unit coverage that separately asserts the `int_to_str` expression's String export tag, arena entry, and emitted `sal_arena_export` call. On emission-test failure, the assertion includes the lowered IR to distinguish missing type evidence, name dispatch, or arena scoping. Do not mark arena retention complete until both this unit test and `attr_arena_mut_dict` pass.
 
 The following areas passed in #318: LLVM, standard, target, std, instrumentation, kernels, frontend, builtins, semantics, IR and drops. The remaining selfhost stages, language, toolchain, memory and rest failures were downstream of the parser/arena issues above; recheck all of them on the new exact HEAD. Development corrections remain incremental `[skip ci]`; this entry opens the next full gate. Do not merge PR #36.
+
+
+## CI #320 follow-up: allocator owner and parser/unit diagnostics
+
+CI #320 ran against `240643b95cfd51f14f26faae2bd15bd674b0f2f0`. It confirmed that the arena export call is emitted for `Dict.put` inside an `@arena` function, but `attr_arena_mut_dict` still failed at runtime. The emitted call was using the mutable receiver's reference-cell address as the container owner. The runtime allocator lookup must receive the Dict handle, not the cell that stores the handle. `export_keep_args` now detects a cell-backed receiver and emits `cell_get` before passing the owner to `sal_arena_export`; the original argument remains unchanged for the Dict call. The String tag and IR emission tests are retained, and the language runtime fixture remains the decisive check.
+
+Other #320 findings and fixes:
+
+- The Bool-key custom map's mutable lookup needs the explicit `list_get_mut` builtin (the ordinary `list_get` form still inferred a shared `&Int`). All three custom mutable-map fixtures now use it for `at_mut`.
+- TreeMap's match-arm no-op syntax was invalid: a multiline `let` after `None =>` is not accepted. The slot replacement now uses uniquely named internal assign/no-op helpers and ordinary single-expression match arms, avoiding both parser errors and imported-name collisions.
+- The arena export IR test passed, proving `@arena` entry and emission. Its separate String-tag test initially had double-escaped newline sequences in the Rust fixture source; corrected to actual Rust newline escapes.
+- Selfhost still reported `expected Unit, found Int` in mapping-parser error branches. Assigning `p_set_err` to a bare variable still yielded its Int result in that branch; those branches now use explicit `let _parse_errN = p_set_err(...)` bindings, which are Unit statements.
+- The parser's moved `place`/`target` nodes are retained by matching clones before appending the original AST nodes.
+
+All of these changes are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Require the arena runtime fixture and the IR/tag tests to pass together, then verify Bool-key mutable Mapping, TreeMap parser/build/runtime/AVL/loan tests, all selfhost stages and parity, memory/ASan, and every other required area. Do not merge PR #36.
