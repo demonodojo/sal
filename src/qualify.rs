@@ -391,10 +391,12 @@ fn check_type_reference_scope(
             }
             Item::Protocol(p) => {
                 for method in &p.methods {
+                    let mut params = p.type_params.clone();
+                    params.extend(method.type_params.iter().cloned());
                     for param in &method.params {
-                        ty(&param.ty, &method.type_params, visible, known)?;
+                        ty(&param.ty, &params, visible, known)?;
                     }
-                    ty(&method.ret, &method.type_params, visible, known)?;
+                    ty(&method.ret, &params, visible, known)?;
                 }
             }
             Item::Const(c) => {
@@ -466,6 +468,9 @@ fn rename_visible_type_refs(prog: &mut Program, links: &HashMap<String, String>)
             Item::Protocol(p) => {
                 for method in &mut p.methods {
                     let mut visible = links.clone();
+                    for param in &p.type_params {
+                        visible.remove(param);
+                    }
                     for param in &method.type_params {
                         visible.remove(param);
                     }
