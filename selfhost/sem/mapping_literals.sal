@@ -289,7 +289,7 @@ fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! all
     counter = List.new[Int]()
     counter.push(0)
     body = mapping_lower_block(&f.body, &f.name, records, &mut counter, errs)
-    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
+    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
 
 # Scalar nominal reads are ordinary calls returning a shared reference,
 # followed immediately by a scalar dereference. The regular ownership
