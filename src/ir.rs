@@ -1295,20 +1295,12 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_option_get_mut") => {
+        // Any call returning a mutable reference to a cell-represented value returns the cell
+        // handle, including user methods that forward a container's mutable slot.
+        Expr::Call { span, .. } => {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
                 if crate::scalarize::is_cell_type(inner, &strings.structs)
                     || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name)))
-        }
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
-            matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
-                if crate::scalarize::is_cell_type(inner, &strings.structs))
-        }
-        // SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose T has no block of its own is the
-        // mutex's cell, which a `&mut T` parameter receives as is.
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "mutex_enter") => {
-            matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
-                if crate::scalarize::is_cell_type(inner, &strings.structs))
         }
         Expr::Field { base, field, .. } => struct_name_of_base(base, strings)
             .and_then(|sn| strings.structs.get(&sn).and_then(|d| d.fields.iter().find(|f| &f.name == field).cloned()))
