@@ -186,7 +186,7 @@ pub(crate) fn concrete_in_caller(env: &TypeEnv, ty: &Type) -> bool {
         }
     }
     let caller = env.current_fn.borrow();
-    is_concrete(ty) && !env.fn_defs.get(caller.as_str())
+    is_concrete(ty) && !env.fn_def(caller.as_str())
         .is_some_and(|f| mentions_parameter(ty, &f.type_params))
 }
 
