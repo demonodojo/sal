@@ -448,7 +448,7 @@ fn hoist_allocas(text: &str) -> String {
             }
             let mut placed = hoisted.is_empty();
             for l in body {
-                let is_entry = l == "entry:";
+                let is_entry = l == "sal.entry:";
                 out.push(l);
                 if is_entry && !placed {
                     out.extend(hoisted.drain(..));
@@ -1548,7 +1548,7 @@ fn emit_host_tensor_fn(
     match entry {
         HostFnEntry::Main => {
             s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
-            s.push_str("entry:\n");
+            s.push_str("sal.entry:\n");
             s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
             if opts.instrument {
                 s.push_str("  call void @sal_instrument_init()\n");
@@ -1565,7 +1565,7 @@ fn emit_host_tensor_fn(
                 llsym(&f.name),
                 params.join(", ")
             ));
-            s.push_str("entry:\n");
+            s.push_str("sal.entry:\n");
         }
     }
 
@@ -3004,7 +3004,7 @@ fn emit_matmul_fn(f: &IrFunction, s: &mut String) {
         "define void @{}(ptr %a, ptr %b, ptr %out, i64 %m, i64 %k, i64 %n) {{\n",
         llsym(&f.name)
     ));
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     if !place_i.is_cpu() {
         s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
     }
@@ -5278,7 +5278,7 @@ fn emit_body_insts(
 ) -> String {
     let mut label_id = 0u32;
     let mut tmp = 0u32;
-    let mut cur_block = "entry".to_string();
+    let mut cur_block = "sal.entry".to_string();
     let (ret, _, _) = emit_inst_list(
         &f.instructions,
         str_globals,
@@ -6436,7 +6436,7 @@ fn emit_general_fn(
         llsym(&f.name),
         params.join(", ")
     ));
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     emit_layout_scope(struct_defs, || {
         let mut consts = const_int_map(f);
@@ -6473,7 +6473,7 @@ fn emit_general_fn(
         };
         let mut label_id = 0u32;
         let mut tmp = 0u32;
-        let mut cur_block = "entry".to_string();
+        let mut cur_block = "sal.entry".to_string();
         if let Some(IrInst::Return { value }) = f.instructions.last() {
             let prefix = &f.instructions[..f.instructions.len() - 1];
             if tctx.is_some() && !is_tail_return(prefix, value, user_fns) {
@@ -6719,7 +6719,7 @@ fn emit_main_general(
     s: &mut String,
 ) {
     s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
     if opts.instrument {
@@ -6762,7 +6762,7 @@ fn emit_main_general(
     };
     let mut label_id = 0u32;
     let mut tmp = 0u32;
-    let mut cur_block = "entry".to_string();
+    let mut cur_block = "sal.entry".to_string();
     if let Some(IrInst::Return { value }) = f.instructions.last() {
         let prefix = &f.instructions[..f.instructions.len() - 1];
         let (_, _, term) = emit_inst_list(
