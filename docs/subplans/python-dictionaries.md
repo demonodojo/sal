@@ -649,3 +649,13 @@ All development commits after #326 use `[skip ci]`. This documentation commit op
 CI #327 ran against `a270217af7e6ac5fdfb796af7a2e0ad4383fe21b`. The first new blocker was in the stage-2 selfhost build: `selfhost/pkg/qualify.sal:is_std_mapping_protocol` calls `String.slice` to compare the standard Mapping module suffix but omitted `! alloc`. The same diagnostic caused `area-toolchain` to fail in `sal_selfhost_builds_stage2` and `area-memory` to fail while preparing the sanitized selfhost binary; the latter is not an independent memory regression. Added the missing effect in `ebe688d3a9219ea8e2064a64de6538e48805f4aa` (`[skip ci]`).
 
 Before this blocker, #327 passed `area-frontend`, `area-standard` (43 tests), `area-kernels`, `area-target`, and `area-ir` (16 tests). The other matrix areas were still queued or in progress when the fix was committed, so #327 is not a full validation result. This documentation commit opens a fresh full matrix on the corrected exact HEAD. Recheck all selfhost stages, language conformance (including TreeMap stress and protocol dispatch), memory/ASan, parity, and every remaining required area. Do not merge PR #36.
+
+
+
+## CI #328 TreeMap slot-reference correction
+
+CI #328 ran on `ee4f56b78133dff97e7d69d14072a255e5d63344`. The first language-conformance failure was an unresolved `sal_list_get_mut` call introduced in the custom mutable-map fixture: the runtime builtin is `list_get(&mut list, index)`, not `list_get_mut`. The fixture now uses the supported builtin.
+
+The remaining TreeMap diagnostics in the same log share one cause. The `List.get` / `List.get_mut` method path returns Copy `Option[K]` / `Option[V]` elements by value, so the parallel arena helpers inferred `Option[Int]` and `Int` where they must preserve `Option[&K]`, `Option[&V]`, and `&mut V`. All key/value reads, mutable slots, allocation, freeing and clear operations now use the reference-preserving `list_get(&list, index)` / `list_get(&mut list, index)` forms. This should also remove the cascading numeric-type error in `tree_map_stress` and restore the expected borrow diagnostics in the TreeMap loan fixtures.
+
+These corrections are incremental `[skip ci]` commits. The new gate must validate the exact updated HEAD; no claim of TreeMap or language-suite success is made until `area-lang`, standard-library, selfhost stages, parity, memory/ASan and the aggregate gate all pass. Do not merge PR #36.
