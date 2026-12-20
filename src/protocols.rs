@@ -407,9 +407,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
         let receiver_args: Vec<Type> = receiver_params.iter().map(|p| Type::Named {
             name: p.clone(), args: vec![], span: Span::default(),
         }).collect();
-        let self_type = Type::Named {
-            name: type_name.into(), args: receiver_args, span: Span::default(),
-        };
+
         for claim in claims {
             let Some(protocol) = protocols.get(&claim.name) else { continue };
             if protocol.type_params.len() != claim.args.len() {
