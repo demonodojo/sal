@@ -1250,7 +1250,13 @@ fn monomorphize_structs_inner(
             _ => {}
         }
     }
-    let mut inst = Instancer { generics: &generics, own: &own, env: &env, ctx, made: Vec::new(), new_structs: Vec::new(), names: HashMap::new() };
+    let ext_end = env.fn_defs.values().map(max_span_end_fn).max().unwrap_or(0);
+    let span_stride = max_span_end(prog).max(ext_end) as u64 + 1;
+    let mut inst = Instancer {
+        generics: &generics, own: &own, env: &env, ctx,
+        made: Vec::new(), new_structs: Vec::new(), new_methods: Vec::new(),
+        names: HashMap::new(), span_stride, method_copy_count: 0,
+    };
     // The constructions, in a stable order (fn, then span).
     let mut keys: Vec<_> = ctors.into_iter().collect();
     keys.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1310,6 +1316,7 @@ fn monomorphize_structs_inner(
         }
     }
     let new_structs = std::mem::take(&mut inst.new_structs);
+    let new_methods = std::mem::take(&mut inst.new_methods);
     let made = std::mem::take(&mut inst.made);
     // Each instance goes right after its generic and the instances of it made before.
     for (g, sd) in new_structs {
@@ -1322,10 +1329,24 @@ fn monomorphize_structs_inner(
             .unwrap_or(prog.items.len());
         prog.items.insert(pos, Item::Struct(sd));
     }
+    // A concrete generic struct may be used through a protocol vtable. Its
+    // receiver methods must exist even when this module never calls them
+    // directly (e.g. Mapping's len/has/remove slots on TreeMap).
+    for method in new_methods {
+        prog.items.push(Item::Fn(method));
+    }
     if ctx.remove_originals {
         sweep_generic_structs(&mut [prog]);
     }
     Ok(made)
+}
+
+fn receiver_type_name(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Named { name, .. } => Some(name),
+        Type::Ref { inner, .. } => receiver_type_name(inner),
+        _ => None,
+    }
 }
 
 struct Instancer<'a> {
@@ -1335,7 +1356,10 @@ struct Instancer<'a> {
     ctx: &'a mut StructCtx,
     made: Vec<((String, Vec<String>), String)>,
     new_structs: Vec<(String, StructDef)>,
+    new_methods: Vec<FnDef>,
     names: HashMap<(String, Vec<String>), String>,
+    span_stride: u64,
+    method_copy_count: u64,
 }
 
 impl Instancer<'_> {
@@ -1389,7 +1413,49 @@ impl Instancer<'_> {
             }
         }
         self.new_structs.push((g.to_string(), sd));
+        self.specialize_receiver_methods(g, &n, &def, args)?;
         Ok(n)
+    }
+
+    /// Materialize all receiver methods of a used generic struct. Protocol
+    /// vtables name every non-generic slot, not only methods called directly.
+    fn specialize_receiver_methods(
+        &mut self, receiver: &str, instance: &str, def: &StructDef, args: &[Type],
+    ) -> DiagResult<()> {
+        let params: Vec<String> = def.type_params.iter()
+            .filter(|p| !p.starts_with('\'')).cloned().collect();
+        let prefix = format!("{receiver}__");
+        let mut methods: Vec<FnDef> = self.env.fn_defs.values()
+            .filter(|f| f.name.starts_with(&prefix) && type_params_of(f) == params)
+            .filter(|f| {
+                f.method_kind == MethodKind::Static
+                    || f.params.first().is_some_and(|p| receiver_type_name(&p.ty) == Some(receiver))
+            })
+            .cloned().collect();
+        methods.sort_by(|a, b| a.name.cmp(&b.name));
+        for method in methods {
+            let suffix = method.name.strip_prefix(&prefix).unwrap();
+            let name = format!("{instance}__{suffix}");
+            if self.env.fn_defs.contains_key(&name)
+                || self.new_methods.iter().any(|f| f.name == name) {
+                continue;
+            }
+            validate_specialization_bounds(self.env, &method, args)?;
+            let mut copy = instantiate(&method, &name, args);
+            for param in &mut copy.params {
+                param.ty = self.rewrite(&param.ty)?;
+            }
+            copy.ret = self.rewrite(&copy.ret)?;
+            let mut body = std::mem::replace(&mut copy.body, Block {
+                stmts: Vec::new(), tail: None, span: copy.span,
+            });
+            rewrite_block_types(&mut body, self)?;
+            copy.body = body;
+            self.method_copy_count += 1;
+            shift_spans(&mut copy, span_base(self.span_stride, self.method_copy_count));
+            self.new_methods.push(copy);
+        }
+        Ok(())
     }
 
     /// `t` with every `G[tipos concretos]` replaced by its instance.
