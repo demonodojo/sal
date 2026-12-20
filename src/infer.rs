@@ -2979,6 +2979,8 @@ fn infer_call(
         }
         "list_get" => infer_list_get(args, env, ctx, types, entries, span, false),
         "list_get_mut" => infer_list_get(args, env, ctx, types, entries, span, true),
+        "list_option_get_ref" => infer_list_option_get(args, env, ctx, types, entries, span, false),
+        "list_option_get_mut" => infer_list_option_get(args, env, ctx, types, entries, span, true),
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "list_set" => infer_list_set(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "list_pop" => infer_list_pop(args, env, ctx, types, entries, span),
@@ -5030,6 +5032,67 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
         }
     }
     rec(ty, types, 0)
+}
+
+fn infer_list_option_get(
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+    mutable: bool,
+) -> DiagResult<Type> {
+    if args.len() != 2 {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects a List[Option[T]] and an index",
+            span,
+        )]);
+    }
+    let list_ty = check_expr(&args[0], env, ctx, types, entries)?;
+    let Some(elem) = list_elem(&list_ty) else {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects a List[Option[T]]",
+            args[0].span(),
+        )]);
+    };
+    let Type::Named { name, args: type_args, .. } = elem else {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects Option[T] elements",
+            args[0].span(),
+        )]);
+    };
+    if name != "Option" || type_args.len() != 1 {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects Option[T] elements",
+            args[0].span(),
+        )]);
+    }
+    if mutable && !matches!(list_ty, Type::Ref { mutable: true, .. }) {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EBorrow,
+            "list_option_get_mut requires a mutable borrow of the list",
+            args[0].span(),
+        )]);
+    }
+    if !mutable && !matches!(list_ty, Type::Ref { .. }) {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EBorrow,
+            "list_option_get_ref requires a borrowed list",
+            args[0].span(),
+        )]);
+    }
+    check_expr(&args[1], env, ctx, types, entries)?;
+    Ok(Type::Ref {
+        mutable,
+        lifetime: None,
+        inner: Box::new(type_args[0].clone()),
+        span,
+    })
 }
 
 fn infer_list_get(
