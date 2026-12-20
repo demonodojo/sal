@@ -1111,6 +1111,8 @@ fn dr_reads_container_arg(name: &String, i: Int) -> Int ! alloc
         match name
             "list_len" => 1
             "list_get" => 1
+            "list_option_get_ref" => 1
+            "list_option_get_mut" => 1
             "dict_len" => 1
             "dict_get" => 1
             "dict_has" => 1
@@ -3155,7 +3157,7 @@ fn rto_accumulates(ps: &List[TParam], st: &TStmt) -> Int ! alloc
 fn rto_is_ref(e: &Expr) -> Int ! alloc
     match e
         XUnary(op, inner) => op.eq("ref") + op.eq("refmut")
-        XCall(name, args, targs, xp) => name.eq("list_get")
+        XCall(name, args, targs, xp) => name.eq("list_get") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
         _ => 0
 
 fn rto_pick(refs: &NM, owned: &NM, bad: &NM, i: Int, n: Int, out: &mut NM) -> Int ! alloc
@@ -4901,7 +4903,7 @@ fn dr_is_lent_place(vm: Int, e: &Expr) -> Int ! alloc
         XField(base, field) =>
             match base
                 XCall(name, args, targs, xp) =>
-                    if name.eq("list_get") + name.eq("list_get_mut") > 0
+                    if name.eq("list_get") + name.eq("list_get_mut") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
                         1
                     else
                         map_get_str(vm, &("retref:" + name))
@@ -5311,7 +5313,7 @@ fn dr_borrow_sn(e: &Expr, variants: Int, lists: &NM, sns: &NM) -> String ! alloc
     match e
         XIdent(name) => br_text(sns, &name)
         XCall(name, args, targs, xp) =>
-            if str_eq(name, "list_get") == 0
+            if str_eq(name, "list_get") + str_eq(name, "list_option_get_ref") + str_eq(name, "list_option_get_mut") == 0
                 ""
             elsif list_len(&args) == 0
                 ""
@@ -5346,7 +5348,7 @@ fn dr_borrow_desc(e: &Expr, variants: Int, elems: &NM, borrows: &NM, lists: &NM,
         _ => ""
 
 fn dr_borrow_call(name: &String, args: &List[Expr], variants: Int, elems: &NM, borrows: &NM, lists: &NM, sns: &NM, took: Int) -> String ! alloc
-    if str_eq(name, "list_get") == 1
+    if str_eq(name, "list_get") + str_eq(name, "list_option_get_ref") + str_eq(name, "list_option_get_mut") > 0
         if list_len(args) == 0
             ""
         else
@@ -5833,7 +5835,7 @@ fn dr_borrows(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "list_box_id") == 1
         1
-    elsif str_eq(name, "list_get") == 1
+    elsif str_eq(name, "list_get") + str_eq(name, "list_option_get_ref") + str_eq(name, "list_option_get_mut") > 0
         1
     elsif str_eq(name, "list_pop") == 1
         1
