@@ -1104,7 +1104,7 @@ fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, des
             "sal_list_option_get_mut"
         else
             "sal_list_option_get_ref"
-        ir_push(cx, ir_call(dest, str_own(&fname).to_int(), arg_names, 1))
+        ir_push(cx, ir_call(dest, str_own(&fname), arg_names, 1))
         dest
 
 # The call itself, once its `any` boxes (`shells` holds the lent ones) are made: the shells are
