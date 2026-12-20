@@ -409,6 +409,7 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
         fn_ret: &ret,
         allow_return: true,
         fn_effects: &f.effects,
+        fn_name: &f.name,
     };
     check_block(&f.body, &mut env, &ctx, types, &mut entries)?;
     Ok(entries)
@@ -626,6 +627,7 @@ struct ReturnCtx<'a> {
     fn_ret: &'a Type,
     allow_return: bool,
     fn_effects: &'a [Effect],
+    fn_name: &'a str,
 }
 
 fn is_unit_type(ty: &Type) -> bool {
@@ -1201,6 +1203,7 @@ Expr::Int { .. } => Type::Named {
                 fn_ret: ctx.fn_ret,
                 allow_return: false,
                 fn_effects: ctx.fn_effects,
+                fn_name: ctx.fn_name,
             };
             let mut local = env.clone();
             if let Some(ki) = kernel_index {
@@ -2202,9 +2205,8 @@ fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
     types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
 }
 
-fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv) -> Vec<Type> {
-    let caller_name = types.current_fn.borrow();
-    let Some(caller) = types.fn_defs.get(caller_name.as_str()) else {
+fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv, caller_name: &str) -> Vec<Type> {
+    let Some(caller) = types.fn_defs.get(caller_name) else {
         return inferred.to_vec();
     };
     let params = crate::specialize::type_params_of(caller);
@@ -3430,8 +3432,8 @@ fn infer_call(
                     }
                 }
                 if let Some(fd) = types.fn_defs.get(name) {
-                    let bound_arg_tys = generic_bound_argument_types(args, &arg_tys, types);
-                    crate::specialize::validate_generic_call_bounds(types, fd, &bound_arg_tys, false, span)?;
+                    let bound_arg_tys = generic_bound_argument_types(args, &arg_tys, types, ctx.fn_name);
+                    crate::specialize::validate_generic_call_bounds(types, fd, &bound_arg_tys, false, span, ctx.fn_name)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
                     if let Some(fd) = types.fn_defs.get(name) {
