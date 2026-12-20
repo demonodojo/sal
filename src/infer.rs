@@ -5745,3 +5745,29 @@ mod abstract_bound_inference_tests {
         assert!(check(source).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod generic_bound_forwarding_call_tests {
+    use super::*;
+
+    const SOURCE: &str = "protocol Comparable\n    method compare(&self, other: &Self) -> Int\n\
+fn inner[T: Comparable](x: T) -> Int\n    x.compare(&x)\n\
+fn outer[K](x: K) -> Int\n    inner(x)\n\
+fn main() -> Int\n    0\n";
+
+    #[test]
+    fn unbounded_generic_caller_cannot_forward_to_bounded_callee() {
+        let prog = crate::parser::parse(SOURCE).unwrap();
+        let types = type_env_of_program(&prog);
+        assert!(infer_program_with_env(&prog, &types).is_err());
+    }
+
+    #[test]
+    fn monomorphization_does_not_erase_invalid_generic_forwarding() {
+        let mut prog = crate::parser::parse(SOURCE).unwrap();
+        crate::methods::prepare_program(&mut prog).unwrap();
+        let types = type_env_of_program(&prog);
+        assert!(infer_program_with_env(&prog, &types).is_err());
+    }
+}
