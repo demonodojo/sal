@@ -1192,11 +1192,11 @@ fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! 
     if i >= n
         result_ok(0)
     elsif bk_failed(c) == 1
-        result_err_str(&list_get(&c.err, 0))
+        result_err_int(&list_get(&c.err, 0))
     else
         _a = bk_fn(c, &list_get(fns, i))
         if bk_failed(c) == 1
-            result_err_str(&list_get(&c.err, 0))
+            result_err_int(&list_get(&c.err, 0))
         else
             bk_clear_fn(c)
             bk_fns(c, fns, i + 1, n)
