@@ -347,3 +347,5 @@ Nominal key-evidence coverage increment: added a positive protocol-dispatch fixt
 The positive Dict key-family protocol fixture is also included in the Rust-bootstrap/selfhost emitted-IR parity set.
 
 Module protocol namespace regressions now cover both forms that were still unpinned: an explicit generic bound `T: a.Marker[b.Tag]` alongside the implicit `a.Marker[b.Tag]` parameter shorthand, and a local `let` annotation `any[a.Value]` inside a function body in addition to an `any[a.Value]` parameter. This verifies alias qualification for protocol names nested under `any` and generic type arguments. No tests run.
+
+Nominal-identity audit found a potential false claim: the builtin Dict evidence helper matched protocol short-name suffixes, so an unrelated imported `a.Mapping` could be mistaken for the standard Mapping contract. Added a negative alias-qualified fixture demonstrating that a foreign protocol with the same short name must not be implemented by Dict. The next increment will give the standard mapping module a stable canonical protocol identity and restrict builtin evidence to that exact identity. No tests run.

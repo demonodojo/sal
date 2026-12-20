@@ -1,0 +1,9 @@
+# error: E_TYPE
+import "mods/foreign_mapping.sal" as a
+
+fn count(m: a.Mapping[Int, Int]) -> Int
+    m.len()
+
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    count(d)
