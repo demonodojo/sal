@@ -681,6 +681,38 @@ pub fn type_env_for_module(
             }
         }
     }
+    // Aliased imports do not flatten type names, but qualified references are
+    // rewritten to stable module identities. Keep those identities in the type
+    // environment without exposing the short names.
+    for dep in transitive_import_modules(module, graph)? {
+        for item in &dep.program.items {
+            match item {
+                Item::Struct(s) => {
+                    let mut def = s.clone();
+                    def.name = crate::qualify::qualified_type_name(
+                        &dep.path, &graph.project_root, &s.name,
+                    );
+                    env.structs.entry(def.name.clone()).or_insert(def);
+                }
+                Item::Enum(e) => {
+                    let mut def = e.clone();
+                    def.name = crate::qualify::qualified_type_name(
+                        &dep.path, &graph.project_root, &e.name,
+                    );
+                    env.enums.entry(def.name.clone()).or_insert(def);
+                }
+                Item::Frame(f) => {
+                    let mut def = f.clone();
+                    def.name = crate::qualify::qualified_type_name(
+                        &dep.path, &graph.project_root, &f.name,
+                    );
+                    env.frames.entry(def.name.clone()).or_insert_with(|| def.clone());
+                    env.structs.entry(def.name.clone()).or_insert_with(|| crate::infer::frame_as_struct(&def));
+                }
+                _ => {}
+            }
+        }
+    }
     env.consts = imports.consts.clone();
     for f in imports.fns.values() {
         crate::infer::register_fn(&mut env, f);
