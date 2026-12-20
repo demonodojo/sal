@@ -378,3 +378,5 @@ Known boundaries retained for this PR: generic protocol methods and abstract gen
 **Validation status:** no CI was run during incremental development. The next step is the final pull-request CI run, covering the Rust compiler, selfhost compiler/parity and the configured target checks. The PR must remain open and must not be merged.
 
 First CI attempt: `area-selfhost-parity` exposed unsupported numeric/field compound assignments in the new selfhost qualifier loop and TreeMap arena/stress code (the language currently reserves compound assignment for mapping entries). Replaced those with ordinary arithmetic assignments. The remaining jobs from that run are being checked; no merge.
+
+The first CI run also exposed two test-fixture maintenance issues: the immutable custom builder still declared the pre-ownership `&K` insertion signature, and an existing expected-failure generic test lacked its `# error: E_TYPE` header. Updated the builder fixture to the owned-key MappingBuilder contract and restored the expected-error marker. No production behavior changed in this increment.
