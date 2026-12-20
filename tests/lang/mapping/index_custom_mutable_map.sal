@@ -11,54 +11,31 @@ protocol MutableMapping[K, V]
     method clear(&mut self) -> Unit
 
 struct PairMap impl Mapping[Bool, Int], MutableMapping[Bool, Int]
-    first: Int
-    second: Int
-    first_present: Bool
-    second_present: Bool
+    values: Dict[Bool, Int]
 
 method PairMap.len(&self) -> Int
-    n = 0
-    if self.first_present
-        n = n + 1
-    if self.second_present
-        n = n + 1
-    n
+    self.values.len()
 
 method PairMap.has(&self, key: &Bool) -> Bool
-    (*key && self.second_present) || (!(*key) && self.first_present)
+    self.values.has(key)
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
-    if *key
-        &self.second
-    else
-        &self.first
+    self.values.at(key)
 
 method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
-    if key
-        self.second = value
-        self.second_present = true
-    else
-        self.first = value
-        self.first_present = true
+    self.values.put(key, value)
 
 method PairMap.remove(&mut self, key: &Bool) -> Bool
-    found = (*key && self.second_present) || (!(*key) && self.first_present)
-    self.first_present = self.first_present && *key
-    self.second_present = self.second_present && !(*key)
-    found
+    self.values.remove(key)
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
-    if *key
-        &mut self.second
-    else
-        &mut self.first
+    self.values.at_mut(key)
 
 method PairMap.clear(&mut self) -> Unit
-    self.first_present = false
-    self.second_present = false
+    self.values.clear()
 
 fn main() -> Int ! alloc, panic
-    m = PairMap(0, 0, false, false)
+    m = PairMap(Dict.new[Bool, Int]())
     m[true] = 42
     if m.len() != 1
         return 1
