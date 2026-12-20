@@ -1782,7 +1782,7 @@ fn find_enum_variant_call<'a>(
     variant: &str,
     types: &'a TypeEnv,
 ) -> Option<(&'a EnumDef, &'a crate::ast::EnumVariant)> {
-    for edef in types.enums.values() {
+    for edef in types.enums.values().filter(|e| !e.name.contains("__")) {
         if let Some(v) = edef.variants.iter().find(|v| v.name == variant) {
             return Some((edef, v));
         }
