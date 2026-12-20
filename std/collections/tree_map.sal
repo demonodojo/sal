@@ -25,19 +25,19 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
     size: Int
 
 fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
-    slot = arena.keys.get(index)
+    slot = list_get(&arena.keys, index)
     match &*slot
         Some(key) => Some(key)
         None => None
 
 fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
-    slot = arena.values.get(index)
+    slot = list_get(&arena.values, index)
     match &*slot
         Some(value) => Some(value)
         None => None
 
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
-    slot = arena.values.get_mut(index)
+    slot = list_get(&mut arena.values, index)
     match &mut *slot
         Some(value) => value
         None => panic("TreeMap entry not found")
@@ -49,7 +49,7 @@ fn tree_map_internal_noop_entry_slot_v1() -> Unit
     let ignored = 0
 
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
-    slot = arena.values.get_mut(index)
+    slot = list_get(&mut arena.values, index)
     match &mut *slot
         Some(old) => tree_map_internal_assign_entry_value_v1(old, value)
         None => tree_map_internal_noop_entry_slot_v1()
@@ -59,11 +59,11 @@ fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int 
         index = arena.free_entry_head
         next = arena.entry_next.get(index)
         arena.free_entry_head = next
-        key_slot = arena.keys.get_mut(index)
+        key_slot = list_get(&mut arena.keys, index)
         *key_slot = Some(key)
-        value_slot = arena.values.get_mut(index)
+        value_slot = list_get(&mut arena.values, index)
         *value_slot = Some(value)
-        next_slot = arena.entry_next.get_mut(index)
+        next_slot = list_get(&mut arena.entry_next, index)
         *next_slot = -1
         index
     else
@@ -92,11 +92,11 @@ fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
 
 fn tree_free_node[K, V](arena: &mut TreeArena[K, V], index: Int) -> Int
     entry = arena.nodes.get(index).entry
-    key_slot = arena.keys.get_mut(entry)
+    key_slot = list_get(&mut arena.keys, entry)
     *key_slot = None
-    value_slot = arena.values.get_mut(entry)
+    value_slot = list_get(&mut arena.values, entry)
     *value_slot = None
-    next_slot = arena.entry_next.get_mut(entry)
+    next_slot = list_get(&mut arena.entry_next, entry)
     *next_slot = arena.free_entry_head
     arena.free_entry_head = entry
     arena.nodes.get_mut(index).entry = -1
@@ -121,11 +121,11 @@ fn tree_arena_clear[K, V](arena: &mut TreeArena[K, V]) -> Unit
     arena.free_entry_head = -1
     i = 0
     while i < arena.keys.len()
-        key_slot = arena.keys.get_mut(i)
+        key_slot = list_get(&mut arena.keys, i)
         *key_slot = None
-        value_slot = arena.values.get_mut(i)
+        value_slot = list_get(&mut arena.values, i)
         *value_slot = None
-        next_slot = arena.entry_next.get_mut(i)
+        next_slot = list_get(&mut arena.entry_next, i)
         *next_slot = arena.free_entry_head
         arena.free_entry_head = i
         i = i + 1
