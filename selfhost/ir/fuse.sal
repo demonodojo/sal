@@ -1078,6 +1078,8 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_list_new(cx, targs, d, 0)
     elsif str_eq(name, "list_new_owned") == 1
         lower_list_new(cx, targs, d, 1)
+    elsif str_eq(name, "list_option_get_mut") == 1
+        lower_list_option_get_mut(cx, args, arg_names, d)
     elsif str_eq(name, "dict_new") == 1
         r = lower_container_new(cx, name, targs, d, 2)
         dict_set_drop_call(cx, targs, d)
@@ -1086,6 +1088,24 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_struct_clone(cx, args, arg_names, d)
     else
         lower_user_call(cx, name, args, arg_names, d, fname, vec_new())
+
+fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
+    if args.len() != 2
+        0
+    else
+        list_ty = ty_deref(&texpr_type(&cx.env, &args.get(0)))
+        option_ty = tt_list_elem(&list_ty)
+        value_ty = ty_type_arg(&option_ty, 0)
+        base = ty_base(&value_ty)
+        structs = cx_structs(cx)
+        cell = tt_is_cell(&structs, &value_ty)
+        is_enum = enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+        fname = if cell == 1 || is_enum == 1
+            "sal_list_option_get_mut"
+        else
+            "sal_list_option_get_ref"
+        ir_push(cx, ir_call(dest, str_own(&fname).to_int(), arg_names, 1))
+        dest
 
 # The call itself, once its `any` boxes (`shells` holds the lent ones) are made: the shells are
 # released after it.
