@@ -2086,10 +2086,9 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
         lifetimes = list_new[String]()
         _tp = split_tick_names(&declared.params, 0, list_len(&declared.params), 0, &mut sparams)
         _lt = split_tick_names(&declared.params, 0, list_len(&declared.params), 1, &mut lifetimes)
+        # Generic structs may claim parameterized protocols. Their bounds and claims
+        # are retained on TStruct and checked after module qualification.
         impls = parse_impl_clause(pr)
-        if list_len(&sparams) > 0
-            if list_len(&impls) > 0
-                _e = p_set_err(pr, "parse error: generic struct cannot declare protocol impl")
         _b = p_skip_nls(pr)
         _c = p_accept(pr, TK_INDENT())
         fields = parse_struct_fields(pr, list_new[TField]())
