@@ -681,9 +681,9 @@ pub fn type_env_for_module(
             }
         }
     }
-    // Aliased imports do not flatten type names, but qualified references are
-    // rewritten to stable module identities. Keep those identities in the type
-    // environment without exposing the short names.
+    // Aliased imports do not flatten type names. Register their resolved
+    // internal names here; the qualifier pass separately rejects short names
+    // that are not visible through a local or flat import.
     for dep in transitive_import_modules(module, graph)? {
         for item in &dep.program.items {
             match item {
