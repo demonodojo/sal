@@ -502,3 +502,16 @@ The #310 Rust and standard-library areas passed, but the language suite and self
 - Generic bound validation now receives the caller function name explicitly through ReturnCtx, rather than relying on mutable TypeEnv state. It also rejects bounded type parameters for which no type argument could be inferred, preventing an Unknown approximation from silently skipping a required protocol check.
 
 The next full gate must validate the exact new HEAD, with particular attention to language conformance, arena memory/ASAN, selfhost stage 2, selfhost parity, and all TreeMap protocol/borrow tests. Keep the PR open and unmerged.
+
+## CI #311 follow-up and next stabilization gate
+
+The #311 run confirmed the Rust unit regression for unbounded generic-bound forwarding, but the language suite exposed a module-qualified lookup gap and additional runtime/typing issues. The selfhost stages also found two independent ownership/type errors. Follow-up fixes are now committed:
+
+- Generic FnDef lookup now resolves both visible and module-qualified names, and that lookup is used consistently for callee signatures, caller parameter scopes, generic-call recording, and protocol evidence. This addresses the discrepancy between the Rust unit test and the module-compiled language fixture.
+- Mapping lowering no longer adds a second borrow when the receiver is already a shared or mutable reference. The same receiver-aware borrowing is used for builtin Dict operations, custom protocols, and nested paths. This is important for mutable Dict parameters and arena export.
+- The mutable custom-map fixtures now use a custom protocol wrapper over Dict storage. This avoids returning a conditional reference to one of two struct fields while still exercising custom Mapping/MutableMapping dispatch.
+- Dict supported-key fixtures bind the returned slot reference before dereferencing it.
+- TreeMap entry accessors now explicitly return references from borrowed slots; comparison operands remain borrowed. Generic TreeNode/TreeEntry constructors now carry their type arguments explicitly, and slot mutation stays in a helper outside match arms.
+- Selfhost generic-name collection now returns its List accumulator instead of passing a doubly borrowed mutable List through recursion. Constrained protocol method substitution clones the borrowed method return type instead of moving it.
+
+The next gate must recheck the full language suite, especially arena lifetime/export, custom mutable mapping operations, generic bound forwarding through module qualification, and TreeMap lookup/mutation/ordered bounds. It must also pass selfhost stage builds, memory/ASAN, and IR parity. Keep PR #36 open; do not merge.
