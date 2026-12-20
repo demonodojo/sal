@@ -205,8 +205,46 @@ fn visible_protocol_links(
     Ok(visible)
 }
 
-// The type environment contains canonical protocol declarations required by
-// aliased dependencies. Source claims must still obey the import namespace.
+/// Resolve bare and alias-qualified type names with the same visibility rules
+/// as protocol names. Alias-only imports expose only `alias.Type`.
+fn visible_type_links(
+    module: &LoadedModule,
+    graph: &ModuleGraph,
+    links: &HashMap<PathBuf, HashMap<String, String>>,
+) -> Result<HashMap<String, String>, Vec<Diagnostic>> {
+    let mut visible = HashMap::new();
+    let mut modules = crate::modules::flat_transitive_import_modules(module, graph)?;
+    modules.push(module);
+    for m in modules {
+        for name in export_type_names(&m.program) {
+            let Some(link) = links.get(&path_key(&m.path)).and_then(|l| l.get(&name)) else { continue };
+            if let Some(previous) = visible.insert(name.clone(), link.clone()) {
+                if previous != *link {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("ambiguous imported type `{name}`"),
+                        m.program.span,
+                    )]);
+                }
+            }
+        }
+    }
+    let qualifiers = module_qualifiers(module, graph)?;
+    for (alias, key) in qualifiers.explicit.iter().chain(
+        qualifiers.implicit.iter().filter(|(alias, _)| !qualifiers.explicit.contains_key(*alias))
+    ) {
+        let Some(dep) = graph.order.iter().find(|m| path_key(&m.path) == *key) else { continue };
+        for name in export_type_names(&dep.program) {
+            if let Some(link) = links.get(key).and_then(|l| l.get(&name)) {
+                visible.insert(format!("{alias}.{name}"), link.clone());
+            }
+        }
+    }
+    Ok(visible)
+}
+
+// The type environment contains imported type declarations required by aliases.
+// Source references must still obey the import namespace.
 fn check_protocol_reference_scope(
     prog: &Program, visible: &HashMap<String, String>, known: &HashSet<String>,
 ) -> Result<(), Vec<Diagnostic>> {
