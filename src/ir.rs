@@ -1691,6 +1691,14 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     }
 }
 
+fn arena_keep_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident { name, .. } => Some(name.as_str()),
+        Expr::Unary { op: UnOp::Ref | UnOp::RefMut, expr, .. } => arena_keep_root(expr),
+        _ => None,
+    }
+}
+
 fn export_keep_args(
     fname: &str,
     args: &[Expr],
@@ -1706,10 +1714,7 @@ fn export_keep_args(
         "dict_put" => &[2],
         _ => return,
     };
-    let Some(root) = args.first().and_then(|e| match e {
-        Expr::Ident { name, .. } => Some(name.as_str()),
-        _ => None,
-    }) else {
+    let Some(root) = args.first().and_then(arena_keep_root) else {
         return;
     };
     let keep = ARENA_KEEP.with(|k| k.borrow().contains(root));
