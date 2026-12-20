@@ -41,11 +41,24 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
             self.made.push(key + "\t" + name)
         fields = List.new[TField]()
         self.instance_fields(&g, vals, 0, &mut fields)
-        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), List.new[TGenericBound](), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
+        protocols = sm_subst_protocols(&g.protocols, &g.tparams, vals, 0)
+        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), List.new[TGenericBound](), g.is_frame, protocols, g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
         self.news_from.push(g.name.dup())
         name
 
 # An instance of another module's generic that the defining module made.
+fn sm_subst_protocols(xs: &List[String], tps: &List[String], vals: &List[String], i: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    sm_subst_protocols_go(xs, tps, vals, i, &mut out)
+    out
+
+fn sm_subst_protocols_go(xs: &List[String], tps: &List[String], vals: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        out.push(tg_subst(&xs.get(i), tps, vals))
+        sm_subst_protocols_go(xs, tps, vals, i + 1, out)
+
 method StructMono.reuse(&self, gi: Int, key: &String) -> String ! alloc
     if gi < self.nown
         ""
