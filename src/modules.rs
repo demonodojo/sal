@@ -693,7 +693,9 @@ pub fn type_env_for_module(
                 }
                 Item::Enum(e) => {
                     let def = e.clone();
-                    env.enums.entry(def.name.clone()).or_insert(def);
+                    // Aliased imports contribute opaque signature types, not unqualified
+                    // enum variants. Flat imports were already merged into env.enums above.
+                    env.opaque_enums.entry(def.name.clone()).or_insert(def);
                 }
                 Item::Frame(f) => {
                     let def = f.clone();
