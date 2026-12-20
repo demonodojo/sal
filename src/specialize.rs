@@ -1716,4 +1716,15 @@ mod generic_dict_factory_regressions {
             if f.name == "Box__Int__peek" && type_params_of(f).is_empty())));
         crate::infer::infer_program(&p).unwrap();
     }
+
+    #[test]
+    fn free_generic_function_keeps_callee_first_symbol() {
+        let p = crate::parser::parse("fn identity[T](value: T) -> T\n    value\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let f = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "identity" => Some(f), _ => None,
+        }).unwrap();
+        let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
+        assert_eq!(specialized_name(f, &[int], &env), "identity__Int");
+    }
 }
