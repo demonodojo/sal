@@ -265,7 +265,25 @@ fn prepare_single_protocols(tp: &mut TProgram) -> Result[Int, String] ! alloc
         if errs.len() > 0
             result_err_int(&errs.get(0))
         else
-            result_ok(0)
+            lambdas = specialize_lambdas(tp, &mut errs)
+            if errs.len() > 0
+                result_err_int(&errs.get(0))
+            else
+                mono = monomorphize_all(lambdas, &mut errs)
+                if errs.len() > 0
+                    result_err_int(&errs.get(0))
+                else
+                    tp.fns = mono.fns
+                    tp.imports = mono.imports
+                    tp.structs = mono.structs
+                    tp.aliases = mono.aliases
+                    tp.enums = mono.enums
+                    tp.protocols = mono.protocols
+                    tp.consts = mono.consts
+                    tp.impls = mono.impls
+                    loops = for_resolve(tp.clone())
+                    tp.fns = loops.fns
+                    result_ok(0)
 
 fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     pre = preprocess(src)
