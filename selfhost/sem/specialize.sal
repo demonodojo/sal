@@ -10,6 +10,7 @@
 # The calls are handled in the order of src/specialize.rs (caller name, then offset), so both
 # compilers create the copies, and place them, in the same order.
 import "../ast/tast.sal"
+import "../ast/thash.sal"
 import "../ast/tygeneric.sal"
 import "../ast/tytext.sal"
 import "../pkg/result.sal"
@@ -1204,6 +1205,14 @@ fn sp_keep_named(xs: &List[TStruct], named: &List[String], i: Int, out: &mut Lis
 # Central marker scan, including compound assignments whose target may
 # be dot sugar rather than an index marker.
 fn mapping_has_markers(calls: &List[String]) -> Int ! alloc
+    if sp_has(calls, &"$mapping_dot_condition") == 1
+        return 1
+    mapping_has_required_markers(calls)
+
+# Condition candidates are transparent if no mapping is selected. Unlike
+# required mapping syntax, they must not surface unrelated preliminary
+# diagnostics before the usual semantic pipeline.
+fn mapping_has_required_markers(calls: &List[String]) -> Int ! alloc
     i = 0
     while i < calls.len()
         name = calls.get(i)
@@ -1230,8 +1239,9 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
         calls = List.new[String]()
         calls.push("$scan_mapping_dots")
         sp_called_block(&f.body, &mut calls)
-        explicit = mapping_has_markers(&calls)
-        if explicit > 0 || sp_has(&calls, &"$mapping_dot_candidate") == 1
+        explicit = mapping_has_required_markers(&calls)
+        condition_candidate = sp_has(&calls, &"$mapping_dot_condition")
+        if explicit > 0 || condition_candidate == 1 || sp_has(&calls, &"$mapping_dot_candidate") == 1
             c.res.put(&mapping_dot_selected_key(&f.name), &"0")
             r = infer_fn(c, &f)
             selected = c.res.get(&mapping_dot_selected_key(&f.name)).eq("1")
@@ -1248,6 +1258,18 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
                         errs.push("E_TYPE: mapping syntax remains in an unsupported expression context")
                     if errs.len() == 0
                         fns.set(i, lowered)
+            elsif condition_candidate == 1
+                # Strip candidate wrappers even when ordinary preliminary
+                # inference was inconclusive; use no mapping records and
+                # defer ordinary diagnostics to the established checks.
+                empty = HT.new(4)
+                stripped = mapping_lower_fn(&f, &empty, errs)
+                remaining = List.new[String]()
+                sp_called_block(&stripped.body, &mut remaining)
+                if mapping_has_markers(&remaining) > 0
+                    errs.push("E_TYPE: mapping condition remains in an unsupported expression context")
+                if errs.len() == 0
+                    fns.set(i, stripped)
         i = i + 1
     0
 

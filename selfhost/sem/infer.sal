@@ -1821,7 +1821,9 @@ fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String 
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$mapping_literal") == 1
+    if name.eq("$mapping_dot_condition") == 1
+        mapping_dot_condition_checked(c, args, at)
+    elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
     elsif name.eq("$mapping_index") == 1
         mapping_index_checked(c, args, at)
@@ -3705,6 +3707,17 @@ fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String
 
 fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
     mapping_dot_value_at(c, e, id, expected, &"")
+
+# The condition is still typed by infer_cond at its original use site.
+# This wrapper supplies only an identity and the normal binary/field rules.
+fn mapping_dot_condition_checked(c: &mut IC, args: &List[Expr], at: Int) -> String ! alloc
+    if args.len() != 1
+        ic_fail(c, &"E_TYPE: invalid internal mapping condition")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping condition requires contextual preparation")
+        return "Unknown"
+    mapping_dot_value_at(c, &args.get(0), at, &"", &"Q/")
 
 fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: &String) -> String ! alloc
     if ic_failed(c) == 1

@@ -1142,10 +1142,23 @@ fn parse_on(pr: &mut Parser) -> Expr ! alloc
     body = parse_block_after_indent(pr)
     XOn(place, body, is_kernel, has_index)
 
+# Conditions have no statement identity of their own. Retain the source
+# keyword offset only for candidates; ordinary fields are unwrapped by
+# contextual preparation, without changing their runtime semantics.
+fn parse_mapping_condition(pr: &mut Parser, xp: Int) -> Expr ! alloc
+    cond = parse_expr(pr)
+    if t_dot_read_candidate(&cond) == 1
+        args = List.new[Expr]()
+        args.push(cond)
+        XCall("$mapping_dot_condition", args, "", xp)
+    else
+        cond
+
 fn parse_elsif_arms(pr: &mut Parser, arms: List[TElsif]) -> List[TElsif] ! alloc
     if tok_kind(pr, p_peek(pr)) == TK_ELSIF()
-        _a = p_advance(pr)
-        cond = parse_expr(pr)
+        t = p_advance(pr)
+        xp = pr.offs.get(t)
+        cond = parse_mapping_condition(pr, xp)
         _b = p_skip_nls(pr)
         _c = p_accept(pr, TK_INDENT())
         body = parse_block_after_indent(pr)
@@ -1156,8 +1169,9 @@ fn parse_elsif_arms(pr: &mut Parser, arms: List[TElsif]) -> List[TElsif] ! alloc
         arms
 
 fn parse_if(pr: &mut Parser) -> Expr ! alloc
-    _a = p_advance(pr)
-    cond = parse_expr(pr)
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    cond = parse_mapping_condition(pr, xp)
     _b = p_skip_nls(pr)
     _c = p_accept(pr, TK_INDENT())
     then_b = parse_block_after_indent(pr)
@@ -1331,8 +1345,9 @@ fn skip_kernel_index(pr: &mut Parser) -> Int ! alloc
         0
 
 fn parse_while(pr: &mut Parser) -> Expr ! alloc
-    _a = p_advance(pr)
-    cond = parse_expr(pr)
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    cond = parse_mapping_condition(pr, xp)
     _b = p_skip_nls(pr)
     _c = p_accept(pr, TK_INDENT())
     body = parse_block_after_indent(pr)

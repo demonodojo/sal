@@ -3225,3 +3225,45 @@ fn selfhost_mapping_dot_call_argument_diagnostics() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_mapping_dot_conditions() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    if d.port == 42\n        return 42\n    1\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    if false\n        1\n    elsif d.port == 42\n        42\n    else\n        2\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"n\", 0)\n    while d.n < 42\n        d.n += 1\n    d.n\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    if true || d.missing == 0\n        return 42\n    1\n",
+        "struct Slot\n    value: Int\nfn main() -> Int\n    s = Slot(42)\n    if s.value == 42\n        42\n    else\n        1\n",
+        "struct Slot\n    value: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    if s.value + d.value == 42\n        42\n    else\n        1\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-condition")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new("timeout").arg("5").arg(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_condition_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    while d.port < 42\n        return 42\n    1\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-condition-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

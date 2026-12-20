@@ -249,7 +249,13 @@ fn mapping_visit_arms(xs: &List[TArm], fname: &String, records: &HT, counter: &m
 fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, targs, xp) =>
-            if name.eq("$mapping_literal") == 1
+            if name.eq("$mapping_dot_condition") == 1
+                if args.len() != 1
+                    errs.push("E_TYPE: invalid internal mapping condition")
+                    XNone
+                else
+                    mapping_lower_dot_at(&args.get(0), xp, fname, &"Q/", records, counter, errs)
+            elsif name.eq("$mapping_literal") == 1
                 errs.push("E_TYPE: bind a mapping literal to a local before using it in this expression")
                 XNone
             elsif name.eq("$mapping_index") == 1
