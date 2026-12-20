@@ -421,6 +421,6 @@ static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
     arena = TreeArena(List.new[TreeNode[K, V]](), List.new[TreeEntrySlot[K, V]](), -1, -1)
     TreeMap(arena, -1, 0)
 
-method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc ! alloc
+method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     self.put(key, value)
     self
