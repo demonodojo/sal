@@ -1273,7 +1273,7 @@ fn monomorphize_structs_inner(
     // before rewriting the program, then process nested instances discovered
     // while rewriting the concrete method bodies.
     let initial_structs = inst.new_structs.len();
-    inst.materialize_receiver_methods(0, initial_structs)?;
+    inst.materialize_receiver_methods(0, initial_structs, false)?;
     for method in std::mem::take(&mut inst.new_methods) {
         prog.items.push(Item::Fn(method));
     }
@@ -1326,7 +1326,7 @@ fn monomorphize_structs_inner(
     let mut processed_structs = initial_structs;
     while processed_structs < inst.new_structs.len() {
         let end = inst.new_structs.len();
-        inst.materialize_receiver_methods(processed_structs, end)?;
+        inst.materialize_receiver_methods(processed_structs, end, true)?;
         processed_structs = end;
         for method in std::mem::take(&mut inst.new_methods) {
             prog.items.push(Item::Fn(method));
@@ -1436,12 +1436,12 @@ impl Instancer<'_> {
 
     /// Materialize receiver methods for a stable range of newly created structs.
     /// The caller processes structs discovered by method bodies in a later round.
-    fn materialize_receiver_methods(&mut self, start: usize, end: usize) -> DiagResult<()> {
+    fn materialize_receiver_methods(&mut self, start: usize, end: usize, rewrite_now: bool) -> DiagResult<()> {
         for i in start..end {
             let (receiver, sd) = self.new_structs[i].clone();
             let args = self.new_struct_args[i].clone();
             let def = self.generics[&receiver].clone();
-            self.specialize_receiver_methods(&receiver, &sd.name, &def, &args)?;
+            self.specialize_receiver_methods(&receiver, &sd.name, &def, &args, rewrite_now)?;
         }
         Ok(())
     }
@@ -1449,7 +1449,7 @@ impl Instancer<'_> {
     /// Materialize all receiver methods of a used generic struct. Protocol
     /// vtables name every non-generic slot, not only methods called directly.
     fn specialize_receiver_methods(
-        &mut self, receiver: &str, instance: &str, def: &StructDef, args: &[Type],
+        &mut self, receiver: &str, instance: &str, def: &StructDef, args: &[Type], rewrite_now: bool,
     ) -> DiagResult<()> {
         let params: Vec<String> = def.type_params.iter()
             .filter(|p| !p.starts_with('\'')).cloned().collect();
@@ -1471,18 +1471,20 @@ impl Instancer<'_> {
             }
             validate_specialization_bounds(self.env, &method, args)?;
             let mut copy = instantiate(&method, &name, args);
-            for param in &mut copy.params {
-                param.ty = self.rewrite(&param.ty)?;
-            }
-            copy.ret = self.rewrite(&copy.ret)?;
-            let copy_span = copy.span;
-            let mut body = std::mem::replace(&mut copy.body, Block {
-                stmts: Vec::new(), tail: None, span: copy_span,
-            });
-            rewrite_block_types(&mut body, self)?;
-            copy.body = body;
             self.method_copy_count += 1;
             shift_spans(&mut copy, span_base(self.span_stride, self.method_copy_count));
+            if rewrite_now {
+                for param in &mut copy.params {
+                    param.ty = self.rewrite(&param.ty)?;
+                }
+                copy.ret = self.rewrite(&copy.ret)?;
+                let copy_span = copy.span;
+                let mut body = std::mem::replace(&mut copy.body, Block {
+                    stmts: Vec::new(), tail: None, span: copy_span,
+                });
+                rewrite_block_types(&mut body, self)?;
+                copy.body = body;
+            }
             self.new_methods.push(copy);
         }
         Ok(())
