@@ -11,6 +11,8 @@ struct ProvidedCopy
     stamp: String
     self_ty: String
     statics: String
+    # Protocol type parameters used by abstract static dispatch stubs.
+    tparams: List[String]
 
 method ProvidedCopy.block(&self, b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
@@ -48,7 +50,19 @@ method ProvidedCopy.exprs(&self, xs: &List[Expr], i: Int, out: &mut List[Expr]) 
         self.exprs(xs, i + 1, out)
 
 method ProvidedCopy.targs(&self, targs: &String) -> String ! alloc
-    if self.stamp.len() == 0 || stamped(targs, 0) == 0
+    if self.statics.len() > 0
+        if self.tparams.len() == 0
+            ""
+        else
+            from = List.new[String]()
+            vals = List.new[String]()
+            i = 0
+            while i < self.tparams.len()
+                from.push("@" + (i + 1).to_str())
+                vals.push(self.tparams.get(i).dup())
+                i = i + 1
+            tg_subst(targs, &from, &vals)
+    elsif self.stamp.len() == 0 || stamped(targs, 0) == 0
         targs.dup()
     else
         targs.dup() + "~" + self.stamp
