@@ -41,12 +41,17 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
         .collect::<Result<Vec<_>, _>>()?;
     let known_protocols: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
         .filter_map(|i| match i { Item::Protocol(p) => Some(p.name.clone()), _ => None }).collect();
+    let type_links = graph.order.iter().map(|m| visible_type_links(m, graph, &export_links))
+        .collect::<Result<Vec<_>, _>>()?;
+    let known_types: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
+        .flat_map(export_type_names).collect();
     let n = graph.order.len();
     for i in 0..n {
         let qualifiers = module_qualifiers(&graph.order[i], graph)?;
         let path = graph.order[i].path.clone();
         let scope = &scopes[i];
         check_protocol_reference_scope(&graph.order[i].program, &protocol_links[i], &known_protocols)?;
+        check_type_reference_scope(&graph.order[i].program, &type_links[i], &known_types)?;
         rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
         qualify_program(
             &mut graph.order[i].program,
