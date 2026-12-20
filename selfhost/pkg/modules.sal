@@ -328,7 +328,7 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
         ids = List.new[Int]()
         deps = flat_transitive_import_modules(order, i, proot, &mut ids)
         if origins.len() > 0
-            result_err_str(&origins.get(0))
+            result_err_int(&origins.get(0))
         elsif result_is_err(&deps) == 1
             deps
         else
@@ -363,7 +363,7 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
                 _i = attach_local_impls(&mut tp, 0)
                 _c = check_program_protocols(&tp, &mut errs)
             if errs.len() > 0
-                result_err_str(&errs.get(0))
+                result_err_int(&errs.get(0))
             else
                 prepare_graph_protocols(order, proot, i + 1)
 
@@ -492,7 +492,7 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
         imp = list_get(imps, i)
         dep = resolve_import_path_with_manifest(&imp, source_file, proot)
         if str_len(dep) == 0
-            result_err_str(&("import not found: " + imp))
+            result_err_int(&("import not found: " + imp))
         else
             step = load_module_recursive(&dep, proot, order, visited, stack, sp)
             if result_is_err(&step) == 1
@@ -503,11 +503,11 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
 fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     key = path_key(path)
     if stack_has_key(stack, sp, &key, 0) == 1
-        result_err_str(&"import cycle")
+        result_err_int(&"import cycle")
     elsif list_has_str(visited, &key) == 1
         result_ok(0)
     elsif path_readable(path) == 0
-        result_err_str(&("import not found: " + path))
+        result_err_int(&("import not found: " + path))
     else
         src = read_file(path)
         pre = preprocess(&src)
@@ -518,7 +518,7 @@ fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visit
         if str_len(msg) > 0
             # `tp` is taken on both paths: a value moved on one path only is not released on the other.
             tp_discard(tp)
-            result_err_str(&msg)
+            result_err_int(&msg)
         else
             load_parsed_module(tp, list_get(&nd, 0), &key, path, proot, order, visited, stack, sp)
 
@@ -547,7 +547,7 @@ fn resolve_module_graph(root_path: &String, proot: &String, order: &mut Graph) -
     if result_is_err(&step) == 1
         step
     elsif list_len(&order.mods) == 0
-        result_err_str(&"empty module graph")
+        result_err_int(&"empty module graph")
     else
         result_ok(0)
 
@@ -584,7 +584,7 @@ fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Result[Int, String
             env.push(fns.get(i).name.clone())
         i = i + 1
     if clash.len() > 0
-        result_err_str(&("name `" + clash + "` defined in more than one imported module"))
+        result_err_int(&("name `" + clash + "` defined in more than one imported module"))
     else
         result_ok(0)
 
@@ -612,7 +612,7 @@ fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited
     mpath = mod_path_at(order, mi)
     dep_path = resolve_import_path_with_manifest(imp, &mpath, proot)
     if str_len(dep_path) == 0
-        result_err_str(&("import not found: " + imp))
+        result_err_int(&("import not found: " + imp))
     else
         key = path_key(&dep_path)
         if list_has_str(visited, &key) == 1
@@ -685,7 +685,7 @@ fn check_local_names(fns: &List[TFn], env: &List[String]) -> Result[Int, String]
             clash = fns.get(i).name.clone()
         i = i + 1
     if clash.len() > 0
-        result_err_str(&("name `" + clash + "` already defined in an imported module"))
+        result_err_int(&("name `" + clash + "` already defined in an imported module"))
     else
         result_ok(0)
 
@@ -822,7 +822,7 @@ fn lambda_specialize_graph_go(order: &mut Graph, defs: &List[TFn], i: Int, n: In
         # Stored on both paths: a value moved on one path only is not released on the other.
         _s = order.progs.set(i, specialized)
         if errs.len() > 0
-            result_err_str(&errs.get(0))
+            result_err_int(&errs.get(0))
         else
             lambda_specialize_graph_go(order, defs, i + 1, n)
 
@@ -945,7 +945,7 @@ fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
         sp_sweep_generics(&mut order.progs)
         mono_structs_graph(order, &mut errs)
     if errs.len() > 0
-        result_err_str(&errs.get(0))
+        result_err_int(&errs.get(0))
     else
         result_ok(0)
 
@@ -1069,6 +1069,6 @@ fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
                 order.progs.set(i, TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone()))
         i = i + 1
     if errs.len() > 0
-        result_err_str(&errs.get(0))
+        result_err_int(&errs.get(0))
     else
         result_ok(0)
