@@ -688,24 +688,15 @@ pub fn type_env_for_module(
         for item in &dep.program.items {
             match item {
                 Item::Struct(s) => {
-                    let mut def = s.clone();
-                    def.name = crate::qualify::qualified_type_name(
-                        &dep.path, &graph.project_root, &s.name,
-                    );
+                    let def = s.clone();
                     env.structs.entry(def.name.clone()).or_insert(def);
                 }
                 Item::Enum(e) => {
-                    let mut def = e.clone();
-                    def.name = crate::qualify::qualified_type_name(
-                        &dep.path, &graph.project_root, &e.name,
-                    );
+                    let def = e.clone();
                     env.enums.entry(def.name.clone()).or_insert(def);
                 }
                 Item::Frame(f) => {
-                    let mut def = f.clone();
-                    def.name = crate::qualify::qualified_type_name(
-                        &dep.path, &graph.project_root, &f.name,
-                    );
+                    let def = f.clone();
                     env.frames.entry(def.name.clone()).or_insert_with(|| def.clone());
                     env.structs.entry(def.name.clone()).or_insert_with(|| crate::infer::frame_as_struct(&def));
                 }
