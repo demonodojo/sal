@@ -3666,6 +3666,12 @@ typedef struct {
     uint8_t *ctrl;
     size_t nslots;
     size_t fill;
+    /* Stable insertion order. Store key values rather than slot indices:
+     * resizing and backward-shift deletion may move slots, while owned String
+     * key pointers remain stable until that key is removed. */
+    int64_t *order;
+    size_t order_len;
+    size_t order_cap;
     /* Value glue: set by sal_dict_set_drop for values whose struct has `Drop` or that are
      * containers. A glue returns int64_t, like the element glue of a list. */
     int64_t (*val_drop)(int64_t);
@@ -3786,6 +3792,45 @@ static void sal_dict_resize(SalDict *d, size_t nslots) {
     d->nslots = nslots;
 }
 
+static void sal_dict_order_reserve(SalDict *d, size_t need) {
+    if (need <= d->order_cap) {
+        return;
+    }
+    size_t cap = d->order_cap ? d->order_cap * 2 : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    size_t bytes = cap * sizeof(int64_t);
+    int64_t *next = (int64_t *)(sal_ptr_in_any(d) ? sal_arena_alloc_in(d, (int64_t)bytes)
+                                                  : sal_xmalloc(bytes, "dict order"));
+    if (!next) {
+        sal_panic("oom");
+    }
+    if (d->order_len) {
+        memcpy(next, d->order, d->order_len * sizeof(int64_t));
+    }
+    sal_xfree(d->order);
+    d->order = next;
+    d->order_cap = cap;
+}
+
+static void sal_dict_order_push(SalDict *d, int64_t key) {
+    sal_dict_order_reserve(d, d->order_len + 1);
+    d->order[d->order_len++] = key;
+}
+
+static void sal_dict_order_remove(SalDict *d, int64_t key) {
+    for (size_t i = 0; i < d->order_len; i++) {
+        if (d->order[i] == key) {
+            if (i + 1 < d->order_len) {
+                memmove(&d->order[i], &d->order[i + 1], (d->order_len - i - 1) * sizeof(int64_t));
+            }
+            d->order_len--;
+            return;
+        }
+    }
+}
+
 void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     SalDict *d = (SalDict *)sal_xmalloc(sizeof(SalDict), "dict_new");
     if (!d) {
@@ -3797,6 +3842,9 @@ void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     d->ctrl = NULL;
     d->nslots = 0;
     d->fill = 0;
+    d->order = NULL;
+    d->order_len = 0;
+    d->order_cap = 0;
     d->val_drop = NULL;
     d->val_clone = NULL;
     sal_dict_resize(d, 16);
@@ -3865,6 +3913,7 @@ void sal_dict_clear_entries(void *dp) {
         }
     }
     d->fill = 0;
+    d->order_len = 0;
 }
 
 /* Frees a dict with its String keys (its own copies) and owned values. */
@@ -3875,6 +3924,7 @@ void sal_dict_free(void *dp) {
     }
     sal_dict_clear_entries(d);
     sal_xfree(d->slots);
+    sal_xfree(d->order);
     sal_xfree(d);
 }
 
@@ -3909,6 +3959,7 @@ void *sal_dict_put(void *dp, const char *key, int64_t val) {
     d->slots[i].key = k;
     d->slots[i].val = val;
     d->fill++;
+    sal_dict_order_push(d, k);
     return d;
 }
 
