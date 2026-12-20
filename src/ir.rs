@@ -8133,3 +8133,24 @@ pub fn ir_to_text(m: &IrModule) -> String {
     }
     s
 }
+
+
+#[cfg(test)]
+mod arena_export_emission_tests {
+    use super::*;
+
+    #[test]
+    fn arena_dict_method_emits_allocator_aware_value_export() {
+        let source = "@arena\nfn handle(cache: &mut Dict[String, String]) -> Int ! alloc\n    _a = cache.put(\"k\", int_to_str(42))\n    0\n";
+        let mut prog = crate::parser::parse(source).unwrap();
+        crate::methods::prepare_program(&mut prog).unwrap();
+        let ir = lower_program(&prog);
+        let handle = ir.functions.iter().find(|f| f.name == "handle").unwrap();
+        assert!(
+            handle.instructions.iter().any(
+                |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_export")
+            ),
+            "an @arena Dict.put of an owned String must export the value to the container's allocator"
+        );
+    }
+}
