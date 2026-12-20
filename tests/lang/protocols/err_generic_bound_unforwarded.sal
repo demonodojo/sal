@@ -9,4 +9,4 @@ fn outer[K](x: K) -> Int
     inner(x)
 
 fn main() -> Int
-    0
+    outer(42)
