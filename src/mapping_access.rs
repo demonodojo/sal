@@ -364,7 +364,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
         if !scalar(&selection.value) {
             return Err(error("custom mapping non-scalar borrowed indexing is not yet enabled", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, false, false, span)?;
+        let args = custom_operands(base, receiver_ty, key, key_was_ref, &selection, false, false, span)?;
         let generics = selection.args.into_iter().map(TypeArg::Type).collect();
         let call_span = Span { start: span.start.saturating_add(1), ..span };
         Expr::Unary { op: UnOp::Deref,
@@ -501,7 +501,7 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     } else if selection.builtin() {
         ("dict_at_mut".into(), vec![], vec![base, key])
     } else {
-        let operands = custom_operands(base, key, key_was_ref, &selection, true, false, *span)?;
+        let operands = custom_operands(base, receiver_type, key, key_was_ref, &selection, true, false, *span)?;
         (format!("{}__at_mut", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), operands)
     };
     let lookup_span = target.span();
