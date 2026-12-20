@@ -651,11 +651,11 @@ fn drop_fields(cx: &mut Cx, base: Int, sd: &TStruct, fields: &List[TField], i: I
             fld.name.clone()
         else
             path_p + "." + fld.name
-        fnm = drop_field_fn(&cx_structs(cx), &cx.enums, &fld.ty, g, depth)
+        fnm = drop_field_fn(cx_structs(cx), &cx.enums, &fld.ty, g, depth)
         if str_len(fnm) == 0
             # A nested struct of two or more fields with nothing else to release is still a
             # block of its own inside a block (`nested_flat_block` in src/ir.rs): free it.
-            if sd.fields.len() > 1 && nested_flat_block_t(&cx_structs(cx), &fld.ty, g, depth) == 1
+            if sd.fields.len() > 1 && nested_flat_block_t(cx_structs(cx), &fld.ty, g, depth) == 1
                 ssa = drop_field_ssa(cx, base, sd, i)
                 args = vec_new()
                 vec_push(args, ssa)
@@ -723,7 +723,7 @@ fn drop_field_ssa(cx: &mut Cx, base: Int, sd: &TStruct, i: Int) -> Int ! alloc
 
 # A nested struct field: inline its releases, then free its heap block when multi-field.
 fn drop_nested(cx: &mut Cx, base: Int, sd: &TStruct, i: Int, fty: &String, depth: Int, g: Int, fr: &FRC, root: &String, path: &String) -> Int ! alloc
-    inner = list_get(&cx_structs(cx), tt_struct_find(&cx_structs(cx), &trim_type_piece(fty)))
+    inner = list_get(cx_structs(cx), tt_struct_find(cx_structs(cx), &trim_type_piece(fty)))
     ssa = drop_field_ssa(cx, base, sd, i)
     _d = drop_fields(cx, ssa, &inner, &inner.fields, 0, list_len(&inner.fields), depth + 1, g, fr, root, path)
     if list_len(&inner.fields) > 1
