@@ -1838,11 +1838,13 @@ mod generic_dict_factory_regressions {
 
     #[test]
     fn generic_instance_method_uses_concrete_receiver_symbol() {
-        let src = "struct Box[T]\n    value: T\nmethod Box.peek(&self) -> Int\n    42\nfn main() -> Int ! alloc\n    b = Box(1)\n    b.peek()\n";
+        let src = "fn identity_ref[T](value: &T) -> &T\n    value\nstruct Box[T]\n    value: T\nmethod Box.peek(&self) -> &T\n    identity_ref[T](&self.value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    b.peek()\n    0\n";
         let mut p = crate::parser::parse(src).unwrap();
         crate::methods::prepare_program(&mut p).unwrap();
         assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
             if f.name == "Box__Int__peek" && type_params_of(f).is_empty())));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "identity_ref__Int" && type_params_of(f).is_empty())));
         crate::infer::infer_program(&p).unwrap();
     }
 
