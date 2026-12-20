@@ -759,3 +759,17 @@ The same issue affected the generic `MappingBuilder` test's `m.build_insert(...)
 CI #336 also caught test-fixture issues, not implementation regressions: the new arena-resize test needed to import `std/prelude.sal` to provide the `Option` variants expected by `dict_get`; the TreeMap fixtures treated `at_mut` as `Option`, but Mapping defines it as a direct `&mut V` result (and `at` as `&V`). They now use direct references and typed mutation helpers.
 
 This correction set is incremental and remains unverified until the next complete gate. In particular, verify generic MappingBuilder dispatch, all TreeMap comparison paths, the String/non-transparent-struct mutable-value fixtures, `attr_arena_mut_dict` and the 32-entry arena-resize regression, plus both selfhost compilers, parity, memory/ASan and the aggregate gate. Do not merge PR #36.
+
+
+
+## CI #337 results and next diagnostic pass
+
+CI #337 ran on `c35f602a371eb51947c74fb88e345fcd00c6407a`.
+
+- `area-memory` passed, confirming the arena-owned allocator correction does not introduce an ASan/memory regression. The earlier `attr_arena_mut_dict` signal no longer appears in `area-lang`; the new 32-entry Dict growth test is also included in this gate.
+- `area-ir`, `area-semantics`, `area-target`, `area-standard`, `area-drops`, `area-kernels`, `area-builtins`, `area-std`, `area-llvm`, `area-instrument` and `area-frontend` passed.
+- `area-lang` still fails on unresolved generic method calls (the TreeMap `Ord.compare` path and `MappingBuilder.build_insert`) and on the two mutable-value fixtures retaining a borrow of the map after the helper call. The fixtures now move the mutable lookup into a separate helper taking `&mut TreeMap`, so the loan ends at helper return.
+- The generic method fixed-point change and pre-specialization concrete-method pass did not eliminate the unresolved calls. Added temporary diagnostics for the next gate: each monomorphization round reports which concrete methods were lowered and which generic callees were exposed; IR lowering reports the function names that still contain `sal_unknown`. These diagnostics are temporary and will be removed once the dispatch cause is corrected.
+- The selfhost/toolchain/parity/rest jobs were still running when this gate was superseded; their outcomes are not claimed.
+
+The next gate runs on the current head with the revised loan-scoped fixtures and temporary specialization/IR diagnostics. Use those logs to distinguish (a) a generic function that was never instantiated, (b) a specialized copy whose protocol method call was not resolved, and (c) a call that was lowered but not renamed. Then remove the diagnostics, rerun the complete matrix, and verify both compilers and the exact SHA. Do not merge PR #36.
