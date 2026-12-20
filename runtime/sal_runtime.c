@@ -4146,6 +4146,11 @@ int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc
     if (tag == 0 || !owner) {
         return raw;
     }
+    /* Values stored in a container with the same arena lifetime are already safe.
+     * Otherwise copy into the container's allocator before the current arena leaves. */
+    if (sal_arena_owning(owner) == g_state.arena) {
+        return raw;
+    }
     SalArena *prev = sal_arena_hold(owner);
     int64_t out = raw;
     if (tag == 1) {
