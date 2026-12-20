@@ -2350,6 +2350,34 @@ fn ic_record_generic(c: &mut IC, f: &TFn, tps: &List[String], tys: &List[String]
     tg_subst(&f.ret, tps, &vals)
 
 # Nominal bound evidence. A same-named method without an explicit claim is not evidence.
+fn infer_has_symbolic_values(c: &IC, vals: &List[String], i: Int) -> Int ! alloc
+    if i >= vals.len()
+        0
+    elsif infer_type_has_caller_param(c, &vals.get(i)) == 1
+        1
+    else
+        infer_has_symbolic_values(c, vals, i + 1)
+
+fn infer_type_has_caller_param(c: &IC, ty: &String) -> Int ! alloc
+    if tg_is_ref(ty) == 1
+        inner = ty_deref(ty)
+        infer_type_has_caller_param(c, &inner)
+    else
+        base = ty_base(ty)
+        if ty.eq(&base) == 1 && c.typevars.get(0).contains(&("|" + base + "|")) == 1
+            1
+        else
+            args = tg_args(ty)
+            infer_type_args_have_caller_param(c, &args, 0)
+
+fn infer_type_args_have_caller_param(c: &IC, args: &List[String], i: Int) -> Int ! alloc
+    if i >= args.len()
+        0
+    elsif infer_type_has_caller_param(c, &args.get(i)) == 1
+        1
+    else
+        infer_type_args_have_caller_param(c, args, i + 1)
+
 fn infer_validate_bound_values(c: &mut IC, tps: &List[String], bounds: &List[TGenericBound], vals: &List[String], owner: &String) -> Int ! alloc
     infer_validate_bound_values_go(c, tps, bounds, vals, owner, 0)
 
@@ -2679,6 +2707,8 @@ fn infer_generic_struct(c: &mut IC, name: &String, sd: &TStruct, tys: &List[Stri
     _v = infer_validate_bound_values(c, &tps, &sd.generic_bounds, &vals, name)
     if ic_failed(c) == 1
         name.dup()
+    elsif infer_has_symbolic_values(c, &vals, 0) == 1
+        infer_type_with_args(name, &vals)
     elsif infer_all_concrete(&vals, 0) == 1
         rec = c.cur.get(0) + "\t" + c.xp.get(0).to_str() + "\t" + name
         c.gctors.push(ic_join_concrete(&vals, 0, rec))

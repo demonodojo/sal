@@ -41,7 +41,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
             self.made.push(key + "\t" + name)
         fields = List.new[TField]()
         self.instance_fields(&g, vals, 0, &mut fields)
-        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), g.generic_bounds.clone(), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
+        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), List.new[TGenericBound](), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
         self.news_from.push(g.name.dup())
         name
 
