@@ -5,6 +5,7 @@ import "../front/lexer.sal"
 import "../ast/tshape.sal"
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
+import "../ast/tygeneric.sal"
 
 # One export of a dependency module: which dep, the export name, the link name used in IR/C.
 struct Link
@@ -118,6 +119,8 @@ fn module_defines(tp: &TProgram, name: &String) -> Int ! alloc
         1
     elsif const_defined(&tp.consts, name, 0, list_len(&tp.consts)) == 1
         1
+    elsif local_protocol_name(tp, name) == 1
+        1
     else
         0
 
@@ -149,8 +152,18 @@ fn graph_has_any_clash_go(order: &Graph, i: Int, n: Int) -> Int ! alloc
             1
         elsif const_list_has_clash(order, n, &tp.consts, 0, list_len(&tp.consts)) == 1
             1
+        elsif protocol_list_has_clash(order, n, &tp.protocols, 0, tp.protocols.len()) == 1
+            1
         else
             graph_has_any_clash_go(order, i + 1, n)
+
+fn protocol_list_has_clash(order: &Graph, n: Int, ps: &List[TProtocol], i: Int, pn: Int) -> Int ! alloc
+    if i >= pn
+        0
+    elsif name_is_clashing(order, n, &ps.get(i).name) == 1
+        1
+    else
+        protocol_list_has_clash(order, n, ps, i + 1, pn)
 
 fn const_list_has_clash(order: &Graph, n: Int, cs: &List[TConst], i: Int, cn: Int) -> Int ! alloc
     if i >= cn
@@ -215,7 +228,8 @@ fn build_export_links_go(order: &Graph, i: Int, n: Int, proot: &String, links: L
         links3 = push_struct_links_go(order, n, &key, &mid, &tp.structs, 0, list_len(&tp.structs), links2)
         links4 = push_const_links_go(order, n, &key, &mid, &tp.consts, 0, list_len(&tp.consts), links3)
         links5 = push_variant_links_go(&key, &tp.enums, 0, list_len(&tp.enums), links4)
-        build_export_links_go(order, i + 1, n, proot, links5)
+        links6 = push_protocol_links_go(order, n, &key, &mid, &tp.protocols, 0, tp.protocols.len(), links5)
+        build_export_links_go(order, i + 1, n, proot, links6)
 
 fn push_const_links_go(order: &Graph, n: Int, key: &String, mid: &String, cs: &List[TConst], i: Int, cn: Int, links: List[Link]) -> List[Link] ! alloc
     if i >= cn
@@ -265,6 +279,16 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
         push_struct_links_go(order, n, key, mid, sts, i + 1, sn, links2)
 
 # Empty string when missing.
+fn push_protocol_links_go(order: &Graph, n: Int, key: &String, mid: &String, ps: &List[TProtocol], i: Int, pn: Int, links: List[Link]) -> List[Link] ! alloc
+    if i >= pn
+        links
+    else
+        nm = &ps.get(i).name
+        clash = name_is_clashing(order, n, &nm)
+        lk = link_name(mid, &nm, clash)
+        links2 = links_push(links, key, &nm, &lk)
+        push_protocol_links_go(order, n, key, mid, ps, i + 1, pn, links2)
+
 fn export_link_lookup(links: &List[Link], dep: &String, item: &String) -> String ! alloc
     export_link_lookup_go(links, 0, links.len(), dep, item)
 
@@ -335,6 +359,14 @@ fn local_struct_name(tp: &TProgram, name: &String) -> Int ! alloc
     else
         0
 
+fn local_protocol_name(tp: &TProgram, name: &String) -> Int ! alloc
+    i = 0
+    while i < tp.protocols.len()
+        if tp.protocols.get(i).name.eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
 # On success pushes one QualCtx into `out` and returns result_ok(0). On failure, result_err.
 fn module_qualifiers(order: &Graph, mi: Int, proot: &String, out: &mut List[QualCtx]) -> Result[Int, String] ! io, alloc
     explicit = List.new[Qual]()
@@ -360,6 +392,8 @@ fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &S
                     result_err_str(&"import alias conflicts with a local item")
                 elsif local_struct_name(tp, &alias) == 1
                     result_err_str(&"import alias conflicts with a local item")
+                elsif local_protocol_name(tp, &alias) == 1
+                    result_err_str(&"import alias conflicts with a local item")
                 elsif qualifier_dep_in(&explicit, &alias).len() != 0
                     result_err_str(&"duplicate import alias")
                 else
@@ -373,6 +407,8 @@ fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &S
                     if local_fn_name(tp, &iq) == 1
                         module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, implicit, out)
                     elsif local_struct_name(tp, &iq) == 1
+                        module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, implicit, out)
+                    elsif local_protocol_name(tp, &iq) == 1
                         module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, implicit, out)
                     elsif qualifier_dep_in(&implicit, &iq).len() != 0
                         result_err_str(&"ambiguous implicit qualifier")
@@ -406,11 +442,53 @@ fn qualify_type_text(ty: &String, ctx: &QualCtx, links: &List[Link]) -> String !
         qualify_type_plain(&t, ctx, links)
 
 fn qualify_type_plain(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
+    open = ty_find_open(s, 0)
+    if open < 0
+        qualify_type_atom(s, ctx, links)
+    else
+        base = ty_base(s)
+        base_neu = qualify_type_atom(&base, ctx, links)
+        args = tg_args(s)
+        neu_args = List.new[String]()
+        _a = qx_qualified_type_args(&args, 0, ctx, links, &mut neu_args)
+        if base_neu.len() == 0 && qx_same_type_args(&args, &neu_args, 0) == 1
+            ""
+        else
+            out_base = if base_neu.len() == 0
+                base
+            else
+                base_neu
+            out_base + "[" + qx_join_type_args(&neu_args, 0, "") + "]"
+
+fn qualify_type_atom(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
     dot = qual_dot(s)
     if dot < 0
         rename_lookup(&ctx.renames, &ty_trim_go(s.clone()))
     else
         resolve_qualified_item(ctx, links, &s.slice(0, dot), &s.slice(dot + 1, s.len()))
+
+fn qx_qualified_type_args(xs: &List[String], i: Int, ctx: &QualCtx, links: &List[Link], out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        out.push(qx_apply_ty(&xs.get(i), ctx, links))
+        qx_qualified_type_args(xs, i + 1, ctx, links, out)
+
+fn qx_same_type_args(a: &List[String], b: &List[String], i: Int) -> Int ! alloc
+    if i >= a.len()
+        1
+    elsif i >= b.len() || a.get(i).eq(&b.get(i)) == 0
+        0
+    else
+        qx_same_type_args(a, b, i + 1)
+
+fn qx_join_type_args(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        qx_join_type_args(xs, i + 1, xs.get(i).dup())
+    else
+        qx_join_type_args(xs, i + 1, acc + ", " + xs.get(i))
 
 # The body is qualified in place. A node stays in its box. A name is replaced only when the
 # link map renames it, and `M.campo` becomes an identifier: also under `&`, `try`, a lambda or
@@ -753,10 +831,52 @@ fn qx_fns(fns: &mut List[TFn], i: Int, n: Int, ctx: &mut QualCtx, links: &List[L
     else
         f = list_get(&mut fns, i)
         n_params = list_len(&f.params)
+        _b = qx_generic_bounds(&mut f.generic_bounds, 0, f.generic_bounds.len(), ctx, links)
         _p = qx_params(&mut f.params, 0, n_params, ctx, links)
         qx_block(&mut f.body, ctx, links)
         f.ret = qx_apply_ty(&f.ret, ctx, links)
         qx_fns(fns, i + 1, n, ctx, links)
+
+fn qx_type_list(xs: &mut List[String], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        xs.set(i, qx_apply_ty(&xs.get(i), ctx, links))
+        qx_type_list(xs, i + 1, n, ctx, links)
+
+fn qx_generic_bounds(bs: &mut List[TGenericBound], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        b = list_get(&mut bs, i)
+        _p = qx_type_list(&mut b.protocols, 0, b.protocols.len(), ctx, links)
+        qx_generic_bounds(bs, i + 1, n, ctx, links)
+
+fn qx_structs(sts: &mut List[TStruct], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        s = list_get(&mut sts, i)
+        _b = qx_generic_bounds(&mut s.generic_bounds, 0, s.generic_bounds.len(), ctx, links)
+        _p = qx_type_list(&mut s.protocols, 0, s.protocols.len(), ctx, links)
+        qx_structs(sts, i + 1, n, ctx, links)
+
+fn qx_enums(es: &mut List[TEnum], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        e = list_get(&mut es, i)
+        _p = qx_type_list(&mut e.protocols, 0, e.protocols.len(), ctx, links)
+        qx_enums(es, i + 1, n, ctx, links)
+
+fn qx_impls(impls: &mut List[TImpl], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        imp = list_get(&mut impls, i)
+        imp.target = qx_apply_ty(&imp.target, ctx, links)
+        _p = qx_type_list(&mut imp.protocols, 0, imp.protocols.len(), ctx, links)
+        qx_impls(impls, i + 1, n, ctx, links)
 
 fn qx_protocols(ps: &mut List[TProtocol], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
     if i >= n
@@ -809,6 +929,16 @@ fn qx_rename_consts(cs: &mut List[TConst], i: Int, n: Int, r: &List[Rename]) -> 
             c.name = neu
         qx_rename_consts(cs, i + 1, n, r)
 
+fn qx_rename_protocols(ps: &mut List[TProtocol], i: Int, n: Int, r: &List[Rename]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        p = list_get(&mut ps, i)
+        neu = qx_new_name(&p.name, r)
+        if neu.len() > 0
+            p.name = neu
+        qx_rename_protocols(ps, i + 1, n, r)
+
 fn qx_rename_structs(sts: &mut List[TStruct], i: Int, n: Int, r: &List[Rename]) -> Int ! alloc
     if i >= n
         0
@@ -827,10 +957,18 @@ fn qualify_typed(order: &mut Graph, mi: Int, ctx: &mut QualCtx, links: &List[Lin
     _a = qx_fns(&mut tp.fns, 0, n_fns, ctx, links)
     n_protocols = list_len(&tp.protocols)
     _p = qx_protocols(&mut tp.protocols, 0, n_protocols, ctx, links)
+    n_structs = list_len(&tp.structs)
+    _s = qx_structs(&mut tp.structs, 0, n_structs, ctx, links)
+    n_enums = list_len(&tp.enums)
+    _e = qx_enums(&mut tp.enums, 0, n_enums, ctx, links)
+    n_impls = list_len(&tp.impls)
+    _i = qx_impls(&mut tp.impls, 0, n_impls, ctx, links)
     n_consts = list_len(&tp.consts)
     _k = qx_consts(&mut tp.consts, 0, n_consts, ctx, links)
     n_fns = list_len(&tp.fns)
     _f = qx_rename_fns(&mut tp.fns, 0, n_fns, &ctx.renames)
+    n_protocols = list_len(&tp.protocols)
+    _r = qx_rename_protocols(&mut tp.protocols, 0, n_protocols, &ctx.renames)
     n_structs = list_len(&tp.structs)
     _s = qx_rename_structs(&mut tp.structs, 0, n_structs, &ctx.renames)
     n_consts = list_len(&tp.consts)
@@ -885,6 +1023,10 @@ fn check_flat_dep_exports(tp: &TProgram, seen: &mut List[String]) -> Int ! alloc
         else
             flat_seen_add(seen, &e.name)
         i = i + 1
+    i = 0
+    while i < tp.protocols.len() && ok == 1
+        ok = flat_seen_add(seen, &tp.protocols.get(i).name)
+        i = i + 1
     ok
 
 fn flat_seen_add(seen: &mut List[String], name: &String) -> Int ! alloc
@@ -929,6 +1071,10 @@ fn clash_module(order: &Graph, n: Int, tp: &TProgram, clash: &mut List[String]) 
     while j < tp.consts.len()
         clash_note(order, n, &tp.consts.get(j).name, clash)
         j = j + 1
+    j = 0
+    while j < tp.protocols.len()
+        clash_note(order, n, &tp.protocols.get(j).name, clash)
+        j = j + 1
     0
 
 fn clash_note(order: &Graph, n: Int, name: &String, clash: &mut List[String]) -> Int ! alloc
@@ -942,8 +1088,20 @@ fn local_renames(tp: &TProgram, clash: &List[String], modid: &String) -> List[Re
     r = local_renames_fns(&tp.fns, 0, list_len(&tp.fns), clash, modid, r)
     r = local_renames_structs(&tp.structs, 0, list_len(&tp.structs), clash, modid, r)
     r = local_renames_consts(&tp.consts, 0, list_len(&tp.consts), clash, modid, r)
+    r = local_renames_protocols(&tp.protocols, 0, list_len(&tp.protocols), clash, modid, r)
     r = local_renames_methods(&tp.fns, 0, list_len(&tp.fns), r)
     r
+
+fn local_renames_protocols(ps: &List[TProtocol], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
+    if i >= n
+        r
+    else
+        nm = &ps.get(i).name
+        if list_has_str(clash, &nm) == 1
+            r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
+            local_renames_protocols(ps, i + 1, n, clash, modid, r2)
+        else
+            local_renames_protocols(ps, i + 1, n, clash, modid, r)
 
 fn local_renames_consts(cs: &List[TConst], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n

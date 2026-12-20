@@ -1,0 +1,6 @@
+import "mods/protocol_marker_a.sal" as Marker
+
+protocol Marker
+
+fn main() -> Int
+    0

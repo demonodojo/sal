@@ -1,0 +1,18 @@
+# exit: 42
+import "mods/protocol_marker_a.sal" as a
+import "mods/protocol_marker_b.sal" as b
+
+struct Number impl a.Marker[b.Tag]
+    value: Int
+
+struct Text impl b.Marker[String]
+    value: String
+
+method Number.marker(&self) -> b.Tag
+    b.Tag(self.value)
+
+method Text.marker(&self) -> String
+    self.value
+
+fn main() -> Int ! alloc
+    Number(42).marker().value + Text("x").marker().len() - 1
