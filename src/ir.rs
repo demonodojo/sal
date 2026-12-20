@@ -1883,6 +1883,15 @@ fn lower_fn(
         }
     }
 
+    let unresolved: Vec<String> = instructions.iter().filter_map(|inst| {
+        if let IrInst::Call { func, .. } = inst {
+            if func == "sal_unknown" { return Some(func.clone()); }
+        }
+        None
+    }).collect();
+    if !unresolved.is_empty() {
+        eprintln!("IR lowered unresolved callee in function {}", f.name);
+    }
     let lowered = IrFunction {
         name: f.name.clone(),
         params: f.params.iter().map(|p| p.name.clone()).collect(),
