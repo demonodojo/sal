@@ -799,9 +799,73 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     if proto.len() > 0
         infer_any_method(c, &proto, fld, args, id)
     elsif c.typevars.get(0).contains("|" + base + "|") == 1
-        infer_unresolved(c, args)
+        infer_constrained_method(c, base, fld, args, id)
     else
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
+
+# Abstract dispatch is based only on declared caller bounds. The call remains
+# dotted until the specialized caller is inferred again with its concrete
+# receiver; methods_resolve_graph then selects the concrete implementation.
+fn infer_constrained_method(c: &mut IC, base: &String, fld: &String, args: &List[Expr], id: &String) -> String ! alloc
+    found = List.new[TProtocolMethod]()
+    _s = infer_constrained_method_scan(c, base, fld, 0, &mut found)
+    if ic_failed(c) == 1
+        "Unknown"
+    elsif found.len() == 0
+        ic_fail(c, &("E_TYPE: type parameter " + base + " has no bound providing method " + fld))
+        "Unknown"
+    else
+        pm = found.get(0)
+        if pm.tparams.len() > 0 || pm.self_ref != 1 || pm.is_static == 1
+            ic_fail(c, &("E_TYPE: constrained method " + fld + " must be a non-generic shared instance method"))
+            "Unknown"
+        else
+            infer_any_method_args(c, &pm.params, args, 1, args.len())
+            _r = infer_record(c, id, &"p")
+            pm.ret
+
+fn infer_constrained_method_scan(c: &mut IC, base: &String, fld: &String, i: Int, found: &mut List[TProtocolMethod]) -> Int ! alloc
+    if i >= c.typebounds.len() || ic_failed(c) == 1
+        0
+    else
+        b = c.typebounds.get(i)
+        if b.parameter.eq(base) == 1
+            _c = infer_constrained_method_claims(c, base, fld, &b.protocols, 0, found)
+        infer_constrained_method_scan(c, base, fld, i + 1, found)
+
+fn infer_constrained_method_claims(c: &mut IC, base: &String, fld: &String, claims: &List[String], i: Int, found: &mut List[TProtocolMethod]) -> Int ! alloc
+    if i >= claims.len() || ic_failed(c) == 1
+        0
+    else
+        claim = claims.get(i)
+        pname = ty_base(&claim)
+        pi = proto_find(&c.protocols, &pname, 0, c.protocols.len())
+        if pi < 0
+            ic_fail(c, &("E_TYPE: unknown protocol " + pname + " in bound on " + base))
+        else
+            p = c.protocols.get(pi)
+            args = tg_args(&claim)
+            if args.len() != p.tparams.len()
+                ic_fail(c, &("E_TYPE: protocol " + pname + " has incorrect type argument count"))
+            else
+                mi = infer_protocol_instance_method(&p.methods, fld, 0)
+                if mi >= 0
+                    if found.len() > 0
+                        ic_fail(c, &("E_TYPE: ambiguous constrained method " + fld + " for " + base))
+                    else
+                        tps = with_self(&tg_type_params(&p.tparams), &"Self")
+                        vals = with_self(&args, base)
+                        pm = proto_subst_method(&p.methods.get(mi), &tps, &vals)
+                        found.push(pm)
+        infer_constrained_method_claims(c, base, fld, claims, i + 1, found)
+
+fn infer_protocol_instance_method(methods: &List[TProtocolMethod], name: &String, i: Int) -> Int ! alloc
+    if i >= methods.len()
+        0 - 1
+    elsif methods.get(i).name.eq(name) == 1 && methods.get(i).is_static == 0
+        i
+    else
+        infer_protocol_instance_method(methods, name, i + 1)
 
 fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String, args: &List[Expr], id: &String, kind: &String) -> String ! alloc
     bi = clone_builtin_for(c, base, fld, mth_builtin(base, fld))
