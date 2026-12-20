@@ -361,3 +361,18 @@ TreeMap sorted-key API increment: added borrowed `first_key`, `last_key`, `lower
 Selfhost flat-import qualification now tracks the current function's explicit generic type parameters. A type parameter with the same spelling as an imported protocol remains a type parameter in parameter, return and body annotations; protocol names in generic-bound declarations still use the protocol namespace. Added a collision fixture with a flat-imported `Value` protocol and an aliased second `Value` protocol to pin explicit `Value` type-parameter shadowing, and included it in bootstrap/selfhost IR parity. No tests run.
 
 Protocol-claim qualification now treats the claim base in the protocol namespace while qualifying its generic arguments in the current type-parameter scope. This preserves a type parameter whose spelling matches an imported protocol inside bounds such as `T: Uses[Value]`, without losing alias/flat-import resolution of `Uses`. Generic struct, enum and protocol method contexts now also carry their declared type parameters during qualification. Added a cross-module collision fixture and bootstrap/selfhost IR parity entry. No tests run.
+
+
+## PR #36 pre-validation checkpoint
+
+The bounded generic-protocol and independent-container scope is implemented in this branch:
+
+- Generic bounds carry protocol arguments through specialization; explicit generic type parameters remain distinct from same-named imported protocols.
+- Direct protocol parameter shorthand supports shared, mutable and consuming instance dispatch after concrete specialization. Effects, receiver modes, move semantics and borrow conflicts have positive/negative fixtures.
+- Module-qualified and aliased protocol references are resolved by canonical identity, including `any[...]` body annotations. Builtin Dict evidence is restricted to the canonical standard Mapping and MutableMapping protocols and supported key families.
+- TreeMap is an AVL implementation backed by separate node and entry arenas. It implements Mapping, MutableMapping and MappingBuilder, uses owned keys, reclaims deleted entries, and exposes borrowed first/last/bound/successor/predecessor key operations.
+- The bootstrap/selfhost IR parity set includes the positive generic-protocol, module-alias, Dict-key and TreeMap fixtures. The language-conformance suite also includes the expected-error cases for invalid bounds, foreign same-name protocols, unsupported Dict keys, missing Ord evidence and loan conflicts.
+
+Known boundaries retained for this PR: generic protocol methods and abstract generic static-method dispatch are not enabled; literal construction invokes the concrete builder factory. TreeMap's borrowed successor/predecessor traversal is O(log n) per step; a stack-backed O(log n + k) cursor/range protocol is a separate follow-up.
+
+**Validation status:** no CI was run during incremental development. The next step is the final pull-request CI run, covering the Rust compiler, selfhost compiler/parity and the configured target checks. The PR must remain open and must not be merged.
