@@ -1062,10 +1062,10 @@ fn mono_struct_modules(order: &mut Graph, i: Int, n: Int, taken: &mut List[Strin
 # Lower mapping literals and index/dot operations using contextual inference records.
 fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
     i = 0
-    while i < fns.len() && errs.len() == 0
-        f = fns.get(i)
+    while i < list_len(fns) && list_len(errs) == 0
+        f = list_get(fns, i)
         lowered = mapping_lower_fn(&f, &c.res, errs)
-        fns.set(i, lowered)
+        _s = list_set(fns, i, lowered)
         i = i + 1
     0
 
