@@ -1566,10 +1566,12 @@ pub fn sink_arena_leaves_module(m: &mut IrModule) {
     }
 }
 
-fn arena_keep_names(f: &FnDef) -> HashSet<String> {
+fn arena_keep_names(f: &FnDef, param_modes: &HashMap<String, Vec<ParamMode>>) -> HashSet<String> {
     let mut keep = HashSet::new();
-    for p in &f.params {
-        if p.mode == ParamMode::Keep {
+    let inferred_modes = param_modes.get(&f.name);
+    for (i, p) in f.params.iter().enumerate() {
+        let mode = inferred_modes.and_then(|modes| modes.get(i)).copied().unwrap_or(p.mode);
+        if mode == ParamMode::Keep {
             keep.insert(p.name.clone());
         }
     }
@@ -1794,7 +1796,7 @@ fn lower_fn(
     ARENA_KEEP.with(|k| {
         k.borrow_mut().clear();
         if f.arena {
-            *k.borrow_mut() = arena_keep_names(f);
+            *k.borrow_mut() = arena_keep_names(f, param_modes.as_ref());
         }
     });
     BOX_PLACE.with(|b| *b.borrow_mut() = box_places(f));
