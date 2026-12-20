@@ -1623,7 +1623,7 @@ fn bind_pattern(
                 name: enum_name, ..
             } = scrut_ty
             {
-                if let Some(edef) = types.enums.get(enum_name) {
+                if let Some(edef) = types.enum_named(enum_name, false) {
                     if let Some(vdef) = edef.variants.iter().find(|v| v.name == *name) {
                         if !vdef.fields.is_empty() {
                             return Err(vec![Diagnostic::new(
@@ -1637,6 +1637,15 @@ fn bind_pattern(
                         }
                         return Ok(());
                     }
+                }
+            }
+            if let Type::Named { name: enum_name, .. } = scrut_ty {
+                if types.opaque_enums.get(enum_name).is_some_and(|e| e.variants.iter().any(|v| v.name == *name)) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("variant `{name}` must be qualified through its import alias"),
+                        *span,
+                    )]);
                 }
             }
             env.insert(name.clone(), scrut_ty.clone());
@@ -1673,7 +1682,8 @@ fn bind_pattern(
                 }
                 return Ok(());
             };
-            let Some(vdef) = edef.variants.iter().find(|v| v.name == *variant) else {
+            let short_variant = variant.rsplit_once("__").map(|(_, short)| short).unwrap_or(variant);
+            let Some(vdef) = edef.variants.iter().find(|v| v.name == short_variant) else {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EType,
                     format!("enum `{enum_name}` has no variant `{variant}`"),
@@ -1791,8 +1801,9 @@ fn find_enum_variant_call<'a>(
     variant: &str,
     types: &'a TypeEnv,
 ) -> Option<(&'a EnumDef, &'a crate::ast::EnumVariant)> {
-    for edef in types.enums.values() {
-        if let Some(v) = edef.variants.iter().find(|v| v.name == variant) {
+    let short_variant = variant.rsplit_once("__").map(|(_, short)| short).unwrap_or(variant);
+    for edef in types.enums.values().chain(types.opaque_enums.values()) {
+        if let Some(v) = edef.variants.iter().find(|v| v.name == short_variant) {
             return Some((edef, v));
         }
     }
