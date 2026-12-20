@@ -2468,9 +2468,11 @@ fn infer_validate_bound_values_go(c: &mut IC, tps: &List[String], bounds: &List[
         k = tg_index(tps, &b.parameter, 0, tps.len())
         if k < 0 || k >= vals.len() || vals.get(k).len() == 0 || vals.get(k).contains("Unknown") == 1
             ic_fail(c, &("E_TYPE: missing type argument for constrained parameter " + b.parameter))
+            0
         else
             actual = vals.get(k)
             _p = infer_validate_bound_claims(c, &actual, tps, vals, &b, owner, 0)
+            0
         infer_validate_bound_values_go(c, tps, bounds, vals, owner, i + 1)
 
 fn infer_validate_bound_claims(c: &mut IC, actual: &String, tps: &List[String], vals: &List[String], b: &TGenericBound, owner: &String, i: Int) -> Int ! alloc
