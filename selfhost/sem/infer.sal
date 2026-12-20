@@ -4328,9 +4328,9 @@ fn infer_fn(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
 fn check_extern_fn(f: &TFn) -> Result[Int, String] ! alloc
     bad = extern_bad_param(&f.params, 0)
     if bad >= 0
-        result_err_str(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
+        result_err_int(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
     elsif extern_ret_ok(&f.ret) == 0
-        result_err_str(&("E_TYPE: an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not " + ty_msg(&f.ret)))
+        result_err_int(&("E_TYPE: an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not " + ty_msg(&f.ret)))
     else
         result_ok(0)
 
@@ -4384,7 +4384,7 @@ fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
         _u = infer_check_known(c, &f.ret)
     infer_fn_body(c, f)
     if ic_failed(c) == 1
-        result_err_str(&(&c.err).get(0))
+        result_err_int(&(&c.err).get(0))
     else
         result_ok(0)
 
@@ -4500,7 +4500,7 @@ fn infer_program(tp: &TProgram) -> Result[Int, String] ! alloc
     err = ce_eval(&tp.consts, &seed, &mut vals)
     if err.len() > 0
         list_free(vals)
-        result_err_str(&err)
+        result_err_int(&err)
     else
         infer_with_vals(tp, vals)
 
@@ -4515,7 +4515,7 @@ fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Result[Int, String] ! all
         infer_program_go(&mut c, 0, (&tp.fns).len())
     # A `__forN_v` here: some path did not call `for_resolve`.
     if result_is_err(&r) == 0 && c.fors.len() > 0
-        r = result_err_str(&("E_INTERNAL: `for` by value was not resolved (" + c.fors.get(0) + ")"))
+        r = result_err_int(&("E_INTERNAL: `for` by value was not resolved (" + c.fors.get(0) + ")"))
     ic_free(&c)
     r
 
