@@ -952,7 +952,15 @@ fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
         # have materialized every protocol-vtable slot.
         mono_structs_graph(order, &mut errs)
         if errs.len() == 0
-            sp_sweep_generics(&mut order.progs)
+            # The concrete receiver methods can call generic helpers. Resolve
+            # their methods and specialize those newly exposed helper calls
+            # before the generic templates are swept.
+            _mr = methods_resolve_graph(order)
+            mono_names(&order.progs, 0, &mut taken)
+            mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
+            if errs.len() == 0
+                _mr2 = methods_resolve_graph(order)
+                sp_sweep_generics(&mut order.progs)
     if errs.len() > 0
         result_err_int(&errs.get(0))
     else
