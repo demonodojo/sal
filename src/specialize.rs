@@ -1376,12 +1376,6 @@ fn monomorphize_structs_inner(
             .unwrap_or(prog.items.len());
         prog.items.insert(pos, Item::Struct(sd));
     }
-    // A concrete generic struct may be used through a protocol vtable. Its
-    // receiver methods must exist even when this module never calls them
-    // directly (e.g. Mapping's len/has/remove slots on TreeMap).
-    for method in new_methods {
-        prog.items.push(Item::Fn(method));
-    }
     if ctx.remove_originals {
         sweep_generic_structs(&mut [prog]);
     }
