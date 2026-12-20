@@ -23,42 +23,40 @@ method PairMap.len(&self) -> Int
     n
 
 method PairMap.has(&self, key: &Bool) -> Bool
-    index = if *key
-        1
+    if *key
+        *self.present.get(1)
     else
-        0
-    *self.present.get(index)
+        *self.present.get(0)
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
-    index = if *key
-        1
+    if *key
+        self.values.get(1)
     else
-        0
-    self.values.get(index)
+        self.values.get(0)
 
 method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
-    index = if key
-        1
+    if key
+        self.values.set(1, value)
+        self.present.set(1, true)
     else
-        0
-    self.values.set(index, value)
-    self.present.set(index, true)
+        self.values.set(0, value)
+        self.present.set(0, true)
 
 method PairMap.remove(&mut self, key: &Bool) -> Bool
-    index = if *key
-        1
+    if *key
+        found = *self.present.get(1)
+        self.present.set(1, false)
+        found
     else
-        0
-    found = *self.present.get(index)
-    self.present.set(index, false)
-    found
+        found = *self.present.get(0)
+        self.present.set(0, false)
+        found
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
-    index = if *key
-        1
+    if *key
+        self.values.get_mut(1)
     else
-        0
-    self.values.get_mut(index)
+        self.values.get_mut(0)
 
 method PairMap.clear(&mut self) -> Unit
     self.present.set(0, false)
