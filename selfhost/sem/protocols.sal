@@ -321,6 +321,22 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
         out.push(TParam(p.name.dup(), tg_subst(&p.ty, tparams, args), p.mode))
         proto_subst_params(src, tparams, args, i + 1, out)
 
+# Fallback for protocol names that remain unqualified in parameter types.
+# Return -2 when more than one imported protocol has the same basename.
+fn proto_find_basename(ps: &List[TProtocol], name: &String, i: Int, n: Int, found: Int) -> Int ! alloc
+    if i >= n
+        found
+    else
+        p = ps.get(i)
+        base = ty_base(&p.name)
+        if base.eq(name) == 1
+            if found >= 0
+                0 - 2
+            else
+                proto_find_basename(ps, name, i + 1, n, i)
+        else
+            proto_find_basename(ps, name, i + 1, n, found)
+
 fn lower_implicit_protocol_parameters(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
     n = tp.fns.len()
     lower_implicit_protocol_fns(&mut tp.fns, 0, n, &tp.protocols, errs)
@@ -351,6 +367,10 @@ fn lower_implicit_protocol_params(f: &mut TFn, protocols: &List[TProtocol], i: I
             0 - 1
         else
             proto_find(protocols, &pname, 0, protocols.len())
+        if pi < 0 && pname.eq("any") == 0 && tg_index(&tps, &pname, 0, tps.len()) < 0
+            pi = proto_find_basename(protocols, &pname, 0, protocols.len(), 0 - 1)
+        if pi == 0 - 2
+            errs.push("E_TYPE: ambiguous protocol parameter type " + pname)
         if pi >= 0
             proto = protocols.get(pi)
             args = tg_args(&inner)
