@@ -349,9 +349,7 @@ fn lower_implicit_protocol_params(f: &mut TFn, protocols: &List[TProtocol], i: I
                 claims = List.new[String]()
                 claims.push(inner)
                 f.generic_bounds.push(TGenericBound(name, claims))
-                f.params.set(i, param)
                 return lower_implicit_protocol_params(f, protocols, i + 1, fresh + 1, errs)
-        f.params.set(i, param)
         lower_implicit_protocol_params(f, protocols, i + 1, fresh, errs)
 
 fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
