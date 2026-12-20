@@ -955,8 +955,8 @@ pub(crate) fn abstract_method_signature(
                 if found.is_some() {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("ambiguous constrained method `{field}`"), span)]);
                 }
-                if !method.type_params.is_empty() || !matches!(method.self_ref, 1 | 2) {
-                    return Err(vec![Diagnostic::new(ErrorCode::EType, "constrained dispatch supports shared or mutable non-generic instance methods only", span)]);
+                if !method.type_params.is_empty() || !matches!(method.self_ref, 0 | 1 | 2) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "constrained dispatch supports shared, mutable or consuming non-generic instance methods only", span)]);
                 }
                 let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
                 sub.insert("Self".into(), receiver.clone());
@@ -1014,7 +1014,7 @@ pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
 /// Whether nominal type `type_name` claimed protocol `protocol` in its header.
 fn is_mapping_protocol(name: &str) -> bool {
     let base = name.rsplit("::").next().unwrap_or(name).rsplit("__").next().unwrap_or(name);
-    matches!(base, "Mapping" | "MutableMapping" | "MappingBuilder")
+    matches!(base, "Mapping" | "MutableMapping")
 }
 
 fn builtin_dict_key(ty: &Type) -> bool {
