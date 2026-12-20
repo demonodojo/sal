@@ -433,3 +433,15 @@ The failed run #305 was attached to the earlier head `4cf2314`; it did not valid
 - Added a regression test for forwarding an unbounded caller type parameter to a bounded generic callee, and made the active function context explicit at function-inference entry.
 
 All development commits up to this point use `[skip ci]`. This commit records the triage and opens the next full validation gate. The complete CI matrix must now be checked against the exact new HEAD, including Rust language conformance, selfhost builds, selfhost IR parity, memory/ASAN and toolchain jobs. Any remaining failure must be fixed in a new incremental commit; do not merge PR #36.
+
+## CI #306 follow-up
+
+The first full gate exposed additional issues before the run was superseded by follow-up commits:
+
+- The selfhost qualifier's multiline boolean expression was not valid SAL syntax; the absolute-path check now uses nested conditionals.
+- The Rust and selfhost standard Mapping link helpers now return the fixed canonical identity `std__collections__mapping__...`, rather than retaining the absolute source path in the generated protocol name.
+- TreeMap's value-update helper is Unit-returning again, with an explicit no-op helper for the absent-entry branch. TreeMap now imports Option and declares the builder allocation effect; the ordered-bounds fixture keeps its condition on one line.
+- Custom map fixtures use explicit returns in value-producing branches to avoid invalid LLVM phi inputs. Alias-marker fixtures declare their allocation effect at both protocol and implementation level.
+- The unqualified enum lookup now excludes module-qualified enum definitions; the generic-bound regression test's embedded source was corrected and uses a borrowed comparison argument.
+
+The next full gate must validate these corrections and the generic-bound forwarding regression. No merge.
