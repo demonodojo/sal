@@ -1608,11 +1608,10 @@ fn export_keep_args(
     // Mutable container receivers can be represented by a reference cell. The
     // runtime export needs the container handle itself so it can find the
     // allocator that owns the container, not the address of the reference cell.
-    let receiver_is_ref = args
-        .first()
-        .and_then(|arg| strings.expr_type(arg))
-        .is_some_and(|ty| matches!(ty, Type::Ref { .. }));
-    if receiver_is_ref || args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
+    // Dereference only actual cell handles. A &mut Dict parameter already
+    // names the Dict container; treating every reference as a cell reads the
+    // first word of the Dict header as though it were a SalCell.
+    if args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
         owner = cell_get(&owner, counter, instructions);
     }
     for &i in idxs {
