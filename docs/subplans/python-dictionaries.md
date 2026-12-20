@@ -384,3 +384,11 @@ The first CI run also exposed two test-fixture maintenance issues: the immutable
 Second CI review found the remaining Rust inference gate that rejected every generic protocol bound before the concrete-call/specialization validators could run. Removed that obsolete gate so the existing bound validation paths are active. Also corrected two pre-existing positive fixtures exposed by the memory sweep: a generic struct method now declares its Unit result, and the dynamic-any caller declares the required alloc effect. Removed the now-unused mapping-literal place helper.
 
 Final validation rerun queued after removing the Rust inference gate for generic protocol bounds, correcting the stale generic-struct method result type and dynamic-any allocation effect, and aligning the custom builder fixture with owned-key insertion. The previous run's failures are not considered resolved until the new SHA's complete CI matrix passes.
+
+
+CI #301 triage and fixes (HEAD 2610aa556c2413b8684bb1544ce07560fceb3e08):
+
+- The selfhost, memory-ASAN, toolchain and parity failures shared one root cause: `TStruct` gained `generic_bounds`, but `tstruct_copy` still constructed the old 10-field shape. Updated the copy path to deep-copy each bound and its protocol names, preserving all 11 fields.
+- The formatter's fixed-point failures came from a private end-of-statement marker being left inside a parenthesized multiline `if`/block when a closing delimiter or postfix operator followed it. Multiline block operands now put the closing delimiter on its own line, leaving the marker at the line edge where it is stripped safely.
+- Added the missing `# error: E_TYPE` expectation to the protocol-alias/local-name collision fixture.
+- These are three incremental `[skip ci]` commits: `433f3da`, `604743f`, and `fe1fb30`. The next commit opens the full validation gate. Do not mark the PR stable unless the complete CI matrix, including Rust bootstrap, selfhost build, selfhost IR parity and formatter round-trip, passes on the exact final HEAD. Keep the PR open and do not merge.
