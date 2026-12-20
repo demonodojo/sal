@@ -326,11 +326,14 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
         else
             imported = List.new[TProtocol]()
             _p = graph_protocol_imports(order, &ids, 0, &mut imported)
+            imported_impls = List.new[TImpl]()
+            _j = graph_protocol_import_impls(order, &ids, 0, &mut imported_impls)
             imported_fns = List.new[TFn]()
-            if graph_has_nominal_impl(&order.progs.get(i).impls, 0) == 1
-                _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
+            _j = graph_protocol_append_impls(&imported_impls, 0, &mut tp.impls)
+            if graph_has_nominal_impl(&tp.impls, 0) == 1
+                _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             errs = List.new[String]()
             _l = lower_implicit_protocol_parameters(&mut tp, &mut errs)
             if imported_fns.len() > 0
@@ -362,6 +365,44 @@ fn graph_has_nominal_impl(impls: &List[TImpl], i: Int) -> Int ! alloc
         1
     else
         graph_has_nominal_impl(impls, i + 1)
+
+fn graph_protocol_import_impls(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TImpl]) -> Int ! alloc
+    if i >= ids.len()
+        0
+    else
+        dep = order.progs.get(ids.get(i))
+        graph_protocol_append_impls(&dep.impls, 0, out)
+        graph_protocol_import_impls(order, ids, i + 1, out)
+
+fn graph_protocol_append_impls(src: &List[TImpl], i: Int, out: &mut List[TImpl]) -> Int ! alloc
+    if i >= src.len()
+        0
+    else
+        imp = src.get(i)
+        if graph_impl_exists(out, &imp, 0) == 0
+            out.push(imp.clone())
+        graph_protocol_append_impls(src, i + 1, out)
+
+fn graph_impl_exists(xs: &List[TImpl], imp: &TImpl, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        old = xs.get(i)
+        if old.target.eq(&imp.target) == 1 && graph_impl_claims_equal(&old.protocols, &imp.protocols, 0) == 1
+            1
+        else
+            graph_impl_exists(xs, imp, i + 1)
+
+fn graph_impl_claims_equal(a: &List[String], b: &List[String], i: Int) -> Int ! alloc
+    if i >= a.len() || i >= b.len()
+        if a.len() == b.len()
+            1
+        else
+            0
+    elsif a.get(i).eq(&b.get(i)) == 0
+        0
+    else
+        graph_impl_claims_equal(a, b, i + 1)
 
 fn graph_protocol_import_fns(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TFn]) -> Int ! alloc
     if i >= ids.len()
