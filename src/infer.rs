@@ -370,8 +370,8 @@ pub fn fn_signature(f: &FnDef) -> (Vec<Type>, Type) {
 }
 
 fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
-    // Keep caller-bound validation correct even when this function is inferred outside the
-    // top-level program loop (e.g. module and specialization checks).
+    // Generic-call bound validation uses this identity to distinguish a forwarded caller
+    // type parameter from a concrete type with no protocol evidence.
     *types.current_fn.borrow_mut() = f.name.clone();
     if f.is_extern() {
         check_extern_fn(f, types)?;
