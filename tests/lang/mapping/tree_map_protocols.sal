@@ -3,7 +3,9 @@ import "../../../std/collections/mapping.sal"
 import "../../../std/collections/tree_map.sal"
 
 fn read(m: Mapping[Int, Int], key: Int) -> Int ! panic
-    *m.at(&key)
+    owned = m
+    slot = owned.at(&key)
+    *slot
 
 fn write(m: &mut MutableMapping[Int, Int], key: Int, value: Int) -> Unit ! alloc
     m.put(key, value)
