@@ -18,11 +18,25 @@ import infer
 import mapping_literals
 import mono_ctx
 import struct_mono
+import methods
 
-# Single program: the functions, then the structs.
+# Single program: preserve templates through struct mono, then specialize helpers
+# exposed by the concrete receiver methods before sweeping either kind of template.
 fn monomorphize_all(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
-    cx = MonoCtx(sp_empty_program(), List.new[String](), List.new[String](), 1, List.new[String]())
-    monomorphize_structs(monomorphize(tp, errs), &mut cx, errs)
+    first = MonoCtx(sp_empty_program(), List.new[String](), List.new[String](), 0, List.new[String]())
+    tp1 = monomorphize_ext(tp, &mut first, errs)
+    if errs.len() > 0
+        tp1
+    else
+        structs = MonoCtx(sp_empty_program(), List.new[String](), first.taken.clone(), 1, List.new[String]())
+        tp2 = monomorphize_structs(tp1, &mut structs, errs)
+        if errs.len() > 0
+            tp2
+        else
+            tp3 = methods_resolve_fresh(tp2)
+            finish = MonoCtx(sp_empty_program(), first.made.clone(), structs.taken.clone(), 1, List.new[String]())
+            tp4 = monomorphize_ext(tp3, &mut finish, errs)
+            methods_resolve_fresh(tp4)
 
 # Single program: nothing from other modules, and the originals go at the end.
 fn monomorphize(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
