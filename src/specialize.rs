@@ -81,7 +81,7 @@ pub fn bind_all(decl: &[Type], actual: &[Type], tps: &[String]) -> Option<Vec<Ty
 
 /// Validate a call before recording a specialization, including unused bounds.
 pub(crate) fn validate_generic_call_bounds(
-    types: &TypeEnv, callee: &FnDef, actual: &[Type], explicit: bool, span: Span,
+    types: &TypeEnv, callee: &FnDef, actual: &[Type], explicit: bool, span: Span, caller_name: &str,
 ) -> DiagResult<()> {
     if callee.generic_bounds.is_empty() { return Ok(()); }
     let params = type_params_of(callee);
@@ -100,8 +100,7 @@ pub(crate) fn validate_generic_call_bounds(
             )]);
         }
     }
-    let caller_name = types.current_fn.borrow();
-    if let Some(caller) = types.fn_defs.get(caller_name.as_str()) {
+    if let Some(caller) = types.fn_defs.get(caller_name) {
         return crate::protocols::validate_bounds_in_scope(types, &callee.generic_bounds,
             &sub, &caller.type_params, &caller.generic_bounds, span);
     }
@@ -1523,7 +1522,7 @@ mod generic_call_bound_tests {
         for explicit in [false, true] {
             for (name, expected) in [("Int", true), ("String", false), ("Unknown", false)] {
                 let t = Type::Named { name: name.into(), args: vec![], span: f.span };
-                assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span).is_ok(), expected);
+                assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span, "check").is_ok(), expected);
             }
             assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
         }
