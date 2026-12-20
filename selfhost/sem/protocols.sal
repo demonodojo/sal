@@ -698,7 +698,7 @@ fn provided_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &Lis
             if pm.is_static == 0
                 params.push(TParam("self", provided_self_type(&self_type, pm.self_ref), pm.self_mode))
             provided_params(&pm.params, 0, &mut params)
-            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), protocol_struct_tparams(tp, type_name, &pm.tparams), protocol_struct_bounds(tp, type_name), type_name.dup(), pm.is_static + 1, "", "", "")
+            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "", List.new[String]()).block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), protocol_struct_tparams(tp, type_name, &pm.tparams), protocol_struct_bounds(tp, type_name), type_name.dup(), pm.is_static + 1, "", "", "")
             _c = out.push(f)
         provided_methods(tp, type_name, p, args, i + 1, out)
 
