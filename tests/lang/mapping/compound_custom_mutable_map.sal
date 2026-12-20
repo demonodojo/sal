@@ -54,9 +54,9 @@ method PairMap.remove(&mut self, key: &Bool) -> Bool
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
     if *key
-        list_get(&mut self.values, 1)
+        list_get_mut(&mut self.values, 1)
     else
-        list_get(&mut self.values, 0)
+        list_get_mut(&mut self.values, 0)
 
 method PairMap.clear(&mut self) -> Unit
     self.present.set(0, false)
