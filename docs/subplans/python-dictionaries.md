@@ -541,7 +541,7 @@ The #315 run validated the exact SHA `29969287868ed4d3eba4d9346b19032f2b5db273`.
 - The language fixture `err_generic_bound_unforwarded` still compiled even though an unconstrained caller forwards its type parameter to a bounded callee. Added direct inference and post-`prepare_program` Rust regression tests to isolate the missing check. The implementation fix is still pending if either test reproduces the failure.
 - `tree_map_stress` reported an additional `unknown function TreeEntry` diagnostic in the generic AVL arena constructor, despite explicit `TreeEntry[K, V]` arguments. Revisit this after the comparison and selfhost blockers are removed; it has not yet been validated as resolved.
 
-All code and test corrections since #315 use incremental `[skip ci]` commits. This entry opens the next full gate; inspect the exact HEAD across every area, especially language conformance, generic-bound negatives, TreeMap stress/ordered traversal, arena memory, selfhost stages, IR parity and ASan/LSan. Do not merge PR #36.
+All code and test corrections since #315 use incremental `[skip ci]` commits. This entry opens the next full gate; inspect the exact HEAD across every area, especially language conformance, generic-bound negatives, TreeMap stress/ordered traversal, arena memory, selfhost stages, IR parity and ASan/LSan. Only a run whose head SHA equals the current PR head is authoritative; cancelled or stale runs do not count. Do not merge PR #36.
 
 
 ## CI #316 follow-up and next validation gate
