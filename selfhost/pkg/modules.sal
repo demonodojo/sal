@@ -337,11 +337,12 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
             imported_impls = List.new[TImpl]()
             _j = graph_protocol_import_impls(order, &ids, 0, &mut imported_impls)
             imported_fns = List.new[TFn]()
+            has_nominal = graph_has_nominal_impl(&order.progs.get(i).impls, 0)
+            if has_nominal == 1
+                _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
             _j = graph_protocol_append_impls(&imported_impls, 0, &mut tp.impls)
-            if graph_has_nominal_impl(&tp.impls, 0) == 1
-                _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             errs = List.new[String]()
             _l = lower_implicit_protocol_parameters(&mut tp, &mut errs)
             if imported_fns.len() > 0
