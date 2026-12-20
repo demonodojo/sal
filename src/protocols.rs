@@ -894,9 +894,8 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
 }
 
 fn protocol_name_matches(actual: &str, requested: &str) -> bool {
-    actual == requested
-        || matches!(requested, "Mapping" | "MutableMapping" | "MappingBuilder")
-            && actual == format!("std__collections__mapping__{requested}")
+    let short = |name: &str| name.strip_prefix("std__collections__mapping__").unwrap_or(name);
+    short(actual) == short(requested)
 }
 
 fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
