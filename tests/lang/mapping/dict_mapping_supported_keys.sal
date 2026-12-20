@@ -2,10 +2,12 @@
 import "../../../std/collections/mapping.sal"
 
 fn read_int(m: &Mapping[Int, Int]) -> Int ! panic
-    *m.at(&1)
+    key = 1
+    *m.at(&key)
 
 fn read_string(m: &Mapping[String, Int]) -> Int ! panic
-    *m.at(&"x")
+    key = "x"
+    *m.at(&key)
 
 fn read_symbol(m: &Mapping[Symbol, Int]) -> Int ! panic
     key = :ok
