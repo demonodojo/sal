@@ -4003,6 +4003,10 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
             }
         }
+        "sal_panic" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_panic(ptr {a})\\n  unreachable\\n"));
+        }
         "sal_free" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             s.push_str(&format!("  call void @sal_free(ptr {a})\n"));
