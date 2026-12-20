@@ -930,19 +930,18 @@ fn monomorphize_structs(tp: TProgram, cx: &mut MonoCtx, errs: &mut List[String])
 # Concrete receiver methods are vtable slots even when the program never calls them directly.
 # Add their copies before rewriting bodies so nested generic struct types are discovered as well.
 fn sp_mono_struct_program(tp: TProgram, sm: &mut StructMono, methods: &List[TFn]) -> TProgram ! alloc
-    sorted = sp_sorted_fns(methods)
     cur = tp
     done = 0
     first = 1
     while first == 1 || done < sm.news.len()
         end = sm.news.len()
-        cur = sp_append_struct_method_copies(cur, sm, methods, &sorted, done, end)
+        cur = sp_append_struct_method_copies(cur, sm, methods, done, end)
         done = end
         cur = sm.rw_program(&cur)
         first = 0
     cur
 
-fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[TFn], sorted: &List[TFn], start: Int, end: Int) -> TProgram ! alloc
+fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[TFn], start: Int, end: Int) -> TProgram ! alloc
     fns = tp.fns.clone()
     i = start
     while i < end
@@ -954,15 +953,22 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
             params = tg_type_params(&g.tparams)
             vals = sp_split_tabs(&sm.news_args.get(i))
             prefix = receiver + "__"
+            candidates = List.new[TFn]()
+            j = 0
+            while j < methods.len()
+                f = methods.get(j)
+                tps = tg_type_params(&f.tparams)
+                if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
+                    candidates.push(f.clone())
+                j = j + 1
+            sorted = sp_sorted_fns(&candidates)
             j = 0
             while j < sorted.len()
                 f = sorted.get(j)
-                tps = tg_type_params(&f.tparams)
-                if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
-                    method = f.name.slice(prefix.len(), f.name.len())
-                    name = instance + "__" + method
-                    if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, methods.len()) < 0
-                        fns.push(sp_instantiate(&f, &name, &vals))
+                method = f.name.slice(prefix.len(), f.name.len())
+                name = instance + "__" + method
+                if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, methods.len()) < 0
+                    fns.push(sp_instantiate(&f, &name, &vals))
                 j = j + 1
         i = i + 1
     TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
