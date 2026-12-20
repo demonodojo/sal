@@ -717,15 +717,21 @@ fn run(
         // before renaming generic targets: rename_call_block expects an Ident.
         let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
         let mut methods_lowered = false;
+        let mut lowered_in = Vec::new();
         for item in &mut p.items {
             if let Item::Fn(f) = item {
-                if type_params_of(f).is_empty() {
-                    methods_lowered |= crate::methods::lower_recorded_calls(f, &resolved);
+                if type_params_of(f).is_empty() && crate::methods::lower_recorded_calls(f, &resolved) {
+                    methods_lowered = true;
+                    lowered_in.push(f.name.clone());
                 }
             }
         }
         let calls = std::mem::take(&mut *env.generic_calls.borrow_mut());
         let mut keys: Vec<_> = calls.into_iter().collect();
+        if methods_lowered || !keys.is_empty() {
+            eprintln!("specialize round {}: lowered methods in {:?}; generic callees {:?}",
+                _round, lowered_in, keys.iter().map(|(_, (callee, _))| callee.clone()).collect::<Vec<_>>());
+        }
         keys.sort_by(|a, b| a.0.cmp(&b.0));
         let mut renames: HashMap<String, Vec<(u32, u32, String, String)>> = HashMap::new();
         let mut new_fns: Vec<(String, FnDef)> = Vec::new();
