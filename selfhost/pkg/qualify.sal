@@ -282,7 +282,11 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
 
 # Empty string when missing.
 fn is_std_mapping_protocol(modid: &String, name: &String) -> Int
-    if modid.eq("std__collections__mapping") == 1
+    suffix = "__std__collections__mapping"
+    n = modid.len()
+    stable = modid.eq("std__collections__mapping") == 1
+        || (n >= suffix.len() && modid.slice(n - suffix.len(), n).eq(&suffix) == 1)
+    if stable == 1
         name.eq("Mapping") + name.eq("MutableMapping") + name.eq("MappingBuilder") > 0
     else
         0
