@@ -67,12 +67,15 @@ fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int 
         next = arena.entries.get(index).next
         arena.free_entry_head = next
         slot = arena.entries.get_mut(index)
-        slot.entry = Some(TreeEntry(key, value))
+        fresh_entry: TreeEntry[K, V] = TreeEntry(key, value)
+        slot.entry = Some(fresh_entry)
         slot.next = -1
         index
     else
         index = arena.entries.len()
-        arena.entries.push(TreeEntrySlot(Some(TreeEntry(key, value)), -1))
+        appended_entry: TreeEntry[K, V] = TreeEntry(key, value)
+        appended_slot: TreeEntrySlot[K, V] = TreeEntrySlot(Some(appended_entry), -1)
+        arena.entries.push(appended_slot)
         index
 
 fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
