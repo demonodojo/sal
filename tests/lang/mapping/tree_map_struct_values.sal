@@ -6,7 +6,7 @@ struct Payload
     marker: Int
 
 fn main() -> Int ! alloc, panic
-    let mut m = TreeMap.build_empty[Int, Payload]()
+    m = TreeMap.build_empty[Int, Payload]()
     m.put(1, Payload(7, 9))
     match m.at_mut(&1)
         Some(payload) => payload.value = 42
