@@ -28,17 +28,17 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
     root: Int
     size: Int
 
-fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> &K
+fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
     slot = arena.entries.get(index)
     match &slot.entry
-        Some(entry) => &entry.key
-        None => panic("TreeMap entry not found")
+        Some(entry) => Some(&entry.key)
+        None => None
 
-fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> &V
+fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
     slot = arena.entries.get(index)
     match &slot.entry
-        Some(entry) => &entry.value
-        None => panic("TreeMap entry not found")
+        Some(entry) => Some(&entry.value)
+        None => None
 
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V
     slot = arena.entries.get_mut(index)
@@ -49,9 +49,17 @@ fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V
 fn tree_value_slot_assign[V](slot: &mut V, value: V) -> Unit
     *slot = value
 
+fn tree_entry_noop() -> Unit
+    let ignored = 0
+
+fn tree_value_slot_assign[V](slot: &mut V, value: V) -> Unit
+    *slot = value
+
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
-    slot = tree_entry_value_mut(arena, index)
-    tree_value_slot_assign(slot, value)
+    slot = arena.entries.get_mut(index)
+    match &mut slot.entry
+        Some(entry) => tree_value_slot_assign(&mut entry.value, value)
+        None => tree_entry_noop()
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
     if arena.free_entry_head >= 0
@@ -175,14 +183,16 @@ fn tree_find[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
         -1
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
-        if cmp == 0
-            root
-        elsif cmp < 0
-            tree_find(arena, arena.nodes.get(root).left, key)
-        else
-            tree_find(arena, arena.nodes.get(root).right, key)
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(&existing)
+                if cmp == 0
+                    root
+                elsif cmp < 0
+                    tree_find(arena, arena.nodes.get(root).left, key)
+                else
+                    tree_find(arena, arena.nodes.get(root).right, key)
+            None => -1
 
 fn tree_insert[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: K, value: V) -> Int ! alloc
     if root < 0
@@ -190,8 +200,9 @@ fn tree_insert[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: K, value:
         tree_alloc_node(arena, entry)
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
+        cmp = match tree_entry_key(arena, entry)
+            Some(existing) => key.compare(&existing)
+            None => -1
         if cmp < 0
             left = arena.nodes.get(root).left
             child = tree_insert(arena, left, key, value)
@@ -224,63 +235,69 @@ fn tree_lower_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> I
         -1
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
-        if cmp == 0
-            root
-        elsif cmp < 0
-            left = arena.nodes.get(root).left
-            candidate = tree_lower_bound(arena, left, key)
-            if candidate < 0
-                root
-            else
-                candidate
-        else
-            right = arena.nodes.get(root).right
-            tree_lower_bound(arena, right, key)
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(&existing)
+                if cmp == 0
+                    root
+                elsif cmp < 0
+                    left = arena.nodes.get(root).left
+                    candidate = tree_lower_bound(arena, left, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    right = arena.nodes.get(root).right
+                    tree_lower_bound(arena, right, key)
+            None => -1
 
 fn tree_upper_bound[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
     if root < 0
         -1
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
-        if cmp < 0
-            left = arena.nodes.get(root).left
-            candidate = tree_upper_bound(arena, left, key)
-            if candidate < 0
-                root
-            else
-                candidate
-        else
-            right = arena.nodes.get(root).right
-            tree_upper_bound(arena, right, key)
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(&existing)
+                if cmp < 0
+                    left = arena.nodes.get(root).left
+                    candidate = tree_upper_bound(arena, left, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    right = arena.nodes.get(root).right
+                    tree_upper_bound(arena, right, key)
+            None => -1
 
 fn tree_predecessor[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
     if root < 0
         -1
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
-        if cmp > 0
-            right = arena.nodes.get(root).right
-            candidate = tree_predecessor(arena, right, key)
-            if candidate < 0
-                root
-            else
-                candidate
-        else
-            left = arena.nodes.get(root).left
-            tree_predecessor(arena, left, key)
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(&existing)
+                if cmp > 0
+                    right = arena.nodes.get(root).right
+                    candidate = tree_predecessor(arena, right, key)
+                    if candidate < 0
+                        root
+                    else
+                        candidate
+                else
+                    left = arena.nodes.get(root).left
+                    tree_predecessor(arena, left, key)
+            None => -1
 
 fn tree_key_at[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
     if index < 0
         None
     else
         entry = arena.nodes.get(index).entry
-        Some(tree_entry_key(arena, entry))
+        tree_entry_key(arena, entry)
 
 fn tree_remove_min[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
     left = arena.nodes.get(root).left
@@ -298,8 +315,9 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
         -1
     else
         entry = arena.nodes.get(root).entry
-        existing = tree_entry_key(arena, entry)
-        cmp = key.compare(existing)
+        cmp = match tree_entry_key(arena, entry)
+            Some(existing) => key.compare(&existing)
+            None => 1
         if cmp < 0
             left = arena.nodes.get(root).left
             new_left = tree_remove(arena, left, key)
@@ -373,7 +391,9 @@ method TreeMap.at(&self, key: &K) -> &V ! panic
         panic("TreeMap key not found")
     else
         entry = self.arena.nodes.get(index).entry
-        tree_entry_value(&self.arena, entry)
+        match tree_entry_value(&self.arena, entry)
+            Some(value) => value
+            None => panic("TreeMap entry not found")
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find(&self.arena, self.root, &key)
