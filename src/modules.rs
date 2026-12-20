@@ -244,10 +244,22 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
     for module in &mut graph.order {
         module.program.items.retain(|item| !matches!(item, Item::Fn(f) if f.params.iter().any(|p| matches!(p.ty, crate::ast::Type::Fn { .. }))));
     }
-    // Keep generic receiver methods alive until concrete generic struct instances
-    // have materialized their protocol-vtable entries. The sweep removes the templates
-    // only after those concrete symbols have been emitted into the graph.
-    monomorphize_graph_structs(graph)?;
+    // Keep generic struct templates and their instance map alive across rounds:
+    // generic helpers exposed by concrete receiver methods can themselves construct
+    // nested generic structs (TreeMap's AVL nodes are one example).
+    crate::specialize::reset_instances();
+    let mut struct_ctx = crate::specialize::StructCtx::default();
+    for module in &graph.order {
+        for item in &module.program.items {
+            match item {
+                Item::Struct(s) => { struct_ctx.taken.insert(s.name.clone()); }
+                Item::Enum(e) => { struct_ctx.taken.insert(e.name.clone()); }
+                _ => {}
+            }
+        }
+    }
+    let mut existing_structs: HashMap<(String, Vec<String>), String> = HashMap::new();
+    monomorphize_graph_structs(graph, &mut struct_ctx, &mut existing_structs)?;
 
     // Generic receiver methods are emitted by struct monomorphization. Their
     // concrete bodies can call generic helpers (TreeMap's AVL routines are a
@@ -297,9 +309,17 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
         existing.extend(made);
         graph.order[i].program = prog;
     }
+
+    // The second generic pass can expose constructors in concrete helper copies.
+    // Revisit struct instances before erasing the generic struct definitions.
+    resolve_graph_methods(graph)?;
+    monomorphize_graph_structs(graph, &mut struct_ctx, &mut existing_structs)?;
+    resolve_graph_methods(graph)?;
+
     {
         let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
         crate::specialize::sweep_generics(&mut progs);
+        crate::specialize::sweep_generic_structs(&mut progs);
     }
     Ok(())
 }
