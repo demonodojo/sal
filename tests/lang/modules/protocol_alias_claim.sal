@@ -14,5 +14,8 @@ method Number.marker(&self) -> b.Tag
 method Text.marker(&self) -> String
     self.value
 
+fn read_tag(x: a.Marker[b.Tag]) -> Int
+    x.marker().value
+
 fn main() -> Int ! alloc
-    Number(42).marker().value + Text("x").marker().len() - 1
+    read_tag(Number(42)) + Text("x").marker().len() - 1

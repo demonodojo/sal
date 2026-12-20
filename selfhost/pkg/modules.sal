@@ -332,6 +332,7 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
             errs = List.new[String]()
+            _l = lower_implicit_protocol_parameters(&mut tp, &mut errs)
             if imported_fns.len() > 0
                 checked = TProgram(tp.fns.clone(), tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
                 _d = graph_protocol_append_fns(&imported_fns, 0, &mut checked.fns)

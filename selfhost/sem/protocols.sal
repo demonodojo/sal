@@ -294,6 +294,57 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
         out.push(TParam(p.name.dup(), tg_subst(&p.ty, tparams, args), p.mode))
         proto_subst_params(src, tparams, args, i + 1, out)
 
+fn lower_implicit_protocol_parameters(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
+    lower_implicit_protocol_fns(&mut tp.fns, 0, tp.fns.len(), &tp.protocols, errs)
+
+fn lower_implicit_protocol_fns(fns: &mut List[TFn], i: Int, n: Int, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = list_get(fns, i)
+        _l = lower_implicit_protocol_fn(&mut f, protocols, errs)
+        fns.set(i, f)
+        lower_implicit_protocol_fns(fns, i + 1, n, protocols, errs)
+
+fn lower_implicit_protocol_fn(f: &mut TFn, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
+    lower_implicit_protocol_params(f, protocols, 0, 0, errs)
+
+fn lower_implicit_protocol_params(f: &mut TFn, protocols: &List[TProtocol], i: Int, fresh: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= f.params.len()
+        0
+    else
+        param = list_get(&mut f.params, i)
+        ty = trim_spaces(param.ty.dup())
+        inner = ty_deref(&ty)
+        pname = ty_base(&inner)
+        tps = tg_type_params(&f.tparams)
+        pi = if pname.eq("any") == 1 || tg_index(&tps, &pname, 0, tps.len()) >= 0
+            0 - 1
+        else
+            proto_find(protocols, &pname, 0, protocols.len())
+        if pi >= 0
+            proto = protocols.get(pi)
+            args = tg_args(&inner)
+            if args.len() != proto.tparams.len()
+                errs.push("E_TYPE: protocol parameter " + pname + " expects " + proto.tparams.len().to_str() + " type argument(s), found " + args.len().to_str())
+            elsif f.extern_sym.len() > 0
+                errs.push("E_TYPE: extern functions cannot use static protocol parameters")
+            else
+                name = "$protocol_arg_" + fresh.to_str()
+                prefix = if tg_is_ref(&ty) == 1
+                    ty.slice(0, ty.len() - inner.len())
+                else
+                    ""
+                param.ty = prefix + name
+                f.tparams.push(name.dup())
+                claims = List.new[String]()
+                claims.push(inner)
+                f.generic_bounds.push(TGenericBound(name, claims))
+                f.params.set(i, param)
+                return lower_implicit_protocol_params(f, protocols, i + 1, fresh + 1, errs)
+        f.params.set(i, param)
+        lower_implicit_protocol_params(f, protocols, i + 1, fresh, errs)
+
 fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
     if proto_find(&tp.protocols, &"Drop", 0, (&tp.protocols).len()) >= 0
         _e = errs.push("E_TYPE: Drop is the compiler protocol and cannot be declared")
