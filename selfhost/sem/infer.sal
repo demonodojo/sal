@@ -1277,7 +1277,8 @@ fn mapping_claim_pair(c: &mut IC, claims: &List[String], proto: &String, tps: &L
     i = 0
     while i < claims.len()
         claim = claims.get(i)
-        if proto_name_eq(&ty_base(&claim), proto) == 1
+        claim_name = ty_base(&claim)
+        if proto_name_eq(&claim_name, proto) == 1
             if found == 1
                 ic_fail(c, &"E_TYPE: ambiguous mapping protocol claim")
                 return List.new[String]()
