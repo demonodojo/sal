@@ -8141,7 +8141,7 @@ mod arena_export_emission_tests {
 
     #[test]
     fn int_to_string_expression_has_owned_string_export_tag() {
-        let source = "fn main() -> Int ! alloc\\n    s = int_to_str(42)\\n    0\\n";
+        let source = "fn main() -> Int ! alloc\n    s = int_to_str(42)\n    0\n";
         let prog = crate::parser::parse(source).unwrap();
         let inferred = crate::infer::infer_program(&prog).unwrap();
         let strings = StringEnv::from_program(&prog).with_infer(&inferred);
