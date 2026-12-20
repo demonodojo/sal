@@ -696,3 +696,19 @@ The builtins are implemented in the Rust and selfhost type checkers, Rust IR/LLV
 The #331 language log's Option/reference mismatches in `tree_map_at_mut_blocks_put`, `tree_map_ordered_bounds`, and the numeric cascade in `tree_map_stress` are addressed by this implementation; this is not yet a test result. #331 passed target, LLVM, drops, frontend, kernels, standard, semantics, builtins and instrument jobs, but failed the above independent language/selfhost blockers. All development commits for these corrections use `[skip ci]`.
 
 This documentation update opens the next full PR CI gate on the exact new HEAD. Verify the complete language suite (including the new struct-value and parameter-name regressions), stage-2/selfhost-rest, both selfhost parity stages, memory/ASan, and the aggregate gate. Read each first concrete error before making further changes. Do not merge PR #36.
+
+
+
+## CI #333 follow-up corrections
+
+CI #333 ran on `4bab16b728f34d310bb5412b0f5b91876a98c4b2`. Its independent failures and corrections are:
+
+- `area-toolchain` stage-2 selfhost compilation stopped at `selfhost/ir/fuse.sal`: `str_own(&fname)` already returns the integer string handle, so calling `.to_int()` was invalid. Removed the redundant conversion. The selfhost parity, rest and instrumented-selfhost failures that reported the same compiler error were cascades.
+- `area-lang` reported `Int.compare` receiving `Int` where `&Int` was expected after the TreeMap comparison edit; restored `key.compare(&existing)`. The two new regression fixtures also used unsupported typed `let` declarations; they now use inferred `let mut` bindings and `TreeMap.build_empty`.
+- `area-memory` exposed an overly broad IR rule that treated every identifier whose type was `&mut T` for a cell-like T as a cell handle. This misclassified ordinary mutable receivers (notably transparent/drop-managed values) and emitted `sal_cell_get` on an object handle. Reverted type-only identifier classification. Mutable references extracted from `Option[&mut T]` are instead marked from the resolved enum payload type, scoped to the matching arm; call expressions are classified only when they are known slot-producing builtins.
+- The selfhost IR and C emitter now apply the same restriction: direct slot-producing builtins may return cell handles; mutable Option pattern binders receive scoped cell metadata from their payload type. Ordinary user calls and `&mut self` receivers are not inferred to be cells merely from their type.
+- `area-std` failed `tests/sal/test_owned_fd.sal` with a child-process signal (exit code unavailable), although it passed on #326. This is being treated as a possible consequence of the overly broad cell-handle rule above; the corrected gate must confirm whether it is resolved before any environmental explanation is accepted.
+
+The TreeMap regression fixtures now exercise both a String value (cell-slot ABI) and a two-field, non-transparent struct value (object-handle ABI) through `Mapping.at_mut`. The latter also verifies that mutating one field preserves the other. The parameter named `entry` fixture remains in place for the reserved LLVM block-label fix.
+
+No #333 full-matrix pass is claimed. This documentation commit opens the next full gate on the corrected exact HEAD. Inspect `area-lang`, every selfhost stage and parity job, `area-memory`/ASan, `area-std`, and the aggregate gate. Do not merge PR #36.
