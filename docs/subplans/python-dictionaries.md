@@ -805,3 +805,19 @@ Corrective changes:
 - `area-rest`'s `each_selfhost_module_checks_under_memory_cap` measured `fuse.sal` at 160,088 KB against the 160,000 KB limit. Consolidated duplicate cell-handle classification and simplified the Option-list slot check without changing the cell/enum conditions or relaxing the limit.
 
 The complete selfhost call-site sweep and regression updates are complete; this commit starts the authoritative full gate and is intentionally left without `[skip ci]`. No result is claimed until the workflow for this exact PR head finishes. These changes are incremental and still require verification. The complete gate must prove: no `sal_u_result_err_str`/`sal_u_result_pass_err` unresolved references in either selfhost build; all TreeMap and generic MappingBuilder dispatch fixtures compile and run; both compiler paths agree; `fuse.sal` stays below the existing RSS cap; and the full memory/ASan, parity, language and aggregate matrix passes on the exact final SHA. Do not merge PR #36.
+
+
+## Follow-up stabilization after CI #345
+
+The follow-up pass addresses the failures left by CI #345 without changing any conformance or memory threshold:
+
+- Generic receiver methods are now materialized before generic templates are swept. Both compilers run a second generic-function pass over those concrete methods, so helper calls from methods such as `TreeMap.put` and `TreeMap.at` receive concrete symbols too.
+- The graph pipelines retain generic struct templates and their instance maps through the helper-specialization pass, then revisit struct monomorphization so nested generic values and constructor calls in the newly emitted helpers are rewritten before the final sweep.
+- Single-file selfhost preparation now performs protocol-bound checking, provided-method construction, method resolution, mapping-literal/access lowering from contextual inference records, lambda specialization, two-phase generic/struct monomorphization, and for-loop resolution. The single-file path no longer skips the graph path's semantic preparation.
+- Abstract static protocol calls substitute protocol type placeholders only on `Self.*` calls; unrelated explicit generic arguments in the same abstract body are preserved.
+- `cx_structs` now borrows `Cx.env.structs` instead of cloning the full struct list. Fusion and field-cleanup callers use the borrowed list; the RSS cap remains 160,000 KB.
+- The generic receiver-method regression now also asserts that a generic helper called from the concrete method body is specialized (not just that the receiver method symbol exists).
+
+A temporary diagnostic in the instrumented selfhost test reports LLVM functions containing `sal_arena_enter`/`sal_arena_leave` calls. Use its output to isolate the remaining `LEAK site arena` if it persists; remove the diagnostic once the cause is fixed.
+
+The current working head is being checked by the next full CI run. The required acceptance criteria remain unchanged: all TreeMap/Dict dispatch and literal tests, Rust/selfhost parity, the full language suite, instrumented selfhost leak checks, and `fuse.sal` below the existing RSS cap must pass on one exact SHA. Do not merge PR #36.
