@@ -3438,7 +3438,7 @@ fn selfhost_generic_mapping_builder_dispatch_and_ownership() {
     let _ = fs::remove_file(bin);
     let _ = fs::remove_file(path);
 
-    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box[K, V]\n    value: V\nmethod Box.build_insert(self, key: K, value: V) -> Box[K, V] ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    next = add(b, 42, 42)\n    b.value\n";
+    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box impl MappingBuilder[Int, Int]\n    value: Int\nmethod Box.build_insert(self, key: Int, value: Int) -> Box ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    next = add(b, 42, 42)\n    b.value\n";
     let path = write_temp_sal(moved);
     let mut cmd = Command::new(&stage1);
     cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-move")).current_dir(root());
