@@ -1608,7 +1608,11 @@ fn export_keep_args(
     // Mutable container receivers can be represented by a reference cell. The
     // runtime export needs the container handle itself so it can find the
     // allocator that owns the container, not the address of the reference cell.
-    if args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
+    let receiver_is_ref = args
+        .first()
+        .and_then(|arg| strings.expr_type(arg))
+        .is_some_and(|ty| matches!(ty, Type::Ref { .. }));
+    if receiver_is_ref || args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
         owner = cell_get(&owner, counter, instructions);
     }
     for &i in idxs {
@@ -1618,7 +1622,10 @@ fn export_keep_args(
         let Some((tag, desc)) = export_tag(&args[i], strings) else {
             continue;
         };
-        let raw = arg_names[i].clone();
+        let mut raw = arg_names[i].clone();
+        if is_cell_handle(&args[i], strings) {
+            raw = cell_get(&raw, counter, instructions);
+        }
         let desc_ssa = if desc.is_empty() {
             "0".to_string()
         } else {
