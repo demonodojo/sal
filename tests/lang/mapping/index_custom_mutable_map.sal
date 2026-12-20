@@ -26,9 +26,9 @@ method PairMap.len(&self) -> Int
 
 method PairMap.has(&self, key: &Bool) -> Bool
     if *key
-        return self.second_present
+        self.second_present
     else
-        return self.first_present
+        self.first_present
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
