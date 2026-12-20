@@ -1,0 +1,15 @@
+# error: E_TYPE
+protocol Consume
+    method consume(self) -> Int
+
+struct Number impl Consume
+    n: Int
+
+method Number.consume(self) -> Int
+    self.n
+
+fn bad[T: Consume](x: T) -> Int
+    x.consume()
+
+fn main() -> Int
+    bad(Number(42))

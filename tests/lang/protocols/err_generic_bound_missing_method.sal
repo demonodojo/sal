@@ -1,0 +1,15 @@
+# error: E_TYPE
+protocol HasValue
+    method value(&self) -> Int
+
+struct Number impl HasValue
+    n: Int
+
+method Number.value(&self) -> Int
+    self.n
+
+fn bad[T: HasValue](x: T) -> Int
+    x.missing()
+
+fn main() -> Int
+    bad(Number(1))

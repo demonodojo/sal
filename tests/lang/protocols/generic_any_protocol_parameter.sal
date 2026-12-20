@@ -1,0 +1,15 @@
+# exit: 42
+protocol Value
+    method value(&self) -> Int
+
+struct Number impl Value
+    n: Int
+
+method Number.value(&self) -> Int
+    self.n
+
+fn read_any(x: any[Value]) -> Int
+    x.value()
+
+fn main() -> Int
+    read_any(Number(42))

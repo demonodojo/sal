@@ -3311,19 +3311,53 @@ fn selfhost_mapping_dot_generic_call_diagnostics() {
 
 
 #[test]
-fn selfhost_generic_protocol_bounds_fail_closed() {
+fn selfhost_generic_protocol_bounds_static_dispatch() {
     let stage1 = compile_selfhost(false);
     for source in [
-        "fn compare[T: Ord](a: T) -> Int\n    0\nfn main() -> Int\n    0\n",
-        "fn lookup[K: Mapping[String, Int] + Ord, V](key: K, value: V) -> Int\n    0\nfn main() -> Int\n    0\n",
-        "struct TreeMap[K: Ord, V]\n    size: Int\nfn main() -> Int\n    0\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn maximum[T: Comparable](a: T, b: T) -> T\n    if a.compare(b) >= 0\n        a\n    else\n        b\nfn main() -> Int\n    maximum(Number(42), Number(1)).n\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn choose[T: Comparable](a: T, b: T) -> T\n    if a.compare(b) >= 0\n        a\n    else\n        b\nfn forward[K: Comparable](a: K, b: K) -> K\n    choose(a, b)\nfn main() -> Int\n    forward(Number(42), Number(1)).n\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\n    method value(&self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nmethod Number.value(&self) -> Int\n    self.n\nstruct Holder[T: Comparable]\n    item: T\nfn read[T: Comparable](holder: Holder[T]) -> Int\n    holder.item.value()\nfn main() -> Int\n    holder = Holder(Number(42))\n    read(holder)\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read(x: Value) -> Int\n    x.value()\nfn main() -> Int\n    read(Number(42))\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read(x: &Value) -> Int\n    x.value()\nfn main() -> Int\n    n = Number(42)\n    read(&n)\n",
+        "protocol Getter[T]\n    method get(&self) -> T\nstruct Number impl Getter[Int]\n    n: Int\nmethod Number.get(&self) -> Int\n    self.n\nfn read(x: Getter[Int]) -> Int\n    x.get()\nfn main() -> Int\n    read(Number(42))\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn identity[T: Comparable](x: T) -> T\n    x\nfn main() -> Int\n    identity[Number](Number(42)).n\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read_any(x: any[Value]) -> Int\n    x.value()\nfn main() -> Int\n    read_any(Number(42))\n",
+        "protocol Value\n    method value(&self) -> Int ! io\nstruct Reader impl Value\n    n: Int\nmethod Reader.value(&self) -> Int ! io\n    self.n\nfn read(x: Value) -> Int ! io\n    x.value()\nfn main() -> Int ! io\n    read(Reader(42))\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-positive")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_generic_protocol_bounds_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Plain\n    n: Int\nfn needs[T: Comparable](x: T) -> Int\n    x.compare(x)\nfn main() -> Int\n    needs(Plain(42))\n", "does not implement protocol"),
+        ("protocol HasValue\n    method value(&self) -> Int\nstruct Number impl HasValue\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn bad[T: HasValue](x: T) -> Int\n    x.missing()\nfn main() -> Int\n    bad(Number(1))\n", "has no bound providing method"),
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nfn inner[T: Comparable](x: T) -> Int\n    x.compare(x)\nfn outer[K](x: K) -> Int\n    inner(x)\nfn main() -> Int\n    0\n", "does not implement protocol"),
+        ("fn bad[T: Missing](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "unknown protocol"),
+        ("protocol Getter[T]\n    method get(&self) -> T\nfn bad[K: Getter](x: K) -> Int\n    0\nfn main() -> Int\n    0\n", "expects 1 type argument"),
+        ("protocol Value\n    method value(&self) -> Int\nextern fn foreign(x: Value) -> Int\nfn main() -> Int\n    0\n", "extern functions cannot use static protocol parameters"),
+        ("protocol A\n    method value(&self) -> Int\nprotocol B\n    method value(&self) -> Int\nstruct Number impl A, B\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read[T: A + B](x: T) -> Int\n    x.value()\nfn main() -> Int\n    read(Number(42))\n", "ambiguous constrained method"),
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Holder[T: Comparable]\n    item: T\nstruct Plain\n    n: Int\nfn main() -> Int\n    holder = Holder(Plain(42))\n    holder.item.n\n", "does not implement protocol"),
+        ("protocol Consume\n    method consume(self) -> Int\nstruct Number impl Consume\n    n: Int\nmethod Number.consume(self) -> Int\n    self.n\nfn bad[T: Consume](x: T) -> Int\n    x.consume()\nfn main() -> Int\n    bad(Number(42))\n", "must be a non-generic shared instance method"),
+        ("protocol Mutate\n    method mutate(&mut self) -> Int\nstruct Number impl Mutate\n    n: Int\nmethod Number.mutate(&mut self) -> Int\n    self.n\nfn bad[T: Mutate](x: T) -> Int\n    x.mutate()\nfn main() -> Int\n    bad(Number(42))\n", "must be a non-generic shared instance method"),
+        ("protocol Value\n    method value(&self) -> Int ! io\nstruct Reader impl Value\n    n: Int\nmethod Reader.value(&self) -> Int ! io\n    self.n\nfn read(x: Value) -> Int\n    x.value()\nfn main() -> Int ! io\n    read(Reader(42))\n", "E_EFFECT"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
-        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-gate")).current_dir(root());
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-negative")).current_dir(root());
         let out = stage1_output(cmd);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("generic protocol bounds are parsed but not enabled"), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
         let _ = fs::remove_file(path);
     }
 }

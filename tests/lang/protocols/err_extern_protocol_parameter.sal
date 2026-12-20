@@ -1,0 +1,8 @@
+# error: E_TYPE
+protocol Value
+    method value(&self) -> Int
+
+extern fn foreign(x: Value) -> Int
+
+fn main() -> Int
+    0

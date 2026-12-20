@@ -1,0 +1,15 @@
+# exit: 42
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+
+struct Number impl Comparable
+    n: Int
+
+method Number.compare(&self, other: Number) -> Int
+    self.n - other.n
+
+fn identity[T: Comparable](x: T) -> T
+    x
+
+fn main() -> Int
+    identity[Number](Number(42)).n

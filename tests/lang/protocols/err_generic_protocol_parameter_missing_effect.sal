@@ -1,0 +1,15 @@
+# error: E_EFFECT
+protocol Value
+    method value(&self) -> Int ! io
+
+struct Reader impl Value
+    n: Int
+
+method Reader.value(&self) -> Int ! io
+    self.n
+
+fn read(x: Value) -> Int
+    x.value()
+
+fn main() -> Int ! io
+    read(Reader(42))

@@ -1,0 +1,23 @@
+# exit: 42
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+    method value(&self) -> Int
+
+struct Number impl Comparable
+    n: Int
+
+method Number.compare(&self, other: Number) -> Int
+    self.n - other.n
+
+method Number.value(&self) -> Int
+    self.n
+
+struct Holder[T: Comparable]
+    item: T
+
+fn read[T: Comparable](holder: Holder[T]) -> Int
+    holder.item.value()
+
+fn main() -> Int
+    holder = Holder(Number(42))
+    read(holder)
