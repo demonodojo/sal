@@ -7185,9 +7185,11 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
                 cell_refs.push(bind.clone());
             }
         }
-        if let Some(Type::Named { name: sn, args: targs, .. }) = resolved {
-            if targs.is_empty() && strings.structs.contains_key(&sn) {
-                named.push((bind.clone(), sn));
+        if let Some(resolved_ty) = &resolved {
+            if let Type::Named { name: sn, args: targs, .. } = peel_ref_ty(resolved_ty) {
+                if targs.is_empty() && strings.structs.contains_key(sn) {
+                    named.push((bind.clone(), sn.clone()));
+                }
             }
         }
     }
