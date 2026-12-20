@@ -221,6 +221,12 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
         let path = graph.order[i].path.clone();
         let has_methods = graph.order[i].has_methods;
         let g: &ModuleGraph = graph;
+        // Resolve concrete receiver calls before monomorphization. Otherwise the generic-call
+        // collector sees a method call in this round; if it is rewritten afterwards, there is
+        // no second round to specialize the newly exposed generic callee.
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
         let made = crate::specialize::monomorphize(&mut prog, &mut ctx, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
