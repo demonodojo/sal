@@ -1,0 +1,14 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+struct Payload
+    value: Int
+
+fn main() -> Int ! alloc, panic
+    let mut m: TreeMap[Int, Payload] = {[1]: Payload(7)}
+    match m.at_mut(&1)
+        Some(payload) => payload.value = 42
+        None => 0
+    match m.at(&1)
+        Some(payload) => payload.value
+        None => 0
