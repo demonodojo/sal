@@ -292,6 +292,103 @@ fn check_protocol_reference_scope(
     Ok(())
 }
 
+/// Reject unqualified references to types that are visible only through an
+/// alias. Qualified references are resolved by qualify_type immediately after.
+fn check_type_reference_scope(
+    prog: &Program,
+    visible: &HashMap<String, String>,
+    known: &HashSet<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    fn ty(
+        t: &Type,
+        params: &[String],
+        visible: &HashMap<String, String>,
+        known: &HashSet<String>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        match t {
+            Type::Named { name, args, span } => {
+                if known.contains(name) && !params.contains(name) && !visible.contains_key(name) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("type `{name}` requires an import qualifier"),
+                        *span,
+                    )]);
+                }
+                for arg in args {
+                    ty(arg, params, visible, known)?;
+                }
+            }
+            Type::Qualified { qual, name, args, span } => {
+                if !visible.contains_key(&format!("{qual}.{name}")) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("type `{qual}.{name}` is not visible in this module"),
+                        *span,
+                    )]);
+                }
+                for arg in args {
+                    ty(arg, params, visible, known)?;
+                }
+            }
+            Type::Ref { inner, .. } => ty(inner, params, visible, known)?,
+            Type::Fn { params: ps, ret, .. } => {
+                for p in ps {
+                    ty(p, params, visible, known)?;
+                }
+                ty(ret, params, visible, known)?;
+            }
+            Type::Tensor { .. } => {}
+        }
+        Ok(())
+    }
+    fn claims(
+        cs: &[ProtocolClaim],
+        params: &[String],
+        visible: &HashMap<String, String>,
+        known: &HashSet<String>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        for claim in cs {
+            for arg in &claim.args {
+                ty(arg, params, visible, known)?;
+            }
+        }
+        Ok(())
+    }
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                for bound in &f.generic_bounds {
+                    claims(&bound.protocols, &f.type_params, visible, known)?;
+                }
+                for param in &f.params {
+                    ty(&param.ty, &f.type_params, visible, known)?;
+                }
+                ty(&f.ret, &f.type_params, visible, known)?;
+            }
+            Item::Struct(s) => {
+                for bound in &s.generic_bounds {
+                    claims(&bound.protocols, &s.type_params, visible, known)?;
+                }
+                claims(&s.protocols, &s.type_params, visible, known)?;
+                for field in &s.fields {
+                    ty(&field.ty, &s.type_params, visible, known)?;
+                }
+            }
+            Item::Enum(e) => {
+                claims(&e.protocols, &e.type_params, visible, known)?;
+                for variant in &e.variants {
+                    for field in &variant.fields {
+                        ty(field, &e.type_params, visible, known)?;
+                    }
+                }
+            }
+            Item::Impl(i) => claims(&i.protocols, &[], visible, known)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn rename_protocol_claim_names(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
     for claim in claims {
         if let Some(link) = links.get(&claim.name) { claim.name = link.clone(); }
