@@ -11,7 +11,7 @@ struct Text impl b.Marker[String]
 method Number.marker(&self) -> b.Tag
     b.Tag(self.value)
 
-method Text.marker(&self) -> String
+method Text.marker(&self) -> String ! alloc
     self.value.clone()
 
 fn read_tag(x: a.Marker[b.Tag]) -> Int
