@@ -1084,6 +1084,30 @@ fn emit_c_symbol(arg: &Expr, tc: &mut Tc) -> String ! alloc
         _ => "0"
 
 
+fn emit_c_list_option_get(args_e: &List[Expr], arg_parts: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+    if args_e.len() != 2 || arg_parts.len() != 2
+        "0"
+    else
+        fname = "sal_list_option_get_ref"
+        if str_eq(texpr_type(&tc.env, &args_e.get(0)).as_str(), "") == 0
+            list_ty = ty_deref(&texpr_type(&tc.env, &args_e.get(0)))
+            option_ty = tt_list_elem(&list_ty)
+            value_ty = ty_type_arg(&option_ty, 0)
+            base = ty_base(&value_ty)
+            cell = tt_is_cell(&tc.env.structs, &value_ty)
+            is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+            if str_eq(&args_e.get(0).to_string(), "") == 1
+                fname = "sal_list_option_get_ref"
+            elsif cell == 1 || is_enum == 1
+                fname = if str_eq(&list_get(arg_parts, 0), "") == 1
+                    "sal_list_option_get_mut"
+                else
+                    "sal_list_option_get_mut"
+            else
+                fname = "sal_list_option_get_ref"
+        stmts.push("  extern int64_t " + fname + "();\\n")
+        "((int64_t)" + fname + "(" + arg_parts.get(0) + ", " + arg_parts.get(1) + "))"
+
 fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     arg_parts = List.new[String]()
     emit_c_args(args_e, 0, list_len(args_e), user, stmts, tc, &mut arg_parts)
@@ -1112,6 +1136,8 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &Li
         emit_c_list_new(targs, 0, tc)
     elsif str_eq(fname, "list_new_owned") == 1
         emit_c_list_new(targs, 1, tc)
+    elsif str_eq(fname, "list_option_get_ref") + str_eq(fname, "list_option_get_mut") > 0
+        emit_c_list_option_get(args_e, &arg_parts, stmts, tc)
     elsif fname.eq("chan_new") == 1
         emit_c_runtime1(&"sal_chan_new", &emit_c_list_new(targs, 1, tc), stmts)
     elsif fname.eq("mutex_new") == 1
