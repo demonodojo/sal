@@ -1,0 +1,18 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Int, Int]()
+    m.put(1, 10)
+    m.put(2, 20)
+    m.put(3, 30)
+    if !m.remove(&2) || m.has(&2) || m.len() != 2
+        return 0
+    m.put(2, 42)
+    if *m.at(&2) != 42 || m.len() != 3
+        return 0
+    m.clear()
+    if m.len() != 0
+        return 0
+    m.put(42, 42)
+    *m.at(&42)

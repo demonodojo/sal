@@ -1,5 +1,6 @@
 # exit: 42
 import "../../../std/collections/tree_map.sal"
+import "../../../std/collections/ordering.sal"
 
 struct Key impl Ord
     value: Int

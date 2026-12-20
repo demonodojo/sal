@@ -104,10 +104,12 @@ fn tree_insert[K: Ord, V](nodes: &mut List[TreeNode[K, V]], free_head: &mut Int,
     else
         cmp = key.compare(&nodes.get(root).key)
         if cmp < 0
-            child = tree_insert(nodes, free_head, nodes.get(root).left, key, value)
+            left = nodes.get(root).left
+            child = tree_insert(nodes, free_head, left, key, value)
             nodes.get_mut(root).left = child
         elsif cmp > 0
-            child = tree_insert(nodes, free_head, nodes.get(root).right, key, value)
+            right = nodes.get(root).right
+            child = tree_insert(nodes, free_head, right, key, value)
             nodes.get_mut(root).right = child
         else
             nodes.get_mut(root).value = value

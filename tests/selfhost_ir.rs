@@ -3422,3 +3422,27 @@ fn selfhost_mapping_dot_method_arguments() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_generic_mapping_builder_dispatch_and_ownership() {
+    let stage1 = compile_selfhost(false);
+    let source = "protocol MappingBuilder[K, V]\n    static build_empty() -> Self ! alloc\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box[K, V] impl MappingBuilder[K, V]\n    key: K\n    value: V\nstatic Box.build_empty() -> Box[K, V] ! alloc\n    Box(0, 0)\nmethod Box.build_insert(self, key: K, value: V) -> Box[K, V] ! alloc\n    self.key = key\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box.build_empty[Int, Int]()\n    built = add(b, 42, 42)\n    built.value\n";
+    let path = write_temp_sal(source);
+    let bin = path.with_extension("bin");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-dispatch")).current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+    let _ = fs::remove_file(bin);
+    let _ = fs::remove_file(path);
+
+    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box[K, V]\n    value: V\nmethod Box.build_insert(self, key: K, value: V) -> Box[K, V] ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    next = add(b, 42, 42)\n    b.value\n";
+    let path = write_temp_sal(moved);
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-move")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success(), "consuming protocol dispatch must move its receiver");
+    let _ = fs::remove_file(path);
+}
