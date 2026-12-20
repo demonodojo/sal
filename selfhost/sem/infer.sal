@@ -822,7 +822,7 @@ fn infer_constrained_method(c: &mut IC, base: &String, fld: &String, args: &List
         else
             infer_any_method_args(c, &pm.params, args, 1, args.len())
             _r = infer_record(c, id, &"p")
-            pm.ret
+            pm.ret.dup()
 
 fn infer_constrained_method_scan(c: &mut IC, base: &String, fld: &String, i: Int, found: &mut List[TProtocolMethod]) -> Int ! alloc
     if i >= c.typebounds.len() || ic_failed(c) == 1
