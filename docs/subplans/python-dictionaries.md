@@ -728,3 +728,16 @@ CI #334 ran on `6ca7f2586885949a8058dcc3eb04a579ce684bbc`. `area-memory`, `area-
 - `attr_arena_mut_dict` still exits by signal rather than returning its expected value. This predates #334 (also present in #326); it remains an independent runtime issue and must be diagnosed rather than attributed to the TreeMap changes or waived.
 
 All corrections are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the Rust language suite, selfhost parser/generic-bound tests, module-alias protocol claims, instrumented selfhost collection tests, parity, the custom MutableMapping compound update, arena export runtime test, memory/ASan, and the complete aggregate gate. Do not merge PR #36.
+
+
+
+## CI #335 follow-up
+
+CI #335 ran on `7b8b45d8dec3e5e7007833d6382ddb3a5ec497f7`. The mutable custom-map compound regression no longer appears in `area-lang`; the cell-slot forwarding change is working for `PairMap.at_mut`. The selfhost clone errors were also replaced by a narrower parser regression:
+
+- `std/prelude.sal` declares `impl List[T] Collection[T]`. The first qualified-claim parser rewrite reused `parse_type_text` for a single impl type, but that parser correctly stops at delimiters, not at the boundary between the two adjacent types in an `impl Type Protocol` declaration. It therefore swallowed the following protocol claim and selfhost no longer saw `List`'s `Collection` methods (`map`, `each`). `parse_impl_named` now parses exactly one identifier, optional module qualifier, and optional nested generic argument list; it leaves the next claim untouched. The depth-zero closing-bracket guard for generic bounds remains.
+- The two new TreeMap mutable-value tests used assignments directly as match-arm expressions, which the grammar rejects. They now call small typed helper functions from the arms, preserving the intended String cell-slot and non-transparent struct object-handle coverage.
+- The original `attr_arena_mut_dict` signal failure was not an invalid reference ABI. The runtime's `sal_dict_order_reserve` and `sal_dict_resize` (and the analogous `sal_map_rehash`) chose `sal_xmalloc` whenever the container itself was outside an arena. During an `@arena` call, that still allocates in the current temporary arena, leaving a dangling order/table pointer after return. These paths now call `sal_arena_alloc_in(owner, size)` unconditionally: arena-owned containers grow in their owning arena, while heap-owned containers grow on the heap even when the caller has an active arena. Added `attr_arena_mut_dict_resize.sal` to force both order growth and hash-table resize while mutating a heap-owned Dict inside `@arena`.
+- `area-lang` still reports unresolved `sal_unknown` calls across TreeMap, plus a numeric type cascade in `tree_map_stress`. A temporary diagnostic now prints the exact non-identifier callee AST at IR lowering so the next run identifies the remaining method call rather than guessing. Remove this diagnostic once the method-resolution cause is fixed.
+
+The next full CI gate must include the parser/impl alias changes, the two revised TreeMap fixtures, the Dict arena growth fix and regression, and the temporary unresolved-callee diagnostic. No merge.
