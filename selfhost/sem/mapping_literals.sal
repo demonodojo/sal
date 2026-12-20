@@ -176,10 +176,13 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         st = b.stmts.get(i)
         if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
             mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
+            0
         elsif st.kind == 3 && mapping_index_place(&st.target) == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
+            0
         elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
+            0
         else
             value = if mapping_dot_read_place(&st) == 1
                 mapping_lower_dot_read(&st, fname, records, counter, errs)
@@ -189,6 +192,7 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
                 mapping_visit(&st.expr, fname, records, counter, errs)
             target = mapping_visit(&st.target, fname, records, counter, errs)
             out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
+            0
         i = i + 1
     tail = if mapping_dot_tail_place(b) == 1
         mapping_lower_dot_value(&b.tail, 0 - b.id, fname, records, counter, errs)
