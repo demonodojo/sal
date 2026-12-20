@@ -7,7 +7,7 @@ fn key_or_zero(value: Option[&Int]) -> Int
         None => 0
 
 fn main() -> Int ! alloc, panic
-    m: TreeMap[Int, Int] = {[7]: 70, [3]: 30, [9]: 90, [5]: 50}
+    let m: TreeMap[Int, Int] = {[7]: 70, [3]: 30, [9]: 90, [5]: 50}
     first = key_or_zero(m.first_key())
     last = key_or_zero(m.last_key())
     low = key_or_zero(m.lower_bound(&4))
