@@ -6,8 +6,10 @@ struct Payload
 
 fn main() -> Int ! alloc, panic
     let mut m: TreeMap[Int, Payload] = {[1]: Payload(7)}
-    match m.at_mut(&1)
-        Some(payload) => payload.value = 42
+    updated = match m.at_mut(&1)
+        Some(payload) =>
+            payload.value = 42
+            1
         None => 0
     match m.at(&1)
         Some(payload) => payload.value
