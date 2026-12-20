@@ -258,7 +258,14 @@ fn prepare_single_protocols(tp: &mut TProgram) -> Result[Int, String] ! alloc
     if errs.len() > 0
         result_err_int(&errs.get(0))
     else
-        result_ok(0)
+        resolved = methods_resolve_fresh(tp.clone())
+        tp.fns = resolved.fns
+        c = ic_build(tp, 0, 2)
+        _mp = mapping_prepare_fns(&mut tp.fns, &mut c, &mut errs)
+        if errs.len() > 0
+            result_err_int(&errs.get(0))
+        else
+            result_ok(0)
 
 fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     pre = preprocess(src)
