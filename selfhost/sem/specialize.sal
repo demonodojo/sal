@@ -83,17 +83,15 @@ fn sp_plan_go(tp: &TProgram, cx: &MonoCtx, erased: &mut List[String], errs: &mut
 
 # Names of the generics of `fns` that are not erased.
 fn sp_generic_names(fns: &List[TFn], erased: &List[String]) -> List[String] ! alloc
-    out = List.new[String]()
-    sp_generic_names_go(fns, erased, 0, &mut out)
-    out
+    sp_generic_names_go(fns, erased, 0, List.new[String]())
 
-fn sp_generic_names_go(fns: &List[TFn], erased: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+fn sp_generic_names_go(fns: &List[TFn], erased: &List[String], i: Int, out: List[String]) -> List[String] ! alloc
     if i >= fns.len()
-        0
+        out
     else
         f = fns.get(i)
         if sp_is_generic(&f, erased) == 1
-            out.push(f.name.dup())
+            _p = out.push(f.name.dup())
         sp_generic_names_go(fns, erased, i + 1, out)
 
 # The copies (`generic \t type… \t name`) whose generic is one of `owns`.
