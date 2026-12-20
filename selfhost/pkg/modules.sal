@@ -332,8 +332,14 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
         elsif result_is_err(&deps) == 1
             deps
         else
+            # Protocol declarations are visible through both flat and aliased imports.
+            # Keep impls/functions flat-only: aliases expose signatures, not bare names.
+            protocol_ids = List.new[Int]()
+            protocol_deps = transitive_import_modules(order, i, proot, &mut protocol_ids)
+            if result_is_err(&protocol_deps) == 1
+                return protocol_deps
             imported = List.new[TProtocol]()
-            _p = graph_protocol_imports(order, &ids, 0, &mut imported)
+            _p = graph_protocol_imports(order, &protocol_ids, 0, &mut imported)
             imported_impls = List.new[TImpl]()
             _j = graph_protocol_import_impls(order, &ids, 0, &mut imported_impls)
             imported_fns = List.new[TFn]()
