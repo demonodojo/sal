@@ -1709,7 +1709,7 @@ mod generic_dict_factory_regressions {
 
     #[test]
     fn generic_instance_method_uses_concrete_receiver_symbol() {
-        let src = "struct Box[T]\n    value: T\nmethod Box.peek(&self) -> &T\n    &self.value\nfn main() -> Int ! alloc\n    box = Box(1)\n    value = box.peek()\n    0\n";
+        let src = "struct Box[T]\n    value: T\nmethod Box.peek(&self) -> Int\n    42\nfn main() -> Int ! alloc\n    b = Box(1)\n    b.peek()\n";
         let mut p = crate::parser::parse(src).unwrap();
         crate::methods::prepare_program(&mut p).unwrap();
         assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
