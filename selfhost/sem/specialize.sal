@@ -323,10 +323,15 @@ fn sp_copy_for(tp: &TProgram, cx: &MonoCtx, g: &TFn, own: Int, vals: &List[Strin
         there
     else
         copy_name = sp_method_copy_name(tp, cx, g, vals)
-        name = sp_free_name(tp, cx, news, copy_name)
-        copies.push(key + "\t" + name)
-        news.push(sp_instantiate(g, &name, vals))
-        name
+        local = sp_fn_index(&tp.fns, &copy_name, 0, tp.fns.len())
+        if local >= 0
+            copies.push(key + "\t" + copy_name)
+            copy_name
+        else
+            name = sp_free_name(tp, cx, news, copy_name)
+            copies.push(key + "\t" + name)
+            news.push(sp_instantiate(g, &name, vals))
+            name
 
 # Generic receiver methods share the concrete struct's namespace:
 # TreeMap[K,V].put -> TreeMap__Int_String__put.
