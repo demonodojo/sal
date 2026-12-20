@@ -819,7 +819,7 @@ fn ar_report(fns: &List[TFn], i: Int, n: Int, table: &HT, muts: &HT) -> Result[I
         else
             msg = ar_fn_err(&f, table, muts)
             if str_len(msg) > 0
-                result_err_str(&msg)
+                result_err_int(&msg)
             else
                 ar_report(fns, i + 1, n, table, muts)
 
