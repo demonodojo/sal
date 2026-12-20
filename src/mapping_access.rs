@@ -677,11 +677,11 @@ mod tests {
         let Item::Fn(read) = &p.items[0] else { panic!("expected function") };
         assert!(matches!(read.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_index")
-                && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
+                && matches!(&args[0], Expr::Ident { name, .. } if name == "d")));
         let Item::Fn(write) = &p.items[1] else { panic!("expected function") };
         assert!(matches!(&write.body.stmts[0], Stmt::Expr(Expr::Call { func, args, .. })
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_put")
-                && matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. })));
+                && matches!(&args[0], Expr::Ident { name, .. } if name == "d")));
     }
 
     #[test]
