@@ -50,17 +50,9 @@ pub(crate) fn lower_implicit_protocol_parameters(
     Ok(())
 }
 
-/// Keep the shorthand fail-closed while the bounded compilation pipeline is
-/// being integrated, including modules whose protocols come from imports.
-pub(crate) fn reject_unenabled_implicit_bounds(prog: &Program) -> DiagResult<()> {
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if let Some(b) = f.generic_bounds.iter().find(|b| b.parameter.starts_with("$protocol_arg_")) {
-                return Err(vec![Diagnostic::new(ErrorCode::EType,
-                    "implicit protocol parameters require generic constraints, not yet enabled", b.span)]);
-            }
-        }
-    }
+/// Compatibility hook retained for callers during the migration. Static
+/// protocol parameters are now validated by the ordinary bounded pipeline.
+pub(crate) fn reject_unenabled_implicit_bounds(_prog: &Program) -> DiagResult<()> {
     Ok(())
 }
 
@@ -1372,7 +1364,7 @@ mod implicit_protocol_parameter_tests {
         assert!(matches!(&f.params[2].ty, Type::Ref { mutable: true, .. }));
         assert!(matches!(&f.params[3].ty, Type::Named { name, .. } if name == &f.type_params[3]));
         assert!(matches!(&f.params[4].ty, Type::Named { name, .. } if name == "any"));
-        assert!(reject_unenabled_implicit_bounds(&p).is_err());
+        assert!(reject_unenabled_implicit_bounds(&p).is_ok());
     }
 
     #[test]

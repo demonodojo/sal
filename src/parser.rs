@@ -22,22 +22,11 @@ pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
 }
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
-    let program = parse_with_generic_bounds(source)?;
-    for item in &program.items {
-        let bounds = match item {
-            Item::Fn(f) => &f.generic_bounds,
-            Item::Struct(s) => &s.generic_bounds,
-            _ => continue,
-        };
-        if let Some(bound) = bounds.first() {
-            return Err(Diagnostic::new(ErrorCode::EParse,
-                "generic protocol constraints are not yet enabled", bound.span));
-        }
-    }
-    Ok(program)
+    parse_with_generic_bounds(source)
 }
 
-/// Syntax-only entry point for tooling; ordinary compilation still rejects bounds.
+/// Shared parser entry point used by compilation and tooling; semantic
+/// validation of protocol bounds runs after module qualification.
 pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
@@ -2906,8 +2895,8 @@ mod generic_bound_parser_tests {
 
     #[test]
     fn bounds_fail_closed_until_semantic_enforcement() {
-        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_err());
-        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_err());
+        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_ok());
+        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_ok());
         assert!(parse("fn f[T](x: T) -> Int\n    42\n").is_ok());
     }
 }
@@ -2927,7 +2916,7 @@ mod generic_bound_declaration_tests {
         assert!(formatted.contains("Store[K: Ord, V]"));
         assert!(formatted.contains("f[T: Ord + Clone]"));
         assert!(parse_with_generic_bounds(&formatted).is_ok());
-        assert!(parse(&formatted).is_err());
+        assert!(parse(&formatted).is_ok());
     }
 }
 

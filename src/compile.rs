@@ -55,6 +55,8 @@ pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArti
     crate::loops::desugar_break(&mut program)?;
     crate::threads::desugar_thread_spawn(&mut program)?;
     crate::protocols::desugar_drop_calls(&mut program);
+    let visible_protocols = crate::infer::type_env_of_program(&program).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(&mut program, &visible_protocols)?;
     crate::methods::prepare_program(&mut program)?;
     compile_program(&program, opts)
 }
@@ -79,7 +81,10 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
 }
 
 pub fn compile_program(program: &Program, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
-    compile_program_at(program, opts, None)
+    let mut lowered = program.clone();
+    let visible_protocols = crate::infer::type_env_of_program(&lowered).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(&mut lowered, &visible_protocols)?;
+    compile_program_at(&lowered, opts, None)
 }
 
 fn compile_program_at(

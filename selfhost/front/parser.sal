@@ -2080,8 +2080,6 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
             _e = p_set_err(pr, "parse error: struct name `any` is reserved")
         declared = parse_type_params_decl(pr)
         generic_bounds = declared.bounds
-        if generic_bounds.len() > 0
-            _e = p_set_err(pr, "E_TYPE: generic protocol bounds are parsed but not enabled in the selfhost compiler")
         sparams = list_new[String]()
         lifetimes = list_new[String]()
         _tp = split_tick_names(&declared.params, 0, list_len(&declared.params), 0, &mut sparams)
@@ -2261,8 +2259,6 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
         declared = parse_type_params_decl(pr)
         tparams = declared.params
         generic_bounds = declared.bounds
-        if generic_bounds.len() > 0
-            _e = p_set_err(pr, "E_TYPE: generic protocol bounds are parsed but not enabled in the selfhost compiler")
         _b = p_accept(pr, TK_LPAREN())
         params = parse_params(pr, list_new[TParam]())
         _n = p_skip_nls(pr)
