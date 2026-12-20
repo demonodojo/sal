@@ -3649,6 +3649,46 @@ int64_t sal_list_get_typed(void *vp, int64_t i) {
     return sal_list_word_at(l, (size_t)i);
 }
 
+/* Borrow the payload of a List[Option[T]] slot without copying its enum box. For shared
+ * references, cell-like payloads are already represented by their handle; Copy scalars and
+ * flat Copy structs are represented by the address of their payload slot. */
+static int64_t *sal_list_option_payload(void *vp, int64_t i, const char *operation) {
+    SalList *l = (SalList *)vp;
+    int64_t len = l ? (int64_t)l->count : 0;
+#ifdef SAL_INSTRUMENT
+    sal_instrument_check_index(i, len, operation);
+#endif
+    if (!l || i < 0 || (size_t)i >= (size_t)len || l->flat) {
+        sal_panic(operation);
+    }
+    int64_t option = sal_list_word_at(l, (size_t)i);
+    if (option < 4096) {
+        sal_panic("TreeMap entry not found");
+    }
+    int64_t *box = (int64_t *)(intptr_t)option;
+    if (box[1] < 1) {
+        sal_panic("invalid Option payload");
+    }
+    return box + 2;
+}
+
+int64_t sal_list_option_get_ref(void *vp, int64_t i) {
+    int64_t *payload = sal_list_option_payload(vp, i, "list_option_get_ref: out of bounds");
+    int64_t option = (int64_t)(intptr_t)(payload - 2);
+    int64_t *box = (int64_t *)(intptr_t)option;
+    int64_t kind = (int64_t)(((uint64_t)box[0] >> 8) & 3);
+    int64_t clone_meta = box[2 + 2 * box[1]];
+    if (kind != 0 || clone_meta < 0) {
+        return payload[0];
+    }
+    return (int64_t)(intptr_t)payload;
+}
+
+int64_t sal_list_option_get_mut(void *vp, int64_t i) {
+    int64_t *payload = sal_list_option_payload(vp, i, "list_option_get_mut: out of bounds");
+    return (int64_t)(intptr_t)payload;
+}
+
 /* Dict: open addressing with linear probing. `slots` holds `nslots` (key, val) pairs and
  * right after them one control byte per slot: 0 marks an empty slot, anything else is
  * 0x80 | the top 7 bits of the key's hash, so most mismatches are rejected without
