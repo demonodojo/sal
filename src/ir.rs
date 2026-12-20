@@ -1193,7 +1193,6 @@ fn field_chain_root<'a>(e: &'a Expr, fields: &mut Vec<&'a str>) -> Option<&'a st
 }
 
 thread_local! {
-    static ARENA_KEEP: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Locals that are the pointer of a `list_get` element. `p.x = v` writes that block.
     static BOX_PLACE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Parameters typed `&mut Struct`: field assigns write through the shared box.
@@ -1566,38 +1565,6 @@ pub fn sink_arena_leaves_module(m: &mut IrModule) {
     }
 }
 
-fn arena_keep_names(f: &FnDef, param_modes: &HashMap<String, Vec<ParamMode>>) -> HashSet<String> {
-    let mut keep = HashSet::new();
-    let inferred_modes = param_modes.get(&f.name);
-    for (i, p) in f.params.iter().enumerate() {
-        let mode = inferred_modes.and_then(|modes| modes.get(i)).copied().unwrap_or(p.mode);
-        let mutable_container = matches!(
-            &p.ty,
-            Type::Ref { mutable: true, inner, .. }
-                if matches!(inner.as_ref(), Type::Named { name, .. } if name == "List" || name == "Dict")
-        );
-        if mode == ParamMode::Keep || mutable_container {
-            keep.insert(p.name.clone());
-        }
-    }
-    let mut pairs = Vec::new();
-    arena_alias_pairs(&f.body, &mut pairs);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (lhs, rhs) in &pairs {
-            if keep.contains(lhs) {
-                continue;
-            }
-            if keep.contains(rhs) {
-                keep.insert(lhs.clone());
-                changed = true;
-            }
-        }
-    }
-    keep
-}
-
 fn arena_alias_pairs(b: &Block, out: &mut Vec<(String, String)>) {
     for st in &b.stmts {
         match st {
@@ -1698,14 +1665,6 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     }
 }
 
-fn arena_keep_root(e: &Expr) -> Option<&str> {
-    match e {
-        Expr::Ident { name, .. } => Some(name.as_str()),
-        Expr::Unary { op: UnOp::Ref | UnOp::RefMut | UnOp::Deref, expr, .. } => arena_keep_root(expr),
-        _ => None,
-    }
-}
-
 fn export_keep_args(
     fname: &str,
     args: &[Expr],
@@ -1721,13 +1680,6 @@ fn export_keep_args(
         "dict_put" => &[2],
         _ => return,
     };
-    let Some(root) = args.first().and_then(arena_keep_root) else {
-        return;
-    };
-    let keep = ARENA_KEEP.with(|k| k.borrow().contains(root));
-    if !keep {
-        return;
-    }
     let Some(owner) = arg_names.first().cloned() else {
         return;
     };
@@ -1798,12 +1750,6 @@ fn lower_fn(
     let mut host_literals: Vec<IrHostLiteral> = Vec::new();
     let mut strings = base.clone();
     strings.seed_params(&f.params);
-    ARENA_KEEP.with(|k| {
-        k.borrow_mut().clear();
-        if f.arena {
-            *k.borrow_mut() = arena_keep_names(f, param_modes.as_ref());
-        }
-    });
     BOX_PLACE.with(|b| *b.borrow_mut() = box_places(f));
     MUT_REF_PLACE.with(|m| {
         *m.borrow_mut() = f
@@ -2000,7 +1946,6 @@ fn lower_fn(
             instructions.push(IrInst::Call { dest: None, func: "sal_cell_free".into(), args: vec![c] });
         }
     }
-    ARENA_KEEP.with(|k| k.borrow_mut().clear());
 
     IrFunction {
         name: f.name.clone(),
