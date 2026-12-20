@@ -857,7 +857,7 @@ fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
 }
 
 /// Check concrete nominal evidence (not structural method-name matching).
-/// Dict is a compiler-provided implementation of the three Mapping protocols.
+/// Dict is compiler-provided for Mapping and MutableMapping, but not MappingBuilder.
 pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &ProtocolClaim) -> bool {
     let Some(protocol) = env.protocols.get(&want.name) else { return false };
     if protocol.type_params.len() != want.args.len() { return false; }
@@ -1410,5 +1410,20 @@ mod symbolic_struct_bound_tests {
         assert!(validate_struct_bounds(&env, def, &[t.clone()], def.span).is_ok());
         *env.current_fn.borrow_mut() = "bad".into();
         assert!(validate_struct_bounds(&env, def, &[t], def.span).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod builtin_mapping_identity_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_dict_mapping_evidence_uses_only_standard_protocol_identity() {
+        assert!(is_builtin_mapping_protocol("std__collections__mapping__Mapping"));
+        assert!(is_builtin_mapping_protocol("std__collections__mapping__MutableMapping"));
+        assert!(!is_builtin_mapping_protocol("foreign__Mapping"));
+        assert!(!is_builtin_mapping_protocol("Mapping"));
+        assert!(!is_builtin_mapping_protocol("std__collections__mapping__MappingBuilder"));
     }
 }

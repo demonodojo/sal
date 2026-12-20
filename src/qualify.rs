@@ -359,8 +359,9 @@ fn link_name(modid: &str, name: &str, clashing: bool) -> String {
     }
 }
 
-// These contracts are compiler-provided for Dict. Give the standard module
-// stable identities even when no other module exports the same short names.
+// The standard mapping contracts need stable module identities. Dict has
+// compiler-provided evidence only for Mapping and MutableMapping; MappingBuilder
+// remains an opt-in contract for custom literal builders.
 fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
     modid == "std__collections__mapping"
         && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder")
@@ -1389,5 +1390,24 @@ mod alias_protocol_scope_tests {
             let bad = crate::parser::parse_with_generic_bounds(source).unwrap();
             assert!(check_protocol_reference_scope(&bad, &links, &known).is_err());
         }
+    }
+}
+
+
+#[cfg(test)]
+mod builtin_mapping_link_tests {
+    use super::*;
+
+    #[test]
+    fn standard_mapping_contracts_have_stable_links_without_collisions() {
+        assert_eq!(
+            protocol_link_name("std__collections__mapping", "Mapping", false),
+            "std__collections__mapping__Mapping",
+        );
+        assert_eq!(
+            protocol_link_name("std__collections__mapping", "MappingBuilder", false),
+            "std__collections__mapping__MappingBuilder",
+        );
+        assert_eq!(protocol_link_name("foreign__mapping", "Mapping", false), "Mapping");
     }
 }

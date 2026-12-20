@@ -1,5 +1,6 @@
 # Mapping contracts for the hybrid dictionary syntax.
-# Shared nominal contracts for builtin Dict and independent implementations such as TreeMap.
+# Dict has compiler-provided Mapping/MutableMapping evidence. Other containers
+# opt in nominally; custom literal targets also implement MappingBuilder.
 # at/at_mut require an existing key and borrow from self, not from key.
 # Safe optional borrowed lookup and cursor iteration will extend this contract.
 
