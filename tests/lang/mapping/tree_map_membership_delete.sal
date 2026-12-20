@@ -2,7 +2,7 @@
 import "../../../std/collections/tree_map.sal"
 
 fn main() -> Int ! alloc, panic
-    m: TreeMap[String, Int] = {"remove": 1, "keep": 42}
+    let m: TreeMap[String, Int] = {"remove": 1, "keep": 42}
     if "remove" in m && delete m["remove"] && !("remove" in m)
         m["keep"]
     else
