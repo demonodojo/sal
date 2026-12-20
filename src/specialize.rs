@@ -1446,8 +1446,9 @@ impl Instancer<'_> {
                 param.ty = self.rewrite(&param.ty)?;
             }
             copy.ret = self.rewrite(&copy.ret)?;
+            let copy_span = copy.span;
             let mut body = std::mem::replace(&mut copy.body, Block {
-                stmts: Vec::new(), tail: None, span: copy.span,
+                stmts: Vec::new(), tail: None, span: copy_span,
             });
             rewrite_block_types(&mut body, self)?;
             copy.body = body;
