@@ -2127,9 +2127,28 @@ fn parse_impl_named(pr: &mut Parser) -> String ! alloc
         _e = p_set_err(pr, "parse error: expected type name in impl")
         ""
     else
-        # Reuse the full type-text parser so module-qualified protocol claims and
-        # nested generic arguments (for example alias.Marker[alias.Tag]) stay intact.
-        trim_spaces(parse_type_text(pr))
+        nt = p_advance(pr)
+        name = tok_own(pr, nt)
+        # An impl claim is one complete type expression. Parse its optional module
+        # qualifier and generic arguments explicitly so the next claim is not swallowed.
+        if p_accept(pr, TK_DOT()) == 1
+            if tok_kind(pr, p_peek(pr)) != TK_IDENT()
+                _e = p_set_err(pr, "parse error: expected qualified type name in impl")
+                name
+            else
+                qn = p_advance(pr)
+                name = name + "." + tok_own(pr, qn)
+                if p_accept(pr, TK_LBRACK()) == 1
+                    args = parse_impl_type_args(pr, "")
+                    name + "[" + args + "]"
+                else
+                    name
+        else
+            if p_accept(pr, TK_LBRACK()) == 1
+                args = parse_impl_type_args(pr, "")
+                name + "[" + args + "]"
+            else
+                name
 
 fn parse_impl_type_args(pr: &mut Parser, acc: String) -> String ! alloc
     if p_accept(pr, TK_RBRACK()) == 1
