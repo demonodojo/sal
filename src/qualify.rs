@@ -49,8 +49,8 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
             types.entry(name.clone()).or_insert_with(|| link.clone());
         }
     }
-    let known_types: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
-        .flat_map(export_type_names).collect();
+    let known_types: HashSet<String> = graph.order.iter()
+        .flat_map(|m| export_type_names(&m.program)).collect();
     let n = graph.order.len();
     for i in 0..n {
         let qualifiers = module_qualifiers(&graph.order[i], graph)?;
