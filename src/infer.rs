@@ -2214,7 +2214,7 @@ fn infer_any_method_call(
 /// `base.field(args)`: the method `T__field` of the receiver's nominal type `T`.
 fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
     let caller = types.current_fn.borrow();
-    types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+    types.fn_def(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
 }
 
 fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv, caller_name: &str) -> Vec<Type> {
@@ -3405,7 +3405,7 @@ fn infer_call(
                 }
                 let mut arg_tys: Vec<Type> = Vec::new();
                 for (i, (a, pt)) in args.iter().zip(params.iter()).enumerate() {
-                    let inferred_param = types.fn_defs.get(name).and_then(|fd| {
+                    let inferred_param = types.fn_def(name).and_then(|fd| {
                         if fd.type_params.is_empty() { return None; }
                         let previous: Vec<Type> = fd.params.iter().take(i).map(|p| p.ty.clone()).collect();
                         let bound = crate::specialize::bind_partial(&previous, &arg_tys, &fd.type_params);
@@ -3443,17 +3443,17 @@ fn infer_call(
                         }
                     }
                 }
-                if let Some(fd) = types.fn_defs.get(name) {
+                if let Some(fd) = types.fn_def(name) {
                     let bound_arg_tys = generic_bound_argument_types(args, &arg_tys, types, ctx.fn_name);
                     crate::specialize::validate_generic_call_bounds(types, fd, &bound_arg_tys, false, span, ctx.fn_name)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
-                    if let Some(fd) = types.fn_defs.get(name) {
+                    if let Some(fd) = types.fn_def(name) {
                         crate::specialize::record_generic_call(types, fd, &arg_tys, span);
                     }
                     return Ok(arg_tys[*i].clone());
                 }
-                if let Some(fd) = types.fn_defs.get(name) {
+                if let Some(fd) = types.fn_def(name) {
                     if let Some(r) = crate::specialize::record_generic_call(types, fd, &arg_tys, span) {
                         return Ok(r);
                     }
@@ -4576,7 +4576,7 @@ fn receiver_autoref(types: &TypeEnv, name: &str, index: usize, aty: &Type) -> bo
     if index != 0 {
         return false;
     }
-    let Some(def) = types.fn_defs.get(name) else {
+    let Some(def) = types.fn_def(name) else {
         return false;
     };
     let Some(param) = def.params.first() else {
@@ -4770,7 +4770,7 @@ fn infer_sync_builtin(
             }
             // SPEC «Enlace con Rust»: an `extern fn` is only called, never handed to a thread
             // (the thread calls through the i64 convention of sal fns).
-            if types.fn_defs.get(fname).is_some_and(|f| f.is_extern()) {
+            if types.fn_def(fname).is_some_and(|f| f.is_extern()) {
                 return err(format!("`Thread.spawn`: `{fname}` is an `extern fn`, which is only called"), func.span());
             }
             if fargs.len() > 8 {
@@ -5287,7 +5287,7 @@ fn infer_dict_new(type_args: &[TypeArg], types: &TypeEnv, span: Span) -> DiagRes
         // unsupported or unknown keys.
         let deferred = types.defer_generic_dict_keys
             && matches!(&k, Type::Named { name, args, .. } if name == "Unknown" && args.is_empty())
-            && types.fn_defs.get(types.current_fn.borrow().as_str())
+            && types.fn_def(types.current_fn.borrow().as_str())
                 .is_some_and(|f| !crate::specialize::type_params_of(f).is_empty());
         if (!is_dict_key_type(&k) && !deferred) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
             return Err(vec![Diagnostic::new(
