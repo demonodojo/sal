@@ -1868,6 +1868,92 @@ fn parse_deprecated_arg(pr: &mut Parser) -> Int ! alloc
                 _s = list_set(pr.dep, 0, "d:" + text)
                 4
 
+# Declaration parameters retain bounds as structured AST metadata. Type applications
+# and protocol declarations continue to use parse_type_params and cannot consume bounds.
+fn parse_type_params_decl(pr: &mut Parser) -> TGenericParams ! alloc
+    params = List.new[String]()
+    bounds = List.new[TGenericBound]()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+        _a = p_advance(pr)
+        parse_type_params_decl_go(pr, params, bounds)
+    else
+        TGenericParams(params, bounds)
+
+fn parse_type_params_decl_go(pr: &mut Parser, params: List[String], bounds: List[TGenericBound]) -> TGenericParams ! alloc
+    t = p_peek(pr)
+    k = tok_kind(pr, t)
+    if k == TK_RBRACK()
+        _a = p_advance(pr)
+        TGenericParams(params, bounds)
+    elsif k == TK_COMMA()
+        _a = p_advance(pr)
+        parse_type_params_decl_go(pr, params, bounds)
+    elsif k == TK_TICK()
+        _a = p_advance(pr)
+        nt = p_peek(pr)
+        if tok_kind(pr, nt) != TK_IDENT()
+            _e = p_set_err(pr, "parse error: expected lifetime name")
+            TGenericParams(params, bounds)
+        else
+            _b = p_advance(pr)
+            name = "'" + tok_own(pr, nt)
+            if parse_type_param_name_seen(&params, &name) == 1
+                _e = p_set_err(pr, "parse error: duplicate generic parameter")
+            _c = params.push(name)
+            if tok_kind(pr, p_peek(pr)) == TK_COLON()
+                _e = p_set_err(pr, "parse error: protocol bounds cannot constrain lifetimes")
+            parse_type_params_decl_go(pr, params, bounds)
+    elsif k == TK_IDENT()
+        _a = p_advance(pr)
+        name = tok_own(pr, t)
+        if parse_type_param_name_seen(&params, &name) == 1
+            _e = p_set_err(pr, "parse error: duplicate generic parameter")
+        _b = params.push(name.dup())
+        if tok_kind(pr, p_peek(pr)) == TK_COLON()
+            _c = p_advance(pr)
+            claims = parse_generic_bound_protocols(pr, List.new[String]())
+            if claims.len() == 0
+                _e = p_set_err(pr, "parse error: expected protocol bound")
+            else
+                bounds.push(TGenericBound(name, claims))
+            parse_type_params_decl_go(pr, params, bounds)
+        else
+            parse_type_params_decl_go(pr, params, bounds)
+    else
+        _e = p_set_err(pr, "parse error: expected generic parameter or ]")
+        TGenericParams(params, bounds)
+
+fn parse_type_param_name_seen(params: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < params.len()
+        if params.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
+fn parse_generic_bound_protocols(pr: &mut Parser, out: List[String]) -> List[String] ! alloc
+    claim = trim_spaces(parse_type_text(pr))
+    if claim.len() == 0
+        out
+    elsif parse_generic_bound_seen(&out, &claim) == 1
+        _e = p_set_err(pr, "parse error: duplicate protocol bound")
+        out
+    else
+        out.push(claim)
+        if tok_kind(pr, p_peek(pr)) == TK_PLUS()
+            _a = p_advance(pr)
+            parse_generic_bound_protocols(pr, out)
+        else
+            out
+
+fn parse_generic_bound_seen(xs: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        if xs.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
 # type_params -> "[" IDENT ("," IDENT)* "]" | empty; returns the names.
 fn parse_type_params(pr: &mut Parser) -> List[String] ! alloc
     ps = list_new[String]()
@@ -1986,11 +2072,14 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
         name = or_fn_name(&tok_own(pr, nt))
         if str_eq(name, "any") == 1
             _e = p_set_err(pr, "parse error: struct name `any` is reserved")
-        declared = parse_type_params(pr)
+        declared = parse_type_params_decl(pr)
+        generic_bounds = declared.bounds
+        if generic_bounds.len() > 0
+            _e = p_set_err(pr, "E_TYPE: generic protocol bounds are parsed but not enabled in the selfhost compiler")
         sparams = list_new[String]()
         lifetimes = list_new[String]()
-        _tp = split_tick_names(&declared, 0, list_len(&declared), 0, &mut sparams)
-        _lt = split_tick_names(&declared, 0, list_len(&declared), 1, &mut lifetimes)
+        _tp = split_tick_names(&declared.params, 0, list_len(&declared.params), 0, &mut sparams)
+        _lt = split_tick_names(&declared.params, 0, list_len(&declared.params), 1, &mut lifetimes)
         impls = parse_impl_clause(pr)
         if list_len(&sparams) > 0
             if list_len(&impls) > 0
@@ -2002,10 +2091,10 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
             _d = p_accept(pr, TK_DEDENT())
         else
             _d = 0
-        TStruct(name, fields, layout_c, sparams, is_frame, impls, "", tyat_since(pr, start), lifetimes, 0)
+        TStruct(name, fields, layout_c, sparams, generic_bounds, is_frame, impls, "", tyat_since(pr, start), lifetimes, 0)
     else
         _e = p_set_err(pr, "parse error: expected struct name")
-        TStruct("_bad", List.new[TField](), 0, List.new[String](), 0, List.new[String](), "", "", List.new[String](), 0)
+        TStruct("_bad", List.new[TField](), 0, List.new[String](), List.new[TGenericBound](), 0, List.new[String](), "", "", List.new[String](), 0)
 
 fn parse_impl_clause(pr: &mut Parser) -> List[String] ! alloc
     if tok_kind(pr, p_peek(pr)) != TK_IDENT()
@@ -2163,7 +2252,11 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
     if tok_kind(pr, nt) == TK_IDENT()
         nt = p_advance(pr)
         name = or_fn_name(&tok_own(pr, nt))
-        tparams = parse_type_params(pr)
+        declared = parse_type_params_decl(pr)
+        tparams = declared.params
+        generic_bounds = declared.bounds
+        if generic_bounds.len() > 0
+            _e = p_set_err(pr, "E_TYPE: generic protocol bounds are parsed but not enabled in the selfhost compiler")
         _b = p_accept(pr, TK_LPAREN())
         params = parse_params(pr, list_new[TParam]())
         _n = p_skip_nls(pr)
@@ -2174,10 +2267,10 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
         _f = p_skip_nls(pr)
         _g = p_accept(pr, TK_INDENT())
         body = parse_block_after_indent(pr)
-        TFn(name, params, body, ret, no_heap, 0, fx, tparams, "", 0, "", tyat_since(pr, start), "")
+        TFn(name, params, body, ret, no_heap, 0, fx, tparams, generic_bounds, "", 0, "", tyat_since(pr, start), "")
     else
         _e = p_set_err(pr, "parse error: expected function name")
-        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
+        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), list_new[TGenericBound](), "", 0, "", "", "")
 
 # `extern` followed by `fn` at an item: an `extern fn` (SPEC «Enlace con Rust»). `extern` is a
 # keyword only there; anywhere else it is an identifier.
@@ -2230,7 +2323,7 @@ fn parse_extern_fn(pr: &mut Parser) -> TFn ! alloc
                         _e = p_set_err(pr, "parse error: an `extern fn` has no body")
                         method_bad()
                     else
-                        TFn(name.dup(), params, empty_block(), ret, 0, 0, fx, List.new[String](), "", 0, "", tyat_since(pr, start), name)
+                        TFn(name.dup(), params, empty_block(), ret, 0, 0, fx, List.new[String](), List.new[TGenericBound](), "", 0, "", tyat_since(pr, start), name)
 
 # 1 `method`, 2 `static`, 3 `init` when the next token starts such an item and an identifier follows.
 fn parse_method_kw(pr: &Parser) -> Int ! alloc
@@ -2288,7 +2381,7 @@ fn parse_method_sig(pr: &mut Parser, mk: Int, recv: &String, name: &String, tpar
     _f = p_skip_nls(pr)
     _g = p_accept(pr, TK_INDENT())
     body = parse_block_after_indent(pr)
-    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, recv.dup(), mk, "", tyat_since(pr, start), "")
+    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, List.new[TGenericBound](), recv.dup(), mk, "", tyat_since(pr, start), "")
 
 fn parse_method_ret(pr: &mut Parser, mk: Int, recv: &String) -> String ! alloc
     if mk == 3
@@ -2493,10 +2586,10 @@ fn parse_attributed_item(pr: &mut Parser, it: &mut Items, bits: Int) -> Int ! al
 
 # The item with its attributes: `nh` is @no_heap, `dep` the "d:" message ("" when none).
 fn fn_with_attrs(f: &TFn, nh: Int, dep: &String, ar: Int) -> TFn ! alloc
-    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone(), f.extern_sym.clone())
+    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone(), f.extern_sym.clone())
 
 fn struct_with_dep(s: &TStruct, dep: &String) -> TStruct ! alloc
-    TStruct(s.name.clone(), s.fields.clone(), s.layout_c, s.tparams.clone(), s.is_frame, s.protocols.clone(), dep.dup(), s.tyat.clone(), s.lifetimes.clone(), s.stays)
+    TStruct(s.name.clone(), s.fields.clone(), s.layout_c, s.tparams.clone(), s.generic_bounds.clone(), s.is_frame, s.protocols.clone(), dep.dup(), s.tyat.clone(), s.lifetimes.clone(), s.stays)
 
 fn enum_with_dep(e: &TEnum, dep: &String) -> TEnum ! alloc
     TEnum(e.name.clone(), e.variants.clone(), e.tparams.clone(), e.protocols.clone(), dep.dup(), e.tyat.clone())

@@ -41,7 +41,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
             self.made.push(key + "\t" + name)
         fields = List.new[TField]()
         self.instance_fields(&g, vals, 0, &mut fields)
-        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
+        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), g.generic_bounds.clone(), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
         self.news_from.push(g.name.dup())
         name
 
@@ -127,7 +127,7 @@ method StructMono.rw_fns(&mut self, xs: &List[TFn], i: Int, out: &mut List[TFn])
             self.rw_params(&f.params, 0, &mut params)
             ret = self.rw(&f.ret)
             body = self.rw_block(&f.body)
-            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
+            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
         self.rw_fns(xs, i + 1, out)
 
 method StructMono.rw_params(&mut self, xs: &List[TParam], i: Int, out: &mut List[TParam]) -> Int ! alloc
@@ -148,7 +148,7 @@ method StructMono.rw_structs(&mut self, xs: &List[TStruct], i: Int, out: &mut Li
         else
             fields = List.new[TField]()
             self.rw_fields(&s.fields, 0, &mut fields)
-            out.push(TStruct(s.name.dup(), fields, s.layout_c, s.tparams.clone(), s.is_frame, s.protocols.clone(), s.deprecated.dup(), s.tyat.dup(), s.lifetimes.clone(), s.stays))
+            out.push(TStruct(s.name.dup(), fields, s.layout_c, s.tparams.clone(), s.generic_bounds.clone(), s.is_frame, s.protocols.clone(), s.deprecated.dup(), s.tyat.dup(), s.lifetimes.clone(), s.stays))
         self.rw_structs(xs, i + 1, out)
 
 method StructMono.rw_fields(&mut self, xs: &List[TField], i: Int, out: &mut List[TField]) -> Int ! alloc

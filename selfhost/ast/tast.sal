@@ -7,6 +7,14 @@ import thash
 # and `name` the mangled `Recv__name` (`Recv__new` for an `init`).
 # `XNone` stands for an absent expression (handle 0): a missing block tail, `else` or `let` type.
 
+struct TGenericBound
+    parameter: String
+    protocols: List[String]
+
+struct TGenericParams
+    params: List[String]
+    bounds: List[TGenericBound]
+
 struct TParam
     name: String
     ty: String
@@ -43,6 +51,7 @@ struct TStruct
     fields: List[TField]
     layout_c: Int
     tparams: List[String]
+    generic_bounds: List[TGenericBound]
     is_frame: Int
     protocols: List[String]
     # `@deprecated("…")` message; "" when the item has none.
@@ -173,6 +182,7 @@ struct TFn
     arena: Int
     fx: List[Int]
     tparams: List[String]
+    generic_bounds: List[TGenericBound]
     recv: String
     mkind: Int
     deprecated: String

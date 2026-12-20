@@ -4118,7 +4118,7 @@ fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Result[I
             tparams = p.tparams.clone()
             provided_type_params(&pm.tparams, 0, &mut tparams)
             body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name).block(&pm.body)
-            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, "", 0, "", "", "")
+            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, List.new[TGenericBound](), "", 0, "", "", "")
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1
                 r
@@ -4139,7 +4139,7 @@ fn infer_protocol_stubs(c: &mut IC, p: &TProtocol, i: Int) -> Int ! alloc
             name = "__protocol_static_" + p.name + "__" + pm.name
             params = List.new[TParam]()
             provided_params(&pm.params, 0, &mut params)
-            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone, 0), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", "", ""))
+            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone, 0), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), List.new[TGenericBound](), "", 0, "", "", ""))
             c.sigs.put(&name, &c.fns.len().to_str())
         infer_protocol_stubs(c, p, i + 1)
 
