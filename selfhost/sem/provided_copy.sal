@@ -7,6 +7,34 @@ import "../ast/tygeneric.sal"
 # `self_ty` replaces `Self` in the body (`Self.make()`, `x: Self`); "" leaves it. With `statics`, a
 # static call `Self.make(..)` becomes the plain call `<statics>__make(..)` (the stubs of the abstract
 # check); otherwise it becomes `<self_ty>.make(..)`.
+fn pc_replace_type_params(t: &String, params: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= t.len()
+        acc
+    elsif t.char(i) == 64
+        end = pc_placeholder_end(t, i + 1)
+        if end > i + 1
+            index = pc_placeholder_number(t, i + 1, end, 0) - 1
+            if index >= 0 && index < params.len()
+                pc_replace_type_params(t, params, end, acc + params.get(index))
+            else
+                pc_replace_type_params(t, params, end, acc + t.slice(i, end))
+        else
+            pc_replace_type_params(t, params, i + 1, acc + t.slice(i, i + 1))
+    else
+        pc_replace_type_params(t, params, i + 1, acc + t.slice(i, i + 1))
+
+fn pc_placeholder_end(t: &String, i: Int) -> Int ! alloc
+    if i >= t.len() || t.char(i) < 48 || t.char(i) > 57
+        i
+    else
+        pc_placeholder_end(t, i + 1)
+
+fn pc_placeholder_number(t: &String, i: Int, end: Int, value: Int) -> Int ! alloc
+    if i >= end
+        value
+    else
+        pc_placeholder_number(t, i + 1, end, value * 10 + t.char(i) - 48)
+
 struct ProvidedCopy
     stamp: String
     self_ty: String
@@ -54,14 +82,7 @@ method ProvidedCopy.targs(&self, targs: &String) -> String ! alloc
         if self.tparams.len() == 0
             ""
         else
-            from = List.new[String]()
-            vals = List.new[String]()
-            i = 0
-            while i < self.tparams.len()
-                from.push("@" + (i + 1).to_str())
-                vals.push(self.tparams.get(i).dup())
-                i = i + 1
-            tg_subst(targs, &from, &vals)
+            pc_replace_type_params(targs, &self.tparams, 0, "")
     elsif self.stamp.len() == 0 || stamped(targs, 0) == 0
         targs.dup()
     else
