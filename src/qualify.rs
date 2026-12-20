@@ -608,7 +608,7 @@ fn link_name(modid: &str, name: &str, clashing: bool) -> String {
 // compiler-provided evidence only for Mapping and MutableMapping; MappingBuilder
 // remains an opt-in contract for custom literal builders.
 fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
-    modid == "std__collections__mapping"
+    (modid == "std__collections__mapping" || modid.ends_with("__std__collections__mapping"))
         && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder")
 }
 
