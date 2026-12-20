@@ -4108,25 +4108,21 @@ static void *sal_dict_clone(SalDict *in) {
     if (out->nslots != in->nslots) {
         sal_dict_resize(out, in->nslots);
     }
-    /* Same table size and hash: every entry keeps its slot. */
-    int str = sal_dict_str_keys(in);
-    /* The copy owns values like the source: same glue, or the kind's copy for a String,
-     * an enum or a struct. */
+    /* Clone in insertion order. sal_dict_put copies String keys, copies owned
+     * values with the source glue, and builds the destination order vector. */
     out->val_drop = in->val_drop;
     out->val_clone = in->val_clone;
-    for (size_t i = 0; i < in->nslots; i++) {
-        if (!in->ctrl[i]) {
+    for (size_t j = 0; j < in->order_len; j++) {
+        int64_t key = in->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(in, key, sal_dict_hash_key(in, key), &found);
+        if (!found) {
             continue;
         }
-        int64_t k = in->slots[i].key;
-        if (str) {
-            k = (int64_t)(uintptr_t)sal_key_export((const char *)(uintptr_t)k);
-        }
-        out->ctrl[i] = in->ctrl[i];
-        out->slots[i].key = k;
-        out->slots[i].val = dict_val_copy_in(in, in->slots[i].val);
+        const char *arg = (const char *)(intptr_t)in->slots[i].key;
+        int64_t value = dict_val_copy_in(in, in->slots[i].val);
+        sal_dict_put(out, arg, value);
     }
-    out->fill = in->fill;
     return outp;
 }
 
@@ -4290,6 +4286,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
         return 0;
     }
     size_t i = (size_t)at;
+    sal_dict_order_remove(d, d->slots[i].key);
     dict_val_release_in(d, d->slots[i].val);
     if (sal_dict_str_keys(d)) {
         sal_free((void *)(uintptr_t)d->slots[i].key);
@@ -4317,8 +4314,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
     return 1;
 }
 
-/* A fresh List of the keys (String keys are copied: the list owns them; Int keys
- * are the integers). The order is unspecified. */
+/* A fresh List of the keys in insertion order (String keys are copied). */
 void *sal_dict_keys(void *dp) {
     SalDict *d = (SalDict *)dp;
     void *out = sal_list_new_typed(d ? d->key_kind : 0);
@@ -4326,19 +4322,23 @@ void *sal_dict_keys(void *dp) {
         return out;
     }
     int str = sal_dict_str_keys(d);
-    for (size_t i = 0; i < d->nslots; i++) {
-        if (d->ctrl[i]) {
-            int64_t raw = d->slots[i].key;
-            if (str) {
-                raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
-            }
-            sal_list_push(out, raw);
+    for (size_t j = 0; j < d->order_len; j++) {
+        int64_t key = d->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+        if (!found) {
+            continue;
         }
+        int64_t raw = d->slots[i].key;
+        if (str) {
+            raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
+        }
+        sal_list_push(out, raw);
     }
     return out;
 }
 
-/* A fresh List of the values, in the same order as `sal_dict_keys` (String
+/* A fresh List of the values, in the same insertion order as `sal_dict_keys` (String
  * values are copied). */
 void *sal_dict_values(void *dp) {
     SalDict *d = (SalDict *)dp;
@@ -4346,8 +4346,11 @@ void *sal_dict_values(void *dp) {
     if (!d || !out) {
         return out;
     }
-    for (size_t i = 0; i < d->nslots; i++) {
-        if (d->ctrl[i]) {
+    for (size_t j = 0; j < d->order_len; j++) {
+        int64_t key = d->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+        if (found) {
             sal_list_push(out, dict_val_copy_in(d, d->slots[i].val));
         }
     }
