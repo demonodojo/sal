@@ -5,12 +5,11 @@ struct Payload
     value: Int
 
 fn main() -> Int ! alloc, panic
-    let mut m: TreeMap[Int, Payload] = {[1]: Payload(7)}
-    updated = match m.at_mut(&1)
-        Some(payload) =>
-            payload.value = 42
-            1
-        None => 0
+    let mut m = TreeMap.build_empty[Int, Payload]()
+    m.put(1, Payload(7))
+    match m.at_mut(&1)
+        Some(payload) => payload.value = 42
+        None => panic("TreeMap value missing")
     match m.at(&1)
         Some(payload) => payload.value
         None => 0
