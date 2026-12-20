@@ -1187,13 +1187,28 @@ fn expr_prec(e: &Expr) -> u8 {
 /// The base of `.field` or of a call: anything looser than a postfix
 /// (operators, prefixes, `try`, lambdas, `if`/`match`/`to`…) keeps its parentheses,
 /// so `(a - b).abs()` does not turn into `a - b.abs()`.
+fn format_parenthesized_operand(e: &Expr, s: &str, indent: usize) -> String {
+    let block = matches!(
+        e,
+        Expr::Match { .. } | Expr::If { .. } | Expr::On { .. } | Expr::Block(_)
+    );
+    if block && s.contains('\n') {
+        // Keep statement-end comment markers at the end of their own line.
+        // A closing delimiter appended to the last statement would otherwise
+        // leave the formatter's private marker inside the source program.
+        format!("({s}\n{})", "    ".repeat(indent))
+    } else {
+        format!("({s})")
+    }
+}
+
 fn format_postfix_base(e: &Expr, indent: usize) -> String {
     let s = format_expr(e, indent);
     // A number before `.` keeps its parentheses: `1.to_str()` would lex `1.` as a float.
     if expr_prec(e) < ATOM_PREC
         || matches!(e, Expr::Unary { .. } | Expr::Int { .. } | Expr::Float { .. })
     {
-        format!("({s})")
+        format_parenthesized_operand(e, &s, indent)
     } else {
         s
     }
@@ -1220,7 +1235,7 @@ fn format_tail_operand(e: &Expr, min: u8, indent: usize) -> String {
 fn format_operand(e: &Expr, min: u8, indent: usize) -> String {
     let s = format_expr(e, indent);
     if expr_prec(e) < min {
-        format!("({s})")
+        format_parenthesized_operand(e, &s, indent)
     } else {
         s
     }
