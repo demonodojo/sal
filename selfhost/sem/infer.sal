@@ -2531,7 +2531,7 @@ fn infer_dict_mapping_evidence(actual: &String, want: &String) -> Int ! alloc
     pname = ty_base(want)
     if args.len() != 2 || wanted.len() != 2 || mapping_dict_key_supported(&args.get(0)) == 0
         0
-    elsif pname.eq("Mapping") + pname.eq("MutableMapping") == 0
+    elsif pname.eq("std__collections__mapping__Mapping") + pname.eq("std__collections__mapping__MutableMapping") == 0
         0
     elsif mapping_type_equal(&args.get(0), &wanted.get(0)) == 1 && mapping_type_equal(&args.get(1), &wanted.get(1)) == 1
         1

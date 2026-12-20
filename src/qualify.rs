@@ -359,6 +359,21 @@ fn link_name(modid: &str, name: &str, clashing: bool) -> String {
     }
 }
 
+// These contracts are compiler-provided for Dict. Give the standard module
+// stable identities even when no other module exports the same short names.
+fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
+    modid == "std__collections__mapping"
+        && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder")
+}
+
+fn protocol_link_name(modid: &str, name: &str, clashing: bool) -> String {
+    if is_std_mapping_protocol(modid, name) {
+        format!("{modid}__{name}")
+    } else {
+        link_name(modid, name, clashing)
+    }
+}
+
 fn build_export_links(
     graph: &ModuleGraph,
     clashes: &HashSet<String>,
@@ -373,7 +388,7 @@ fn build_export_links(
         for name in export_item_names(&module.program) {
             links.insert(
                 name.clone(),
-                link_name(&modid, &name, clashes.contains(&name)),
+                protocol_link_name(&modid, &name, clashes.contains(&name)),
             );
         }
         out.insert(key, links);
@@ -687,8 +702,9 @@ fn rename_clashing_defs(
                 renames.insert(f.name.clone(), new.clone());
                 f.name = new;
             }
-            Item::Protocol(p) if p.name != "Drop" && clashes.contains(&p.name) => {
-                let new = link_name(&modid, &p.name, true);
+            Item::Protocol(p) if p.name != "Drop"
+                && (clashes.contains(&p.name) || is_std_mapping_protocol(&modid, &p.name)) => {
+                let new = protocol_link_name(&modid, &p.name, true);
                 renames.insert(p.name.clone(), new.clone());
                 p.name = new;
             }

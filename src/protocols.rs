@@ -862,7 +862,7 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
     let Some(protocol) = env.protocols.get(&want.name) else { return false };
     if protocol.type_params.len() != want.args.len() { return false; }
     let Type::Named { name, args, .. } = ty else { return false };
-    if name == "Dict" && args.len() == 2 && is_mapping_protocol(&want.name) {
+    if name == "Dict" && args.len() == 2 && is_builtin_mapping_protocol(&want.name) {
         return builtin_dict_key(&args[0])
             && same_protocol_args(args, &want.args);
     }
@@ -1011,10 +1011,11 @@ pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     }
 }
 
-/// Whether nominal type `type_name` claimed protocol `protocol` in its header.
-fn is_mapping_protocol(name: &str) -> bool {
-    let base = name.rsplit("::").next().unwrap_or(name).rsplit("__").next().unwrap_or(name);
-    matches!(base, "Mapping" | "MutableMapping")
+/// Whether this is one of the canonical std Mapping contracts implemented by Dict.
+fn is_builtin_mapping_protocol(name: &str) -> bool {
+    matches!(name,
+        "std__collections__mapping__Mapping"
+        | "std__collections__mapping__MutableMapping")
 }
 
 fn builtin_dict_key(ty: &Type) -> bool {
@@ -1023,7 +1024,7 @@ fn builtin_dict_key(ty: &Type) -> bool {
 }
 
 pub fn type_claims_protocol(types: &TypeEnv, type_name: &str, protocol: &str) -> bool {
-    if type_name == "Dict" && is_mapping_protocol(protocol) {
+    if type_name == "Dict" && is_builtin_mapping_protocol(protocol) {
         return true;
     }
     if let Some(s) = types.structs.get(type_name) {

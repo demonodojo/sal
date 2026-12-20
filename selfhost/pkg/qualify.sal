@@ -279,13 +279,25 @@ fn push_struct_links_go(order: &Graph, n: Int, key: &String, mid: &String, sts: 
         push_struct_links_go(order, n, key, mid, sts, i + 1, sn, links2)
 
 # Empty string when missing.
+fn is_std_mapping_protocol(modid: &String, name: &String) -> Int
+    if modid.eq("std__collections__mapping") == 1
+        name.eq("Mapping") + name.eq("MutableMapping") + name.eq("MappingBuilder") > 0
+    else
+        0
+
+fn protocol_link_name(modid: &String, name: &String, clash: Int) -> String ! alloc
+    if is_std_mapping_protocol(modid, name) == 1
+        modid + "__" + name
+    else
+        link_name(modid, name, clash)
+
 fn push_protocol_links_go(order: &Graph, n: Int, key: &String, mid: &String, ps: &List[TProtocol], i: Int, pn: Int, links: List[Link]) -> List[Link] ! alloc
     if i >= pn
         links
     else
         nm = &ps.get(i).name
         clash = name_is_clashing(order, n, &nm)
-        lk = link_name(mid, &nm, clash)
+        lk = protocol_link_name(mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
         push_protocol_links_go(order, n, key, mid, ps, i + 1, pn, links2)
 
@@ -460,10 +472,29 @@ fn qualify_type_plain(s: &String, ctx: &QualCtx, links: &List[Link]) -> String !
                 base_neu
             out_base + "[" + qx_join_type_args(&neu_args, 0, "") + "]"
 
+fn resolve_flat_item(ctx: &QualCtx, links: &List[Link], item: &String) -> String ! alloc
+    resolve_flat_item_go(&ctx.flat, links, item, 0)
+
+fn resolve_flat_item_go(flat: &List[String], links: &List[Link], item: &String, i: Int) -> String ! alloc
+    if i >= flat.len()
+        ""
+    else
+        dep = flat.get(i)
+        link = export_link_lookup(links, &dep, item)
+        if link.len() == 0 || link.eq(item) == 1
+            resolve_flat_item_go(flat, links, item, i + 1)
+        else
+            link
+
 fn qualify_type_atom(s: &String, ctx: &QualCtx, links: &List[Link]) -> String ! alloc
     dot = qual_dot(s)
     if dot < 0
-        rename_lookup(&ctx.renames, &ty_trim_go(s.clone()))
+        atom = ty_trim_go(s.clone())
+        local = rename_lookup(&ctx.renames, &atom)
+        if local.len() > 0
+            local
+        else
+            resolve_flat_item(ctx, links, &atom)
     else
         resolve_qualified_item(ctx, links, &s.slice(0, dot), &s.slice(dot + 1, s.len()))
 
@@ -1097,8 +1128,8 @@ fn local_renames_protocols(ps: &List[TProtocol], i: Int, n: Int, clash: &List[St
         r
     else
         nm = &ps.get(i).name
-        if list_has_str(clash, &nm) == 1
-            r2 = rename_put(r, &nm, &link_name(modid, &nm, 1))
+        if list_has_str(clash, &nm) == 1 || is_std_mapping_protocol(modid, &nm) == 1
+            r2 = rename_put(r, &nm, &protocol_link_name(modid, &nm, 1))
             local_renames_protocols(ps, i + 1, n, clash, modid, r2)
         else
             local_renames_protocols(ps, i + 1, n, clash, modid, r)

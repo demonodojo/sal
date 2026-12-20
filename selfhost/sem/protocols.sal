@@ -82,9 +82,12 @@ fn type_claims_ctx(structs: &List[TStruct], enums: &List[TEnum], type_name: &Str
         else
             enum_claims(&enums.get(ei), protocol)
 
+fn is_builtin_mapping_protocol_name(name: &String) -> Int
+    name.eq("std__collections__mapping__Mapping") + name.eq("std__collections__mapping__MutableMapping") > 0
+
 fn type_claims_protocol(tp: &TProgram, type_name: &String, protocol: &String) -> Int ! alloc
     pname = ty_base(protocol)
-    if type_name.eq("Dict") == 1 && (pname.eq("Mapping") + pname.eq("MutableMapping") > 0)
+    if type_name.eq("Dict") == 1 && is_builtin_mapping_protocol_name(&pname) == 1
         1
     elsif type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol) == 1
         1
