@@ -1,18 +1,28 @@
 # exit: 42
 import "mods/protocol_value.sal" as a
+import "mods/protocol_value_other.sal" as b
 
-struct Number impl a.Value
+struct NumberA impl a.Value
     n: Int
 
-method Number.value(&self) -> Int
+struct NumberB impl b.Value
+    n: Int
+
+method NumberA.value(&self) -> Int
     self.n
 
-fn read(x: any[a.Value]) -> Int
+method NumberB.value(&self) -> Int
+    self.n
+
+fn read_a(x: any[a.Value]) -> Int
     x.value()
 
-fn read_local(n: Number) -> Int ! alloc
+fn read_b(x: any[b.Value]) -> Int
+    x.value()
+
+fn read_local(n: NumberA) -> Int ! alloc
     let boxed: any[a.Value] = n
     boxed.value()
 
 fn main() -> Int ! alloc
-    read(Number(20)) + read_local(Number(22))
+    read_a(NumberA(10)) + read_b(NumberB(11)) + read_local(NumberA(21))

@@ -1,4 +1,5 @@
 # error: E_TYPE
+import "../../../std/collections/mapping.sal"
 import "mods/foreign_mapping.sal" as a
 
 fn count(m: a.Mapping[Int, Int]) -> Int
