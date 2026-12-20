@@ -10,8 +10,11 @@ protocol MutableMapping[K, V]
     method at_mut(&mut self, key: &K) -> &mut V ! panic
     method clear(&mut self) -> Unit
 
+struct PairValue
+    value: Int
+
 struct PairMap impl Mapping[Bool, Int], MutableMapping[Bool, Int]
-    values: List[Int]
+    values: List[PairValue]
     present: List[Bool]
 
 method PairMap.len(&self) -> Int
@@ -30,9 +33,9 @@ method PairMap.has(&self, key: &Bool) -> Bool
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
-        self.values.get(1)
+        &self.values.get(1).value
     else
-        self.values.get(0)
+        &self.values.get(0).value
 
 method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
     if key
@@ -54,18 +57,18 @@ method PairMap.remove(&mut self, key: &Bool) -> Bool
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
     if *key
-        list_get_mut(&mut self.values, 1)
+        &mut list_get_mut(&mut self.values, 1).value
     else
-        list_get_mut(&mut self.values, 0)
+        &mut list_get_mut(&mut self.values, 0).value
 
 method PairMap.clear(&mut self) -> Unit
     self.present.set(0, false)
     self.present.set(1, false)
 
 fn pair_map_new() -> PairMap ! alloc
-    values = List.new[Int]()
-    values.push(0)
-    values.push(0)
+    values = List.new[PairValue]()
+    values.push(PairValue(0))
+    values.push(PairValue(0))
     present = List.new[Bool]()
     present.push(false)
     present.push(false)
