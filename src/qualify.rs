@@ -41,8 +41,14 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
         .collect::<Result<Vec<_>, _>>()?;
     let known_protocols: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
         .filter_map(|i| match i { Item::Protocol(p) => Some(p.name.clone()), _ => None }).collect();
-    let type_links = graph.order.iter().map(|m| visible_type_links(m, graph, &export_links))
+    let mut type_links = graph.order.iter().map(|m| visible_type_links(m, graph, &export_links))
         .collect::<Result<Vec<_>, _>>()?;
+    // Qualified protocol names are also legal in type positions, e.g. P[T].
+    for (types, protocols) in type_links.iter_mut().zip(&protocol_links) {
+        for (name, link) in protocols {
+            types.entry(name.clone()).or_insert_with(|| link.clone());
+        }
+    }
     let known_types: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
         .flat_map(export_type_names).collect();
     let n = graph.order.len();
