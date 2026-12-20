@@ -10,4 +10,5 @@ method Key.compare(&self, other: &Key) -> Int
 
 fn main() -> Int ! alloc, panic
     let m: TreeMap[Key, Int] = {[Key(5)]: 42}
-    m[Key(5)]
+    key = Key(5)
+    m[key]
