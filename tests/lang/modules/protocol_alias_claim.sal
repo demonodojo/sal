@@ -12,7 +12,7 @@ method Number.marker(&self) -> b.Tag
     b.Tag(self.value)
 
 method Text.marker(&self) -> String
-    self.value
+    self.value.clone()
 
 fn read_tag(x: a.Marker[b.Tag]) -> Int
     x.marker().value
