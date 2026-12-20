@@ -1,188 +1,318 @@
 import "mapping.sal"
 import "ordering.sal"
 
-struct TreeNode[K, V]
+struct TreeEntry[K, V]
     key: K
     value: V
+
+struct TreeEntrySlot[K, V]
+    entry: Option[TreeEntry[K, V]]
+    next: Int
+
+struct TreeNode[K, V]
+    entry: Int
     left: Int
     right: Int
     height: Int
-    active: Bool
     next: Int
 
-struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuilder[K, V]
+struct TreeArena[K, V]
     nodes: List[TreeNode[K, V]]
+    entries: List[TreeEntrySlot[K, V]]
+    free_node_head: Int
+    free_entry_head: Int
+
+struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuilder[K, V]
+    arena: TreeArena[K, V]
     root: Int
     size: Int
-    free_head: Int
 
-fn tree_height[K, V](nodes: &List[TreeNode[K, V]], index: Int) -> Int
+fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
+    match arena.entries.get(index).entry
+        Some(entry) => Some(entry.key)
+        None => None
+
+fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
+    match arena.entries.get(index).entry
+        Some(entry) => Some(entry.value)
+        None => None
+
+fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> Option[&mut V]
+    match arena.entries.get_mut(index).entry
+        Some(entry) => Some(entry.value)
+        None => None
+
+fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
+    match arena.entries.get_mut(index).entry
+        Some(entry) => entry.value = value
+        None => return
+
+fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
+    if arena.free_entry_head >= 0
+        index = arena.free_entry_head
+        next = arena.entries.get(index).next
+        arena.free_entry_head = next
+        slot = arena.entries.get_mut(index)
+        slot.entry = Some(TreeEntry(key, value))
+        slot.next = -1
+        index
+    else
+        index = arena.entries.len()
+        arena.entries.push(TreeEntrySlot(Some(TreeEntry(key, value)), -1))
+        index
+
+fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
+    if arena.free_node_head >= 0
+        index = arena.free_node_head
+        next = arena.nodes.get(index).next
+        arena.free_node_head = next
+        node = arena.nodes.get_mut(index)
+        node.entry = entry
+        node.left = -1
+        node.right = -1
+        node.height = 1
+        node.next = -1
+        index
+    else
+        index = arena.nodes.len()
+        arena.nodes.push(TreeNode(entry, -1, -1, 1, -1))
+        index
+
+fn tree_free_node[K, V](arena: &mut TreeArena[K, V], index: Int) -> Int
+    entry = arena.nodes.get(index).entry
+    slot = arena.entries.get_mut(entry)
+    slot.entry = None
+    slot.next = arena.free_entry_head
+    arena.free_entry_head = entry
+    node = arena.nodes.get_mut(index)
+    node.entry = -1
+    node.left = -1
+    node.right = -1
+    node.height = 1
+    node.next = arena.free_node_head
+    arena.free_node_head = index
+    0
+
+fn tree_arena_clear[K, V](arena: &mut TreeArena[K, V]) -> Unit
+    arena.free_node_head = -1
+    i = 0
+    while i < arena.nodes.len()
+        node = arena.nodes.get_mut(i)
+        node.entry = -1
+        node.left = -1
+        node.right = -1
+        node.height = 1
+        node.next = arena.free_node_head
+        arena.free_node_head = i
+        i += 1
+    arena.free_entry_head = -1
+    i = 0
+    while i < arena.entries.len()
+        slot = arena.entries.get_mut(i)
+        slot.entry = None
+        slot.next = arena.free_entry_head
+        arena.free_entry_head = i
+        i += 1
+
+fn tree_height[K, V](arena: &TreeArena[K, V], index: Int) -> Int
     if index < 0
         0
     else
-        nodes.get(index).height
+        arena.nodes.get(index).height
 
-fn tree_update_height[K, V](nodes: &mut List[TreeNode[K, V]], index: Int) -> Int
-    left = nodes.get(index).left
-    right = nodes.get(index).right
-    lh = tree_height(nodes, left)
-    rh = tree_height(nodes, right)
+fn tree_update_height[K, V](arena: &mut TreeArena[K, V], index: Int) -> Int
+    left = arena.nodes.get(index).left
+    right = arena.nodes.get(index).right
+    lh = tree_height(arena, left)
+    rh = tree_height(arena, right)
     height = if lh > rh
         lh + 1
     else
         rh + 1
-    nodes.get_mut(index).height = height
+    arena.nodes.get_mut(index).height = height
     height
 
-fn tree_rotate_right[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
-    pivot = nodes.get(root).left
-    branch = nodes.get(pivot).right
-    nodes.get_mut(root).left = branch
-    nodes.get_mut(pivot).right = root
-    tree_update_height(nodes, root)
-    tree_update_height(nodes, pivot)
+fn tree_rotate_right[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
+    pivot = arena.nodes.get(root).left
+    branch = arena.nodes.get(pivot).right
+    arena.nodes.get_mut(root).left = branch
+    arena.nodes.get_mut(pivot).right = root
+    tree_update_height(arena, root)
+    tree_update_height(arena, pivot)
     pivot
 
-fn tree_rotate_left[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
-    pivot = nodes.get(root).right
-    branch = nodes.get(pivot).left
-    nodes.get_mut(root).right = branch
-    nodes.get_mut(pivot).left = root
-    tree_update_height(nodes, root)
-    tree_update_height(nodes, pivot)
+fn tree_rotate_left[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
+    pivot = arena.nodes.get(root).right
+    branch = arena.nodes.get(pivot).left
+    arena.nodes.get_mut(root).right = branch
+    arena.nodes.get_mut(pivot).left = root
+    tree_update_height(arena, root)
+    tree_update_height(arena, pivot)
     pivot
 
-fn tree_rebalance[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
-    tree_update_height(nodes, root)
-    left = nodes.get(root).left
-    right = nodes.get(root).right
-    balance = tree_height(nodes, left) - tree_height(nodes, right)
+fn tree_rebalance[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
+    tree_update_height(arena, root)
+    left = arena.nodes.get(root).left
+    right = arena.nodes.get(root).right
+    balance = tree_height(arena, left) - tree_height(arena, right)
     if balance > 1
-        if tree_height(nodes, nodes.get(left).left) < tree_height(nodes, nodes.get(left).right)
-            new_left = tree_rotate_left(nodes, left)
-            nodes.get_mut(root).left = new_left
-        tree_rotate_right(nodes, root)
+        if tree_height(arena, arena.nodes.get(left).left) < tree_height(arena, arena.nodes.get(left).right)
+            new_left = tree_rotate_left(arena, left)
+            arena.nodes.get_mut(root).left = new_left
+        tree_rotate_right(arena, root)
     elsif balance < -1
-        if tree_height(nodes, nodes.get(right).right) < tree_height(nodes, nodes.get(right).left)
-            new_right = tree_rotate_right(nodes, right)
-            nodes.get_mut(root).right = new_right
-        tree_rotate_left(nodes, root)
+        if tree_height(arena, arena.nodes.get(right).right) < tree_height(arena, arena.nodes.get(right).left)
+            new_right = tree_rotate_right(arena, right)
+            arena.nodes.get_mut(root).right = new_right
+        tree_rotate_left(arena, root)
     else
         root
 
-fn tree_find[K: Ord, V](nodes: &List[TreeNode[K, V]], root: Int, key: &K) -> Int
+fn tree_find[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> Int
     if root < 0
         -1
     else
-        cmp = key.compare(&nodes.get(root).key)
-        if cmp == 0
-            root
-        elsif cmp < 0
-            tree_find(nodes, nodes.get(root).left, key)
-        else
-            tree_find(nodes, nodes.get(root).right, key)
+        entry = arena.nodes.get(root).entry
+        match tree_entry_key(arena, entry)
+            Some(existing) =>
+                cmp = key.compare(existing)
+                if cmp == 0
+                    root
+                elsif cmp < 0
+                    tree_find(arena, arena.nodes.get(root).left, key)
+                else
+                    tree_find(arena, arena.nodes.get(root).right, key)
+            None => -1
 
-fn tree_insert[K: Ord, V](nodes: &mut List[TreeNode[K, V]], free_head: &mut Int, root: Int, key: K, value: V) -> Int ! alloc
+fn tree_insert[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: K, value: V) -> Int ! alloc
     if root < 0
-        if *free_head >= 0
-            index = *free_head
-            next = nodes.get(index).next
-            *free_head = next
-            node = nodes.get_mut(index)
-            node.key = key
-            node.value = value
-            node.left = -1
-            node.right = -1
-            node.height = 1
-            node.active = true
-            node.next = -1
-            index
-        else
-            index = nodes.len()
-            nodes.push(TreeNode(key, value, -1, -1, 1, true, -1))
-            index
+        entry = tree_alloc_entry(arena, key, value)
+        tree_alloc_node(arena, entry)
     else
-        cmp = key.compare(&nodes.get(root).key)
+        entry = arena.nodes.get(root).entry
+        cmp = match tree_entry_key(arena, entry)
+            Some(existing) => key.compare(existing)
+            None => -1
         if cmp < 0
-            left = nodes.get(root).left
-            child = tree_insert(nodes, free_head, left, key, value)
-            nodes.get_mut(root).left = child
+            left = arena.nodes.get(root).left
+            child = tree_insert(arena, left, key, value)
+            arena.nodes.get_mut(root).left = child
         elsif cmp > 0
-            right = nodes.get(root).right
-            child = tree_insert(nodes, free_head, right, key, value)
-            nodes.get_mut(root).right = child
+            right = arena.nodes.get(root).right
+            child = tree_insert(arena, right, key, value)
+            arena.nodes.get_mut(root).right = child
         else
-            nodes.get_mut(root).value = value
-            nodes.get_mut(root).active = true
+            tree_entry_set_value(arena, entry, value)
             return root
-        tree_rebalance(nodes, root)
+        tree_rebalance(arena, root)
+
+fn tree_min[K, V](arena: &TreeArena[K, V], root: Int) -> Int
+    left = arena.nodes.get(root).left
+    if left < 0
+        root
+    else
+        tree_min(arena, left)
+
+fn tree_remove_min[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
+    left = arena.nodes.get(root).left
+    if left < 0
+        right = arena.nodes.get(root).right
+        tree_free_node(arena, root)
+        right
+    else
+        new_left = tree_remove_min(arena, left)
+        arena.nodes.get_mut(root).left = new_left
+        tree_rebalance(arena, root)
+
+fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> Int
+    if root < 0
+        -1
+    else
+        entry = arena.nodes.get(root).entry
+        cmp = match tree_entry_key(arena, entry)
+            Some(existing) => key.compare(existing)
+            None => 1
+        if cmp < 0
+            left = arena.nodes.get(root).left
+            new_left = tree_remove(arena, left, key)
+            arena.nodes.get_mut(root).left = new_left
+            tree_rebalance(arena, root)
+        elsif cmp > 0
+            right = arena.nodes.get(root).right
+            new_right = tree_remove(arena, right, key)
+            arena.nodes.get_mut(root).right = new_right
+            tree_rebalance(arena, root)
+        else
+            left = arena.nodes.get(root).left
+            right = arena.nodes.get(root).right
+            if left < 0
+                tree_free_node(arena, root)
+                right
+            elsif right < 0
+                tree_free_node(arena, root)
+                left
+            else
+                successor = tree_min(arena, right)
+                old_entry = arena.nodes.get(root).entry
+                next_entry = arena.nodes.get(successor).entry
+                arena.nodes.get_mut(root).entry = next_entry
+                arena.nodes.get_mut(successor).entry = old_entry
+                new_right = tree_remove_min(arena, right)
+                arena.nodes.get_mut(root).right = new_right
+                tree_rebalance(arena, root)
 
 method TreeMap.len(&self) -> Int
     self.size
 
 method TreeMap.has(&self, key: &K) -> Bool
-    index = tree_find(&self.nodes, self.root, key)
-    if index < 0
-        false
-    else
-        self.nodes.get(index).active
+    tree_find(&self.arena, self.root, key) >= 0
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
-    index = tree_find(&self.nodes, self.root, key)
-    if index < 0 || !self.nodes.get(index).active
+    index = tree_find(&self.arena, self.root, key)
+    if index < 0
         panic("TreeMap key not found")
     else
-        self.nodes.get(index).value
+        entry = self.arena.nodes.get(index).entry
+        match tree_entry_value(&self.arena, entry)
+            Some(value) => value
+            None => panic("TreeMap entry not found")
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
-    index = tree_find(&self.nodes, self.root, &key)
+    index = tree_find(&self.arena, self.root, &key)
     if index >= 0
-        was_active = self.nodes.get(index).active
-        self.nodes.get_mut(index).value = value
-        self.nodes.get_mut(index).active = true
-        if !was_active
-            self.size += 1
+        entry = self.arena.nodes.get(index).entry
+        tree_entry_set_value(&mut self.arena, entry, value)
     else
-        free = self.free_head
-        new_root = tree_insert(&mut self.nodes, &mut free, self.root, key, value)
-        self.free_head = free
-        self.root = new_root
+        self.root = tree_insert(&mut self.arena, self.root, key, value)
         self.size += 1
 
 method TreeMap.remove(&mut self, key: &K) -> Bool
-    index = tree_find(&self.nodes, self.root, key)
-    if index < 0 || !self.nodes.get(index).active
+    index = tree_find(&self.arena, self.root, key)
+    if index < 0
         false
     else
-        self.nodes.get_mut(index).active = false
+        self.root = tree_remove(&mut self.arena, self.root, key)
         self.size -= 1
         true
 
 method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
-    index = tree_find(&self.nodes, self.root, key)
-    if index < 0 || !self.nodes.get(index).active
+    index = tree_find(&self.arena, self.root, key)
+    if index < 0
         panic("TreeMap key not found")
     else
-        self.nodes.get_mut(index).value
+        entry = self.arena.nodes.get(index).entry
+        match tree_entry_value_mut(&mut self.arena, entry)
+            Some(value) => value
+            None => panic("TreeMap entry not found")
 
 method TreeMap.clear(&mut self) -> Unit
     self.root = -1
     self.size = 0
-    free = -1
-    i = 0
-    while i < self.nodes.len()
-        node = self.nodes.get_mut(i)
-        node.left = -1
-        node.right = -1
-        node.height = 1
-        node.active = false
-        node.next = free
-        free = i
-        i += 1
-    self.free_head = free
+    tree_arena_clear(&mut self.arena)
 
 static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
-    TreeMap(List.new[TreeNode[K, V]](), -1, 0, -1)
+    arena = TreeArena(List.new[TreeNode[K, V]](), List.new[TreeEntrySlot[K, V]](), -1, -1)
+    TreeMap(arena, -1, 0)
 
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     self.put(key, value)
