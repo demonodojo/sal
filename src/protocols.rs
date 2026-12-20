@@ -416,7 +416,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                 continue;
             }
             let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
-            sub.insert("Self".into(), with_span(&self_type, claim.span));
+            sub.insert("Self".into(), Type::Named { name: type_name.into(), args: receiver_args.clone(), span: claim.span });
             for method in &protocol.methods {
                 let Some(body) = &method.body else { continue };
                 let name = format!("{type_name}__{}", method.name);
@@ -424,7 +424,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     continue;
                 }
                 let span = method.span;
-                let named = with_span(&self_type, span);
+                let named = Type::Named { name: type_name.into(), args: receiver_args.clone(), span };
                 let self_ty = match method.self_ref {
                     1 => Type::Ref { mutable: false, lifetime: None, inner: Box::new(named), span },
                     2 => Type::Ref { mutable: true, lifetime: None, inner: Box::new(named), span },
