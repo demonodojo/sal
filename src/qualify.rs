@@ -218,15 +218,7 @@ fn visible_type_links(
     for m in modules {
         for name in export_type_names(&m.program) {
             let Some(link) = links.get(&path_key(&m.path)).and_then(|l| l.get(&name)) else { continue };
-            if let Some(previous) = visible.insert(name.clone(), link.clone()) {
-                if previous != *link {
-                    return Err(vec![Diagnostic::new(
-                        ErrorCode::EType,
-                        format!("ambiguous imported type `{name}`"),
-                        m.program.span,
-                    )]);
-                }
-            }
+            visible.insert(name, link.clone());
         }
     }
     let qualifiers = module_qualifiers(module, graph)?;
