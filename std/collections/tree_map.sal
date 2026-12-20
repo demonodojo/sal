@@ -2,14 +2,6 @@ import "mapping.sal"
 import "../prelude.sal"
 import "ordering.sal"
 
-struct TreeEntry[K, V]
-    key: K
-    value: V
-
-struct TreeEntrySlot[K, V]
-    entry: Option[TreeEntry[K, V]]
-    next: Int
-
 struct TreeNode
     entry: Int
     left: Int
@@ -17,9 +9,13 @@ struct TreeNode
     height: Int
     next: Int
 
+# Entry indices address parallel Option slots. This keeps key/value ownership paired while
+# avoiding generic entry-wrapper constructors in abstract helper bodies.
 struct TreeArena[K, V]
     nodes: List[TreeNode]
-    entries: List[TreeEntrySlot[K, V]]
+    keys: List[Option[K]]
+    values: List[Option[V]]
+    entry_next: List[Int]
     free_node_head: Int
     free_entry_head: Int
 
@@ -29,21 +25,19 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
     size: Int
 
 fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
-    slot = arena.entries.get(index)
-    match &slot.entry
-        Some(entry) => Some(&entry.key)
+    match arena.keys.get(index)
+        Some(key) => Some(key)
         None => None
 
 fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
-    slot = arena.entries.get(index)
-    match &slot.entry
-        Some(entry) => Some(&entry.value)
+    match arena.values.get(index)
+        Some(value) => Some(value)
         None => None
 
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
-    slot = arena.entries.get_mut(index)
-    match &mut slot.entry
-        Some(entry) => &mut entry.value
+    slot = arena.values.get_mut(index)
+    match slot
+        Some(value) => value
         None => panic("TreeMap entry not found")
 
 fn tree_map_internal_assign_entry_value_v1[V](slot: &mut V, value: V) -> Unit
@@ -53,26 +47,27 @@ fn tree_map_internal_noop_entry_slot_v1() -> Unit
     let ignored = 0
 
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
-    slot = arena.entries.get_mut(index)
-    match &mut slot.entry
-        Some(entry) => tree_map_internal_assign_entry_value_v1(&mut entry.value, value)
+    slot = arena.values.get_mut(index)
+    match slot
+        Some(old) => tree_map_internal_assign_entry_value_v1(old, value)
         None => tree_map_internal_noop_entry_slot_v1()
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
     if arena.free_entry_head >= 0
         index = arena.free_entry_head
-        next = arena.entries.get(index).next
+        next = arena.entry_next.get(index)
         arena.free_entry_head = next
-        slot = arena.entries.get_mut(index)
-        let fresh_entry: TreeEntry[K, V] = TreeEntry(key, value)
-        slot.entry = Some(fresh_entry)
-        slot.next = -1
+        key_slot = arena.keys.get_mut(index)
+        *key_slot = Some(key)
+        value_slot = arena.values.get_mut(index)
+        *value_slot = Some(value)
+        arena.entry_next.get_mut(index) = -1
         index
     else
-        index = arena.entries.len()
-        let appended_entry: TreeEntry[K, V] = TreeEntry(key, value)
-        let appended_slot: TreeEntrySlot[K, V] = TreeEntrySlot(Some(appended_entry), -1)
-        arena.entries.push(appended_slot)
+        index = arena.keys.len()
+        arena.keys.push(Some(key))
+        arena.values.push(Some(value))
+        arena.entry_next.push(-1)
         index
 
 fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
@@ -94,8 +89,9 @@ fn tree_alloc_node[K, V](arena: &mut TreeArena[K, V], entry: Int) -> Int ! alloc
 
 fn tree_free_node[K, V](arena: &mut TreeArena[K, V], index: Int) -> Int
     entry = arena.nodes.get(index).entry
-    arena.entries.get_mut(entry).entry = None
-    arena.entries.get_mut(entry).next = arena.free_entry_head
+    arena.keys.get_mut(entry) = None
+    arena.values.get_mut(entry) = None
+    arena.entry_next.get_mut(entry) = arena.free_entry_head
     arena.free_entry_head = entry
     arena.nodes.get_mut(index).entry = -1
     arena.nodes.get_mut(index).left = -1
@@ -118,9 +114,10 @@ fn tree_arena_clear[K, V](arena: &mut TreeArena[K, V]) -> Unit
         i = i + 1
     arena.free_entry_head = -1
     i = 0
-    while i < arena.entries.len()
-        arena.entries.get_mut(i).entry = None
-        arena.entries.get_mut(i).next = arena.free_entry_head
+    while i < arena.keys.len()
+        arena.keys.get_mut(i) = None
+        arena.values.get_mut(i) = None
+        arena.entry_next.get_mut(i) = arena.free_entry_head
         arena.free_entry_head = i
         i = i + 1
 
@@ -427,7 +424,7 @@ method TreeMap.clear(&mut self) -> Unit
     tree_arena_clear(&mut self.arena)
 
 static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
-    arena = TreeArena(List.new[TreeNode](), List.new[TreeEntrySlot[K, V]](), -1, -1)
+    arena = TreeArena(List.new[TreeNode](), List.new[Option[K]](), List.new[Option[V]](), List.new[Int](), -1, -1)
     TreeMap(arena, -1, 0)
 
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
