@@ -856,7 +856,7 @@ fn infer_constrained_method_claims(c: &mut IC, base: &String, fld: &String, clai
                         tps = with_self(&tg_type_params(&p.tparams), &"Self")
                         vals = with_self(&args, base)
                         pm = proto_subst_method(&p.methods.get(mi), &tps, &vals)
-                        found.push(pm)
+                        _p = found.push(pm)
         infer_constrained_method_claims(c, base, fld, claims, i + 1, found)
 
 fn infer_protocol_instance_method(methods: &List[TProtocolMethod], name: &String, i: Int) -> Int ! alloc
