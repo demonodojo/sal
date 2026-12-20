@@ -56,6 +56,17 @@ struct IC
 fn ic_new(tp: &TProgram) -> IC ! alloc
     ic_build(tp, 0, 0)
 
+# Lower mapping literals and index/dot operations using the expression types
+# recorded by the contextual inference pass (IC.res).
+fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < fns.len() && errs.len() == 0
+        f = fns.get(i)
+        lowered = mapping_lower_fn(&f, &c.res, errs)
+        fns.set(i, lowered)
+        i = i + 1
+    0
+
 # `rec` = 1 records the resolution of every dotted call in `res` (see `infer_record`); `nres` sizes it.
 fn ic_build(tp: &TProgram, nres: Int, rec: Int) -> IC ! alloc
     vals = List.new[CVal]()
