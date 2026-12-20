@@ -43,10 +43,11 @@ method FrozenBoolMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
         if !self.true_present
             panic("missing key")
-        return &self.true_value
-    if !self.false_present
-        panic("missing key")
-    &self.false_value
+        &self.true_value
+    else
+        if !self.false_present
+            panic("missing key")
+        &self.false_value
 
 fn main() -> Int ! alloc, panic
     let m: FrozenBoolMap = {[false]: 10, [true]: 42}
