@@ -8,10 +8,13 @@ struct Payload
 fn update(payload: &mut Payload) -> Unit
     payload.value = 42
 
+fn update_map(m: &mut TreeMap[Int, Payload]) -> Unit ! panic
+    payload = m.at_mut(&1)
+    update(payload)
+
 fn main() -> Int ! alloc, panic
     m = TreeMap.build_empty[Int, Payload]()
     m.put(1, Payload(7, 9))
-    mut_payload = m.at_mut(&1)
-    update(mut_payload)
+    update_map(&mut m)
     stored_payload = m.at(&1)
     stored_payload.value + stored_payload.marker
