@@ -142,6 +142,48 @@ fn main() -> Int ! alloc, io
 }
 
 #[test]
+fn counted_append_preserves_prefix_parts_and_final_index() {
+    let src = r#"
+fn fill(acc: String, piece: String, i: Int, n: Int) -> String ! alloc
+    while i < n
+        acc = acc + piece + ","
+        i = i + 1
+    acc + i.to_str()
+
+fn main() -> Int ! alloc, io
+    print_str(fill(d">", d"ab", 0 - 1, 2))
+    print_str(fill(d"/", d"x", 8, 3))
+    s = d"!"
+    piece = d"yz"
+    i = 0
+    while i < 5
+        s = s + piece
+        i = i + 1
+    print_str(s)
+    j = 0
+    while j < 2
+        s = s + s
+        j = j + 1
+    s.len()
+"#;
+    let opts = CompileOptions {
+        toolchain: Default::default(),
+        output: Some(unique_out()),
+        release: true,
+        instrument: false,
+        device: "cpu".into(),
+        project_root: root(),
+        skip_link: false,
+    };
+    let art = compile_source(src, &opts).expect("compile");
+    assert_eq!(art.llvm.matches("call ptr @sal_str_append_repeat(").count(), 2, "{}", art.ir_text);
+    assert!(art.llvm.contains("call ptr @sal_str_append("), "{}", art.ir_text);
+    let out = Command::new(art.binary.unwrap()).output().unwrap();
+    assert_eq!(out.status.code(), Some(44));
+    assert_eq!(out.stdout, b">ab,ab,ab,2/8!yzyzyzyzyz");
+}
+
+#[test]
 fn string_accumulator_loop_appends_without_copy() {
     // 5000 steps of `acc = acc + piece`: linear with in-place append.
     let src = r#"

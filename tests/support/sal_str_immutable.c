@@ -34,6 +34,24 @@ static int same(const char *s, const char *want) {
 static int run(void) {
     const char *lit = g_lit_s;
 
+    /* Decimal pairs, compact allocations and independent list elements. */
+    const int64_t values[] = {0, 9, 10, 99, 100, -10001, 1234567, 12345678, INT64_MIN, INT64_MAX};
+    const char *expected[] = {"0", "9", "10", "99", "100", "-10001", "1234567", "12345678",
+                              "-9223372036854775808", "9223372036854775807"};
+    void *list = sal_list_new_desc("+s");
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        char *str = sal_int_to_str(values[i]);
+        CHECK((uintptr_t)str % 16 == 0 && same(str, expected[i]));
+        sal_list_push(list, (int64_t)(uintptr_t)str);
+    }
+    void *copy = (void *)(uintptr_t)sal_list_clone_glue((int64_t)(uintptr_t)list);
+    CHECK(sal_list_len(copy) == 10);
+    sal_list_free(list);
+    for (int i = 0; i < 10; i++) {
+        CHECK(same((const char *)(uintptr_t)sal_list_get(copy, i), expected[i]));
+    }
+    sal_list_free(copy);
+
     /* concat: neither operand changes, the result is a new block. */
     char *a = sal_strdup(lit);
     char *b = sal_str_concat(a, lit);
@@ -51,6 +69,21 @@ static int run(void) {
     /* append on a literal copies: the literal stays the same. */
     char *d = sal_str_append((char *)lit, g_bang);
     CHECK(same(d, "lit!") && same(lit, "lit"));
+
+    /* A non-power-of-two pattern crosses the bulk-copy threshold and ends
+     * with a partial block. Check every byte, including the final NUL. */
+    const char *pattern[] = {g_ab, g_dash};
+    char *repeat = sal_strdup(lit);
+    CHECK(sal_str_append_repeat(repeat, 2, pattern, 0) == repeat);
+    repeat = sal_str_append_repeat(repeat, 2, pattern, 20001);
+    CHECK(sal_str_len(repeat) == 60006 && memcmp(repeat, "lit", 3) == 0);
+    for (size_t i = 3; i < 60006; i += 3) {
+        CHECK(memcmp(repeat + i, "ab-", 3) == 0);
+    }
+    CHECK(repeat[60006] == 0);
+    const char *empty[] = {g_empty_s};
+    CHECK(sal_str_append_repeat(repeat, 1, empty, UINT64_MAX) == repeat);
+    sal_free(repeat);
 
     /* append_n reuses its own block when it fits, and the result is correct when a part is
      * the accumulator itself (`x = x + a + x`). */

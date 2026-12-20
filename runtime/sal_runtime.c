@@ -6,6 +6,7 @@
 #include "soso/platform.h"
 #include "soso/sync.h"
 #else
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -383,7 +384,17 @@ static char *sal_str_alloc_size(size_t content_len, size_t cap_bytes) {
         sal_panic("string length overflow");
     }
     size_t total = (size_t)SAL_STR_HDR + cap_bytes;
-    char *base = (char *)sal_xmalloc(total, "strdup");
+    /* malloc already aligns the header on these hosts. Rounding the request
+     * to 16 as well pushes even a one-byte String into a larger size class. */
+    char *base;
+#if !defined(SAL_INSTRUMENT) && !defined(SAL_SOSO)
+    if (_Alignof(max_align_t) >= 16 && !g_state.arena) {
+        base = malloc(total);
+    } else
+#endif
+    {
+        base = sal_xmalloc(total, "strdup");
+    }
     if (!base) {
         sal_panic("oom");
     }
@@ -451,21 +462,9 @@ char *sal_strdup(const char *s) {
     if (s == g_sal_empty) {
         return (char *)g_sal_empty;
     }
-    int64_t cap = sal_str_cap(s);
     size_t n = (size_t)sal_str_len_raw(s);
-    if (cap == 0) {
-        char *out = sal_str_alloc_size(n, n + 1);
-        if (!out) {
-            return NULL;
-        }
-        sal_copy_bytes(out, s, n + 1);
-        return out;
-    }
     char *out = sal_str_alloc_size(n, n + 1);
-    if (!out) {
-        return NULL;
-    }
-    sal_copy_bytes(out, s, n + 1);
+    sal_copy_bytes(out, s, n);
     return out;
 }
 
@@ -772,6 +771,12 @@ char *sal_str_concat_n(int64_t n, const char *const *parts) {
     return out;
 }
 
+/* Unsigned distance also handles parts at lower addresses, without ordering
+ * pointers to unrelated allocations. */
+static inline int sal_str_inside(const char *acc, size_t cap, const char *part) {
+    return (uintptr_t)part - (uintptr_t)sal_str_base(acc) < SAL_STR_HDR + cap;
+}
+
 /* `x = x + b` (SPEC «Expresiones», acumulador): consumes `a`, which the compiler has
  * moved, so no one else can see it. Not reachable from sal source. */
 char *sal_str_append(char *a, const char *b) {
@@ -780,11 +785,11 @@ char *sal_str_append(char *a, const char *b) {
         int64_t cap = sal_str_cap(a);
         size_t na = (size_t)sal_str_len_raw(a);
         size_t nb = (size_t)sal_str_len_raw(b);
-        if (cap > 0 && nb < (size_t)cap - na
-            && (b < sal_str_base(a) || b >= a + cap)) {
+        /* Valid lengths sum without wrapping size_t. A literal has cap zero. */
+        if (cap > 0 && na + nb < (size_t)cap && !sal_str_inside(a, cap, b)) {
+            *(int64_t *)((unsigned char *)a - 8) = (int64_t)(na + nb);
             sal_copy_bytes(a + na, b, nb);
             a[na + nb] = 0;
-            *(int64_t *)((unsigned char *)a - 8) = (int64_t)(na + nb);
             return a;
         }
     }
@@ -797,6 +802,13 @@ char *sal_str_append(char *a, const char *b) {
  * it (`x = x + a + x` reads the old `x`). Otherwise it reserves once (doubling, at least 16),
  * copies, and only then frees `acc`. */
 char *sal_str_append_n(char *acc, int64_t n, const char *const *parts) {
+    return sal_str_append_repeat(acc, n, parts, 1);
+}
+
+char *sal_str_append_repeat(char *acc, int64_t n, const char *const *parts, uint64_t count) {
+    if (!count) {
+        return acc;
+    }
     if (!acc) {
         acc = (char *)g_sal_empty;
     }
@@ -805,14 +817,18 @@ char *sal_str_append_n(char *acc, int64_t n, const char *const *parts) {
     for (int64_t i = 0; i < n; i++) {
         total = sal_str_len_add(total, (size_t)sal_str_len_raw(parts[i]));
     }
-    size_t need = total + 1;
+    size_t width = total - na;
+    if (count > 1 && width && count > (SAL_STR_MAX_LEN - na) / width) {
+        sal_panic("string length overflow");
+    }
+    size_t need = na + width * count + 1;
     int64_t cap_i = sal_str_cap(acc);
     size_t cap = cap_i > 0 ? (size_t)cap_i : 0;
     int overlap = 0;
     if (cap_i > 0) {
         for (int64_t i = 0; i < n; i++) {
             const char *p = parts[i];
-            if (p && p >= sal_str_base(acc) && p < acc + cap) {
+            if (p && sal_str_inside(acc, cap, p)) {
                 overlap = 1;
             }
         }
@@ -853,6 +869,18 @@ char *sal_str_append_n(char *acc, int64_t n, const char *const *parts) {
         size_t k = (size_t)sal_str_len_raw(parts[i]);
         sal_copy_bytes(out + w, parts[i], k);
         w += k;
+    }
+    /* Double whole repetitions until the source block is large enough for
+     * bulk copies, then reuse that cache-sized block even for large outputs. */
+    size_t block = width;
+    while (w < need - 1) {
+        size_t remaining = need - 1 - w;
+        size_t chunk = block < remaining ? block : remaining;
+        memcpy(out + w, out + na, chunk);
+        w += chunk;
+        if (block < 8192) {
+            block *= 2;
+        }
     }
     out[w] = 0;
     *(int64_t *)((unsigned char *)out - 8) = (int64_t)w;
@@ -1073,26 +1101,32 @@ char *sal_str_slice(const char *s, int64_t start, int64_t end) {
 }
 
 char *sal_int_to_str(int64_t v) {
-    /* Decimal digits, without `snprintf` (it was ~30% of the instructions in the
-     * `node` memory benchmark) and without a second pass through strlen/memcpy:
-     * the digits are written backwards into a stack buffer of the exact size. */
+    /* Write two digits per division, including leading zeroes in inner pairs. */
+    static const char pairs[] =
+        "00010203040506070809101112131415161718192021222324"
+        "25262728293031323334353637383940414243444546474849"
+        "50515253545556575859606162636465666768697071727374"
+        "75767778798081828384858687888990919293949596979899";
     char buf[20];
     int at = 20;
-    uint64_t mag = v < 0 ? ~(uint64_t)v + 1u : (uint64_t)v;
-    do {
-        buf[--at] = (char)('0' + (int)(mag % 10u));
-        mag /= 10u;
-    } while (mag != 0);
+    uint64_t mag = v < 0 ? 0u - (uint64_t)v : (uint64_t)v;
+    while (mag >= 100) {
+        at -= 2;
+        memcpy(buf + at, pairs + 2 * (mag % 100), 2);
+        mag /= 100;
+    }
+    if (mag >= 10) {
+        at -= 2;
+        memcpy(buf + at, pairs + 2 * mag, 2);
+    } else {
+        buf[--at] = (char)('0' + mag);
+    }
     if (v < 0) {
         buf[--at] = '-';
     }
     size_t n = (size_t)(20 - at);
     char *out = sal_str_alloc_size(n, n + 1);
-    if (!out) {
-        return NULL;
-    }
-    memcpy(out, buf + at, n);
-    out[n] = '\0';
+    sal_copy_bytes(out, buf + at, n);
     return out;
 }
 
@@ -3984,6 +4018,16 @@ static void *sal_list_clone(void *vp) {
         for (size_t i = 0; i < in->vec.len; i++) {
             sal_list_push(out, in->elem_clone(in->vec.data[i]));
         }
+        return outp;
+    }
+    if (*out->desc == 's') {
+        /* Reserve the pointer array once. Each String still owns its own copy. */
+        sal_vec_reserve(&out->vec, in->vec.len);
+        for (size_t i = 0; i < in->vec.len; i++) {
+            const char *str = (const char *)(uintptr_t)in->vec.data[i];
+            out->vec.data[i] = (int64_t)(uintptr_t)sal_strdup(str);
+        }
+        out->count = out->vec.len = in->vec.len;
         return outp;
     }
     for (size_t i = 0; i < in->vec.len; i++) {

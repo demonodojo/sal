@@ -133,6 +133,7 @@ char *sal_str_concat_n(int64_t n, const char *const *parts);
 char *sal_str_append(char *a, const char *b);
 /* `x = x + b + c + …`: consumes `acc`, one reservation at most. */
 char *sal_str_append_n(char *acc, int64_t n, const char *const *parts);
+char *sal_str_append_repeat(char *acc, int64_t n, const char *const *parts, uint64_t count);
 char *sal_strdup(const char *s);
 /* Both a and b must be heap-owned; frees the non-selected and returns the other. */
 char *sal_select_str(int64_t cond, char *a, char *b);

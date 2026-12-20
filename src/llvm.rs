@@ -673,6 +673,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_str_concat(ptr, ptr)\n");
     s.push_str("declare ptr @sal_str_append(ptr, ptr)\n");
     s.push_str("declare ptr @sal_str_concat_n(i64, ptr)\n");
+    s.push_str("declare ptr @sal_str_append_repeat(ptr, i64, ptr, i64)\n");
     s.push_str("declare ptr @sal_str_append_n(ptr, i64, ptr)\n");
     s.push_str("declare ptr @sal_strdup(ptr)\n");
     s.push_str("declare ptr @sal_str_share(ptr)\n");
@@ -3960,13 +3961,7 @@ fn emit_runtime_or_user_call(
             if let Some(d) = dest {
                 let (head, parts) = if append { (ptrs.first().cloned(), &ptrs[1..]) } else { (None, &ptrs[..]) };
                 let k = parts.len();
-                s.push_str(&format!("  %{d}_arr = alloca [{k} x ptr] ;;hoist\n"));
-                for (i, p) in parts.iter().enumerate() {
-                    s.push_str(&format!(
-                        "  %{d}_g{i} = getelementptr [{k} x ptr], ptr %{d}_arr, i64 0, i64 {i}\n"
-                    ));
-                    s.push_str(&format!("  store ptr {p}, ptr %{d}_g{i}\n"));
-                }
+                emit_string_parts(s, d, parts);
                 match head {
                     Some(h) => s.push_str(&format!(
                         "  %{d}_p = call ptr @sal_str_append_n(ptr {h}, i64 {k}, ptr %{d}_arr)\n"
@@ -5322,6 +5317,97 @@ fn if_arms_speculatable(then_body: &[IrInst], else_body: &[IrInst]) -> bool {
     pure(then_body) && pure(else_body)
 }
 
+fn emit_string_parts(s: &mut String, d: &str, parts: &[String]) {
+    let k = parts.len();
+    s.push_str(&format!("  %{d}_arr = alloca [{k} x ptr] ;;hoist\n"));
+    for (i, p) in parts.iter().enumerate() {
+        s.push_str(&format!(
+            "  %{d}_g{i} = getelementptr [{k} x ptr], ptr %{d}_arr, i64 0, i64 {i}\n"
+        ));
+        s.push_str(&format!("  store ptr {p}, ptr %{d}_g{i}\n"));
+    }
+}
+
+/// Fold only a counted loop whose entire body appends invariant strings and
+/// increments the counter. Both loop results can be live after the loop.
+fn emit_repeated_append(
+    inst: &IrInst,
+    globals: &HashMap<String, StrLitGlobal>,
+    s: &mut String,
+) -> bool {
+    let IrInst::While { cond_insts, cond, body, carried } = inst else {
+        return false;
+    };
+    let [bounds @ .., IrInst::Binary { dest, op, left, right }] = cond_insts.as_slice() else {
+        return false;
+    };
+    if dest != cond || op != "lt" || carried.len() != 2 {
+        return false;
+    }
+    let [
+        literals @ ..,
+        IrInst::Call { dest: Some(result), func, args },
+        IrInst::ConstInt { dest: one, value: 1 },
+        IrInst::Binary { dest: next, op: step, left: index, right: delta },
+    ] = body.as_slice()
+    else {
+        return false;
+    };
+    if !matches!(func.as_str(), "sal_str_append" | "sal_str_append_n")
+        || step != "add"
+        || index != left
+        || delta != one
+    {
+        return false;
+    }
+    let Some(counter) = carried.iter().find(|c| c.dest == *index && c.updated == *next) else {
+        return false;
+    };
+    let Some(acc) = carried.iter().find(|c| c.updated == *result) else {
+        return false;
+    };
+    let invariant = |name: &String| carried.iter().all(|c| &c.dest != name);
+    if args.first() != Some(&acc.dest) || !args[1..].iter().all(invariant) {
+        return false;
+    }
+    let limit = match bounds {
+        [] if invariant(right) => i64_operand(right, &HashMap::new()),
+        [IrInst::ConstInt { dest, value }] if dest == right => value.to_string(),
+        _ => return false,
+    };
+    if !literals.iter().all(|inst| {
+        matches!(inst, IrInst::ConstString { value, .. } if globals.contains_key(value))
+    }) {
+        return false;
+    }
+    for inst in literals {
+        if let IrInst::ConstString { dest, value } = inst {
+            emit_ir_const_string(s, dest, &globals[value]);
+        }
+    }
+
+    // Signed bounds, unsigned distance: even MIN..MAX fits in one i64 bit pattern.
+    let start = i64_operand(&counter.incoming, &HashMap::new());
+    let d = &acc.dest;
+    s.push_str(&format!("  %{d}_run = icmp slt i64 {start}, {limit}\n"));
+    s.push_str(&format!("  %{index} = select i1 %{d}_run, i64 {limit}, i64 {start}\n"));
+    s.push_str(&format!("  %{d}_count = sub i64 %{index}, {start}\n"));
+    let mut parts = Vec::new();
+    for (i, arg) in args[1..].iter().enumerate() {
+        s.push_str(&format!("  %{d}_part{i} = inttoptr i64 %{arg} to ptr\n"));
+        parts.push(format!("%{d}_part{i}"));
+    }
+    emit_string_parts(s, d, &parts);
+    let initial = &acc.incoming;
+    s.push_str(&format!("  %{d}_base = inttoptr i64 %{initial} to ptr\n"));
+    let k = parts.len();
+    s.push_str(&format!(
+        "  %{d}_p = call ptr @sal_str_append_repeat(ptr %{d}_base, i64 {k}, ptr %{d}_arr, i64 %{d}_count)\n"
+    ));
+    s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
+    true
+}
+
 fn emit_inst_list(
     instructions: &[IrInst],
     str_globals: &HashMap<String, StrLitGlobal>,
@@ -6152,6 +6238,10 @@ fn emit_inst_list(
                 body,
                 carried,
             } => {
+                if emit_repeated_append(inst, str_globals, s) {
+                    i += 1;
+                    continue;
+                }
                 *label_id += 1;
                 let id = *label_id;
                 let head = format!("wh{id}");
