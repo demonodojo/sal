@@ -3432,7 +3432,10 @@ fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
                     elsif name.eq("list_option_get_mut") == 1
                         value_ty = ty_type_arg(&elem, 0)
                         base = ty_base(&value_ty)
-                        tt_is_cell(&cx.env.structs, &value_ty) + if enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0 1 else 0
+                        if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                            1
+                        else
+                            0
                     else
                         tt_is_cell(&cx.env.structs, &elem)
             _ => 0
@@ -3511,7 +3514,10 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                 else
                     value_ty = ty_deref(&ty)
                     base = ty_base(&value_ty)
-                    tt_is_cell(&cx_structs(cx), &value_ty) + if enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0 1 else 0
+                    if tt_is_cell(&cx_structs(cx), &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                        1
+                    else
+                        0
             _ => 0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
