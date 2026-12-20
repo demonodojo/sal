@@ -105,7 +105,8 @@ fn check_custom_operation(
     let reference = |inner: Type, mutable| Type::Ref {
         mutable, lifetime: None, inner: Box::new(inner), span,
     };
-    let mut want = vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)];
+    let key_arg = if operation == "put" { s.key.clone() } else { reference(s.key.clone(), false) };
+    let mut want = vec![reference(receiver.clone(), mutable), key_arg];
     let (ret, effects) = match operation {
         "put" => {
             want.push(s.value.clone());
@@ -236,7 +237,7 @@ fn borrowed(e: Expr, mutable: bool) -> Expr {
     }
 }
 fn custom_operands(
-    base: Expr, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, span: Span,
+    base: Expr, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, owned_key: bool, span: Span,
 ) -> DiagResult<Vec<Expr>> {
     if !stable(&base) {
         return Err(error("bind the custom mapping receiver to a local before indexing", span));
@@ -245,7 +246,7 @@ fn custom_operands(
         && !matches!(&key, Expr::String { parts, .. } if parts.is_empty()) {
         return Err(error("bind an owned computed custom mapping key to a local before indexing", key.span()));
     }
-    Ok(vec![borrowed(base, mutable), if key_was_ref { key } else { borrowed(key, false) }])
+    Ok(vec![borrowed(base, mutable), if owned_key || key_was_ref { key } else { borrowed(key, false) }])
 }
 
 /// A nested operation never publishes a pointer to the interior map.
@@ -353,7 +354,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
         if !scalar(&selection.value) {
             return Err(error("custom mapping non-scalar borrowed indexing is not yet enabled", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, false, span)?;
+        let args = custom_operands(base, key, key_was_ref, &selection, false, false, span)?;
         let generics = selection.args.into_iter().map(TypeArg::Type).collect();
         let call_span = Span { start: span.start.saturating_add(1), ..span };
         Expr::Unary { op: UnOp::Deref,
@@ -421,7 +422,7 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
     let (name, generics, mut args) = if selection.builtin() {
         ("dict_put".into(), vec![], vec![borrowed(base, true), key])
     } else {
-        let args = custom_operands(base, key, key_was_ref, &selection, true, span)?;
+        let args = custom_operands(base, key, key_was_ref, &selection, true, true, span)?;
         (format!("{}__put", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), args)
     };
     args.push(value);
@@ -489,7 +490,7 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     } else if selection.builtin() {
         ("dict_at_mut".into(), vec![], vec![base, key])
     } else {
-        let operands = custom_operands(base, key, key_was_ref, &selection, true, *span)?;
+        let operands = custom_operands(base, key, key_was_ref, &selection, true, false, *span)?;
         (format!("{}__at_mut", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), operands)
     };
     let lookup_span = target.span();
@@ -599,7 +600,7 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
         if !deletion && !inert_key(&key) {
             return Err(error("bind a computed custom membership key to a local first", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, deletion, span)?;
+        let args = custom_operands(base, key, key_was_ref, &selection, deletion, false, span)?;
         call(format!("{}__{operation}", selection.name),
             selection.args.into_iter().map(TypeArg::Type).collect(), args, span)
     };

@@ -794,7 +794,7 @@ fn check_stmt(
                     if !types.mapping_syntax {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment must be lowered before type checking", target.span())]);
                     }
-                    check_mapping_key(key, &selection, env, ctx, types, entries)?;
+                    check_mapping_key(key, &selection, true, env, ctx, types, entries)?;
                     let vt = check_expr_expected(value, Some(&selection.value), env, ctx, types, entries)?;
                     if !crate::protocols::types_equal_modulo_span(&vt, &selection.value) {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment value type mismatch", value.span())]);
@@ -2508,7 +2508,7 @@ fn infer_call(
             let selection = crate::mapping_access::select_operation(types, &bt, field,
                 if deletion { "remove" } else { "has" }, span)?
                 .ok_or_else(|| err("operator requires a mapping protocol"))?;
-            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             Ok(named0("Bool", span))
         }
         name if crate::parser::compound_op(name).is_some() => {
@@ -2521,7 +2521,7 @@ fn infer_call(
             let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
             let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
                 .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
-            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             let rhs = check_expr(&args[1], env, ctx, types, entries)?;
             let (op, _) = crate::parser::compound_op(name).unwrap();
             if !matches!(&selection.value, Type::Named { name, args, .. }
@@ -2538,7 +2538,7 @@ fn infer_call(
             let bt = check_expr(&args[0], env, ctx, types, entries)?;
             let selection = crate::mapping_access::select(types, &bt, None, false, span)?
                 .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "subscript requires Mapping", span)])?;
-            check_mapping_key(Some(&args[1]), &selection, env, ctx, types, entries)?;
+            check_mapping_key(Some(&args[1]), &selection, false, env, ctx, types, entries)?;
             mapping_read_type(&selection, types, span)
         }
         "relu" | "silu" | "rope" => infer_unary_tensor(args, env, ctx, types, entries, span),
@@ -5337,7 +5337,7 @@ fn check_mapping_mut_receiver(
         if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
             let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
                 .expect("checked nested receiver");
-            check_mapping_key(key, &s, env, ctx, types, entries)?;
+            check_mapping_key(key, &s, false, env, ctx, types, entries)?;
             let sp = e.span();
             entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
             return Ok(t);
@@ -5412,6 +5412,7 @@ fn infer_nested_dict(
 fn check_mapping_key(
     key: Option<&Expr>,
     selection: &crate::mapping_access::Selection,
+    owned: bool,
     env: &HashMap<String, Type>,
     ctx: &ReturnCtx<'_>,
     types: &TypeEnv,
@@ -5419,7 +5420,13 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        if matches!(&kt, Type::Ref { mutable: true, .. }) || !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
+        let matches = if owned {
+            crate::protocols::types_equal_modulo_span(&kt, &selection.key)
+        } else {
+            !matches!(&kt, Type::Ref { mutable: true, .. })
+                && crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key)
+        };
+        if !matches {
             return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping key type mismatch", key.span())]);
         }
     }

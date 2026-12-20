@@ -857,12 +857,15 @@ fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
 }
 
 /// Check concrete nominal evidence (not structural method-name matching).
-/// Generic container builtin claims and abstract forwarding are not yet
-/// supported here. The bounded compilation gate stays closed.
+/// Dict is a compiler-provided implementation of the three Mapping protocols.
 pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &ProtocolClaim) -> bool {
     let Some(protocol) = env.protocols.get(&want.name) else { return false };
     if protocol.type_params.len() != want.args.len() { return false; }
     let Type::Named { name, args, .. } = ty else { return false };
+    if name == "Dict" && args.len() == 2 && is_mapping_protocol(&want.name) {
+        return builtin_dict_key(&args[0])
+            && same_protocol_args(args, &want.args);
+    }
     let (claims, params): (&[ProtocolClaim], &[String]) = if let Some(s) = env.structs.get(name) {
         (&s.protocols, &s.type_params)
     } else if let Some(e) = env.enums.get(name).or_else(|| env.opaque_enums.get(name)) {
@@ -952,8 +955,8 @@ pub(crate) fn abstract_method_signature(
                 if found.is_some() {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("ambiguous constrained method `{field}`"), span)]);
                 }
-                if !method.type_params.is_empty() || method.self_ref != 1 {
-                    return Err(vec![Diagnostic::new(ErrorCode::EType, "initial constrained dispatch supports shared non-generic instance methods only", span)]);
+                if !method.type_params.is_empty() || !matches!(method.self_ref, 1 | 2) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "constrained dispatch supports shared or mutable non-generic instance methods only", span)]);
                 }
                 let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
                 sub.insert("Self".into(), receiver.clone());
@@ -1009,7 +1012,20 @@ pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
 }
 
 /// Whether nominal type `type_name` claimed protocol `protocol` in its header.
+fn is_mapping_protocol(name: &str) -> bool {
+    let base = name.rsplit("::").next().unwrap_or(name).rsplit("__").next().unwrap_or(name);
+    matches!(base, "Mapping" | "MutableMapping" | "MappingBuilder")
+}
+
+fn builtin_dict_key(ty: &Type) -> bool {
+    matches!(ty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol"))
+}
+
 pub fn type_claims_protocol(types: &TypeEnv, type_name: &str, protocol: &str) -> bool {
+    if type_name == "Dict" && is_mapping_protocol(protocol) {
+        return true;
+    }
     if let Some(s) = types.structs.get(type_name) {
         return s.protocols.iter().any(|p| p.name == protocol);
     }

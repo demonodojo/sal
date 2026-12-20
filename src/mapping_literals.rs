@@ -106,24 +106,13 @@ fn materialize(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagR
         if entry_span == value_span {
             entry_span.start = entry_span.start.saturating_sub(1);
         }
-        // Flat builtin entries already evaluate key and value once in order
-        // through dict_put. Custom builders require &K; nested values require
-        // evaluating the key before constructing the nested map.
+        // Insertion owns keys. Bind each key once before its value so
+        // nested literal construction preserves source evaluation order.
         if !builtin || is_literal(&value) {
             let key_name = format!("{map}_key_{i}");
-            let key_type = types.get(&(key_span.start, key_span.end));
-            let already_ref = matches!(key_type, Some(Type::Ref { .. }));
-            let borrowed_place = is_place(&key) && !already_ref;
-            let key_init = if borrowed_place {
-                Expr::Unary { op: UnOp::Ref, expr: Box::new(key), span: Span { end: key_span.end.saturating_add(1), ..key_span } }
-            } else { key };
-            prefix.push(binding(key_name.clone(), None, key_init, key_span));
+            prefix.push(binding(key_name.clone(), None, key, key_span));
             let use_span = point(key_span, key_span.end);
             key = ident(&key_name, use_span);
-            if !builtin && !borrowed_place && !already_ref {
-                key = Expr::Unary { op: UnOp::Ref, expr: Box::new(key),
-                    span: Span { end: use_span.end.saturating_add(1), ..use_span } };
-            }
         }
         materialize(&mut value, prefix, types)?;
         let receiver = ident(&map, point(value_span, value_span.end));
