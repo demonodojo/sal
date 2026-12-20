@@ -716,10 +716,11 @@ fn run(
         // unresolved in the abstract body. Lower the checked concrete calls
         // before renaming generic targets: rename_call_block expects an Ident.
         let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
+        let mut methods_lowered = false;
         for item in &mut p.items {
             if let Item::Fn(f) = item {
                 if type_params_of(f).is_empty() {
-                    crate::methods::lower_recorded_calls(f, &resolved);
+                    methods_lowered |= crate::methods::lower_recorded_calls(f, &resolved);
                 }
             }
         }
@@ -769,6 +770,13 @@ fn run(
             renames.entry(caller).or_default().push((s, e, callee, name));
         }
         if renames.is_empty() && new_fns.is_empty() {
+            // A method call inside a just-instantiated generic body may only become a
+            // concrete generic-function call after this round's method lowering. Re-infer
+            // once more before declaring the fixed point, otherwise its generic callee
+            // remains unspecialized and reaches IR as an unresolved field call.
+            if methods_lowered {
+                continue;
+            }
             if ctx.remove_originals {
                 p.items.retain(|i| !matches!(i, Item::Fn(f) if own.contains_key(&f.name)));
             }
