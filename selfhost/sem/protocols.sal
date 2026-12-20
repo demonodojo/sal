@@ -83,7 +83,20 @@ fn type_claims_ctx(structs: &List[TStruct], enums: &List[TEnum], type_name: &Str
             enum_claims(&enums.get(ei), protocol)
 
 fn type_claims_protocol(tp: &TProgram, type_name: &String, protocol: &String) -> Int ! alloc
-    type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol)
+    if type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol) == 1
+        1
+    else
+        impl_type_claims(&tp.impls, type_name, protocol, 0)
+
+fn impl_type_claims(impls: &List[TImpl], type_name: &String, protocol: &String, i: Int) -> Int ! alloc
+    if i >= impls.len()
+        0
+    else
+        imp = impls.get(i)
+        if imp.target.eq(type_name) == 1 && struct_claims_go(&imp.protocols, protocol, 0, imp.protocols.len()) == 1
+            1
+        else
+            impl_type_claims(impls, type_name, protocol, i + 1)
 
 fn fn_sig_index(fns: &List[TFn], mangled: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -283,10 +296,55 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
 
 fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
     if proto_find(&tp.protocols, &"Drop", 0, (&tp.protocols).len()) >= 0
-        _e = errs.push("E_TYPE: `Drop` is the compiler's protocol: it cannot be declared")
+        _e = errs.push("E_TYPE: Drop is the compiler protocol and cannot be declared")
+    _f = check_function_bounds(tp, 0, tp.fns.len(), errs)
+    _s = check_struct_bounds(tp, 0, tp.structs.len(), errs)
     check_structs(tp, 0, (&tp.structs).len(), errs)
     check_enums(tp, 0, (&tp.enums).len(), errs)
     check_builtin_impls(tp, 0, errs)
+
+fn check_function_bounds(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = tp.fns.get(i)
+        _b = check_generic_bounds(tp, &f.tparams, &f.generic_bounds, &f.name, errs)
+        check_function_bounds(tp, i + 1, n, errs)
+
+fn check_struct_bounds(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        s = tp.structs.get(i)
+        _b = check_generic_bounds(tp, &s.tparams, &s.generic_bounds, &s.name, errs)
+        check_struct_bounds(tp, i + 1, n, errs)
+
+fn check_generic_bounds(tp: &TProgram, params: &List[String], bounds: &List[TGenericBound], owner: &String, errs: &mut List[String]) -> Int ! alloc
+    tps = tg_type_params(params)
+    i = 0
+    while i < bounds.len()
+        b = bounds.get(i)
+        if tg_index(&tps, &b.parameter, 0, tps.len()) < 0
+            errs.push("E_TYPE: bound refers to an undeclared type parameter " + b.parameter + " on " + owner)
+        _c = check_generic_bound_protocols(tp, &b, owner, 0, errs)
+        i = i + 1
+    0
+
+fn check_generic_bound_protocols(tp: &TProgram, b: &TGenericBound, owner: &String, i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= b.protocols.len()
+        0
+    else
+        claim = b.protocols.get(i)
+        name = ty_base(&claim)
+        pi = proto_find(&tp.protocols, &name, 0, tp.protocols.len())
+        if pi < 0
+            errs.push("E_TYPE: unknown protocol " + name + " in bound on " + owner)
+        else
+            p = tp.protocols.get(pi)
+            args = tg_args(&claim)
+            if args.len() != p.tparams.len()
+                errs.push("E_TYPE: protocol " + name + " expects " + p.tparams.len().to_str() + " type argument(s), found " + args.len().to_str())
+        check_generic_bound_protocols(tp, b, owner, i + 1, errs)
 
 # Non-generic primitive targets use ordinary explicit protocol methods.
 fn primitive_protocol_target(name: &String) -> Int
