@@ -1,0 +1,16 @@
+# exit: 42
+import "../../../std/collections/mapping.sal"
+import "../../../std/collections/tree_map.sal"
+
+fn read(m: &Mapping[Int, Int], key: Int) -> Int ! panic
+    *m.at(&key)
+
+fn write(m: &mut MutableMapping[Int, Int], key: Int, value: Int) -> Unit ! alloc
+    m.put(key, value)
+
+fn main() -> Int ! alloc, panic
+    tree = TreeMap.build_empty[Int, Int]()
+    dict = Dict.new[Int, Int]()
+    write(&mut tree, 42, 42)
+    write(&mut dict, 1, 42)
+    read(&tree, 42) + read(&dict, 1) - 42

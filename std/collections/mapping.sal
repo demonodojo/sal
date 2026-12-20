@@ -1,5 +1,5 @@
 # Mapping contracts for the hybrid dictionary syntax.
-# Explicit import only until the compiler and builtin Dict implement these.
+# Shared nominal contracts for builtin Dict and independent implementations such as TreeMap.
 # at/at_mut require an existing key and borrow from self, not from key.
 # Safe optional borrowed lookup and cursor iteration will extend this contract.
 

@@ -1,0 +1,13 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+struct Key impl Ord
+    value: Int
+
+method Key.compare(&self, other: &Key) -> Int
+    self.value - other.value
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Key, Int]()
+    m.put(Key(5), 42)
+    *m.at(&Key(5))

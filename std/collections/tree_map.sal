@@ -1,0 +1,187 @@
+import "mapping.sal"
+import "ordering.sal"
+
+struct TreeNode[K, V]
+    key: K
+    value: V
+    left: Int
+    right: Int
+    height: Int
+    active: Bool
+    next: Int
+
+struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuilder[K, V]
+    nodes: List[TreeNode[K, V]]
+    root: Int
+    size: Int
+    free_head: Int
+
+fn tree_height[K, V](nodes: &List[TreeNode[K, V]], index: Int) -> Int
+    if index < 0
+        0
+    else
+        nodes.get(index).height
+
+fn tree_update_height[K, V](nodes: &mut List[TreeNode[K, V]], index: Int) -> Int
+    left = nodes.get(index).left
+    right = nodes.get(index).right
+    lh = tree_height(nodes, left)
+    rh = tree_height(nodes, right)
+    height = if lh > rh
+        lh + 1
+    else
+        rh + 1
+    nodes.get_mut(index).height = height
+    height
+
+fn tree_rotate_right[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
+    pivot = nodes.get(root).left
+    branch = nodes.get(pivot).right
+    nodes.get_mut(root).left = branch
+    nodes.get_mut(pivot).right = root
+    tree_update_height(nodes, root)
+    tree_update_height(nodes, pivot)
+    pivot
+
+fn tree_rotate_left[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
+    pivot = nodes.get(root).right
+    branch = nodes.get(pivot).left
+    nodes.get_mut(root).right = branch
+    nodes.get_mut(pivot).left = root
+    tree_update_height(nodes, root)
+    tree_update_height(nodes, pivot)
+    pivot
+
+fn tree_rebalance[K, V](nodes: &mut List[TreeNode[K, V]], root: Int) -> Int
+    tree_update_height(nodes, root)
+    left = nodes.get(root).left
+    right = nodes.get(root).right
+    balance = tree_height(nodes, left) - tree_height(nodes, right)
+    if balance > 1
+        if tree_height(nodes, nodes.get(left).left) < tree_height(nodes, nodes.get(left).right)
+            new_left = tree_rotate_left(nodes, left)
+            nodes.get_mut(root).left = new_left
+        tree_rotate_right(nodes, root)
+    elsif balance < -1
+        if tree_height(nodes, nodes.get(right).right) < tree_height(nodes, nodes.get(right).left)
+            new_right = tree_rotate_right(nodes, right)
+            nodes.get_mut(root).right = new_right
+        tree_rotate_left(nodes, root)
+    else
+        root
+
+fn tree_find[K: Ord, V](nodes: &List[TreeNode[K, V]], root: Int, key: &K) -> Int
+    if root < 0
+        -1
+    else
+        cmp = key.compare(&nodes.get(root).key)
+        if cmp == 0
+            root
+        elsif cmp < 0
+            tree_find(nodes, nodes.get(root).left, key)
+        else
+            tree_find(nodes, nodes.get(root).right, key)
+
+fn tree_insert[K: Ord, V](nodes: &mut List[TreeNode[K, V]], free_head: &mut Int, root: Int, key: K, value: V) -> Int ! alloc
+    if root < 0
+        if *free_head >= 0
+            index = *free_head
+            next = nodes.get(index).next
+            *free_head = next
+            node = nodes.get_mut(index)
+            node.key = key
+            node.value = value
+            node.left = -1
+            node.right = -1
+            node.height = 1
+            node.active = true
+            node.next = -1
+            index
+        else
+            index = nodes.len()
+            nodes.push(TreeNode(key, value, -1, -1, 1, true, -1))
+            index
+    else
+        cmp = key.compare(&nodes.get(root).key)
+        if cmp < 0
+            child = tree_insert(nodes, free_head, nodes.get(root).left, key, value)
+            nodes.get_mut(root).left = child
+        elsif cmp > 0
+            child = tree_insert(nodes, free_head, nodes.get(root).right, key, value)
+            nodes.get_mut(root).right = child
+        else
+            nodes.get_mut(root).value = value
+            nodes.get_mut(root).active = true
+            return root
+        tree_rebalance(nodes, root)
+
+method TreeMap.len(&self) -> Int
+    self.size
+
+method TreeMap.has(&self, key: &K) -> Bool
+    index = tree_find(&self.nodes, self.root, key)
+    if index < 0
+        false
+    else
+        self.nodes.get(index).active
+
+method TreeMap.at(&self, key: &K) -> &V ! panic
+    index = tree_find(&self.nodes, self.root, key)
+    if index < 0 || !self.nodes.get(index).active
+        panic("TreeMap key not found")
+    else
+        self.nodes.get(index).value
+
+method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
+    index = tree_find(&self.nodes, self.root, &key)
+    if index >= 0
+        was_active = self.nodes.get(index).active
+        self.nodes.get_mut(index).value = value
+        self.nodes.get_mut(index).active = true
+        if !was_active
+            self.size += 1
+    else
+        free = self.free_head
+        new_root = tree_insert(&mut self.nodes, &mut free, self.root, key, value)
+        self.free_head = free
+        self.root = new_root
+        self.size += 1
+
+method TreeMap.remove(&mut self, key: &K) -> Bool
+    index = tree_find(&self.nodes, self.root, key)
+    if index < 0 || !self.nodes.get(index).active
+        false
+    else
+        self.nodes.get_mut(index).active = false
+        self.size -= 1
+        true
+
+method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
+    index = tree_find(&self.nodes, self.root, key)
+    if index < 0 || !self.nodes.get(index).active
+        panic("TreeMap key not found")
+    else
+        self.nodes.get_mut(index).value
+
+method TreeMap.clear(&mut self) -> Unit
+    self.root = -1
+    self.size = 0
+    free = -1
+    i = 0
+    while i < self.nodes.len()
+        node = self.nodes.get_mut(i)
+        node.left = -1
+        node.right = -1
+        node.height = 1
+        node.active = false
+        node.next = free
+        free = i
+        i += 1
+    self.free_head = free
+
+static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
+    TreeMap(List.new[TreeNode[K, V]](), -1, 0, -1)
+
+method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
+    self.put(key, value)
+    self
