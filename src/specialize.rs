@@ -1810,4 +1810,17 @@ mod generic_dict_factory_regressions {
         let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
         assert_eq!(specialized_name(&f, &[int], &env), "pkg__Box__Int__peek");
     }
+
+    #[test]
+    fn generic_struct_materializes_all_receiver_methods_for_vtables() {
+        let src = "struct Box[K, V]\n    key: K\n    value: V\nmethod Box.at(&self) -> &V\n    &self.value\nmethod Box.len(&self) -> Int\n    1\nfn main() -> Int ! alloc\n    b = Box(1, \"one\")\n    b.len()\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        monomorphize_structs_program(&mut p).unwrap();
+        let names: HashSet<String> = p.items.iter().filter_map(|item| match item {
+            Item::Fn(f) => Some(f.name.clone()), _ => None,
+        }).collect();
+        assert!(names.contains("Box__Int_String__at"));
+        assert!(names.contains("Box__Int_String__len"));
+    }
 }
