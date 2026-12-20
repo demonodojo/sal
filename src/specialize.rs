@@ -1694,7 +1694,7 @@ mod generic_dict_factory_regressions {
         let src = "struct Store[K, V]\n    entries: Dict[K, V]\nstatic Store.build_empty() -> Store[K, V] ! alloc\n    Store(Dict.new[K, V]())\nfn main() -> Int ! alloc\n    store = Store.build_empty[String, Int]()\n    store.entries.len()\n";
         let mut p = crate::parser::parse(src).unwrap();
         crate::methods::prepare_program(&mut p).unwrap();
-        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name.starts_with("Store__build_empty__") && type_params_of(f).is_empty())));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == "Store__String_Int__build_empty" && type_params_of(f).is_empty())));
         crate::infer::infer_program(&p).unwrap();
         let bad = src.replace("build_empty[String, Int]", "build_empty[Bool, Int]");
         let mut p = crate::parser::parse(&bad).unwrap();
@@ -1705,5 +1705,15 @@ mod generic_dict_factory_regressions {
     fn ordinary_inference_does_not_accept_unknown_dict_keys() {
         let p = crate::parser::parse("fn main() -> Int ! alloc\n    d = Dict.new[Unknown, Int]()\n    0\n").unwrap();
         assert!(crate::infer::infer_program(&p).is_err());
+    }
+
+    #[test]
+    fn generic_instance_method_uses_concrete_receiver_symbol() {
+        let src = "struct Box[T]\n    value: T\nmethod Box.peek(&self) -> &T\n    &self.value\nfn main() -> Int ! alloc\n    box = Box(1)\n    value = box.peek()\n    0\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "Box__Int__peek" && type_params_of(f).is_empty())));
+        crate::infer::infer_program(&p).unwrap();
     }
 }
