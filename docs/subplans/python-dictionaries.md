@@ -712,3 +712,19 @@ CI #333 ran on `4bab16b728f34d310bb5412b0f5b91876a98c4b2`. Its independent failu
 The TreeMap regression fixtures now exercise both a String value (cell-slot ABI) and a two-field, non-transparent struct value (object-handle ABI) through `Mapping.at_mut`. The latter also verifies that mutating one field preserves the other. The parameter named `entry` fixture remains in place for the reserved LLVM block-label fix.
 
 No #333 full-matrix pass is claimed. This documentation commit opens the next full gate on the corrected exact HEAD. Inspect `area-lang`, every selfhost stage and parity job, `area-memory`/ASan, `area-std`, and the aggregate gate. Do not merge PR #36.
+
+
+
+## CI #334 triage and next corrections
+
+CI #334 ran on `6ca7f2586885949a8058dcc3eb04a579ce684bbc`. `area-memory`, `area-std`, `area-llvm`, `area-ir`, `area-drops`, `area-standard`, `area-frontend`, `area-toolchain`, `area-builtins`, `area-rest`, `area-kernels`, `area-target`, `area-instrument` and `area-semantics` passed. The independent blockers were:
+
+- Rust IR did not lower the new immutable `list_option_get_ref` builtin; it reached the generic unresolved-call emitter as `sal_unknown`. Added the explicit `sal_list_option_get_ref` lowering. This was the common cause of the unresolved-call failures across generic builder dispatch and TreeMap conformance.
+- The two new TreeMap mutable-value fixtures used unsupported `let mut` syntax. SAL locals are mutable by default; changed them to inferred `m = TreeMap.build_empty[…]` bindings.
+- Selfhost's type-text parser consumed the enclosing `]` after a nested generic protocol bound, causing valid generic functions to fail later with `expected -> after parameters`. It now stops at a closing bracket at depth zero, leaving the delimiter to the generic-parameter parser.
+- Selfhost's `parse_impl_named` only accepted unqualified names, so `impl alias.Marker[alias.Tag]` left the qualified suffix to be parsed as a top-level constant and produced the misleading uppercase-constant error. It now reuses the full type-text parser for qualified and nested claims.
+- Selfhost method inference routed every call on a type parameter through protocol bounds, including the language builtin `.clone()`. It now resolves generic clone through the same `struct_clone` builtin as the Rust compiler rather than requiring an undeclared Clone protocol.
+- The remaining `compound_custom_mutable_map` runtime mismatch (40 rather than 42) was caused by losing the slot handle when borrowing a field of a transparent one-field struct from `list_get`. IR now preserves that slot for `&mut` borrows, and tracks user functions that structurally forward a mutable container slot so the caller uses the cell ABI only when the inferred result is actually a cell type. This is intentionally narrower than treating every `&mut T` call as a cell.
+- `attr_arena_mut_dict` still exits by signal rather than returning its expected value. This predates #334 (also present in #326); it remains an independent runtime issue and must be diagnosed rather than attributed to the TreeMap changes or waived.
+
+All corrections are incremental `[skip ci]` commits. This entry opens the next full gate on the exact new HEAD. Verify the Rust language suite, selfhost parser/generic-bound tests, module-alias protocol claims, instrumented selfhost collection tests, parity, the custom MutableMapping compound update, arena export runtime test, memory/ASan, and the complete aggregate gate. Do not merge PR #36.
