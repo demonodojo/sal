@@ -19,10 +19,14 @@ static FrozenBoolMap.build_empty() -> FrozenBoolMap ! alloc
     FrozenBoolMap(0, 0, false, false)
 
 method FrozenBoolMap.build_insert(self, key: Bool, value: Int) -> FrozenBoolMap ! alloc
+    out = self
     if key
-        FrozenBoolMap(self.false_value, value, self.false_present, true)
+        out.true_value = value
+        out.true_present = true
     else
-        FrozenBoolMap(value, self.true_value, true, self.true_present)
+        out.false_value = value
+        out.false_present = true
+    out
 method FrozenBoolMap.len(&self) -> Int
     n = 0
     if self.false_present
@@ -32,10 +36,7 @@ method FrozenBoolMap.len(&self) -> Int
     n
 
 method FrozenBoolMap.has(&self, key: &Bool) -> Bool
-    if *key
-        self.true_present
-    else
-        self.false_present
+    (*key && self.true_present) || (!(*key) && self.false_present)
 
 method FrozenBoolMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
