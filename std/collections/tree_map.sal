@@ -1,5 +1,4 @@
 import "mapping.sal"
-import "../option.sal"
 import "ordering.sal"
 
 struct TreeEntry[K, V]
