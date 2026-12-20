@@ -773,3 +773,21 @@ CI #337 ran on `c35f602a371eb51947c74fb88e345fcd00c6407a`.
 - The selfhost/toolchain/parity/rest jobs were still running when this gate was superseded; their outcomes are not claimed.
 
 The next gate runs on the current head with the revised loan-scoped fixtures and temporary specialization/IR diagnostics. Use those logs to distinguish (a) a generic function that was never instantiated, (b) a specialized copy whose protocol method call was not resolved, and (c) a call that was lowered but not renamed. Then remove the diagnostics, rerun the complete matrix, and verify both compilers and the exact SHA. Do not merge PR #36.
+
+
+
+## CI #338 diagnosis: generic templates must not reach code generation
+
+CI #338 ran on `ae7be44b7d26c2a0a9c8b3c23e5c70b8b73c3b0f`. The round diagnostics showed that the fixed-point change is doing its job: concrete calls were lowered in `add__TreeMap_Int_Int`, `tree_find__Int_Int`, `tree_insert__Int_Int`, and other reachable specializations, and the newly exposed generic helper calls were visited in subsequent rounds. Yet the backend still reported `sal_unknown` for all TreeMap/generic MappingBuilder fixtures.
+
+The remaining cause is the emission boundary, not method dispatch: generic template definitions remain in the linked module graph so downstream modules can instantiate them. Some templates are reachable from other templates (for example unused TreeMap bound helpers), so the generic sweep retains them. Rust IR was still lowering every non-extern function, including these uninstantiated templates; their deliberately abstract protocol calls became `sal_unknown`. Such templates are compile-time definitions and must not become machine-code functions.
+
+Corrected both compiler paths:
+
+- Rust IR skips function bodies with remaining non-lifetime type parameters when building `IrModule.functions`. The generic AST definitions remain in the module graph and are still available to the monomorphizer; concrete specialized copies are emitted normally.
+- Selfhost IR applies the equivalent rule using `TFn.tparams`, keeping bootstrap and selfhost emission in parity.
+- The temporary diagnostics now also report any unresolved call that reaches a concrete lowered function. They remain until the next gate confirms no concrete function contains an unresolved call.
+
+The #338 language failures were limited to the same `sal_unknown` backend error in generic MappingBuilder/TreeMap fixtures; the revised borrow-scoped String/struct fixtures no longer report borrow conflicts. The arena allocator regression had already passed `area-memory` in #337.
+
+Next gate: verify that generic protocol calls and every used TreeMap helper are instantiated before code generation; confirm no missing concrete callee is hidden by the template filter; run both selfhost parity stages and the full memory/ASan and aggregate gates. Remove the temporary diagnostics after the first clean language run, then rerun the complete matrix on the final exact SHA. Do not merge PR #36.
