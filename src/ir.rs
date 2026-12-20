@@ -1571,7 +1571,12 @@ fn arena_keep_names(f: &FnDef, param_modes: &HashMap<String, Vec<ParamMode>>) ->
     let inferred_modes = param_modes.get(&f.name);
     for (i, p) in f.params.iter().enumerate() {
         let mode = inferred_modes.and_then(|modes| modes.get(i)).copied().unwrap_or(p.mode);
-        if mode == ParamMode::Keep {
+        let mutable_container = matches!(
+            &p.ty,
+            Type::Ref { mutable: true, inner, .. }
+                if matches!(inner.as_ref(), Type::Named { name, .. } if name == "List" || name == "Dict")
+        );
+        if mode == ParamMode::Keep || mutable_container {
             keep.insert(p.name.clone());
         }
     }
