@@ -15,18 +15,21 @@ struct FrozenBoolMap impl Mapping[Bool, Int], MappingBuilder[Bool, Int]
     false_present: Bool
     true_present: Bool
 
+fn frozen_bool_choose_int(flag: Bool, yes: Int, no: Int) -> Int
+    if flag
+        yes
+    else
+        no
+
 static FrozenBoolMap.build_empty() -> FrozenBoolMap ! alloc
     FrozenBoolMap(0, 0, false, false)
 
 method FrozenBoolMap.build_insert(self, key: Bool, value: Int) -> FrozenBoolMap ! alloc
-    out = self
-    if key
-        out.true_value = value
-        out.true_present = true
-    else
-        out.false_value = value
-        out.false_present = true
-    out
+    false_value = frozen_bool_choose_int(key, self.false_value, value)
+    true_value = frozen_bool_choose_int(key, value, self.true_value)
+    false_present = self.false_present || !key
+    true_present = self.true_present || key
+    FrozenBoolMap(false_value, true_value, false_present, true_present)
 method FrozenBoolMap.len(&self) -> Int
     n = 0
     if self.false_present
@@ -40,12 +43,8 @@ method FrozenBoolMap.has(&self, key: &Bool) -> Bool
 
 method FrozenBoolMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
-        if !self.true_present
-            panic("missing key")
         &self.true_value
     else
-        if !self.false_present
-            panic("missing key")
         &self.false_value
 
 fn main() -> Int ! alloc
