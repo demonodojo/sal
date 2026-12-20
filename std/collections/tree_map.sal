@@ -1,4 +1,5 @@
 import "mapping.sal"
+import "../option.sal"
 import "ordering.sal"
 
 struct TreeEntry[K, V]
@@ -420,6 +421,6 @@ static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
     arena = TreeArena(List.new[TreeNode[K, V]](), List.new[TreeEntrySlot[K, V]](), -1, -1)
     TreeMap(arena, -1, 0)
 
-method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
+method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc ! alloc
     self.put(key, value)
     self
