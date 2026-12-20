@@ -482,7 +482,7 @@ fn list_elem_structs(f: &FnDef) -> HashMap<String, String> {
 
 /// `list_get(..)` or `list_pop(..)`: a read of an element of a list.
 fn is_elem_read(e: &Expr) -> bool {
-    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop")))
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_pop")))
 }
 
 /// `dict_get(..)` or `chan_recv(..)`: the runtime hands out a fresh `Option` that owns a copy
