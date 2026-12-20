@@ -31,10 +31,11 @@ method PairMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
         if !self.second_present
             panic("missing key")
-        return &self.second
-    if !self.first_present
-        panic("missing key")
-    &self.first
+        &self.second
+    else
+        if !self.first_present
+            panic("missing key")
+        &self.first
 
 method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
     if key
@@ -45,22 +46,20 @@ method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
         self.first_present = true
 
 method PairMap.remove(&mut self, key: &Bool) -> Bool
-    if *key
-        found = self.second_present
-        self.second_present = false
-        return found
-    found = self.first_present
-    self.first_present = false
+    found = (*key && self.second_present) || (!(*key) && self.first_present)
+    self.first_present = self.first_present && *key
+    self.second_present = self.second_present && !(*key)
     found
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
     if *key
         if !self.second_present
             panic("missing key")
-        return &mut self.second
-    if !self.first_present
-        panic("missing key")
-    &mut self.first
+        &mut self.second
+    else
+        if !self.first_present
+            panic("missing key")
+        &mut self.first
 
 method PairMap.clear(&mut self) -> Unit
     self.first_present = false
