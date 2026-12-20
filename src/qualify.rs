@@ -389,6 +389,19 @@ fn check_type_reference_scope(
                     }
                 }
             }
+            Item::Protocol(p) => {
+                for method in &p.methods {
+                    for param in &method.params {
+                        ty(&param.ty, &method.type_params, visible, known)?;
+                    }
+                    ty(&method.ret, &method.type_params, visible, known)?;
+                }
+            }
+            Item::Const(c) => {
+                if let Some(t) = &c.ty {
+                    ty(t, &[], visible, known)?;
+                }
+            }
             Item::Impl(i) => claims(&i.protocols, &[], visible, known)?,
             _ => {}
         }
@@ -466,7 +479,12 @@ fn rename_visible_type_refs(prog: &mut Program, links: &HashMap<String, String>)
                 rename_type_refs(&mut imp.target, links);
                 rename_claim_args(&mut imp.protocols, links);
             }
-            Item::Frame(_) | Item::Const(_) | Item::Import(_) => {}
+            Item::Const(c) => {
+                if let Some(t) = &mut c.ty {
+                    rename_type_refs(t, links);
+                }
+            }
+            Item::Frame(_) | Item::Import(_) => {}
         }
     }
 }
