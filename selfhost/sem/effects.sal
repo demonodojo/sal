@@ -377,12 +377,12 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Result[Int, Strin
         fx_first_missing(used, &f.fx, 0)
     stack_bad = fx_used(used, 5)
     if stack_bad == 1
-        result_err_str(&"@stack let cannot hold a heap value")
+        result_err_int(&"@stack let cannot hold a heap value")
     elsif miss < 0
         result_ok(0)
     else
         nm = fx_effect_name(miss)
-        result_err_str(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
+        result_err_int(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
 
 fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     if i >= n
@@ -433,7 +433,7 @@ fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &m
             f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), list_new[TGenericBound](), "", 0, "", "", "")
             r = check_fn_effects(&f, env, used)
             if result_is_err(&r) == 1
-                result_err_str(&("E_EFFECT: " + result_err_text(&r)))
+                result_err_int(&("E_EFFECT: " + result_err_text(&r)))
             else
                 check_protocol_method_effects(p, i + 1, env, used)
         else
