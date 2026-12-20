@@ -1277,7 +1277,7 @@ fn mapping_claim_pair(c: &mut IC, claims: &List[String], proto: &String, tps: &L
     i = 0
     while i < claims.len()
         claim = claims.get(i)
-        if ty_base(&claim).eq(proto) == 1
+        if proto_name_eq(&ty_base(&claim), proto) == 1
             if found == 1
                 ic_fail(c, &"E_TYPE: ambiguous mapping protocol claim")
                 return List.new[String]()
@@ -2531,7 +2531,7 @@ fn infer_dict_mapping_evidence(actual: &String, want: &String) -> Int ! alloc
     pname = ty_base(want)
     if args.len() != 2 || wanted.len() != 2 || mapping_dict_key_supported(&args.get(0)) == 0
         0
-    elsif pname.eq("std__collections__mapping__Mapping") + pname.eq("std__collections__mapping__MutableMapping") == 0
+    elsif proto_name_eq(&pname, &"Mapping") + proto_name_eq(&pname, &"MutableMapping") == 0
         0
     elsif mapping_type_equal(&args.get(0), &wanted.get(0)) == 1 && mapping_type_equal(&args.get(1), &wanted.get(1)) == 1
         1
