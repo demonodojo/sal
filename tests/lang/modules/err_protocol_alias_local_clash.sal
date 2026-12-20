@@ -2,6 +2,7 @@
 import "mods/protocol_marker_a.sal" as Marker
 
 protocol Marker
+    method marker(&self) -> Int
 
 fn main() -> Int
     0
