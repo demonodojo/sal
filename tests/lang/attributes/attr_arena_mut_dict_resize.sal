@@ -1,0 +1,14 @@
+# exit: 2
+fn fill(cache: &mut Dict[Int, String]) -> Int ! alloc
+    i = 0
+    while i < 32
+        _a = cache.put(i, int_to_str(i))
+        i = i + 1
+    0
+
+fn main() -> Int ! alloc
+    cache = dict_new[Int, String]()
+    _b = fill(&mut cache)
+    match dict_get(&cache, &31)
+        Some(value) => str_len(value)
+        None => 0
