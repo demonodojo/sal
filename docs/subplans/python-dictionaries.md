@@ -679,3 +679,20 @@ CI #330 advanced past the earlier selfhost effect and qualifier borrow errors. `
 The generated `module.ll` was not retained as a workflow artifact, so the exact enclosing function was not visible in the logs. The `sal_selfhost_builds_stage2` test now captures the compiler output and, on this failure, prints the enclosing LLVM function plus the source lines around the duplicate block. Diagnostic commit: `1609f7ff9fcd17a0a70c4c22f20698aba615327e` (`[skip ci]`). The next gate must include this instrumentation so the backend defect can be fixed from the actual emitted IR rather than guessed.
 
 The remaining #330 matrix jobs had not completed when the diagnostic follow-up was prepared. Re-run the complete matrix on the exact new HEAD; then fix the duplicate block at its source, and only afterward assess language conformance, parity and memory independently. Do not merge PR #36.
+
+
+
+## CI #331 root causes and borrowed Option payload implementation
+
+CI #331 ran on `3b9e44879d4f67bf769482c2dc0895b17449de01`. The first selfhost/toolchain blocker was an LLVM local-name collision: a legal SAL parameter named `entry` collided with the backend's fixed `entry:` basic-block label (`sal_u_mapping_record_key`). The same generated-module parse failure caused the selfhost parity, selfhost-rest and sanitized-memory jobs to fail; these were cascades, not separate ownership or ASan regressions. The LLVM backend now uses the reserved `sal.entry:` label consistently, and `tests/lang/llvm/parameter_named_entry.sal` covers the regression.
+
+The independent language-conformance errors came from trying to obtain `&K` / `&V` from `List[Option[K]]` / `List[Option[V]]` using ordinary `list_get`. Copy Option elements were extracted by value, and mutable Option slots did not have a reference-preserving ABI. The TreeMap implementation now uses two purpose-built builtins:
+
+- `list_option_get_ref(&List[Option[T]], index) -> &T` borrows the Some payload without copying its enum box. The runtime returns a scalar/flat-struct payload address or the existing object handle, as required by SAL's reference ABI.
+- `list_option_get_mut(&mut List[Option[T]], index) -> &mut T` borrows the payload slot. Both compilers select the slot/cell ABI for cell and enum values, and the object-handle ABI for non-cell structs.
+
+The builtins are implemented in the Rust and selfhost type checkers, Rust IR/LLVM lowering, selfhost IR lowering and C emission, and borrow/drop/ownership analysis. Mutable references returned through helper/protocol methods and Option pattern bindings now preserve their cell handles. TreeMap replaces whole Option slots with `list_set` so old keys/values are dropped through the normal list ownership path. Its entry helpers now construct `Some(list_option_get_ref(...))`, and borrowed keys are compared without an extra reference layer. Added `tree_map_struct_values.sal` to cover `at_mut` on non-cell struct values.
+
+The #331 language log's Option/reference mismatches in `tree_map_at_mut_blocks_put`, `tree_map_ordered_bounds`, and the numeric cascade in `tree_map_stress` are addressed by this implementation; this is not yet a test result. #331 passed target, LLVM, drops, frontend, kernels, standard, semantics, builtins and instrument jobs, but failed the above independent language/selfhost blockers. All development commits for these corrections use `[skip ci]`.
+
+This documentation update opens the next full PR CI gate on the exact new HEAD. Verify the complete language suite (including the new struct-value and parameter-name regressions), stage-2/selfhost-rest, both selfhost parity stages, memory/ASan, and the aggregate gate. Read each first concrete error before making further changes. Do not merge PR #36.
