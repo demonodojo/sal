@@ -46,9 +46,6 @@ fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V
         Some(entry) => &mut entry.value
         None => panic("TreeMap entry not found")
 
-fn tree_map_assign_entry_value[V](slot: &mut V, value: V) -> Unit
-    *slot = value
-
 fn tree_map_internal_assign_entry_value_v1[V](slot: &mut V, value: V) -> Unit
     *slot = value
 
@@ -67,14 +64,14 @@ fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int 
         next = arena.entries.get(index).next
         arena.free_entry_head = next
         slot = arena.entries.get_mut(index)
-        fresh_entry: TreeEntry[K, V] = TreeEntry(key, value)
+        let fresh_entry: TreeEntry[K, V] = TreeEntry(key, value)
         slot.entry = Some(fresh_entry)
         slot.next = -1
         index
     else
         index = arena.entries.len()
-        appended_entry: TreeEntry[K, V] = TreeEntry(key, value)
-        appended_slot: TreeEntrySlot[K, V] = TreeEntrySlot(Some(appended_entry), -1)
+        let appended_entry: TreeEntry[K, V] = TreeEntry(key, value)
+        let appended_slot: TreeEntrySlot[K, V] = TreeEntrySlot(Some(appended_entry), -1)
         arena.entries.push(appended_slot)
         index
 
