@@ -5680,7 +5680,9 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
     else
         f = (&mut fns).get_mut(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
-        if f.extern_sym.len() == 0
+        # Generic definitions remain templates for downstream specialization; only concrete
+        # monomorphized copies are emitted, matching src/ir.rs.
+        if f.extern_sym.len() == 0 && f.tparams.len() == 0
             # `elaborate_drops` builds the new body out of copies; the overwrite releases the old one.
             nb = elaborate_drops(&mut f, denv)
             f.body = nb
