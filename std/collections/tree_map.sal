@@ -33,15 +33,8 @@ fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
     list_option_get_mut(&mut arena.values, index)
 
-fn tree_map_internal_assign_entry_value_v1[V](slot: &mut V, value: V) -> Unit
-    *slot = value
-
-fn tree_map_internal_noop_entry_slot_v1() -> Unit
-    let ignored = 0
-
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
-    slot = list_option_get_mut(&mut arena.values, index)
-    tree_map_internal_assign_entry_value_v1(slot, value)
+    list_set(&mut arena.values, index, Some(value))
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
     if arena.free_entry_head >= 0
