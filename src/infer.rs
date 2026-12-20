@@ -76,7 +76,9 @@ impl TypeEnv {
     pub(crate) fn fn_def(&self, name: &str) -> Option<&FnDef> {
         self.fn_defs.get(name).or_else(|| {
             let suffix = format!("__{name}");
-            let mut matches = self.fn_defs.values().filter(|f| f.name.ends_with(&suffix));
+            let mut matches = self.fn_defs.values().filter(|f| {
+                f.name.ends_with(&suffix) || name.ends_with(&format!("__{}", f.name))
+            });
             let first = matches.next()?;
             if matches.next().is_none() { Some(first) } else { None }
         })
