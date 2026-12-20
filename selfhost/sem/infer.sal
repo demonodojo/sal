@@ -624,9 +624,10 @@ fn infer_record(c: &mut IC, id: &String, val: &String) -> Int ! alloc
 # Notes where the call is, for the record of a generic call (`ic_record_generic`).
 fn infer_call_at(c: &mut IC, name: &String, args: &List[Expr], targs: &String, xp: Int) -> String ! alloc
     c.xp.set(0, xp)
-    # Only ordinary direct calls with a concrete declared signature use
-    # this argument context. Methods, builtin special typing, callbacks
-    # and generic instantiation keep their existing paths.
+    # Ordinary direct calls, including inferred unbounded generics, use
+    # this argument context. Resolve scalar reads before binding generic
+    # parameters. Methods, explicit type arguments and builtin special
+    # typing keep their existing paths.
     if c.rec == 2 && xp > 0 && targs.len() == 0 && t_dot_call_candidate(args) == 1
         si = mapping_dot_call_signature(c, name)
         if si > 0
@@ -643,9 +644,31 @@ fn mapping_dot_call_signature(c: &IC, name: &String) -> Int ! alloc
     if si <= 0
         return 0
     f = c.fns.get(si - 1)
-    if f.mkind != 0 || f.tparams.len() > 0 || f.extern_sym.len() > 0
+    if f.mkind != 0 || f.extern_sym.len() > 0
         return 0
+    # Keep bounded or otherwise non-plain parameters on their existing
+    # validation path. Plain generic parameters can be inferred from the
+    # resolved scalar argument using the ordinary generic call machinery.
+    i = 0
+    while i < f.tparams.len()
+        param = f.tparams.get(i)
+        if mapping_dot_plain_param(&param) == 0
+            return 0
+        i = i + 1
     si
+
+fn mapping_dot_plain_param(param: &String) -> Int ! alloc
+    if param.len() == 0
+        return 0
+    i = 0
+    while i < param.len()
+        ch = param.char(i)
+        letter = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+        digit = ch >= 48 && ch <= 57
+        if !letter && (i == 0 || !digit)
+            return 0
+        i = i + 1
+    1
 
 fn infer_call_t(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     p = mth_dot(name, 0, name.len())
