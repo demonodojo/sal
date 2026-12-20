@@ -948,8 +948,11 @@ fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     existing = List.new[String]()
     mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
     if errs.len() == 0
-        sp_sweep_generics(&mut order.progs)
+        # Keep generic receiver methods until concrete generic struct instances
+        # have materialized every protocol-vtable slot.
         mono_structs_graph(order, &mut errs)
+        if errs.len() == 0
+            sp_sweep_generics(&mut order.progs)
     if errs.len() > 0
         result_err_int(&errs.get(0))
     else
