@@ -298,6 +298,30 @@ pub fn monomorphize_program(prog: &mut Program) -> DiagResult<()> {
     Ok(())
 }
 
+/// First single-file pass: keep generic originals until struct monomorphization
+/// has emitted concrete receiver methods whose bodies may call generic helpers.
+pub fn monomorphize_program_preserving(prog: &mut Program) -> DiagResult<()> {
+    let mut ctx = MonoCtx { remove_originals: false, ..Default::default() };
+    monomorphize(prog, &mut ctx, &|p: &Program| {
+        let mut env = crate::infer::type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
+    Ok(())
+}
+
+/// Final single-file pass after struct monomorphization. It specializes calls
+/// newly exposed by concrete receiver methods and only then removes templates.
+pub fn finish_monomorphize_program(prog: &mut Program) -> DiagResult<()> {
+    let mut ctx = MonoCtx { remove_originals: true, ..Default::default() };
+    monomorphize(prog, &mut ctx, &|p: &Program| {
+        let mut env = crate::infer::type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
+    Ok(())
+}
+
 /// Specializes the generic calls of `prog` (its own generics and `ctx.externals`). Returns the
 /// copies made of its own generics, for `ctx.existing` of the modules that import it.
 pub fn monomorphize(
