@@ -8156,7 +8156,8 @@ mod arena_export_emission_tests {
             handle.instructions.iter().any(
                 |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_export")
             ),
-            "an @arena Dict.put of an owned String must export the value to the container's allocator"
+            "an @arena Dict.put of an owned String must export the value to the container's allocator; IR: {:?}",
+            handle.instructions
         );
     }
 }
