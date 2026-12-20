@@ -1,4 +1,6 @@
 # exit: 2
+import "../../../std/prelude.sal"
+
 @arena
 fn fill(cache: &mut Dict[Int, String]) -> Int ! alloc
     i = 0
