@@ -91,6 +91,15 @@ pub(crate) fn validate_generic_call_bounds(
         let decl: Vec<Type> = callee.params.iter().map(|p| p.ty.clone()).collect();
         bind_partial(&decl, actual, &params)
     };
+    for bound in &callee.generic_bounds {
+        if !sub.contains_key(&bound.parameter) {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("cannot infer type argument for constrained parameter {}", bound.parameter),
+                span,
+            )]);
+        }
+    }
     let caller_name = types.current_fn.borrow();
     if let Some(caller) = types.fn_defs.get(caller_name.as_str()) {
         return crate::protocols::validate_bounds_in_scope(types, &callee.generic_bounds,
