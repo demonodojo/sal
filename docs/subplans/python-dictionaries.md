@@ -821,3 +821,6 @@ The follow-up pass addresses the failures left by CI #345 without changing any c
 A temporary diagnostic in the instrumented selfhost test reports LLVM functions containing `sal_arena_enter`/`sal_arena_leave` calls. Use its output to isolate the remaining `LEAK site arena` if it persists; remove the diagnostic once the cause is fixed.
 
 The final source pass also rewrites methods of nested concrete struct instances before appending them. This commit starts the authoritative full CI matrix on the exact current head; the workflow head SHA, not an earlier queued run, is the acceptance reference. The required acceptance criteria remain unchanged: all TreeMap/Dict dispatch and literal tests, Rust/selfhost parity, the full language suite, instrumented selfhost leak checks, and `fuse.sal` below the existing RSS cap must pass on one exact SHA. Do not merge PR #36.
+
+
+CI #356 exposed one selfhost bootstrap integration error before the semantic tests could run: the mutable mapping-lowering buffer used method syntax for `len/get/set`, which was resolved as a module export. The helper now uses the same `list_len/list_get/list_set` primitives as the rest of selfhost. The failure was in the orchestration helper, not a reason to alter mapping semantics or relax tests.
