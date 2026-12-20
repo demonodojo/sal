@@ -400,3 +400,13 @@ CI #302 follow-up:
 - The first formatter adjustment removed the private marker but still parenthesized multiline block expressions, which the SAL parser rejects. Multiline block operands now remain unparenthesized and place the following postfix/operator on the next source line; binary formatting avoids adding a second separator after the carried indentation.
 - The flat-import protocol collision fixture also needed its expected `E_TYPE` header.
 - Incremental development commits: `32f1a83` (selfhost in-place protocol lowering), `ca3feba` (multiline block continuation), and `e00c911` (flat-import collision expectation), all with `[skip ci]`. Full validation is being rerun on the next HEAD; no merge is authorized.
+
+
+CI #303 follow-up and scope completion:
+
+- Selfhost's implicit protocol parameter pass had the same mutable-list ownership error as its function pass: it mutated a borrowed `TParam` and then attempted to reinsert the reference. Both stale `List.set` operations are removed; the borrowed entries are updated in place.
+- TreeMap's standard-library setter used an assignment statement directly as a match-arm expression, which SAL cannot parse. The assignment is now in a small helper called by the arm. Five TreeMap fixtures also used typed local bindings without the required `let` keyword; those declarations now use the established syntax.
+- The local-protocol alias-collision fixture now has a valid protocol method body.
+- Aliased type references now receive stable module-qualified identities. The module type environment registers those canonical imported struct/enum/frame definitions without making their short names visible to alias-only imports. This closes the `alias.Type` path used by protocol arguments and method signatures.
+- Generic bound declarations are now checked even when unused: the protocol must exist, the protocol argument arity must match, and the bound parameter must be declared. Generic function bodies retain abstract type-parameter identities during inference, so a generic caller cannot forward an unconstrained parameter to a bounded callee.
+- The next commit opens a fresh full CI gate for both compilers, language conformance, formatter round-trips, TreeMap/Dict protocol compatibility, memory tests and IR parity. Keep the PR open and do not merge.
