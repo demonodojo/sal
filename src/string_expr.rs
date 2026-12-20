@@ -24,6 +24,8 @@ pub struct StringEnv {
     /// The subset of `fn_struct_rets` whose declared result is a reference (`-> &P`): the
     /// result borrows from an argument, so the caller's local does not own the struct.
     pub fn_ref_rets: Rc<HashSet<String>>,
+    /// User functions that return a mutable reference forwarded from a container slot.
+    pub fn_cell_rets: Rc<HashSet<String>>,
     /// User functions that return `Tensor[…]` (for IR shape on call results).
     pub fn_tensor_rets: Rc<HashMap<String, Type>>,
     /// Scalarised signature of every function in the graph (see `scalarize`).
@@ -45,6 +47,37 @@ pub struct StringEnv {
     pub consts: Rc<HashMap<String, crate::consteval::ConstValue>>,
 }
 
+
+/// True only when a function result is structurally forwarded from a mutable container slot.
+/// The call site's inferred result type is checked separately before using the cell ABI.
+fn expr_returns_cell_handle(expr: &Expr, cell_fns: &HashSet<String>) -> bool {
+    fn slot_call(expr: &Expr, cell_fns: &HashSet<String>) -> bool {
+        let Expr::Call { func, args, .. } = expr else { return false };
+        let Expr::Ident { name, .. } = func.as_ref() else { return false };
+        match name.as_str() {
+            "list_get" => matches!(args.first(), Some(Expr::Unary { op: crate::ast::UnOp::RefMut, .. })),
+            "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter" => true,
+            _ => cell_fns.contains(name),
+        }
+    }
+    match expr {
+        Expr::Call { .. } => slot_call(expr, cell_fns),
+        Expr::Unary { op: crate::ast::UnOp::RefMut, expr: inner, .. } => match inner.as_ref() {
+            Expr::Field { base, .. } => slot_call(base, cell_fns),
+            _ => slot_call(inner, cell_fns),
+        },
+        Expr::Block(block) => block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)),
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            let then_returns = then_block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns));
+            let elsifs_return = elsifs.iter().all(|branch| branch.body.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)));
+            let else_returns = else_block.as_ref().is_some_and(|block| block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)));
+            then_returns && elsifs_return && else_returns
+        }
+        Expr::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|arm| expr_returns_cell_handle(&arm.body, cell_fns)),
+        Expr::Try { expr, .. } => expr_returns_cell_handle(expr, cell_fns),
+        _ => false,
+    }
+}
 
 fn peel_ref_type(ty: &Type) -> &Type {
     match ty {
@@ -99,6 +132,24 @@ impl StringEnv {
             }
         }
         let fn_sigs = crate::scalarize::sigs_for_programs(progs, &structs);
+        let mut fn_cell_rets = HashSet::new();
+        loop {
+            let before = fn_cell_rets.len();
+            for prog in progs {
+                for item in &prog.items {
+                    if let Item::Fn(f) = item {
+                        if f.body.tail.as_deref().is_some_and(|tail| {
+                            expr_returns_cell_handle(tail, &fn_cell_rets)
+                        }) {
+                            fn_cell_rets.insert(f.name.clone());
+                        }
+                    }
+                }
+            }
+            if fn_cell_rets.len() == before {
+                break;
+            }
+        }
         let mut returns_param = HashMap::new();
         for prog in progs {
             returns_param.extend(crate::ir::returns_param_map(prog));
@@ -130,6 +181,7 @@ impl StringEnv {
             lambdas: HashMap::new(),
             fn_struct_rets: Rc::new(fn_struct_rets),
             fn_ref_rets: Rc::new(fn_ref_rets),
+            fn_cell_rets: Rc::new(fn_cell_rets),
             fn_tensor_rets: Rc::new(fn_tensor_rets),
             accumulate: None,
             protocol_calls: Rc::new(HashMap::new()),
