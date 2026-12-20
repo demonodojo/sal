@@ -3308,3 +3308,42 @@ fn selfhost_mapping_dot_generic_call_diagnostics() {
         let _ = fs::remove_file(path);
     }
 }
+
+
+#[test]
+fn selfhost_generic_protocol_bounds_fail_closed() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn compare[T: Ord](a: T) -> Int\n    0\nfn main() -> Int\n    0\n",
+        "fn lookup[K: Mapping[String, Int] + Ord, V](key: K, value: V) -> Int\n    0\nfn main() -> Int\n    0\n",
+        "struct TreeMap[K: Ord, V]\n    size: Int\nfn main() -> Int\n    0\n",
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("generic protocol bounds are parsed but not enabled"), "{}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_generic_protocol_bound_parser_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn f[T: Ord, T](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "duplicate generic parameter"),
+        ("fn f[T: Ord + Ord](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "duplicate protocol bound"),
+        ("fn f['a: Ord](x: Int) -> Int\n    0\nfn main() -> Int\n    0\n", "protocol bounds cannot constrain lifetimes"),
+        ("fn f[T: ](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "expected protocol bound"),
+        ("fn f[T: Ord + ](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "expected protocol bound"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-parser-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}

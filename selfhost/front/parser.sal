@@ -2,6 +2,7 @@
 import "../pkg/result.sal"
 import lexer
 import "../ast/tast.sal"
+import "../ast/tytext.sal"
 import loops
 import inline_for
 import threads
@@ -1932,19 +1933,24 @@ fn parse_type_param_name_seen(params: &List[String], name: &String) -> Int ! all
     0
 
 fn parse_generic_bound_protocols(pr: &mut Parser, out: List[String]) -> List[String] ! alloc
-    claim = trim_spaces(parse_type_text(pr))
-    if claim.len() == 0
-        out
-    elsif parse_generic_bound_seen(&out, &claim) == 1
-        _e = p_set_err(pr, "parse error: duplicate protocol bound")
+    if tok_kind(pr, p_peek(pr)) != TK_IDENT()
+        _e = p_set_err(pr, "parse error: expected protocol bound")
         out
     else
-        out.push(claim)
-        if tok_kind(pr, p_peek(pr)) == TK_PLUS()
-            _a = p_advance(pr)
-            parse_generic_bound_protocols(pr, out)
-        else
+        claim = trim_spaces(parse_type_text(pr))
+        if claim.len() == 0
+            _e = p_set_err(pr, "parse error: expected protocol bound")
             out
+        elsif parse_generic_bound_seen(&out, &claim) == 1
+            _e = p_set_err(pr, "parse error: duplicate protocol bound")
+            out
+        else
+            out.push(claim)
+            if tok_kind(pr, p_peek(pr)) == TK_PLUS()
+                _a = p_advance(pr)
+                parse_generic_bound_protocols(pr, out)
+            else
+                out
 
 fn parse_generic_bound_seen(xs: &List[String], name: &String) -> Int ! alloc
     i = 0
@@ -2340,7 +2346,7 @@ fn parse_method_kw(pr: &Parser) -> Int ! alloc
         0
 
 fn method_bad() -> TFn ! alloc
-    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
+    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), List.new[TGenericBound](), "", 0, "", "", "")
 
 # `method T.name(self, params) -> R`, `static T.name(params) -> R` and `init T(params) ! fx`: a function
 # `T__name` (`T__new` for `init`, which returns a `T`); a method takes `self: T` first.
