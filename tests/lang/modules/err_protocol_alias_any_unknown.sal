@@ -1,0 +1,8 @@
+# error: E_TYPE
+import "mods/protocol_value.sal" as a
+
+fn read(x: any[b.Value]) -> Int
+    x.value()
+
+fn main() -> Int
+    0
