@@ -458,3 +458,17 @@ The exact #306 HEAD (`d791bb3`) exposed the following independent failures:
 - The unforwarded-bound fixture now uses the same borrowed `Comparable` method shape as the passing Rust inference regression, so it tests the call-bound check rather than a separate by-value method issue.
 
 Development changes are incremental and use `[skip ci]`. The next commit opens a fresh full CI gate. Validate the exact resulting SHA across language conformance, selfhost stage 2, selfhost IR parity, memory/ASAN, and all other required jobs. Fix any remaining root cause before opening another full gate. Keep PR #36 open; do not merge.
+
+## CI #307 failure isolation and fixes
+
+The exact #307 HEAD (`903e3d6`) narrowed the remaining failures to these causes:
+
+- Selfhost's constrained-method collector used a Unit-returning `List.push` as an Int-valued branch tail. It now explicitly binds the ignored result.
+- TreeMap needs the actual `std/prelude.sal` import for `Option`; the earlier `std/option.sal` path did not exist. Its membership method now returns Bool through explicit Bool branches.
+- TreeMap's nominal `Mapping` / `MutableMapping` / `MappingBuilder` claims are canonicalized by module qualification. Rust nominal-evidence lookup and selfhost `proto_find` / mapping-claim matching now compare both canonical and source spellings.
+- Custom Bool-map membership no longer relies on problematic Bool phi nodes. Immutable builder insertion updates a consumed local map in place and returns it, avoiding aggregate phi nodes.
+- Dict supported-key fixtures now exercise `Mapping[K,V]` through generic protocol bounds, rather than passing an abstract protocol object to the builtin Dict slot fast path.
+- Generic bound forwarding preserves the caller's declared type-parameter identity for direct parameter arguments, even if an earlier inference path approximated the argument type.
+- Alias-qualified enum constructor lookup now includes opaque imported enum signatures, while unqualified payload patterns remain rejected.
+
+The full next CI gate must validate the exact new HEAD. In particular inspect `area-lang`, `area-toolchain`, `area-selfhost-inst-*`, `area-selfhost-parity`, and `area-memory`; do not infer success from one area. Continue with `[skip ci]` commits while isolating failures, then open a fresh full gate. PR #36 must remain open and unmerged.
