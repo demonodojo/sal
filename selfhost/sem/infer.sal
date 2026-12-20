@@ -2123,7 +2123,7 @@ fn infer_t_dict_new(targs: &String) -> String ! alloc
         "Dict[String, Int]"
 
 fn infer_t_is_list(name: &String) -> Int ! alloc
-    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_set") + name.eq("list_pop") + name.eq("list_reverse") > 0
+    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") + name.eq("list_set") + name.eq("list_pop") + name.eq("list_reverse") > 0
         1
     else
         0
@@ -2190,6 +2190,20 @@ fn infer_t_list_op(c: &mut IC, name: &String, tys: &List[String], xs: &String, e
     elsif name.eq("list_set") == 1
         _a = infer_t_elem_ok(c, tys, 2, elem)
         xs.dup()
+    elsif name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
+        if ty_base(&elem).eq("Option") == 0 || ty_type_arg(&elem, 0).len() == 0
+            ic_fail(c, &(name + " expects List[Option[T]]"))
+            "Unknown"
+        elsif name.eq("list_option_get_mut") == 1 && ty_is_mut_ref(&infer_t_arg(tys, 0)) == 0
+            ic_fail(c, &"list_option_get_mut requires a mutable borrow of the list")
+            "Unknown"
+        elsif name.eq("list_option_get_ref") == 1 && tg_is_ref(&infer_t_arg(tys, 0)) == 0
+            ic_fail(c, &"list_option_get_ref requires a borrowed list")
+            "Unknown"
+        elsif name.eq("list_option_get_mut") == 1
+            "&mut " + ty_type_arg(&elem, 0)
+        else
+            "&" + ty_type_arg(&elem, 0)
     elsif elem.len() == 0
         "Unknown"
     else
