@@ -392,3 +392,11 @@ CI #301 triage and fixes (HEAD 2610aa556c2413b8684bb1544ce07560fceb3e08):
 - The formatter's fixed-point failures came from a private end-of-statement marker being left inside a parenthesized multiline `if`/block when a closing delimiter or postfix operator followed it. Multiline block operands now put the closing delimiter on its own line, leaving the marker at the line edge where it is stripped safely.
 - Added the missing `# error: E_TYPE` expectation to the protocol-alias/local-name collision fixture.
 - These are three incremental `[skip ci]` commits: `433f3da`, `604743f`, and `fe1fb30`. The next commit opens the full validation gate. Do not mark the PR stable unless the complete CI matrix, including Rust bootstrap, selfhost build, selfhost IR parity and formatter round-trip, passes on the exact final HEAD. Keep the PR open and do not merge.
+
+
+CI #302 follow-up:
+
+- The first `TStruct` copy fix exposed a second selfhost issue in `lower_implicit_protocol_fns`: mutable `list_get` already returns an in-place `&mut TFn`, so reinserting it with `List.set` had the wrong element type. The pass now mutates the borrowed entry directly and does not reinsert it.
+- The first formatter adjustment removed the private marker but still parenthesized multiline block expressions, which the SAL parser rejects. Multiline block operands now remain unparenthesized and place the following postfix/operator on the next source line; binary formatting avoids adding a second separator after the carried indentation.
+- The flat-import protocol collision fixture also needed its expected `E_TYPE` header.
+- Incremental development commits: `32f1a83` (selfhost in-place protocol lowering), `ca3feba` (multiline block continuation), and `e00c911` (flat-import collision expectation), all with `[skip ci]`. Full validation is being rerun on the next HEAD; no merge is authorized.
