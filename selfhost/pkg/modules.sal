@@ -948,19 +948,23 @@ fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     existing = List.new[String]()
     mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
     if errs.len() == 0
-        # Keep generic receiver methods until concrete generic struct instances
-        # have materialized every protocol-vtable slot.
-        mono_structs_graph(order, &mut errs)
+        # Keep generic struct templates and their instance map alive across
+        # rounds: concrete helper copies may introduce nested generic values.
+        type_taken = List.new[String]()
+        mono_type_names(&order.progs, 0, &mut type_taken)
+        type_existing = List.new[String]()
+        mono_structs_graph(order, &mut type_taken, &mut type_existing, &mut errs)
         if errs.len() == 0
-            # The concrete receiver methods can call generic helpers. Resolve
-            # their methods and specialize those newly exposed helper calls
-            # before the generic templates are swept.
             _mr = methods_resolve_graph(order)
             mono_names(&order.progs, 0, &mut taken)
             mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
             if errs.len() == 0
                 _mr2 = methods_resolve_graph(order)
-                sp_sweep_generics(&mut order.progs)
+                mono_structs_graph(order, &mut type_taken, &mut type_existing, &mut errs)
+                if errs.len() == 0
+                    _mr3 = methods_resolve_graph(order)
+                    sp_sweep_generics(&mut order.progs)
+                    sp_sweep_structs(&mut order.progs)
     if errs.len() > 0
         result_err_int(&errs.get(0))
     else
@@ -1020,13 +1024,8 @@ fn mono_others(progs: &List[TProgram], i: Int, k: Int, n: Int, ext: &mut TProgra
 # The same for generic structs, once the functions are concrete: a module instantiates its own
 # generic structs and those of other modules that it names, reusing the instance the defining module
 # made (`monomorphize_graph_structs` in src/modules.rs).
-fn mono_structs_graph(order: &mut Graph, errs: &mut List[String]) -> Int ! alloc
-    taken = List.new[String]()
-    mono_type_names(&order.progs, 0, &mut taken)
-    existing = List.new[String]()
-    mono_struct_modules(order, 0, order.progs.len(), &mut taken, &mut existing, errs)
-    if errs.len() == 0
-        sp_sweep_structs(&mut order.progs)
+fn mono_structs_graph(order: &mut Graph, taken: &mut List[String], existing: &mut List[String], errs: &mut List[String]) -> Int ! alloc
+    mono_struct_modules(order, 0, order.progs.len(), taken, existing, errs)
     0
 
 fn mono_type_names(progs: &List[TProgram], i: Int, out: &mut List[String]) -> Int ! alloc
