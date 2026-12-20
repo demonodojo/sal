@@ -5252,6 +5252,15 @@ fn lower_expr_inner(
                 });
                 return dest;
             }
+            // Immutable Option payload borrows preserve the payload's native reference ABI.
+            if fname == "list_option_get_ref" && arg_names.len() == 2 {
+                instructions.push(IrInst::Call {
+                    dest: Some(dest.clone()),
+                    func: "sal_list_option_get_ref".into(),
+                    args: arg_names,
+                });
+                return dest;
+            }
             // Mutable Option payloads use a slot for cell/enum values, but the object handle
             // itself for non-transparent structs (matching the language's reference ABI).
             if fname == "list_option_get_mut" && arg_names.len() == 2 {
