@@ -1295,11 +1295,10 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
-        // Only builtins and user functions proven to forward a mutable slot return a cell handle.
+        // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter")
-                    || strings.fn_cell_rets.contains(name)) =>
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter")) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
                 if crate::scalarize::is_cell_type(inner, &strings.structs)
