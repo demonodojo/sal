@@ -816,8 +816,8 @@ fn infer_constrained_method(c: &mut IC, base: &String, fld: &String, args: &List
         "Unknown"
     else
         pm = found.get(0)
-        if pm.tparams.len() > 0 || pm.self_ref != 1 || pm.is_static == 1
-            ic_fail(c, &("E_TYPE: constrained method " + fld + " must be a non-generic shared instance method"))
+        if pm.tparams.len() > 0 || (pm.self_ref != 1 && pm.self_ref != 2) || pm.is_static == 1
+            ic_fail(c, &("E_TYPE: constrained method " + fld + " must be a non-generic shared or mutable instance method"))
             "Unknown"
         else
             infer_any_method_args(c, &pm.params, args, 1, args.len())
@@ -2520,7 +2520,23 @@ fn infer_concrete_bound_evidence(c: &IC, actual: &String, want: &String) -> Int 
             tps = tg_type_params(&e.tparams)
             infer_claim_list_has(&e.protocols, &tps, &args, want, 0)
         else
-            infer_impl_list_has(&c.impls, actual, want, 0)
+            if base.eq("Dict") == 1
+                infer_dict_mapping_evidence(actual, want)
+            else
+                infer_impl_list_has(&c.impls, actual, want, 0)
+
+fn infer_dict_mapping_evidence(actual: &String, want: &String) -> Int ! alloc
+    args = tg_args(actual)
+    wanted = tg_args(want)
+    pname = ty_base(want)
+    if args.len() != 2 || wanted.len() != 2 || mapping_dict_key_supported(&args.get(0)) == 0
+        0
+    elsif pname.eq("Mapping") + pname.eq("MutableMapping") + pname.eq("MappingBuilder") == 0
+        0
+    elsif mapping_type_equal(&args.get(0), &wanted.get(0)) == 1 && mapping_type_equal(&args.get(1), &wanted.get(1)) == 1
+        1
+    else
+        0
 
 fn infer_claim_list_has(claims: &List[String], params: &List[String], vals: &List[String], want: &String, i: Int) -> Int ! alloc
     if i >= claims.len()

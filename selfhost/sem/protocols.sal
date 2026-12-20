@@ -83,7 +83,10 @@ fn type_claims_ctx(structs: &List[TStruct], enums: &List[TEnum], type_name: &Str
             enum_claims(&enums.get(ei), protocol)
 
 fn type_claims_protocol(tp: &TProgram, type_name: &String, protocol: &String) -> Int ! alloc
-    if type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol) == 1
+    pname = ty_base(protocol)
+    if type_name.eq("Dict") == 1 && (pname.eq("Mapping") + pname.eq("MutableMapping") + pname.eq("MappingBuilder") > 0)
+        1
+    elsif type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol) == 1
         1
     else
         impl_type_claims(&tp.impls, type_name, protocol, 0)
