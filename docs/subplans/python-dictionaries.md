@@ -418,3 +418,18 @@ CI #304 refinement:
 - Preserving abstract generic identities for every unbounded generic body caused unrelated regressions in static factory specialization and standard-library clone use. That global change was reverted. Bound validation now recovers the original caller type parameter only for an erased identifier argument at a bounded generic call, preserving the existing generic inference/specialization behavior while still rejecting unforwarded bounds.
 - User-facing type diagnostics now hide internal module prefixes while internal type identity remains unchanged.
 - The next full CI run must verify the corrected alias/flat identity handling, generic bound negatives and positives, TreeMap/Dict compatibility, selfhost compilation, sanitizer memory tests and IR parity. PR #36 remains open and must not be merged.
+
+## CI #305 failure isolation and stabilization candidate
+
+The failed run #305 was attached to the earlier head `4cf2314`; it did not validate the then-current 112-commit head. The first selfhost/toolchain error (an `Int`-returning mapping block receiving `Unit`) was corrected in `7a943d8`. The remaining failures were then traced and addressed incrementally:
+
+- TreeMap's shared parse failure came from a bare `return` used as a `match` arm. The value-update helper now returns an explicit `Int` on both branches, allowing the TreeMap and generic-builder fixtures to parse.
+- Custom mutable-map and immutable-builder fixtures now implement the agreed owned-key `MutableMapping.put` and `MappingBuilder.build_insert` signatures. Invalid explicit empty-call Unit tails were removed in favor of implicit Unit returns; the alias-claim fixture now clones its owned String field.
+- Alias-only enum variants are no longer considered visible unqualified by the Rust inference path.
+- Standard Mapping-family identity is preserved for both repository-relative and absolute module paths in the Rust and selfhost qualifiers, keeping builtin Dict evidence nominal.
+- The selfhost protocol-effect stub now constructs the full 14-field `TFn`; protocol lowering computes the function-list length before taking its mutable borrow.
+- LLVM now emits the runtime `sal_panic` call as a terminating call.
+- Arena export root detection now unwraps `&` and `&mut` receiver expressions, so writes through a borrowed `@arena` Dict parameter can export values to the container's allocator.
+- Added a regression test for forwarding an unbounded caller type parameter to a bounded generic callee, and made the active function context explicit at function-inference entry.
+
+All development commits up to this point use `[skip ci]`. This commit records the triage and opens the next full validation gate. The complete CI matrix must now be checked against the exact new HEAD, including Rust language conformance, selfhost builds, selfhost IR parity, memory/ASAN and toolchain jobs. Any remaining failure must be fixed in a new incremental commit; do not merge PR #36.
