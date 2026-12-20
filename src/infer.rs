@@ -2213,10 +2213,17 @@ fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEn
         .map(|(arg, ty)| {
             // A direct forwarding of a caller type parameter must retain its abstract identity
             // even if an earlier inference path has already produced a non-Unknown approximation.
-            if let Expr::Ident { name, .. } = arg {
-                if let Some(param) = caller.params.iter().find(|p| p.name == *name) {
-                    if matches!(&param.ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name)) {
-                        return param.ty.clone();
+            let abstract_approximation = is_unknown_type(ty)
+                || matches!(ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name))
+                || matches!(ty, Type::Ref { inner, .. }
+                    if is_unknown_type(inner)
+                        || matches!(inner.as_ref(), Type::Named { name, args, .. } if args.is_empty() && params.contains(name)));
+            if abstract_approximation {
+                if let Expr::Ident { name, .. } = arg {
+                    if let Some(param) = caller.params.iter().find(|p| p.name == *name) {
+                        if matches!(&param.ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name)) {
+                            return param.ty.clone();
+                        }
                     }
                 }
             }
