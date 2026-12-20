@@ -3434,15 +3434,16 @@ fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
                     elem = tt_list_elem(&trim_spaces(ty_deref(&texpr_type(&cx.env, &inner))))
                     if elem.len() == 0
                         0
-                    elsif name.eq("list_option_get_mut") == 1
-                        value_ty = ty_type_arg(&elem, 0)
+                    else
+                        value_ty = if name.eq("list_option_get_mut") == 1
+                            ty_type_arg(&elem, 0)
+                        else
+                            elem
                         base = ty_base(&value_ty)
-                        if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                        if tt_is_cell(&cx.env.structs, &value_ty) == 1 || (name.eq("list_option_get_mut") == 1 && enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0)
                             1
                         else
                             0
-                    else
-                        tt_is_cell(&cx.env.structs, &elem)
             _ => 0
 
 # SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose `T` has no block of its own is the mutex's
@@ -3513,7 +3514,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     else
         match expr
             XCall(name, args, targs, xp) =>
-                if name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("$dict_nested_slot") + name.eq("mutex_enter") == 0
+                if name.eq("dict_at_mut") + name.eq("$dict_nested_slot") == 0
                     0
                 else
                     ty = texpr_type(&cx.env, expr)
