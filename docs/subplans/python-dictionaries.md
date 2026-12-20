@@ -557,3 +557,15 @@ CI #316 ran on `1f46e2d973268b0227cda6350d60f0831e94a1d2` and completed with 10 
 - `mapping_access` receiver-forwarding unit tests passed; the earlier expected extra borrow was stale.
 
 The next full gate must validate the current branch HEAD, including the complete Rust language corpus, TreeMap AVL balancing/deletion/reuse/order and loan tests, custom Bool-key Mapping operations, the arena retention test, all selfhost stages, emitted-IR parity, memory/ASan and the aggregate gate. Development commits remain `[skip ci]`; this document commit opens the new full run. Do not merge PR #36.
+
+
+## CI #317 triage and #318 gate
+
+CI #317 ran against `f8095e213577238741ed58fd95e4835ccc6a2eee`. At triage, eleven completed areas were green, including `area-drops`; the language and selfhost-related areas exposed these remaining root causes:
+
+- `attr_arena_mut_dict` still returned `-1`: the receiver expression after method lowering did not reliably resolve to the original parameter name, so the keep-root filter skipped the export. Replaced root-name filtering with an `ARENA_EXPORT` flag scoped to `@arena` function lowering. Container writes in those bodies now emit the allocator-aware export call; the runtime skips copying when the container and current arena are identical and promotes the value when their lifetimes differ. `area-drops` had already passed with emission restricted to `@arena` bodies.
+- The List-backed Bool-key fixture's local `index` was not visible after its conditional initializer in the current language pipeline. Rewrote `has`, `at`, `put`, `remove` and `at_mut` as direct conditional branches, avoiding the temporary entirely.
+- Imported TreeMap fixtures reported a collision on the generic helper name `tree_value_slot_assign`. Renamed the internal helpers to unique TreeMap-specific names. Also declared `! panic` on the direct mutable-entry unwrap helper, matching the public `at_mut` effect.
+- Selfhost stage builds and parity failed at `selfhost/front/parser.sal` mapping-entry error branches: `p_set_err` returns Int inside branches that must be Unit. The parser now assigns those results to `_e` in all affected branches.
+
+The Rust generic-bound regression tests and the `mapping_access` receiver tests had passed in earlier gates; the language fixture now instantiates its unforwarded caller. All corrections after #317 use incremental `[skip ci]` commits. This entry opens the next full validation gate on the exact new HEAD. Verify the arena runtime test, all custom Bool-key operations, all TreeMap protocol/AVL/loan/stress tests, selfhost stages 1–4, parity, memory/ASan and every other required area. Do not merge PR #36.
