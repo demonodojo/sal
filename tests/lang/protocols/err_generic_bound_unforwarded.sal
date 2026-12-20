@@ -1,9 +1,9 @@
 # error: E_TYPE
 protocol Comparable
-    method compare(&self, other: Self) -> Int
+    method compare(&self, other: &Self) -> Int
 
 fn inner[T: Comparable](x: T) -> Int
-    x.compare(x)
+    x.compare(&x)
 
 fn outer[K](x: K) -> Int
     inner(x)
