@@ -409,13 +409,13 @@ fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &S
             dep_key = path_key(&dep_path)
             if str_len(alias) != 0
                 if local_fn_name(tp, &alias) == 1
-                    result_err_str(&"import alias conflicts with a local item")
+                    result_err_int(&"import alias conflicts with a local item")
                 elsif local_struct_name(tp, &alias) == 1
-                    result_err_str(&"import alias conflicts with a local item")
+                    result_err_int(&"import alias conflicts with a local item")
                 elsif local_protocol_name(tp, &alias) == 1
-                    result_err_str(&"import alias conflicts with a local item")
+                    result_err_int(&"import alias conflicts with a local item")
                 elsif qualifier_dep_in(&explicit, &alias).len() != 0
-                    result_err_str(&"duplicate import alias")
+                    result_err_int(&"duplicate import alias")
                 else
                     ex2 = quals_push(explicit, &alias, &dep_key)
                     module_qualifiers_go(tp, i + 1, n, mpath, proot, ex2, implicit, out)
@@ -431,7 +431,7 @@ fn module_qualifiers_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &S
                     elsif local_protocol_name(tp, &iq) == 1
                         module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, implicit, out)
                     elsif qualifier_dep_in(&implicit, &iq).len() != 0
-                        result_err_str(&"ambiguous implicit qualifier")
+                        result_err_int(&"ambiguous implicit qualifier")
                     else
                         im2 = quals_push(implicit, &iq, &dep_key)
                         module_qualifiers_go(tp, i + 1, n, mpath, proot, explicit, im2, out)
@@ -1106,7 +1106,7 @@ fn check_flat_go(tp: &TProgram, i: Int, n: Int, mpath: &String, proot: &String, 
                 if dep_m < 0
                     check_flat_go(tp, i + 1, n, mpath, proot, order, seen)
                 elsif check_flat_dep_exports(&list_get(&order.progs, dep_m), seen) == 0
-                    result_err_str(&"name defined in more than one imported module")
+                    result_err_int(&"name defined in more than one imported module")
                 else
                     check_flat_go(tp, i + 1, n, mpath, proot, order, seen)
 
@@ -1284,7 +1284,7 @@ fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[L
         ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), List.new[String](), own, deps, flat, List.new[String]())
         _q = qualify_typed(order, mi, &mut ctx, links)
         if ctx.errs.len() > 0
-            result_err_str(&ctx.errs.get(0))
+            result_err_int(&ctx.errs.get(0))
         else
             result_ok(0)
 
