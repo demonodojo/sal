@@ -1290,7 +1290,7 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
         Expr::Unary { op: UnOp::RefMut, expr, .. } => {
-            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some())
+            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
         }
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
