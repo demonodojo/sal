@@ -351,16 +351,6 @@ fn modid_from_path(path: &Path, project_root: &Path) -> String {
     }
 }
 
-/// Stable type identity used for alias-qualified type references. Alias imports
-/// must not accidentally expose a unique type under its unqualified source name.
-pub(crate) fn qualified_type_name(path: &Path, project_root: &Path, name: &str) -> String {
-    let prefix = format!("{}__", modid_from_path(path, project_root));
-    if name.starts_with(&prefix) {
-        name.to_string()
-    } else {
-        format!("{prefix}{name}")
-    }
-}
 
 fn link_name(modid: &str, name: &str, clashing: bool) -> String {
     if clashing {
@@ -399,9 +389,9 @@ fn build_export_links(
         let mut links = HashMap::new();
         for item in &module.program.items {
             let (name, link) = match item {
-                Item::Struct(s) => (s.name.clone(), qualified_type_name(&module.path, &graph.project_root, &s.name)),
-                Item::Enum(e) => (e.name.clone(), qualified_type_name(&module.path, &graph.project_root, &e.name)),
-                Item::Frame(f) => (f.name.clone(), qualified_type_name(&module.path, &graph.project_root, &f.name)),
+                Item::Struct(s) => (s.name.clone(), link_name(&modid, &s.name, clashes.contains(&s.name))),
+                Item::Enum(e) => (e.name.clone(), link_name(&modid, &e.name, clashes.contains(&e.name))),
+                Item::Frame(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
                 Item::Protocol(p) => (p.name.clone(), protocol_link_name(&modid, &p.name, clashes.contains(&p.name))),
                 Item::Fn(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
                 Item::Const(c) => (c.name.clone(), link_name(&modid, &c.name, clashes.contains(&c.name))),
