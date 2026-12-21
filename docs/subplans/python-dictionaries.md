@@ -981,3 +981,13 @@ CI #366 is the first full validation after the #365 corrections above. Validate 
 ## CI #366 early selfhost finding
 
 CI #366 (`50717400114`, HEAD `333c3410be1bc60b2628126d885aff6b2cfadfd4`) passed the Rust semantics suite (103 tests) and the completed frontend/IR/LLVM/kernels/instrument/standard/builtins/target/std jobs. The toolchain stage2 selfhost build exposed two remaining ownership errors in `sp_append_struct_method_copies` (`selfhost/sem/specialize.sal`): `sm.news.get(i).name` moved a String field out of a borrowed `TStruct`, and `sm.struct_index(receiver, 0)` consumed `receiver` before it was used to form `prefix` and compare method receivers. Commit `4a18d7194a3d9cf7bab79d9ea6be4d53641a73de` fixes both by duplicating the borrowed name and passing `receiver.dup()` to the consuming lookup. This is a `[skip ci]` development correction; it is not validated by #366. Let #366 finish to capture its remaining language and RSS results, then validate the exact latest HEAD with the next full matrix. No borrow expectations or memory limits change. Do not merge.
+
+
+## CI #366 TreeMap language findings and corrections
+
+The #366 language suite also reached the TreeMap surface and exposed two remaining implementation-signature issues:
+
+- The protocol's `MappingBuilder.build_insert -> Self` is correct, but `Self` is not a usable ordinary implementation return type in the current SAL function inference/specialization path. The TreeMap implementation now declares its concrete `TreeMap[K,V]` return, just as `build_empty` does. The generic protocol validator still instantiates protocol `Self` to the implementing nominal type, so the contract remains generic and implementation-independent.
+- `TreeMap.at` and `at_mut` still failed the required reference return check when the final expression was the list-option reference intrinsic. Both now use explicit terminal `return` statements for the borrowed slot result. The expected borrow-conflict fixtures remain unchanged; this change only makes the reference result explicit.
+
+These TreeMap changes are development-only and not yet validated. The language run also showed downstream `Self` assignment/unknown-type and stress numeric-type errors caused by the same builder/reference return issues. #366 continues on its original SHA and must finish to capture the RSS result; the next full matrix must include these fixes and the `sp_append_struct_method_copies` ownership correction. No limits or expected diagnostics may be relaxed. Do not merge.
