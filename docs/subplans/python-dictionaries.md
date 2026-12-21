@@ -1417,3 +1417,13 @@ selfhost transparent-wrapper glue fixes are committed. Run the complete PR matri
 revision, including both compiler paths, sanitizers, the 160000 KB RSS gate, and the Salkit
 v0.3.0 cross-module `sal install` / `sal run tests/known/http_response_any.sal` check.
 No merge or Salkit release change is authorized.
+
+
+## Compile gate correction
+
+The first full-matrix attempt on `05ea5ae` exposed integration errors in the new borrow-loan
+boundary and in two `struct_of_type` call sites. Those compile errors were corrected in
+`28b324e`: the zero-width call-boundary span now retains its source coordinates, the
+borrow-checker no longer references a nonexistent per-function return-parameter map, and
+`struct_of_type` receives its `StringEnv` explicitly. The next matrix run is the first
+validation of this corrected source state.
