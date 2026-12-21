@@ -828,12 +828,13 @@ CI #356 exposed one selfhost bootstrap integration error before the semantic tes
 
 ## CI #357 corrective pass (2026-12-20)
 
-Baseline: CI #357 ran on `1f14ef1a63cf0b494db2ad2894f8d4106725fbf1`. Frontend, LLVM and IR passed; toolchain, selfhost, parity, language and memory failed. The first common selfhost diagnostic was `E_TYPE: len is not exported from that module` in the mapping-preparation path. The four instrumented selfhost jobs, stage-2 toolchain selfhost, and parity shared this compile failure; the later poisoned-lock report was secondary. The memory job's failure was likewise before the memory assertions could exercise the affected build.
+Baseline: CI #357 ran on `1f14ef1a63cf0b494db2ad2894f8d4106725fbf1`. Frontend, LLVM and IR passed; toolchain, selfhost, parity, language and memory failed. The first common selfhost diagnostic was `E_TYPE: len is not exported from that module` at line 985 of `selfhost/sem/infer.sal`, in `infer_recv_call`. The four instrumented selfhost jobs, stage-2 toolchain selfhost, parity and one memory test shared this compile failure; the later poisoned-lock report was secondary. The other two memory/ASan tests passed, and no RSS-cap failure was reported.
 
 Corrections committed incrementally on the existing PR branch, all with `[skip ci]`:
 
-- `fc34ac13d5c7f549fcad573b24da1ed7d2a93fa5`: `mapping_prepare_graph` now accesses the mutable `order.progs` list through `list_len`, `list_get`, and `list_set`, matching the explicit list-primitive correction already made for `mapping_prepare_fns`.
+- `fc34ac13d5c7f549fcad573b24da1ed7d2a93fa5`: additionally hardened `mapping_prepare_graph` to access the mutable `order.progs` list through `list_len`, `list_get`, and `list_set`. This was a useful adjacent correction, but was not the source of CI #357's line-985 diagnostic.
 - `38d13dd926e483616b4da986f137937bb207f3d8`: updated the two Rust test-only `Instancer` initializers to include the fields added by receiver-method specialization. CI #357's toolchain failure was a Rust test compile error, not a production compiler diagnostic.
+- `134abca67591fbfe22d3d716e154b453451a49fd`: replaced the borrowed-list method call `args.len()` with the explicit `list_len(args)` builtin in `infer_recv_call`. This is the actual correction for the shared line-985 selfhost failure.
 - `538d8e17cffc24a0040bba8e7ead676dad0d6d70`: forwarded explicit `[K, V]` type arguments at 72 TreeMap arena-helper call sites. CI #357 showed that helpers whose only generic evidence came from `TreeArena[K, V]` were left unspecialized after struct monomorphization rewrote the arena to its concrete nominal instance. This is a targeted specialization/dispatch correction; it remains unverified until the next test run.
 
 Outstanding from CI #357, not yet declared fixed:
