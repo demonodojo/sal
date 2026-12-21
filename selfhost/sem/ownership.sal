@@ -427,7 +427,7 @@ fn ar_mut_builtin(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "dict_put") == 1
         1
-    elsif str_eq(name, "dict_remove") == 1
+    elsif str_eq(name, "dict_remove") + str_eq(name, "dict_clear") > 0
         1
     elsif str_eq(name, "bytes_set_u8") == 1
         1
