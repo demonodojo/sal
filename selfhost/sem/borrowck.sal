@@ -97,6 +97,9 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.rf_name.push("$dict_nested_at")
     c.rf_arg.push(0)
     c.rf_mut.push(0)
+    c.rf_name.push("$dict_nested_slot")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
     c.rf_name.push("dict_at_mut")
     c.rf_arg.push(0)
     c.rf_mut.push(1)
@@ -937,6 +940,9 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "list_reverse" => 1
         "dict_put" => 1
         "dict_remove" => 1
+        "$dict_nested_put" => 1
+        "$dict_nested_remove" => 1
+        "$dict_nested_slot" => 1
         "dict_clear" => 1
         "bytes_set_u8" => 1
         "bytes_set_u32" => 1
