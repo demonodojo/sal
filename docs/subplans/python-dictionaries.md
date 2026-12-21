@@ -944,3 +944,10 @@ CI #364 (`50710053389`, HEAD `f05ae9bf6e7ad4e30d83a66805b75570ac38b37a`) confirm
 The selfhost jobs in #364 still fail on the stale call to removed `sm_struct_index` in `sp_ctor_renames` at line 1067. Commit `e2135f0912a7cccd94b54dd5fc44fc5f4d52bee7` routes that final constructor-renaming path through `sm.struct_index(f.get(2).dup(), 0)`. The older stage-1 and parity results therefore do not validate this latest selfhost change.
 
 At the time of this note, `area-rest` (including per-module RSS) and `area-memory` in #364 are still running; no RSS value is claimed yet. Wait for those jobs before starting the next full matrix. The next matrix must include `d795835...` and `e2135f...`, and verify TreeMap borrow-conflict fixtures and both compiler paths. No merge.
+
+
+## CI #365 full validation gate
+
+CI #364 exposed only one remaining TreeMap protocol mismatch: the static `build_empty` implementation must retain its concrete `TreeMap[K,V]` return type; this has been restored in `d795835df1c26f557324ead7fd21a4ce6ea82578`. The consuming `build_insert` now uses `Self` and did not report a return mismatch in #364. The last selfhost error was the constructor-renaming call to removed `sm_struct_index`; it is now routed through `StructMono.struct_index` in `e2135f0912a7cccd94b54dd5fc44fc5f4d52bee7`, so no legacy free-helper calls remain.
+
+CI #365 validates the corrected exact HEAD across the full matrix. Require the complete selfhost stage1/stage2 paths, parity, toolchain, TreeMap/Dict language and expected borrow diagnostics, ASan/LSan, and the per-module RSS check with `fuse.sal` strictly below 160000 KB. CI #364's `area-rest` and `area-memory` jobs were still running and were superseded to validate the newer selfhost fix; no RSS result is claimed from #364. Do not relax limits or expected diagnostics. Do not merge.
