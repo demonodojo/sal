@@ -1099,3 +1099,10 @@ fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
         result_err_int(&errs.get(0))
     else
         result_ok(0)
+
+
+# Single-file protocol/mapping preparation is hosted by the module driver so its imports
+# remain the single visible owner of infer/specialize symbols for the emitter.
+fn mapping_prepare_single_fns(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
+    c = ic_build(tp, 0, 2)
+    mapping_prepare_fns(&mut tp.fns, &mut c, errs)
