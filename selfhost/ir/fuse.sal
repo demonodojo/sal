@@ -3475,7 +3475,12 @@ fn lower_cell_reborrow(cx: &mut Cx, e: &Expr) -> Int ! alloc
             elsif cx_is_cell(cx, &name) == 1
                 str_own(&name)
             elsif is_cell_ref_name(cx, &name) == 1
-                cx_find(cx, name.to_int())
+                # The binding index is compiler metadata, not the SSA cell handle.
+                b = cx_find(cx, name.to_int())
+                if b != 0
+                    bind_ssa(cx, b)
+                else
+                    0
             else
                 0
         XField(base, field) =>
