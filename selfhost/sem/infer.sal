@@ -780,7 +780,11 @@ fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &St
 # `recv.name(args)`: `args[0]` is the receiver, typed once and bound as `__recv` so a chain of calls
 # is inferred in linear time.
 fn infer_instance(c: &mut IC, fld: &String, args: &List[Expr], ta: &String, id: &String, kind: &String) -> String ! alloc
+    at = c.xp.get(0)
     rty = infer_expr(c, &args.get(0))
+    # A nested receiver can itself contain a generic call. Its offset is
+    # not the offset of this method specialization or argument context.
+    c.xp.set(0, at)
     if ic_failed(c) == 1
         "Unknown"
     elsif ta.len() > 0
@@ -805,7 +809,7 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     elsif fld.eq("clone") == 1
         # Clone is a language builtin for generic values, not a user protocol bound.
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
-    elsif c.typevars.get(0).contains("|" + base + "|") == 1
+    elsif infer_type_has_caller_param(c, base) == 1
         infer_constrained_method(c, base, fld, args, id)
     else
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
@@ -1592,9 +1596,9 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_TYPE: mapping index assignment requires alloc effect")
     if nested && mapping_inert_read_key(&args.get(1)) == 0
         return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
-    if tg_is_ref(&mapping_index_result(&vt)) == 1
+    if nested && tg_is_ref(&mapping_index_result(&vt)) == 1
         root = mapping_nested_root_type(c, &args.get(0))
-        if !nested || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
+        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
             return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
     elsif nested && mapping_inert_read_key(value) == 0
@@ -2502,7 +2506,10 @@ fn dict_shared_value_supported(value: &String) -> Int ! alloc
     base = ty_base(value)
     args = tg_args(value)
     if base.eq("Int") + base.eq("Float") + base.eq("Bool") + base.eq("Symbol") + base.eq("String") + base.eq("Bytes") > 0
-        args.len() == 0
+        if args.len() == 0
+            1
+        else
+            0
     elsif base.eq("List") == 1 && args.len() == 1
         dict_shared_value_supported(&args.get(0))
     elsif base.eq("Dict") == 1 && args.len() == 2
