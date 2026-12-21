@@ -886,3 +886,10 @@ CI #359 was triggered on `aef872b5bf7847d3c9e1037c9d1bd89aaba42fc6`, before thes
 ## CI #360 validation gate
 
 CI #359 ran on `aef872b5bf7847d3c9e1037c9d1bd89aaba42fc6`, before the direct emitter import and explicit TreeMap return fixes. Its remaining common selfhost/toolchain/parity/memory-ASan failure was `unknown function mapping_prepare_fns` at `selfhost/emit/emit.sal:264`; `area-lang` independently confirmed the four missing implicit returns in TreeMap (`first_key`, `at`, `at_mut`, `build_insert`) and their dependent fixtures. The current candidate includes the direct import and explicit-return corrections. CI #360 must validate the exact current head across the full matrix. Require the selfhost stage1/stage2 and parity jobs to pass, all TreeMap/Dict language and borrow fixtures to pass (including string and nominal struct values), and `fuse.sal` to measure strictly below 160000 KB in `area-rest`. No test thresholds or expected diagnostics may be relaxed. Do not merge.
+
+
+## CI #361
+
+CI #360 ran on `4f26219cc133a10a8373d41c6dc907567cc29e3d`. Its language suite exposed a parser restriction: `return` is not an expression and cannot appear directly in a `match` arm (`Some(value) => return value`). The TreeMap `at` method now binds the match result to a local and returns that local after the match (`b51921dbf1c86c2bb2308ea78773ea7d524aa337`). Other explicit-return branches use statement positions and parsed successfully; the `match` arm was the only parse error. CI #360 also confirmed the direct import approach created a duplicate imported name. This is corrected in the current branch by `mapping_prepare_single_fns` in `modules.sal` (`ef3bfb6235b0cd1e6d9d9958c8cea673c6228c05`) and routing `emit.sal` through that adapter (`0b913ebbed17d3811036be811fe4e0f0f1a6f23f`), with no direct `specialize.sal` import in `emit.sal`.
+
+CI #361 is the full-matrix validation of these corrections. It must confirm no duplicate import, no parse error, all TreeMap/Dict language and borrow tests, both selfhost paths and parity, and `fuse.sal` below 160000 KB. No threshold or expected diagnostic changes. Do not merge.
