@@ -1074,25 +1074,24 @@ fn bk_dict_mut_ref_root(c: &BK, e: &Expr) -> Int ! alloc
     i = bk_idx(c, &root)
     if i < 0
         return 0
-    ty = bk_local_ty(c, e)
+    root_expr = XIdent(root)
+    ty = bk_local_ty(c, &root_expr)
     if bk_mut_ref(&ty) == 1 && bk_behind_shared(c, e) == 0
         1
     else
         0
 
 fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
-    match e
-        XUnary(op, inner) =>
-            if op.eq("refmut") == 1
-                bk_dict_owned_place(c, &inner)
-            else
-                0
-        XIdent(name) =>
-            if bk_dict_mut_ref_root(c, e) == 1
-                1
-            else
-                bk_dict_owned_place(c, e)
-        _ => bk_dict_owned_place(c, e)
+    if bk_dict_mut_ref_root(c, e) == 1
+        1
+    else
+        match e
+            XUnary(op, inner) =>
+                if op.eq("refmut") == 1
+                    bk_dict_owned_place(c, &inner)
+                else
+                    0
+            _ => bk_dict_owned_place(c, e)
 
 fn bk_dict_method_slot(c: &BK, name: &String) -> Int ! alloc
     dot = find_char(name, 46, 0, name.len())
