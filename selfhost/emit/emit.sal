@@ -46,18 +46,25 @@ fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &
             if result_is_err(&protocols) == 1
                 protocols
             else
-                _m = methods_resolve_graph(order)
-                l = lambda_specialize_graph(order)
-                if result_is_err(&l) == 1
-                    l
+                maps = mapping_prepare_graph(order)
+                if result_is_err(&maps) == 1
+                    maps
                 else
-                    mono = monomorphize_graph(order)
-                    if result_is_err(&mono) == 1
-                        mono
-                    else
-                        _m2 = methods_resolve_graph(order)
-                        for_resolve_graph(order)
-                        mono
+                    resolve_lowered_graph(order)
+
+fn resolve_lowered_graph(order: &mut Graph) -> Result[Int, String] ! io, alloc
+    _m = methods_resolve_graph(order)
+    l = lambda_specialize_graph(order)
+    if result_is_err(&l) == 1
+        l
+    else
+        mono = monomorphize_graph(order)
+        if result_is_err(&mono) == 1
+            mono
+        else
+            _m2 = methods_resolve_graph(order)
+            for_resolve_graph(order)
+            mono
 
 fn emit_ir_from_prog(tp: &mut TProgram) -> String ! alloc
     _f = ce_prepare_one(tp)
@@ -236,7 +243,7 @@ fn emit_ir_from_path(source_path: String) -> Result[String, String] ! io, alloc
     order = graph_new()
     g = resolve_module_graph_qualified(&source_path, &proot, &mut order)
     if result_is_err(&g) == 1
-        result_pass_err(&g)
+        result_pass_err_string(&g)
     else
         emit_ir_from_graph(&mut order, source_path)
 
@@ -246,7 +253,7 @@ fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     tp = parse_program(&pre, &mut errs)
     msg = errs_take(&errs)
     if str_len(msg) > 0
-        result_err_str(&msg)
+        result_err_string(&msg)
     else
         emit_ir_cached(&mut tp, &pre)
 
@@ -265,7 +272,7 @@ fn emit_ir_cached(tp: &mut TProgram, pre: &String) -> Result[String, String] ! i
         drops_desugar_single(tp)
         checked = check_program(tp)
         if result_is_err(&checked) == 1
-            result_pass_err(&checked)
+            result_pass_err_string(&checked)
         else
             ir0 = emit_ir_from_prog(tp)
             kept = emit_keep_text(tp, &ir0)
@@ -279,7 +286,7 @@ fn emit_ir_imported_file(source_path: String, src: &String) -> Result[String, St
     order = graph_new()
     g = resolve_module_graph_qualified(&source_path, &project_root(), &mut order)
     if result_is_err(&g) == 1
-        result_pass_err(&g)
+        result_pass_err_string(&g)
     else
         key = cache_key_for_graph_path(src, &source_path)
         irpath = dir.ir_path(&key)
@@ -291,7 +298,7 @@ fn emit_ir_imported_file(source_path: String, src: &String) -> Result[String, St
         else
             ir1 = emit_ir_from_graph(&mut order, source_path)
             if result_is_err(&ir1) == 1
-                result_pass_err(&ir1)
+                result_pass_err_string(&ir1)
             else
                 body = result_text(&ir1)
                 _w2 = write_file(irpath, body)
@@ -320,7 +327,7 @@ fn emit_c_checked(tp: &mut TProgram) -> Result[String, String] ! alloc
     drops_desugar_single(tp)
     checked = check_program(tp)
     if result_is_err(&checked) == 1
-        result_pass_err(&checked)
+        result_pass_err_string(&checked)
     else
         text = emit_c_from_ast(tp)
         kept = emit_keep_text(tp, &text)
@@ -332,7 +339,7 @@ fn emit_c_from_prog_result(src: &String) -> Result[String, String] ! alloc
     tp = parse_program(&pre, &mut errs)
     msg = errs_take(&errs)
     if str_len(msg) > 0
-        result_err_str(&msg)
+        result_err_string(&msg)
     else
         emit_c_checked(&mut tp)
 
@@ -359,7 +366,7 @@ fn emit_c_for_single(src: &String, source_path: &String, out_path: &String) -> R
     tp = parse_program(&pre, &mut errs)
     msg = errs_take(&errs)
     if str_len(msg) > 0
-        result_err_str(&msg)
+        result_err_string(&msg)
     else
         _w = dep_warnings_single(warning_label(source_path), pre, &tp)
         emit_c_parsed_file(&mut tp, source_path, out_path)
@@ -368,7 +375,7 @@ fn emit_c_parsed_file(tp: &mut TProgram, source_path: &String, out_path: &String
     drops_desugar_single(tp)
     checked = check_program(tp)
     if result_is_err(&checked) == 1
-        result_pass_err(&checked)
+        result_pass_err_string(&checked)
     elsif str_len(source_path) == 0
         text = emit_c_from_ast(tp)
         kept = emit_keep_text(tp, &text)
@@ -385,7 +392,7 @@ fn emit_c_parsed_file(tp: &mut TProgram, source_path: &String, out_path: &String
             if clang(cpath, out_path) == 0
                 result_ok_str("")
             else
-                result_err_str(&"clang failed")
+                result_err_string(&"clang failed")
     else
         emit_c_from_path(source_path, out_path)
 
@@ -394,7 +401,7 @@ fn emit_c_parsed_file(tp: &mut TProgram, source_path: &String, out_path: &String
 fn emit_c_single_rust(tp: &mut TProgram, syms: &List[String], out_path: &String) -> Result[String, String] ! io, alloc
     rl = rust_link_checked(syms)
     if rl.err.len() > 0
-        result_err_str(&rl.err)
+        result_err_string(&rl.err)
     else
         ccode = emit_c_from_ast(tp)
         kept = emit_keep_text(tp, &ccode)
@@ -402,9 +409,9 @@ fn emit_c_single_rust(tp: &mut TProgram, syms: &List[String], out_path: &String)
         opath = tmp_path("out.o")
         _w = write_file(cpath, kept)
         if call_clang_obj(&cpath, &opath) != 0
-            result_err_str(&"clang_obj failed")
+            result_err_string(&"clang_obj failed")
         elsif call_link_objs(&(opath + rl.args), out_path) != 0
-            result_err_str(&"link failed")
+            result_err_string(&"link failed")
         else
             result_ok_str("")
 
@@ -433,13 +440,13 @@ fn emit_c_from_path(source_path: &String, out_path: &String) -> Result[String, S
     graph = graph_new()
     g = resolve_module_graph_qualified(source_path, &proot, &mut graph)
     if result_is_err(&g) == 1
-        result_pass_err(&g)
+        result_pass_err_string(&g)
     else
         _w = dep_warnings_graph(&graph)
         drops_desugar_graph(&mut graph)
         chk = check_all_modules(&graph, &proot)
         if result_is_err(&chk) == 1
-            result_pass_err(&chk)
+            result_pass_err_string(&chk)
         else
             root_key = graph_root_key(&graph)
             emit_c_compile_graph(&mut graph, &root_key, out_path, &proot)
@@ -1077,6 +1084,23 @@ fn emit_c_symbol(arg: &Expr, tc: &mut Tc) -> String ! alloc
         _ => "0"
 
 
+fn emit_c_list_option_get(call_name: &String, args_e: &List[Expr], arg_parts: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
+    if args_e.len() != 2 || arg_parts.len() != 2
+        "0"
+    else
+        runtime = "sal_list_option_get_ref"
+        if str_eq(call_name, "list_option_get_mut") == 1
+            list_ty = ty_deref(&texpr_type(&tc.env, &args_e.get(0)))
+            option_ty = tt_list_elem(&list_ty)
+            value_ty = ty_type_arg(&option_ty, 0)
+            base = ty_base(&value_ty)
+            cell = tt_is_cell(&tc.env.structs, &value_ty)
+            is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+            if cell == 1 || is_enum == 1
+                runtime = "sal_list_option_get_mut"
+        stmts.push("  extern int64_t " + runtime + "();\n")
+        "((int64_t)" + runtime + "(" + arg_parts.get(0) + ", " + arg_parts.get(1) + "))"
+
 fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     arg_parts = List.new[String]()
     emit_c_args(args_e, 0, list_len(args_e), user, stmts, tc, &mut arg_parts)
@@ -1100,11 +1124,13 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &Li
     elsif variant_code(tc, fname) != 0
         emit_c_variant_make(variant_tag(variant_code(tc, fname)) + emit_c_owned_mask(tc, args_e, 0, list_len(args_e), 0, 1) * 256, &arg_parts)
     elsif str_eq(fname, "dict_new") == 1
-        emit_c_dict_new(targs)
+        emit_c_dict_new(targs, stmts, tc)
     elsif str_eq(fname, "list_new") == 1
         emit_c_list_new(targs, 0, tc)
     elsif str_eq(fname, "list_new_owned") == 1
         emit_c_list_new(targs, 1, tc)
+    elsif str_eq(fname, "list_option_get_ref") + str_eq(fname, "list_option_get_mut") > 0
+        emit_c_list_option_get(fname, args_e, &arg_parts, stmts, tc)
     elsif fname.eq("chan_new") == 1
         emit_c_runtime1(&"sal_chan_new", &emit_c_list_new(targs, 1, tc), stmts)
     elsif fname.eq("mutex_new") == 1
@@ -1167,14 +1193,25 @@ fn emit_c_runtime1(rname: &String, a: &String, stmts: &mut List[String]) -> Stri
 fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
     match e
         XCall(f, args, _, _) =>
-            if f.eq("mutex_enter") == 0 || args.len() != 1
-                0
-            else
+            if f.eq("mutex_enter") == 1 && args.len() == 1
                 t = tt_arg(&ts_trim(&ty_deref(&texpr_type(&tc.env, &args.get(0)))), 0)
                 if t.len() == 0 || tt_is_cell(&tc.env.structs, &t) == 1
                     1
                 else
                     0
+            elsif f.eq("list_option_get_mut") + f.eq("list_get") + f.eq("dict_at_mut") + f.eq("$dict_nested_slot") > 0
+                ty = texpr_type(&tc.env, e)
+                if ty_is_mut_ref(&ty) == 0
+                    0
+                else
+                    value_ty = ty_deref(&ty)
+                    base = ty_base(&value_ty)
+                    if tt_is_cell(&tc.env.structs, &value_ty) == 1 || enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+                        1
+                    else
+                        0
+            else
+                0
         _ => 0
 
 # `list_new[T]()` / `list_new_owned[T]()`: the element descriptor is a C string literal
@@ -1187,14 +1224,39 @@ fn emit_c_list_desc(targs: &String, owned: Int, tc: &Tc) -> String ! alloc
     desc_type_text(&tc.env.structs, &tc.enums, targs, owned)
 
 # `dict_new[K, V]()` passes both runtime kinds (Int 0, Float 1, Bool 2, String 3).
-fn emit_c_dict_new(targs: &String) -> String ! alloc
+fn emit_c_dict_new(targs: &String, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     comma = find_char(targs, 44, 0, str_len(targs))
     k1 = 0
     k2 = 0
     if comma >= 0
         k1 = scalar_kind_text(targs, 0, comma)
         k2 = scalar_kind_text(targs, comma + 1, str_len(targs))
-    "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
+    expr = "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
+    pair = tg_args(&("Dict[" + targs + "]"))
+    if pair.len() != 2
+        return expr
+    base = ty_base(&pair.get(1))
+    glue = if base.eq("List") == 1
+        "sal_list"
+    elsif base.eq("Dict") == 1
+        "sal_dict"
+    elsif base.eq("Bytes") == 1
+        "sal_bytes"
+    else
+        ""
+    if glue.len() == 0
+        return expr
+    # Match the IR constructor: nested owned containers need both drop
+    # and clone glue before their first insertion, not just a scalar kind.
+    tname = tmp_fresh(tc)
+    stmts.push("  int64_t " + tname + " = " + expr + ";\n")
+    stmts.push("  extern void sal_dict_set_drop(void *, int64_t (*)(int64_t));\n")
+    stmts.push("  extern void sal_dict_set_clone(void *, int64_t (*)(int64_t));\n")
+    stmts.push("  extern int64_t " + glue + "_drop_glue(int64_t);\n")
+    stmts.push("  extern int64_t " + glue + "_clone_glue(int64_t);\n")
+    stmts.push("  sal_dict_set_drop((void *)(uintptr_t)" + tname + ", " + glue + "_drop_glue);\n")
+    stmts.push("  sal_dict_set_clone((void *)(uintptr_t)" + tname + ", " + glue + "_clone_glue);\n")
+    tname
 
 # Inline a lambda call: the parameter is a fresh C local in its own block.
 fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
@@ -1525,8 +1587,21 @@ fn emit_c_variant_binds(args: &List[TPat], i: Int, sname: &String, stmts: &mut L
     else
         sub = list_get(args, i)
         if sub.kind == 1 && ident_pat_is_variant(&sub, tc) == 0
-            _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             h1275_0 = variant_field_type(tc, vname, i, sty)
+            if ty_is_mut_ref(&h1275_0) == 1
+                value_ty = ty_deref(&h1275_0)
+                base = ty_base(&value_ty)
+                cell = tt_is_cell(&tc.env.structs, &value_ty)
+                is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+                if cell == 1 || is_enum == 1
+                    cell_name = sub.name + "__cell"
+                    _b = stmts.push("    int64_t " + cell_name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
+                    _g = stmts.push("    int64_t " + sub.name + " = sal_cell_get(" + cell_name + ");\n")
+                    tc.pool.cells.push(sub.name.dup())
+                else
+                    _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
+            else
+                _b = stmts.push("    int64_t " + sub.name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
             _t = tenv_bind(&mut tc.env, &sub.name, &h1275_0)
             emit_c_variant_binds(args, i + 1, sname, stmts, tc, vname, sty)
         elsif sub.kind == 3
@@ -1909,6 +1984,8 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: &List[String], externs: 
     denv = pool.drop_env
     body = emit_c_owned(tp, callables, denv, &fm, env, &enums, seen, allow_main, linkable, &mut pool, &mut sc, 0, list_len(&tp.fns), "")
     body = emit_c_glue(tp, &env.structs, &enums, callables, &mut pool, 0, body)
+    drop_env_free(denv)
+    pool.set_drop_env(0)
     # The list owns its elements (clones from `enums_push`): they go with it.
     _fe = list_free(enums)
     lits = pool.globals.clone()
@@ -1971,20 +2048,20 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
         sopath = tmp_path("msyms.o")
         _ws = write_file(spath, "#include <stdint.h>\n" + sym_table(syms, 1))
         if call_clang_obj(&spath, &sopath) != 0
-            result_err_str(&"clang_obj failed")
+            result_err_string(&"clang_obj failed")
         else
             lrc = call_link_objs(&(obj_list_prefix(obj_list) + sopath + extra), out_path)
             if lrc == 0
                 result_ok_str("")
             else
-                result_err_str(&"link failed")
+                result_err_string(&"link failed")
     else
         is_root = str_eq(mod_key_at(graph, i), root_key)
         allow_main = is_root
         callables = List.new[String]()
         cstep = callable_fn_names(graph, i, proot, &mut callables)
         if result_is_err(&cstep) == 1
-            result_pass_err(&cstep)
+            result_pass_err_string(&cstep)
         else
             externs = extern_fn_arity(graph, i, &callables)
             ccode = emit_c_from_ast_module(&mut list_get(&mut graph.progs, i), &callables, &externs, allow_main, 1, genums, env, seen, syms)
@@ -1992,7 +2069,7 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
             opath = tmp_path("m" + int_to_str(i) + ".o")
             _w = write_file(cpath, ccode)
             if call_clang_obj(&cpath, &opath) != 0
-                result_err_str(&"clang_obj failed")
+                result_err_string(&"clang_obj failed")
             else
                 prefix = obj_list_prefix(obj_list)
                 objs2 = prefix + opath
@@ -2029,7 +2106,7 @@ fn emit_c_compile_graph(order: &mut Graph, root_key: &String, out_path: &String,
         RustLink("", "\n", 1, "")
     if rl.err.len() > 0
         _f = list_free(genums)
-        result_err_str(&rl.err)
+        result_err_string(&rl.err)
     else
         syms = List.new[String]()
         r = emit_c_compile_graph_go(order, 0, list_len(&order.mods), root_key, proot, out_path, &"", &genums, &mut env, &seen, &rl.args, &mut syms)

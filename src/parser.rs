@@ -22,22 +22,11 @@ pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
 }
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
-    let program = parse_with_generic_bounds(source)?;
-    for item in &program.items {
-        let bounds = match item {
-            Item::Fn(f) => &f.generic_bounds,
-            Item::Struct(s) => &s.generic_bounds,
-            _ => continue,
-        };
-        if let Some(bound) = bounds.first() {
-            return Err(Diagnostic::new(ErrorCode::EParse,
-                "generic protocol constraints are not yet enabled", bound.span));
-        }
-    }
-    Ok(program)
+    parse_with_generic_bounds(source)
 }
 
-/// Syntax-only entry point for tooling; ordinary compilation still rejects bounds.
+/// Shared parser entry point used by compilation and tooling; semantic
+/// validation of protocol bounds runs after module qualification.
 pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
@@ -1720,6 +1709,12 @@ impl Parser {
     fn parse_band(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_shift()?;
         loop {
+            // An indented expression consumes its closing Dedent and newline.
+            // A leading & on the next statement is a borrow, not a binary AND.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             if !self.at(TokenKind::Amp) {
                 break;
@@ -1762,6 +1757,12 @@ impl Parser {
     fn parse_add(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_mul()?;
         loop {
+            // A dedented expression has consumed the preceding newline.
+            // A leading - is unary negation on the next statement.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
@@ -1784,6 +1785,12 @@ impl Parser {
     fn parse_mul(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_unary()?;
         loop {
+            // A dedented expression has consumed the preceding newline.
+            // A leading * is a dereference on the next statement.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -2900,8 +2907,8 @@ mod generic_bound_parser_tests {
 
     #[test]
     fn bounds_fail_closed_until_semantic_enforcement() {
-        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_err());
-        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_err());
+        assert!(parse("fn f[T: Ord](x: T) -> Int\n    42\n").is_ok());
+        assert!(parse("struct Store[K: Ord, V]\n    key: K\n    value: V\n").is_ok());
         assert!(parse("fn f[T](x: T) -> Int\n    42\n").is_ok());
     }
 }
@@ -2921,7 +2928,7 @@ mod generic_bound_declaration_tests {
         assert!(formatted.contains("Store[K: Ord, V]"));
         assert!(formatted.contains("f[T: Ord + Clone]"));
         assert!(parse_with_generic_bounds(&formatted).is_ok());
-        assert!(parse(&formatted).is_err());
+        assert!(parse(&formatted).is_ok());
     }
 }
 
@@ -2936,5 +2943,23 @@ mod qualified_protocol_claim_tests {
         assert_eq!(s.protocols[0].args.len(), 2);
         let Item::Fn(f) = &p.items[1] else { panic!("fn") };
         assert_eq!(f.generic_bounds[0].protocols[0].name, "maps.Ord");
+    }
+}
+
+#[cfg(test)]
+mod borrow_after_block_tests {
+    use super::*;
+    #[test]
+    fn borrow_after_if_is_a_separate_tail_expression() {
+        let p = parse("fn read(x: &Int, missing: Bool) -> &Int\n    if missing\n        return x\n    &*x\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("fn") };
+        assert!(matches!(f.body.stmts.as_slice(), [Stmt::Expr(Expr::If { .. })]));
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Unary { op: UnOp::Ref, .. })));
+    }
+    #[test]
+    fn ordinary_bitwise_and_is_unchanged() {
+        let p = parse("fn mask(x: Int) -> Int\n    x & 7\n").unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("fn") };
+        assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::Band, .. })));
     }
 }

@@ -1,0 +1,15 @@
+# error: E_TYPE
+protocol Mutate
+    method mutate(&mut self) -> Int
+
+struct Number impl Mutate
+    n: Int
+
+method Number.mutate(&self) -> Int
+    self.n
+
+fn bad[T: Mutate](x: T) -> Int
+    x.mutate()
+
+fn main() -> Int
+    bad(Number(42))

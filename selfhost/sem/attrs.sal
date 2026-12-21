@@ -84,7 +84,7 @@ fn at_layout_fields(fields: &List[TField], i: Int, n: Int) -> Result[Int, String
             "Int" => at_layout_fields(fields, i + 1, n)
             "Float" => at_layout_fields(fields, i + 1, n)
             "Bool" => at_layout_fields(fields, i + 1, n)
-            _ => result_err_str(&"@layout(c) struct fields must be Int, Float or Bool")
+            _ => result_err_int(&"@layout(c) struct fields must be Int, Float or Bool")
 
 fn at_layout_struct(s: &TStruct) -> Result[Int, String] ! alloc
     match s.layout_c
@@ -107,7 +107,7 @@ fn at_no_heap_params(structs: &List[TStruct], params: &List[TParam], i: Int, n: 
     else
         pm = params.get(i)
         if at_ty_heap(structs, &pm.ty) == 1
-            result_err_str(&("@no_heap function cannot take heap parameter `" + pm.name + "`"))
+            result_err_int(&("@no_heap function cannot take heap parameter `" + pm.name + "`"))
         else
             at_no_heap_params(structs, params, i + 1, n)
 
@@ -153,9 +153,9 @@ fn at_stmt_lets(structs: &List[TStruct], stmts: &List[TStmt], i: Int, n: Int, mo
         st = stmts.get(i)
         if at_stmt_bad(structs, &st, mode) == 1
             if mode == 0
-                result_err_str(&"@no_heap function cannot bind a heap type")
+                result_err_int(&"@no_heap function cannot bind a heap type")
             else
-                result_err_str(&("@stack `" + st.name + "` cannot hold a heap value"))
+                result_err_int(&("@stack `" + st.name + "` cannot hold a heap value"))
         else
             r = at_expr_lets(structs, &st.expr, mode)
             if result_is_err(&r) == 1
@@ -171,13 +171,13 @@ fn at_no_heap_body(structs: &List[TStruct], f: &TFn, env: &mut TEnv) -> Result[I
     allocates = fx_used(&used, 1)
     _f = list_free(used.flags)
     if allocates == 1
-        result_err_str(&"@no_heap function body cannot allocate")
+        result_err_int(&"@no_heap function body cannot allocate")
     else
         at_block_lets(structs, &f.body, 0)
 
 fn at_no_heap_fn(structs: &List[TStruct], f: &TFn, env: &mut TEnv) -> Result[Int, String] ! alloc
     if at_ty_heap(structs, &f.ret) == 1
-        result_err_str(&"@no_heap function cannot return a heap type")
+        result_err_int(&"@no_heap function cannot return a heap type")
     else
         r = at_no_heap_params(structs, &f.params, 0, list_len(&f.params))
         if result_is_err(&r) == 1
@@ -243,7 +243,7 @@ fn at_frozen_stmts(stmts: &List[TStmt], i: Int, n: Int, names: &mut List[String]
                 else
                     at_frozen_stmts(stmts, i + 1, n, names)
             elsif at_name_in(names, &st.name, 0, list_len(names)) == 1
-                result_err_str(&("`" + st.name + "` is @frozen and cannot be mutated"))
+                result_err_int(&("`" + st.name + "` is @frozen and cannot be mutated"))
             else
                 at_frozen_stmts(stmts, i + 1, n, names)
         else
@@ -289,9 +289,9 @@ fn at_keep_params(f: &TFn, i: Int, n: Int) -> Result[Int, String] ! alloc
         pm = list_get(&f.params, i)
         if pm.mode == 3
             if f.arena == 0
-                result_err_str(&"keep parameter requires @arena")
+                result_err_int(&"keep parameter requires @arena")
             elsif at_is_list_or_dict(&pm.ty) == 0
-                result_err_str(&("keep parameter `" + pm.name + "` must be a List or Dict"))
+                result_err_int(&("keep parameter `" + pm.name + "` must be a List or Dict"))
             else
                 at_keep_params(f, i + 1, n)
         else
@@ -300,12 +300,12 @@ fn at_keep_params(f: &TFn, i: Int, n: Int) -> Result[Int, String] ! alloc
 fn at_arena_head(structs: &List[TStruct], f: &TFn) -> Result[Int, String] ! alloc
     if f.arena == 1
         if f.no_heap == 1
-            result_err_str(&"@arena function cannot be @no_heap")
+            result_err_int(&"@arena function cannot be @no_heap")
         elsif at_ty_heap(structs, &f.ret) == 1
-            result_err_str(&"@arena function cannot return a heap type")
+            result_err_int(&"@arena function cannot return a heap type")
         elsif at_spawns_block(&f.body) == 1
             # What a thread gets has to outlive the pages of the region (SPEC «Hilos»).
-            result_err_str(&"E_TYPE: @arena function cannot start a thread")
+            result_err_int(&"E_TYPE: @arena function cannot start a thread")
         else
             at_arena_drop_params(structs, f, 0)
     else
@@ -320,7 +320,7 @@ fn at_arena_drop_params(structs: &List[TStruct], f: &TFn, i: Int) -> Result[Int,
         ty = &f.params.get(i).ty
         inner = ty_deref(&ty)
         if ty_is_mut_ref(&ty) == 1 && at_is_list_or_dict(&inner) == 1 && at_args_drop(structs, &inner) == 1
-            result_err_str(&"E_TYPE: @arena function cannot store values with `Drop` in a parameter")
+            result_err_int(&"E_TYPE: @arena function cannot store values with `Drop` in a parameter")
         else
             at_arena_drop_params(structs, f, i + 1)
 

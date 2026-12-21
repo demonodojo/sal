@@ -5,10 +5,29 @@ import "../ast/ttypes.sal"
 import "../ast/tygeneric.sal"
 import "provided_copy.sal"
 
+fn proto_name_eq(a: &String, b: &String) -> Int ! alloc
+    prefix = "std__collections__mapping__"
+    if a.eq(b) == 1
+        1
+    elsif a.eq("Mapping") == 1 && b.eq(&(prefix + "Mapping")) == 1
+        1
+    elsif a.eq("MutableMapping") == 1 && b.eq(&(prefix + "MutableMapping")) == 1
+        1
+    elsif a.eq("MappingBuilder") == 1 && b.eq(&(prefix + "MappingBuilder")) == 1
+        1
+    elsif b.eq("Mapping") == 1 && a.eq(&(prefix + "Mapping")) == 1
+        1
+    elsif b.eq("MutableMapping") == 1 && a.eq(&(prefix + "MutableMapping")) == 1
+        1
+    elsif b.eq("MappingBuilder") == 1 && a.eq(&(prefix + "MappingBuilder")) == 1
+        1
+    else
+        0
+
 fn proto_find(ps: &List[TProtocol], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0 - 1
-    elsif ps.get(i).name.eq(name) == 1
+    elsif proto_name_eq(&ps.get(i).name, name) == 1
         i
     else
         proto_find(ps, name, i + 1, n)
@@ -82,8 +101,27 @@ fn type_claims_ctx(structs: &List[TStruct], enums: &List[TEnum], type_name: &Str
         else
             enum_claims(&enums.get(ei), protocol)
 
+fn is_builtin_mapping_protocol_name(name: &String) -> Int
+    name.eq("std__collections__mapping__Mapping") + name.eq("std__collections__mapping__MutableMapping") > 0
+
 fn type_claims_protocol(tp: &TProgram, type_name: &String, protocol: &String) -> Int ! alloc
-    type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol)
+    pname = ty_base(protocol)
+    if type_name.eq("Dict") == 1 && is_builtin_mapping_protocol_name(&pname) == 1
+        1
+    elsif type_claims_ctx(&tp.structs, &tp.enums, type_name, protocol) == 1
+        1
+    else
+        impl_type_claims(&tp.impls, type_name, protocol, 0)
+
+fn impl_type_claims(impls: &List[TImpl], type_name: &String, protocol: &String, i: Int) -> Int ! alloc
+    if i >= impls.len()
+        0
+    else
+        imp = impls.get(i)
+        if imp.target.eq(type_name) == 1 && struct_claims_go(&imp.protocols, protocol, 0, imp.protocols.len()) == 1
+            1
+        else
+            impl_type_claims(impls, type_name, protocol, i + 1)
 
 fn fn_sig_index(fns: &List[TFn], mangled: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -93,8 +131,22 @@ fn fn_sig_index(fns: &List[TFn], mangled: &String, i: Int, n: Int) -> Int ! allo
     else
         fn_sig_index(fns, mangled, i + 1, n)
 
+# The parser and generic substitution insert spaces at different token
+# boundaries. Compare tokens, not formatting; keep word boundaries,
+# reference modifiers, lifetimes and qualified names significant.
+fn proto_type_tokens(t: &String, i: Int, acc: String) -> String ! alloc
+    if i >= t.len()
+        acc
+    elsif t.char(i) == 32 || t.char(i) == 9 || t.char(i) == 10
+        proto_type_tokens(t, i + 1, acc)
+    elsif tg_ident_char(t.char(i)) == 1
+        end = tg_ident_end(t, i, t.len())
+        proto_type_tokens(t, end, acc + "|" + t.slice(i, end) + "|")
+    else
+        proto_type_tokens(t, i + 1, acc + t.slice(i, i + 1))
+
 fn types_equal_text(a: &String, b: &String) -> Int ! alloc
-    trim_spaces(a.dup()).eq(trim_spaces(b.dup()))
+    proto_type_tokens(a, 0, "").eq(&proto_type_tokens(b, 0, ""))
 
 fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod, errs: &mut List[String]) -> Int ! alloc
     mangled = type_name + "__" + pm.name
@@ -104,7 +156,8 @@ fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod,
         0
     else
         f = (&tp.fns).get(fi)
-        want_self = provided_self_type(type_name, pm.self_ref)
+        self_type = protocol_struct_type(tp, type_name)
+        want_self = provided_self_type(&self_type, pm.self_ref)
         is_static = if f.mkind >= 2
             1
         else
@@ -214,9 +267,6 @@ fn fx_equal_go(a: &List[Int], b: &List[Int], i: Int, n: Int) -> Int ! alloc
 fn check_type_protocols(tp: &TProgram, st: &TStruct, errs: &mut List[String]) -> Int ! alloc
     if (&st.protocols).len() == 0
         0
-    elsif (&st.tparams).len() > 0
-        _e = errs.push("E_PARSE: generic type cannot declare protocol impl")
-        0
     else
         check_claims(tp, &st.name, &st.protocols, 0, (&st.protocols).len(), errs)
 
@@ -258,7 +308,8 @@ fn check_proto_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &
         0
     else
         pm = (&p.methods).get(i)
-        inst = proto_subst_method(&pm, &with_self(&p.tparams, &"Self"), &with_self(args, type_name))
+        self_type = protocol_struct_type(tp, type_name)
+        inst = proto_subst_method(&pm, &with_self(&p.tparams, &"Self"), &with_self(args, &self_type))
         method_matches_proto(tp, type_name, &inst, errs)
         check_proto_methods(tp, type_name, p, args, i + 1, n, errs)
 
@@ -281,12 +332,153 @@ fn proto_subst_params(src: &List[TParam], tparams: &List[String], args: &List[St
         out.push(TParam(p.name.dup(), tg_subst(&p.ty, tparams, args), p.mode))
         proto_subst_params(src, tparams, args, i + 1, out)
 
+# Fallback for protocol names that remain unqualified in parameter types.
+# Return -2 when more than one imported protocol has the same basename.
+fn proto_find_basename(ps: &List[TProtocol], name: &String, i: Int, n: Int, found: Int) -> Int ! alloc
+    if i >= n
+        found
+    else
+        p = ps.get(i)
+        base = ty_base(&p.name)
+        if base.eq(name) == 1
+            if found >= 0
+                0 - 2
+            else
+                proto_find_basename(ps, name, i + 1, n, i)
+        else
+            proto_find_basename(ps, name, i + 1, n, found)
+
+fn lower_implicit_protocol_parameters(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
+    n = tp.fns.len()
+    lower_implicit_protocol_fns(&mut tp.fns, 0, n, &tp.protocols, errs)
+
+fn lower_implicit_protocol_fns(fns: &mut List[TFn], i: Int, n: Int, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        # A mutable list lookup already lends the element in place; do not try
+        # to insert that `&mut TFn` back into a list that owns `TFn` values.
+        f = list_get(fns, i)
+        _l = lower_implicit_protocol_fn(f, protocols, errs)
+        lower_implicit_protocol_fns(fns, i + 1, n, protocols, errs)
+
+fn lower_implicit_protocol_fn(f: &mut TFn, protocols: &List[TProtocol], errs: &mut List[String]) -> Int ! alloc
+    lower_implicit_protocol_params(f, protocols, 0, 0, errs)
+
+fn lower_implicit_protocol_params(f: &mut TFn, protocols: &List[TProtocol], i: Int, fresh: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= f.params.len()
+        0
+    else
+        param = list_get(&mut f.params, i)
+        ty = trim_spaces(param.ty.dup())
+        inner = ty_deref(&ty)
+        pname = ty_base(&inner)
+        tps = tg_type_params(&f.tparams)
+        pi = if pname.eq("any") == 1 || tg_index(&tps, &pname, 0, tps.len()) >= 0
+            0 - 1
+        else
+            proto_find(protocols, &pname, 0, protocols.len())
+        if pi < 0 && pname.eq("any") == 0 && tg_index(&tps, &pname, 0, tps.len()) < 0
+            pi = proto_find_basename(protocols, &pname, 0, protocols.len(), 0 - 1)
+        if pi == 0 - 2
+            errs.push("E_TYPE: ambiguous protocol parameter type " + pname)
+        if pi >= 0
+            proto = protocols.get(pi)
+            args = tg_args(&inner)
+            if args.len() != proto.tparams.len()
+                errs.push("E_TYPE: protocol parameter " + pname + " expects " + proto.tparams.len().to_str() + " type argument(s), found " + args.len().to_str())
+            elsif f.extern_sym.len() > 0
+                errs.push("E_TYPE: extern functions cannot use static protocol parameters")
+            else
+                name = "$protocol_arg_" + fresh.to_str()
+                prefix = if tg_is_ref(&ty) == 1
+                    ty.slice(0, ty.len() - inner.len())
+                else
+                    ""
+                param.ty = prefix + name
+                f.tparams.push(name.dup())
+                claims = List.new[String]()
+                claims.push(inner)
+                f.generic_bounds.push(TGenericBound(name, claims))
+                return lower_implicit_protocol_params(f, protocols, i + 1, fresh + 1, errs)
+        lower_implicit_protocol_params(f, protocols, i + 1, fresh, errs)
+
 fn check_program_protocols(tp: &TProgram, errs: &mut List[String]) -> Int ! alloc
     if proto_find(&tp.protocols, &"Drop", 0, (&tp.protocols).len()) >= 0
-        _e = errs.push("E_TYPE: `Drop` is the compiler's protocol: it cannot be declared")
+        _e = errs.push("E_TYPE: Drop is the compiler protocol and cannot be declared")
+    _f = check_function_bounds(tp, 0, tp.fns.len(), errs)
+    _s = check_struct_bounds(tp, 0, tp.structs.len(), errs)
     check_structs(tp, 0, (&tp.structs).len(), errs)
     check_enums(tp, 0, (&tp.enums).len(), errs)
     check_builtin_impls(tp, 0, errs)
+
+fn check_function_bounds(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        f = tp.fns.get(i)
+        _b = check_generic_bounds(tp, &f.tparams, &f.generic_bounds, &f.name, errs)
+        check_function_bounds(tp, i + 1, n, errs)
+
+fn check_struct_bounds(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= n
+        0
+    else
+        s = tp.structs.get(i)
+        _b = check_generic_bounds(tp, &s.tparams, &s.generic_bounds, &s.name, errs)
+        check_struct_bounds(tp, i + 1, n, errs)
+
+fn check_generic_bounds(tp: &TProgram, params: &List[String], bounds: &List[TGenericBound], owner: &String, errs: &mut List[String]) -> Int ! alloc
+    tps = tg_type_params(params)
+    i = 0
+    while i < bounds.len()
+        b = bounds.get(i)
+        if tg_index(&tps, &b.parameter, 0, tps.len()) < 0
+            errs.push("E_TYPE: bound refers to an undeclared type parameter " + b.parameter + " on " + owner)
+        _c = check_generic_bound_protocols(tp, &b, owner, 0, errs)
+        i = i + 1
+    0
+
+fn check_generic_bound_protocols(tp: &TProgram, b: &TGenericBound, owner: &String, i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= b.protocols.len()
+        0
+    else
+        claim = b.protocols.get(i)
+        name = ty_base(&claim)
+        pi = proto_find(&tp.protocols, &name, 0, tp.protocols.len())
+        if pi < 0
+            errs.push("E_TYPE: unknown protocol " + name + " in bound on " + owner)
+        else
+            p = tp.protocols.get(pi)
+            args = tg_args(&claim)
+            if args.len() != p.tparams.len()
+                errs.push("E_TYPE: protocol " + name + " expects " + p.tparams.len().to_str() + " type argument(s), found " + args.len().to_str())
+        check_generic_bound_protocols(tp, b, owner, i + 1, errs)
+
+# Non-generic primitive targets use ordinary explicit protocol methods.
+fn primitive_protocol_target(name: &String) -> Int
+    name.eq("Int") + name.eq("String") + name.eq("Bool") + name.eq("Float") + name.eq("Symbol") + name.eq("Bytes")
+
+fn primitive_protocol_requirements(p: &TProtocol, i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= p.methods.len()
+        0
+    else
+        m = p.methods.get(i)
+        if m.is_static == 1 || m.has_body == 1
+            errs.push("E_TYPE: primitive impl requires explicit non-builtin instance methods")
+        primitive_protocol_requirements(p, i + 1, errs)
+
+fn check_primitive_claims(tp: &TProgram, claims: &List[String], i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        name = ty_base(&claims.get(i))
+        pi = proto_find(&tp.protocols, &name, 0, tp.protocols.len())
+        if pi < 0
+            errs.push("E_TYPE: primitive impl must be in the protocol module")
+        else
+            _c = primitive_protocol_requirements(&tp.protocols.get(pi), 0, errs)
+        check_primitive_claims(tp, claims, i + 1, errs)
 
 fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! alloc
     if i >= tp.impls.len()
@@ -297,6 +489,9 @@ fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! 
         target = ty_base(&imp.target)
         if builtin_impl_target(&target) == 1 && tps.len() == 1
             _c = check_builtin_claims(tp, &imp, &tps.get(0), 0, errs)
+        elsif tps.len() == 0 && primitive_protocol_target(&target) == 1
+            _v = check_primitive_claims(tp, &imp.protocols, 0, errs)
+            _c = check_claims(tp, &target, &imp.protocols, 0, imp.protocols.len(), errs)
         elsif tps.len() == 0
             _c = check_claims(tp, &target, &imp.protocols, 0, imp.protocols.len(), errs)
         else
@@ -304,17 +499,17 @@ fn check_builtin_impls(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! 
         check_builtin_impls(tp, i + 1, errs)
 
 # A builtin implementation belongs to the module defining its protocol.
-fn check_builtin_impl_origins(tp: &TProgram, i: Int, errs: &mut List[String]) -> Int ! alloc
-    if i >= tp.impls.len()
+fn check_builtin_impl_origins(impls: &List[TImpl], protocols: &List[TProtocol], structs: &List[TStruct], enums: &List[TEnum], i: Int, errs: &mut List[String]) -> Int ! alloc
+    if i >= impls.len()
         0
     else
-        imp = tp.impls.get(i)
+        imp = impls.get(i)
         target = ty_base(&imp.target)
-        if builtin_impl_target(&target) == 1
-            _a = check_builtin_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
-        elsif tt_struct_find(&tp.structs, &target) < 0 && enum_find(&tp.enums, &target, 0, tp.enums.len()) < 0
-            _a = check_nominal_origin_claims(&tp.protocols, &imp.protocols, 0, errs)
-        check_builtin_impl_origins(tp, i + 1, errs)
+        if builtin_impl_target(&target) == 1 || primitive_protocol_target(&target) == 1
+            _a = check_builtin_origin_claims(protocols, &imp.protocols, 0, errs)
+        elsif tt_struct_find(structs, &target) < 0 && enum_find(enums, &target, 0, enums.len()) < 0
+            _a = check_nominal_origin_claims(protocols, &imp.protocols, 0, errs)
+        check_builtin_impl_origins(impls, protocols, structs, enums, i + 1, errs)
 
 fn check_nominal_origin_claims(protocols: &List[TProtocol], claims: &List[String], i: Int, errs: &mut List[String]) -> Int ! alloc
     if i >= claims.len()
@@ -480,7 +675,7 @@ fn provided_builtin_methods(tp: &TProgram, target: &String, tps: &List[String], 
             provided_params(&pm.params, 0, &mut params)
             types = tps.clone()
             provided_type_params(&pm.tparams, 0, &mut types)
-            f = TFn(name, params, ProvidedCopy("", "", "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, "", 0, "", "", "")
+            f = TFn(name, params, ProvidedCopy("", "", "", List.new[String]()).block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), types, List.new[TGenericBound](), "", 0, "", "", "")
             out.push(f)
         provided_builtin_methods(tp, target, tps, p, args, i + 1, out)
 
@@ -526,16 +721,59 @@ fn provided_methods(tp: &TProgram, type_name: &String, p: &TProtocol, args: &Lis
         0
     else
         original = p.methods.get(i)
-        pm = proto_subst_method(&original, &with_self(&p.tparams, &"Self"), &with_self(args, type_name))
+        self_type = protocol_struct_type(tp, type_name)
+        pm = proto_subst_method(&original, &with_self(&p.tparams, &"Self"), &with_self(args, &self_type))
         name = type_name + "__" + pm.name
         if pm.has_body == 1 && fn_sig_index(&tp.fns, &name, 0, tp.fns.len()) < 0 && fn_sig_index(out, &name, 0, out.len()) < 0
             params = List.new[TParam]()
             if pm.is_static == 0
-                params.push(TParam("self", provided_self_type(type_name, pm.self_ref), pm.self_mode))
+                params.push(TParam("self", provided_self_type(&self_type, pm.self_ref), pm.self_mode))
             provided_params(&pm.params, 0, &mut params)
-            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "").block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), pm.tparams.clone(), type_name.dup(), pm.is_static + 1, "", "", "")
+            f = TFn(name, params, ProvidedCopy((out.len() + 1).to_str(), type_name.dup(), "", List.new[String]()).block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), protocol_struct_tparams(tp, type_name, &pm.tparams), protocol_struct_bounds(tp, type_name), type_name.dup(), pm.is_static + 1, "", "", "")
             _c = out.push(f)
         provided_methods(tp, type_name, p, args, i + 1, out)
+
+fn protocol_struct_type(tp: &TProgram, type_name: &String) -> String ! alloc
+    si = tt_struct_find(&tp.structs, type_name)
+    if si < 0
+        type_name.dup()
+    else
+        st = tp.structs.get(si)
+        if st.tparams.len() == 0
+            type_name.dup()
+        else
+            type_name + "[" + protocol_join_type_names(&st.tparams, 0, "") + "]"
+
+fn protocol_join_type_names(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        protocol_join_type_names(xs, i + 1, xs.get(i).dup())
+    else
+        protocol_join_type_names(xs, i + 1, acc + ", " + xs.get(i))
+
+fn protocol_struct_tparams(tp: &TProgram, type_name: &String, method_params: &List[String]) -> List[String] ! alloc
+    out = List.new[String]()
+    si = tt_struct_find(&tp.structs, type_name)
+    if si >= 0
+        st = tp.structs.get(si)
+        _a = protocol_append_strings(&st.tparams, 0, &mut out)
+    protocol_append_strings(method_params, 0, &mut out)
+    out
+
+fn protocol_struct_bounds(tp: &TProgram, type_name: &String) -> List[TGenericBound] ! alloc
+    si = tt_struct_find(&tp.structs, type_name)
+    if si >= 0
+        tp.structs.get(si).generic_bounds.clone()
+    else
+        List.new[TGenericBound]()
+
+fn protocol_append_strings(xs: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        out.push(xs.get(i).dup())
+        protocol_append_strings(xs, i + 1, out)
 
 fn provided_self_type(type_name: &String, self_ref: Int) -> String ! alloc
     if self_ref == 2
@@ -588,7 +826,7 @@ fn provided_append(fns: &mut List[TFn], extra: &List[TFn], i: Int) -> Int ! allo
         0
     else
         f = extra.get(i)
-        fns.push(TFn(f.name.dup(), f.params.clone(), tc_block(&f.body), f.ret.dup(), 0, 0, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, "", "", ""))
+        fns.push(TFn(f.name.dup(), f.params.clone(), tc_block(&f.body), f.ret.dup(), 0, 0, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, "", "", ""))
         provided_append(fns, extra, i + 1)
 
 fn check_structs(tp: &TProgram, i: Int, n: Int, errs: &mut List[String]) -> Int ! alloc

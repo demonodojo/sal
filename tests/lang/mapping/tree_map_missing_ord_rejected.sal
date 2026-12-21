@@ -1,0 +1,12 @@
+# error: E_TYPE
+import "../../../std/collections/tree_map.sal"
+
+struct Key
+    value: Int
+
+method Key.compare(&self, other: &Key) -> Int
+    self.value - other.value
+
+fn main() -> Int ! alloc
+    m = TreeMap.build_empty[Key, Int]()
+    m.len()

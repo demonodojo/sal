@@ -835,6 +835,13 @@ pub fn lower_program_with_callables_env(
             if f.is_extern() {
                 continue;
             }
+            // Generic definitions are compile-time templates. The module graph retains them
+            // for downstream instantiation, but only concrete monomorphized copies are emitted.
+            // Emitting an unused generic original would lower its abstract protocol calls to
+            // sal_unknown even when every reachable concrete call has been specialized.
+            if !crate::specialize::type_params_of(f).is_empty() {
+                continue;
+            }
             functions.push(lower_fn(f, &fn_names, &strings, &param_modes));
         }
     }
@@ -1193,7 +1200,6 @@ fn field_chain_root<'a>(e: &'a Expr, fields: &mut Vec<&'a str>) -> Option<&'a st
 }
 
 thread_local! {
-    static ARENA_KEEP: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Locals that are the pointer of a `list_get` element. `p.x = v` writes that block.
     static BOX_PLACE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Parameters typed `&mut Struct`: field assigns write through the shared box.
@@ -1288,23 +1294,43 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
             if crate::scalarize::is_cell_type(inner, &strings.structs))
 }
 
+// A transparent field shares the word of its enclosing value. Follow only
+// transparent projections; a normal boxed field has a different location.
+fn transparent_cell_source<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a Expr> {
+    let Expr::Field { base, .. } = e else { return None };
+    let sn = struct_name_of_base(base, strings)?;
+    if !strings.structs.get(&sn).is_some_and(is_transparent_struct) {
+        return None;
+    }
+    if cell_param_alias(base).is_some()
+        || matches!(base.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some())
+        || is_cell_handle(base, strings)
+    {
+        Some(base)
+    } else {
+        transparent_cell_source(base, strings)
+    }
+}
+
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
         Expr::Unary { op: UnOp::RefMut, expr, .. } => {
-            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some())
+            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
+                || cell_param_alias(expr).is_some()
+                || transparent_cell_source(expr, strings).is_some()
         }
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "$dict_nested_slot")) => {
+        // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
+        Expr::Call { func, span, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. }
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
+                    || strings.fn_cell_rets.contains(name)) =>
+        {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
-                if crate::scalarize::is_cell_type(inner, &strings.structs))
-        }
-        // SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose T has no block of its own is the
-        // mutex's cell, which a `&mut T` parameter receives as is.
-        Expr::Call { func, span, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "mutex_enter") => {
-            matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
-                if crate::scalarize::is_cell_type(inner, &strings.structs))
+                if crate::scalarize::is_cell_type(inner, &strings.structs)
+                    || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name)))
         }
         Expr::Field { base, field, .. } => struct_name_of_base(base, strings)
             .and_then(|sn| strings.structs.get(&sn).and_then(|d| d.fields.iter().find(|f| &f.name == field).cloned()))
@@ -1342,11 +1368,27 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
                 if let Expr::Ident { name: fname, .. } = func.as_ref() {
                     let flags = CELL_SIGS.with(|c| c.borrow().get(fname).cloned()).unwrap_or_default();
                     for (i, a) in args.iter().enumerate() {
-                        if let Expr::Unary { op: UnOp::RefMut, expr, .. } = a {
-                            if let Expr::Ident { name, .. } = expr.as_ref() {
-                                if flags.get(i).copied().unwrap_or(false) {
-                                    *direct.entry(name.clone()).or_default() += 1;
+                        if !flags.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let inner = match a {
+                            Expr::Unary { op: UnOp::RefMut, expr, .. } => expr.as_ref(),
+                            _ => a,
+                        };
+                        if let Expr::Ident { name, .. } = inner {
+                            if strings.fn_cell_rets.contains(fname) {
+                                // A returned cell can outlive the call. Its owned
+                                // local argument must not use a temporary cell.
+                                if !params.contains(name.as_str())
+                                    && strings.expr_type(inner).is_some_and(|t|
+                                        !matches!(t, Type::Ref { .. })
+                                            && crate::scalarize::is_cell_type(t, &strings.structs))
+                                    && !kept.contains(name)
+                                {
+                                    kept.push(name.clone());
                                 }
+                            } else if matches!(a, Expr::Unary { op: UnOp::RefMut, .. }) {
+                                *direct.entry(name.clone()).or_default() += 1;
                             }
                         }
                     }
@@ -1369,7 +1411,7 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
         &mut |_| {},
     );
     for (name, n) in &total {
-        if *n > direct.get(name).copied().unwrap_or(0) {
+        if *n > direct.get(name).copied().unwrap_or(0) && !kept.contains(name) {
             kept.push(name.clone());
         }
     }
@@ -1566,112 +1608,6 @@ pub fn sink_arena_leaves_module(m: &mut IrModule) {
     }
 }
 
-fn arena_keep_names(f: &FnDef) -> HashSet<String> {
-    let mut keep = HashSet::new();
-    for p in &f.params {
-        if p.mode == ParamMode::Keep {
-            keep.insert(p.name.clone());
-        }
-    }
-    let mut pairs = Vec::new();
-    arena_alias_pairs(&f.body, &mut pairs);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (lhs, rhs) in &pairs {
-            if keep.contains(lhs) {
-                continue;
-            }
-            if keep.contains(rhs) {
-                keep.insert(lhs.clone());
-                changed = true;
-            }
-        }
-    }
-    keep
-}
-
-fn arena_alias_pairs(b: &Block, out: &mut Vec<(String, String)>) {
-    for st in &b.stmts {
-        match st {
-            Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
-            Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
-            Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
-            Stmt::Let { name, init, .. } => {
-                if let Expr::Ident { name: rhs, .. } = init {
-                    out.push((name.clone(), rhs.clone()));
-                }
-                arena_alias_pairs_expr(init, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                if let (Expr::Ident { name: lhs, .. }, Expr::Ident { name: rhs, .. }) = (target, value) {
-                    out.push((lhs.clone(), rhs.clone()));
-                }
-                arena_alias_pairs_expr(target, out);
-                arena_alias_pairs_expr(value, out);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    arena_alias_pairs_expr(v, out);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                arena_alias_pairs_expr(cond, out);
-                arena_alias_pairs(body, out);
-            }
-            Stmt::Expr(e) => arena_alias_pairs_expr(e, out),
-            Stmt::Break { .. } => {}
-        }
-    }
-    if let Some(t) = &b.tail {
-        arena_alias_pairs_expr(t, out);
-    }
-}
-
-fn arena_alias_pairs_expr(e: &Expr, out: &mut Vec<(String, String)>) {
-    match e {
-        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } | Expr::String { .. } | Expr::Ident { .. } => {}
-        Expr::Call { func, args, .. } => {
-            arena_alias_pairs_expr(func, out);
-            for a in args {
-                arena_alias_pairs_expr(a, out);
-            }
-        }
-        Expr::Lambda { body, .. } => arena_alias_pairs_expr(body, out),
-        Expr::Binary { left, right, .. } => {
-            arena_alias_pairs_expr(left, out);
-            arena_alias_pairs_expr(right, out);
-        }
-        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => arena_alias_pairs_expr(expr, out),
-        Expr::Block(b) | Expr::On { body: b, .. } => arena_alias_pairs(b, out),
-        Expr::TensorLit { rows, .. } => {
-            for row in rows {
-                for c in row {
-                    arena_alias_pairs_expr(c, out);
-                }
-            }
-        }
-        Expr::Field { base, .. } => arena_alias_pairs_expr(base, out),
-        Expr::Match { scrutinee, arms, .. } => {
-            arena_alias_pairs_expr(scrutinee, out);
-            for arm in arms {
-                arena_alias_pairs_expr(&arm.body, out);
-            }
-        }
-        Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            arena_alias_pairs_expr(cond, out);
-            arena_alias_pairs(then_block, out);
-            for elsif in elsifs {
-                arena_alias_pairs_expr(&elsif.cond, out);
-                arena_alias_pairs(&elsif.body, out);
-            }
-            if let Some(b) = else_block {
-                arena_alias_pairs(b, out);
-            }
-        }
-    }
-}
-
 fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     let ty = strings.expr_type(e)?;
     let (name, args) = match ty {
@@ -1706,19 +1642,21 @@ fn export_keep_args(
         "dict_put" => &[2],
         _ => return,
     };
-    let Some(root) = args.first().and_then(|e| match e {
-        Expr::Ident { name, .. } => Some(name.as_str()),
-        _ => None,
-    }) else {
-        return;
-    };
-    let keep = ARENA_KEEP.with(|k| k.borrow().contains(root));
-    if !keep {
+    if !ARENA_EXPORT.with(|active| *active.borrow()) {
         return;
     }
-    let Some(owner) = arg_names.first().cloned() else {
+    let Some(mut owner) = arg_names.first().cloned() else {
         return;
     };
+    // Mutable container receivers can be represented by a reference cell. The
+    // runtime export needs the container handle itself so it can find the
+    // allocator that owns the container, not the address of the reference cell.
+    // Dereference only actual cell handles. A &mut Dict parameter already
+    // names the Dict container; treating every reference as a cell reads the
+    // first word of the Dict header as though it were a SalCell.
+    if args.first().is_some_and(|arg| is_cell_handle(arg, strings)) {
+        owner = cell_get(&owner, counter, instructions);
+    }
     for &i in idxs {
         if i >= args.len() || i >= arg_names.len() {
             continue;
@@ -1726,7 +1664,10 @@ fn export_keep_args(
         let Some((tag, desc)) = export_tag(&args[i], strings) else {
             continue;
         };
-        let raw = arg_names[i].clone();
+        let mut raw = arg_names[i].clone();
+        if is_cell_handle(&args[i], strings) {
+            raw = cell_get(&raw, counter, instructions);
+        }
         let desc_ssa = if desc.is_empty() {
             "0".to_string()
         } else {
@@ -1759,6 +1700,7 @@ struct ScopeCtx {
 }
 
 thread_local! {
+    static ARENA_EXPORT: RefCell<bool> = RefCell::new(false);
     static SCOPE_CTX: RefCell<Option<ScopeCtx>> = const { RefCell::new(None) };
     /// The `if` branches being lowered, outermost first, each with the names bound before it.
     /// A `return` releases their struct locals.
@@ -1771,6 +1713,7 @@ fn lower_fn(
     base: &StringEnv,
     param_modes: &Rc<HashMap<String, Vec<ParamMode>>>,
 ) -> IrFunction {
+    ARENA_EXPORT.with(|active| *active.borrow_mut() = f.arena);
     SCOPE_CTX.with(|c| {
         *c.borrow_mut() = Some(ScopeCtx {
             f: f.clone(),
@@ -1786,12 +1729,6 @@ fn lower_fn(
     let mut host_literals: Vec<IrHostLiteral> = Vec::new();
     let mut strings = base.clone();
     strings.seed_params(&f.params);
-    ARENA_KEEP.with(|k| {
-        k.borrow_mut().clear();
-        if f.arena {
-            *k.borrow_mut() = arena_keep_names(f);
-        }
-    });
     BOX_PLACE.with(|b| *b.borrow_mut() = box_places(f));
     MUT_REF_PLACE.with(|m| {
         *m.borrow_mut() = f
@@ -1987,17 +1924,33 @@ fn lower_fn(
         for c in cells {
             instructions.push(IrInst::Call { dest: None, func: "sal_cell_free".into(), args: vec![c] });
         }
+        // Unit functions can fall through to the backend's implicit return.
+        // insert_arena_leaves only visits explicit IR Return instructions;
+        // the implicit exit must release its frame after all drops as well.
+        if f.arena && !fn_diverged {
+            instructions.push(arena_leave());
+        }
     }
-    ARENA_KEEP.with(|k| k.borrow_mut().clear());
 
-    IrFunction {
+    let unresolved: Vec<String> = instructions.iter().filter_map(|inst| {
+        if let IrInst::Call { func, .. } = inst {
+            if func == "sal_unknown" || func == "unknown" { return Some(func.clone()); }
+        }
+        None
+    }).collect();
+    if !unresolved.is_empty() {
+        eprintln!("IR lowered unresolved callee in function {}", f.name);
+    }
+    let lowered = IrFunction {
         name: f.name.clone(),
         params: f.params.iter().map(|p| p.name.clone()).collect(),
         instructions,
         regions,
         dim_params,
         host_literals,
-    }
+    };
+    ARENA_EXPORT.with(|active| *active.borrow_mut() = false);
+    lowered
 }
 
 /// Parameter indices a function returns as the value of some branch tail (`return p` in a
@@ -2156,7 +2109,7 @@ fn box_places(f: &FnDef) -> HashSet<String> {
         }
     }
     fn is_get(e: &Expr) -> bool {
-        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get"))
+        matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")))
     }
     fn block(b: &Block, out: &mut HashSet<String>) {
         for st in &b.stmts {
@@ -2203,7 +2156,7 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
         let Expr::Call { func, .. } = init else {
             return;
         };
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get") {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")) {
             out.insert(name.to_string());
         }
     }
@@ -4348,7 +4301,7 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     }
     if matches!(
         fname,
-        "list_new" | "list_push" | "list_len" | "list_get" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
+        "list_new" | "list_push" | "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
             | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
@@ -4411,6 +4364,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "map_new"
             | "map_get"
             | "map_put"
+            | "map_free"
             | "ir_text"
             | "lex_src"
             | "str_slice"
@@ -4436,6 +4390,8 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "vec_set"
             | "vec_len"
             | "vec_free"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "list_free"
             | "dict_free"
             | "enum_free"
@@ -4486,6 +4442,8 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "dict_new"
             | "dict_put"
             | "dict_get"
@@ -4832,6 +4790,22 @@ fn lower_expr_inner(
                     if let Some(cell) = cell_local(name) {
                         return cell;
                     }
+                }
+                if let Some(cell) = cell_param_alias(expr) {
+                    return cell;
+                }
+                // Transparent wrappers (including a generic wrapper instantiated
+                // over a scalar) share their underlying cell.
+                if let Some(base) = transparent_cell_source(expr, strings) {
+                    if let Some(cell) = cell_param_alias(base) {
+                        return cell;
+                    }
+                    if let Expr::Ident { name, .. } = base {
+                        if let Some(cell) = cell_local(name) {
+                            return cell;
+                        }
+                    }
+                    return lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
                 }
             }
             // `&*r` / `&mut *r` of a `Copy` struct is the same pointer, not a copy (below).
@@ -5354,6 +5328,31 @@ fn lower_expr_inner(
                 });
                 return dest;
             }
+            // Immutable Option payload borrows preserve the payload's native reference ABI.
+            if fname == "list_option_get_ref" && arg_names.len() == 2 {
+                instructions.push(IrInst::Call {
+                    dest: Some(dest.clone()),
+                    func: "sal_list_option_get_ref".into(),
+                    args: arg_names,
+                });
+                return dest;
+            }
+            // Mutable Option payloads use a slot for cell/enum values, but the object handle
+            // itself for non-transparent structs (matching the language's reference ABI).
+            if fname == "list_option_get_mut" && arg_names.len() == 2 {
+                let slot_ref = matches!(
+                    strings.types.get(&(span.start, span.end)),
+                    Some(Type::Ref { mutable: true, inner, .. })
+                        if crate::scalarize::is_cell_type(inner, &strings.structs)
+                            || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name))
+                );
+                instructions.push(IrInst::Call {
+                    dest: Some(dest.clone()),
+                    func: if slot_ref { "sal_list_option_get_mut" } else { "sal_list_option_get_ref" }.into(),
+                    args: arg_names,
+                });
+                return dest;
+            }
             if fname == "struct_clone" && arg_names.len() == 1 {
                 // A struct with a `List`/`Dict` field has no descriptor: its glue copies it.
                 // The receiver may be a borrow (`xs.get(i).clone()`): the type is its referent.
@@ -5772,7 +5771,15 @@ fn lower_expr_inner(
             let mut arg_names = arg_names;
             if let Some(sig) = strings.fn_sigs.get(&fname) {
                 for (i, arg) in args.iter().enumerate() {
-                    if sig.shared_ref.get(i).copied().unwrap_or(false) && is_cell_handle(arg, strings) {
+                    if sig.cell.get(i).copied().unwrap_or(false) {
+                        // Method resolution passes a bare receiver. A local
+                        // already kept in a cell must pass that cell, not its load.
+                        if let Expr::Ident { name, .. } = arg {
+                            if let Some(cell) = cell_local(name) {
+                                arg_names[i] = cell;
+                            }
+                        }
+                    } else if sig.shared_ref.get(i).copied().unwrap_or(false) && is_cell_handle(arg, strings) {
                         arg_names[i] = cell_get(&arg_names[i], counter, instructions);
                     }
                 }
@@ -6614,7 +6621,7 @@ fn lower_borrowed_field_assign(
 fn lends_struct_block(e: &Expr, strings: &StringEnv) -> bool {
     let Expr::Call { func, .. } = e else { return false };
     let Expr::Ident { name, .. } = func.as_ref() else { return false };
-    name == "list_get" || strings.fn_ref_rets.contains(name)
+    matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
 }
 
 /// The root local and the steps of a field chain `root.f1.….fk` whose every level is a known
@@ -6843,7 +6850,7 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
             // `list_get(xs, i).f`: the element type of `xs`. (A field shares its base's span,
             // so the call's own recorded type is shadowed by the field's.)
-            Expr::Ident { name, .. } if name == "list_get" || name == "list_pop" => {
+            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
                         match targs.first() {
@@ -7199,7 +7206,7 @@ fn lower_match_switch(
                 };
                 let mut body = Vec::new();
                 let mut arm_env = env.clone();
-                note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
+                let ref_cells = note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
                 bind_variant_pattern_args(&scrut, args, &mut body, &mut arm_env, counter);
                 let value = lower_expr(
                     &arm.body,
@@ -7213,6 +7220,12 @@ fn lower_match_switch(
                     host_literals,
                     strings,
                 );
+                REF_CELLS.with(|cells| {
+                    let mut cells = cells.borrow_mut();
+                    for name in ref_cells {
+                        cells.remove(&name);
+                    }
+                });
                 switch_arms.push(SwitchArm { tag, body, value });
             }
             _ => {}
@@ -7232,18 +7245,19 @@ fn lower_match_switch(
 
 /// `Some(p)` over a struct payload: `p.field` needs to know `p` is that struct. A
 /// generic field (`Option[T]`) takes its type from the scrutinee's type arguments.
-fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) {
+fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) -> Vec<String> {
     let Pattern::Variant { name, args, .. } = pat else {
-        return;
+        return Vec::new();
     };
     let Some((edef, vdef)) = find_variant_in_enums(name, &strings.enums) else {
-        return;
+        return Vec::new();
     };
     let scrut_args: &[Type] = match scrut_ty {
         Some(Type::Named { args, .. }) => args,
         _ => &[],
     };
     let mut named = Vec::new();
+    let mut cell_refs = Vec::new();
     for (arg, fty) in args.iter().zip(vdef.fields.iter()) {
         let Pattern::Ident(bind, _) = arg else {
             continue;
@@ -7255,17 +7269,36 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
                     None => Some(fty.clone()),
                 }
             }
-            _ => None,
+            _ => Some(fty.clone()),
         };
-        if let Some(Type::Named { name: sn, args: targs, .. }) = resolved {
-            if targs.is_empty() && strings.structs.contains_key(&sn) {
-                named.push((bind.clone(), sn));
+        if let Some(Type::Ref { mutable: true, inner, .. }) = &resolved {
+            if crate::scalarize::is_cell_type(inner, &strings.structs)
+                || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name))
+            {
+                cell_refs.push(bind.clone());
+            }
+        }
+        if let Some(resolved_ty) = &resolved {
+            if let Type::Named { name: sn, args: targs, .. } = peel_ref_ty(resolved_ty) {
+                if targs.is_empty() && strings.structs.contains_key(sn) {
+                    named.push((bind.clone(), sn.clone()));
+                }
             }
         }
     }
     for (bind, sn) in named {
         strings.struct_types.insert(bind, sn);
     }
+    let mut added_cell_refs = Vec::new();
+    REF_CELLS.with(|cells| {
+        let mut cells = cells.borrow_mut();
+        for bind in cell_refs {
+            if cells.insert(bind.clone()) {
+                added_cell_refs.push(bind);
+            }
+        }
+    });
+    added_cell_refs
 }
 
 /// Bind names from a variant's payload fields (`EnumField` per index). Nested
@@ -8249,4 +8282,47 @@ pub fn ir_to_text(m: &IrModule) -> String {
         }
     }
     s
+}
+
+
+#[cfg(test)]
+mod arena_export_emission_tests {
+    use super::*;
+
+    #[test]
+    fn int_to_string_expression_has_owned_string_export_tag() {
+        let source = "fn main() -> Int ! alloc\n    let s = int_to_str(42)\n    0\n";
+        let prog = crate::parser::parse(source).unwrap();
+        let inferred = crate::infer::infer_program(&prog).unwrap();
+        let strings = StringEnv::from_program(&prog).with_infer(&inferred);
+        let Item::Fn(main) = prog.items.iter().find(|item| matches!(item, Item::Fn(f) if f.name == "main")).unwrap() else {
+            panic!("main function missing");
+        };
+        let Stmt::Let { init, .. } = &main.body.stmts[0] else {
+            panic!("expected local string binding");
+        };
+        assert_eq!(export_tag(init, &strings), Some((1, String::new())));
+    }
+
+    #[test]
+    fn arena_dict_method_emits_allocator_aware_value_export() {
+        let source = "@arena\nfn handle(cache: &mut Dict[String, String]) -> Int ! alloc\n    _a = cache.put(\"k\", int_to_str(42))\n    0\n";
+        let mut prog = crate::parser::parse(source).unwrap();
+        crate::methods::prepare_program(&mut prog).unwrap();
+        let ir = lower_program(&prog);
+        let handle = ir.functions.iter().find(|f| f.name == "handle").unwrap();
+        assert!(
+            handle.instructions.iter().any(
+                |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_enter")
+            ),
+            "@arena must enter an arena in the lowered function"
+        );
+        assert!(
+            handle.instructions.iter().any(
+                |inst| matches!(inst, IrInst::Call { func, .. } if func == "sal_arena_export")
+            ),
+            "an @arena Dict.put of an owned String must export the value to the container's allocator; IR: {:?}",
+            handle.instructions
+        );
+    }
 }

@@ -1,0 +1,9 @@
+# exit: 42
+# Two dot paths in the same expression must not share their type record.
+fn main() -> Int ! alloc, panic
+    d = {server: {[7]: {port: 40, delta: 1, old: 9}}}
+    d.server[7].port += 1
+    removed = delete d.server[7].old
+    if !removed || "old" in d.server[7]
+        return 1
+    d.server[7].port + d.server[7].delta

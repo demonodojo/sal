@@ -1,0 +1,15 @@
+# exit: 42
+fn read() -> Int ! alloc
+    v = 42
+    r = &v
+    if v == 0
+        return 0
+    *r
+
+fn negative() -> Int
+    if false
+        return 0
+    -1
+
+fn main() -> Int ! alloc
+    read() + negative() + (2 * 3 - 5)

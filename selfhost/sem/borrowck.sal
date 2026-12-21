@@ -86,6 +86,23 @@ fn bk_reset_clock(c: &mut BK) -> Int ! alloc
 # Records each fn of `fns` whose result is a reference and the parameter it borrows from: the
 # one whose lifetime the result names, else `&self`, else the only reference parameter.
 fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
+    # Internal scalar slot adapter lends from its first argument. The
+    # same last-use calculation used for ordinary at_mut calls applies.
+    c.rf_name.push("$dict_scalar_slot")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
+    c.rf_name.push("dict_at")
+    c.rf_arg.push(0)
+    c.rf_mut.push(0)
+    c.rf_name.push("$dict_nested_at")
+    c.rf_arg.push(0)
+    c.rf_mut.push(0)
+    c.rf_name.push("$dict_nested_slot")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
+    c.rf_name.push("dict_at_mut")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
     i = 0
     while i < fns.len()
         f = fns.get(i)
@@ -158,9 +175,18 @@ fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! al
         if place.len() > 0
             place
         else
-            match a
-                XIdent(n) => bk_origin_place(c, &n)
-                _ => ""
+            origin = bk_place(&a)
+            if origin.len() == 0
+                ""
+            else
+                match a
+                    XIdent(n) =>
+                        outer = bk_origin_place(c, &n)
+                        if outer.len() > 0
+                            outer
+                        else
+                            origin
+                    _ => origin
 
 fn bk_call_ref_mut(c: &BK, e: &Expr) -> Int ! alloc
     match e
@@ -455,12 +481,26 @@ fn bk_dot(place: &String, i: Int, n: Int) -> Int ! alloc
     else
         bk_dot(place, i + 1, n)
 
-fn bk_root_param(c: &BK, place: &String) -> Int ! alloc
+# Resolve the provenance of a reborrow of a local alias. Search older
+# bindings only, so a shadowed name cannot change the original referent.
+fn bk_root_param_before(c: &BK, place: &String, before: Int) -> Int ! alloc
     root = bk_root(place)
-    if bk_kind(c, &root) == 1
+    i = bk_find(c, &root, before)
+    if i < 0
+        0
+    elsif c.o_kind.get(i) == 1
         1
+    elsif c.o_kind.get(i) == 2
+        origin = c.o_place.get(i)
+        if origin.len() == 0
+            0
+        else
+            bk_root_param_before(c, &origin, i - 1)
     else
         0
+
+fn bk_root_param(c: &BK, place: &String) -> Int ! alloc
+    bk_root_param_before(c, place, c.o_name.len() - 1)
 
 fn bk_overlaps(a: &String, b: &String) -> Int ! alloc
     if str_eq(a, b) == 1
@@ -587,7 +627,7 @@ fn bk_visit_go(c: &mut BK, e: &Expr, mode: Int, pos: Int) -> Int ! alloc
     match e
         XIdent(name) => bk_visit_ident(c, &name, mode, pos)
         XUnary(op, inner) => bk_visit_unary(c, &op, &inner, mode)
-        XCall(name, args, targs, xp) => bk_visit_call(c, &name, &args, mode)
+        XCall(name, args, targs, xp) => bk_visit_call(c, &name, &args, mode, 0)
         XField(base, field) => bk_visit_field(c, e, &base, mode, pos)
         XBin(op, l, r) => bk_visit_bin(c, &op, &l, &r, mode)
         XIf(cond, then_b, else_b, has_else, elsifs) => bk_visit_if(c, &cond, &then_b, &else_b, has_else, &elsifs, mode)
@@ -685,7 +725,7 @@ fn bk_behind_ref(c: &BK, e: &Expr) -> Int ! alloc
         XField(base, field) => bk_behind_ref(c, &base)
         XUnary(op, inner) => op.eq("ref") + op.eq("refmut")
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") + name.eq("list_get_mut") > 0
+            if name.eq("list_get") + name.eq("list_get_mut") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
                 1
             else
                 own_ty_is_ref(&texpr_type(&c.env, e))
@@ -855,7 +895,57 @@ fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc
     else
         bk_visit(c, &arm.body, mode)
 
-fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int) -> Int ! alloc
+# Match the bootstrap's deliberately restricted dictionary reference ABI.
+fn bk_dict_owned_place(c: &BK, e: &Expr) -> Int ! alloc
+    place = bk_place(e)
+    if place.len() == 0 || c.scope_o.len() == 0
+        return 0
+    root = bk_root(&place)
+    i = bk_idx(c, &root)
+    if i < c.scope_o.get(0) || i < 0
+        return 0
+    if c.o_kind.get(i) != 0 || bk_behind_ref(c, e) != 0 || bk_behind_shared(c, e) != 0
+        0
+    else
+        1
+
+fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                bk_dict_owned_place(c, &inner)
+            else
+                0
+        _ => bk_dict_owned_place(c, e)
+
+fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int) -> Int ! alloc
+    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("$dict_nested_at") + name.eq("$dict_nested_slot") > 0
+        if args.len() == 0
+            return 0
+        valid = if name.eq("$dict_nested_slot") + name.eq("$dict_nested_at") > 0
+            bk_dict_owned_root(c, &args.get(0))
+        else
+            bk_dict_owned_place(c, &args.get(0))
+        if valid == 0
+            return bk_fail(c, &"E_BORROW: dictionary slot lookup currently requires an owned local receiver or its owned field")
+        if slot_init == 0
+            return bk_fail(c, &"E_BORROW: bind the dictionary slot reference to a local before using it")
+    elsif name.eq("$dict_nested_put_owned") == 1 && args.len() > 0
+        if bk_dict_owned_root(c, &args.get(0)) == 0
+            return bk_fail(c, &"E_BORROW: nested owned assignment currently requires a local owned map")
+    0
+
+fn bk_visit_ref_initializer(c: &mut BK, e: &Expr, mode: Int) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            pos = bk_tick(c)
+            _v = bk_visit_call(c, &name, &args, mode, 1)
+            pos
+        _ => bk_visit(c, e, mode)
+
+fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_init: Int) -> Int ! alloc
+    if mode != 0
+        _check = bk_check_dict_slot(c, name, args, slot_init)
     n0 = c.l_place.len()
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
@@ -871,16 +961,18 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
         0
     else
         a = list_get(args, i)
-        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, mode))
+        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, n, mode))
         c.fl.pend_arg(&a)
         _l = bk_call_arg_loan(c, &a, mode, apos)
         bk_call_args(c, name, args, i + 1, n, mode)
 
 # An argument the call moves (a `take` parameter, a constructor, the value `push` stores) is a
 # use by value; any other is read. A `&x` argument lends instead.
-fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, mode: Int) -> Int ! alloc
+fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, n: Int, mode: Int) -> Int ! alloc
     if mode == 0 || bk_is_ref_expr(a) == 1
         bk_child(mode)
+    elsif name.eq("$dict_nested_put_owned") == 1 && i + 1 == n
+        2
     elsif own_call_moves_arg(&c.ctors, name, i, &c.table.get(name)) == 1
         2
     else
@@ -914,6 +1006,11 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "list_reverse" => 1
         "dict_put" => 1
         "dict_remove" => 1
+        "$dict_nested_put" => 1
+        "$dict_nested_put_owned" => 1
+        "$dict_nested_remove" => 1
+        "$dict_nested_slot" => 1
+        "dict_clear" => 1
         "bytes_set_u8" => 1
         "bytes_set_u32" => 1
         "bytes_fill" => 1
@@ -1040,12 +1137,16 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         _n = bk_bind_ref(c, st, &place, epos, mode)
         0
     elsif cplace.len() > 0
-        # The reference a call returns keeps the loan of the argument it borrows from.
-        epos = bk_visit(c, &st.expr, bk_child(mode))
+        # Argument loans end at the call boundary. The returned reference
+        # starts there, not at the start of argument evaluation: preserve
+        # conflicts between distinct arguments, without overlapping its
+        # own temporary receiver loan. The binding key stays epos.
+        epos = bk_visit_ref_initializer(c, &st.expr, bk_child(mode))
         if mode == 0
             bk_ne_set(c, epos, epos)
         else
-            bk_loan_key(c, &cplace, bk_call_ref_mut(c, &st.expr), epos, bk_ne_get(c, epos), epos)
+            _scoped = bk_note_scoped_ref(c, st, &cplace)
+            bk_loan_key(c, &cplace, bk_call_ref_mut(c, &st.expr), bk_clock(c) + 1, bk_ne_get(c, epos), epos)
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 2, &cplace, epos)
     elsif bk_is_call(&st.expr, &"thread_spawn") == 1
@@ -1187,11 +1288,11 @@ fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! 
     if i >= n
         result_ok(0)
     elsif bk_failed(c) == 1
-        result_err_str(&list_get(&c.err, 0))
+        result_err_int(&list_get(&c.err, 0))
     else
         _a = bk_fn(c, &list_get(fns, i))
         if bk_failed(c) == 1
-            result_err_str(&list_get(&c.err, 0))
+            result_err_int(&list_get(&c.err, 0))
         else
             bk_clear_fn(c)
             bk_fns(c, fns, i + 1, n)
@@ -1463,7 +1564,7 @@ fn bk_enter_place(e: &Expr) -> String ! alloc
         XCall(name, args, targs, xp) =>
             if name.eq("mutex_enter") == 1 && args.len() == 1
                 bk_place(&args.get(0))
-            elsif name.eq("list_get") == 1 && args.len() == 2
+            elsif name.eq("list_get") + name.eq("list_option_get_mut") > 0 && args.len() == 2
                 bk_list_place(&args.get(0))
             else
                 ""
@@ -1491,7 +1592,9 @@ fn bk_list_place(e: &Expr) -> String ! alloc
 fn bk_is_get_ref(c: &BK, st: &TStmt) -> Int ! alloc
     match st.expr
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") == 0 || args.len() != 2 || bk_ref_mut(&args.get(0)) == 1
+            if name.eq("list_option_get_ref") == 1 && args.len() == 2
+                1
+            elsif name.eq("list_get") == 0 || args.len() != 2 || bk_ref_mut(&args.get(0)) == 1
                 0
             else
                 ty = bk_bound_ty(c, st)
@@ -1504,7 +1607,7 @@ fn bk_is_get_ref(c: &BK, st: &TStmt) -> Int ! alloc
 fn bk_is_get_mut(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) =>
-            if name.eq("list_get") == 1 && args.len() == 2 && bk_ref_mut(&args.get(0)) == 1
+            if (name.eq("list_get") + name.eq("list_option_get_mut") > 0) && args.len() == 2 && bk_ref_mut(&args.get(0)) == 1
                 1
             else
                 0

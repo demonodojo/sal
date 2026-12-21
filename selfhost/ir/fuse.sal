@@ -212,7 +212,7 @@ fn tbinary_ir_op(env: &TEnv, op: &String, left: &Expr, right: &Expr) -> Int ! al
 
 fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
     if op.eq("refmut") == 1
-        cell = local_cell_operand(cx, operand)
+        cell = lower_cell_reborrow(cx, operand)
         if cell != 0
             return cell
     if str_eq(op, "ref") + str_eq(op, "refmut") > 0
@@ -225,7 +225,7 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
             _ => 0
     inner = lower_expr(cx, operand)
     copy_ty = ty_deref(&texpr_type(&cx.env, operand))
-    if op.eq("deref") == 1 && is_local_cell_ref(cx, operand) == 1
+    if op.eq("deref") == 1 && is_cell_handle(cx, operand) == 1
         d = fresh(cx)
         argv = vec_new()
         vec_push(argv, inner)
@@ -289,7 +289,7 @@ fn lower_field_moved(cx: &mut Cx, e: &Expr, base: &Expr, field: &String) -> Int 
 
 fn lower_field(cx: &mut Cx, base: &Expr, field: &String) -> Int ! alloc
     b = lower_expr(cx, base)
-    if is_local_cell_ref(cx, base) == 1
+    if is_cell_handle(cx, base) == 1
         val = fresh(cx)
         argv = vec_new()
         vec_push(argv, b)
@@ -1078,6 +1078,10 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_list_new(cx, targs, d, 0)
     elsif str_eq(name, "list_new_owned") == 1
         lower_list_new(cx, targs, d, 1)
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+        lower_dict_nested_op(cx, name, args, arg_names, d)
+    elsif str_eq(name, "list_option_get_mut") == 1
+        lower_list_option_get_mut(cx, args, arg_names, d)
     elsif str_eq(name, "dict_new") == 1
         r = lower_container_new(cx, name, targs, d, 2)
         dict_set_drop_call(cx, targs, d)
@@ -1086,6 +1090,57 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_struct_clone(cx, args, arg_names, d)
     else
         lower_user_call(cx, name, args, arg_names, d, fname, vec_new())
+
+# Match the bootstrap LLVM path: walk the typed Dict chain with ordinary
+# two-argument runtime calls, never calling a fixed-arity nested symbol.
+fn lower_dict_nested_op(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
+    receiver = vec_get(arg_names, 0)
+    store = name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned")
+    last = args.len() - store - 1
+    i = 1
+    while i < last
+        argv = vec_new()
+        vec_push(argv, receiver)
+        vec_push(argv, vec_get(arg_names, i))
+        step = fresh(cx)
+        ir_push(cx, ir_call(step, str_own(&"sal_dict_borrow_raw"), argv, 1))
+        receiver = step
+        i = i + 1
+    argv = vec_new()
+    vec_push(argv, receiver)
+    vec_push(argv, vec_get(arg_names, last))
+    callee = if store == 1
+        "sal_dict_put"
+    elsif name.eq("$dict_nested_has") == 1
+        "sal_dict_has"
+    elsif name.eq("$dict_nested_remove") == 1
+        "sal_dict_remove"
+    elsif name.eq("$dict_nested_slot") == 1
+        "sal_dict_borrow_slot"
+    else
+        "sal_dict_borrow_raw"
+    if store == 1
+        vec_push(argv, vec_get(arg_names, last + 1))
+    ir_push(cx, ir_call(dest, str_own(&callee), argv, 1))
+    dest
+
+fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
+    if args.len() != 2
+        0
+    else
+        list_ty = ty_deref(&texpr_type(&cx.env, &args.get(0)))
+        option_ty = tt_list_elem(&list_ty)
+        value_ty = ty_type_arg(&option_ty, 0)
+        base = ty_base(&value_ty)
+        structs = cx_structs(cx)
+        cell = tt_is_cell(structs, &value_ty)
+        is_enum = enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+        fname = if cell == 1 || is_enum == 1
+            "sal_list_option_get_mut"
+        else
+            "sal_list_option_get_ref"
+        ir_push(cx, ir_call(dest, str_own(&fname), arg_names, 1))
+        dest
 
 # The call itself, once its `any` boxes (`shells` holds the lent ones) are made: the shells are
 # released after it.
@@ -2027,6 +2082,11 @@ fn bind_variant_payloads(cx: &mut Cx, scrut: Int, sty: &String, vname: &String, 
             cx_bind(cx, str_own(&a.name), d)
             h1061_1 = fuse_variant_field_type_in(cx, sty, vname, i)
             tenv_bind(&mut cx.env, &a.name, &h1061_1)
+            if ty_is_mut_ref(&h1061_1) == 1
+                value_ty = ty_deref(&h1061_1)
+                base = ty_base(&value_ty)
+                if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                    tenv_bind(&mut cx.env, &("refcell:" + a.name), &"cell")
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
         elsif a.kind == 3
             # A nested variant binds from the field it names (`bind_one_match_payload` in src/ir.rs).
@@ -3100,7 +3160,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     else
         lower_expr(cx, &st.expr)
     v_low = v0
-    if param_cell.len() == 0 && is_local_cell_ref(cx, &st.expr) == 0
+    if param_cell.len() == 0 && is_cell_handle(cx, &st.expr) == 0
         v0 = copy_flat_struct_ident(cx, &st.expr, v0)
     # A reassignment of a local declared `any[P]` boxes the new value too.
     want = if st.ty.len() == 0 && st.is_let == 0
@@ -3127,7 +3187,7 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     tenv_bind(&mut cx.env, &st.name, &h1574_2)
     vty = variant_enum_type(cx, &st.expr)
     tenv_bind(&mut cx.env, &("vty:" + st.name), &vty)
-    marker = if param_cell.len() > 0 || is_local_cell_ref(cx, &st.expr) == 1 || local_cell_ref_expr(cx, &st.expr) == 1
+    marker = if param_cell.len() > 0 || is_cell_handle(cx, &st.expr) == 1
         "cell"
     else
         ""
@@ -3241,7 +3301,7 @@ fn lower_borrowed_field_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         ok = 1
         i = 0
         while i < names.len() && ok == 1
-            si = tt_struct_find(&structs, &ty)
+            si = tt_struct_find(structs, &ty)
             if si < 0
                 ok = 0
             else
@@ -3316,7 +3376,7 @@ fn lower_deref_assign(cx: &mut Cx, st: &TStmt, inner: &Expr) -> Int ! alloc
     match inner
         XIdent(name) => lower_deref_assign_named(cx, st, &name)
         _ =>
-            if is_local_cell_ref(cx, inner) == 1
+            if is_cell_handle(cx, inner) == 1
                 v = lower_expr(cx, &st.expr)
                 cell = lower_expr(cx, inner)
                 deref_string_drop(cx, inner, cell)
@@ -3380,25 +3440,60 @@ fn local_cell(cx: &Cx, name: &String) -> Int ! alloc
         i = i + 1
     0
 
-fn local_cell_operand(cx: &Cx, e: &Expr) -> Int ! alloc
-    match e
-        XIdent(name) => local_cell(cx, &name)
-        _ => 0
+# A transparent field has the same storage word as the wrapper.
+fn transparent_cell_base(cx: &Cx, base: &Expr) -> Int ! alloc
+    ty = ty_base(&ty_deref(&texpr_type(&cx.env, base)))
+    i = tt_struct_find(&cx.env.structs, &ty)
+    if i < 0
+        0
+    elsif cx.env.structs.get(i).fields.len() == 1
+        1
+    else
+        0
 
-fn local_cell_ref_expr(cx: &Cx, e: &Expr) -> Int ! alloc
+fn cell_reborrow_place(cx: &Cx, e: &Expr) -> Int ! alloc
     match e
-        XUnary(op, inner) =>
-            if op.eq("refmut") == 1 && local_cell_operand(cx, &inner) != 0
+        XIdent(name) =>
+            if local_cell(cx, &name) != 0 || cx_is_cell(cx, &name) == 1 || is_cell_ref_name(cx, &name) == 1
                 1
             else
                 0
-        XCall(name, args, targs, xp) => mutex_enter_cell(cx, &name, &args) + list_slot_call(cx, &name, &args)
+        XField(base, field) =>
+            if transparent_cell_base(cx, &base) == 1
+                cell_reborrow_place(cx, &base)
+            else
+                0
+        XCall(name, args, targs, xp) => is_cell_handle(cx, e)
+        _ => 0
+
+fn lower_cell_reborrow(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) =>
+            cell = local_cell(cx, &name)
+            if cell != 0
+                cell
+            elsif cx_is_cell(cx, &name) == 1
+                str_own(&name)
+            elsif is_cell_ref_name(cx, &name) == 1
+                cx_find(cx, str_own(&name))
+            else
+                0
+        XField(base, field) =>
+            if transparent_cell_base(cx, &base) == 1
+                lower_cell_reborrow(cx, &base)
+            else
+                0
+        XCall(name, args, targs, xp) =>
+            if is_cell_handle(cx, e) == 1
+                lower_expr(cx, e)
+            else
+                0
         _ => 0
 
 # `list_get(&mut xs, i)` (`xs.get_mut(i)`) of a `T` without a block of its own: the `&mut T` is
 # the element's word, a cell (`is_list_slot_call` in src/ir.rs).
 fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
-    if name.eq("list_get") == 0 || args.len() != 2
+    if (name.eq("list_get") + name.eq("list_option_get_mut") == 0) || args.len() != 2
         0
     else
         match args.get(0)
@@ -3406,11 +3501,19 @@ fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
                 if op.eq("refmut") == 0
                     0
                 else
-                    t = tt_list_elem(&trim_spaces(ty_deref(&texpr_type(&cx.env, &inner))))
-                    if t.len() == 0
+                    elem = tt_list_elem(&trim_spaces(ty_deref(&texpr_type(&cx.env, &inner))))
+                    if elem.len() == 0
                         0
                     else
-                        tt_is_cell(&cx.env.structs, &t)
+                        value_ty = if name.eq("list_option_get_mut") == 1
+                            ty_type_arg(&elem, 0)
+                        else
+                            elem
+                        base = ty_base(&value_ty)
+                        if tt_is_cell(&cx.env.structs, &value_ty) == 1 || (name.eq("list_option_get_mut") == 1 && enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0)
+                            1
+                        else
+                            0
             _ => 0
 
 # SPEC «Hilos»: `m.enter()` of a `Mutex[T]` whose `T` has no block of its own is the mutex's
@@ -3469,17 +3572,36 @@ fn local_cells_free(cx: &mut Cx) -> Int ! alloc
 fn is_cell_ref_name(cx: &Cx, name: &String) -> Int ! alloc
     tenv_type(&cx.env, &("refcell:" + name)).eq("cell")
 
-fn is_local_cell_ref(cx: &Cx, expr: &Expr) -> Int ! alloc
+fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     match expr
         XIdent(name) => is_cell_ref_name(cx, &name)
         XField(base, field) => tt_is_cell_param(&cx.env.structs, &texpr_type(&cx.env, expr))
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                cell_reborrow_place(cx, &inner)
+            else
+                0
+        XCall(name, args, targs, xp) =>
+            if mutex_enter_cell(cx, &name, &args) + list_slot_call(cx, &name, &args) > 0
+                1
+            else
+                ty = texpr_type(&cx.env, expr)
+                if ty_is_mut_ref(&ty) == 0
+                    0
+                elsif name.eq("dict_at_mut") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
+                    value_ty = ty_deref(&ty)
+                    base = ty_base(&value_ty)
+                    if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                        1
+                    else
+                        0
+                else
+                    fi = cx_fn_index(cx, &name)
+                    if fi < 0
+                        0
+                    else
+                        tt_is_cell_param(&cx.env.structs, &cx.fns.get(fi).ret)
         _ => 0
-
-fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
-    if is_local_cell_ref(cx, expr) == 1 || local_cell_ref_expr(cx, expr) == 1
-        1
-    else
-        0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
     fi = cx_fn_index(cx, name)
@@ -3571,7 +3693,10 @@ fn cell_args_new(cx: &mut Cx, fname: &String, args: &List[Expr], arg_names: Int)
     while i < args.len() && i < flags.len()
         if flags.char(i) == 49
             x = cell_arg_name(&args.get(i))
-            if x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0 && local_cell(cx, &x) == 0
+            kept = local_cell(cx, &x)
+            if kept != 0
+                vec_set(arg_names, i, kept)
+            elsif x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0
                 c = fresh(cx)
                 argv = vec_new()
                 vec_push(argv, vec_get(arg_names, i))
@@ -3749,7 +3874,7 @@ fn field_path_steps(cx: &Cx, target: &Expr, sis: &mut List[Int], idxs: &mut List
         ok = 1
         i = 0
         while i < names.len() && ok == 1
-            si = tt_struct_find(&structs, &ty)
+            si = tt_struct_find(structs, &ty)
             if si < 0
                 ok = 0
             else
@@ -4180,7 +4305,7 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
         b = cx_find(cx, nm)
         if b != 0
             si = tt_struct_find(&cx.env.structs, &trim_spaces(ty_deref(&tenv_type(&cx.env, &str_from_int(nm)))))
-            sd = (&cx_structs(cx)).get(si)
+            sd = cx_structs(cx).get(si)
             base = bind_ssa(cx, b)
             cell = local_cell(cx, &str_from_int(nm))
             if cell != 0
@@ -4451,6 +4576,7 @@ fn drops_desugar_program(tp: &mut TProgram, env: &TEnv, em: &List[TEnum], seen: 
     n = tp.fns.len()
     drops_desugar_fns(&mut tp.fns, vec_get(denv, 0), 0, n)
     stradd_unmark_fns(&tp.fns, 0, n)
+    drop_env_free(denv)
 
 # The move desugaring of a single-file program, with the facts `lower_program_with_callables` uses.
 fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
@@ -4486,6 +4612,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
     struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
     any_glue_all(tp, &env_tpl.structs, em, &mut out)
+    drop_env_free(denv)
     out
 
 # The functions an `any[P]` vtable points at besides the methods (`any_glue_fns` in src/ir.rs),
@@ -4752,12 +4879,16 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     prots0 = List.new[TProtocol]()
     params0 = List.new[TParam]()
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
-    fr = fr_new(&env, enums, map_new(), &params0, map_new())
+    md = map_new()
+    fsum = map_new()
+    fr = fr_new(&env, enums, md, &params0, fsum)
     fm0 = HT.new(0)
     cx = cx_new(&fm0, env, enums, &fns0, &prots0)
     base = glue_user_drop(&mut cx, sd)
     drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
     insts = cx_end_body(&mut cx)
+    map_free(md)
+    map_free(fsum)
     if insts.len() == 0
         # Both branches take `insts`: a value moved on one path only is not released on the other.
         list_free(insts)
@@ -4849,19 +4980,19 @@ fn lower_list_struct_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
     else
         structs = cx_structs(cx)
         t = trim_type_piece(txt)
-        i = struct_index_named(&structs, &t, 0)
+        i = struct_index_named(structs, &t, 0)
         if i < 0
             0
         elsif structs.get(i).tparams.len() != 0
             0
-        elsif struct_frees_t(&structs.get(i), &structs, &cx.enums) == 0
+        elsif struct_frees_t(&structs.get(i), structs, &cx.enums) == 0
             0
         elsif struct_is_boxed_t(&structs.get(i)) == 1
             _sd = list_set_drop_call(cx, d, &("drop.elem." + t))
-            list_set_clone_call(cx, &structs, d, &t)
+            list_set_clone_call(cx, structs, d, &t)
         else
             _sd = list_set_drop_call(cx, d, &("drop." + t))
-            list_set_clone_call(cx, &structs, d, &t)
+            list_set_clone_call(cx, structs, d, &t)
 
 # `xs.clone()` copies each element with the glue of its type (`sal_list_set_clone`).
 fn list_set_clone_call(cx: &mut Cx, structs: &List[TStruct], d: Int, t: &String) -> Int ! alloc
@@ -4912,10 +5043,10 @@ fn dict_set_container_glue(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
 
 fn dict_set_struct_drop(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
     structs = cx_structs(cx)
-    i = struct_index_named(&structs, v, 0)
+    i = struct_index_named(structs, v, 0)
     if i < 0 || find_char(v, 91, 0, v.len()) >= 0
         0
-    elsif ty_holds_drop(&structs, &cx.enums, v, 0) == 0
+    elsif ty_holds_drop(structs, &cx.enums, v, 0) == 0
         0
     else
         glue = if struct_is_boxed_t(&structs.get(i)) == 1
@@ -5001,6 +5132,15 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, took)
     vec_push(denv, fr_summary(seen))
     denv
+
+## Release the metadata map shells after the last lowering use. Their raw
+# keys and values have separate lifetimes and are not owned by these maps.
+fn drop_env_free(denv: Int) -> Int
+    i = 0
+    while i < vec_len(denv)
+        map_free(vec_get(denv, i))
+        i = i + 1
+    vec_free(denv)
 
 # Slot 5 of the drop facts: the moves `check_borrows` publishes for each fn of `tp`, over the
 # desugared bodies with their ids (`bk_publish`). The struct tail reads them per scope.
@@ -5633,7 +5773,9 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
     else
         f = (&mut fns).get_mut(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
-        if f.extern_sym.len() == 0
+        # Generic definitions remain templates for downstream specialization; only concrete
+        # monomorphized copies are emitted, matching src/ir.rs.
+        if f.extern_sym.len() == 0 && f.tparams.len() == 0
             # `elaborate_drops` builds the new body out of copies; the overwrite releases the old one.
             nb = elaborate_drops(&mut f, denv)
             f.body = nb

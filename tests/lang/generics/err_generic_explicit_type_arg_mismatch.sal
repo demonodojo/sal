@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn id[T](x: T) -> T
+    x
+
+fn main() -> Int
+    id[String](7)

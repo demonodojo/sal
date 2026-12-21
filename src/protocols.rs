@@ -50,17 +50,9 @@ pub(crate) fn lower_implicit_protocol_parameters(
     Ok(())
 }
 
-/// Keep the shorthand fail-closed while the bounded compilation pipeline is
-/// being integrated, including modules whose protocols come from imports.
-pub(crate) fn reject_unenabled_implicit_bounds(prog: &Program) -> DiagResult<()> {
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if let Some(b) = f.generic_bounds.iter().find(|b| b.parameter.starts_with("$protocol_arg_")) {
-                return Err(vec![Diagnostic::new(ErrorCode::EType,
-                    "implicit protocol parameters require generic constraints, not yet enabled", b.span)]);
-            }
-        }
-    }
+/// Compatibility hook retained for callers during the migration. Static
+/// protocol parameters are now validated by the ordinary bounded pipeline.
+pub(crate) fn reject_unenabled_implicit_bounds(_prog: &Program) -> DiagResult<()> {
     Ok(())
 }
 
@@ -68,7 +60,8 @@ pub fn has_protocols(prog: &Program) -> bool {
     prog.items.iter().any(|i| {
         matches!(i, Item::Protocol(_))
             || matches!(i, Item::Impl(_))
-            || matches!(i, Item::Struct(s) if !s.protocols.is_empty())
+            || matches!(i, Item::Fn(f) if !f.generic_bounds.is_empty())
+            || matches!(i, Item::Struct(s) if !s.protocols.is_empty() || !s.generic_bounds.is_empty())
             || matches!(i, Item::Enum(e) if !e.protocols.is_empty())
     })
 }
@@ -116,8 +109,48 @@ pub fn desugar_drop_calls(prog: &mut Program) {
     }
 }
 
+fn check_generic_bound_declarations(
+    bounds: &[GenericBound],
+    type_params: &[String],
+    protocols: &HashMap<String, ProtocolDef>,
+) -> DiagResult<()> {
+    for bound in bounds {
+        if !type_params.contains(&bound.parameter) {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("generic bound refers to undeclared type parameter `{}`", bound.parameter),
+                bound.span,
+            )]);
+        }
+        for claim in &bound.protocols {
+            let Some(protocol) = protocols.get(&claim.name) else {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("unknown protocol `{}`", claim.name),
+                    claim.span,
+                )]);
+            };
+            if protocol.type_params.len() != claim.args.len() {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("protocol `{}` expects {} type argument(s)", claim.name, protocol.type_params.len()),
+                    claim.span,
+                )]);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// After `desugar_method_defs`, verify every `impl P` against existing `method T.m`.
 pub fn check_program_protocols(prog: &Program, types: &TypeEnv) -> DiagResult<()> {
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => check_generic_bound_declarations(&f.generic_bounds, &f.type_params, &types.protocols)?,
+            Item::Struct(s) => check_generic_bound_declarations(&s.generic_bounds, &s.type_params, &types.protocols)?,
+            _ => {}
+        }
+    }
     check_protocol_bodies(prog, types)?;
     let protocols = &types.protocols;
     if let Some(p) = prog.items.iter().find_map(|i| match i {
@@ -355,11 +388,9 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
     }).collect();
     let mut generated = Vec::new();
     for item in &prog.items {
-        let (type_name, claims): (&str, &[ProtocolClaim]) = match item {
-            // Generic claims initially support required methods and statics only.
-            // Do not generate a provided method with an unparameterized self.
-            Item::Struct(s) if s.type_params.is_empty() => (&s.name, &s.protocols),
-            Item::Enum(e) => (&e.name, &e.protocols),
+        let (type_name, claims, receiver_params, receiver_bounds): (&str, &[ProtocolClaim], &[String], &[GenericBound]) = match item {
+            Item::Struct(s) => (&s.name, &s.protocols, &s.type_params, &s.generic_bounds),
+            Item::Enum(e) => (&e.name, &e.protocols, &e.type_params, &[]),
             Item::Impl(imp) => {
                 if impl_type_params(&imp.target).is_some() {
                     instantiate_builtin_provided(imp, protocols, &own_methods, &mut generated);
@@ -367,17 +398,23 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                 }
                 let Type::Named { name, args, .. } = &imp.target else { continue };
                 if !args.is_empty() { continue; }
-                (name, &imp.protocols)
+                (name, &imp.protocols, &[], &[])
             }
             _ => continue,
         };
+        let receiver_params: Vec<String> = receiver_params.iter()
+            .filter(|p| !p.starts_with('\'')).cloned().collect();
+        let receiver_args: Vec<Type> = receiver_params.iter().map(|p| Type::Named {
+            name: p.clone(), args: vec![], span: Span::default(),
+        }).collect();
+
         for claim in claims {
             let Some(protocol) = protocols.get(&claim.name) else { continue };
             if protocol.type_params.len() != claim.args.len() {
                 continue;
             }
             let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
-            sub.insert("Self".into(), Type::Named { name: type_name.into(), args: vec![], span: claim.span });
+            sub.insert("Self".into(), Type::Named { name: type_name.into(), args: receiver_args.clone(), span: claim.span });
             for method in &protocol.methods {
                 let Some(body) = &method.body else { continue };
                 let name = format!("{type_name}__{}", method.name);
@@ -385,7 +422,7 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     continue;
                 }
                 let span = method.span;
-                let named = Type::Named { name: type_name.into(), args: vec![], span };
+                let named = Type::Named { name: type_name.into(), args: receiver_args.clone(), span };
                 let self_ty = match method.self_ref {
                     1 => Type::Ref { mutable: false, lifetime: None, inner: Box::new(named), span },
                     2 => Type::Ref { mutable: true, lifetime: None, inner: Box::new(named), span },
@@ -408,8 +445,8 @@ pub fn instantiate_provided_with_protocols(prog: &mut Program, protocols: &HashM
                     self_mode: method.self_mode,
                     self_ref: if method.is_static { 0 } else { method.self_ref },
                     method_kind: if method.is_static { MethodKind::Static } else { MethodKind::Method },
-                    type_params: method.type_params.clone(),
-                    generic_bounds: Vec::new(),
+                    type_params: receiver_params.iter().cloned().chain(method.type_params.iter().cloned()).collect(),
+                    generic_bounds: receiver_bounds.to_vec(),
                     params,
                     ret: crate::specialize::subst(&method.ret, &sub),
                     effects: method.effects.clone(),
@@ -683,7 +720,10 @@ fn check_type_protocols(
                 if crate::specialize::type_params_of(f) != type_params {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("method `{mangled}` must inherit its receiver type parameters"), pm.span)]);
                 }
-                (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
+                (
+                    f.params.iter().map(|p| crate::specialize::subst(&p.ty, &sub)).collect(),
+                    crate::specialize::subst(&f.ret, &sub),
+                )
             } else if !pm.type_params.is_empty() {
                 let Some(f) = types.fn_defs.get(&mangled) else { unreachable!() };
                 if f.type_params.len() != pm.type_params.len() {
@@ -860,17 +900,26 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
     }
 }
 
+fn protocol_name_matches(actual: &str, requested: &str) -> bool {
+    let prefix = "std__collections__mapping__";
+    actual.strip_prefix(prefix).unwrap_or(actual)
+        == requested.strip_prefix(prefix).unwrap_or(requested)
+}
+
 fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| types_equal_modulo_span(a, b))
 }
 
 /// Check concrete nominal evidence (not structural method-name matching).
-/// Generic container builtin claims and abstract forwarding are not yet
-/// supported here. The bounded compilation gate stays closed.
+/// Dict is compiler-provided for Mapping and MutableMapping, but not MappingBuilder.
 pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &ProtocolClaim) -> bool {
     let Some(protocol) = env.protocols.get(&want.name) else { return false };
     if protocol.type_params.len() != want.args.len() { return false; }
     let Type::Named { name, args, .. } = ty else { return false };
+    if name == "Dict" && args.len() == 2 && is_builtin_mapping_protocol(&want.name) {
+        return builtin_dict_key(&args[0])
+            && same_protocol_args(args, &want.args);
+    }
     let (claims, params): (&[ProtocolClaim], &[String]) = if let Some(s) = env.structs.get(name) {
         (&s.protocols, &s.type_params)
     } else if let Some(e) = env.enums.get(name).or_else(|| env.opaque_enums.get(name)) {
@@ -883,7 +932,7 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
     if params.len() != args.len() { return false; }
     let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
     claims.iter().any(|claim| {
-        claim.name == want.name && same_protocol_args(
+        protocol_name_matches(&claim.name, &want.name) && same_protocol_args(
             &claim.args.iter().map(|a| crate::specialize::subst(a, &sub)).collect::<Vec<_>>(),
             &want.args)
     })
@@ -960,8 +1009,8 @@ pub(crate) fn abstract_method_signature(
                 if found.is_some() {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("ambiguous constrained method `{field}`"), span)]);
                 }
-                if !method.type_params.is_empty() || method.self_ref != 1 {
-                    return Err(vec![Diagnostic::new(ErrorCode::EType, "initial constrained dispatch supports shared non-generic instance methods only", span)]);
+                if !method.type_params.is_empty() || !matches!(method.self_ref, 0 | 1 | 2) {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "constrained dispatch supports shared, mutable or consuming non-generic instance methods only", span)]);
                 }
                 let mut sub: HashMap<String, Type> = protocol.type_params.iter().cloned().zip(claim.args.iter().cloned()).collect();
                 sub.insert("Self".into(), receiver.clone());
@@ -1016,13 +1065,27 @@ pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     }
 }
 
-/// Whether nominal type `type_name` claimed protocol `protocol` in its header.
+/// Whether this is one of the canonical std Mapping contracts implemented by Dict.
+fn is_builtin_mapping_protocol(name: &str) -> bool {
+    matches!(name,
+        "std__collections__mapping__Mapping"
+        | "std__collections__mapping__MutableMapping")
+}
+
+fn builtin_dict_key(ty: &Type) -> bool {
+    matches!(ty, Type::Named { name, args, .. }
+        if args.is_empty() && matches!(name.as_str(), "Int" | "String" | "Symbol"))
+}
+
 pub fn type_claims_protocol(types: &TypeEnv, type_name: &str, protocol: &str) -> bool {
+    if type_name == "Dict" && is_builtin_mapping_protocol(protocol) {
+        return true;
+    }
     if let Some(s) = types.structs.get(type_name) {
-        return s.protocols.iter().any(|p| p.name == protocol);
+        return s.protocols.iter().any(|p| protocol_name_matches(&p.name, protocol));
     }
     if let Some(e) = types.enums.get(type_name) {
-        return e.protocols.iter().any(|p| p.name == protocol);
+        return e.protocols.iter().any(|p| protocol_name_matches(&p.name, protocol));
     }
     false
 }
@@ -1048,7 +1111,7 @@ pub(crate) fn nominal_protocol_args(
     } else {
         return Ok(None);
     };
-    if !claims.iter().any(|c| c.name == protocol) {
+    if !claims.iter().any(|c| protocol_name_matches(&c.name, protocol)) {
         return Ok(None);
     }
     if params.len() != args.len() {
@@ -1057,7 +1120,7 @@ pub(crate) fn nominal_protocol_args(
     }
     let sub: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
     let mut found: Option<Vec<Type>> = None;
-    for claim in claims.iter().filter(|c| c.name == protocol) {
+    for claim in claims.iter().filter(|c| protocol_name_matches(&c.name, protocol)) {
         let instantiated: Vec<Type> = claim.args.iter()
             .map(|arg| crate::specialize::subst(arg, &sub)).collect();
         if let Some(previous) = &found {
@@ -1242,6 +1305,23 @@ mod generic_builder_claim_tests {
         assert!(validate(&src.replace("-> Store[A, B]", "-> Store[B, A]")).is_err());
         assert!(validate(&src.replace("static Store.build_empty() -> Store[A, B] ! alloc", "static Store.build_empty() -> Store[A, B]")).is_err());
     }
+
+    #[test]
+    fn generic_builder_method_returns_parameterized_self() {
+        let src = "protocol Builder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Store[A, B] impl Builder[A, B]\n    key: A\n    value: B\nmethod Store.build_insert(self, key: A, value: B) -> Self ! alloc\n    self\n";
+        let validate = |s: &str| -> DiagResult<()> {
+            let mut p = crate::parser::parse(s).map_err(|d| vec![d])?;
+            crate::methods::desugar_method_defs(&mut p)?;
+            let env = crate::infer::type_env_of_program(&p);
+            check_program_protocols(&p, &env)
+        };
+        assert!(validate(src).is_ok());
+        let wrong_return = src.replace(
+            "method Store.build_insert(self, key: A, value: B) -> Self ! alloc",
+            "method Store.build_insert(self, key: A, value: B) -> Store[B, A] ! alloc",
+        );
+        assert!(validate(&wrong_return).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1372,7 +1452,7 @@ mod implicit_protocol_parameter_tests {
         assert!(matches!(&f.params[2].ty, Type::Ref { mutable: true, .. }));
         assert!(matches!(&f.params[3].ty, Type::Named { name, .. } if name == &f.type_params[3]));
         assert!(matches!(&f.params[4].ty, Type::Named { name, .. } if name == "any"));
-        assert!(reject_unenabled_implicit_bounds(&p).is_err());
+        assert!(reject_unenabled_implicit_bounds(&p).is_ok());
     }
 
     #[test]
@@ -1401,5 +1481,44 @@ mod symbolic_struct_bound_tests {
         assert!(validate_struct_bounds(&env, def, &[t.clone()], def.span).is_ok());
         *env.current_fn.borrow_mut() = "bad".into();
         assert!(validate_struct_bounds(&env, def, &[t], def.span).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod builtin_mapping_identity_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_dict_mapping_evidence_uses_only_standard_protocol_identity() {
+        assert!(is_builtin_mapping_protocol("std__collections__mapping__Mapping"));
+        assert!(is_builtin_mapping_protocol("std__collections__mapping__MutableMapping"));
+        assert!(!is_builtin_mapping_protocol("foreign__Mapping"));
+        assert!(!is_builtin_mapping_protocol("Mapping"));
+        assert!(!is_builtin_mapping_protocol("std__collections__mapping__MappingBuilder"));
+    }
+}
+
+#[cfg(test)]
+mod generic_provided_method_tests {
+    use super::*;
+
+    #[test]
+    fn generic_struct_provided_method_uses_parameterized_self() {
+        let src = "protocol Readable[T]\n    method read(&self) -> T\n        self.item\nstruct Box[T] impl Readable[T]\n    item: T\n";
+        let mut prog = crate::parser::parse(src).unwrap();
+        let protocols = collect_protocols(&prog);
+        instantiate_provided_with_protocols(&mut prog, &protocols);
+        let method = prog.items.iter().find_map(|item| match item {
+            Item::Fn(f) if f.name == "Box__read" => Some(f),
+            _ => None,
+        }).expect("generic provided method");
+        assert_eq!(method.type_params, vec!["T"]);
+        let Type::Ref { inner, .. } = &method.params[0].ty else { panic!("shared self") };
+        let Type::Named { name, args, .. } = inner.as_ref() else { panic!("Box self type") };
+        assert_eq!(name, "Box");
+        assert_eq!(args.len(), 1);
+        assert!(matches!(&args[0], Type::Named { name, args, .. } if name == "T" && args.is_empty()));
+        assert!(matches!(&method.ret, Type::Named { name, args, .. } if name == "T" && args.is_empty()));
     }
 }

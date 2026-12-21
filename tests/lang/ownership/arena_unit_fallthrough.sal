@@ -1,0 +1,14 @@
+# exit: 42
+# A tail while has no explicit Return IR instruction. Leaving this arena
+# must release its frame on the implicit Unit return as well.
+@arena
+fn scratch() -> Unit ! alloc
+    i = 0
+    while i < 32
+        text = int_to_str(i)
+        i = i + text.len() - text.len() + 1
+
+fn main() -> Int ! alloc
+    scratch()
+    scratch()
+    42

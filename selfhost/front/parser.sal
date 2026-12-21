@@ -2,6 +2,7 @@
 import "../pkg/result.sal"
 import lexer
 import "../ast/tast.sal"
+import "../ast/tytext.sal"
 import loops
 import inline_for
 import threads
@@ -185,6 +186,8 @@ fn parse_type_text_go(pr: &mut Parser, depth: Int, acc: String) -> String ! allo
     elsif k == TK_COMMA()
         acc
     elsif k == TK_RPAREN()
+        acc
+    elsif k == TK_RBRACK()
         acc
     elsif k == TK_LPAREN() && str_contains(acc, "fn ") == 0
         acc
@@ -380,6 +383,8 @@ fn binop_prec(k: Int) -> Int
         1
     elsif k == TK_ANDAND()
         2
+    elsif k == TK_IN()
+        3
     elsif k == TK_EQEQ()
         3
     elsif k == TK_NE()
@@ -479,6 +484,11 @@ fn assign_kind(e: &Expr) -> Int ! alloc
     match e
         XIdent(s) => 1
         XField(b, f) => 3
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                3
+            else
+                0
         XUnary(op, inner) =>
             if op.eq("deref") == 1
                 3
@@ -587,7 +597,9 @@ fn parse_lambda_group_params_go(pr: &mut Parser, acc: String) -> String ! alloc
 fn parse_unary(pr: &mut Parser) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     k = tok_kind(pr, p_peek(pr))
-    if k == TK_MINUS()
+    if k == TK_IDENT() && tok_text(pr, p_peek(pr)).eq("delete") == 1 && tok_kind(pr, p_peek(pr) + 1) == TK_IDENT()
+        parse_mapping_delete(pr)
+    elsif k == TK_MINUS()
         _a = p_advance(pr)
         XUnary("neg", parse_unary(pr))
     elsif k == TK_BANG()
@@ -606,6 +618,26 @@ fn parse_unary(pr: &mut Parser) -> Expr ! alloc
         XUnary("deref", parse_unary(pr))
     else
         parse_postfix(pr)
+
+# Contextual prefix: delete(...) and a local named delete retain their
+# old meaning. Preserve the entry place until semantic selection.
+fn parse_mapping_delete(pr: &mut Parser) -> Expr ! alloc
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    place = parse_postfix(pr)
+    valid = match place.clone()
+        XField(base, fld) => 1
+        XCall(name, args, targs, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                1
+            else
+                0
+        _ => 0
+    if valid == 0
+        p_set_err(pr, "parse error: delete expects a mapping entry")
+    args = List.new[Expr]()
+    args.push(place)
+    XCall("$mapping_delete", args, "", xp)
 
 # `&x` or `&mut x`. `mut` is only the word after `&`, not a keyword.
 fn parse_unary_ref(pr: &mut Parser) -> Expr ! alloc
@@ -632,6 +664,44 @@ fn call_name_from_expr(e: &Expr) -> String ! alloc
         XField(base, fld) => qualified_name(&ident_of(&base), &fld)
         _ => ""
 
+# A balanced [...] followed by ( is an explicit generic call; otherwise
+# it is an index. Look ahead without consuming tokens or changing layout.
+fn parse_brackets_followed_by_call(pr: &Parser) -> Int ! alloc
+    i = p_peek(pr)
+    depth = 0
+    while tok_kind(pr, i) != TK_EOF()
+        k = tok_kind(pr, i)
+        if k == TK_LBRACK()
+            depth = depth + 1
+        elsif k == TK_RBRACK()
+            depth = depth - 1
+            if depth == 0
+                next = i + 1
+                if p_group(pr) > 0
+                    while tok_kind(pr, next) == TK_NL()
+                        next = next + 1
+                if tok_kind(pr, next) == TK_LPAREN()
+                    return 1
+                return 0
+        i = i + 1
+    0
+
+# Retain a compiler-only marker until the contextual mapping pass resolves
+# the nominal receiver, its key type and ownership. Never assume Dict here.
+fn parse_mapping_index(pr: &mut Parser, base: Expr) -> Expr ! alloc
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    _g = p_enter_group(pr)
+    key = parse_expr(pr)
+    _n = p_skip_group_nls(pr)
+    if p_accept(pr, TK_RBRACK()) == 0
+        p_set_err(pr, "parse error: expected ] after mapping index")
+    _h = p_leave_group(pr)
+    args = List.new[Expr]()
+    args.push(base)
+    args.push(key)
+    parse_postfix_go(pr, XCall("$mapping_index", args, "", xp))
+
 fn parse_postfix_go(pr: &mut Parser, e: Expr) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     if tok_kind(pr, p_peek(pr)) == TK_DOT()
@@ -654,6 +724,8 @@ fn parse_postfix_go(pr: &mut Parser, e: Expr) -> Expr ! alloc
             # `1.2.3`, `x.3`: a dot needs a name after it.
             p_set_err(pr, "parse error: expected identifier")
             e
+    elsif tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+        parse_mapping_index(pr, e)
     elsif tok_kind(pr, p_peek(pr)) == TK_LPAREN() && parse_lambda_group_ahead(pr) == 0
         nm = call_name_from_expr(&e)
         if str_len(nm) > 0
@@ -720,7 +792,7 @@ fn parse_trailing_bare(pr: &mut Parser, name: &String) -> Expr ! alloc
 
 # After `e.name`: a method call (with optional type arguments, `List.new[Int]()`) or a field.
 fn parse_postfix_member(pr: &mut Parser, e: Expr, fld: &String) -> Expr ! alloc
-    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK() && parse_brackets_followed_by_call(pr) == 1
         p_advance(pr)
         text = parse_type_text_go(pr, 1, "")
         parse_method_call(pr, e, fld, &trim_closing_bracket(&text))
@@ -789,14 +861,38 @@ fn parse_binary(pr: &mut Parser, min_prec: Int) -> Expr ! alloc
     parse_binary_loop(pr, min_prec, left)
 
 fn parse_binary_loop(pr: &mut Parser, min_prec: Int, left: Expr) -> Expr ! alloc
+    # A borrow, dereference or negation beginning a new statement
+    # after a dedented block is not a continuation of its expression.
+    at = p_peek(pr)
+    if p_group(pr) == 0 && at > 0
+        prev = tok_kind(pr, at - 1)
+        if prev == TK_DEDENT() || prev == TK_NL()
+            return left
     _s = p_skip_group_nls(pr)
     t = p_peek(pr)
     k = tok_kind(pr, t)
-    prec = binop_prec(k)
+    negated = k == TK_IDENT() && tok_text(pr, t).eq("not") == 1 && tok_kind(pr, t + 1) == TK_IN()
+    prec = if negated
+        3
+    else
+        binop_prec(k)
     if prec == 0
         left
     elsif prec < min_prec
         left
+    elsif k == TK_IN() || negated
+        xp = pr.offs.get(p_advance(pr))
+        if negated
+            p_advance(pr)
+        right = parse_binary(pr, prec + 1)
+        args = List.new[Expr]()
+        args.push(left)
+        args.push(right)
+        name = if negated
+            "$mapping_not_in"
+        else
+            "$mapping_in"
+        parse_binary_loop(pr, min_prec, XCall(name, args, "", xp))
     else
         _a = p_advance(pr)
         op = binop_name(k)
@@ -887,11 +983,65 @@ fn or_place(place: &String, fallback: &String) -> String ! alloc
     else
         place.dup()
 
+# Alternating key/value expressions retain evaluation order and duplicate
+# entries. The contextual pass, not the parser, selects MappingBuilder.
+fn parse_mapping_entry(pr: &mut Parser, args: &mut List[Expr]) -> Int ! alloc
+    k = tok_kind(pr, p_peek(pr))
+    if k == TK_IDENT()
+        name = tok_own(pr, p_advance(pr))
+        args.push(XStr(name.dup()))
+        p_skip_group_nls(pr)
+        if p_accept(pr, TK_COLON()) == 1
+            args.push(parse_expr(pr))
+        elsif tok_kind(pr, p_peek(pr)) == TK_COMMA() || tok_kind(pr, p_peek(pr)) == TK_RBRACE()
+            args.push(XIdent(name))
+        else
+            let _parse_err1 = p_set_err(pr, "parse error: expected : or a shorthand mapping entry")
+    elsif k == TK_STRING() || k == TK_SYMBOL || k == TK_LBRACK()
+        if k == TK_LBRACK()
+            p_advance(pr)
+            p_enter_group(pr)
+            key = parse_expr(pr)
+            p_skip_group_nls(pr)
+            if p_accept(pr, TK_RBRACK()) == 0
+                let _parse_err2 = p_set_err(pr, "parse error: expected ] after computed mapping key")
+            p_leave_group(pr)
+            args.push(key)
+        else
+            args.push(parse_primary(pr))
+        p_skip_group_nls(pr)
+        if p_accept(pr, TK_COLON()) == 1
+            args.push(parse_expr(pr))
+        else
+            let _parse_err3 = p_set_err(pr, "parse error: expected : after mapping key")
+    else
+        let _parse_err4 = p_set_err(pr, "parse error: expected identifier, String, Symbol or [expression] mapping key")
+    0
+
+fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    p_enter_group(pr)
+    p_skip_group_nls(pr)
+    args = List.new[Expr]()
+    more = 1
+    while more == 1 && p_has_err(pr) == 0 && tok_kind(pr, p_peek(pr)) != TK_RBRACE()
+        parse_mapping_entry(pr, &mut args)
+        p_skip_group_nls(pr)
+        more = p_accept(pr, TK_COMMA())
+        p_skip_group_nls(pr)
+    if p_has_err(pr) == 0 && p_accept(pr, TK_RBRACE()) == 0
+        let _parse_err5 = p_set_err(pr, "parse error: expected } after mapping entries")
+    p_leave_group(pr)
+    XCall("$mapping_literal", args, "", xp)
+
 fn parse_primary(pr: &mut Parser) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     t = p_peek(pr)
     k = tok_kind(pr, t)
-    if k == TK_INT()
+    if k == TK_LBRACE()
+        parse_mapping_literal(pr)
+    elsif k == TK_INT()
         _a = p_advance(pr)
         XInt(tok_ival(pr, t))
     elsif k == TK_FLOAT()
@@ -996,10 +1146,23 @@ fn parse_on(pr: &mut Parser) -> Expr ! alloc
     body = parse_block_after_indent(pr)
     XOn(place, body, is_kernel, has_index)
 
+# Conditions have no statement identity of their own. Retain the source
+# keyword offset only for candidates; ordinary fields are unwrapped by
+# contextual preparation, without changing their runtime semantics.
+fn parse_mapping_condition(pr: &mut Parser, xp: Int) -> Expr ! alloc
+    cond = parse_expr(pr)
+    if t_dot_read_candidate(&cond) == 1
+        args = List.new[Expr]()
+        args.push(cond)
+        XCall("$mapping_dot_condition", args, "", xp)
+    else
+        cond
+
 fn parse_elsif_arms(pr: &mut Parser, arms: List[TElsif]) -> List[TElsif] ! alloc
     if tok_kind(pr, p_peek(pr)) == TK_ELSIF()
-        _a = p_advance(pr)
-        cond = parse_expr(pr)
+        t = p_advance(pr)
+        xp = pr.offs.get(t)
+        cond = parse_mapping_condition(pr, xp)
         _b = p_skip_nls(pr)
         _c = p_accept(pr, TK_INDENT())
         body = parse_block_after_indent(pr)
@@ -1010,8 +1173,9 @@ fn parse_elsif_arms(pr: &mut Parser, arms: List[TElsif]) -> List[TElsif] ! alloc
         arms
 
 fn parse_if(pr: &mut Parser) -> Expr ! alloc
-    _a = p_advance(pr)
-    cond = parse_expr(pr)
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    cond = parse_mapping_condition(pr, xp)
     _b = p_skip_nls(pr)
     _c = p_accept(pr, TK_INDENT())
     then_b = parse_block_after_indent(pr)
@@ -1185,8 +1349,9 @@ fn skip_kernel_index(pr: &mut Parser) -> Int ! alloc
         0
 
 fn parse_while(pr: &mut Parser) -> Expr ! alloc
-    _a = p_advance(pr)
-    cond = parse_expr(pr)
+    t = p_advance(pr)
+    xp = pr.offs.get(t)
+    cond = parse_mapping_condition(pr, xp)
     _b = p_skip_nls(pr)
     _c = p_accept(pr, TK_INDENT())
     body = parse_block_after_indent(pr)
@@ -1222,7 +1387,7 @@ fn parse_ident_primary(pr: &mut Parser) -> Expr ! alloc
         parse_ident_or_call(pr, &name)
 
 fn parse_ident_or_call(pr: &mut Parser, name: &String) -> Expr ! alloc
-    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK() && parse_brackets_followed_by_call(pr) == 1
         _a = p_advance(pr)
         text = parse_type_text_go(pr, 1, "")
         parse_call_with_type_args(pr, name, &trim_closing_bracket(&text))
@@ -1436,10 +1601,49 @@ fn parse_let(pr: &mut Parser, stmts: List[TStmt], flags: Int) -> TBlock ! alloc
 
 fn parse_block_expr(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
     ex = parse_expr(pr)
-    if p_accept(pr, TK_EQ()) == 1
+    op = parse_compound_name(tok_kind(pr, p_peek(pr)))
+    if op.len() > 0
+        parse_compound_stmt(pr, stmts, ex, &op)
+    elsif p_accept(pr, TK_EQ()) == 1
         parse_assign_stmt(pr, stmts, ex)
     else
         parse_block_expr_tail(pr, stmts, ex)
+
+fn parse_compound_name(k: Int) -> String ! alloc
+    if k == TK_PLUS_EQ()
+        "$mapping_add_assign"
+    elsif k == TK_MINUS_EQ()
+        "$mapping_sub_assign"
+    elsif k == TK_STAR_EQ()
+        "$mapping_mul_assign"
+    elsif k == TK_SLASH_EQ()
+        "$mapping_div_assign"
+    elsif k == TK_PERCENT_EQ()
+        "$mapping_mod_assign"
+    else
+        ""
+
+# Keep one target and one RHS. In particular, do not desugar
+# d[key()] += rhs into two occurrences of key().
+fn parse_compound_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr, op: &String) -> TBlock ! alloc
+    valid = match target.clone()
+        XField(base, fld) => 1
+        XCall(name, args, targs, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                1
+            else
+                0
+        _ => 0
+    if valid == 0
+        p_set_err(pr, "parse error: compound assignment currently requires a mapping entry")
+    xp = pr.offs.get(p_advance(pr))
+    rhs = parse_expr(pr)
+    args = List.new[Expr]()
+    args.push(target)
+    args.push(rhs)
+    stmts.push(mk_stmt(pr, 0, "", XCall(op.dup(), args, "", xp)))
+    p_skip_nls(pr)
+    parse_block_go(pr, stmts)
 
 # `lvalue = expr`: the lvalue is an identifier, a chain of fields or `*p`.
 fn parse_assign_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr) -> TBlock ! alloc
@@ -1461,7 +1665,13 @@ fn parse_block_expr_tail(pr: &mut Parser, stmts: List[TStmt], ex: Expr) -> TBloc
     _a = p_skip_nls(pr)
     if at_block_end(pr) == 1
         _c = p_accept(pr, TK_DEDENT())
-        TBlock(stmts, ex, 0)
+        # A negative parser identity is reserved for contextual tail
+        # resolution. tree_ids replaces it with a fresh positive move ID.
+        id = if t_dot_read_candidate(&ex) == 1
+            0 - p_next_id(pr)
+        else
+            0
+        TBlock(stmts, ex, id)
     else
         _d = list_push(&mut stmts, mk_stmt(pr, 0, "", ex))
         parse_block_go(pr, stmts)
@@ -1662,6 +1872,100 @@ fn parse_deprecated_arg(pr: &mut Parser) -> Int ! alloc
                 _s = list_set(pr.dep, 0, "d:" + text)
                 4
 
+# Declaration parameters retain bounds as structured AST metadata. Type applications
+# and protocol declarations continue to use parse_type_params and cannot consume bounds.
+fn parse_type_params_decl(pr: &mut Parser) -> TGenericParams ! alloc
+    params = List.new[String]()
+    bounds = List.new[TGenericBound]()
+    if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
+        _a = p_advance(pr)
+        parse_type_params_decl_go(pr, params, bounds)
+    else
+        TGenericParams(params, bounds)
+
+fn parse_type_params_decl_go(pr: &mut Parser, params: List[String], bounds: List[TGenericBound]) -> TGenericParams ! alloc
+    t = p_peek(pr)
+    k = tok_kind(pr, t)
+    if k == TK_RBRACK()
+        _a = p_advance(pr)
+        TGenericParams(params, bounds)
+    elsif k == TK_COMMA()
+        _a = p_advance(pr)
+        parse_type_params_decl_go(pr, params, bounds)
+    elsif k == TK_TICK()
+        _a = p_advance(pr)
+        nt = p_peek(pr)
+        if tok_kind(pr, nt) != TK_IDENT()
+            _e = p_set_err(pr, "parse error: expected lifetime name")
+            TGenericParams(params, bounds)
+        else
+            _b = p_advance(pr)
+            name = "'" + tok_own(pr, nt)
+            if parse_type_param_name_seen(&params, &name) == 1
+                _e = p_set_err(pr, "parse error: duplicate generic parameter")
+            _c = params.push(name)
+            if tok_kind(pr, p_peek(pr)) == TK_COLON()
+                _e = p_set_err(pr, "parse error: protocol bounds cannot constrain lifetimes")
+                _c = p_advance(pr)
+                ignored = parse_generic_bound_protocols(pr, List.new[String]())
+                return parse_type_params_decl_go(pr, params, bounds)
+            parse_type_params_decl_go(pr, params, bounds)
+    elsif k == TK_IDENT()
+        _a = p_advance(pr)
+        name = tok_own(pr, t)
+        if parse_type_param_name_seen(&params, &name) == 1
+            _e = p_set_err(pr, "parse error: duplicate generic parameter")
+        _b = params.push(name.dup())
+        if tok_kind(pr, p_peek(pr)) == TK_COLON()
+            _c = p_advance(pr)
+            claims = parse_generic_bound_protocols(pr, List.new[String]())
+            if claims.len() == 0
+                _e = p_set_err(pr, "parse error: expected protocol bound")
+            else
+                bounds.push(TGenericBound(name, claims))
+            parse_type_params_decl_go(pr, params, bounds)
+        else
+            parse_type_params_decl_go(pr, params, bounds)
+    else
+        _e = p_set_err(pr, "parse error: expected generic parameter or ]")
+        TGenericParams(params, bounds)
+
+fn parse_type_param_name_seen(params: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < params.len()
+        if params.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
+fn parse_generic_bound_protocols(pr: &mut Parser, out: List[String]) -> List[String] ! alloc
+    if tok_kind(pr, p_peek(pr)) != TK_IDENT()
+        _e = p_set_err(pr, "parse error: expected protocol bound")
+        out
+    else
+        claim = trim_spaces(parse_type_text(pr))
+        if claim.len() == 0
+            _e = p_set_err(pr, "parse error: expected protocol bound")
+            out
+        elsif parse_generic_bound_seen(&out, &claim) == 1
+            _e = p_set_err(pr, "parse error: duplicate protocol bound")
+            out
+        else
+            out.push(claim)
+            if tok_kind(pr, p_peek(pr)) == TK_PLUS()
+                _a = p_advance(pr)
+                parse_generic_bound_protocols(pr, out)
+            else
+                out
+
+fn parse_generic_bound_seen(xs: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        if xs.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
 # type_params -> "[" IDENT ("," IDENT)* "]" | empty; returns the names.
 fn parse_type_params(pr: &mut Parser) -> List[String] ! alloc
     ps = list_new[String]()
@@ -1780,15 +2084,15 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
         name = or_fn_name(&tok_own(pr, nt))
         if str_eq(name, "any") == 1
             _e = p_set_err(pr, "parse error: struct name `any` is reserved")
-        declared = parse_type_params(pr)
+        declared = parse_type_params_decl(pr)
+        generic_bounds = declared.bounds
         sparams = list_new[String]()
         lifetimes = list_new[String]()
-        _tp = split_tick_names(&declared, 0, list_len(&declared), 0, &mut sparams)
-        _lt = split_tick_names(&declared, 0, list_len(&declared), 1, &mut lifetimes)
+        _tp = split_tick_names(&declared.params, 0, list_len(&declared.params), 0, &mut sparams)
+        _lt = split_tick_names(&declared.params, 0, list_len(&declared.params), 1, &mut lifetimes)
+        # Generic structs may claim parameterized protocols. Their bounds and claims
+        # are retained on TStruct and checked after module qualification.
         impls = parse_impl_clause(pr)
-        if list_len(&sparams) > 0
-            if list_len(&impls) > 0
-                _e = p_set_err(pr, "parse error: generic struct cannot declare protocol impl")
         _b = p_skip_nls(pr)
         _c = p_accept(pr, TK_INDENT())
         fields = parse_struct_fields(pr, list_new[TField]())
@@ -1796,10 +2100,10 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
             _d = p_accept(pr, TK_DEDENT())
         else
             _d = 0
-        TStruct(name, fields, layout_c, sparams, is_frame, impls, "", tyat_since(pr, start), lifetimes, 0)
+        TStruct(name, fields, layout_c, sparams, generic_bounds, is_frame, impls, "", tyat_since(pr, start), lifetimes, 0)
     else
         _e = p_set_err(pr, "parse error: expected struct name")
-        TStruct("_bad", List.new[TField](), 0, List.new[String](), 0, List.new[String](), "", "", List.new[String](), 0)
+        TStruct("_bad", List.new[TField](), 0, List.new[String](), List.new[TGenericBound](), 0, List.new[String](), "", "", List.new[String](), 0)
 
 fn parse_impl_clause(pr: &mut Parser) -> List[String] ! alloc
     if tok_kind(pr, p_peek(pr)) != TK_IDENT()
@@ -1828,11 +2132,26 @@ fn parse_impl_named(pr: &mut Parser) -> String ! alloc
     else
         nt = p_advance(pr)
         name = tok_own(pr, nt)
-        if p_accept(pr, TK_LBRACK()) == 1
-            args = parse_impl_type_args(pr, "")
-            name + "[" + args + "]"
+        # An impl claim is one complete type expression. Parse its optional module
+        # qualifier and generic arguments explicitly so the next claim is not swallowed.
+        if p_accept(pr, TK_DOT()) == 1
+            if tok_kind(pr, p_peek(pr)) != TK_IDENT()
+                _e = p_set_err(pr, "parse error: expected qualified type name in impl")
+                name
+            else
+                qn = p_advance(pr)
+                name = name + "." + tok_own(pr, qn)
+                if p_accept(pr, TK_LBRACK()) == 1
+                    args = parse_impl_type_args(pr, "")
+                    name + "[" + args + "]"
+                else
+                    name
         else
-            name
+            if p_accept(pr, TK_LBRACK()) == 1
+                args = parse_impl_type_args(pr, "")
+                name + "[" + args + "]"
+            else
+                name
 
 fn parse_impl_type_args(pr: &mut Parser, acc: String) -> String ! alloc
     if p_accept(pr, TK_RBRACK()) == 1
@@ -1957,7 +2276,9 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
     if tok_kind(pr, nt) == TK_IDENT()
         nt = p_advance(pr)
         name = or_fn_name(&tok_own(pr, nt))
-        tparams = parse_type_params(pr)
+        declared = parse_type_params_decl(pr)
+        tparams = declared.params
+        generic_bounds = declared.bounds
         _b = p_accept(pr, TK_LPAREN())
         params = parse_params(pr, list_new[TParam]())
         _n = p_skip_nls(pr)
@@ -1968,10 +2289,10 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
         _f = p_skip_nls(pr)
         _g = p_accept(pr, TK_INDENT())
         body = parse_block_after_indent(pr)
-        TFn(name, params, body, ret, no_heap, 0, fx, tparams, "", 0, "", tyat_since(pr, start), "")
+        TFn(name, params, body, ret, no_heap, 0, fx, tparams, generic_bounds, "", 0, "", tyat_since(pr, start), "")
     else
         _e = p_set_err(pr, "parse error: expected function name")
-        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
+        TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), list_new[TGenericBound](), "", 0, "", "", "")
 
 # `extern` followed by `fn` at an item: an `extern fn` (SPEC «Enlace con Rust»). `extern` is a
 # keyword only there; anywhere else it is an identifier.
@@ -2024,7 +2345,7 @@ fn parse_extern_fn(pr: &mut Parser) -> TFn ! alloc
                         _e = p_set_err(pr, "parse error: an `extern fn` has no body")
                         method_bad()
                     else
-                        TFn(name.dup(), params, empty_block(), ret, 0, 0, fx, List.new[String](), "", 0, "", tyat_since(pr, start), name)
+                        TFn(name.dup(), params, empty_block(), ret, 0, 0, fx, List.new[String](), List.new[TGenericBound](), "", 0, "", tyat_since(pr, start), name)
 
 # 1 `method`, 2 `static`, 3 `init` when the next token starts such an item and an identifier follows.
 fn parse_method_kw(pr: &Parser) -> Int ! alloc
@@ -2041,7 +2362,7 @@ fn parse_method_kw(pr: &Parser) -> Int ! alloc
         0
 
 fn method_bad() -> TFn ! alloc
-    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), "", 0, "", "", "")
+    TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), List.new[TGenericBound](), "", 0, "", "", "")
 
 # `method T.name(self, params) -> R`, `static T.name(params) -> R` and `init T(params) ! fx`: a function
 # `T__name` (`T__new` for `init`, which returns a `T`); a method takes `self: T` first.
@@ -2082,7 +2403,7 @@ fn parse_method_sig(pr: &mut Parser, mk: Int, recv: &String, name: &String, tpar
     _f = p_skip_nls(pr)
     _g = p_accept(pr, TK_INDENT())
     body = parse_block_after_indent(pr)
-    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, recv.dup(), mk, "", tyat_since(pr, start), "")
+    TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, List.new[TGenericBound](), recv.dup(), mk, "", tyat_since(pr, start), "")
 
 fn parse_method_ret(pr: &mut Parser, mk: Int, recv: &String) -> String ! alloc
     if mk == 3
@@ -2287,10 +2608,10 @@ fn parse_attributed_item(pr: &mut Parser, it: &mut Items, bits: Int) -> Int ! al
 
 # The item with its attributes: `nh` is @no_heap, `dep` the "d:" message ("" when none).
 fn fn_with_attrs(f: &TFn, nh: Int, dep: &String, ar: Int) -> TFn ! alloc
-    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone(), f.extern_sym.clone())
+    TFn(f.name.clone(), f.params.clone(), f.body.clone(), f.ret.clone(), nh, ar, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.clone(), f.mkind, dep.dup(), f.tyat.clone(), f.extern_sym.clone())
 
 fn struct_with_dep(s: &TStruct, dep: &String) -> TStruct ! alloc
-    TStruct(s.name.clone(), s.fields.clone(), s.layout_c, s.tparams.clone(), s.is_frame, s.protocols.clone(), dep.dup(), s.tyat.clone(), s.lifetimes.clone(), s.stays)
+    TStruct(s.name.clone(), s.fields.clone(), s.layout_c, s.tparams.clone(), s.generic_bounds.clone(), s.is_frame, s.protocols.clone(), dep.dup(), s.tyat.clone(), s.lifetimes.clone(), s.stays)
 
 fn enum_with_dep(e: &TEnum, dep: &String) -> TEnum ! alloc
     TEnum(e.name.clone(), e.variants.clone(), e.tparams.clone(), e.protocols.clone(), dep.dup(), e.tyat.clone())
@@ -2517,11 +2838,22 @@ fn parse_program_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> T
         parse_program_resolve_methods(tp, errs, ndots)
 
 fn parse_program_with_protocols(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
+    # Bind receiver parameters before adding synthetic protocol parameters;
+    # then check the unspecialized nominal claims exactly once.
+    _m = methods_bind_struct_params(&mut tp)
+    _l = lower_implicit_protocol_parameters(&mut tp, errs)
     tp = add_provided(tp)
     _p = check_program_protocols(&tp, errs)
     parse_program_resolve_methods(tp, errs, ndots)
 
 fn parse_program_resolve_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
+    if list_len(errs) > 0
+        tp
+    else
+        lowered = mapping_prepare_program(tp, errs)
+        parse_program_resolve_lowered(lowered, errs, ndots)
+
+fn parse_program_resolve_lowered(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
     if list_len(errs) > 0
         tp
     elsif ndots > 0

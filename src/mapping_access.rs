@@ -105,7 +105,8 @@ fn check_custom_operation(
     let reference = |inner: Type, mutable| Type::Ref {
         mutable, lifetime: None, inner: Box::new(inner), span,
     };
-    let mut want = vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)];
+    let key_arg = if operation == "put" { s.key.clone() } else { reference(s.key.clone(), false) };
+    let mut want = vec![reference(receiver.clone(), mutable), key_arg];
     let (ret, effects) = match operation {
         "put" => {
             want.push(s.value.clone());
@@ -235,8 +236,16 @@ fn borrowed(e: Expr, mutable: bool) -> Expr {
         span: Span { end: span.end.saturating_add(1), ..span },
     }
 }
+
+fn borrowed_receiver(e: Expr, receiver_ty: &Type, mutable: bool) -> Expr {
+    if matches!(receiver_ty, Type::Ref { mutable: existing, .. } if !mutable || *existing) {
+        e
+    } else {
+        borrowed(e, mutable)
+    }
+}
 fn custom_operands(
-    base: Expr, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, span: Span,
+    base: Expr, receiver_ty: &Type, key: Expr, key_was_ref: bool, selection: &Selection, mutable: bool, owned_key: bool, span: Span,
 ) -> DiagResult<Vec<Expr>> {
     if !stable(&base) {
         return Err(error("bind the custom mapping receiver to a local before indexing", span));
@@ -245,7 +254,7 @@ fn custom_operands(
         && !matches!(&key, Expr::String { parts, .. } if parts.is_empty()) {
         return Err(error("bind an owned computed custom mapping key to a local before indexing", key.span()));
     }
-    Ok(vec![borrowed(base, mutable), if key_was_ref { key } else { borrowed(key, false) }])
+    Ok(vec![borrowed_receiver(base, receiver_ty, mutable), if owned_key || key_was_ref { key } else { borrowed(key, false) }])
 }
 
 /// A nested operation never publishes a pointer to the interior map.
@@ -287,7 +296,8 @@ fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: b
         physical = base;
     }
     keys.reverse();
-    let mut args = vec![borrowed(cursor.clone(), mutable)];
+    let receiver_ty = ty_at(cursor, types).ok_or_else(|| error("cannot resolve nested map receiver type", cursor.span()))?;
+    let mut args = vec![borrowed_receiver(cursor.clone(), receiver_ty, mutable)];
     args.extend(keys);
     Ok(Some(args))
 }
@@ -324,6 +334,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
         *e = call(marker.into(), vec![], path, span);
         return Ok(());
     }
+    let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?;
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
@@ -335,7 +346,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
             if !stable(&base) {
                 return Err(error("bind the mapping receiver to a local before indexing", span));
             }
-            call("dict_index".into(), vec![], vec![borrowed(base, false), key], span)
+            call("dict_index".into(), vec![], vec![borrowed_receiver(base, receiver_ty, false), key], span)
         } else {
             // dict_at currently mints a long-lived loan from an owned place.
             // A key expression must not mutate/drop that place before lookup.
@@ -353,7 +364,7 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
         if !scalar(&selection.value) {
             return Err(error("custom mapping non-scalar borrowed indexing is not yet enabled", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, false, span)?;
+        let args = custom_operands(base, receiver_ty, key, key_was_ref, &selection, false, false, span)?;
         let generics = selection.args.into_iter().map(TypeArg::Type).collect();
         let call_span = Span { start: span.start.saturating_add(1), ..span };
         Expr::Unary { op: UnOp::Deref,
@@ -411,6 +422,7 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
         path.extend([key, value]);
         return Ok(Stmt::Expr(call(name.into(), vec![], path, span)));
     }
+    let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?;
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
@@ -419,9 +431,9 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
         return Err(error("bind the mapping receiver to an owned local or field before assignment", span));
     }
     let (name, generics, mut args) = if selection.builtin() {
-        ("dict_put".into(), vec![], vec![borrowed(base, true), key])
+        ("dict_put".into(), vec![], vec![borrowed_receiver(base, receiver_ty, true), key])
     } else {
-        let args = custom_operands(base, key, key_was_ref, &selection, true, span)?;
+        let args = custom_operands(base, receiver_ty, key, key_was_ref, &selection, true, true, span)?;
         (format!("{}__put", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), args)
     };
     args.push(value);
@@ -489,7 +501,7 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     } else if selection.builtin() {
         ("dict_at_mut".into(), vec![], vec![base, key])
     } else {
-        let operands = custom_operands(base, key, key_was_ref, &selection, true, *span)?;
+        let operands = custom_operands(base, receiver_type, key, key_was_ref, &selection, true, false, *span)?;
         (format!("{}__at_mut", selection.name), selection.args.into_iter().map(TypeArg::Type).collect(), operands)
     };
     let lookup_span = target.span();
@@ -581,6 +593,7 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
         *e = if negated { Expr::Unary { op: UnOp::Not, expr: Box::new(inner), span } } else { inner };
         return Ok(());
     }
+    let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve mapping receiver type", span))?;
     let key_was_ref = matches!(ty_at(&key, types), Some(Type::Ref { .. }));
     visit(&mut base, types, env)?;
     visit(&mut key, types, env)?;
@@ -589,17 +602,17 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
     }
     let lowered = if selection.builtin() {
         if deletion {
-            call("dict_remove".into(), vec![], vec![borrowed(base, true), key], span)
+            call("dict_remove".into(), vec![], vec![borrowed_receiver(base, receiver_ty, true), key], span)
         } else {
             // Key evaluation comes before receiver evaluation. No persistent
             // reference is returned; the operation only borrows for its call.
-            call("dict_contains_key".into(), vec![], vec![key, borrowed(base, false)], span)
+            call("dict_contains_key".into(), vec![], vec![key, borrowed_receiver(base, receiver_ty, false)], span)
         }
     } else {
         if !deletion && !inert_key(&key) {
             return Err(error("bind a computed custom membership key to a local first", span));
         }
-        let args = custom_operands(base, key, key_was_ref, &selection, deletion, span)?;
+        let args = custom_operands(base, receiver_ty, key, key_was_ref, &selection, deletion, false, span)?;
         call(format!("{}__{operation}", selection.name),
             selection.args.into_iter().map(TypeArg::Type).collect(), args, span)
     };
@@ -664,11 +677,11 @@ mod tests {
         let Item::Fn(read) = &p.items[0] else { panic!("expected function") };
         assert!(matches!(read.body.tail.as_deref(), Some(Expr::Call { func, args, .. })
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_index")
-                && matches!(&args[0], Expr::Unary { op: UnOp::Ref, .. })));
+                && matches!(&args[0], Expr::Ident { name, .. } if name == "d")));
         let Item::Fn(write) = &p.items[1] else { panic!("expected function") };
         assert!(matches!(&write.body.stmts[0], Stmt::Expr(Expr::Call { func, args, .. })
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_put")
-                && matches!(&args[0], Expr::Unary { op: UnOp::RefMut, .. })));
+                && matches!(&args[0], Expr::Ident { name, .. } if name == "d")));
     }
 
     #[test]

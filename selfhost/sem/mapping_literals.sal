@@ -1,0 +1,776 @@
+# Contextual mapping literal materialization. No emitter-specific operations:
+# the ordinary checked calls own, lend and release their arguments.
+import "../ast/tast.sal"
+import "../ast/tygeneric.sal"
+import "../ast/thash.sal"
+
+# The records share the inference table with dotted method resolutions;
+# namespaced keys keep literals separate, including nested expressions.
+fn mapping_record_key(fname: &String, xp: Int, slot_index: Int) -> String ! alloc
+    "$mapping:" + fname + ":" + xp.to_str() + ":" + slot_index.to_str()
+
+fn mapping_literal_marker(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("$mapping_literal")
+        _ => 0
+
+fn mapping_stable_key(e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => 1
+        XField(base, fld) => mapping_stable_key(&base)
+        _ => 0
+
+# Do not hoist key evaluation across a receiver loan. The first read
+# increment accepts stable places and inert scalar/string literals only.
+fn mapping_inert_read_key(e: &Expr) -> Int ! alloc
+    match e
+        XInt(v) => 1
+        XFloat(bits, txt) => 1
+        XBool(v) => 1
+        XStr(s) => 1
+        XCall(name, args, targs, xp) =>
+            if name.eq("__symbol") == 1 && args.len() == 1
+                match args.get(0)
+                    XStr(s) => 1
+                    _ => 0
+            else
+                0
+        _ => mapping_stable_key(e)
+
+# Nested bracket receivers are accepted only as a chain of inert keys.
+fn mapping_read_receiver(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                mapping_read_receiver(&args.get(0)) * mapping_inert_read_key(&args.get(1))
+            else
+                0
+        _ => mapping_stable_key(e)
+
+# Flatten the path using the recorded type at each step. The runtime
+# traverses from one borrowed root, never from a temporary owned handle.
+# A source field has no byte offset in Expr. Give every selected dot in
+# a receiver chain its own structural record namespace, relative to the
+# enclosing operation, including the depth of intervening brackets.
+fn mapping_path_record_fn(fname: &String, xp: Int, depth: Int) -> String ! alloc
+    "$mapping-path:" + fname + ":" + xp.to_str() + ":" + depth.to_str()
+
+fn mapping_path_has_dot(e: &Expr) -> Int
+    match e
+        XField(base, fld) => 1
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                mapping_path_has_dot(&args.get(0))
+            else
+                0
+        _ => 0
+
+fn mapping_path_record_owner(fname: &String, ta: &String) -> String ! alloc
+    if ta.len() > 0
+        ta.dup()
+    else
+        fname.dup()
+
+# Replay only the dot selections made by typed preliminary inference.
+# Structural fields remain fields, even when their spelling is a key.
+fn mapping_path_replay(e: &Expr, fname: &String, xp: Int, depth: Int, records: &HT) -> Expr ! alloc
+    match e
+        XField(base, fld) =>
+            owner = mapping_path_record_fn(fname, xp, depth)
+            child = mapping_path_replay(&base, fname, xp, depth + 1, records)
+            if records.get(&mapping_record_key(&owner, 0, 0 - 1)).len() > 0
+                args = List.new[Expr]()
+                args.push(child)
+                args.push(XStr(fld.dup()))
+                XCall("$mapping_index", args, owner, 0)
+            else
+                XField(child, fld.dup())
+        XCall(name, args, ta, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                actual = List.new[Expr]()
+                actual.push(mapping_path_replay(&args.get(0), fname, xp, depth + 1, records))
+                actual.push(tc_expr(&args.get(1)))
+                owner = mapping_path_record_fn(fname, xp, depth)
+                XCall(name.dup(), actual, owner, 0)
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn mapping_path_replay_args(args: &List[Expr], root: Int, fname: &String, xp: Int, records: &HT) -> List[Expr] ! alloc
+    actual = List.new[Expr]()
+    i = 0
+    while i < args.len()
+        if i == root
+            actual.push(mapping_path_replay(&args.get(i), fname, xp, 0, records))
+        else
+            actual.push(tc_expr(&args.get(i)))
+        i = i + 1
+    actual
+
+fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr], errs: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2
+                errs.push("E_TYPE: invalid nested mapping path")
+                return 0
+            owner = mapping_path_record_owner(fname, targs)
+            receiver = records.get(&mapping_record_key(&owner, xp, 0))
+            result = records.get(&mapping_record_key(&owner, xp, 0 - 1))
+            if ty_base(&ty_deref(&receiver)).eq("Dict") == 0 || ty_base(&ty_deref(&result)).eq("Dict") == 0
+                errs.push("E_TYPE: nested traversal requires Dict-valued entries")
+                return 0
+            ok = mapping_read_path(&args.get(0), fname, records, out, errs)
+            if ok == 1
+                out.push(tc_expr(&args.get(1)))
+            ok
+        _ =>
+            if mapping_stable_key(e) == 0
+                errs.push("E_TYPE: nested mapping requires a stable root")
+                0
+            else
+                out.push(tc_expr(e))
+                1
+
+# The first recorded lookup supplies the actual root type, not the
+# implicit shared reference of a later lookup.
+fn mapping_read_root_type(e: &Expr, fname: &String, records: &HT) -> String ! alloc
+    match e
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                if mapping_stable_key(&args.get(0)) == 1
+                    owner = mapping_path_record_owner(fname, &ta)
+                    records.get(&mapping_record_key(&owner, xp, 0))
+                else
+                    mapping_read_root_type(&args.get(0), fname, records)
+            else
+                ""
+        _ => ""
+
+fn mapping_nested_loan(e: &Expr, fname: &String, records: &HT, actual: &mut List[Expr], mutating: Int, errs: &mut List[String]) -> Int ! alloc
+    root_ty = mapping_read_root_type(e, fname, records)
+    if root_ty.len() == 0 || mapping_read_path(e, fname, records, actual, errs) == 0
+        errs.push("E_TYPE: unresolved nested mapping root")
+        return 0
+    if tg_is_ref(&root_ty) == 1
+        if mutating == 1 && ty_is_mut_ref(&root_ty) == 0
+            errs.push("E_BORROW: nested mutation requires an exclusive root")
+            return 0
+    else
+        root = tc_expr(&actual.get(0))
+        op = if mutating == 1
+            "refmut"
+        else
+            "ref"
+        actual.set(0, XUnary(op, root))
+    1
+
+fn mapping_direct_local(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        _ => 0
+
+# Field assignments carry a parser statement ID even though XField has
+# no source offset. Use a separate negative record namespace for writes.
+fn mapping_dot_stmt_offset(id: Int) -> Int
+    0 - id - 1
+
+fn mapping_dot_selected_key(fname: &String) -> String ! alloc
+    "$mapping-dot-write:" + fname
+
+fn mapping_dot_write_place(st: &TStmt) -> Int
+    if st.kind != 3 || st.id <= 0
+        return 0
+    match st.target
+        XField(base, fld) => t_dot_path_candidate(&base)
+        _ => 0
+
+# Binding and return expressions have stable source statement IDs too.
+# Do not classify nested fields or explicit reference expressions as reads.
+fn mapping_dot_read_place(st: &TStmt) -> Int
+    if st.id <= 0 || (st.kind != 1 && st.kind != 2)
+        return 0
+    t_dot_read_candidate(&st.expr)
+
+# Only source tails with a dedicated negative parser identity qualify.
+# The same parser counter supplies statement IDs, so their records cannot
+# collide, even in nested scopes. Positive move IDs are never consulted.
+fn mapping_dot_tail_place(b: &TBlock) -> Int
+    if b.id >= 0
+        return 0
+    t_dot_read_candidate(&b.tail)
+
+# Each expression leaf has a distinct structural path relative to its
+# source statement/tail. No counter shared by inference and lowering, and
+# no hashes or integer overflow for deeply nested binary expressions.
+fn mapping_dot_record_fn(fname: &String, path: &String) -> String ! alloc
+    if path.len() == 0
+        fname.dup()
+    else
+        "$mapping-dot:" + fname + ":" + path
+
+fn mapping_index_place(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("$mapping_index")
+        XField(base, fld) => mapping_index_place(&base)
+        XUnary(op, inner) => mapping_index_place(&inner)
+        _ => 0
+
+fn mapping_fresh_offset(counter: &mut List[Int]) -> Int ! alloc
+    n = counter.get(0) + 1
+    counter.set(0, n)
+    # A separate range, beyond realistic source offsets, for calls inserted
+    # by this pass. The caller shares the counter throughout each function.
+    1099511627776 + n
+
+fn mapping_type_args(target: &String) -> String ! alloc
+    args = tg_args(target)
+    result = ""
+    i = 0
+    while i < args.len()
+        if i > 0
+            result = result + ", "
+        result = result + args.get(i)
+        i = i + 1
+    result
+
+fn mapping_bind(name: &String, ty: &String, value: Expr) -> TStmt ! alloc
+    TStmt(1, name.dup(), value, ty.dup(), 1, XNone, 0, 0, 0)
+
+# Direct values only. A future block traversal must reject any marker left
+# inside unsupported expression contexts, rather than hoisting it across
+# unrelated evaluations.
+fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+            else
+                mapping_visit(e, fname, records, counter, errs)
+        _ => mapping_visit(e, fname, records, counter, errs)
+
+fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    target = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if target.len() == 0 || args.len() % 2 != 0
+        errs.push("E_TYPE: mapping literal has no resolved construction type")
+        return XNone
+    base = ty_base(&target)
+    builtin = base.eq("Dict") == 1
+    type_args = mapping_type_args(&target)
+    at = mapping_fresh_offset(counter)
+    local = "$map_" + at.to_str()
+    constructor = if builtin
+        "dict_new"
+    else
+        base + "__build_empty"
+    out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
+    i = 0
+    while i < args.len() && errs.len() == 0
+        key = mapping_visit(&args.get(i), fname, records, counter, errs)
+        raw_ty = records.get(&mapping_record_key(fname, xp, i))
+        if raw_ty.len() == 0
+            errs.push("E_TYPE: mapping literal has no resolved key type")
+            return XNone
+        nested = mapping_literal_marker(&args.get(i + 1))
+        if !builtin || nested == 1
+            key_name = local + "_key_" + i.to_str()
+            # Builder insertion owns the key; bind it once before the value
+            # is materialized so source evaluation order remains unchanged.
+            out.push(mapping_bind(&key_name, &"", key))
+            key = XIdent(key_name)
+        value = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
+        if errs.len() > 0
+            return XNone
+        actual = List.new[Expr]()
+        actual.push(XIdent(local.dup()))
+        actual.push(key)
+        actual.push(value)
+        insert_at = mapping_fresh_offset(counter)
+        if builtin
+            out.push(TStmt(0, "", XCall("dict_put", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        else
+            # Consuming builder: assign the returned Self back into the
+            # generated local. No implicit clone or MutableMapping required.
+            insert = base + "__build_insert"
+            out.push(TStmt(1, local.dup(), XCall(insert, actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
+        i = i + 2
+    XIdent(local)
+
+# Rebuild blocks without moving evaluations across conditionals or calls.
+fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
+            mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
+            0
+        elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
+            out.push(mapping_lower_write(&st, fname, records, counter, errs))
+            0
+        elsif st.kind == 3 && mapping_index_place(&st.target) == 1
+            out.push(mapping_lower_write(&st, fname, records, counter, errs))
+            0
+        else
+            value = if mapping_dot_read_place(&st) == 1
+                mapping_lower_dot_read(&st, fname, records, counter, errs)
+            elsif st.kind == 1 || st.kind == 2
+                mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
+            else
+                mapping_visit(&st.expr, fname, records, counter, errs)
+            target = mapping_visit(&st.target, fname, records, counter, errs)
+            out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id))
+            0
+        i = i + 1
+    tail = if mapping_dot_tail_place(b) == 1
+        mapping_lower_dot_value(&b.tail, 0 - b.id, fname, records, counter, errs)
+    else
+        mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
+    TBlock(out, tail, b.id)
+
+# C prefixes cannot collide with the L/R paths of source statements
+# and tails, even if a byte offset equals a parser statement ID.
+fn mapping_dot_arg_path(i: Int) -> String ! alloc
+    "C" + i.to_str() + "/"
+
+fn mapping_visit_args(xs: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        arg = xs.get(i)
+        value = if xp > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_lower_dot_at(&arg, xp, fname, &mapping_dot_arg_path(i), records, counter, errs)
+        else
+            mapping_visit(&arg, fname, records, counter, errs)
+        out.push(value)
+        i = i + 1
+    out
+
+fn mapping_visit_elsifs(xs: &List[TElsif], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        cond = mapping_visit(&a.cond, fname, records, counter, errs)
+        body = mapping_lower_block(&a.body, fname, records, counter, errs)
+        out.push(TElsif(cond, body))
+        i = i + 1
+    out
+
+fn mapping_visit_arms(xs: &List[TArm], fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        if a.has_suite == 1
+            suite = mapping_lower_block(&a.suite, fname, records, counter, errs)
+            out.push(TArm(tc_pat(&a.pat), tc_expr(&a.body), suite, a.has_suite))
+        else
+            body = mapping_visit(&a.body, fname, records, counter, errs)
+            out.push(TArm(tc_pat(&a.pat), body, tc_block(&a.suite), a.has_suite))
+        i = i + 1
+    out
+
+fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_dot_condition") == 1
+                if args.len() != 1
+                    errs.push("E_TYPE: invalid internal mapping condition")
+                    XNone
+                else
+                    mapping_lower_dot_at(&args.get(0), xp, fname, &"Q/", records, counter, errs)
+            elsif name.eq("$mapping_literal") == 1
+                errs.push("E_TYPE: bind a mapping literal to a local before using it in this expression")
+                XNone
+            elsif name.eq("$mapping_index") == 1
+                mapping_lower_read(&args, fname, xp, records, counter, errs)
+            elsif name.eq("$mapping_in") + name.eq("$mapping_not_in") > 0
+                mapping_lower_membership(&name, &args, fname, xp, records, counter, errs)
+            elsif name.eq("$mapping_delete") == 1
+                mapping_lower_delete(&args, fname, xp, records, counter, errs)
+            else
+                XCall(name.dup(), mapping_visit_args(&args, fname, xp, records, counter, errs), targs.dup(), xp)
+        XBin(op, l, r) =>
+            left = mapping_visit(&l, fname, records, counter, errs)
+            right = mapping_visit(&r, fname, records, counter, errs)
+            XBin(op.dup(), left, right)
+        XField(base, fld) => XField(mapping_visit(&base, fname, records, counter, errs), fld.dup())
+        XUnary(op, inner) => XUnary(op.dup(), mapping_visit(&inner, fname, records, counter, errs))
+        XTo(place, inner) => XTo(place.dup(), mapping_visit(&inner, fname, records, counter, errs))
+        XTry(inner) => XTry(mapping_visit(&inner, fname, records, counter, errs))
+        XBlock(body) => XBlock(mapping_lower_block(&body, fname, records, counter, errs))
+        XOn(place, body, kern, idx) => XOn(place.dup(), mapping_lower_block(&body, fname, records, counter, errs), kern, idx)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            test = mapping_visit(&cond, fname, records, counter, errs)
+            yes = mapping_lower_block(&then_b, fname, records, counter, errs)
+            no = mapping_lower_block(&else_b, fname, records, counter, errs)
+            rest = mapping_visit_elsifs(&elsifs, fname, records, counter, errs)
+            XIf(test, yes, no, has_else, rest)
+        XWhile(cond, body) => XWhile(mapping_visit(&cond, fname, records, counter, errs), mapping_lower_block(&body, fname, records, counter, errs))
+        XMatch(scrut, arms) => XMatch(mapping_visit(&scrut, fname, records, counter, errs), mapping_visit_arms(&arms, fname, records, counter, errs))
+        XLambda(param, body) => XLambda(param.dup(), mapping_visit(&body, fname, records, counter, errs))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), mapping_lower_block(&body, fname, records, counter, errs))
+        _ => tc_expr(e)
+
+fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! alloc
+    counter = List.new[Int]()
+    counter.push(0)
+    body = mapping_lower_block(&f.body, &f.name, records, &mut counter, errs)
+    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
+
+# Scalar nominal reads are ordinary calls returning a shared reference,
+# followed immediately by a scalar dereference. The regular ownership
+# and effect passes see both the actual receiver and key.
+fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_read_resolved(&actual, fname, xp, records, counter, errs)
+    mapping_lower_read_resolved(args, fname, xp, records, counter, errs)
+
+fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || result_ty.len() == 0
+        errs.push("E_TYPE: mapping read has no resolved operation")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    if mapping_read_receiver(&args.get(0)) == 0 || (mapping_inert_read_key(&args.get(1)) == 0 && (tg_is_ref(&result_ty) == 1 || mapping_direct_local(&args.get(0)) == 0))
+        errs.push("E_TYPE: mapping index requires contextual lowering")
+        return XNone
+    actual = List.new[Expr]()
+    if mapping_stable_key(&args.get(0)) == 0
+        if base.eq("Dict") == 0 || mapping_read_path(&args.get(0), fname, records, &mut actual, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        if tg_is_ref(&result_ty) == 1
+            return XCall("$dict_nested_at", actual, "", mapping_fresh_offset(counter))
+        root_ty = mapping_read_root_type(&args.get(0), fname, records)
+        if tg_is_ref(&root_ty) == 0
+            root = tc_expr(&actual.get(0))
+            actual.set(0, XUnary("ref", root))
+        return XCall("$dict_nested_index", actual, "", mapping_fresh_offset(counter))
+    if tg_is_ref(&result_ty) == 1
+        if base.eq("Dict") == 0
+            errs.push("E_TYPE: unsupported borrowed mapping")
+            return XNone
+        actual.push(tc_expr(&args.get(0)))
+        actual.push(tc_expr(&args.get(1)))
+        return XCall("dict_at", actual, "", mapping_fresh_offset(counter))
+    receiver = tc_expr(&args.get(0))
+    if tg_is_ref(&receiver_ty) == 1
+        actual.push(receiver)
+    else
+        actual.push(XUnary("ref", receiver))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
+    if base.eq("Dict") == 1
+        if tg_is_ref(&key_ty) == 1
+            errs.push("E_TYPE: borrowed Dict index keys require contextual lowering")
+            return XNone
+        actual.push(key)
+        return XCall("$dict_scalar_index", actual, "", mapping_fresh_offset(counter))
+    if tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    at = mapping_fresh_offset(counter)
+    call = XCall(base + "__at", actual, mapping_type_args(&target), at)
+    XUnary("deref", call)
+
+fn mapping_lower_dot_read(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    mapping_lower_dot_value(&st.expr, st.id, fname, records, counter, errs)
+
+fn mapping_lower_dot_value(e: &Expr, id: Int, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    mapping_lower_dot_at(e, id, fname, &"", records, counter, errs)
+
+fn mapping_lower_dot_at(e: &Expr, id: Int, fname: &String, path: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XBin(op, l, r) =>
+            left = mapping_lower_dot_at(&l, id, fname, &(path + "L"), records, counter, errs)
+            right = mapping_lower_dot_at(&r, id, fname, &(path + "R"), records, counter, errs)
+            XBin(op.dup(), left, right)
+        XField(base, fld) =>
+            record_fn = mapping_dot_record_fn(fname, path)
+            xp = mapping_dot_stmt_offset(id)
+            if records.get(&mapping_record_key(&record_fn, xp, 0 - 1)).len() > 0
+                operands = mapping_dot_operands(&base, &fld)
+                mapping_lower_read(&operands, &record_fn, xp, records, counter, errs)
+            else
+                mapping_visit(e, fname, records, counter, errs)
+        _ => mapping_visit(e, fname, records, counter, errs)
+
+fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
+    match st.target
+        XCall(name, args, targs, xp) =>
+            call = mapping_lower_put(&args, &st.expr, fname, xp, records, counter, errs)
+            TStmt(0, "", call, "", 0, XNone, 0, 0, st.id)
+        XField(base, fld) =>
+            operands = mapping_dot_operands(&base, &fld)
+            call = mapping_lower_put(&operands, &st.expr, fname, mapping_dot_stmt_offset(st.id), records, counter, errs)
+            TStmt(0, "", call, "", 0, XNone, 0, 0, st.id)
+        _ =>
+            errs.push("E_TYPE: nested mapping index assignment requires contextual lowering")
+            tc_stmt(st)
+
+fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_put_resolved(&actual, value, fname, xp, records, counter, errs)
+    mapping_lower_put_resolved(args, value, fname, xp, records, counter, errs)
+
+fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || result_ty.eq("Unit") == 0
+        errs.push("E_TYPE: mapping write has no resolved operation")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    actual = List.new[Expr]()
+    if mapping_direct_local(&args.get(0)) == 0
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        actual.push(tc_expr(value))
+        callee = if records.get(&mapping_record_key(fname, xp, 2)).eq("owned") == 1
+            "$dict_nested_put_owned"
+        else
+            "$dict_nested_put"
+        return XCall(callee, actual, "", mapping_fresh_offset(counter))
+    receiver = tc_expr(&args.get(0))
+    if tg_is_ref(&receiver_ty) == 1
+        if ty_is_mut_ref(&receiver_ty) == 0
+            errs.push("E_BORROW: cannot mutate a shared mapping")
+            return XNone
+        actual.push(receiver)
+    else
+        actual.push(XUnary("refmut", receiver))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
+    actual.push(key)
+    actual.push(mapping_visit(value, fname, records, counter, errs))
+    at = mapping_fresh_offset(counter)
+    if base.eq("Dict") == 1
+        XCall("dict_put", actual, "", at)
+    else
+        XCall(base + "__put", actual, mapping_type_args(&target), at)
+
+# Membership has key-first evaluation. The builtin adapter keeps that
+# order in the call itself. Nominal dispatch may reorder only inert keys
+# and a direct local receiver, as checked by preliminary inference.
+fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(1)) == 1
+        actual = mapping_path_replay_args(args, 1, fname, xp, records)
+        return mapping_lower_membership_resolved(name, &actual, fname, xp, records, counter, errs)
+    mapping_lower_membership_resolved(name, args, fname, xp, records, counter, errs)
+
+fn mapping_lower_membership_resolved(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
+        errs.push("E_TYPE: mapping membership has no resolved operation")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    if mapping_inert_read_key(&args.get(0)) == 0 && (base.eq("Dict") == 0 || mapping_direct_local(&args.get(1)) == 0)
+        errs.push("E_TYPE: nested or nominal membership requires an inert key")
+        return XNone
+    if mapping_direct_local(&args.get(1)) == 0
+        actual = List.new[Expr]()
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(1), fname, records, &mut actual, 0, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(0)))
+        call = XCall("$dict_nested_has", actual, "", mapping_fresh_offset(counter))
+        if name.eq("$mapping_not_in") == 1
+            return XUnary("not", call)
+        return call
+    receiver = tc_expr(&args.get(1))
+    loan = if tg_is_ref(&receiver_ty) == 1
+        receiver
+    else
+        XUnary("ref", receiver)
+    key = mapping_visit(&args.get(0), fname, records, counter, errs)
+    actual = List.new[Expr]()
+    at = mapping_fresh_offset(counter)
+    call = if base.eq("Dict") == 1
+        actual.push(key)
+        actual.push(loan)
+        XCall("$dict_membership", actual, "", at)
+    else
+        actual.push(loan)
+        if tg_is_ref(&key_ty) == 1
+            actual.push(key)
+        else
+            actual.push(XUnary("ref", key))
+        XCall(base + "__has", actual, mapping_type_args(&target), at)
+    if name.eq("$mapping_not_in") == 1
+        XUnary("not", call)
+    else
+        call
+
+# Normalize dot mutation to the same operands as bracket mutation.
+# Inference has already checked that the dot is not a real field.
+fn mapping_dot_operands(base: &Expr, fld: &String) -> List[Expr] ! alloc
+    operands = List.new[Expr]()
+    operands.push(tc_expr(base))
+    operands.push(XStr(fld.dup()))
+    operands
+
+fn mapping_lower_delete(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() != 1
+        errs.push("E_TYPE: invalid mapping delete")
+        return XNone
+    match args.get(0)
+        XCall(name, operands, targs, at) =>
+            if name.eq("$mapping_index") == 1
+                mapping_lower_remove(&operands, fname, xp, records, counter, errs)
+            else
+                errs.push("E_TYPE: delete expects a mapping entry")
+                XNone
+        XField(base, fld) =>
+            operands = mapping_dot_operands(&base, &fld)
+            mapping_lower_remove(&operands, fname, xp, records, counter, errs)
+        _ =>
+            errs.push("E_TYPE: delete expects a mapping entry")
+            XNone
+
+fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_remove_resolved(&actual, fname, xp, records, counter, errs)
+    mapping_lower_remove_resolved(args, fname, xp, records, counter, errs)
+
+fn mapping_lower_remove_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
+        errs.push("E_TYPE: mapping delete has no resolved operation")
+        return XNone
+    if mapping_direct_local(&args.get(0)) == 0 && mapping_inert_read_key(&args.get(1)) == 0
+        errs.push("E_TYPE: nested delete requires an inert key")
+        return XNone
+    target = ty_deref(&receiver_ty)
+    base = ty_base(&target)
+    if mapping_direct_local(&args.get(0)) == 0
+        actual = List.new[Expr]()
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        return XCall("$dict_nested_remove", actual, "", mapping_fresh_offset(counter))
+    if tg_is_ref(&receiver_ty) == 1 && ty_is_mut_ref(&receiver_ty) == 0
+        errs.push("E_BORROW: cannot mutate a shared mapping")
+        return XNone
+    receiver = tc_expr(&args.get(0))
+    actual = List.new[Expr]()
+    if tg_is_ref(&receiver_ty) == 1
+        actual.push(receiver)
+    else
+        actual.push(XUnary("refmut", receiver))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
+    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    at = mapping_fresh_offset(counter)
+    if base.eq("Dict") == 1
+        XCall("dict_remove", actual, "", at)
+    else
+        XCall(base + "__remove", actual, mapping_type_args(&target), at)
+
+fn mapping_compound_op(name: &String) -> String ! alloc
+    match name
+        "$mapping_add_assign" => "add"
+        "$mapping_sub_assign" => "sub"
+        "$mapping_mul_assign" => "mul"
+        "$mapping_div_assign" => "div"
+        "$mapping_mod_assign" => "mod"
+        _ => ""
+
+fn mapping_compound_marker(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if mapping_compound_op(&name).len() > 0
+                1
+            else
+                0
+        _ => 0
+
+# Only a statement can mint a slot. Keep it in the same lexical block
+# and make the last use the store through the temporary reference.
+fn mapping_lower_compound(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if args.len() != 2
+                errs.push("E_TYPE: invalid mapping compound assignment")
+                return 0
+            match args.get(0)
+                XCall(marker, operands, ta, at) =>
+                    if marker.eq("$mapping_index") == 1
+                        mapping_lower_slot(&name, &operands, &args.get(1), fname, xp, records, counter, out, errs)
+                    else
+                        errs.push("E_TYPE: compound assignment requires a mapping entry")
+                        0
+                XField(base, fld) =>
+                    operands = mapping_dot_operands(&base, &fld)
+                    mapping_lower_slot(&name, &operands, &args.get(1), fname, xp, records, counter, out, errs)
+                _ =>
+                    errs.push("E_TYPE: compound assignment requires a mapping entry")
+                    0
+        _ =>
+            errs.push("E_TYPE: invalid mapping compound assignment")
+            0
+
+fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    if operands.len() == 2 && mapping_path_has_dot(&operands.get(0)) == 1
+        actual = mapping_path_replay_args(operands, 0, fname, xp, records)
+        return mapping_lower_slot_resolved(name, &actual, rhs, fname, xp, records, counter, out, errs)
+    mapping_lower_slot_resolved(name, operands, rhs, fname, xp, records, counter, out, errs)
+
+fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
+    key_ty = records.get(&mapping_record_key(fname, xp, 1))
+    val_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    op = mapping_compound_op(name)
+    if operands.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || op.len() == 0 || val_ty.eq("Int") + val_ty.eq("Float") == 0
+        errs.push("E_TYPE: mapping compound assignment has no resolved slot")
+        return 0
+    nested = mapping_direct_local(&operands.get(0)) == 0
+    if (!nested && tg_is_ref(&receiver_ty) == 1) || (nested && mapping_inert_read_key(&operands.get(1)) == 0)
+        errs.push("E_TYPE: compound assignment requires an owned local or nested exclusive root with inert path keys")
+        return 0
+    base = ty_base(&ty_deref(&receiver_ty))
+    actual = List.new[Expr]()
+    if nested
+        root_ty = mapping_read_root_type(&operands.get(0), fname, records)
+        if base.eq("Dict") == 0 || root_ty.len() == 0 || tg_is_ref(&root_ty) == 1 || mapping_read_path(&operands.get(0), fname, records, &mut actual, errs) == 0
+            errs.push("E_BORROW: nested compound update requires an owned root")
+            return 0
+    elsif base.eq("Dict") == 1
+        # The slot call mints the persistent exclusive loan itself.
+        actual.push(tc_expr(&operands.get(0)))
+    else
+        actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
+    key = mapping_visit(&operands.get(1), fname, records, counter, errs)
+    at = mapping_fresh_offset(counter)
+    slot = "$map_slot_" + at.to_str()
+    if !nested && mapping_inert_read_key(&operands.get(1)) == 0
+        key_name = slot + "_key"
+        out.push(mapping_bind(&key_name, &key_ty, key))
+        key = XIdent(key_name)
+    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+        actual.push(key)
+    else
+        actual.push(XUnary("ref", key))
+    call = if nested
+        XCall("$dict_nested_slot", actual, "", at)
+    elsif base.eq("Dict") == 1
+        XCall("dict_at_mut", actual, "", at)
+    else
+        XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
+    out.push(mapping_bind(&slot, &("&mut " + val_ty), call))
+    left = XUnary("deref", XIdent(slot.dup()))
+    value = XBin(op, left, mapping_visit(rhs, fname, records, counter, errs))
+    dest = XUnary("deref", XIdent(slot))
+    out.push(TStmt(3, "", value, "", 0, dest, 0, 0, 0))
+    0

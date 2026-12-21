@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn bad[T: Missing](x: T) -> Int
+    0
+
+fn main() -> Int
+    0

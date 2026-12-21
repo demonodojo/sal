@@ -641,12 +641,12 @@ impl Cx<'_> {
         if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index") {
             return ParamKind::Shared;
         }
-        if i == 0 && matches!(n, "list_get" | "dict_get" | "dict_at" | "dict_index") {
+        if i == 0 && matches!(n, "list_get" | "list_option_get_ref" | "dict_get" | "dict_at" | "dict_index") {
             return ParamKind::Shared;
         }
         // SPEC «Hilos»: what `m.enter()` hands out is exclusive until its last use, so the
         // lock cannot be left (`m.leave()` lends `m`) while it is still reachable.
-        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut") {
+        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut" | "list_option_get_mut") {
             return ParamKind::Mut;
         }
         ParamKind::Unknown
@@ -872,7 +872,7 @@ impl Cx<'_> {
             Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
             Expr::Call { func, .. } => {
                 is_ref_ty(self.ty_of(e))
-                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
             }
             _ => false,
         }

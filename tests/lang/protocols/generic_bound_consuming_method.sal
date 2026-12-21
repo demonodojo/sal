@@ -1,0 +1,15 @@
+# exit: 42
+protocol Consume
+    method consume(self) -> Int
+
+struct Number impl Consume
+    n: Int
+
+method Number.consume(self) -> Int
+    self.n
+
+fn consume(x: Consume) -> Int
+    x.consume()
+
+fn main() -> Int
+    consume(Number(42))

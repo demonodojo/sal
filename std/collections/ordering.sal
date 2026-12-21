@@ -1,5 +1,5 @@
 # Total ordering contract for ordered collections.
-# Explicit import; generic bounds and builtin implementations are pending.
+# Ordered keys for generic ordered collections. Int and String provide builtin nominal implementations; user key types may implement Ord directly.
 # compare returns negative, zero or positive (not necessarily -1/0/1).
 # Zero defines key equivalence. Implementations must be deterministic,
 # reflexive at equality, sign-antisymmetric and transitive.

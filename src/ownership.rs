@@ -478,6 +478,8 @@ fn is_borrow_fn(name: &str) -> bool {
             | "mutex_enter"
             | "mutex_leave"
             | "list_get"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "list_set"
             | "list_pop"
             | "list_reverse"

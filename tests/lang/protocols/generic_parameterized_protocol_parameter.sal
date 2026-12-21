@@ -1,0 +1,15 @@
+# exit: 42
+protocol Getter[T]
+    method get(&self) -> T
+
+struct Number impl Getter[Int]
+    n: Int
+
+method Number.get(&self) -> Int
+    self.n
+
+fn read(x: Getter[Int]) -> Int
+    x.get()
+
+fn main() -> Int
+    read(Number(42))

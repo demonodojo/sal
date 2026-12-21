@@ -1,0 +1,21 @@
+# exit: 42
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+
+struct Number impl Comparable
+    n: Int
+
+method Number.compare(&self, other: Number) -> Int
+    self.n - other.n
+
+fn choose[T: Comparable](a: T, b: T) -> T
+    if a.compare(b) >= 0
+        a
+    else
+        b
+
+fn forward[K: Comparable](a: K, b: K) -> K
+    choose(a, b)
+
+fn main() -> Int
+    forward(Number(42), Number(1)).n

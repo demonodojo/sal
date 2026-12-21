@@ -81,7 +81,7 @@ pub fn bind_all(decl: &[Type], actual: &[Type], tps: &[String]) -> Option<Vec<Ty
 
 /// Validate a call before recording a specialization, including unused bounds.
 pub(crate) fn validate_generic_call_bounds(
-    types: &TypeEnv, callee: &FnDef, actual: &[Type], explicit: bool, span: Span,
+    types: &TypeEnv, callee: &FnDef, actual: &[Type], explicit: bool, span: Span, caller_name: &str,
 ) -> DiagResult<()> {
     if callee.generic_bounds.is_empty() { return Ok(()); }
     let params = type_params_of(callee);
@@ -91,8 +91,16 @@ pub(crate) fn validate_generic_call_bounds(
         let decl: Vec<Type> = callee.params.iter().map(|p| p.ty.clone()).collect();
         bind_partial(&decl, actual, &params)
     };
-    let caller_name = types.current_fn.borrow();
-    if let Some(caller) = types.fn_defs.get(caller_name.as_str()) {
+    for bound in &callee.generic_bounds {
+        if !sub.contains_key(&bound.parameter) {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("cannot infer type argument for constrained parameter {}", bound.parameter),
+                span,
+            )]);
+        }
+    }
+    if let Some(caller) = types.fn_def(caller_name) {
         return crate::protocols::validate_bounds_in_scope(types, &callee.generic_bounds,
             &sub, &caller.type_params, &caller.generic_bounds, span);
     }
@@ -119,6 +127,21 @@ fn bind(decl: &Type, actual: &Type, tps: &[String], out: &mut HashMap<String, Ty
         {
             for (x, y) in aa.iter().zip(ba) {
                 bind(x, y, tps, out);
+            }
+        }
+        // A later graph pass can receive the already materialized struct
+        // while a generic helper still declares its template application.
+        // Recover the original arguments from the instance registry, never
+        // by splitting a mangled name (underscores are valid identifiers).
+        (Type::Named { name: a, args: aa, .. }, Type::Named { name: b, args: ba, .. })
+            if !aa.is_empty() && ba.is_empty() =>
+        {
+            if let Some((origin, args)) = INSTANCE_ORIGINS.with(|m| m.borrow().get(b).cloned()) {
+                if origin == *a && args.len() == aa.len() {
+                    for (d, v) in aa.iter().zip(&args) {
+                        bind(d, v, tps, out);
+                    }
+                }
             }
         }
         (Type::Qualified { name: a, args: aa, .. }, Type::Qualified { name: b, args: ba, .. })
@@ -178,7 +201,7 @@ pub(crate) fn concrete_in_caller(env: &TypeEnv, ty: &Type) -> bool {
         }
     }
     let caller = env.current_fn.borrow();
-    is_concrete(ty) && !env.fn_defs.get(caller.as_str())
+    is_concrete(ty) && !env.fn_def(caller.as_str())
         .is_some_and(|f| mentions_parameter(ty, &f.type_params))
 }
 
@@ -236,6 +259,34 @@ pub fn mangled_name(callee: &str, args: &[Type]) -> String {
     format!("{callee}__{}", parts.join("_"))
 }
 
+/// A generic method on `G[K, ...]` is emitted beside its concrete receiver:
+/// `G__String_Int__get`, not `G__get__String_Int`. Mapping protocol
+/// lowering and ordinary method resolution use the concrete receiver name.
+fn specialized_name(g: &FnDef, args: &[Type], env: &TypeEnv) -> String {
+    let Some((receiver, method)) = g.name.rsplit_once("__") else {
+        return mangled_name(&g.name, args);
+    };
+    let Some(def) = env.structs.get(receiver) else {
+        return mangled_name(&g.name, args);
+    };
+    let receiver_params: Vec<&String> = def.type_params.iter()
+        .filter(|p| !p.starts_with('\'')).collect();
+    let fn_params = type_params_of(g);
+    let n = receiver_params.len();
+    if n == 0 || args.len() < n || fn_params.len() < n
+        || !receiver_params.iter().zip(fn_params.iter()).all(|(a, b)| *a == b) {
+        return mangled_name(&g.name, args);
+    }
+    let receiver_args = args[..n].iter().map(mangle_ty).collect::<Vec<_>>().join("_");
+    let mut name = format!("{receiver}__{receiver_args}__{method}");
+    if args.len() > n {
+        let extra = args[n..].iter().map(mangle_ty).collect::<Vec<_>>().join("_");
+        name.push_str("__");
+        name.push_str(&extra);
+    }
+    name
+}
+
 /// What one module's monomorphization sees of the rest of the graph.
 #[derive(Default)]
 pub struct MonoCtx {
@@ -253,6 +304,30 @@ pub struct MonoCtx {
 
 /// Single-file entry (`methods::prepare_program`).
 pub fn monomorphize_program(prog: &mut Program) -> DiagResult<()> {
+    let mut ctx = MonoCtx { remove_originals: true, ..Default::default() };
+    monomorphize(prog, &mut ctx, &|p: &Program| {
+        let mut env = crate::infer::type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
+    Ok(())
+}
+
+/// First single-file pass: keep generic originals until struct monomorphization
+/// has emitted concrete receiver methods whose bodies may call generic helpers.
+pub fn monomorphize_program_preserving(prog: &mut Program) -> DiagResult<()> {
+    let mut ctx = MonoCtx { remove_originals: false, ..Default::default() };
+    monomorphize(prog, &mut ctx, &|p: &Program| {
+        let mut env = crate::infer::type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
+    Ok(())
+}
+
+/// Final single-file pass after struct monomorphization. It specializes calls
+/// newly exposed by concrete receiver methods and only then removes templates.
+pub fn finish_monomorphize_program(prog: &mut Program) -> DiagResult<()> {
     let mut ctx = MonoCtx { remove_originals: true, ..Default::default() };
     monomorphize(prog, &mut ctx, &|p: &Program| {
         let mut env = crate::infer::type_env_of_program(p);
@@ -280,7 +355,8 @@ pub fn monomorphize(
     }
     // A program that does not type-check as written keeps its errors for the
     // regular inference, which reports them in order.
-    let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
+    let Some(mut env) = make_env(prog) else { return Ok(Vec::new()) };
+    env.defer_generic_dict_keys = true;
     if infer_program_with_env(prog, &env).is_err() {
         return Ok(Vec::new());
     }
@@ -697,7 +773,8 @@ fn run(
     let stride = max_span_end(p).max(ext_end) as u64 + 1;
     let mut copy_count: u64 = 0;
     for _round in 0..256 {
-        let Some(env) = make_env(p) else { return Ok(Outcome::Abort) };
+        let Some(mut env) = make_env(p) else { return Ok(Outcome::Abort) };
+        env.defer_generic_dict_keys = true;
         env.generic_calls.borrow_mut().clear();
         env.method_calls.borrow_mut().clear();
         // A copy that does not type-check is an error of that instantiation.
@@ -706,15 +783,22 @@ fn run(
         // unresolved in the abstract body. Lower the checked concrete calls
         // before renaming generic targets: rename_call_block expects an Ident.
         let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
+        let mut methods_lowered = false;
+        let mut lowered_in = Vec::new();
         for item in &mut p.items {
             if let Item::Fn(f) = item {
-                if type_params_of(f).is_empty() {
-                    crate::methods::lower_recorded_calls(f, &resolved);
+                if type_params_of(f).is_empty() && crate::methods::lower_recorded_calls(f, &resolved) {
+                    methods_lowered = true;
+                    lowered_in.push(f.name.clone());
                 }
             }
         }
         let calls = std::mem::take(&mut *env.generic_calls.borrow_mut());
         let mut keys: Vec<_> = calls.into_iter().collect();
+        if methods_lowered || !keys.is_empty() {
+            eprintln!("specialize round {}: lowered methods in {:?}; generic callees {:?}",
+                _round, lowered_in, keys.iter().map(|(_, (callee, _))| callee.clone()).collect::<Vec<_>>());
+        }
         keys.sort_by(|a, b| a.0.cmp(&b.0));
         let mut renames: HashMap<String, Vec<(u32, u32, String, String)>> = HashMap::new();
         let mut new_fns: Vec<(String, FnDef)> = Vec::new();
@@ -734,14 +818,21 @@ fn run(
             // Discharge the declaration's bounds before reusing or creating a copy.
             validate_specialization_bounds(&env, g, &args)?;
             let key = (callee.clone(), args.iter().map(mangle_ty).collect::<Vec<_>>());
+            let desired = specialized_name(g, &args, &env);
             let name = if let Some(n) = copies.get(&key) {
                 n.clone()
-            } else if let Some(n) = ctx.existing.get(&key).filter(|_| !own.contains_key(&callee)) {
-                // The defining module already has this copy: call it.
+            } else if let Some(n) = ctx.existing.get(&key) {
+                // A previous pass or the defining module already emitted this copy.
                 copies.insert(key, n.clone());
                 n.clone()
+            } else if p.items.iter().any(|item| matches!(item,
+                Item::Fn(f) if f.name == desired && type_params_of(f).is_empty())) {
+                // Struct monomorphization may have emitted a concrete receiver method
+                // after the first generic-function pass. Reuse that exact vtable symbol.
+                copies.insert(key, desired.clone());
+                desired
             } else {
-                let mut n = mangled_name(&callee, &args);
+                let mut n = desired;
                 while taken.contains(&n) {
                     n.push('_');
                 }
@@ -759,6 +850,13 @@ fn run(
             renames.entry(caller).or_default().push((s, e, callee, name));
         }
         if renames.is_empty() && new_fns.is_empty() {
+            // A method call inside a just-instantiated generic body may only become a
+            // concrete generic-function call after this round's method lowering. Re-infer
+            // once more before declaring the fixed point, otherwise its generic callee
+            // remains unspecialized and reaches IR as an unresolved field call.
+            if methods_lowered {
+                continue;
+            }
             if ctx.remove_originals {
                 p.items.retain(|i| !matches!(i, Item::Fn(f) if own.contains_key(&f.name)));
             }
@@ -1089,11 +1187,21 @@ thread_local! {
     /// Inference treats `G[tipos]` and its instance as one type (`canonical_instance`).
     static INSTANCES: std::cell::RefCell<HashMap<(String, Vec<String>), String>> =
         std::cell::RefCell::new(HashMap::new());
+    static INSTANCE_ORIGINS: std::cell::RefCell<HashMap<String, (String, Vec<Type>)>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// Forgets the instances of a previous compilation.
 pub fn reset_instances() {
     INSTANCES.with(|m| m.borrow_mut().clear());
+    INSTANCE_ORIGINS.with(|m| m.borrow_mut().clear());
+}
+
+fn remember_instance_origin(instance: &str, generic: &str, args: &[Type]) {
+    INSTANCE_ORIGINS.with(|m| {
+        m.borrow_mut().insert(instance.to_owned(),
+            (generic.to_owned(), args.iter().map(strip_span).collect()));
+    });
 }
 
 /// The instance type of `G[tipos]`, when one was made (`Box[String]` → `Box__String`).
@@ -1148,6 +1256,7 @@ pub fn monomorphize_structs(
     let mut candidate = prog.clone();
     let mut candidate_ctx = ctx.clone();
     let previous = INSTANCES.with(|m| m.borrow().clone());
+    let previous_origins = INSTANCE_ORIGINS.with(|m| m.borrow().clone());
     match monomorphize_structs_inner(&mut candidate, &mut candidate_ctx, make_env) {
         Ok(made) => {
             *prog = candidate;
@@ -1156,6 +1265,7 @@ pub fn monomorphize_structs(
         }
         Err(err) => {
             INSTANCES.with(|m| *m.borrow_mut() = previous);
+            INSTANCE_ORIGINS.with(|m| *m.borrow_mut() = previous_origins);
             Err(err)
         }
     }
@@ -1181,7 +1291,11 @@ fn monomorphize_structs_inner(
     if generics.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
+    let Some(mut env) = make_env(prog) else { return Ok(Vec::new()) };
+    // This is a preparatory pass over generic templates as well as concrete
+    // copies. Match the function-specialization pass: only an erased generic
+    // Dict key may be deferred here; concrete copies are still checked.
+    env.defer_generic_dict_keys = true;
     env.generic_ctors.borrow_mut().clear();
     if infer_program_with_env(prog, &env).is_err() {
         return Ok(Vec::new());
@@ -1198,7 +1312,13 @@ fn monomorphize_structs_inner(
             _ => {}
         }
     }
-    let mut inst = Instancer { generics: &generics, own: &own, env: &env, ctx, made: Vec::new(), new_structs: Vec::new(), names: HashMap::new() };
+    let ext_end = env.fn_defs.values().map(max_span_end_fn).max().unwrap_or(0);
+    let span_stride = max_span_end(prog).max(ext_end) as u64 + 1;
+    let mut inst = Instancer {
+        generics: &generics, own: &own, env: &env, ctx,
+        made: Vec::new(), new_structs: Vec::new(), new_methods: Vec::new(),
+        new_struct_args: Vec::new(), names: HashMap::new(), span_stride, method_copy_count: 0,
+    };
     // The constructions, in a stable order (fn, then span).
     let mut keys: Vec<_> = ctors.into_iter().collect();
     keys.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1210,6 +1330,14 @@ fn monomorphize_structs_inner(
         }
         let name = inst.instance(&g, &args)?;
         renames.entry(caller).or_default().push((s, e, g, name));
+    }
+    // Mirror selfhost: add methods for instances discovered from constructors
+    // before rewriting the program, then process nested instances discovered
+    // while rewriting the concrete method bodies.
+    let initial_structs = inst.new_structs.len();
+    inst.materialize_receiver_methods(0, initial_structs, false)?;
+    for method in std::mem::take(&mut inst.new_methods) {
+        prog.items.push(Item::Fn(method));
     }
     for item in &mut prog.items {
         match item {
@@ -1257,6 +1385,20 @@ fn monomorphize_structs_inner(
             _ => {}
         }
     }
+    let mut processed_structs = initial_structs;
+    while processed_structs < inst.new_structs.len() {
+        let end = inst.new_structs.len();
+        inst.materialize_receiver_methods(processed_structs, end, true)?;
+        processed_structs = end;
+        for mut method in std::mem::take(&mut inst.new_methods) {
+            for param in &mut method.params {
+                param.ty = inst.rewrite(&param.ty)?;
+            }
+            method.ret = inst.rewrite(&method.ret)?;
+            rewrite_block_types(&mut method.body, &mut inst)?;
+            prog.items.push(Item::Fn(method));
+        }
+    }
     let new_structs = std::mem::take(&mut inst.new_structs);
     let made = std::mem::take(&mut inst.made);
     // Each instance goes right after its generic and the instances of it made before.
@@ -1276,6 +1418,14 @@ fn monomorphize_structs_inner(
     Ok(made)
 }
 
+fn receiver_type_name(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Named { name, .. } => Some(name),
+        Type::Ref { inner, .. } => receiver_type_name(inner),
+        _ => None,
+    }
+}
+
 struct Instancer<'a> {
     generics: &'a HashMap<String, StructDef>,
     own: &'a HashMap<String, StructDef>,
@@ -1283,7 +1433,11 @@ struct Instancer<'a> {
     ctx: &'a mut StructCtx,
     made: Vec<((String, Vec<String>), String)>,
     new_structs: Vec<(String, StructDef)>,
+    new_methods: Vec<FnDef>,
+    new_struct_args: Vec<Vec<Type>>,
     names: HashMap<(String, Vec<String>), String>,
+    span_stride: u64,
+    method_copy_count: u64,
 }
 
 impl Instancer<'_> {
@@ -1302,9 +1456,19 @@ impl Instancer<'_> {
         if let Some(n) = self.names.get(&key) {
             return Ok(n.clone());
         }
+        // A later graph pass may revisit an instance created in the same
+        // module (or a visible dependency). Reuse its identity rather than
+        // treating its occupied name as a collision and inventing G__T_.
+        let visible_instance = INSTANCES.with(|m| m.borrow().get(&key).cloned())
+            .filter(|n| self.env.structs.contains_key(n));
+        if let Some(n) = visible_instance {
+            self.names.insert(key, n.clone());
+            return Ok(n);
+        }
         if !self.own.contains_key(g) {
             if let Some(n) = self.ctx.existing.get(&key) {
                 INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
+                remember_instance_origin(n, g, args);
                 self.names.insert(key, n.clone());
                 return Ok(n.clone());
             }
@@ -1316,6 +1480,7 @@ impl Instancer<'_> {
         self.ctx.taken.insert(n.clone());
         self.names.insert(key.clone(), n.clone());
         INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
+        remember_instance_origin(&n, g, args);
         if self.own.contains_key(g) {
             self.made.push((key, n.clone()));
         }
@@ -1337,7 +1502,64 @@ impl Instancer<'_> {
             }
         }
         self.new_structs.push((g.to_string(), sd));
+        self.new_struct_args.push(args.to_vec());
         Ok(n)
+    }
+
+    /// Materialize receiver methods for a stable range of newly created structs.
+    /// The caller processes structs discovered by method bodies in a later round.
+    fn materialize_receiver_methods(&mut self, start: usize, end: usize, rewrite_now: bool) -> DiagResult<()> {
+        for i in start..end {
+            let (receiver, sd) = self.new_structs[i].clone();
+            let args = self.new_struct_args[i].clone();
+            let def = self.generics[&receiver].clone();
+            self.specialize_receiver_methods(&receiver, &sd.name, &def, &args, rewrite_now)?;
+        }
+        Ok(())
+    }
+
+    /// Materialize all receiver methods of a used generic struct. Protocol
+    /// vtables name every non-generic slot, not only methods called directly.
+    fn specialize_receiver_methods(
+        &mut self, receiver: &str, instance: &str, def: &StructDef, args: &[Type], rewrite_now: bool,
+    ) -> DiagResult<()> {
+        let params: Vec<String> = def.type_params.iter()
+            .filter(|p| !p.starts_with('\'')).cloned().collect();
+        let prefix = format!("{receiver}__");
+        let mut methods: Vec<FnDef> = self.env.fn_defs.values()
+            .filter(|f| f.name.starts_with(&prefix) && type_params_of(f) == params)
+            .filter(|f| {
+                f.method_kind == MethodKind::Static
+                    || f.params.first().is_some_and(|p| receiver_type_name(&p.ty) == Some(receiver))
+            })
+            .cloned().collect();
+        methods.sort_by(|a, b| a.name.cmp(&b.name));
+        for method in methods {
+            let suffix = method.name.strip_prefix(&prefix).unwrap();
+            let name = format!("{instance}__{suffix}");
+            if self.env.fn_defs.contains_key(&name)
+                || self.new_methods.iter().any(|f| f.name == name) {
+                continue;
+            }
+            validate_specialization_bounds(self.env, &method, args)?;
+            let mut copy = instantiate(&method, &name, args);
+            self.method_copy_count += 1;
+            shift_spans(&mut copy, span_base(self.span_stride, self.method_copy_count));
+            if rewrite_now {
+                for param in &mut copy.params {
+                    param.ty = self.rewrite(&param.ty)?;
+                }
+                copy.ret = self.rewrite(&copy.ret)?;
+                let copy_span = copy.span;
+                let mut body = std::mem::replace(&mut copy.body, Block {
+                    stmts: Vec::new(), tail: None, span: copy_span,
+                });
+                rewrite_block_types(&mut body, self)?;
+                copy.body = body;
+            }
+            self.new_methods.push(copy);
+        }
+        Ok(())
     }
 
     /// `t` with every `G[tipos concretos]` replaced by its instance.
@@ -1473,7 +1695,8 @@ mod generic_claim_tests {
         let mut ctx = StructCtx::default();
         let env = crate::infer::type_env_of_program(&p);
         let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
-            made: vec![], new_structs: vec![], names: HashMap::new() };
+            made: vec![], new_structs: vec![], new_methods: vec![], new_struct_args: vec![],
+            names: HashMap::new(), span_stride: 1, method_copy_count: 0 };
         let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
         let instance = inst.instance("Store", &[named("String"), named("Int")]).unwrap();
         assert_eq!(instance, "Store__String_Int");
@@ -1512,10 +1735,20 @@ mod generic_call_bound_tests {
         for explicit in [false, true] {
             for (name, expected) in [("Int", true), ("String", false), ("Unknown", false)] {
                 let t = Type::Named { name: name.into(), args: vec![], span: f.span };
-                assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span).is_ok(), expected);
+                assert_eq!(validate_generic_call_bounds(&env, f, &[t], explicit, f.span, "check").is_ok(), expected);
             }
-            assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span).is_err());
+            assert!(validate_generic_call_bounds(&env, f, &[], explicit, f.span, "check").is_err());
         }
+    }
+
+
+    #[test]
+    fn rejects_forwarding_an_unbounded_caller_parameter_to_a_bounded_callee() {
+        let p = crate::parser::parse_with_generic_bounds(
+            "protocol Comparable\n    method compare(&self, other: &Self) -> Int\n\nfn inner[T: Comparable](x: T) -> Int\n    x.compare(&x)\n\nfn outer[K](x: K) -> Int\n    inner(x)\n\nfn main() -> Int\n    0\n"
+        ).unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        assert!(crate::infer::infer_program_with_env(&p, &env).is_err());
     }
 }
 
@@ -1569,6 +1802,28 @@ mod concrete_specialization_bound_tests {
 mod concrete_struct_specialization_bound_tests {
     use super::*;
     #[test]
+    fn binds_generic_helper_from_materialized_receiver() {
+        reset_instances();
+        let named = |name: &str, args: Vec<Type>| Type::Named {
+            name: name.into(), args, span: Span::default()
+        };
+        let int = named("Int", vec![]);
+        let value = named("Payload_with_underscore", vec![]);
+        remember_instance_origin("Arena__Int_Payload_with_underscore_", "Arena",
+            &[int.clone(), value.clone()]);
+        let decl = named("Arena", vec![named("K", vec![]), named("V", vec![])]);
+        let actual = named("Arena__Int_Payload_with_underscore_", vec![]);
+        let params = vec!["K".into(), "V".into()];
+        let bound = bind_all(&[decl.clone()], &[actual.clone()], &params).unwrap();
+        assert_eq!(bound.iter().map(mangle_ty).collect::<Vec<_>>(),
+            vec!["Int", "Payload_with_underscore"]);
+        assert!(bind_all(&[named("Other", vec![named("K", vec![]), named("V", vec![])])],
+            &[actual.clone()], &params).is_none());
+        reset_instances();
+        assert!(bind_all(&[decl], &[actual], &params).is_none());
+    }
+
+    #[test]
     fn checks_bounds_before_registering_an_instance() {
         reset_instances();
         let p = crate::parser::parse_with_generic_bounds("protocol Ord\n    method compare(&self, other: &Self) -> Int\nimpl Int Ord\nstruct Store[K: Ord]\n    key: K\n").unwrap();
@@ -1576,7 +1831,8 @@ mod concrete_struct_specialization_bound_tests {
         let defs = HashMap::from([("Store".into(), env.structs["Store"].clone())]);
         let mut ctx = StructCtx::default();
         let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
-            made: vec![], new_structs: vec![], names: HashMap::new() };
+            made: vec![], new_structs: vec![], new_methods: vec![], new_struct_args: vec![],
+            names: HashMap::new(), span_stride: 1, method_copy_count: 0 };
         let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
         assert!(inst.instance("Store", &[named("String")]).is_err());
         assert!(inst.instance("Store", &[]).is_err());
@@ -1621,5 +1877,97 @@ mod concrete_bound_dispatch_tests {
                 && args.len() == 2));
         let env = crate::infer::type_env_of_program(&p);
         infer_program_with_env(&p, &env).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod generic_dict_factory_regressions {
+    use super::*;
+    #[test]
+    fn generic_static_factory_specializes_before_validating_dict_key() {
+        let src = "struct Store[K, V]\n    entries: Dict[K, V]\nstatic Store.build_empty() -> Store[K, V] ! alloc\n    Store(Dict.new[K, V]())\nfn main() -> Int ! alloc\n    store = Store.build_empty[String, Int]()\n    store.entries.len()\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == "Store__String_Int__build_empty" && type_params_of(f).is_empty())));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Struct(s) if s.name == "Store__String_Int")));
+        crate::infer::infer_program(&p).unwrap();
+        let bad = src.replace("build_empty[String, Int]", "build_empty[Bool, Int]");
+        let mut p = crate::parser::parse(&bad).unwrap();
+        assert!(crate::methods::prepare_program(&mut p).is_err() || crate::infer::infer_program(&p).is_err());
+    }
+
+    #[test]
+    fn consuming_generic_receiver_mutates_a_local_and_returns_concrete_self() {
+        let src = "struct Box[T]\n    value: T\nmethod Box.set(&mut self, value: T) -> Unit\n    self.value = value\nmethod Box.with_value(self, value: T) -> Box[T]\n    built = self\n    built.set(value)\n    built\nfn main() -> Int\n    b = Box(1)\n    c = b.with_value(42)\n    c.value\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "Box__Int__with_value" && type_params_of(f).is_empty())));
+        crate::infer::infer_program(&p).unwrap();
+    }
+
+    #[test]
+    fn ordinary_inference_does_not_accept_unknown_dict_keys() {
+        let p = crate::parser::parse("fn main() -> Int ! alloc\n    d = Dict.new[Unknown, Int]()\n    0\n").unwrap();
+        assert!(crate::infer::infer_program(&p).is_err());
+    }
+
+    #[test]
+    fn generic_instance_method_uses_concrete_receiver_symbol() {
+        let src = "fn identity_ref[T](value: &T) -> &T\n    value\nstruct Box[T]\n    value: T\nmethod Box.peek(&self) -> &T\n    identity_ref[T](&self.value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    b.peek()\n    0\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "Box__Int__peek" && type_params_of(f).is_empty())));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "identity_ref__Int" && type_params_of(f).is_empty())));
+        crate::infer::infer_program(&p).unwrap();
+    }
+
+    #[test]
+    fn free_generic_function_keeps_callee_first_symbol() {
+        let p = crate::parser::parse("fn identity[T](value: T) -> T\n    value\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        let f = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "identity" => Some(f), _ => None,
+        }).unwrap();
+        let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
+        assert_eq!(specialized_name(f, &[int], &env), "identity__Int");
+    }
+
+    #[test]
+    fn qualified_generic_receiver_keeps_its_full_name() {
+        let mut p = crate::parser::parse("struct Box[T]\n    value: T\nmethod Box.peek(&self) -> Int\n    42\n").unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        let mut env = crate::infer::type_env_of_program(&p);
+        let mut f = p.items.iter().find_map(|i| match i {
+            Item::Fn(f) if f.name == "Box__peek" => Some(f.clone()),
+            _ => None,
+        }).unwrap();
+        let def = env.structs.get("Box").unwrap().clone();
+        env.structs.insert("pkg__Box".into(), def);
+        f.name = "pkg__Box__peek".into();
+        let int = Type::Named { name: "Int".into(), args: vec![], span: f.span };
+        assert_eq!(specialized_name(&f, &[int], &env), "pkg__Box__Int__peek");
+    }
+
+    #[test]
+    fn generic_struct_materializes_all_receiver_methods_for_vtables() {
+        let src = "struct Box[K, V]\n    key: K\n    value: V\nmethod Box.at(&self) -> &V\n    &self.value\nmethod Box.len(&self) -> Int\n    1\nfn main() -> Int ! alloc\n    b = Box(1, \"one\")\n    b.len()\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::desugar_method_defs(&mut p).unwrap();
+        monomorphize_structs_program(&mut p).unwrap();
+        let names: HashSet<String> = p.items.iter().filter_map(|item| match item {
+            Item::Fn(f) => Some(f.name.clone()), _ => None,
+        }).collect();
+        assert!(names.contains("Box__Int_String__at"));
+        assert!(names.contains("Box__Int_String__len"));
+        for name in ["Box__Int_String__at", "Box__Int_String__len"] {
+            let method = p.items.iter().find_map(|item| match item {
+                Item::Fn(f) if f.name == name => Some(f),
+                _ => None,
+            }).expect("specialized method");
+            assert!(method.body.tail.is_some(), "{name} lost its return expression");
+        }
     }
 }

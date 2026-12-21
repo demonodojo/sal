@@ -312,6 +312,26 @@ fn compile_selfhost_to(out: &Path, instrument: bool) {
         skip_link: false,
     };
     let art = compile_file(&root().join("selfhost/main.sal"), &opts).expect("compile selfhost");
+    if instrument {
+        let mut current = String::new();
+        let mut calls: Vec<(String, usize, usize)> = Vec::new();
+        for line in art.llvm.lines() {
+            if line.starts_with("define ") {
+                current = line.split('@').nth(1).and_then(|s| s.split('(').next())
+                    .unwrap_or("").to_string();
+            }
+            if line.contains("call void @sal_arena_enter") || line.contains("call void @sal_arena_leave") {
+                if let Some((_, enters, leaves)) = calls.iter_mut().find(|(name, _, _)| *name == current) {
+                    if line.contains("@sal_arena_enter") { *enters += 1; } else { *leaves += 1; }
+                } else {
+                    let enters = if line.contains("@sal_arena_enter") { 1 } else { 0 };
+                    let leaves = if line.contains("@sal_arena_leave") { 1 } else { 0 };
+                    calls.push((current.clone(), enters, leaves));
+                }
+            }
+        }
+        eprintln!("SELFHOST ARENA CALL COUNTS: {:?}", calls);
+    }
     assert_eq!(
         art.binary.as_deref(),
         Some(out),
@@ -1701,6 +1721,39 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/collections/dict_keys_values.sal",
     "tests/lang/collections/dict_len_remove.sal",
     "tests/lang/collections/dict_symbol_keys.sal",
+    // The Rust bootstrap and selfhost compiler must agree on generic protocol
+    // shorthand, alias-qualified protocols, and the independent ordered map.
+    "tests/lang/modules/protocol_alias_claim.sal",
+    "tests/lang/modules/generic_protocol_name_shadow.sal",
+    "tests/lang/modules/generic_protocol_bound_arg_shadow.sal",
+    "tests/lang/modules/protocol_alias_any.sal",
+    "tests/lang/protocols/generic_any_protocol_parameter.sal",
+    "tests/lang/protocols/generic_bound_consuming_method.sal",
+    "tests/lang/protocols/generic_bound_explicit_type_argument.sal",
+    "tests/lang/protocols/generic_bound_forwarding.sal",
+    "tests/lang/protocols/generic_bound_mut_method.sal",
+    "tests/lang/protocols/generic_bound_static_dispatch.sal",
+    "tests/lang/protocols/generic_parameterized_protocol_parameter.sal",
+    "tests/lang/protocols/generic_protocol_parameter.sal",
+    "tests/lang/protocols/generic_protocol_parameter_effect.sal",
+    "tests/lang/protocols/generic_protocol_parameter_independent.sal",
+    "tests/lang/protocols/generic_protocol_parameter_ref.sal",
+    "tests/lang/protocols/generic_struct_bound.sal",
+    "tests/lang/mapping/generic_mapping_builder_dispatch.sal",
+    "tests/lang/mapping/generic_static_builder.sal",
+    "tests/lang/mapping/dict_mapping_supported_keys.sal",
+    "tests/lang/mapping/tree_map_basic.sal",
+    "tests/lang/mapping/tree_map_string_values.sal",
+    "tests/lang/mapping/tree_map_struct_values.sal",
+    "tests/lang/mapping/tree_map_compound.sal",
+    "tests/lang/mapping/tree_map_custom_key.sal",
+    "tests/lang/mapping/tree_map_custom_key_literal.sal",
+    "tests/lang/mapping/tree_map_literal.sal",
+    "tests/lang/mapping/tree_map_membership_delete.sal",
+    "tests/lang/mapping/tree_map_mutations.sal",
+    "tests/lang/mapping/tree_map_ordered_bounds.sal",
+    "tests/lang/mapping/tree_map_protocols.sal",
+    "tests/lang/mapping/tree_map_stress.sal",
     // Type arguments of `map[U]`/`reduce[U]` bound through a lambda (`x * 10` with `x: &Int`
     // is an `Int`; a local from a generic call has its substituted type).
     "tests/lang/collections/list_map.sal",
@@ -2688,4 +2741,792 @@ fn selfhost_deprecation_warnings_match_bootstrap() {
         "selfhost warnings differ from the bootstrap's (location included)"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn selfhost_mapping_index_reaches_semantic_gate() {
+    // Temporary gate regression: remove the gate assertion when contextual
+    // mapping lowering is implemented and replace it with a successful build.
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn read(d: &Dict[Int, String]) -> &String ! panic\n    d[1]\n",
+        "struct Store\n    entries: Dict[Int, String]\nfn read(s: &Store) -> &String ! panic\n    s.entries[1]\n",
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index requires contextual lowering"),
+            "unexpected diagnostic: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_literals_lower_before_emission() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {}\n    0\n",
+        "fn main() -> Int ! alloc\n    port = 42\n    d = {port, \"host\": 1, [\"other\"]: 2, port: 3}\n    0\n",
+        "fn main() -> Int ! alloc\n    d = {\n        :port: 42,\n        :host: 1,\n    }\n    0\n",
+        "fn main() -> Int ! alloc\n    d = {outer: {inner: 42}}\n    0\n",
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(out.status.success(),
+            "literal lowering failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("$mapping_literal"));
+        let _ = fs::remove_file(path);
+    }
+    let path = write_temp_sal("fn main() -> Int ! alloc\n    d = {[\"x\"]}\n    0\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-invalid")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected : after mapping key"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_literal_validates_entries_before_lowering() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = {}\n    0\n", "empty mapping literal requires a contextual type"),
+        ("fn main() -> Int ! alloc\n    d = {x: 1, y: true}\n    0\n", "mapping literal value type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = {x: 1, [2]: 2}\n    0\n", "mapping literal key type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = {[true]: 1}\n    0\n", "Dict literal requires Int, String or Symbol keys"),
+        ("fn main() -> Int ! alloc\n    let d: Dict[String, Int] = {port: true}\n    0\n", "mapping literal value type mismatch"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-types")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_literal_return_and_argument_boundary() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("fn make() -> Dict[String, Int] ! alloc\n    {port: 42}\nfn main() -> Int ! alloc\n    d = make()\n    d.len()\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_literal"));
+    let _ = fs::remove_file(path);
+    let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    size({port: 42})\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-argument-boundary")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bind a mapping literal to a local"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_index_checks_nominal_contract_before_lowering() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc, panic\n    xs = List.new[Int]()\n    xs[0]\n", "indexing requires a Mapping receiver"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d[1]\n", "mapping index key type mismatch"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1]\n", "mapping index requires panic effect"),
+        ("struct Fake\n    x: Int\nmethod Fake.at(&self, key: &Int) -> &Int ! panic\n    &self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "indexing requires a Mapping receiver"),
+        ("protocol Mapping[K, V]\n    method at(&self, key: &K) -> V ! panic\nstruct Fake impl Mapping[Int, Int]\n    x: Int\nmethod Fake.at(&self, key: &Int) -> Int ! panic\n    self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "mapping operation does not match the indexing contract"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-contract")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_nominal_scalar_index_lowers_to_checked_at_call() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("protocol Mapping[K, V]\n    method at(&self, key: &K) -> &V ! panic\nstruct Slot impl Mapping[Int, Int]\n    value: Int\nmethod Slot.at(&self, key: &Int) -> &Int ! panic\n    &self.value\nfn main() -> Int ! panic\n    s = Slot(42)\n    s[1]\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(ir.contains("Slot__at"));
+    assert!(!ir.contains("$mapping_index"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_nominal_index_write_requires_mutable_mapping() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("protocol Mapping[K, V]\n    method at(&self, key: &K) -> &V ! panic\nstruct Slot impl Mapping[Int, Int]\n    value: Int\nmethod Slot.at(&self, key: &Int) -> &Int ! panic\n    &self.value\nfn main() -> Int ! panic\n    s = Slot(1)\n    s[1] = 42\n    0\n");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-write-gate")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index assignment requires MutableMapping"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_dict_scalar_index_runtime() {
+    let stage1 = compile_selfhost(false);
+    for (source, want) in [
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.put(7, 42)\n    d[7]\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    d[\"port\"]\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[7]\n", None),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        assert!(ir.contains("sal_dict_borrow_raw"));
+        assert!(!ir.contains("$mapping_index"));
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("dict-scalar-index")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&bin).output().unwrap();
+        if let Some(code) = want {
+            assert_eq!(out.status.code(), Some(code));
+        } else {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("missing key"));
+        }
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_scalar_writes_lower_to_put() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] = 2\n    d[1] = 42\n    d[1]\n",
+        include_str!("lang/mapping/index_custom_mutable_map.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-scalar-write")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn set(d: &Dict[Int, Int]) -> Unit ! alloc\n    d[1] = 42\n", "cannot mutate a shared mapping"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] = true\n    0\n", "mapping index value type mismatch"),
+        ("fn set(d: &mut Dict[Int, Int]) -> Unit\n    d[1] = 42\n", "mapping index assignment requires alloc effect"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-write-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "{}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_membership_and_delete_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn has(d: &Dict[String, Int]) -> Bool\n    1 in d\n", "mapping membership key type mismatch"),
+        ("fn has(d: &List[Int]) -> Bool\n    1 in d\n", "membership requires a Mapping receiver"),
+        ("fn erase(d: &Dict[Int, Int]) -> Bool\n    delete d[1]\n", "cannot mutate a shared mapping"),
+        ("fn erase(d: &mut Dict[String, Int]) -> Bool\n    delete d[1]\n", "mapping delete key type mismatch"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-operators-gate")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+    let path = write_temp_sal("fn delete(x: Int) -> Int\n    x\nfn main() -> Int\n    delete(42)\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_delete"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_membership_and_delete_runtime() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d.put(1, 42)\n    if 1 not in d || 2 in d\n        return 1\n    if !delete d[1]\n        return 2\n    if 1 in d || delete d[1]\n        return 3\n    42\n",
+        include_str!("lang/mapping/membership_custom_frozen_map.sal"),
+        include_str!("lang/mapping/delete_custom_mutable_map.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        for marker in ["$mapping_in", "$mapping_not_in", "$mapping_delete"] {
+            assert!(!ir.contains(marker));
+        }
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-operators-runtime")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_compound_assignment_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", "mapping compound assignment requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[\"x\"] += 2\n    0\n", "mapping compound assignment key type mismatch"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] += true\n    0\n", "compound assignment requires matching numeric scalar values"),
+        ("fn main() -> Int\n    n = 1\n    n += 2\n    n\n", "compound assignment currently requires a mapping entry"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_compound_scalar_slot_runtime() {
+    let stage1 = compile_selfhost(false);
+    for (source, want) in [
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.put(1, 40)\n    d[1] += 4\n    d[1] -= 2\n    d[1] *= 3\n    d[1] /= 2\n    d[1] %= 43\n    d[1] + 22\n", Some(42)),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", None),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let ir = run_emit_ir(&stage1, &path);
+        assert!(ir.contains("sal_dict_borrow_slot"));
+        assert!(!ir.contains("$mapping_add_assign"));
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-compound-slot")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&bin).output().unwrap();
+        if let Some(code) = want {
+            assert_eq!(out.status.code(), Some(code));
+        } else {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("missing key"));
+        }
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_mutation_runtime() {
+    let stage1 = compile_selfhost(false);
+    let source = "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 40)\n    d.port += 2\n    if d[\"port\"] != 42\n        return 1\n    if !delete d.port\n        return 2\n    if \"port\" in d || delete d.port\n        return 3\n    42\n";
+    let path = write_temp_sal(source);
+    let bin = path.with_extension("bin");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(ir.contains("sal_dict_borrow_slot"));
+    assert!(!ir.contains("$mapping_add_assign"));
+    assert!(!ir.contains("$mapping_delete"));
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-mutation")).current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+    let _ = fs::remove_file(bin);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_dot_mutation_respects_key_type_and_fields() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    delete d.port\n    0\n", "mapping dot mutation requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Symbol, Int]()\n    d.port += 2\n    0\n", "mapping dot mutation requires String keys"),
+        ("struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(1)\n    delete s.port\n    0\n", "mapping dot mutation cannot target a structural field"),
+        ("struct Slot\n    port: Int\nfn main() -> Int ! panic\n    s = Slot(1)\n    s.port += 2\n    0\n", "mapping dot mutation cannot target a structural field"),
+        ("fn erase(d: &Dict[String, Int]) -> Bool\n    delete d.port\n", "cannot mutate a shared mapping"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_assignment_and_struct_field_assignment() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.port = 1\n    d.port = 42\n    d[\"port\"]\n",
+        // No explicit mapping syntax marker: the candidate scan must find
+        // the assignment independently of literals, indexing and delete.
+        "fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port = 1\n    d.port = 42\n    if d.len() != 1\n        return 1\n    42\n",
+        "struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(1)\n    s.port = 42\n    s.port\n",
+        // Both receiver kinds in the same function.
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(1)\n    d = Dict.new[String, Int]()\n    s.port = 20\n    d.port = 22\n    s.port + d[\"port\"]\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-write")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_assignment_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d.port = 42\n    0\n", "mapping dot mutation requires String keys"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port = true\n    0\n", "mapping index value type mismatch"),
+        ("fn set(d: &Dict[String, Int]) -> Unit ! alloc\n    d.port = 42\n", "cannot mutate a shared mapping"),
+        ("fn set(d: &mut Dict[String, Int]) -> Unit\n    d.port = 42\n", "mapping index assignment requires alloc effect"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-write-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_direct_dot_read_runtime() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.port = 42\n    v = d.port\n    v\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    return d.port\n",
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 40)\n    v = d.port\n    if v == 40\n        let d = Slot(2)\n        n = d.port\n        return v + n\n    0\n",
+        "struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(42)\n    return s.port\n",
+        "fn read(d: &Dict[String, Int]) -> Int ! panic\n    return d.port\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    read(&d)\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-read")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_direct_dot_read_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    return d.port\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    v = d.port\n    v\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = d.port\n    0\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-read-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_tail_runtime() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    d.port\n",
+        "fn read(d: &Dict[String, Int]) -> Int ! panic\n    d.port\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    read(&d)\n",
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    if true\n        d.port\n    else\n        let d = Slot(7)\n        d.port\n",
+        "struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(42)\n    s.port\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    a = if true\n        d.port\n    else\n        0\n    b = d.port\n    a + b - 42\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-tail")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_tail_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.port\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if true\n        d.port\n    else\n        0\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-tail-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_binary_reads() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 41)\n    d.port + 1\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 11)\n    x = (d.a + d.b) * 2\n    x\n",
+        "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    return s.port + d.port\n",
+        "fn main() -> Int ! alloc, panic\n    a = Dict.new[String, Int]()\n    b = Dict.new[String, Int]()\n    a.put(\"port\", 20)\n    b.put(\"port\", 22)\n    return a.port + b.port\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    ok = true || d.missing == 0\n    if ok\n        return d.port + 0\n    1\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-binary")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_binary_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    1 + d.port\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    1 + d.port\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.port + 1\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-binary-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_call_arguments() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 20)\n    d.put(\"b\", 22)\n    add(d.a, d.b)\n",
+        "fn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 11)\n    add(d.a + d.b, add(d.a, d.b))\n",
+        "struct Slot\n    value: Int\nfn add(a: Int, b: Int) -> Int\n    a + b\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    add(s.value, d.value)\n",
+        "fn choose(ok: Bool, value: Int) -> Int\n    if ok\n        value\n    else\n        0\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 42)\n    choose(true || d.missing == 0, d.value)\n",
+        "fn identity(x: Int) -> Int\n    x\nfn main() -> Int\n    s = Slot(42)\n    identity(s.value)\nstruct Slot\n    value: Int\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-args")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_call_argument_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    identity(d.port)\n", "mapping index requires panic effect"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    identity(d.port)\n", "mapping dot read requires String keys"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    identity(d.port)\n", "mapping index requires contextual lowering"),
+        ("fn identity(x: String) -> String\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    identity(d.port)\n    0\n", "argument type mismatch"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-args-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_conditions() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    if d.port == 42\n        return 42\n    1\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    if false\n        1\n    elsif d.port == 42\n        42\n    else\n        2\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"n\", 0)\n    while d.n < 42\n        d.n += 1\n    d.n\n",
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    if true || d.missing == 0\n        return 42\n    1\n",
+        "struct Slot\n    value: Int\nfn main() -> Int\n    s = Slot(42)\n    if s.value == 42\n        42\n    else\n        1\n",
+        "struct Slot\n    value: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    if s.value + d.value == 42\n        42\n    else\n        1\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-condition")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new("timeout").arg("5").arg(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_condition_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    while d.port < 42\n        return 42\n    1\n", "mapping dot read requires String keys"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-condition-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_generic_call_arguments() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    id(d.port)\n",
+        "fn first[A, B](a: A, b: B) -> A\n    a\nfn second[A, B](a: A, b: B) -> B\n    b\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 20)\n    d.put(\"b\", 22)\n    first(d.a, true) + second(false, d.b)\n",
+        "fn id[T](x: T) -> T\n    x\nfn twice[T](x: T) -> T\n    id(id(x))\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"n\", 21)\n    twice(d.n * 2)\n",
+        "fn id[T](x: T) -> T\n    x\nstruct Slot\n    value: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    id(s.value) + id(d.value)\n",
+        "fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 42)\n    a = id(d.value)\n    b = id(true)\n    if b\n        a\n    else\n        0\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-generic")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_mapping_dot_generic_call_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    id(d.port)\n", "mapping index requires panic effect"),
+        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    id(d.port)\n", "mapping dot read requires String keys"),
+        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = id(d.port)\n    0\n", "mapping index requires contextual lowering"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-generic-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_generic_struct_methods() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nfn main() -> Int\n    Box(42).get()\n",
+        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nmethod Box.set(&mut self, value: T)\n    self.value = value\nfn main() -> Int\n    b = Box(1)\n    b.set(42)\n    b.get()\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-struct-method")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_generic_protocol_bounds_static_dispatch() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn maximum[T: Comparable](a: T, b: T) -> T\n    if a.compare(b) >= 0\n        a\n    else\n        b\nfn main() -> Int\n    maximum(Number(42), Number(1)).n\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn choose[T: Comparable](a: T, b: T) -> T\n    if a.compare(b) >= 0\n        a\n    else\n        b\nfn forward[K: Comparable](a: K, b: K) -> K\n    choose(a, b)\nfn main() -> Int\n    forward(Number(42), Number(1)).n\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\n    method value(&self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nmethod Number.value(&self) -> Int\n    self.n\nstruct Holder[T: Comparable]\n    item: T\nfn read[T: Comparable](holder: Holder[T]) -> Int\n    holder.item.value()\nfn main() -> Int\n    holder = Holder(Number(42))\n    read(holder)\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read(x: Value) -> Int\n    x.value()\nfn main() -> Int\n    read(Number(42))\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read(x: &Value) -> Int\n    x.value()\nfn main() -> Int\n    n = Number(42)\n    read(&n)\n",
+        "protocol Consume\n    method consume(self) -> Int\nstruct Number impl Consume\n    n: Int\nmethod Number.consume(self) -> Int\n    self.n\nfn consume(x: Consume) -> Int\n    x.consume()\nfn main() -> Int\n    consume(Number(42))\n",
+        "protocol Mutate\n    method mutate(&mut self) -> Int\nstruct Number impl Mutate\n    n: Int\nmethod Number.mutate(&mut self) -> Int\n    self.n\nfn update(x: &mut Mutate) -> Int\n    x.mutate()\nfn main() -> Int\n    n = Number(42)\n    update(&mut n)\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Left impl Value\n    n: Int\nstruct Right impl Value\n    n: Int\nmethod Left.value(&self) -> Int\n    self.n\nmethod Right.value(&self) -> Int\n    self.n\nfn sum(a: &Value, b: &Value) -> Int\n    a.value() + b.value()\nfn main() -> Int\n    left = Left(20)\n    right = Right(22)\n    sum(&left, &right)\n",
+        "protocol Getter[T]\n    method get(&self) -> T\nstruct Number impl Getter[Int]\n    n: Int\nmethod Number.get(&self) -> Int\n    self.n\nfn read(x: Getter[Int]) -> Int\n    x.get()\nfn main() -> Int\n    read(Number(42))\n",
+        "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn identity[T: Comparable](x: T) -> T\n    x\nfn main() -> Int\n    identity[Number](Number(42)).n\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read_any(x: any[Value]) -> Int\n    x.value()\nfn main() -> Int\n    read_any(Number(42))\n",
+        "protocol Value\n    method value(&self) -> Int ! io\nstruct Reader impl Value\n    n: Int\nmethod Reader.value(&self) -> Int ! io\n    self.n\nfn read(x: Value) -> Int ! io\n    x.value()\nfn main() -> Int ! io\n    read(Reader(42))\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-positive")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_generic_protocol_bounds_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Plain\n    n: Int\nfn needs[T: Comparable](x: T) -> Int\n    x.compare(x)\nfn main() -> Int\n    needs(Plain(42))\n", "does not implement protocol"),
+        ("protocol HasValue\n    method value(&self) -> Int\nstruct Number impl HasValue\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn bad[T: HasValue](x: T) -> Int\n    x.missing()\nfn main() -> Int\n    bad(Number(1))\n", "has no bound providing method"),
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nfn inner[T: Comparable](x: T) -> Int\n    x.compare(x)\nfn outer[K](x: K) -> Int\n    inner(x)\nfn main() -> Int\n    0\n", "does not implement protocol"),
+        ("fn bad[T: Missing](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "unknown protocol"),
+        ("protocol Getter[T]\n    method get(&self) -> T\nfn bad[K: Getter](x: K) -> Int\n    0\nfn main() -> Int\n    0\n", "expects 1 type argument"),
+        ("protocol Value\n    method value(&self) -> Int\nextern fn foreign(x: Value) -> Int\nfn main() -> Int\n    0\n", "extern functions cannot use static protocol parameters"),
+        ("protocol A\n    method value(&self) -> Int\nprotocol B\n    method value(&self) -> Int\nstruct Number impl A, B\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read[T: A + B](x: T) -> Int\n    x.value()\nfn main() -> Int\n    read(Number(42))\n", "ambiguous constrained method"),
+        ("protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Holder[T: Comparable]\n    item: T\nstruct Plain\n    n: Int\nfn main() -> Int\n    holder = Holder(Plain(42))\n    holder.item.n\n", "does not implement protocol"),
+        ("protocol Consume\n    method consume(self) -> Int\nstruct Number impl Consume\n    n: Int\nmethod Number.consume(&self) -> Int\n    self.n\nfn bad[T: Consume](x: T) -> Int\n    x.consume()\nfn main() -> Int\n    bad(Number(42))\n", "self type mismatch"),
+        ("protocol Mutate\n    method mutate(&mut self) -> Int\nstruct Number impl Mutate\n    n: Int\nmethod Number.mutate(&self) -> Int\n    self.n\nfn bad[T: Mutate](x: T) -> Int\n    x.mutate()\nfn main() -> Int\n    bad(Number(42))\n", "self type mismatch"),
+        ("protocol Value\n    method value(&self) -> Int ! io\nstruct Reader impl Value\n    n: Int\nmethod Reader.value(&self) -> Int ! io\n    self.n\nfn read(x: Value) -> Int\n    x.value()\nfn main() -> Int ! io\n    read(Reader(42))\n", "E_EFFECT"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn selfhost_generic_protocol_bound_parser_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn f[T: Ord, T](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "duplicate generic parameter"),
+        ("fn f[T: Ord + Ord](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "duplicate protocol bound"),
+        ("fn f['a: Ord](x: Int) -> Int\n    0\nfn main() -> Int\n    0\n", "protocol bounds cannot constrain lifetimes"),
+        ("fn f[T: ](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "expected protocol bound"),
+        ("fn f[T: Ord + ](x: T) -> Int\n    0\nfn main() -> Int\n    0\n", "expected protocol bound"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-bounds-parser-negative")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_mapping_dot_method_arguments() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    w.add(d.port)\n",
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    Worker(20).add(d.port)\n",
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(10)\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 12)\n    w.add(d.a + d.b)\n",
+        "struct Slot\n    value: Int\nstruct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    s = Slot(22)\n    w.add(s.value)\n",
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-dot-method-args")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+}
+
+
+#[test]
+fn selfhost_generic_mapping_builder_dispatch_and_ownership() {
+    let stage1 = compile_selfhost(false);
+    let source = "protocol MappingBuilder[K, V]\n    static build_empty() -> Self ! alloc\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box[K, V] impl MappingBuilder[K, V]\n    key: K\n    value: V\nstatic Box.build_empty() -> Box[K, V] ! alloc\n    Box(0, 0)\nmethod Box.build_insert(self, key: K, value: V) -> Box[K, V] ! alloc\n    self.key = key\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box.build_empty[Int, Int]()\n    built = add(b, 42, 42)\n    built.value\n";
+    let path = write_temp_sal(source);
+    let bin = path.with_extension("bin");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-dispatch")).current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+    let _ = fs::remove_file(bin);
+    let _ = fs::remove_file(path);
+
+    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box impl MappingBuilder[Int, Int]\n    value: Int\nmethod Box.build_insert(self, key: Int, value: Int) -> Box ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    next = add(b, 42, 42)\n    b.value\n";
+    let path = write_temp_sal(moved);
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-move")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success(), "consuming protocol dispatch must move its receiver");
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn selfhost_mapping_nested_operations_and_ownership() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        include_str!("lang/mapping/dict_nested_scalar_operations.sal"),
+        include_str!("lang/mapping/dict_nested_owned_replacement.sal"),
+        include_str!("lang/mapping/dict_nested_owned_list_replacement.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-nested-runtime")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+
+    let path = write_temp_sal(include_str!("lang/mapping/err_dict_nested_write_during_loan.sal"));
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-nested-loan")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success(), "a live shared root loan must reject nested mutation");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_BORROW"), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = fs::remove_file(path);
 }

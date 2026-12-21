@@ -10,17 +10,40 @@
 # The calls are handled in the order of src/specialize.rs (caller name, then offset), so both
 # compilers create the copies, and place them, in the same order.
 import "../ast/tast.sal"
+import "../ast/thash.sal"
 import "../ast/tygeneric.sal"
 import "../ast/tytext.sal"
 import "../pkg/result.sal"
 import infer
+import mapping_literals
 import mono_ctx
 import struct_mono
+import methods
 
-# Single program: the functions, then the structs.
+# Single program: preserve templates through struct mono, then specialize helpers
+# exposed by the concrete receiver methods before sweeping either kind of template.
 fn monomorphize_all(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
-    cx = MonoCtx(sp_empty_program(), List.new[String](), List.new[String](), 1, List.new[String]())
-    monomorphize_structs(monomorphize(tp, errs), &mut cx, errs)
+    first = MonoCtx(sp_empty_program(), List.new[String](), List.new[String](), 0, List.new[String]())
+    tp1 = monomorphize_ext(tp, &mut first, errs)
+    if errs.len() > 0
+        tp1
+    else
+        structs = MonoCtx(sp_empty_program(), List.new[String](), first.taken.clone(), 0, List.new[String]())
+        tp2 = monomorphize_structs(tp1, &mut structs, errs)
+        if errs.len() > 0
+            tp2
+        else
+            tp3 = methods_resolve_fresh(tp2)
+            finish = MonoCtx(sp_empty_program(), first.made.clone(), structs.taken.clone(), 1, List.new[String]())
+            tp4 = monomorphize_ext(tp3, &mut finish, errs)
+            if errs.len() > 0
+                tp4
+            else
+                structs.existing = structs.made.clone()
+                structs.made = List.new[String]()
+                structs.remove = 1
+                tp5 = monomorphize_structs(tp4, &mut structs, errs)
+                methods_resolve_fresh(tp5)
 
 # Single program: nothing from other modules, and the originals go at the end.
 fn monomorphize(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
@@ -81,17 +104,15 @@ fn sp_plan_go(tp: &TProgram, cx: &MonoCtx, erased: &mut List[String], errs: &mut
 
 # Names of the generics of `fns` that are not erased.
 fn sp_generic_names(fns: &List[TFn], erased: &List[String]) -> List[String] ! alloc
-    out = List.new[String]()
-    sp_generic_names_go(fns, erased, 0, &mut out)
-    out
+    sp_generic_names_go(fns, erased, 0, List.new[String]())
 
-fn sp_generic_names_go(fns: &List[TFn], erased: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+fn sp_generic_names_go(fns: &List[TFn], erased: &List[String], i: Int, out: List[String]) -> List[String] ! alloc
     if i >= fns.len()
-        0
+        out
     else
         f = fns.get(i)
         if sp_is_generic(&f, erased) == 1
-            out.push(f.name.dup())
+            _p = out.push(f.name.dup())
         sp_generic_names_go(fns, erased, i + 1, out)
 
 # The copies (`generic \t type… \t name`) whose generic is one of `owns`.
@@ -322,10 +343,54 @@ fn sp_copy_for(tp: &TProgram, cx: &MonoCtx, g: &TFn, own: Int, vals: &List[Strin
         copies.push(key + "\t" + there)
         there
     else
-        name = sp_free_name(tp, cx, news, tg_copy_name(&g.name, vals))
-        copies.push(key + "\t" + name)
-        news.push(sp_instantiate(g, &name, vals))
-        name
+        copy_name = sp_method_copy_name(tp, cx, g, vals)
+        local = sp_fn_index(&tp.fns, &copy_name, 0, tp.fns.len())
+        if local >= 0
+            copies.push(key + "\t" + copy_name)
+            copy_name
+        else
+            name = sp_free_name(tp, cx, news, copy_name)
+            copies.push(key + "\t" + name)
+            news.push(sp_instantiate(g, &name, vals))
+            name
+
+# Generic receiver methods share the concrete struct's namespace:
+# TreeMap[K,V].put -> TreeMap__Int_String__put.
+fn sp_method_copy_name(tp: &TProgram, cx: &MonoCtx, g: &TFn, vals: &List[String]) -> String ! alloc
+    if g.recv.len() == 0
+        return tg_copy_name(&g.name, vals)
+    prefix = g.recv + "__"
+    if g.name.len() <= prefix.len() || g.name.slice(0, prefix.len()).eq(&prefix) == 0
+        return tg_copy_name(&g.name, vals)
+    arity = sp_struct_arity(&tp.structs, &g.recv, 0)
+    if arity == 0
+        arity = sp_struct_arity(&cx.ext.structs, &g.recv, 0)
+    if arity == 0 || vals.len() < arity
+        return tg_copy_name(&g.name, vals)
+    receiver_args = sp_mangle_values(vals, 0, arity, "")
+    method = g.name.slice(prefix.len(), g.name.len())
+    name = g.recv + "__" + receiver_args + "__" + method
+    if vals.len() > arity
+        name = name + "__" + sp_mangle_values(vals, arity, vals.len(), "")
+    name
+
+fn sp_struct_arity(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        s = xs.get(i)
+        if s.name.eq(name) == 1
+            tg_type_params(&s.tparams).len()
+        else
+            sp_struct_arity(xs, name, i + 1)
+
+fn sp_mangle_values(xs: &List[String], i: Int, n: Int, acc: String) -> String ! alloc
+    if i >= n
+        acc
+    elsif acc.len() == 0
+        sp_mangle_values(xs, i + 1, n, tg_mangle(&xs.get(i)))
+    else
+        sp_mangle_values(xs, i + 1, n, acc + "_" + tg_mangle(&xs.get(i)))
 
 fn sp_existing(cx: &MonoCtx, key: &String, own: Int) -> String ! alloc
     if own == 1
@@ -361,7 +426,7 @@ fn sp_free_name(tp: &TProgram, cx: &MonoCtx, news: &List[TFn], name: String) -> 
 # ---- copies ----
 fn sp_instantiate(g: &TFn, name: &String, vals: &List[String]) -> TFn ! alloc
     tps = tg_type_params(&g.tparams)
-    TFn(name.dup(), sp_params(&g.params, &tps, vals), sp_block(&g.body, &tps, vals, 0, &"", &""), tg_subst(&g.ret, &tps, vals), g.no_heap, g.arena, g.fx.clone(), sp_lifetimes(&g.tparams), g.recv.dup(), g.mkind, g.deprecated.dup(), g.tyat.dup(), g.extern_sym.dup())
+    TFn(name.dup(), sp_params(&g.params, &tps, vals), sp_block(&g.body, &tps, vals, 0, &"", &""), tg_subst(&g.ret, &tps, vals), g.no_heap, g.arena, g.fx.clone(), sp_lifetimes(&g.tparams), List.new[TGenericBound](), g.recv.dup(), g.mkind, g.deprecated.dup(), g.tyat.dup(), g.extern_sym.dup())
 
 fn sp_lifetimes(tparams: &List[String]) -> List[String] ! alloc
     out = List.new[String]()
@@ -440,7 +505,8 @@ fn sp_call(name: &String, args: &List[Expr], targs: &String, xp: Int, tps: &List
     nargs = List.new[Expr]()
     sp_exprs(args, 0, tps, vals, at, from, dst, &mut nargs)
     if at > 0 && xp == at && name.eq(from) == 1
-        XCall(dst.dup(), nargs, sp_ty(targs, tps, vals), xp)
+        # The specialized symbol already encodes explicit generic arguments.
+        XCall(dst.dup(), nargs, "", xp)
     else
         XCall(name.dup(), nargs, sp_ty(targs, tps, vals), xp)
 
@@ -488,7 +554,7 @@ fn sp_rename_fns(xs: &List[TFn], i: Int, renames: &List[String], out: &mut List[
 # A copy of `f` with the renames of its calls applied.
 fn sp_rename_fn(f: &TFn, renames: &List[String]) -> TFn ! alloc
     body = sp_rename_body(&f.body, &f.name, renames, 0)
-    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
+    TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
 
 fn sp_rename_body(b: &TBlock, fname: &String, renames: &List[String], k: Int) -> TBlock ! alloc
     none = List.new[String]()
@@ -689,6 +755,9 @@ fn sp_called_fns(fns: &List[TFn], i: Int, out: &mut List[String]) -> Int ! alloc
         sp_called_fns(fns, i + 1, out)
 
 fn sp_called_block(b: &TBlock, out: &mut List[String]) -> Int ! alloc
+    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) == 1
+        if sp_has(out, &"$mapping_dot_candidate") == 0
+            out.push("$mapping_dot_candidate")
     sp_called_stmts(&b.stmts, 0, out)
     sp_called_expr(&b.tail, out)
 
@@ -697,6 +766,11 @@ fn sp_called_stmts(xs: &List[TStmt], i: Int, out: &mut List[String]) -> Int ! al
         0
     else
         st = xs.get(i)
+        # Only the mapping discovery pass opts into collecting field
+        # assignment candidates. Ordinary call-graph scans stay unchanged.
+        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) > 0)
+            if sp_has(out, &"$mapping_dot_candidate") == 0
+                out.push("$mapping_dot_candidate")
         sp_called_expr(&st.expr, out)
         sp_called_expr(&st.target, out)
         sp_called_stmts(xs, i + 1, out)
@@ -728,6 +802,9 @@ fn sp_called_expr(e: &Expr, out: &mut List[String]) -> Int ! alloc
 fn sp_called_call(name: &String, args: &List[Expr], out: &mut List[String]) -> Int ! alloc
     if sp_has(out, name) == 0
         out.push(name.dup())
+    if sp_has(out, &"$scan_mapping_dots") == 1 && t_dot_call_candidate(args) == 1
+        if sp_has(out, &"$mapping_dot_candidate") == 0
+            out.push("$mapping_dot_candidate")
     sp_called_exprs(args, 0, out)
 
 fn sp_called_pair(l: &Expr, r: &Expr, out: &mut List[String]) -> Int ! alloc
@@ -864,11 +941,11 @@ fn monomorphize_structs(tp: TProgram, cx: &mut MonoCtx, errs: &mut List[String])
         recs = sp_sorted(&c.gctors)
         taken = tc_strs(&cx.taken)
         sp_type_names(&tp, &mut taken)
-        sm = StructMono(gens, nown, List.new[String](), List.new[TStruct](), List.new[String](), taken, tc_strs(&cx.existing), List.new[String]())
+        sm = StructMono(gens, nown, List.new[String](), List.new[TStruct](), List.new[String](), List.new[String](), taken, tc_strs(&cx.existing), List.new[String]())
         renames = List.new[String]()
         sp_ctor_renames(&mut sm, &recs, 0, &mut renames)
         tp2 = sp_rename_program(tp.clone(), &renames)
-        tp3 = sm.rw_program(&tp2)
+        tp3 = sp_mono_struct_program(tp2, &mut sm, &u.fns)
         tp4 = sp_place_structs(&tp3, &sm.news, &sm.news_from)
         sp_append_strs(&mut cx.made, &sm.made, 0, sm.made.len())
         # `sm.taken` began as a copy of `cx.taken` and only grew: the new names go on the end (a
@@ -876,6 +953,76 @@ fn monomorphize_structs(tp: TProgram, cx: &mut MonoCtx, errs: &mut List[String])
         had = cx.taken.len()
         sp_append_strs(&mut cx.taken, &sm.taken, had, sm.taken.len())
         sp_finish_structs(tp4.clone(), cx.remove)
+
+# Concrete receiver methods are vtable slots even when the program never calls them directly.
+# Add their copies before rewriting bodies so nested generic struct types are discovered as well.
+fn sp_mono_struct_program(tp: TProgram, sm: &mut StructMono, methods: &List[TFn]) -> TProgram ! alloc
+    cur = tp
+    done = 0
+    first = 1
+    while first == 1 || done < sm.news.len()
+        end = sm.news.len()
+        cur = sp_append_struct_method_copies(cur, sm, methods, done, end)
+        done = end
+        cur = sm.rw_program(&cur)
+        first = 0
+    cur
+
+fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[TFn], start: Int, end: Int) -> TProgram ! alloc
+    fns = tp.fns.clone()
+    i = start
+    while i < end
+        receiver = sm.news_from.get(i).dup()
+        instance = sm.news.get(i).name.dup()
+        gi = sm_struct_index(&sm.gens, &receiver, 0)
+        if gi >= 0
+            g = sm.gens.get(gi)
+            params = tg_type_params(&g.tparams)
+            vals = sp_split_tabs(&sm.news_args.get(i))
+            prefix = receiver + "__"
+            candidates = List.new[TFn]()
+            j = 0
+            while j < list_len(methods)
+                f = list_get(methods, j)
+                tps = tg_type_params(&f.tparams)
+                if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
+                    candidates.push(f.clone())
+                j = j + 1
+            sorted = sp_sorted_fns(&candidates)
+            j = 0
+            while j < sorted.len()
+                f = sorted.get(j)
+                method = f.name.slice(prefix.len(), f.name.len())
+                name = instance + "__" + method
+                if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, list_len(methods)) < 0
+                    fns.push(sp_instantiate(&f, &name, &vals))
+                j = j + 1
+        i = i + 1
+    TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+
+# Stable alphabetical method order, matching Rust's sorted FnDef candidates.
+fn sp_sorted_fns(xs: &List[TFn]) -> List[TFn] ! alloc
+    out = List.new[TFn]()
+    i = 0
+    while i < xs.len()
+        f = xs.get(i)
+        pos = sp_fn_name_pos(&out, &f.name, 0, out.len())
+        tail = List.new[TFn]()
+        while out.len() > pos
+            tail.push(out.pop())
+        out.push(f.clone())
+        while tail.len() > 0
+            out.push(tail.pop())
+        i = i + 1
+    out
+
+fn sp_fn_name_pos(xs: &List[TFn], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        n
+    elsif sp_str_cmp(name, &xs.get(i).name, 0) < 0
+        i
+    else
+        sp_fn_name_pos(xs, name, i + 1, n)
 
 fn sp_generic_structs(xs: &List[TStruct], out: &mut List[TStruct]) -> Int ! alloc
     if xs.len() == 0
@@ -917,7 +1064,7 @@ fn sp_ctor_renames(sm: &mut StructMono, recs: &List[String], i: Int, out: &mut L
         0
     else
         f = sp_split_tabs(&recs.get(i))
-        gi = sm_struct_index(&sm.gens, &f.get(2), 0)
+        gi = sm_struct_index(&sm.gens, f.get(2), 0)
         vals = sp_tail(&f, 3)
         if gi >= 0 && sp_any_empty(&vals, 0) == 0
             name = sm.instance(gi, &vals)
@@ -1188,3 +1335,80 @@ fn sp_keep_named(xs: &List[TStruct], named: &List[String], i: Int, out: &mut Lis
         if s.tparams.len() == 0 || sp_has(named, &s.name) == 1
             out.push(s.clone())
         sp_keep_named(xs, named, i + 1, out)
+
+# Central marker scan, including compound assignments whose target may
+# be dot sugar rather than an index marker.
+fn mapping_has_markers(calls: &List[String]) -> Int ! alloc
+    if sp_has(calls, &"$mapping_dot_condition") == 1
+        return 1
+    mapping_has_required_markers(calls)
+
+# Condition candidates are transparent if no mapping is selected. Unlike
+# required mapping syntax, they must not surface unrelated preliminary
+# diagnostics before the usual semantic pipeline.
+fn mapping_has_required_markers(calls: &List[String]) -> Int ! alloc
+    i = 0
+    while i < calls.len()
+        name = calls.get(i)
+        if name.eq("$mapping_literal") + name.eq("$mapping_index") + name.eq("$mapping_in") + name.eq("$mapping_not_in") + name.eq("$mapping_delete") > 0 || mapping_compound_op(&name).len() > 0
+            return 1
+        i = i + 1
+    0
+
+# Preliminary contextual inference only for functions containing mapping syntax.
+# Recheck the rewritten program through ordinary inference after this pass.
+fn mapping_has_literals(fns: &List[TFn]) -> Int ! alloc
+    calls = List.new[String]()
+    calls.push("$scan_mapping_dots")
+    sp_called_names(fns, &mut calls)
+    if mapping_has_markers(&calls) > 0 || sp_has(&calls, &"$mapping_dot_candidate") == 1
+        1
+    else
+        0
+
+fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < fns.len() && errs.len() == 0
+        f = fns.get(i)
+        calls = List.new[String]()
+        calls.push("$scan_mapping_dots")
+        sp_called_block(&f.body, &mut calls)
+        explicit = mapping_has_required_markers(&calls)
+        condition_candidate = sp_has(&calls, &"$mapping_dot_condition")
+        if explicit > 0 || condition_candidate == 1 || sp_has(&calls, &"$mapping_dot_candidate") == 1
+            c.res.put(&mapping_dot_selected_key(&f.name), &"0")
+            r = infer_fn(c, &f)
+            selected = c.res.get(&mapping_dot_selected_key(&f.name)).eq("1")
+            # A candidate-only function with no selected mapping access
+            # stays on the normal compiler path, including its diagnostics.
+            if explicit > 0 || selected == 1
+                if result_is_err(&r) == 1
+                    errs.push(result_err_text(&r))
+                else
+                    lowered = mapping_lower_fn(&f, &c.res, errs)
+                    remaining = List.new[String]()
+                    sp_called_block(&lowered.body, &mut remaining)
+                    if mapping_has_markers(&remaining) > 0
+                        errs.push("E_TYPE: mapping syntax remains in an unsupported expression context")
+                    if errs.len() == 0
+                        fns.set(i, lowered)
+            elsif condition_candidate == 1
+                # Strip candidate wrappers even when ordinary preliminary
+                # inference was inconclusive; use no mapping records and
+                # defer ordinary diagnostics to the established checks.
+                empty = HT.new(4)
+                stripped = mapping_lower_fn(&f, &empty, errs)
+                remaining = List.new[String]()
+                sp_called_block(&stripped.body, &mut remaining)
+                if mapping_has_markers(&remaining) > 0
+                    errs.push("E_TYPE: mapping condition remains in an unsupported expression context")
+                if errs.len() == 0
+                    fns.set(i, stripped)
+        i = i + 1
+    0
+
+fn mapping_prepare_program(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
+    if mapping_has_literals(&tp.fns) == 1
+        c = ic_build(&tp, 0, 2)
+        mapping_prepare_fns(&mut tp.fns, &mut c, errs)
+    tp

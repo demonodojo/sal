@@ -1,0 +1,16 @@
+# exit: 42
+protocol Mutate
+    method mutate(&mut self) -> Int
+
+struct Number impl Mutate
+    n: Int
+
+method Number.mutate(&mut self) -> Int
+    self.n
+
+fn update(x: &mut Mutate) -> Int
+    x.mutate()
+
+fn main() -> Int
+    n = Number(42)
+    update(&mut n)

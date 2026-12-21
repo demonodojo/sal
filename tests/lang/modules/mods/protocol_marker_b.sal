@@ -1,0 +1,5 @@
+protocol Marker[T]
+    method marker(&self) -> T ! alloc
+
+struct Tag
+    value: Int

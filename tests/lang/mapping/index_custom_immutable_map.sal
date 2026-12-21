@@ -6,7 +6,7 @@ protocol Mapping[K, V]
 
 protocol MappingBuilder[K, V]
     static build_empty() -> Self ! alloc
-    method build_insert(self, key: &K, value: V) -> Self ! alloc
+    method build_insert(self, key: K, value: V) -> Self ! alloc
 
 # A complete finite map over Bool keys. No MutableMapping claim.
 struct FrozenBoolMap impl Mapping[Bool, Int], MappingBuilder[Bool, Int]
@@ -15,14 +15,21 @@ struct FrozenBoolMap impl Mapping[Bool, Int], MappingBuilder[Bool, Int]
     false_present: Bool
     true_present: Bool
 
+fn frozen_bool_choose_int(flag: Bool, yes: Int, no: Int) -> Int
+    if flag
+        yes
+    else
+        no
+
 static FrozenBoolMap.build_empty() -> FrozenBoolMap ! alloc
     FrozenBoolMap(0, 0, false, false)
 
-method FrozenBoolMap.build_insert(self, key: &Bool, value: Int) -> FrozenBoolMap ! alloc
-    if *key
-        FrozenBoolMap(self.false_value, value, self.false_present, true)
-    else
-        FrozenBoolMap(value, self.true_value, true, self.true_present)
+method FrozenBoolMap.build_insert(self, key: Bool, value: Int) -> FrozenBoolMap ! alloc
+    false_value = frozen_bool_choose_int(key, self.false_value, value)
+    true_value = frozen_bool_choose_int(key, value, self.true_value)
+    false_present = self.false_present || !key
+    true_present = self.true_present || key
+    FrozenBoolMap(false_value, true_value, false_present, true_present)
 
 method FrozenBoolMap.len(&self) -> Int
     n = 0
@@ -33,19 +40,13 @@ method FrozenBoolMap.len(&self) -> Int
     n
 
 method FrozenBoolMap.has(&self, key: &Bool) -> Bool
-    if *key
-        self.true_present
-    else
-        self.false_present
+    (*key && self.true_present) || (!(*key) && self.false_present)
 
 method FrozenBoolMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
-        if !self.true_present
-            panic("missing key")
-        return &self.true_value
-    if !self.false_present
-        panic("missing key")
-    &self.false_value
+        &self.true_value
+    else
+        &self.false_value
 
 fn main() -> Int ! alloc, panic
     let m: FrozenBoolMap = {[false]: 10, [true]: 42}

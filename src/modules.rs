@@ -146,7 +146,6 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
     for i in 0..graph.order.len() {
         let protocols = type_env_for_module(&graph.order[i], &graph)?.protocols;
         crate::protocols::lower_implicit_protocol_parameters(&mut graph.order[i].program, &protocols)?;
-        crate::protocols::reject_unenabled_implicit_bounds(&graph.order[i].program)?;
     }
     prepare_graph_protocols(&mut graph)?;
     for i in 0..graph.order.len() {
@@ -222,6 +221,12 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
         let path = graph.order[i].path.clone();
         let has_methods = graph.order[i].has_methods;
         let g: &ModuleGraph = graph;
+        // Resolve concrete receiver calls before monomorphization. Otherwise the generic-call
+        // collector sees a method call in this round; if it is rewritten afterwards, there is
+        // no second round to specialize the newly exposed generic callee.
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
         let made = crate::specialize::monomorphize(&mut prog, &mut ctx, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
@@ -239,33 +244,94 @@ fn monomorphize_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
     for module in &mut graph.order {
         module.program.items.retain(|item| !matches!(item, Item::Fn(f) if f.params.iter().any(|p| matches!(p.ty, crate::ast::Type::Fn { .. }))));
     }
+    // Keep generic struct templates and their instance map alive across rounds:
+    // generic helpers exposed by concrete receiver methods can themselves construct
+    // nested generic structs (TreeMap's AVL nodes are one example).
+    crate::specialize::reset_instances();
+    let mut struct_ctx = crate::specialize::StructCtx::default();
+    for module in &graph.order {
+        for item in &module.program.items {
+            match item {
+                Item::Struct(s) => { struct_ctx.taken.insert(s.name.clone()); }
+                Item::Enum(e) => { struct_ctx.taken.insert(e.name.clone()); }
+                _ => {}
+            }
+        }
+    }
+    let mut existing_structs: HashMap<(String, Vec<String>), String> = HashMap::new();
+    monomorphize_graph_structs(graph, &mut struct_ctx, &mut existing_structs)?;
+
+    // Generic receiver methods are emitted by struct monomorphization. Their
+    // concrete bodies can call generic helpers (TreeMap's AVL routines are a
+    // representative case), so run the generic-function pass once more before
+    // erasing templates. Existing copies from the first pass are reused.
+    for module in &graph.order {
+        for item in &module.program.items {
+            if let Item::Fn(f) = item {
+                ctx.taken.insert(f.name.clone());
+            }
+        }
+    }
+    for i in 0..graph.order.len() {
+        let mut externals = HashMap::new();
+        for (j, module) in graph.order.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            for item in &module.program.items {
+                if let Item::Fn(f) = item {
+                    if !crate::specialize::type_params_of(f).is_empty() {
+                        externals.insert(f.name.clone(), f.clone());
+                    }
+                }
+            }
+        }
+        ctx.externals = externals;
+        ctx.existing = existing.clone();
+        let mut prog = graph.order[i].program.clone();
+        let path = graph.order[i].path.clone();
+        let has_methods = graph.order[i].has_methods;
+        let g: &ModuleGraph = graph;
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
+        let made = crate::specialize::monomorphize(&mut prog, &mut ctx, &|p: &Program| {
+            let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
+            type_env_for_module(&m, g).ok()
+        })?;
+        let current = LoadedModule { path: path.clone(), program: prog.clone(), has_methods };
+        let env = type_env_for_module(&current, graph)?;
+        crate::methods::resolve_methods(&mut prog, &env);
+        crate::specialize::specialize_lambdas_graph(&mut prog, &|p: &Program| {
+            let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
+            type_env_for_module(&m, g).ok()
+        })?;
+        existing.extend(made);
+        graph.order[i].program = prog;
+    }
+
+    // The second generic pass can expose constructors in concrete helper copies.
+    // Revisit struct instances before erasing the generic struct definitions.
+    resolve_graph_methods(graph)?;
+    monomorphize_graph_structs(graph, &mut struct_ctx, &mut existing_structs)?;
+    resolve_graph_methods(graph)?;
+
     {
         let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
         crate::specialize::sweep_generics(&mut progs);
+        crate::specialize::sweep_generic_structs(&mut progs);
     }
-    monomorphize_graph_structs(graph)
+    Ok(())
 }
 
 /// The same for generic structs, once the functions are concrete: a module instantiates its own
 /// generic structs and those of other modules that it names, reusing the instance the defining
 /// module made.
-fn monomorphize_graph_structs(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
-    crate::specialize::reset_instances();
-    let mut ctx = crate::specialize::StructCtx::default();
-    for m in &graph.order {
-        for item in &m.program.items {
-            match item {
-                Item::Struct(s) => {
-                    ctx.taken.insert(s.name.clone());
-                }
-                Item::Enum(e) => {
-                    ctx.taken.insert(e.name.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut existing: HashMap<(String, Vec<String>), String> = HashMap::new();
+fn monomorphize_graph_structs(
+    graph: &mut ModuleGraph,
+    ctx: &mut crate::specialize::StructCtx,
+    existing: &mut HashMap<(String, Vec<String>), String>,
+) -> Result<(), Vec<Diagnostic>> {
     for i in 0..graph.order.len() {
         let mut externals = HashMap::new();
         for (j, m) in graph.order.iter().enumerate() {
@@ -286,15 +352,13 @@ fn monomorphize_graph_structs(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnos
         let path = graph.order[i].path.clone();
         let has_methods = graph.order[i].has_methods;
         let g: &ModuleGraph = graph;
-        let made = crate::specialize::monomorphize_structs(&mut prog, &mut ctx, &|p: &Program| {
+        let made = crate::specialize::monomorphize_structs(&mut prog, ctx, &|p: &Program| {
             let m = LoadedModule { path: path.clone(), program: p.clone(), has_methods };
             type_env_for_module(&m, g).ok()
         })?;
         existing.extend(made);
         graph.order[i].program = prog;
     }
-    let mut progs: Vec<&mut Program> = graph.order.iter_mut().map(|m| &mut m.program).collect();
-    crate::specialize::sweep_generic_structs(&mut progs);
     Ok(())
 }
 
@@ -413,7 +477,7 @@ pub fn exports_for_module(module: &LoadedModule) -> ModuleExports {
                 out.enums.insert(e.name.clone(), e.clone());
             }
             Item::Fn(f) => {
-                out.fns.insert(f.name.clone(), f.signature());
+                out.fns.insert(f.name.clone(), if crate::infer::generic_receiver_body(f) { f.clone() } else { f.signature() });
             }
             Item::Frame(f) => {
                 out.frames.insert(f.name.clone(), f.clone());
@@ -682,6 +746,31 @@ pub fn type_env_for_module(
             }
         }
     }
+    // Aliased imports do not flatten type names. Register their resolved
+    // internal names here; the qualifier pass separately rejects short names
+    // that are not visible through a local or flat import.
+    for dep in transitive_import_modules(module, graph)? {
+        for item in &dep.program.items {
+            match item {
+                Item::Struct(s) => {
+                    let def = s.clone();
+                    env.structs.entry(def.name.clone()).or_insert(def);
+                }
+                Item::Enum(e) => {
+                    let def = e.clone();
+                    // Aliased imports contribute opaque signature types, not unqualified
+                    // enum variants. Flat imports were already merged into env.enums above.
+                    env.opaque_enums.entry(def.name.clone()).or_insert(def);
+                }
+                Item::Frame(f) => {
+                    let def = f.clone();
+                    env.frames.entry(def.name.clone()).or_insert_with(|| def.clone());
+                    env.structs.entry(def.name.clone()).or_insert_with(|| crate::infer::frame_as_struct(&def));
+                }
+                _ => {}
+            }
+        }
+    }
     env.consts = imports.consts.clone();
     for f in imports.fns.values() {
         crate::infer::register_fn(&mut env, f);
@@ -853,6 +942,8 @@ fn apply_foreign_impls(env: &mut crate::infer::TypeEnv, program: &Program) {
         let claims = if let Some(s) = env.structs.get_mut(name) {
             &mut s.protocols
         } else if let Some(e) = env.enums.get_mut(name) {
+            &mut e.protocols
+        } else if let Some(e) = env.opaque_enums.get_mut(name) {
             &mut e.protocols
         } else {
             continue;

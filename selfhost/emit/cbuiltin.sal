@@ -5,6 +5,13 @@ import "../ir/tensorops.sal"
 
 fn emit_c_builtin(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
+        "$dict_nested_at" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_index" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_put" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_put_owned" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_has" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_remove" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_slot" => emit_c_nested_op(fname, args, stmts)
         "str_as_int" => arg_at(args, 0)
         # `s.into_raw()`: the address of the bytes, and the block is nobody's afterwards.
         "str_into_raw" => arg_at(args, 0)
@@ -183,6 +190,11 @@ fn emit_c_builtin4(fname: &String, args: &List[String], stmts: &mut List[String]
 
 fn emit_c_builtin5(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
+        "map_free" =>
+            a0 = arg_at(args, 0)
+            _d = stmts.push("  extern void sal_map_free(void *);\n")
+            _p = stmts.push("  sal_map_free((void*)(uintptr_t)" + a0 + ");\n")
+            "0"
         "vec_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_vec_free((void*)(uintptr_t)" + a0 + ");\n"
@@ -307,9 +319,47 @@ fn emit_c_syscall(args: &List[String], stmts: &mut List[String]) -> String ! all
     acc = join_commas(&padded, 0, padded.len(), acc)
     acc + ")"
 
+# Each key and the stable root occur exactly once. Intermediate Dict handles
+# are used only inside this expression; the checked root loan remains live.
+fn emit_c_nested_op(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
+    stmts.push("  extern int64_t sal_dict_borrow_raw();\n")
+    store = fname.eq("$dict_nested_put") + fname.eq("$dict_nested_put_owned")
+    last = args.len() - store - 1
+    receiver = arg_at(args, 0)
+    i = 1
+    while i < last
+        key = arg_at(args, i)
+        receiver = "((int64_t)sal_dict_borrow_raw(" + receiver + ", " + key + "))"
+        i = i + 1
+    callee = if store == 1
+        "sal_dict_put"
+    elsif fname.eq("$dict_nested_has") == 1
+        "sal_dict_has"
+    elsif fname.eq("$dict_nested_remove") == 1
+        "sal_dict_remove"
+    elsif fname.eq("$dict_nested_slot") == 1
+        "sal_dict_borrow_slot"
+    else
+        "sal_dict_borrow_raw"
+    if callee.eq("sal_dict_borrow_raw") == 0
+        stmts.push("  extern int64_t " + callee + "();\n")
+    key = arg_at(args, last)
+    call = "((int64_t)" + callee + "(" + receiver + ", " + key
+    if store == 1
+        call = call + ", " + arg_at(args, last + 1)
+    call + "))"
+
 # The clone builtins are `sal_<T>_clone_val` (`runtime_call_name` in src/ir.rs), not `sal_<name>`.
 fn emit_c_runtime_name(fname: &String) -> String ! alloc
-    if fname.eq("list_clone") == 1
+    if fname.eq("$dict_scalar_index") + fname.eq("dict_index") + fname.eq("dict_at") > 0
+        "sal_dict_borrow_raw"
+    elsif fname.eq("$dict_membership") == 1
+        "sal_dict_contains_key"
+    elsif fname.eq("$dict_scalar_slot") + fname.eq("dict_at_mut") > 0
+        "sal_dict_borrow_slot"
+    elsif fname.eq("dict_clear") == 1
+        "sal_dict_clear_entries"
+    elsif fname.eq("list_clone") == 1
         "sal_list_clone_val"
     elsif fname.eq("dict_clone") == 1
         "sal_dict_clone_val"

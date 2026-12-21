@@ -1,0 +1,14 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    inner = Dict.new[String, String]()
+    inner.put("name", d"old")
+    d = Dict.new[String, Dict[String, String]]()
+    d.put("server", inner)
+    replacement = d"hello"
+    d["server"]["name"] = replacement
+    name = d["server"]["name"]
+    n = name.len()
+    if n == 5 && delete d["server"]["name"] && !("name" in d["server"])
+        42
+    else
+        0

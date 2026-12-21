@@ -32,6 +32,8 @@ pub struct TypeEnv {
     pub target: crate::target::Target,
     /// Only the contextual mapping lowering pass may infer raw access sugar.
     pub mapping_syntax: bool,
+    /// Only preparatory inference may defer an erased generic Dict key.
+    pub(crate) defer_generic_dict_keys: bool,
     /// `p.m(args)` calls resolved while inferring: call span → `T__m`.
     /// `crate::methods::resolve_method_calls` rewrites them to direct calls.
     pub method_calls: std::cell::RefCell<crate::methods::Resolved>,
@@ -69,6 +71,18 @@ impl TypeEnv {
             .get(name)
             .or_else(|| if qualified { self.opaque_enums.get(name) } else { None })
     }
+
+    /// Resolve a function signature by its visible or module-qualified name.
+    pub(crate) fn fn_def(&self, name: &str) -> Option<&FnDef> {
+        self.fn_defs.get(name).or_else(|| {
+            let suffix = format!("__{name}");
+            let mut matches = self.fn_defs.values().filter(|f| {
+                f.name.ends_with(&suffix) || name.ends_with(&format!("__{}", f.name))
+            });
+            let first = matches.next()?;
+            if matches.next().is_none() { Some(first) } else { None }
+        })
+    }
 }
 
 impl Default for TypeEnv {
@@ -82,6 +96,7 @@ impl Default for TypeEnv {
             generic_ret: HashMap::new(),
             target: crate::target::Target::host(),
             mapping_syntax: false,
+            defer_generic_dict_keys: false,
             method_calls: Default::default(),
             statics: Default::default(),
             protocols: HashMap::new(),
@@ -136,12 +151,19 @@ pub fn type_env_of_program(prog: &Program) -> TypeEnv {
 }
 
 /// Add `f` to the callable signatures, noting whether it is a `static`/`init`.
+/// Receiver templates need their bodies for cross-module struct specialization.
+pub(crate) fn generic_receiver_body(f: &FnDef) -> bool {
+    f.type_params.iter().any(|p| !p.starts_with('\''))
+        && (f.receiver.is_some() || f.method_kind == MethodKind::Static
+            || f.params.first().is_some_and(|p| p.name == "self"))
+}
+
 pub fn register_fn(types: &mut TypeEnv, f: &FnDef) {
     types.fns.insert(f.name.clone(), fn_signature(f));
     // A fn that takes a callback keeps its body: `specialize_lambdas` copies it at each call
     // with a lambda, also when the callee comes from another module.
     let takes_callback = f.params.iter().any(|p| matches!(p.ty, Type::Fn { .. }));
-    types.fn_defs.insert(f.name.clone(), if takes_callback { f.clone() } else { f.signature() });
+    types.fn_defs.insert(f.name.clone(), if takes_callback || generic_receiver_body(f) { f.clone() } else { f.signature() });
     if let Some(i) = generic_ret_index(f) {
         types.generic_ret.insert(f.name.clone(), i);
     }
@@ -284,18 +306,7 @@ fn check_lifetime_elision(f: &FnDef) -> DiagResult<()> {
 }
 
 pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<InferOutput> {
-    // Syntax-only ASTs may also arrive through tooling or deserialization.
-    for item in &prog.items {
-        let bounds = match item {
-            Item::Fn(f) => &f.generic_bounds,
-            Item::Struct(s) => &s.generic_bounds,
-            _ => continue,
-        };
-        if let Some(bound) = bounds.first() {
-            return Err(vec![Diagnostic::new(ErrorCode::EType,
-                "generic protocol constraints are not yet enforced", bound.span)]);
-        }
-    }
+    // Generic protocol bounds are validated at generic calls and concrete specialization.
     for item in &prog.items {
         if let Item::Struct(s) = item {
             let declared = declared_lifetimes(&s.lifetimes);
@@ -378,12 +389,15 @@ pub fn fn_signature(f: &FnDef) -> (Vec<Type>, Type) {
 }
 
 fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
+    // Generic-call bound validation uses this identity to distinguish a forwarded caller
+    // type parameter from a concrete type with no protocol evidence.
+    *types.current_fn.borrow_mut() = f.name.clone();
     if f.is_extern() {
         check_extern_fn(f, types)?;
         return Ok(Vec::new());
     }
-    // A generic body is checked once with its type parameters erased, also where
-    // the body names them (`let xs: List[T]`, `List.new[T]()`).
+    // Generic bodies without declared bounds retain the established erased
+    // checking mode; constrained generic bodies keep their abstract identities.
     let erased;
     let f = if crate::specialize::type_params_of(f).is_empty() || !f.generic_bounds.is_empty() {
         f
@@ -396,7 +410,6 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
     let (ptys, ret) = if f.generic_bounds.is_empty() {
         fn_signature(f)
     } else {
-        // Preserve abstract identities instead of treating them as Unknown.
         (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
     };
     for (p, ty) in f.params.iter().zip(ptys) {
@@ -415,6 +428,7 @@ fn infer_fn(f: &FnDef, types: &TypeEnv) -> DiagResult<Vec<ExprTypeEntry>> {
         fn_ret: &ret,
         allow_return: true,
         fn_effects: &f.effects,
+        fn_name: &f.name,
     };
     check_block(&f.body, &mut env, &ctx, types, &mut entries)?;
     Ok(entries)
@@ -632,6 +646,7 @@ struct ReturnCtx<'a> {
     fn_ret: &'a Type,
     allow_return: bool,
     fn_effects: &'a [Effect],
+    fn_name: &'a str,
 }
 
 fn is_unit_type(ty: &Type) -> bool {
@@ -743,8 +758,8 @@ fn check_block(
         return Err(vec![Diagnostic::new(
             ErrorCode::EType,
             format!(
-                "function must return a value of type {}",
-                type_name(expected)
+                "function must return a value of type {} (in `{}`)",
+                type_name(expected), ctx.fn_name
             ),
             b.span,
         )]);
@@ -791,7 +806,7 @@ fn check_stmt(
                     if !types.mapping_syntax {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment must be lowered before type checking", target.span())]);
                     }
-                    check_mapping_key(key, &selection, env, ctx, types, entries)?;
+                    check_mapping_key(key, &selection, true, env, ctx, types, entries)?;
                     let vt = check_expr_expected(value, Some(&selection.value), env, ctx, types, entries)?;
                     if !crate::protocols::types_equal_modulo_span(&vt, &selection.value) {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping assignment value type mismatch", value.span())]);
@@ -1207,6 +1222,7 @@ Expr::Int { .. } => Type::Named {
                 fn_ret: ctx.fn_ret,
                 allow_return: false,
                 fn_effects: ctx.fn_effects,
+                fn_name: ctx.fn_name,
             };
             let mut local = env.clone();
             if let Some(ki) = kernel_index {
@@ -1444,12 +1460,15 @@ fn resolve_field(
     types: &TypeEnv,
     span: Span,
 ) -> DiagResult<Type> {
-    let Type::Named { name, args, .. } = base_ty else {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::EType,
-            format!("type `{base}` has no field `{field}`", base = type_name(base_ty)),
-            span,
-        )]);
+    let (name, args) = match base_ty {
+        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name, args),
+        _ => {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("type `{base}` has no field `{field}`", base = type_name(base_ty)),
+                span,
+            )]);
+        }
     };
     let Some(def) = types.structs.get(name) else {
         if name == "Unknown" {
@@ -1629,7 +1648,7 @@ fn bind_pattern(
                 name: enum_name, ..
             } = scrut_ty
             {
-                if let Some(edef) = types.enums.get(enum_name) {
+                if let Some(edef) = types.enum_named(enum_name, false) {
                     if let Some(vdef) = edef.variants.iter().find(|v| v.name == *name) {
                         if !vdef.fields.is_empty() {
                             return Err(vec![Diagnostic::new(
@@ -1643,6 +1662,15 @@ fn bind_pattern(
                         }
                         return Ok(());
                     }
+                }
+            }
+            if let Type::Named { name: enum_name, .. } = scrut_ty {
+                if types.opaque_enums.get(enum_name).is_some_and(|e| e.variants.iter().any(|v| v.name == *name)) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("variant `{name}` must be qualified through its import alias"),
+                        *span,
+                    )]);
                 }
             }
             env.insert(name.clone(), scrut_ty.clone());
@@ -1667,10 +1695,20 @@ fn bind_pattern(
                 )]);
             };
             let Some(edef) = types.enum_named(enum_name, qual.is_some()) else {
-                // Scrutinee is a named type we do not know as an enum — leave unbound.
+                // An alias-only enum is known from the imported function signature, but its
+                // variants are not in the caller's unqualified pattern namespace.
+                if qual.is_none()
+                    && types.opaque_enums.get(enum_name).is_some_and(|e| e.variants.iter().any(|v| v.name == *variant)) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("variant `{variant}` must be qualified through its import alias"),
+                        *span,
+                    )]);
+                }
                 return Ok(());
             };
-            let Some(vdef) = edef.variants.iter().find(|v| v.name == *variant) else {
+            let short_variant = variant.rsplit_once("__").map(|(_, short)| short).unwrap_or(variant);
+            let Some(vdef) = edef.variants.iter().find(|v| v.name == short_variant) else {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EType,
                     format!("enum `{enum_name}` has no variant `{variant}`"),
@@ -1788,8 +1826,9 @@ fn find_enum_variant_call<'a>(
     variant: &str,
     types: &'a TypeEnv,
 ) -> Option<(&'a EnumDef, &'a crate::ast::EnumVariant)> {
+    let short_variant = variant.rsplit_once("__").map(|(_, short)| short).unwrap_or(variant);
     for edef in types.enums.values().chain(types.opaque_enums.values()) {
-        if let Some(v) = edef.variants.iter().find(|v| v.name == variant) {
+        if let Some(v) = edef.variants.iter().find(|v| v.name == short_variant) {
             return Some((edef, v));
         }
     }
@@ -2185,7 +2224,36 @@ fn infer_any_method_call(
 /// `base.field(args)`: the method `T__field` of the receiver's nominal type `T`.
 fn active_bounded_function(types: &TypeEnv) -> Option<&FnDef> {
     let caller = types.current_fn.borrow();
-    types.fn_defs.get(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+    types.fn_def(caller.as_str()).filter(|f| !f.generic_bounds.is_empty())
+}
+
+fn generic_bound_argument_types(args: &[Expr], inferred: &[Type], types: &TypeEnv, caller_name: &str) -> Vec<Type> {
+    let Some(caller) = types.fn_def(caller_name) else {
+        return inferred.to_vec();
+    };
+    let params = crate::specialize::type_params_of(caller);
+    args.iter()
+        .zip(inferred)
+        .map(|(arg, ty)| {
+            // A direct forwarding of a caller type parameter must retain its abstract identity
+            // even if an earlier inference path has already produced a non-Unknown approximation.
+            let abstract_approximation = is_unknown_type(ty)
+                || matches!(ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name))
+                || matches!(ty, Type::Ref { inner, .. }
+                    if is_unknown_type(inner)
+                        || matches!(inner.as_ref(), Type::Named { name, args, .. } if args.is_empty() && params.contains(name)));
+            if abstract_approximation {
+                if let Expr::Ident { name, .. } = arg {
+                    if let Some(param) = caller.params.iter().find(|p| p.name == *name) {
+                        if matches!(&param.ty, Type::Named { name, args, .. } if args.is_empty() && params.contains(name)) {
+                            return param.ty.clone();
+                        }
+                    }
+                }
+            }
+            ty.clone()
+        })
+        .collect()
 }
 
 fn infer_method_call(
@@ -2505,7 +2573,7 @@ fn infer_call(
             let selection = crate::mapping_access::select_operation(types, &bt, field,
                 if deletion { "remove" } else { "has" }, span)?
                 .ok_or_else(|| err("operator requires a mapping protocol"))?;
-            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             Ok(named0("Bool", span))
         }
         name if crate::parser::compound_op(name).is_some() => {
@@ -2518,7 +2586,7 @@ fn infer_call(
             let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
             let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
                 .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
-            check_mapping_key(key, &selection, env, ctx, types, entries)?;
+            check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             let rhs = check_expr(&args[1], env, ctx, types, entries)?;
             let (op, _) = crate::parser::compound_op(name).unwrap();
             if !matches!(&selection.value, Type::Named { name, args, .. }
@@ -2535,7 +2603,7 @@ fn infer_call(
             let bt = check_expr(&args[0], env, ctx, types, entries)?;
             let selection = crate::mapping_access::select(types, &bt, None, false, span)?
                 .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "subscript requires Mapping", span)])?;
-            check_mapping_key(Some(&args[1]), &selection, env, ctx, types, entries)?;
+            check_mapping_key(Some(&args[1]), &selection, false, env, ctx, types, entries)?;
             mapping_read_type(&selection, types, span)
         }
         "relu" | "silu" | "rope" => infer_unary_tensor(args, env, ctx, types, entries, span),
@@ -2611,7 +2679,7 @@ fn infer_call(
         "map" => infer_map_like(args, env, ctx, types, entries, span),
         "print" | "print_str" | "eprint_str" | "argc" | "str_eq" | "str_contains" | "str_index_of"
         | "str_index_from" | "str_len"
-        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
+        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "map_free" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
         | "gated_copy_self" | "write_file" | "path_readable" | "regex_valid" | "mkdir_p" | "vec_push" | "vec_get" | "vec_set"
         | "vec_len" | "vec_free" | "list_free" | "list_free_shell" | "list_push_share" | "dict_free" | "enum_free" | "enum_free_shell" | "enum_set" | "enum_owns" | "enum_box_id"
         | "list_box_id" | "bytes_free" | "thread_free" | "sem_free" | "mutex_free" | "chan_free" | "clang" | "clang_obj" | "link_objs" | "exec_compile"
@@ -2921,6 +2989,8 @@ fn infer_call(
         }
         "list_get" => infer_list_get(args, env, ctx, types, entries, span, false),
         "list_get_mut" => infer_list_get(args, env, ctx, types, entries, span, true),
+        "list_option_get_ref" => infer_list_option_get(args, env, ctx, types, entries, span, false),
+        "list_option_get_mut" => infer_list_option_get(args, env, ctx, types, entries, span, true),
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "list_set" => infer_list_set(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "list_pop" => infer_list_pop(args, env, ctx, types, entries, span),
@@ -2982,7 +3052,7 @@ fn infer_call(
                 span,
             })
         }
-        "dict_new" => infer_dict_new(type_args, span),
+        "dict_new" => infer_dict_new(type_args, types, span),
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
@@ -3322,7 +3392,7 @@ fn infer_call(
                     )]);
                 }
                 if !type_args.is_empty() {
-                    let Some(fd) = types.fn_defs.get(name) else {
+                    let Some(fd) = types.fn_def(name) else {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "explicit type arguments require a declared generic function", span)]);
                     };
                     let tps = crate::specialize::type_params_of(fd);
@@ -3342,12 +3412,12 @@ fn infer_call(
                             return Err(vec![d]);
                         }
                     }
-                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span)?;
+                    crate::specialize::validate_generic_call_bounds(types, fd, &actual, true, span, ctx.fn_name)?;
                     return Ok(crate::specialize::record_explicit_generic_call(types, fd, &actual, span));
                 }
                 let mut arg_tys: Vec<Type> = Vec::new();
                 for (i, (a, pt)) in args.iter().zip(params.iter()).enumerate() {
-                    let inferred_param = types.fn_defs.get(name).and_then(|fd| {
+                    let inferred_param = types.fn_def(name).and_then(|fd| {
                         if fd.type_params.is_empty() { return None; }
                         let previous: Vec<Type> = fd.params.iter().take(i).map(|p| p.ty.clone()).collect();
                         let bound = crate::specialize::bind_partial(&previous, &arg_tys, &fd.type_params);
@@ -3385,16 +3455,17 @@ fn infer_call(
                         }
                     }
                 }
-                if let Some(fd) = types.fn_defs.get(name) {
-                    crate::specialize::validate_generic_call_bounds(types, fd, &arg_tys, false, span)?;
+                if let Some(fd) = types.fn_def(name) {
+                    let bound_arg_tys = generic_bound_argument_types(args, &arg_tys, types, ctx.fn_name);
+                    crate::specialize::validate_generic_call_bounds(types, fd, &bound_arg_tys, false, span, ctx.fn_name)?;
                 }
                 if let Some(i) = types.generic_ret.get(name) {
-                    if let Some(fd) = types.fn_defs.get(name) {
+                    if let Some(fd) = types.fn_def(name) {
                         crate::specialize::record_generic_call(types, fd, &arg_tys, span);
                     }
                     return Ok(arg_tys[*i].clone());
                 }
-                if let Some(fd) = types.fn_defs.get(name) {
+                if let Some(fd) = types.fn_def(name) {
                     if let Some(r) = crate::specialize::record_generic_call(types, fd, &arg_tys, span) {
                         return Ok(r);
                     }
@@ -3504,6 +3575,7 @@ fn infer_lambda(
         fn_ret: ctx.fn_ret,
         allow_return: false,
         fn_effects: ctx.fn_effects,
+        fn_name: ctx.fn_name,
     };
     let body_ty = check_expr(body, &local, &body_ctx, types, entries)?;
     Ok(Type::Fn {
@@ -4516,7 +4588,7 @@ fn receiver_autoref(types: &TypeEnv, name: &str, index: usize, aty: &Type) -> bo
     if index != 0 {
         return false;
     }
-    let Some(def) = types.fn_defs.get(name) else {
+    let Some(def) = types.fn_def(name) else {
         return false;
     };
     let Some(param) = def.params.first() else {
@@ -4710,7 +4782,7 @@ fn infer_sync_builtin(
             }
             // SPEC «Enlace con Rust»: an `extern fn` is only called, never handed to a thread
             // (the thread calls through the i64 convention of sal fns).
-            if types.fn_defs.get(fname).is_some_and(|f| f.is_extern()) {
+            if types.fn_def(fname).is_some_and(|f| f.is_extern()) {
                 return err(format!("`Thread.spawn`: `{fname}` is an `extern fn`, which is only called"), func.span());
             }
             if fargs.len() > 8 {
@@ -4972,6 +5044,67 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
     rec(ty, types, 0)
 }
 
+fn infer_list_option_get(
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+    mutable: bool,
+) -> DiagResult<Type> {
+    if args.len() != 2 {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects a List[Option[T]] and an index",
+            span,
+        )]);
+    }
+    let list_ty = check_expr(&args[0], env, ctx, types, entries)?;
+    let Some(elem) = list_elem(&list_ty) else {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects a List[Option[T]]",
+            args[0].span(),
+        )]);
+    };
+    let Type::Named { name, args: type_args, .. } = elem else {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects Option[T] elements",
+            args[0].span(),
+        )]);
+    };
+    if name != "Option" || type_args.len() != 1 {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EType,
+            "list_option_get expects Option[T] elements",
+            args[0].span(),
+        )]);
+    }
+    if mutable && !matches!(list_ty, Type::Ref { mutable: true, .. }) {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EBorrow,
+            "list_option_get_mut requires a mutable borrow of the list",
+            args[0].span(),
+        )]);
+    }
+    if !mutable && !matches!(list_ty, Type::Ref { .. }) {
+        return Err(vec![Diagnostic::new(
+            ErrorCode::EBorrow,
+            "list_option_get_ref requires a borrowed list",
+            args[0].span(),
+        )]);
+    }
+    check_expr(&args[1], env, ctx, types, entries)?;
+    Ok(Type::Ref {
+        mutable,
+        lifetime: None,
+        inner: Box::new(type_args[0].clone()),
+        span,
+    })
+}
+
 fn infer_list_get(
     args: &[Expr],
     env: &HashMap<String, Type>,
@@ -5199,7 +5332,7 @@ fn infer_mapping_literal(
     Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
 }
 
-fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
+fn infer_dict_new(type_args: &[TypeArg], types: &TypeEnv, span: Span) -> DiagResult<Type> {
     if type_args.len() >= 2 {
         let k = match &type_args[0] {
             TypeArg::Type(t) => t.clone(),
@@ -5221,7 +5354,15 @@ fn infer_dict_new(type_args: &[TypeArg], span: Span) -> DiagResult<Type> {
                 )])
             }
         };
-        if !is_dict_key_type(&k) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
+        // The original generic body is provisionally checked with erased
+        // parameters. Only that preparatory pass may defer key validation.
+        // Every concrete copy and ordinary final inference still reject
+        // unsupported or unknown keys.
+        let deferred = types.defer_generic_dict_keys
+            && matches!(&k, Type::Named { name, args, .. } if name == "Unknown" && args.is_empty())
+            && types.fn_def(types.current_fn.borrow().as_str())
+                .is_some_and(|f| !crate::specialize::type_params_of(f).is_empty());
+        if (!is_dict_key_type(&k) && !deferred) || matches!(v, Type::Tensor { .. } | Type::Fn { .. }) {
             return Err(vec![Diagnostic::new(
                 ErrorCode::EType,
                 "Dict[K, V]: K is Int, String or Symbol; V is not a Tensor or a function",
@@ -5326,7 +5467,7 @@ fn check_mapping_mut_receiver(
         if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
             let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
                 .expect("checked nested receiver");
-            check_mapping_key(key, &s, env, ctx, types, entries)?;
+            check_mapping_key(key, &s, false, env, ctx, types, entries)?;
             let sp = e.span();
             entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
             return Ok(t);
@@ -5401,6 +5542,7 @@ fn infer_nested_dict(
 fn check_mapping_key(
     key: Option<&Expr>,
     selection: &crate::mapping_access::Selection,
+    owned: bool,
     env: &HashMap<String, Type>,
     ctx: &ReturnCtx<'_>,
     types: &TypeEnv,
@@ -5408,7 +5550,13 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        if matches!(&kt, Type::Ref { mutable: true, .. }) || !crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key) {
+        let matches = if owned {
+            crate::protocols::types_equal_modulo_span(&kt, &selection.key)
+        } else {
+            !matches!(&kt, Type::Ref { mutable: true, .. })
+                && crate::protocols::types_equal_modulo_span(peel_one_ref(&kt), &selection.key)
+        };
+        if !matches {
             return Err(vec![Diagnostic::new(ErrorCode::EType, "mapping key type mismatch", key.span())]);
         }
     }
@@ -5609,14 +5757,16 @@ fn type_head(t: &Type) -> String {
 }
 
 /// A type as diagnostics print it, arguments included (`Result[Int, String]`), so two
-/// instantiations of one generic type read differently.
+/// instantiations of one generic type read differently. Internal module identities
+/// are deliberately hidden from user-facing diagnostics.
 pub fn type_name(t: &Type) -> String {
+    let display_name = |name: &str| name.rsplit_once("__").map(|(_, short)| short).unwrap_or(name).to_string();
     match t {
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } if !args.is_empty() => {
             let args: Vec<String> = args.iter().map(type_name).collect();
-            format!("{name}[{}]", args.join(", "))
+            format!("{}[{}]", display_name(name), args.join(", "))
         }
-        Type::Named { name, .. } | Type::Qualified { name, .. } => name.clone(),
+        Type::Named { name, .. } | Type::Qualified { name, .. } => display_name(name),
         Type::Tensor { elem, .. } => format!("Tensor[{elem:?}]"),
         Type::Fn { .. } => "fn".into(),
         Type::Ref { mutable, inner, .. } => {
@@ -5666,5 +5816,46 @@ mod abstract_bound_inference_tests {
     fn abstract_method_rejects_ambiguous_evidence() {
         let source = "protocol P\n    method read(&self) -> Int\nprotocol Q\n    method read(&self) -> Int\nfn check[K: P + Q](a: &K) -> Int\n    a.read()\n";
         assert!(check(source).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod generic_bound_forwarding_call_tests {
+    use super::*;
+
+    const SOURCE: &str = "protocol Comparable\n    method compare(&self, other: &Self) -> Int\n\
+fn inner[T: Comparable](x: T) -> Int\n    x.compare(&x)\n\
+fn outer[K](x: K) -> Int\n    inner(x)\n\
+fn main() -> Int\n    0\n";
+
+    #[test]
+    fn unbounded_generic_caller_cannot_forward_to_bounded_callee() {
+        let prog = crate::parser::parse(SOURCE).unwrap();
+        let types = type_env_of_program(&prog);
+        assert!(infer_program_with_env(&prog, &types).is_err());
+    }
+
+    #[test]
+    fn monomorphization_does_not_erase_invalid_generic_forwarding() {
+        let mut prog = crate::parser::parse(SOURCE).unwrap();
+        crate::methods::prepare_program(&mut prog).unwrap();
+        let types = type_env_of_program(&prog);
+        assert!(infer_program_with_env(&prog, &types).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod generic_method_borrowed_return_tests {
+    use super::*;
+
+    #[test]
+    fn generic_method_borrowed_tail_and_explicit_return_are_checked() {
+        let src = "struct Store[V]\n    value: V\nmethod Store.get_tail(&mut self) -> &mut V\n    &mut self.value\nmethod Store.get_return(&mut self) -> &mut V\n    return &mut self.value\n";
+        let mut program = crate::parser::parse(src).unwrap();
+        crate::methods::desugar_method_defs(&mut program).unwrap();
+        let env = type_env_of_program(&program);
+        assert!(infer_program_with_env(&mut program, &env).is_ok());
     }
 }

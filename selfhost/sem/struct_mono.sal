@@ -15,11 +15,13 @@ struct StructMono
     # The instances made here, in order, and the generic each one comes from.
     news: List[TStruct]
     news_from: List[String]
+    # Original type arguments for each new instance, tab-separated (not mangled).
+    news_args: List[String]
     # Type names already taken in the graph (instances included).
     taken: List[String]
-    # Instances the defining modules already made (`MonoCtx.existing`).
+    # Instances already materialized in the graph (`MonoCtx.existing`).
     existing: List[String]
-    # Instances made here of this module's own generic structs.
+    # Instances materialized by this pass, including imported templates.
     made: List[String]
 
 # The instance of generic `gi` for the concrete types `vals`, made when it does not exist yet.
@@ -27,7 +29,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
     g = self.gens.get(gi)
     key = sm_join(vals, 0, g.name.dup())
     found = sm_lookup(&self.insts, &key, 0)
-    there = self.reuse(gi, &key)
+    there = self.reuse(&key)
     if found.len() > 0
         found
     elsif there.len() > 0
@@ -37,20 +39,42 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
         name = self.free_name(tg_copy_name(&g.name, vals))
         self.taken.push(name.dup())
         self.insts.push(key + "\t" + name)
-        if gi < self.nown
-            self.made.push(key + "\t" + name)
+        # All instances in the graph are visible to mono_others, including
+        # those made by a consumer of a dependency's generic template.
+        self.made.push(key + "\t" + name)
         fields = List.new[TField]()
         self.instance_fields(&g, vals, 0, &mut fields)
-        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), g.is_frame, g.protocols.clone(), g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
+        protocols = sm_subst_protocols(&g.protocols, &g.tparams, vals, 0)
+        self.news.push(TStruct(name.dup(), fields, g.layout_c, List.new[String](), List.new[TGenericBound](), g.is_frame, protocols, g.deprecated.dup(), g.tyat.dup(), g.lifetimes.clone(), g.stays))
         self.news_from.push(g.name.dup())
+        self.news_args.push(sm_join_raw(vals, 0, ""))
         name
 
-# An instance of another module's generic that the defining module made.
-method StructMono.reuse(&self, gi: Int, key: &String) -> String ! alloc
-    if gi < self.nown
-        ""
+# Locate a generic template by its original name.
+fn sm_struct_index(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0 - 1
+    elsif xs.get(i).name.eq(name) == 1
+        i
     else
-        sm_lookup(&self.existing, key, 0)
+        sm_struct_index(xs, name, i + 1)
+
+fn sm_subst_protocols(xs: &List[String], tps: &List[String], vals: &List[String], i: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    sm_subst_protocols_go(xs, tps, vals, i, &mut out)
+    out
+
+fn sm_subst_protocols_go(xs: &List[String], tps: &List[String], vals: &List[String], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        out.push(tg_subst(&xs.get(i), tps, vals))
+        sm_subst_protocols_go(xs, tps, vals, i + 1, out)
+
+method StructMono.reuse(&self, key: &String) -> String ! alloc
+    # The second graph round must reuse the first round's own instances
+    # too, rather than inventing a suffixed type with a different ABI.
+    sm_lookup(&self.existing, key, 0)
 
 method StructMono.free_name(&self, name: String) -> String ! alloc
     if sm_has(&self.taken, &name) == 1
@@ -127,7 +151,7 @@ method StructMono.rw_fns(&mut self, xs: &List[TFn], i: Int, out: &mut List[TFn])
             self.rw_params(&f.params, 0, &mut params)
             ret = self.rw(&f.ret)
             body = self.rw_block(&f.body)
-            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
+            out.push(TFn(f.name.dup(), params, body, ret, f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup()))
         self.rw_fns(xs, i + 1, out)
 
 method StructMono.rw_params(&mut self, xs: &List[TParam], i: Int, out: &mut List[TParam]) -> Int ! alloc
@@ -148,7 +172,7 @@ method StructMono.rw_structs(&mut self, xs: &List[TStruct], i: Int, out: &mut Li
         else
             fields = List.new[TField]()
             self.rw_fields(&s.fields, 0, &mut fields)
-            out.push(TStruct(s.name.dup(), fields, s.layout_c, s.tparams.clone(), s.is_frame, s.protocols.clone(), s.deprecated.dup(), s.tyat.dup(), s.lifetimes.clone(), s.stays))
+            out.push(TStruct(s.name.dup(), fields, s.layout_c, s.tparams.clone(), s.generic_bounds.clone(), s.is_frame, s.protocols.clone(), s.deprecated.dup(), s.tyat.dup(), s.lifetimes.clone(), s.stays))
         self.rw_structs(xs, i + 1, out)
 
 method StructMono.rw_fields(&mut self, xs: &List[TField], i: Int, out: &mut List[TField]) -> Int ! alloc
@@ -298,14 +322,6 @@ method StructMono.rw_arms(&mut self, xs: &List[TArm], i: Int, out: &mut List[TAr
         self.rw_arms(xs, i + 1, out)
 
 # ---- helpers ----
-fn sm_struct_index(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
-    if i >= xs.len()
-        0 - 1
-    elsif xs.get(i).name.eq(name) == 1
-        i
-    else
-        sm_struct_index(xs, name, i + 1)
-
 fn sm_all_concrete(xs: &List[String], i: Int) -> Int ! alloc
     if i >= xs.len()
         1
@@ -337,6 +353,15 @@ fn sm_index_of(xs: &List[String], s: &String, i: Int) -> Int ! alloc
         sm_index_of(xs, s, i + 1)
 
 # `G \t mangled…`, the key of an instance.
+# Preserve raw generic type arguments so concrete receiver methods can be instantiated.
+fn sm_join_raw(xs: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= xs.len()
+        acc
+    elsif i == 0
+        sm_join_raw(xs, i + 1, xs.get(i).dup())
+    else
+        sm_join_raw(xs, i + 1, acc + "\t" + xs.get(i))
+
 fn sm_join(xs: &List[String], i: Int, acc: String) -> String ! alloc
     if i >= xs.len()
         acc

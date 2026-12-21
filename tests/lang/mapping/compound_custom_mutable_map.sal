@@ -5,73 +5,77 @@ protocol Mapping[K, V]
     method at(&self, key: &K) -> &V ! panic
 
 protocol MutableMapping[K, V]
-    method put(&mut self, key: &K, value: V) -> Unit ! alloc
+    method put(&mut self, key: K, value: V) -> Unit ! alloc
     method remove(&mut self, key: &K) -> Bool
     method at_mut(&mut self, key: &K) -> &mut V ! panic
     method clear(&mut self) -> Unit
 
+struct PairValue
+    value: Int
+
 struct PairMap impl Mapping[Bool, Int], MutableMapping[Bool, Int]
-    first: Int
-    second: Int
-    first_present: Bool
-    second_present: Bool
+    values: List[PairValue]
+    present: List[Bool]
 
 method PairMap.len(&self) -> Int
     n = 0
-    if self.first_present
+    if *self.present.get(0)
         n = n + 1
-    if self.second_present
+    if *self.present.get(1)
         n = n + 1
     n
 
 method PairMap.has(&self, key: &Bool) -> Bool
     if *key
-        self.second_present
+        *self.present.get(1)
     else
-        self.first_present
+        *self.present.get(0)
 
 method PairMap.at(&self, key: &Bool) -> &Int ! panic
     if *key
-        if !self.second_present
-            panic("missing key")
-        return &self.second
-    if !self.first_present
-        panic("missing key")
-    &self.first
-
-method PairMap.put(&mut self, key: &Bool, value: Int) -> Unit ! alloc
-    if *key
-        self.second = value
-        self.second_present = true
+        &self.values.get(1).value
     else
-        self.first = value
-        self.first_present = true
-    ()
+        &self.values.get(0).value
+
+method PairMap.put(&mut self, key: Bool, value: Int) -> Unit ! alloc
+    if key
+        self.values.set(1, PairValue(value))
+        self.present.set(1, true)
+    else
+        self.values.set(0, PairValue(value))
+        self.present.set(0, true)
 
 method PairMap.remove(&mut self, key: &Bool) -> Bool
     if *key
-        found = self.second_present
-        self.second_present = false
-        return found
-    found = self.first_present
-    self.first_present = false
-    found
+        found = *self.present.get(1)
+        self.present.set(1, false)
+        found
+    else
+        found = *self.present.get(0)
+        self.present.set(0, false)
+        found
 
 method PairMap.at_mut(&mut self, key: &Bool) -> &mut Int ! panic
     if *key
-        if !self.second_present
-            panic("missing key")
-        return &mut self.second
-    if !self.first_present
-        panic("missing key")
-    &mut self.first
+        &mut list_get(&mut self.values, 1).value
+    else
+        &mut list_get(&mut self.values, 0).value
 
 method PairMap.clear(&mut self) -> Unit
-    self.first_present = false
-    self.second_present = false
-    ()
+    self.present.set(0, false)
+    self.present.set(1, false)
+
+fn pair_map_new() -> PairMap ! alloc
+    values = List.new[PairValue]()
+    values.push(PairValue(0))
+    values.push(PairValue(0))
+    present = List.new[Bool]()
+    present.push(false)
+    present.push(false)
+    PairMap(values, present)
 
 fn main() -> Int ! alloc, panic
-    m = PairMap(0, 40, false, true)
+    m = pair_map_new()
+    m.put(true, 40)
     m[true] += 2
     m[true]

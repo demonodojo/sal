@@ -1,0 +1,18 @@
+# error: E_TYPE
+protocol A
+    method value(&self) -> Int
+
+protocol B
+    method value(&self) -> Int
+
+struct Number impl A, B
+    n: Int
+
+method Number.value(&self) -> Int
+    self.n
+
+fn read[T: A + B](x: T) -> Int
+    x.value()
+
+fn main() -> Int
+    read(Number(42))

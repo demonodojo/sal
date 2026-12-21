@@ -1,0 +1,9 @@
+# error: E_TYPE
+import "../../../std/collections/mapping.sal"
+
+fn count(m: Mapping[Bool, Int]) -> Int
+    m.len()
+
+fn main() -> Int ! alloc
+    d = Dict.new[Bool, Int]()
+    count(d)
