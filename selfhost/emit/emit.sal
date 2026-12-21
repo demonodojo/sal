@@ -1984,6 +1984,8 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: &List[String], externs: 
     denv = pool.drop_env
     body = emit_c_owned(tp, callables, denv, &fm, env, &enums, seen, allow_main, linkable, &mut pool, &mut sc, 0, list_len(&tp.fns), "")
     body = emit_c_glue(tp, &env.structs, &enums, callables, &mut pool, 0, body)
+    drop_env_free(denv)
+    pool.set_drop_env(0)
     # The list owns its elements (clones from `enums_push`): they go with it.
     _fe = list_free(enums)
     lits = pool.globals.clone()
