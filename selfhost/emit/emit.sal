@@ -18,6 +18,7 @@ import "../ast/tytext.sal"
 import "../ast/ttypes.sal"
 import "../sem/deprecation.sal"
 import "../sem/protocols.sal"
+import "../sem/specialize.sal"
 import irtext
 import cenv
 import lit_pool
