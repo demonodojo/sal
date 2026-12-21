@@ -1054,3 +1054,8 @@ Cell classification now follows the substituted field type of a transparent one-
 The generic builder's final expression now returns its already-owned `built` local, avoiding a second generic `TreeMap(...)` constructor inference after specialization. This keeps the concrete `TreeMap[K,V]` type and does not change the MappingBuilder protocol.
 
 No CI result is claimed for these corrections yet. In #373 the memory job stopped at the common selfhost effect error; its logs contain no completed `fuse.sal` RSS measurement. Next step: trigger and inspect the complete matrix on the exact new HEAD. Confirm the borrowed-field runtime regression, TreeMap Int/String/struct values, builder dispatch, all expected `E_BORROW` diagnostics, stage1/stage2 selfhost parity and the strict `fuse.sal < 160000 KB` RSS gate. Fix any remaining failures without relaxing tests or limits. Keep PR #36 open; do not merge.
+
+
+The #370 constructor-reconstruction note above is superseded for the current candidate: CI #373 exposed a generic constructor/monomorphization return mismatch in `build_insert`. The current implementation returns the already-owned `built` local as the function's tail expression, preserving the specialized `TreeMap[K,V]` type without reconstructing it.
+
+Code candidate reviewed before the validation-trigger commit: `b33b13077e78eb5969554c177582f2f8b8f49725` (20 commits ahead of the supplied baseline; PR remains open and mergeable). The following full CI run must validate the exact triggering HEAD, including this documentation-only update.
