@@ -1586,6 +1586,17 @@ void *sal_map_new(void) {
     return m;
 }
 
+/* Compiler metadata maps borrow keys and store untyped words. Release only
+ * their own allocation; the callers retain ownership of keys and payloads. */
+void sal_map_free(void *mp) {
+    SalMap *m = (SalMap *)mp;
+    if (!m) {
+        return;
+    }
+    sal_xfree(m->slots);
+    sal_xfree(m);
+}
+
 int64_t sal_map_get(void *mp, const char *key) {
     SalMap *m = (SalMap *)mp;
     if (!m || !m->nslots || !key) {
