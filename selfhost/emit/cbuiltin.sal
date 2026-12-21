@@ -8,6 +8,7 @@ fn emit_c_builtin(fname: &String, args: &List[String], stmts: &mut List[String])
         "$dict_nested_at" => emit_c_nested_op(fname, args, stmts)
         "$dict_nested_index" => emit_c_nested_op(fname, args, stmts)
         "$dict_nested_put" => emit_c_nested_op(fname, args, stmts)
+        "$dict_nested_put_owned" => emit_c_nested_op(fname, args, stmts)
         "$dict_nested_has" => emit_c_nested_op(fname, args, stmts)
         "$dict_nested_remove" => emit_c_nested_op(fname, args, stmts)
         "$dict_nested_slot" => emit_c_nested_op(fname, args, stmts)
@@ -317,7 +318,7 @@ fn emit_c_syscall(args: &List[String], stmts: &mut List[String]) -> String ! all
 # are used only inside this expression; the checked root loan remains live.
 fn emit_c_nested_op(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     stmts.push("  extern int64_t sal_dict_borrow_raw();\n")
-    store = fname.eq("$dict_nested_put")
+    store = fname.eq("$dict_nested_put") + fname.eq("$dict_nested_put_owned")
     last = args.len() - store - 1
     receiver = arg_at(args, 0)
     i = 1
