@@ -89,30 +89,66 @@ fn tensor_param_sig(name: &str, ty: &Type) -> Option<TensorParamSig> {
     }
 }
 
-/// `T` in `&mut T` is reached through a cell: it has no box of its own (`Int`, `Float`, `Bool`,
-/// a one-field struct of a cell type), or it is a `String`, whose block `*s = v` replaces.
-pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
-    match ty {
-        Type::Named { name, args, .. } if args.is_empty() => {
-            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
-                || structs.get(name).is_some_and(|sd| sd.type_params.is_empty() && crate::layout::is_transparent_struct(sd))
+/// Resolve a struct type, including a generic application, to its concrete monomorphized layout.
+fn struct_layout_name(ty: &Type, structs: &HashMap<String, StructDef>) -> Option<String> {
+    let mut ty = ty;
+    while let Type::Ref { inner, .. } = ty {
+        ty = inner;
+    }
+    let (name, args, qual) = match ty {
+        Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+        Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+        _ => return None,
+    };
+    if !args.is_empty() {
+        let instance = crate::specialize::mangled_name(name, args);
+        if structs.contains_key(&instance) {
+            return Some(instance);
         }
-        _ => false,
+        if let Some(qual) = qual {
+            let qualified = format!("{qual}_{name}");
+            let instance = crate::specialize::mangled_name(&qualified, args);
+            if structs.contains_key(&instance) {
+                return Some(instance);
+            }
+        }
+    }
+    structs.contains_key(name).then(|| name.to_string())
+}
+
+/// `T` in `&mut T` is reached through a cell: scalar slots and transparent one-field structs
+/// have no box of their own, including concrete generic instances.
+pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
+    let mut ty = ty;
+    while let Type::Ref { inner, .. } = ty {
+        ty = inner;
+    }
+    match ty {
+        Type::Named { name, .. } | Type::Qualified { name, .. }
+            if matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol") =>
+        {
+            true
+        }
+        _ => struct_layout_name(ty, structs)
+            .and_then(|name| structs.get(&name))
+            .is_some_and(crate::layout::is_transparent_struct),
     }
 }
 
 /// A cell type whose value has to be released: a `String`, or a one-field struct around one.
 pub fn cell_needs_drop(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
+    let mut ty = ty;
+    while let Type::Ref { inner, .. } = ty {
+        ty = inner;
+    }
     match ty {
-        Type::Named { name, args, .. } if args.is_empty() => {
-            name == "String"
-                || structs.get(name).is_some_and(|sd| {
-                    sd.type_params.is_empty()
-                        && crate::layout::is_transparent_struct(sd)
-                        && sd.fields.first().is_some_and(|f| cell_needs_drop(&f.ty, structs))
-                })
-        }
-        _ => false,
+        Type::Named { name, .. } | Type::Qualified { name, .. } if name == "String" => true,
+        _ => struct_layout_name(ty, structs)
+            .and_then(|name| structs.get(&name))
+            .is_some_and(|sd| {
+                crate::layout::is_transparent_struct(sd)
+                    && sd.fields.first().is_some_and(|f| cell_needs_drop(&f.ty, structs))
+            }),
     }
 }
 

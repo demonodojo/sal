@@ -1,0 +1,11 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Int, Int]()
+    m.put(1, 7)
+    k = 1
+    slot = m.at_mut(&k)
+    alias = &mut slot
+    *alias = 42
+    *m.at(&k)

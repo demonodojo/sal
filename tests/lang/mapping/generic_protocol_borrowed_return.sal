@@ -1,0 +1,12 @@
+# exit: 42
+# A generic protocol method returning a reference borrows from its implicit receiver.
+import "../../../std/collections/tree_map.sal"
+
+fn lookup[T: Mapping[Int, Int]](m: &T, key: &Int) -> &Int
+    m.at(key)
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Int, Int]()
+    m.put(1, 42)
+    key = 1
+    *lookup(&m, &key)

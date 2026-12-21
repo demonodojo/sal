@@ -1,0 +1,26 @@
+# exit: 42
+# Regression: SAL 0.9.1 failed to declare the imported implementation's vtable.
+import "mods/http_response_protocol.sal"
+
+fn response_status(r: &any[HttpResponse]) -> Int
+    r.status_code()
+
+fn response_success(r: &any[HttpResponse]) -> Int
+    r.is_success()
+
+fn response_error_len(r: &any[HttpResponse]) -> Int
+    r.error_message().len()
+
+fn main() -> Int ! alloc
+    r = HttpResult(200, d"", d"", d"")
+    h = HttpStream(429, d"busy")
+    if response_status(&r) != 200 || response_status(&h) != 429
+        return 1
+    if response_success(&r) != 1 || response_success(&h) != 0
+        return 2
+    if response_error_len(&h) != 4
+        return 3
+    # Borrowed coercions may release only the shell, not the original payload.
+    if h.error.len() != 4 || r.status != 200
+        return 4
+    42

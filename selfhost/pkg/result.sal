@@ -16,8 +16,8 @@ fn result_err_string(e: &String) -> Result[String, String] ! alloc
 
 fn result_is_err[T](r: &Result[T, String]) -> Int
     match r
-        Ok(v) => 0
-        Err(e) => 1
+        Ok(_) => 0
+        Err(_) => 1
 
 fn result_unwrap(r: &Result[Int, String]) -> Int
     match r
@@ -33,7 +33,7 @@ fn result_text(r: &Result[String, String]) -> String ! alloc
 # The message of an `Err`, or "" on `Ok`.
 fn result_err_text[T](r: &Result[T, String]) -> String ! alloc
     match r
-        Ok(v) => ""
+        Ok(_) => ""
         Err(e) => e.dup()
 
 fn result_format_err[T](r: &Result[T, String]) -> String ! alloc

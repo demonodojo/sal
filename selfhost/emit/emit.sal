@@ -474,7 +474,7 @@ fn emit_vtable_cells(syms: &List[String], i: Int, n: Int, acc: String) -> String
 
 # `done` holds the vtables already written: a type that claims several protocols shares one
 # `sal_any_drop_<T>` (`made` in src/ir.rs), written with its first vtable.
-fn emit_one_vtable(type_name: &String, protocol_name: &String, p: &TProtocol, all: &List[TStruct], enums: &List[TEnum], done: &String) -> String ! alloc
+fn emit_one_vtable(type_name: &String, protocol_name: &String, p: &TProtocol, all: &List[TStruct], enums: &List[TEnum], done: &String, exported: Int) -> String ! alloc
     global = proto_vtable_global(type_name, protocol_name)
     drop = any_drop_thunk(type_name)
     syms = vtable_entry_symbols_c(type_name, p, all)
@@ -483,7 +483,13 @@ fn emit_one_vtable(type_name: &String, protocol_name: &String, p: &TProtocol, al
         ""
     else
         head + any_drop_body(type_name, all, enums) + "  (void)p;\n}\n"
-    acc = acc + "static int64_t " + global + "[] = {\n"
+    # A nominal declaration owns its table. Imported coercions refer to
+    # that definition. Standalone impl copies still have local linkage.
+    linkage = if exported == 1
+        ""
+    else
+        "static "
+    acc = acc + linkage + "int64_t " + global + "[] = {\n"
     emit_vtable_cells(&syms, 0, list_len(&syms), acc.clone())
 
 # The vtable entries of `type_name` for `p`: a struct passed in its slots (`any_agg_struct`)
@@ -557,7 +563,11 @@ fn emit_vtables_claims(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], 
             emit_vtables_claims(tp, all, enums, type_name, claims, i + 1, n, acc)
         else
             p = list_get(&tp.protocols, pi)
-            piece = emit_one_vtable(type_name, &claim, &p, all, enums, &acc)
+            exported = if tt_struct_find(&tp.structs, type_name) >= 0 || enum_find(&tp.enums, type_name, 0, tp.enums.len()) >= 0
+                1
+            else
+                0
+            piece = emit_one_vtable(type_name, &claim, &p, all, enums, &acc, exported)
             emit_vtables_claims(tp, all, enums, type_name, claims, i + 1, n, (acc + piece))
 
 fn emit_vtables_structs(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], sts: &List[TStruct], i: Int, n: Int, acc: String) -> String ! alloc

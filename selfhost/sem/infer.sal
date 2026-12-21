@@ -806,8 +806,15 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     proto = ty_any_protocol(&ty_deref(rty))
     if proto.len() > 0
         infer_any_method(c, &proto, fld, args, id)
+    elsif fld.eq("clone") == 1 && infer_type_has_caller_param(c, base) == 1
+        # Keep T.clone() dotted until monomorphization. The concrete receiver
+        # then selects strdup/list_clone/struct_clone/enum_copy as appropriate.
+        if args.len() != 1
+            ic_fail(c, &"clone takes no arguments")
+            "Unknown"
+        else
+            ty_deref(rty)
     elsif fld.eq("clone") == 1
-        # Clone is a language builtin for generic values, not a user protocol bound.
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
     elsif infer_type_has_caller_param(c, base) == 1
         infer_constrained_method(c, base, fld, args, id)
@@ -992,11 +999,10 @@ fn infer_recv_call(c: &mut IC, rty: &String, target: &String, args: &List[Expr],
     (&mut args2).push(XIdent("__recv"))
     infer_push_from(&mut args2, args, 1, list_len(args))
     # A fresh copy: the call's result may be an element of a list that the call frees.
-    dot_skip = if kind.eq("l") == 1
-        1
-    else
-        0
-    res = infer_call_ta_skip(c, target, &args2, &"", dot_skip)
+    # args2 always starts with the synthetic __recv argument, regardless
+    # of whether the source receiver was a local or a receiver expression.
+    # Mapping-dot argument paths are indexed over explicit arguments only.
+    res = infer_call_ta_skip(c, target, &args2, &"", 1)
     r = "" + res
     tenv_truncate(&mut c.env, mark)
     _r = infer_record(c, id, &(kind + target))
@@ -2780,7 +2786,11 @@ fn infer_has_symbolic_values(c: &IC, vals: &List[String], i: Int) -> Int ! alloc
         infer_has_symbolic_values(c, vals, i + 1)
 
 fn infer_type_has_caller_param(c: &IC, ty: &String) -> Int ! alloc
-    if tg_is_ref(ty) == 1
+    # Compiler-generated implicit protocol parameters are always caller
+    # type parameters and must use their attached nominal protocol bounds.
+    if ty.len() >= 14 && ty.slice(0, 14).eq("$protocol_arg_") == 1
+        1
+    elsif tg_is_ref(ty) == 1
         inner = ty_deref(ty)
         infer_type_has_caller_param(c, &inner)
     else
@@ -3075,7 +3085,7 @@ fn infer_int_to_str_arg(c: &mut IC, tys: &List[String]) -> Int ! alloc
 # The builtins that are only checked for their arguments; their result is `Int` (the group in
 # `check_expr` of src/infer.rs).
 fn infer_check_only_int(name: &String) -> Int ! alloc
-    if name.eq("print") + name.eq("print_str") + name.eq("eprint_str") + name.eq("argc") + name.eq("str_eq") + name.eq("str_contains") + name.eq("str_index_of") + name.eq("str_index_from") + name.eq("str_len") + name.eq("str_char") + name.eq("str_skip") + name.eq("str_hash") + name.eq("map_get") + name.eq("map_put") + name.eq("map_free") + name.eq("not") + name.eq("free") + name.eq("copy_file") + name.eq("copy_self") + name.eq("gated_print_str") > 0
+    if name.eq("print") + name.eq("print_str") + name.eq("eprint_str") + name.eq("argc") + name.eq("str_eq") + name.eq("str_contains") + name.eq("str_index_of") + name.eq("str_index_from") + name.eq("str_len") + name.eq("str_char") + name.eq("str_skip") + name.eq("str_hash") + name.eq("map_get") + name.eq("map_put") + name.eq("map_free") + name.eq("map_free_owned") + name.eq("not") + name.eq("free") + name.eq("copy_file") + name.eq("copy_self") + name.eq("gated_print_str") > 0
         1
     elsif name.eq("gated_copy_self") + name.eq("write_file") + name.eq("path_readable") + name.eq("regex_valid") + name.eq("mkdir_p") + name.eq("vec_push") + name.eq("vec_get") + name.eq("vec_set") + name.eq("vec_len") + name.eq("vec_free") + name.eq("list_free") + name.eq("list_free_shell") + name.eq("list_push_share") + name.eq("dict_free") + name.eq("enum_free") > 0
         1

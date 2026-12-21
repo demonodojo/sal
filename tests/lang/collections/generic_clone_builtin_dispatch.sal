@@ -1,0 +1,16 @@
+# exit: 42
+# A generic clone must be resolved after T is specialized: String uses strdup, Int uses clone_copy.
+fn clone_value[T](value: &T) -> T ! alloc
+    value.clone()
+
+fn main() -> Int ! alloc
+    source = d"abc"
+    copied = clone_value(&source)
+    number = 41
+    copied_number = clone_value(&number)
+    if copied.len() != 3 || copied_number != 41
+        return 1
+    drop(copied)
+    if source.len() != 3
+        return 2
+    42

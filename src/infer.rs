@@ -333,6 +333,21 @@ pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<Inf
     })
 }
 
+/// Whether ty is the current function's bare type parameter. Generic clone calls are
+/// deliberately left dotted until specialization can choose the concrete builtin.
+fn current_type_parameter(types: &TypeEnv, ty: &Type) -> bool {
+    let Type::Named { name, args, .. } = peel_refs(ty) else {
+        return false;
+    };
+    if !args.is_empty() {
+        return false;
+    }
+    let current = types.current_fn.borrow();
+    types
+        .fn_defs
+        .get(current.as_str())
+        .is_some_and(|f| f.type_params.iter().any(|p| p == name))
+}
 /// A generic fn is checked once, with its type parameters erased to `Unknown`
 /// (every value shares one representation, so there is nothing to specialize).
 fn erase_type_params(ty: &Type, params: &[String]) -> Type {
@@ -2331,7 +2346,8 @@ fn infer_method_call(
     let bty_full = check_expr(base, env, ctx, types, entries)?;
     let bty = peel_refs(&bty_full).clone();
     if let Some(caller) = active_bounded_function(types) {
-        if matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
+        if field != "clone"
+            && matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
             let method = crate::protocols::abstract_method_signature(types, caller, &bty, field, span)?;
             if args.len() != method.params.len() {
                 return err(format!("constrained method `{field}` has incorrect argument count"), span);
@@ -2364,6 +2380,16 @@ fn infer_method_call(
     // receiver is bound once to a synthetic name, so a chain of calls is
     // inferred in linear time.
     if field == "clone" {
+        if !args.is_empty() {
+            return err("`clone` takes no arguments".into(), span);
+        }
+        // A generic T.clone() must stay a method call until the caller is
+        // specialized. Resolving it here as struct_clone miscompiles
+        // T = String (and other builtin types). The second method-resolution
+        // pass sees the concrete receiver and selects strdup/list_clone/etc.
+        if current_type_parameter(types, &bty) {
+            return Ok(bty.clone());
+        }
         return infer_clone_method(&bty, base, env, ctx, types, entries, span);
     }
     if field == "drop" {
@@ -2397,38 +2423,70 @@ fn infer_method_call(
             return Ok(ty);
         }
     }
-    if let Type::Named { name, args: receiver_args, .. } = &bty {
-        if !receiver_args.is_empty() {
-            let mangled = format!("{name}__{field}");
-            if types.fn_defs.contains_key(&mangled) {
-                let recv = "__recv".to_string();
-                let mut env2 = env.clone();
-                env2.insert(recv.clone(), bty.clone());
-                let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
-                call_args.extend(args.iter().cloned());
-                let callee = Expr::Ident { name: mangled.clone(), span };
-                let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
-                types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, false));
-                return Ok(ty);
-            }
-        }
-    }
-    let tname = match &bty {
-        Type::Named { name, args, .. } if args.is_empty() => name.clone(),
+    let (tname, receiver_args) = match &bty {
+        Type::Named { name, args, .. } => (name.clone(), args.as_slice()),
+        Type::Qualified { qual, name, args, .. } => (format!("{qual}_{name}"), args.as_slice()),
         other => {
             return err(
-                format!("cannot call method `{field}` on type {}", type_name(other)),
+                format!("cannot call method '{}' on type {}", field, type_name(other)),
                 base.span(),
             )
         }
     };
+    if !receiver_args.is_empty() {
+        // Prefer the concrete receiver method emitted by struct monomorphization.
+        // This is important for constrained calls in another module: after T is
+        // specialized to G[A, B], T.method must dispatch to G__A_B__method rather
+        // than leaving a call to the unspecialized G__method template.
+        let concrete = crate::specialize::specialized_receiver_method_name(&tname, field, receiver_args);
+        let concrete_target = if type_args.is_empty() {
+            types.fn_def(&concrete)
+                .filter(|fd| fd.type_params.is_empty())
+                .map(|fd| fd.name.clone())
+        } else {
+            None
+        };
+        if let Some(target) = concrete_target {
+            let recv = "__recv".to_string();
+            let mut env2 = env.clone();
+            env2.insert(recv.clone(), bty.clone());
+            let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
+            call_args.extend(args.iter().cloned());
+            let callee = Expr::Ident { name: target.clone(), span };
+            let ty = infer_call(&callee, &[], &call_args, &env2, ctx, types, entries, span)?;
+            types.method_calls.borrow_mut().insert((span.start, span.end), (target, false));
+            return Ok(ty);
+        }
+        let mangled = format!("{tname}__{field}");
+        let target = types.fn_def(&mangled).map(|fd| fd.name.clone())
+            .or_else(|| types.fn_defs.contains_key(&mangled).then(|| mangled.clone()));
+        if let Some(target) = target {
+            let recv = "__recv".to_string();
+            let mut env2 = env.clone();
+            env2.insert(recv.clone(), bty.clone());
+            let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
+            call_args.extend(args.iter().cloned());
+            let callee = Expr::Ident { name: target.clone(), span };
+            let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
+            types.method_calls.borrow_mut().insert((span.start, span.end), (target, false));
+            return Ok(ty);
+        }
+    }
+    if !receiver_args.is_empty() {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
+    }
     let mangled = format!("{tname}__{field}");
-    let Some((params, ret)) = types.fns.get(&mangled) else {
-        return err(format!("type `{tname}` has no method `{field}`"), span);
+    let target = types.fn_def(&mangled).map(|fd| fd.name.clone())
+        .or_else(|| types.fns.contains_key(&mangled).then(|| mangled.clone()));
+    let Some(target) = target else {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
     };
-    if types.statics.contains(&mangled) {
+    let Some((params, ret)) = types.fns.get(&target) else {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
+    };
+    if types.statics.contains(&target) {
         return err(
-            format!("`{tname}.{field}` is static: call it as `{tname}.{field}(…)`"),
+            format!("'{}.{}' is static: call it as '{}.{}(...)'", tname, field, tname, field),
             span,
         );
     }
@@ -2458,7 +2516,7 @@ fn infer_method_call(
     types
         .method_calls
         .borrow_mut()
-        .insert((span.start, span.end), (mangled, false));
+        .insert((span.start, span.end), (target, false));
     Ok(ret.clone())
 }
 
@@ -2679,7 +2737,7 @@ fn infer_call(
         "map" => infer_map_like(args, env, ctx, types, entries, span),
         "print" | "print_str" | "eprint_str" | "argc" | "str_eq" | "str_contains" | "str_index_of"
         | "str_index_from" | "str_len"
-        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "map_free" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
+        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "map_free" | "map_free_owned" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
         | "gated_copy_self" | "write_file" | "path_readable" | "regex_valid" | "mkdir_p" | "vec_push" | "vec_get" | "vec_set"
         | "vec_len" | "vec_free" | "list_free" | "list_free_shell" | "list_push_share" | "dict_free" | "enum_free" | "enum_free_shell" | "enum_set" | "enum_owns" | "enum_box_id"
         | "list_box_id" | "bytes_free" | "thread_free" | "sem_free" | "mutex_free" | "chan_free" | "clang" | "clang_obj" | "link_objs" | "exec_compile"

@@ -113,7 +113,7 @@ fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr
             if name.eq("$mapping_index") == 0 || args.len() != 2
                 errs.push("E_TYPE: invalid nested mapping path")
                 return 0
-            owner = mapping_path_record_owner(fname, targs)
+            owner = mapping_path_record_owner(fname, &targs)
             receiver = records.get(&mapping_record_key(&owner, xp, 0))
             result = records.get(&mapping_record_key(&owner, xp, 0 - 1))
             if ty_base(&ty_deref(&receiver)).eq("Dict") == 0 || ty_base(&ty_deref(&result)).eq("Dict") == 0

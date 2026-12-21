@@ -88,6 +88,7 @@ void sal_arena_leave(void);
 void *sal_arena_alloc_in(void *owner, int64_t n);
 void *sal_arena_realloc(void *old, int64_t old_n, int64_t new_n);
 int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc);
+int64_t sal_dict_put_owned_export(void *dict, const char *key, int64_t value);
 #ifdef SAL_SOSO
 /* Runs `body(arg)` as the whole life of a new thread, with its own arenas, fused regions and
  * lexer slab. Any code of the runtime in a thread has to run inside. */
@@ -330,3 +331,5 @@ int64_t sal_chan_close(int64_t h);
 void sal_chan_free(int64_t h);
 
 #endif
+
+void sal_map_free_owned(void *map, int64_t mode);

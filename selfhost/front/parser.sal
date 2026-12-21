@@ -2835,6 +2835,15 @@ fn parse_program_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> T
     elsif list_len(&tp.protocols) + protocol_impl_count(&tp) + list_len(&tp.impls) > 0
         parse_program_with_protocols(tp, errs, ndots)
     else
+        # Static and instance methods inherit their enclosing struct's type
+        # parameters even when the source declares no protocols or impls.
+        _m = methods_bind_struct_params(&mut tp)
+        # A standalone source may declare bounds without declaring any protocol.
+        # Validate even unused templates before monomorphization can discard them.
+        # Imported sources are checked after graph protocol resolution instead.
+        if tp.imports.len() == 0
+            _f = check_function_bounds(&tp, 0, tp.fns.len(), errs)
+            _s = check_struct_bounds(&tp, 0, tp.structs.len(), errs)
         parse_program_resolve_methods(tp, errs, ndots)
 
 fn parse_program_with_protocols(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc

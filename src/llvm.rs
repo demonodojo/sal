@@ -21,7 +21,43 @@ thread_local! {
     static EMIT_INSTRUMENT: Cell<bool> = Cell::new(false);
 }
 
+// A coercion can occur in an importing module, while the implementing
+// module owns the vtable. Declare only referenced, non-local tables.
+fn collect_any_vtable_refs(insts: &[IrInst], out: &mut std::collections::BTreeSet<String>) {
+    for inst in insts {
+        match inst {
+            IrInst::AnyBox { vtable, .. } => { out.insert(vtable.clone()); }
+            IrInst::If { then_body, else_body, .. } => {
+                collect_any_vtable_refs(then_body, out);
+                collect_any_vtable_refs(else_body, out);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                collect_any_vtable_refs(cond_insts, out);
+                collect_any_vtable_refs(body, out);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { collect_any_vtable_refs(&arm.body, out); }
+                collect_any_vtable_refs(default_body, out);
+            }
+            IrInst::KernelGrid { body, .. } => collect_any_vtable_refs(body, out),
+            _ => {}
+        }
+    }
+}
+
 fn emit_any_vtables(m: &IrModule, user_fns: &HashMap<String, &IrFunction>, s: &mut String) {
+    let mut referenced = std::collections::BTreeSet::new();
+    for f in &m.functions {
+        collect_any_vtable_refs(&f.instructions, &mut referenced);
+    }
+    for vt in &m.any_vtables {
+        referenced.remove(&vt.global);
+    }
+    for global in referenced {
+        // Only the address is used by AnyBox; the defining module supplies
+        // the complete array and its drop/method slots.
+        s.push_str(&format!("@{global} = external global [0 x i64]\n"));
+    }
     if m.any_vtables.is_empty() {
         return;
     }
@@ -693,6 +729,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_map_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_map_put(ptr, ptr, i64)\n");
     s.push_str("declare void @sal_map_free(ptr)\n");
+    s.push_str("declare void @sal_map_free_owned(ptr, i64)\n");
     s.push_str("declare ptr @sal_ir_text(ptr)\n");
     s.push_str("declare ptr @sal_lex_src(ptr)\n");
     s.push_str("declare ptr @sal_str_slice(ptr, i64, i64)\n");
@@ -793,6 +830,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_instrument_check_index(i64, i64, ptr)\n");
     s.push_str("declare ptr @sal_dict_new(i64, i64)\n");
     s.push_str("declare ptr @sal_dict_put(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_put_owned_export(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
@@ -4124,6 +4162,14 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
+        "sal_map_free_owned" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let mode = args.get(1).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
+            s.push_str(&format!("  call void @sal_map_free_owned(ptr {a}, i64 {mode})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
         "sal_map_get" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
@@ -4859,7 +4905,11 @@ fn emit_runtime_or_user_call(
             let key = ptr_arg(&args[key_end - 1], s, tmp);
             if store {
                 let value = i64_operand(&args[key_end], consts);
-                s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                if func == "sal_dict_nested_put_owned" {
+                    s.push_str(&format!("  call i64 @sal_dict_put_owned_export(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                } else {
+                    s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                }
                 if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
             } else {
                 let callee = match func {

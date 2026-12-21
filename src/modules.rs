@@ -1068,6 +1068,20 @@ pub fn graph_sigs(graph: &ModuleGraph) -> HashMap<String, Vec<crate::ast::Type>>
     sigs
 }
 
+pub fn graph_ref_returns(graph: &ModuleGraph) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for m in &graph.order {
+        for item in &m.program.items {
+            if let Item::Fn(f) = item {
+                if let Some(i) = crate::borrowck::ref_return_param(f) {
+                    out.insert(f.name.clone(), i);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn graph_structs(graph: &ModuleGraph) -> Vec<crate::ast::StructDef> {
     let mut out = Vec::new();
     for m in &graph.order {
@@ -1117,6 +1131,7 @@ pub fn check_module_semantics_with_infer(
     crate::attrs::check_arena_fns(&module.program)?;
     crate::effects::check_effects_with_graph(&module.program, out, &programs)?;
     crate::borrowck::set_extern_sigs(graph_sigs(graph));
+    crate::borrowck::set_extern_ref_returns(graph_ref_returns(graph));
     crate::borrowck::set_extern_enums(graph_enums(graph));
     crate::borrowck::set_extern_structs(graph_structs(graph));
     crate::borrowck::check_borrows(&module.program, out)?;

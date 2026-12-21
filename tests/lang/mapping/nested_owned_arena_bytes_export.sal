@@ -1,0 +1,16 @@
+# exit: 42
+# Bytes clone glue must export the payload into the inner Dict allocator.
+@arena
+fn change(d: &mut Dict[String, Dict[String, Bytes]]) -> Int ! alloc, panic
+    replacement = Bytes.new(1)
+    replacement.set_u8(0, 42)
+    d.server.payload = replacement
+    0
+
+fn main() -> Int ! alloc, panic
+    inner = Dict.new[String, Bytes]()
+    inner.put("payload", Bytes.new(1))
+    d = Dict.new[String, Dict[String, Bytes]]()
+    d.put("server", inner)
+    _changed = change(&mut d)
+    d.server.payload.get_u8(0)

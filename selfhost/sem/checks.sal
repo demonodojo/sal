@@ -79,7 +79,7 @@ fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! a
         if result_is_err(&fx) == 1
             fx
         else
-            br = check_borrows(tp)
+            br = check_borrows(tp, progs)
             if result_is_err(&br) == 1
                 br
             else

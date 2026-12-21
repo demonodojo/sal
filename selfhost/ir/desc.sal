@@ -36,10 +36,13 @@ fn dict_val_kind_text(structs: &List[TStruct], enums: &List[TEnum], txt: &String
 fn dvk_enum_plain(enums: &List[TEnum], name: &String, i: Int) -> Int ! alloc
     if i >= enums.len()
         0
-    elsif enums.get(i).name.eq(name) == 1 && enums.get(i).tparams.len() == 0
-        1
     else
-        dvk_enum_plain(enums, name, i + 1)
+        e = enums.get(i)
+        prefix = e.name + "__"
+        if e.name.eq(name) == 1 || (e.tparams.len() > 0 && name.len() >= prefix.len() && name.slice(0, prefix.len()).eq(&prefix) == 1)
+            1
+        else
+            dvk_enum_plain(enums, name, i + 1)
 
 fn dvk_struct_index(structs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
     if i >= structs.len()
@@ -83,10 +86,22 @@ fn desc_base_text(structs: &List[TStruct], enums: &List[TEnum], txt: &String, ow
         "b"
     elsif owned == 0
         desc_struct_or_i(structs, enums, &t)
+    elsif desc_builtin_enum(&t) == 1
+        "E"
     elsif enum_named_t(enums, &t, 0, enums.len()) == 1
         "E"
     else
         desc_struct_or_i(structs, enums, &t)
+
+# Option and Result are compiler-provided generic enum boxes and need the same
+# owned-list descriptor as user-defined enum instances.
+fn desc_builtin_enum(t: &String) -> Int ! alloc
+    if t.len() >= 7 && t.slice(0, 7).eq("Option[") == 1
+        1
+    elsif t.len() >= 7 && t.slice(0, 7).eq("Result[") == 1
+        1
+    else
+        0
 
 # The struct descriptor of `t`, or "i" for anything else (a borrowed value).
 fn desc_struct_or_i(structs: &List[TStruct], enums: &List[TEnum], t: &String) -> String ! alloc
@@ -101,10 +116,13 @@ fn desc_struct_or_i(structs: &List[TStruct], enums: &List[TEnum], t: &String) ->
 fn enum_named_t(enums: &List[TEnum], t: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
-    elsif enums.get(i).name.eq(t) == 1
-        1
     else
-        enum_named_t(enums, t, i + 1, n)
+        e = enums.get(i)
+        prefix = e.name + "__"
+        if e.name.eq(t) == 1 || (e.tparams.len() > 0 && t.len() >= prefix.len() && t.slice(0, prefix.len()).eq(&prefix) == 1)
+            1
+        else
+            enum_named_t(enums, t, i + 1, n)
 
 # Descriptor `S(..)` of the struct `name`, or "" when it is not a struct a list can own.
 fn desc_struct_text(structs: &List[TStruct], enums: &List[TEnum], name: &String, depth: Int) -> String ! alloc

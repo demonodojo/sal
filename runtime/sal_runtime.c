@@ -1597,6 +1597,44 @@ void sal_map_free(void *mp) {
     sal_xfree(m);
 }
 
+/* Drop-env maps have explicit payload layouts. mode 0 owns String keys only;
+ * mode 1 owns String keys and Int-vector values; mode 2 owns String keys and
+ * the String-valued variant descriptors identified by their key prefixes. */
+static int sal_map_key_prefix(const char *key, const char *prefix) {
+    return key && strncmp(key, prefix, strlen(prefix)) == 0;
+}
+
+void sal_map_free_owned(void *mp, int64_t mode) {
+    SalMap *m = (SalMap *)mp;
+    if (!m) {
+        return;
+    }
+    for (size_t i = 0; i < m->nslots; i++) {
+        const char *key = m->slots[i].key;
+        if (!key) {
+            continue;
+        }
+        int64_t value = m->slots[i].val;
+        if (mode == 1) {
+            sal_vec_free((void *)(uintptr_t)value);
+        } else if (mode == 2 &&
+            (sal_map_key_prefix(key, "rets:") ||
+             sal_map_key_prefix(key, "rty:") ||
+             sal_map_key_prefix(key, "vfd:") ||
+             sal_map_key_prefix(key, "vst:") ||
+             sal_map_key_prefix(key, "dropkind:") ||
+             sal_map_key_prefix(key, "desc:") ||
+             sal_map_key_prefix(key, "sdesc:") ||
+             sal_map_key_prefix(key, "fst:") ||
+             sal_map_key_prefix(key, "fd:") ||
+             sal_map_key_prefix(key, "fs:"))) {
+            sal_free((void *)(uintptr_t)value);
+        }
+        sal_free((void *)key);
+    }
+    sal_map_free(mp);
+}
+
 int64_t sal_map_get(void *mp, const char *key) {
     SalMap *m = (SalMap *)mp;
     if (!m || !m->nslots || !key) {
@@ -3283,7 +3321,7 @@ void sal_list_free(void *vp) {
         }
     }
     if (l->desc_owned) {
-        free((void *)l->desc);
+        sal_xfree((void *)l->desc);
     }
     /* The buffer comes from realloc, not from the probe table. An interior page
      * pointer must not reach libc free. */
@@ -3300,7 +3338,7 @@ void sal_list_free_shell(void *vp) {
         return;
     }
     if (l->desc_owned) {
-        free((void *)l->desc);
+        sal_xfree((void *)l->desc);
     }
     if (l->vec.data && !sal_ptr_in_any(l->vec.data)) {
         free(l->vec.data);
@@ -4036,7 +4074,7 @@ static void *sal_list_clone(void *vp) {
     out->plain = in->plain;
     if (in->desc_owned && in->desc) {
         size_t n = strlen(in->desc) + 1;
-        char *copy = (char *)malloc(n);
+        char *copy = (char *)sal_xmalloc(n, "list_desc");
         if (!copy) {
             sal_panic("oom");
         }
@@ -4197,13 +4235,29 @@ int64_t sal_bytes_clone_val(int64_t v) {
     return (int64_t)(uintptr_t)sal_bytes_clone((void *)(uintptr_t)v);
 }
 
+static int sal_arena_value_outlives_owner(SalArena *owner, SalArena *value) {
+    if (owner == value) {
+        return 1;
+    }
+    if (!value) {
+        return owner == NULL;
+    }
+    /* An arena ancestor outlives a container in any of its descendants. */
+    for (SalArena *a = owner; a; a = a->parent) {
+        if (a == value) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc) {
     if (tag == 0 || !owner) {
         return raw;
     }
-    /* Values stored in a container with the same arena lifetime are already safe.
-     * Otherwise copy into the container's allocator before the current arena leaves. */
-    if (sal_arena_owning(owner) == g_state.arena) {
+    /* Copy only when the source allocation would die before the destination container. */
+    if (sal_arena_value_outlives_owner(sal_arena_owning(owner),
+            sal_arena_owning((void *)(uintptr_t)raw))) {
         return raw;
     }
     SalArena *prev = sal_arena_hold(owner);
@@ -4228,6 +4282,41 @@ int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc
     }
     sal_arena_restore(prev);
     return out;
+}
+
+/* Store an owned nested value in the allocator of the actual leaf Dict. */
+int64_t sal_dict_put_owned_export(void *dp, const char *key, int64_t raw) {
+    SalDict *d = (SalDict *)dp;
+    if (!d) {
+        return 0;
+    }
+    int64_t tag = 0;
+    if (d->val_kind == 3) {
+        tag = 1;
+    } else if (d->val_clone == sal_list_clone_glue) {
+        tag = 2;
+    } else if (d->val_clone == sal_dict_clone_glue) {
+        tag = 3;
+    } else if (d->val_clone == sal_bytes_clone_glue) {
+        tag = 4;
+    } else if (d->val_kind == 5) {
+        tag = 5;
+    } else if ((d->val_kind & 15) == 4) {
+        tag = 6;
+    }
+    if (tag == 0) {
+        sal_panic("nested owned Dict value has no export glue");
+    }
+    int desc_owned = 0;
+    const char *desc = tag == 6 ? desc_from_kind((int64_t)d->val_kind, &desc_owned) : NULL;
+    int64_t exported = sal_arena_export(d, raw, tag, desc);
+    if (desc_owned) {
+        free((void *)desc);
+    }
+    if (exported != raw) {
+        dict_val_release_in(d, raw);
+    }
+    return (int64_t)(uintptr_t)sal_dict_put(d, key, exported);
 }
 
 /* Slot of `key`, or -1 (also for a missing String key). */

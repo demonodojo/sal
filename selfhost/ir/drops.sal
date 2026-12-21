@@ -150,6 +150,8 @@ struct DC
     # such local, a struct payload): name -> handle of the struct's name. A name bound two ways
     # is a struct at a use when its binding there is (`is_struct_value` reads the type at the use).
     cst: NM
+    # Active enum payload pattern binders, counted across nested match arms.
+    borrowed: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -165,14 +167,17 @@ fn tparams_copy_go(xs: &List[TParam], i: Int, n: Int, out: List[TParam]) -> List
 
 fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[String], copy_ok: List[Int], pst: NM) -> DC ! alloc
     cells = list_new[Int]()
-    _a = list_push(&mut cells, 0)
-    _b = list_push(&mut cells, 0)
-    _c = list_push(&mut cells, 0)
-    _d = list_push(&mut cells, 0)
-    _e = list_push(&mut cells, 0)
-    _f = list_push(&mut cells, 0)
-    _g = list_push(&mut cells, 0)
-    _h = list_push(&mut cells, 0)
+    # Do not bind these push results to short temporary names: the selfhost compiler
+    # uses those names for generated argument temporaries, including the List[String]
+    # argument above when it builds this large DC record.
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
     # `str_as_int(&s)` whose address a `Dict` value or an enum payload stores (SPEC «Frontera
@@ -193,7 +198,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -2297,11 +2302,14 @@ fn dr_match_arms(c: &mut DC, arms: &List[TArm], i: Int, n: Int) -> Int ! alloc
         0
     else
         arm = list_get(arms, i)
+        bound = dr_pat_bound(c, &arm.pat, "", 0)
+        _push = dr_borrowed_adjust(c, &bound, 0, 0, 1)
         _a = dr_pattern(c, &arm.pat)
         if arm.has_suite == 1
             _b = dr_block(c, &arm.suite)
         else
             _b = dr_expr(c, &arm.body)
+        _pop = dr_borrowed_adjust(c, &bound, 0, 0, 0 - 1)
         dr_match_arms(c, arms, i + 1, n)
 
 fn dr_if_arms(c: &mut DC, arms: &List[TElsif], i: Int, n: Int, discard: Int, base: &NM, most: &mut NM) -> Int ! alloc
@@ -2476,6 +2484,8 @@ fn dr_match_branch_arms(c: &mut DC, arms: &List[TArm], i: Int, n: Int, discard: 
         0
     else
         arm = arms.get(i)
+        bound = dr_pat_bound(c, &arm.pat, "", 0)
+        _push = dr_borrowed_adjust(c, &bound, 0, 0, 1)
         dr_pattern(c, &arm.pat)
         name = dr_arm_moved_local(&arm)
         if name.len() > 0
@@ -2509,6 +2519,7 @@ fn dr_match_branch_arms(c: &mut DC, arms: &List[TArm], i: Int, n: Int, discard: 
             dr_set(c, 8, dr_cell(c, 8) - 1)
         if block == 1
             dr_path_next(c, base, most)
+        _pop = dr_borrowed_adjust(c, &bound, 0, 0, 0 - 1)
         dr_match_branch_arms(c, arms, i + 1, n, discard, block, base, most)
 
 # The scrutinee of a `match`, as `dr_match` and `dr_match_branches` read it.
@@ -3401,14 +3412,13 @@ fn dr_if_branches_hand(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, 
             i = i + 1
         ok
 
-# Whether a `let` annotated `ty` holds the kind of value `kind` releases: a `String`, or, for now,
-# a type that holds a `Drop` (`annotation_matches_release` in src/drops.rs).
+# Whether a `let` annotation agrees with the owned value's release operation.
+# Built-in containers and enum boxes own their allocation even when their payloads do not
+# themselves contain a user `Drop` (`annotation_matches_release` in src/drops.rs).
 fn dr_ann_matches(c: &DC, ty: &String, kind: Int) -> Int ! alloc
     base = ty_base(&trim_spaces(ty.dup()))
     if kind == 1
         ty_is_string(ty)
-    elsif dr_ty_holds_drop(c, ty, 0) == 0
-        0
     elsif kind == 2 || kind == 6
         base.eq("List")
     elsif kind == 4 || kind == 7
@@ -3416,7 +3426,9 @@ fn dr_ann_matches(c: &DC, ty: &String, kind: Int) -> Int ! alloc
     elsif kind == 3
         base.eq("Bytes")
     elsif kind == 5
-        1
+        map_get_str(c.variants, &("enum:" + base))
+    elsif kind == 10
+        base.eq("Tensor")
     else
         0
 
@@ -3678,15 +3690,37 @@ fn dr_clear_go(c: &DC, st: Int, out: &mut List[TStmt], i: Int, n: Int, keyed: In
                 out.push(dr_flag_clear(&name))
         dr_clear_go(c, st, out, i + 1, n, keyed)
 
-# Releases live[from..] in reverse order.
-# A local that escaped (handed out whole on some path) is not released here: its new owner
-# does (`!escaped` in `xform_block_scope`, src/drops.rs).
+# Count the owned payload binders of the arm currently being transformed. Counts preserve
+# outer aliases when nested matches reuse the same local name.
+fn dr_borrowed_has(c: &DC, name: &String) -> Int ! alloc
+    if nm_get(&c.borrowed, name) > 0
+        1
+    else
+        0
+
+fn dr_borrowed_adjust(c: &mut DC, names: &String, i: Int, start: Int, delta: Int) -> Int ! alloc
+    if i >= names.len()
+        if start < i
+            name = names.slice(start, i)
+            old = nm_get(&c.borrowed, &name)
+            nm_put(&mut c.borrowed, &name, old + delta)
+        0
+    elsif names.char(i) == 44
+        name = names.slice(start, i)
+        old = nm_get(&c.borrowed, &name)
+        nm_put(&mut c.borrowed, &name, old + delta)
+        dr_borrowed_adjust(c, names, i + 1, i + 1, delta)
+    else
+        dr_borrowed_adjust(c, names, i + 1, start, delta)
+
+# Releases live[from..] in reverse order. A local that escaped or aliases an active enum
+# payload is not released here.
 fn dr_push_frees(c: &DC, out: &mut List[TStmt], from: Int, i: Int) -> Int ! alloc
     if i < from
         0
     else
         name = (&c.live).get(i)
-        if nm_get(&c.esc, &name) == 0
+        if nm_get(&c.esc, &name) == 0 && dr_borrowed_has(c, &name) == 0
             out.push(dr_release_stmt(c, &name))
         dr_push_frees(c, out, from, i - 1)
 
@@ -3923,7 +3957,7 @@ fn dr_try_rel(c: &DC, st: Int) -> List[String] ! alloc
     i = c.live.len() - 1
     while i >= 0
         name = c.live.get(i)
-        if nm_get(&c.esc, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
+        if nm_get(&c.esc, &name) == 0 && dr_borrowed_has(c, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
             out.push(name.clone())
         i = i - 1
     out
@@ -4324,7 +4358,7 @@ fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
         ""
     _l = out.push(TStmt(1, tmp.dup(), init, ty, 1, XNone, 0, 0, 0))
     _m = dr_clear_moved(c, st.id, out)
-    if nm_get(&c.esc, &st.name) == 0
+    if nm_get(&c.esc, &st.name) == 0 && dr_borrowed_has(c, &st.name) == 0
         _r = out.push(dr_release_stmt(c, &st.name))
     _a = out.push(TStmt(1, st.name.dup(), XIdent(tmp.dup()), "", 0, XNone, 0, 0, 0))
     if dr_mixed(c, &st.name) != 0 && rto_is_ref(&st.expr) == 1

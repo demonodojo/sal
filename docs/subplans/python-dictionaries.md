@@ -1129,3 +1129,352 @@ Development changes since the starting HEAD:
 - Raw compiler metadata maps had no destructor for their slot buffers/header. Added `sal_map_free` and matching bootstrap/selfhost inference and emission, release the metadata map shells at the end of IR/C lowering and move desugaring, and release the two temporary maps in struct drop glue generation. Keys and raw payloads are intentionally not freed by this non-owning map destructor. Added a regression checking that releasing the map does not consume its borrowed key. This addresses an identified allocation path, not proof that all imported-program leaks are solved; raw payload ownership still needs auditing.
 
 Candidate before this documentation commit: `2de1ca13b3440b41265733828a42dabc66f60aea` (715 commits). No tests have been executed on the new candidate. Remaining work: investigate list_filter_strings failure, finish borrowed-receiver/static protocol dispatch and TreeMap stress/runtime cases, audit remaining metadata allocations and cross-arena owned stores, and run exact-HEAD validation once the known failures are addressed. No diagnostic suppression, test exclusion, instrumentation allowlist change or RSS cap relaxation; retain the complete mapping sanitizer sweep and `fuse.sal < 160000 KB` requirement. Keep PR open; no merge or new CI wave yet.
+
+## Integration checkpoint and stabilization handoff
+
+PR #36 was merged **only** into `integration/mapping-protocols` at `ba6f7f3e58034ba808517d1c4891b7766f33b582`, preserving all 719 development commits through `9f5c6db4097ccacc78b74fe335cddd61b45067ec`. The user authorized this integration-only merge; it is not acceptance of the outstanding test failures and does not authorize merging into main. The previous "no merge" instructions remain applicable to main and release.
+
+Continue on `fix/mapping-protocols-stabilization`, targeting the integration branch. Keep each follow-up scoped and use incremental [skip ci] commits during correction. No new full CI wave until the identified failures have been addressed.
+
+### Remaining work and acceptance criteria
+
+- Diagnose and repair the reported `list_filter_strings` regression; finish borrowed-receiver dispatch, protocol alias/static dispatch, generic field references and TreeMap stress failures in both compilers.
+- Verify mixed nested indexing, writes, membership, deletion, owned replacement, exclusive loans and allocator ownership; keep cross-arena owned stores gated until transfer to the actual destination allocator is correct.
+- Fix remaining compiler metadata/arena leaks, including raw payload lifetimes, without suppressing instrumentation or excluding tests.
+- Integrate the independent changes that have landed on main before the final validation; main was four commits ahead of the checkpoint's original base `06c079dbe1ce64938276ee09be274119167557fc` when checked. Resolve any overlap explicitly, especially runtime and IR files.
+- At stabilization, run all 21 CI areas and the aggregate gate against the exact candidate SHA, including both compiler paths, selfhost parity, full mapping ASan/LSan/UBSan coverage and strict `fuse.sal < 160000 KB` RSS. No weakened checks or thresholds. Do not merge to main or publish a release until this validation succeeds and the final integration has been reviewed.
+
+Historical CI #376 is still the last completed validation cited here (14 passing areas, 7 failing). No new candidate is claimed to pass.
+
+### Stabilization follow-up: allocator and parser fixes (21 Dec)
+
+The integration checkpoint contains the recursive TreeMap removal type-argument fix (`647768b`), the selfhost instance-reuse fix (`2de1ca1`), both parser fixes for unary expressions after dedent (`fb706d8`, `88480a2`) and the regression (`9f5c6db`). It also contains the arena-aware vector destructor (`db9426e`) and ASan/LSan test registration (`9d8cfe0`). PR #37 carries the expanded heap/arena map and vector cleanup fixture (`c0c5d33`). These changes have not been validated by a new CI run. The old #376 results remain historical, not evidence of success on this candidate.
+
+Remaining investigation: the `list_filter_strings.sal` selfhost crash (exit -1, expected 3) exercises a borrowed String callback and cloning a list element; inspect the specialized function and ownership lowering before changing it. Metadata map shell destruction alone does not establish that raw keys and heterogeneous payloads have been reclaimed: `bk_publish` produces a raw vector of owned place strings and move IDs per function, and `drop_env_free` currently releases only map shells. Audit each payload owner and aliases before adding a destructor. Cross-arena owned stores and the remaining TreeMap/protocol parity paths still require verification. Preserve the existing diagnostic and sanitizer requirements and defer the next complete CI wave until the known source blockers have been addressed.
+
+### Cross-module dynamic protocol dispatch (SAL 0.9.1 / Salkit)
+
+The user explicitly added this regression to the stabilization scope. Salkit commit `9924714` documents the original failing program in `tests/known/http_response_any.sal`: passing a borrowed `HttpResult` to `&any[HttpResponse]` in an importing module produced an undefined LLVM global `sal_vtable_HttpResult_HttpResponse`. Static dispatch was only a downstream workaround, not a resolution.
+
+- Bootstrap LLVM now emits an external declaration for each referenced non-local vtable, including references in nested control-flow IR. The implementing module retains the definition and the actual method/drop slots.
+- Selfhost C declares the referenced vtable at the coercion site and exports the table of locally declared nominal types. Standalone impl copies retain their previous local linkage; their separate ownership/visibility cases are not claimed fixed by this change.
+- `tests/lang/modules/http_response_any_import.sal` and its helper reproduce the cross-module borrowed coercion using two concrete response types, a default method, a borrowed String result, and reuse of the original values after dispatch. The fixture participates in ordinary language conformance, selfhost execution, and the ASan/LSan/UBSan sweep with no xfail marker.
+
+Acceptance: validate this fixture on both compilers, verify borrowed-shell cleanup and the full CI/parity requirements, and run the original Salkit reproducer against the stabilized compiler before removing its documented workaround. The code changes are committed, but no new CI wave has been started or regression results claimed.
+
+## Generic clone dispatch on borrowed type parameters (21 Dec)
+
+The known `list_filter_strings.sal` selfhost crash exercises `Collection.filter`: its generic `T` is borrowed from `List.get`, passed to the predicate, then cloned before insertion into the result. The generic clone path previously resolved `T.clone()` too early as `struct_clone`; after `T` specialized to `String`, the concrete builtin should instead be `strdup`. This is also wrong for other builtin receiver types and for generic functions with constrained type parameters.
+
+Correction candidate: Rust inference now leaves a clone call on the current function's bare type parameter as a dotted call and returns the owned `T` type; it also keeps the language clone builtin ahead of protocol-bound dispatch. The existing post-monomorphization method-resolution pass then resolves the concrete receiver to `strdup`, `list_clone`, `struct_clone`, `enum_copy`, etc. Selfhost inference mirrors the deferred call and concrete re-resolution. Added `tests/lang/collections/generic_clone_builtin_dispatch.sal` for String and Int specializations; the existing `list_filter_strings.sal` remains the protocol-default/borrowed-String regression.
+
+This is a source-level diagnosis and corrective candidate only. No local compiler execution or CI result is claimed. Keep the full CI wave held until the remaining known failures are addressed; do not weaken ownership checks, sanitizer coverage or the `fuse.sal < 160000 KB` RSS gate.
+
+### Clone dispatch follow-up
+
+- `47d7571`: check clone arity in bootstrap inference before the generic early return, matching the selfhost requirement that `clone()` takes no arguments.
+- `0e7f0dd`: add a negative generic-clone arity conformance fixture.
+- `eb42dec`: extend the positive generic clone fixture to drop the cloned String and then read the original borrowed source, checking independent ownership in addition to concrete dispatch.
+
+The original `list_filter_strings.sal` fixture is unchanged. These are source-level corrections and regression tests, not passing execution results. No CI wave was triggered; validate both compilers and mapping sanitizers at the agreed gate before declaring this bug fixed.
+
+## Synthetic protocol-parameter dispatch in selfhost (21 Dec)
+
+CI #376 parity reproduced `protocol_alias_claim.sal` failing only in selfhost with `type $protocol_arg_0 has no method marker`. That receiver is compiler-generated by implicit protocol-parameter lowering and carries the nominal protocol claim as a generic bound. Selfhost method inference must route this reserved parameter through constrained-method lookup, rather than treating it as an ordinary nominal type and searching for `$protocol_arg_0__marker`.
+
+Correction candidate: `infer_type_has_caller_param` now recognizes the reserved `$protocol_arg_` prefix directly before consulting the current type-variable table. The subsequent lookup still uses the stored nominal protocol claim and its concrete type arguments; no structural fallback or method-name-only conformance is introduced. Existing `protocol_alias_claim.sal` exercises aliased protocol arguments and explicit generic bounds.
+
+No test or CI result is claimed for this candidate. Keep the full validation wave held; preserve nominal protocol checks and all existing diagnostics.
+## Generic static protocol methods returning Self (21 Dec)
+
+CI #376 reported selfhost rejecting both `generic_static_builder.sal` and every TreeMap fixture with `static ...__build_empty return mismatch`. Protocol conformance must compare a static method's associated `Self` return against the concrete receiver instantiation (`Store[A, B]`, `TreeMap[K, V]`), not the raw protocol placeholder.
+
+Correction candidate: selfhost protocol conformance now performs a final `Self` substitution against `protocol_struct_type` before comparing static or instance method signatures. Protocol type arguments remain substituted by the claim-specific pass; the additional receiver substitution is idempotent and also covers `Self` nested in associated parameter/return types. Existing generic static builder and TreeMap fixtures are the regressions.
+
+No test or CI result is claimed for this candidate. Keep the validation wave held and preserve exact protocol signatures and generic constraints.
+## Qualified protocol names in local type ascriptions (21 Dec)
+
+CI #376 reported selfhost rejecting `protocol_alias_any.sal` with `a.Value is not a protocol`. The fixture's function parameter types were module-qualified, but its local `let boxed: any[a.Value]` annotation was not: `qx_stmt` rewrote the expression only and left `TStmt.ty` in source-alias form.
+
+Correction candidate: `qx_stmt` now applies the same module type qualification to local statement annotations before rewriting the expression. This preserves the explicit alias target and does not fall back to ambiguous protocol basenames. The existing `protocol_alias_any.sal` fixture covers the local `any[alias.Protocol]` annotation.
+
+No test or CI result is claimed for this candidate. Keep the validation wave held; do not weaken protocol identity checks.
+## Generic static methods without protocol claims (21 Dec)
+
+CI #376 reported `generic_static_requires_types.sal` being accepted by selfhost even though `Store.empty()` omitted required type arguments. The standalone parser only called `methods_bind_struct_params` when a protocol or impl declaration was present; a plain generic struct with a static method therefore left the method's inherited type parameters empty, bypassing the explicit-type-argument gate.
+
+Correction candidate: the no-protocol parser branch now binds struct parameters to static and instance methods before method resolution. The existing negative `generic_static_requires_types.sal` fixture covers the missing-argument diagnostic; the positive generic static builder fixture covers explicit arguments.
+
+No test or CI result is claimed for this candidate. Keep exact diagnostics and generic arity enforcement unchanged.
+## Module-qualified generic function call stamps (21 Dec)
+
+CI #376 reported `qualified_type_param.sal` failing in selfhost with `function mk1 expects 0 explicit type argument(s), found 1`. The parser attaches an `@id` method-resolution stamp to every dotted call; after `alias.f()` is rewritten to a direct module function name, that stamp must not survive as type-argument text.
+
+Correction candidate: `qx_call` now removes only the `@id` suffix when it rewrites an imported module-alias call, preserving any explicit `[T, ...]` arguments before the stamp. The ordinary method resolver still owns stamps on calls that remain dotted. The existing `qualified_type_param.sal` fixture covers the no-explicit-type-arguments case.
+
+No test or CI result is claimed for this candidate.
+
+## Stabilization validation checkpoint
+
+Development HEAD before this validation trigger: `8fe31cc422d523948d8ff5d5790d892f0e371699` (27 PR commits). The historical #376 logs are not results for this candidate.
+
+- `4427415`: retain ownership of all published borrow-metadata keys and move vectors, then release each owned place string, vector, and key after the IR/C readers have finished.
+- `7af6d9f`: avoid transferring ownership for read-only lookup names and allocate variant-map keys only when inserting.
+- `22f4968` / `9e15199`: validate unused standalone generic bounds even with no protocol declarations; add the unknown struct-bound regression.
+- `3666fd9` / `25baa62`: use the SSA cell handle, not the binding index, when reborrowing a mutable reference alias; add TreeMap slot reborrow conformance coverage.
+- Preserve the other corrections in this branch, including cross-module vtables, generic clone dispatch, associated Self conformance, qualified protocol annotations, static generic parameters, and module-call type-argument stamps.
+
+Run the complete 21-area CI matrix and aggregate gate against the exact triggering commit. This is a validation/diagnostic run of the corrective batch, not a claim that all bugs or leaks are resolved. Cross-arena owned nested stores remain deliberately gated until destination-allocator transfer is implemented and verified; additional heterogeneous metadata payload lifetimes remain open. No test exclusion, weakened diagnostic, instrumentation suppression, RSS relaxation, merge into main, or release. Require full mapping ASan/LSan/UBSan, both compilers and selfhost parity, and fuse.sal RSS strictly below 160000 KB. Inspect actual remaining failures before changing code again.
+
+### Protocol conformance substitution cleanup
+
+The final `Self` substitution now builds its one-element type-parameter and value lists as named locals before borrowing them. This avoids relying on references to temporary lists while preserving the same idempotent signature normalization.
+## Mapping-dot method argument indexing (21 Dec)
+
+CI #376 reported `selfhost_mapping_dot_method_arguments` returning 36 instead of 42 for a mapping scalar read passed to a method. In `infer_recv_call`, the call is normalized to `args2 = [__recv, explicit_args...]`, but the mapping-dot path offset was set to 1 only for local receivers and 0 for receiver expressions. That made the first explicit mapping-dot argument use a different recorded path depending on receiver syntax.
+
+Correction candidate: the synthetic receiver is now skipped unconditionally when indexing explicit method arguments. This keeps `w.add(d.port)` and `Worker(20).add(d.port)` on the same mapping argument path. The existing selfhost method-argument regression covers both forms, binary mapping arguments, and struct-field arguments.
+
+No test or CI result is claimed for this candidate.
+## Loop-carried mapping slot temporary loans (21 Dec)
+
+CI #376 reported selfhost `E_BORROW: d already borrowed` in mapping-dot mutation/condition loops. The borrow checker widened a reference loan across a loop backedge whenever its binding had a use in the loop. That is correct for a reference retained unchanged across iterations, but wrong for a lowering temporary that is rebound unconditionally at the top of each iteration: the new binding ends the previous slot loan before the next use.
+
+Correction candidate: loop liveness now identifies the local binding associated with a keyed reference loan and checks for an unconditional rebind in the loop body before the next use. Writes inside conditional branches or nested loops are not treated as definite kills. Genuine loop-carried borrows remain live and continue to conflict. The mapping-dot condition/mutation and mutable-slot conflict fixtures remain required.
+
+No test or CI result is claimed for this candidate; no borrow diagnostic or sanitizer coverage is suppressed.
+## Contextual mapping index selfhost regression (21 Dec)
+
+The old `selfhost_mapping_index_reaches_semantic_gate` test was a temporary negative gate: it expected `d[1]` and `s.entries[1]` to fail until contextual Mapping lowering existed. That lowering is now implemented and exercised by the language fixtures, so retaining the old assertion incorrectly treated the implemented feature as a failure.
+
+Correction candidate: replace the temporary gate test with a runtime regression that reads a `Dict[Int, String]` through a borrowed function parameter and through a struct field, after inserting the value. The test requires the selfhost executable to return 42; it does not skip either path or relax the semantic gate.
+
+No test result is claimed for this candidate.
+## Selfhost mapping-path owner borrow (21 Dec)
+
+The first concrete blocker in run #50763165118 (`area-selfhost-inst-2`, `selfhost_instrumented_clean_on_imports_list_map_strings`) was `EType: expected &String, found String` at `selfhost/sem/mapping_literals.sal:116`. `mapping_path_record_owner` takes its owner/type-argument text by reference, but the `XCall` pattern binding `targs` was passed by value.
+
+Correction: pass `&targs` at that call. This changes neither mapping identity nor path replay; it is a type-correctness fix only. The previous run was on `b1879bc`, and its other queued jobs did not provide results.
+
+No test result is claimed for this commit. Trigger the full matrix on a single exact HEAD after the remaining known ownership and mapping failures have been resolved.
+## Cross-arena nested owned stores (21 Dec)
+
+The first owned nested-store implementation deliberately rejected `@arena` functions and mutable-reference roots because codegen stored the raw handle directly into the inner Dict. That could leave a caller-owned map pointing into a callee arena. The runtime now resolves the leaf Dict and calls `sal_dict_put_owned_export`, which derives the value clone/drop glue from that Dict and transfers the value into the destination allocator before replacement. Arena lifetime comparison uses the actual source and destination allocation owners, including parent/child arena relationships.
+
+The Rust borrow checker and mapping lowering now permit a named exclusive `&mut Dict` root while continuing to reject shared roots and by-value borrowed parameters. The selfhost C emitter and LLVM emitter use the same export helper. List clone descriptors now use the arena-aware allocator/free pair, avoiding a metadata leak when cloning nested Lists into an arena.
+
+Regression fixtures: `nested_owned_arena_string_export.sal` now exercises an `@arena` String replacement and deletion through `&mut`; new `nested_owned_arena_list_export.sal` and `nested_owned_arena_bytes_export.sal` exercise container clone glue and metadata. No test result is claimed until the full matrix runs on the resulting HEAD.
+## Reference binding reassignments outside loops (21 Dec)
+
+The mapping compound-slot regressions also exercise sequential assignments outside loops. A lowering temporary may be rebound to a new `dict_at_mut` slot, but the previous loan was still considered live because later uses were attributed to the same binding. The borrow checker now records the binding identity at each move/write and ends a keyed loan when that exact binding is unconditionally rebound before its next use. Conditional and nested-loop writes remain conservative; a write to a shadowed local cannot kill the original binding's loan.
+
+This extends the loop-backedge fix to ordinary sequential statements without weakening genuine alias conflicts. The existing scalar-slot runtime and borrow-conflict fixtures remain required. Validation is pending.
+### Selfhost parity for exclusive mutable roots
+
+The cross-arena export path now accepts a named `&mut Dict` root in the bootstrap compiler. Selfhost borrow checking mirrors that rule: it accepts a named mutable-reference binding, while shared-reference roots and by-value borrowed roots remain rejected. This is required for the new `@arena` String/List/Bytes export fixtures to exercise the same ownership contract in both compiler paths.
+
+No test result is claimed for this candidate.
+The selfhost root check also retains owned-local roots for nested reads and slots; the new mutable-reference acceptance is additive and does not replace the existing owned-local path.
+## Memory-audit checkpoint (21 Dec)
+
+Clarification from the current source audit: the published borrow-check map is not merely shell-freed. `bk_publish` records every owned key and move-vector payload in its companion `owners` vector; `drop_env_free` first releases the map shell and then calls `bk_publish_free` to release those payloads. Do not add a second destructor for that map. The other `drop_env_t` metadata maps (variant, modes, read-only, took, and frame-summary) still use non-owning `map_free`; their key/value ownership and duplicate-key replacement behavior remain to be audited before changing cleanup.
+
+Cross-arena nested owned-store support and its String/List/Bytes regressions are now on the branch. This commit starts the full validation wave; all results must be tied to the exact resulting HEAD.
+## Drop-environment metadata payload ownership (21 Dec)
+
+Completed the per-map payload audit in `drop_env_free`: the variant map owns its String keys plus descriptor/type strings selected by explicit key prefixes; modes, read-only and took maps own String keys plus Int-vector payloads; frame-summary owns String keys and scalar Int values. These maps now use `map_free_owned` with the corresponding layout mode. The BK publication map remains shell-freed followed by `bk_publish_free`, because its companion owners vector already tracks duplicate keys and move-vector payloads. The cleanup does not infer ownership for arbitrary user maps and leaves generic `map_free` non-owning.
+
+Duplicate-key audit: the drop-env builders use their `seen` maps or unique function-name keys before insertion; no duplicate owned key allocations are intentionally retained by these five tables. Revalidate under instrumented selfhost CI.
+
+## Annotated built-in container ownership (21 Dec)
+
+The sanitizer failures on mapping literals exposed an ownership-classification bug: an explicit
+`Dict[K, V]` annotation was rejected by the drop pass unless its payload type itself contained a
+user `Drop`. The table allocation is owned independently of its payload, so annotated Dict,
+List and Bytes locals must still receive their container release. The Rust and selfhost classifiers
+now agree on that rule (and on enum-box/tensor release kinds). Added
+`tests/lang/mapping/annotated_dict_literal_drop.sal` as a focused ASan/LSan regression. This is
+a source-level correction, not yet a claim that the full sanitizer sweep or TreeMap ownership
+passes; validate it on the next exact HEAD.
+
+
+## Generic struct field layout, drops and returned slot loans (21 Dec)
+
+The latest instrumented run exposed that the Rust IR binding map discarded generic struct types
+whenever their type arguments were non-empty. This prevented concrete layout lookup for
+`ValueSlot[Int]`/TreeMap instances, affecting borrowed field returns, TreeMap mutation and
+automatic release of the TreeMap arena. The Rust `StringEnv` now resolves generic applications
+to their monomorphized struct name (falling back to the generic definition for field shape), and
+the IR uses that resolver for field paths and owned struct locals. The selfhost drop classifier no
+longer discards generic type strings before calling `tt_struct_find`.
+
+The same run exposed two related field-place issues: `&mut` parameters to transparent one-field
+structs were classified as boxed blocks, and assignment through a call-returned cell handle did
+not dereference the cell before updating the struct. Both Rust and selfhost field lowering now
+distinguish transparent cells from boxed blocks and load returned cell handles before field
+stores. The Rust borrow checker also anchors a returned mutable-reference loan at the call span
+and propagates it only from the parameter the callee actually returns, avoiding a self-conflict
+between `TreeMap.at_mut`'s receiver mutation event and its returned slot loan.
+
+These are source corrections pending the next full matrix; TreeMap runtime behavior, field
+assignment regressions, selfhost parity and the 160000 KB `fuse.sal` ceiling remain to be
+verified on the exact resulting HEAD.
+
+
+## Generic transparent cell ABI (21 Dec)
+
+A further audit found that Rust scalarization and selfhost `tt_is_cell` rejected generic
+one-field struct instances. Those wrappers are transparent cells after monomorphization, so
+their mutable-reference ABI must be cell-backed just like their non-generic equivalents.
+Rust scalarization now resolves generic struct instances for both cell classification and
+nested drop requirements; selfhost no longer rejects a generic type string before looking up
+its concrete layout. Added a unit regression for generic `Slot[Int]` and `Slot[String]`.
+
+
+The IR's `list_get(...).field` path also now resolves a generic element type through the same
+concrete-layout lookup, rather than requiring the element type to have no arguments. This is
+needed for TreeMap arena nodes stored in generic lists and is covered by the existing TreeMap
+runtime and sanitizer fixtures.
+
+
+## Selfhost borrow-checker state construction
+
+The selfhost borrow checker had grown to a positional state constructor with 37 fields. Adding the
+missing move-key vector exposed a compiler temporary-name/type collision in that large
+constructor. Grouped related loan, move, event, owner, scope, branch, protocol-table and
+returned-reference state into small typed records; this preserves every state vector while
+keeping the top-level constructor compact. Also clear the new move-key and per-function scope
+vectors at function boundaries. This addresses the stage-1 selfhost build blocker before
+re-running selfhost parity and the full matrix.
+
+
+The compacted constructor also avoids single-letter throwaway locals in `bk_new`; those names
+overlapped the compiler's generated argument temporaries in this large state initialization.
+All four clock/state slots are now initialized directly through `List.push`.
+
+
+## Nested owned Dict access through exclusive references
+
+The previous borrow gate admitted only an owned local receiver and required every slot reference
+to be bound to a local, which rejected valid nested operations through a function parameter
+`&mut Dict` and temporary slot use contained within a method call. The Rust checker now accepts
+an exclusive mutable-reference root for nested access/owned replacement (while still rejecting
+shared roots), and permits call-scoped temporary slot references. The selfhost checker mirrors
+the temporary-slot lifetime rule; its existing `bk_dict_mut_ref_root` path already validates
+exclusive roots. The replacement value must still be a local owned value, and loan tracking
+continues to govern escapes and conflicting accesses.
+
+
+The owned replacement operand may itself be an owned function parameter (for example
+`replacement: String` in an `@arena` function); it is not required to be declared in the
+function body. Shared/reference parameters remain rejected, and the operand is still moved into
+the nested map.
+
+
+The selfhost exclusive-root check now accepts mutable-reference parameters as well as local
+mutable-reference bindings; it still rejects shared references and references reached through
+a shared path. This matches the Rust checker and allows `@arena` functions to update nested
+owned dictionaries through `&mut Dict` parameters.
+
+
+## Generic container element drop/clone glue
+
+The TreeMap arena stores `Option[TreeKey[K]]` and `Option[TreeValue[V]]` in lists, and the
+TreeMap itself owns a generic `TreeArena[K,V]`. The prior Rust IR descriptor and glue paths
+only recognized non-generic enum/struct elements: generic enum list elements were emitted as
+Copy scalars, generic struct fields were skipped by `field_drop`, and Dict runtime kinds also
+discarded generic enums. This left enum boxes and nested arena/container allocations unreleased.
+
+The Rust IR now resolves generic enum and struct applications to their concrete monomorphized
+layouts for list descriptors, Dict value kinds, struct field drop, enum payload glue, and list/
+Dict element drop+clone glue. This covers generic transparent wrappers and multi-field arena
+structs without relaxing ownership checks. The selfhost descriptor/drop path already resolves
+monomorphized type names through `tt_struct_find`/`enum_named_t`; its generic cell path was
+updated earlier to use the same concrete layout.
+
+
+The selfhost enum-constructor path had the same edge case: it excluded transparent one-field
+wrappers unless they had an explicit `Drop` implementation, even when their concrete field
+owned a String/container. `field_struct_glue` now delegates to `struct_enum_glue_t` (which
+checks the full nested heap graph), matching the Rust IR and preserving payload drop/clone
+glue for `Option[TreeKey[String]]` and equivalent generic wrappers.
+
+
+Added a Rust IR regression that checks the concrete generic enum descriptor (`+E`), Dict enum
+kind, enum payload free, and nested String drop glue for a transparent generic wrapper. This
+pins the generic container ownership path independently of the TreeMap stress test.
+
+
+Added `tree_map_string_stress.sal`: a 64-entry insert/lookup/remove cycle using owned String
+keys and values. It exercises generic `Option[TreeKey[String]]` / `Option[TreeValue[String]]`
+payload cleanup in the arena, in addition to the existing integer TreeMap stress case.
+
+
+## Validation checkpoint
+
+The known generic container ownership, nested arena drop, call-boundary reborrow, and
+selfhost transparent-wrapper glue fixes are committed. Run the complete PR matrix on this
+revision, including both compiler paths, sanitizers, the 160000 KB RSS gate, and the Salkit
+v0.3.0 cross-module `sal install` / `sal run tests/known/http_response_any.sal` check.
+No merge or Salkit release change is authorized.
+
+
+## Compile gate correction
+
+The first full-matrix attempt on `05ea5ae` exposed integration errors in the new borrow-loan
+boundary and in two `struct_of_type` call sites. Those compile errors were corrected in
+`28b324e`: the zero-width call-boundary span now retains its source coordinates, the
+borrow-checker no longer references a nonexistent per-function return-parameter map, and
+`struct_of_type` receives its `StringEnv` explicitly. The next matrix run is the first
+validation of this corrected source state.
+
+
+## Validation checkpoint after compile fixes
+
+The first full matrix on `05ea5ae` stopped at Rust compilation. The follow-up correction at
+`28b324e` fixes the call-boundary loan span, removes an unsupported return-parameter lookup,
+and passes `StringEnv` into the generic struct type resolver. This commit triggers a fresh
+full PR matrix against the corrected tree. The merge, Salkit release and production rollout
+remain explicitly out of scope.
+
+
+## Generic protocol returned-reference provenance (21 Dec)
+
+The selfhost borrow checker now records the reference source of each method in a generic protocol bound. A reference returned by an implicit receiver method (for example `m.at(key)`) is attributed to the receiver, not to the first explicit argument; methods returning a reference to an explicit parameter retain that parameter's index. Ambiguous or conflicting protocol signatures deliberately do not create a borrow origin. Added `tests/lang/mapping/generic_protocol_borrowed_return.sal` to cover the receiver-borrow case through `Mapping.at`.
+
+This is a focused regression fix and is not yet validated by the complete matrix. The branch must still pass LLVM/IR parity, selfhost, mapping sanitizers, the `fuse.sal` RSS ceiling, and the original Salkit v0.3.0 install/run check on one exact HEAD.
+
+
+## Post-CI #384 corrective batch (21 Dec)
+
+The follow-up batch addresses the remaining concrete failures from CI #384:
+
+- Generic receiver calls now prefer an already-materialized concrete method symbol
+  (for example `TreeMap__Int_Int__build_insert`) before falling back to the generic
+  method template. This closes the cross-module constrained-method dispatch gap without
+  introducing runtime protocol dispatch or changing the Salkit v0.3.0 dynamic path.
+- Rust drop analysis recognizes owned generic struct locals by resolving their type
+  arguments to the monomorphized struct name. This ensures returned and locally-created
+  generic TreeMap instances receive their release glue.
+- Compiler-provided `Option[T]` and `Result[T,E]` are recognized as enum boxes even
+  when their definitions are absent from a module-local layout table. Rust IR and selfhost
+  now emit owned enum descriptors for lists containing those values.
+- Selfhost borrow checking records reference origins for `list_get`, `list_get_mut`,
+  and the option-list accessors. Generic TreeMap arena references therefore remain tied
+  to the list storage rather than being mistaken for references to locals.
+- Nested owned Dict writes through `&mut` parameters now inspect the root binding type,
+  including when the written place is a nested field path. Shared roots remain rejected.
+- The selfhost drop pass treats non-moved enum payload binders as aliases of the active
+  match scrutinee and avoids releasing them separately. Payloads moved out by a match
+  continue to use the existing take-and-clear path.
+- Temporary generic struct layouts cloned into the rewritten program are explicitly
+  released after placement, avoiding leaks from the struct-instancing scratch list.
+- Generic Result helpers use wildcard patterns for unused success/error payloads, avoiding
+  unnecessary generic payload temporaries during stage-1 compilation.
+- The large selfhost C-builtin lowering match is split into two smaller functions to reduce
+  peak compiler memory while preserving each builtin's emitted C.
+
+These changes are committed but not yet validated. CI #384 measured
+`cbuiltin.sal` at 160832 KB against the 160000 KB ceiling; the next validation must
+check both that module and the requested `fuse.sal` RSS ceiling, as well as the complete
+LLVM/IR, selfhost, parity, sanitizer, Dict/TreeMap, and original Salkit v0.3.0 checks.

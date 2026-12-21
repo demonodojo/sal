@@ -1,0 +1,31 @@
+# Minimal standalone model of Salkit's HttpResponse protocol.
+protocol HttpResponse
+    method status_code(&self) -> Int
+    method error_message(&self) -> &String
+    method is_success(&self) -> Int
+        status = self.status_code()
+        if status >= 200 && status < 300
+            return 1
+        0
+
+struct HttpResult impl HttpResponse
+    status: Int
+    headers: String
+    body: String
+    error: String
+
+struct HttpStream impl HttpResponse
+    status: Int
+    error: String
+
+method HttpResult.status_code(&self) -> Int
+    self.status
+
+method HttpResult.error_message(&self) -> &String
+    &self.error
+
+method HttpStream.status_code(&self) -> Int
+    self.status
+
+method HttpStream.error_message(&self) -> &String
+    &self.error

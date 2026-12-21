@@ -358,14 +358,12 @@ fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
     t = tt_strip_lifetimes(name)
     tt_struct_find_go(structs, &t, 0, structs.len())
 
-# `ty` (without `&`) has no box of its own: `Int`, `Float`, `Bool` or a one-field struct that is
-# not generic. A `&mut` to it goes in a cell (`sal_cell_new`), as `scalarize::is_cell_type`.
+# `ty` (without `&`) has no box of its own: scalar values or a concrete one-field struct instance.
+# Generic type strings are looked up after monomorphization, as in `scalarize::is_cell_type`.
 fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
     t = trim_spaces(ty.dup())
     if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1 || t.eq("Symbol") == 1
         1
-    elsif tt_find_byte(&t, 91, 0) >= 0
-        0
     else
         si = tt_struct_find(structs, &t)
         if si < 0

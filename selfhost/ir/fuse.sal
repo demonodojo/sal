@@ -44,7 +44,7 @@ fn tchain_first_is_acc(leaves: &List[Expr], acc: Int) -> Int ! alloc
         0
     else
         match leaves.get(0)
-            XIdent(name) => str_eq(str_own(&name), acc)
+            XIdent(name) => str_eq(name.to_int(), acc)
             _ => 0
 
 # The right operand of a string `+` is a temporary this expression owns.
@@ -632,7 +632,7 @@ fn lower_protocol_call(cx: &mut Cx, recv: &String, fld: &String, args: &List[Exp
             # (`.m` on `h.item`) is the first argument and is lowered.
             recv_nm = if recv.len() == 0
                 lower_expr(cx, &args.get(0))
-            elsif cx_find(cx, str_own(recv)) != 0
+            elsif cx_find(cx, recv.to_int()) != 0
                 lower_ident(cx, str_own(recv))
             else
                 str_own(recv)
@@ -1686,13 +1686,13 @@ fn ascii_upper(c: Int) -> Int
     else
         0
 
-# A boxed struct with glue of the program in a field of type `ty`: its name, else "".
+# A struct payload with nested heap ownership needs enum drop/clone glue, including a
+# transparent one-field wrapper whose contained value owns a String or another container.
 fn field_struct_glue(cx: &Cx, ty: &String) -> String ! alloc
     si = struct_index_named(&cx.env.structs, ty, 0)
     if si < 0
         ""
-    elsif (struct_is_boxed_t(&cx.env.structs.get(si)) == 0 && tt_struct_has_drop(&cx.env.structs.get(si)) == 0) || struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
-        # A one-field struct with `Drop` is its field's value, but the box still runs its `drop`.
+    elsif struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
         ""
     else
         ty.clone()
@@ -2269,9 +2269,7 @@ fn vs_bind(cx: &Cx, st: &TStmt, vs: &mut VS) -> Int ! alloc
 # The struct a type names through references, when it is a non-generic struct.
 fn vs_struct_of_type(cx: &Cx, ty: &String) -> String ! alloc
     t = tt_strip_lifetimes(&trim_spaces(ty_deref(ty)))
-    if find_char(&t, 91, 0, t.len()) >= 0
-        ""
-    elsif tt_struct_find(&cx.env.structs, &t) >= 0
+    if tt_struct_find(&cx.env.structs, &t) >= 0
         t
     else
         ""
@@ -3363,7 +3361,12 @@ fn field_root_type(cx: &Cx, e: &Expr) -> String ! alloc
 fn lower_field_root(cx: &mut Cx, e: &Expr) -> Int ! alloc
     match e
         XField(base, field) => lower_field_root(cx, &base)
-        _ => lower_expr(cx, e)
+        _ =>
+            v = lower_expr(cx, e)
+            if is_cell_handle(cx, e) == 1
+                local_cell_get(cx, v)
+            else
+                v
 
 fn lower_stmt_field_assign_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     match st.target
@@ -3475,7 +3478,12 @@ fn lower_cell_reborrow(cx: &mut Cx, e: &Expr) -> Int ! alloc
             elsif cx_is_cell(cx, &name) == 1
                 str_own(&name)
             elsif is_cell_ref_name(cx, &name) == 1
-                cx_find(cx, str_own(&name))
+                # The binding index is compiler metadata, not the SSA cell handle.
+                b = cx_find(cx, name.to_int())
+                if b != 0
+                    bind_ssa(cx, b)
+                else
+                    0
             else
                 0
         XField(base, field) =>
@@ -3696,7 +3704,7 @@ fn cell_args_new(cx: &mut Cx, fname: &String, args: &List[Expr], arg_names: Int)
             kept = local_cell(cx, &x)
             if kept != 0
                 vec_set(arg_names, i, kept)
-            elsif x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0
+            elsif x.len() > 0 && cx_find(cx, x.to_int()) != 0 && is_cell_ref_name(cx, &x) == 0
                 c = fresh(cx)
                 argv = vec_new()
                 vec_push(argv, vec_get(arg_names, i))
@@ -3864,7 +3872,7 @@ fn field_path_steps(cx: &Cx, target: &Expr, sis: &mut List[Int], idxs: &mut List
     root = field_root_name(target)
     if root.len() == 0
         0
-    elsif cx_find(cx, str_own(&root)) == 0
+    elsif cx_find(cx, root.to_int()) == 0
         0
     else
         names = List.new[String]()
@@ -4537,7 +4545,7 @@ fn tensor_operand_bind(cx: &Cx, tensor_e: &Expr, tensor_ssa: Int) -> Int ! alloc
         _ => find_tensor(cx, tensor_ssa)
 
 fn tensor_ident_bind(cx: &Cx, name: &String, tensor_ssa: Int) -> Int ! alloc
-    b = cx_find(cx, str_own(name))
+    b = cx_find(cx, name.to_int())
     if b == 0
         find_tensor(cx, tensor_ssa)
     elsif bind_is_tensor(cx, b) == 0
@@ -4585,6 +4593,24 @@ fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
     fns = tp.fns.clone()
     drops_desugar_program(tp, &env, &em, &fns)
 
+# Merge the current module's monomorphized struct instances into the graph environment.
+# The graph template is built before StructMono adds instances such as Box__String to tp.structs.
+fn fuse_structs(own: &List[TStruct], graph: &List[TStruct]) -> List[TStruct] ! alloc
+    out = graph.clone()
+    i = 0
+    while i < own.len()
+        s = own.get(i)
+        found = 0
+        j = 0
+        while j < out.len()
+            if out.get(j).name.eq(&s.name) == 1
+                found = 1
+            j = j + 1
+        if found == 0
+            out.push(s.clone())
+        i = i + 1
+    out
+
 # Lowers a module whose own structs and fn results are the only ones in scope.
 fn lower_program_with_callables(tp: &mut TProgram, extra: &List[String]) -> List[IrFn] ! alloc
     env = tenv_new(tp)
@@ -4602,16 +4628,21 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     sa_enums = List.new[TEnum]()
     sa_enums_push(&mut sa_enums, em, 0, em.len())
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
-    stradd_fns(&tp.fns, env_tpl, &sa_enums, 0, tp.fns.len())
-    denv = drop_env_t(tp, &env_tpl.structs, em, seen)
-    drop_env_publish(denv, tp, &env_tpl.structs, em, seen)
+    env_all = env_tpl.clone()
+    env_all.structs = fuse_structs(&tp.structs, &env_tpl.structs)
+    stradd_fns(&tp.fns, &env_all, &sa_enums, 0, tp.fns.len())
+    # StructMono adds concrete generic instances to tp.structs after the module graph template
+    # was built. All drop analysis and lowering must see those instances alongside imported
+    # templates, otherwise Box[String] in a consumer module is not recognized as owned.
+    denv = drop_env_t(tp, &env_all.structs, &sa_enums, seen)
+    drop_env_publish(denv, tp, &env_all.structs, &sa_enums, seen)
     n_fns = (&tp.fns).len()
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
     h2112_3 = seen.clone()
-    lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
-    struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
-    any_glue_all(tp, &env_tpl.structs, em, &mut out)
+    lower_fns(&mut tp.fns, &fm, &env_all, &sa_enums, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
+    struct_glue_all(&tp.structs, &env_all.structs, &sa_enums, &mut out)
+    any_glue_all(tp, &env_all.structs, &sa_enums, &mut out)
     drop_env_free(denv)
     out
 
@@ -5133,19 +5164,27 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, fr_summary(seen))
     denv
 
-## Release the metadata map shells after the last lowering use. Their raw
-# keys and values have separate lifetimes and are not owned by these maps.
+## Release the metadata map shells after the last lowering use. Slot 6, if
+# present, owns the publication keys and move vectors; it is not a map.
 fn drop_env_free(denv: Int) -> Int
-    i = 0
-    while i < vec_len(denv)
-        map_free(vec_get(denv, i))
-        i = i + 1
+    # Slots 0..4 own typed metadata payloads; slot 5 is the BK publication
+    # map whose keys and move vectors are released by its companion owners vector.
+    map_free_owned(vec_get(denv, 0), 2)
+    map_free_owned(vec_get(denv, 1), 1)
+    map_free_owned(vec_get(denv, 2), 1)
+    map_free_owned(vec_get(denv, 3), 1)
+    map_free_owned(vec_get(denv, 4), 0)
+    map_free(vec_get(denv, 5))
+    if vec_len(denv) > 6
+        bk_publish_free(vec_get(denv, 6))
     vec_free(denv)
 
 # Slot 5 of the drop facts: the moves `check_borrows` publishes for each fn of `tp`, over the
 # desugared bodies with their ids (`bk_publish`). The struct tail reads them per scope.
 fn drop_env_publish(denv: Int, tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
-    vec_push(denv, bk_publish(tp, structs, enums, seen))
+    owners = vec_new()
+    vec_push(denv, bk_publish(tp, structs, enums, seen, owners))
+    vec_push(denv, owners)
 
 fn modes_fill_t(m: Int, table: &HT, fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -5595,9 +5634,9 @@ fn graph_variant_field_tparams(m: Int, v: &TVariant, tps: &List[String], k: Int)
         0
     else
         j = tparam_index(tps, &trim_type_piece(&v.fields.get(k)), 0)
-        key = str_own(&("gvf:" + v.name + ":" + k.to_str()))
-        _p = if j >= 0 && map_get(m, key) == 0
-            map_put(m, key, j + 1)
+        key = "gvf:" + v.name + ":" + k.to_str()
+        _p = if j >= 0 && map_get_str(m, &key) == 0
+            map_put(m, str_own(&key), j + 1)
         else
             0
         graph_variant_field_tparams(m, v, tps, k + 1)
@@ -5608,13 +5647,13 @@ fn graph_variant_keys_go(m: Int, vs: &List[TVariant], i: Int, n: Int) -> Int ! a
         0
     else
         v = vs.get(i)
-        key = str_own(&("gv:" + v.name))
+        key = "gv:" + v.name
         kind = if v.fields.len() == 0
             2
         else
             1
-        if map_get(m, key) == 0
-            map_put(m, key, kind)
+        if map_get_str(m, &key) == 0
+            map_put(m, str_own(&key), kind)
         else
             0
         graph_variant_keys_go(m, vs, i + 1, n)

@@ -192,6 +192,7 @@ fn compile_file_with_imports(
     // External names for the borrow checker, as `check_module_semantics` sets them; the move
     // desugaring reads signatures too.
     crate::borrowck::set_extern_sigs(crate::modules::graph_sigs(&graph));
+    crate::borrowck::set_extern_ref_returns(crate::modules::graph_ref_returns(&graph));
     crate::borrowck::set_extern_enums(crate::modules::graph_enums(&graph));
     crate::borrowck::set_extern_structs(crate::modules::graph_structs(&graph));
     // The types are inferred once, before the move desugaring: the desugared body reuses the

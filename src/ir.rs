@@ -599,13 +599,10 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
 
 /// Whether struct `name` has `Drop` or holds one in a field (subplan 20).
 fn struct_holds_drop(name: &str, strings: &StringEnv) -> bool {
-    fn rec(name: &str, strings: &StringEnv, depth: u32) -> bool {
-        let Some(d) = strings.structs.get(name) else { return false };
+    strings.structs.get(name).is_some_and(|d| {
         d.has_drop()
-            || (depth < 8
-                && d.fields.iter().any(|f| matches!(&f.ty, Type::Named { name, .. } if rec(name, strings, depth + 1))))
-    }
-    rec(name, strings, 0)
+            || struct_has_heap(d, strings, Glue { nested: true, containers: true }, 0)
+    })
 }
 
 /// A struct of two or more fields is a block on the heap (a list element is that block). A
@@ -1506,13 +1503,20 @@ fn place_call_args(
             if !matches!(inner, Expr::Field { .. }) {
                 return None;
             }
+            // A projection through transparent one-field wrappers may already be the
+            // caller's cell (for example &mut self.db when self: &mut App and both
+            // App and Db are transparent). Wrapping that pointer in another temporary
+            // cell would make the callee mutate the pointer value instead of the field.
+            if cell && transparent_cell_source(inner, strings).is_some() {
+                return None;
+            }
             let (root, steps) = field_path_steps(inner, env, strings)?;
             if !cell {
                 let in_block = BOX_PLACE.with(|b| b.borrow().contains(&root))
                     || MUT_REF_PLACE.with(|m| m.borrow().contains(&root))
                     || CELL_PARAMS.with(|c| c.borrow().contains(&root))
                     || steps.iter().any(|s| matches!(s.ty, Type::Ref { .. }));
-                let leaf_struct = steps.last().and_then(|s| struct_of_type(&s.ty)).and_then(|sn| {
+                let leaf_struct = steps.last().and_then(|s| struct_of_type(&s.ty, strings)).and_then(|sn| {
                     strings.structs.get(&sn).map(|d| !is_transparent_struct(d))
                 });
                 if in_block || leaf_struct != Some(true) {
@@ -1735,11 +1739,11 @@ fn lower_fn(
             .params
             .iter()
             .filter_map(|p| match &p.ty {
-                Type::Ref {
-                    mutable: true,
-                    inner,
-                    ..
-                } if matches!(peel_ref_ty(inner), Type::Named { .. }) => Some(p.name.clone()),
+                Type::Ref { mutable: true, inner, .. } => strings
+                    .struct_name_for_type(inner)
+                    .and_then(|sn| strings.structs.get(&sn))
+                    .filter(|sd| !is_transparent_struct(sd))
+                    .map(|_| p.name.clone()),
                 _ => None,
             })
             .collect();
@@ -2204,8 +2208,10 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
 fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     for p in &f.params {
-        if let Some(sn) = struct_of_type(&p.ty) {
-            out.insert(p.name.clone(), sn);
+        if !matches!(&p.ty, Type::Ref { .. }) {
+            if let Some(sn) = struct_of_type(&p.ty, strings) {
+                out.insert(p.name.clone(), sn);
+            }
         }
     }
     // `anys`: locals declared `any[P]`. A struct assigned to one goes into a box the local owns
@@ -2218,7 +2224,8 @@ fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String>
                         anys.insert(name.clone());
                     }
                     let sn = match ty {
-                        Some(t) => struct_of_type(t),
+                        Some(t) if matches!(t, Type::Ref { .. }) => None,
+                        Some(t) => struct_of_type(t, strings),
                         None => value_struct(init, strings, out),
                     };
                     match sn {
@@ -2269,6 +2276,9 @@ fn let_bound_names(b: &Block) -> HashSet<String> {
 /// field of a bound struct local it reads (`q = w.p`). Expression types are not used: their spans
 /// are only unique within one file, and the graph has many.
 fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>) -> Option<String> {
+    if matches!(value, Expr::Unary { op: UnOp::Ref | UnOp::RefMut, .. }) {
+        return None;
+    }
     // A call whose result is a reference borrows from an argument: nothing to release.
     if let Expr::Call { func, .. } = value {
         if matches!(func.as_ref(), Expr::Ident { name, .. } if strings.fn_ref_rets.contains(name)) {
@@ -2284,7 +2294,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
         // one the call was given, as `struct_clone` below reads its receiver's.
         Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop") => strings
             .expr_type(value)
-            .and_then(struct_of_type)
+            .and_then(|ty| struct_of_type(&ty, strings))
             .filter(|sn| strings.structs.contains_key(sn)),
         // `x.clone()` of a struct whose copy is made by its glue (`clone.<S>`): a fresh value the
         // local owns (SPEC «Memoria»). The clone of a describable struct is a `struct:<desc>`
@@ -2298,7 +2308,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             }
             // A receiver that is not a bound local (`xs.get(i).clone()`) has the type the
             // lowering reads to pick `clone.<S>`.
-            let sn = value_struct(src, strings, out).or_else(|| strings.expr_type(src).and_then(struct_of_type))?;
+            let sn = value_struct(src, strings, out).or_else(|| strings.expr_type(src).and_then(|ty| struct_of_type(&ty, strings)))?;
             struct_clone_glue(&sn, strings).then_some(sn)
         }
         Expr::Field { base, field, .. } => {
@@ -2307,7 +2317,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             };
             let sd = strings.structs.get(out.get(b)?)?;
             let fd = sd.fields.iter().find(|f| &f.name == field)?;
-            let sn = struct_of_type(&fd.ty)?;
+            let sn = struct_of_type(&fd.ty, strings)?;
             strings.structs.contains_key(&sn).then_some(sn)
         }
         // `p = if c { f() } else { g() }`: every branch ends in a struct value of the same type,
@@ -2330,20 +2340,10 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
     }
 }
 
-/// The struct a type names (through references), when it is a non-generic struct.
-fn struct_of_type(t: &Type) -> Option<String> {
-    let mut t = t;
-    while let Type::Ref { inner, .. } = t {
-        t = inner;
-    }
-    match t {
-        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } if args.is_empty() => {
-            Some(name.clone())
-        }
-        _ => None,
-    }
+/// The concrete struct layout a type names (through references), if available.
+fn struct_of_type(t: &Type, strings: &StringEnv) -> Option<String> {
+    strings.struct_name_for_type(t)
 }
-
 /// A `return` inside an `if` branch leaves every open scope: the struct locals of the open
 /// branches (innermost first) and of the fn body are released before the value goes out. The return itself is part
 /// of each scope, so a local it moves is not released.
@@ -2588,38 +2588,36 @@ fn field_drop<'a>(
     glue: Glue,
     depth: u32,
 ) -> Option<FieldDrop<'a>> {
-    let crate::ast::Type::Named { name, args, .. } = ty else {
-        return None;
+    let (name, args) = match ty {
+        crate::ast::Type::Named { name, args, .. } | crate::ast::Type::Qualified { name, args, .. } =>
+            (name.as_str(), args.as_slice()),
+        _ => return None,
     };
-    match (name.as_str(), args.as_slice()) {
-        ("String", []) => Some(FieldDrop::Call("sal_free")),
-        // An `any[P]` field owns its box, which releases the value with the type's glue.
-        ("any", [_]) => Some(FieldDrop::Call("sal_any_free")),
-        ("Bytes", []) if glue.containers => Some(FieldDrop::Call("sal_bytes_free")),
-        (_, []) if strings.enums.contains_key(name) => Some(FieldDrop::Call("sal_enum_free")),
-        // A container owns its elements whatever their type (SPEC «Memoria»): its block releases
-        // each one with the glue set when it was built.
-        ("List", [_]) if glue.containers => Some(FieldDrop::Call("sal_list_free")),
-        ("Dict", [_, _]) if glue.containers => Some(FieldDrop::Call("sal_dict_free")),
-        // A nested struct with `Drop` goes through its glue, which runs its `drop` first.
-        (_, []) if strings.structs.get(name).is_some_and(|d| d.has_drop() && d.type_params.is_empty()) => {
-            Some(FieldDrop::Call(Box::leak(format!("drop.{name}").into_boxed_str())))
-        }
-        (_, []) if glue.nested && depth < 8 => strings
-            .structs
-            .get(name)
-            .filter(|d| {
-                d.type_params.is_empty()
-                    // A struct that stays a heap block (returned by reference somewhere) is
-                    // kept by pointer in its owner, which must release the block.
-                    && (struct_has_heap(d, strings, glue, depth + 1)
-                        || crate::scalarize::stays_block(name, &strings.structs))
-            })
-            .map(FieldDrop::Struct),
-        _ => None,
+    match name {
+        "String" if args.is_empty() => return Some(FieldDrop::Call("sal_free")),
+        "any" if args.len() == 1 => return Some(FieldDrop::Call("sal_any_free")),
+        "Bytes" if args.is_empty() && glue.containers => return Some(FieldDrop::Call("sal_bytes_free")),
+        "List" if args.len() == 1 && glue.containers => return Some(FieldDrop::Call("sal_list_free")),
+        "Dict" if args.len() == 2 && glue.containers => return Some(FieldDrop::Call("sal_dict_free")),
+        _ => {}
     }
+    if strings.enum_name_for_type(ty).is_some() {
+        return Some(FieldDrop::Call("sal_enum_free"));
+    }
+    let name = strings.struct_name_for_type(ty)?;
+    let sd = strings.structs.get(&name)?;
+    if sd.has_drop() {
+        return Some(FieldDrop::Call(Box::leak(format!("drop.{name}").into_boxed_str())));
+    }
+    if glue.nested
+        && depth < 8
+        && (struct_has_heap(sd, strings, glue, depth + 1)
+            || crate::scalarize::stays_block(&name, &strings.structs))
+    {
+        return Some(FieldDrop::Struct(sd));
+    }
+    None
 }
-
 /// Drop an owned SSA value of type `ty` that a field overwrite replaces (Rust: the
 /// previous value is dropped before the store).
 fn emit_owned_value_drop(
@@ -4085,6 +4083,67 @@ fn scalar_kind(ty: &crate::ast::Type) -> i64 {
     }
 }
 
+fn struct_layout_name_in_map(
+    ty: &crate::ast::Type,
+    structs: &HashMap<String, crate::ast::StructDef>,
+) -> Option<String> {
+    let (name, args, qual) = match ty {
+        crate::ast::Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+        crate::ast::Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+        _ => return None,
+    };
+    if !args.is_empty() {
+        let instance = crate::specialize::mangled_name(name, args);
+        if structs.contains_key(&instance) {
+            return Some(instance);
+        }
+        if let Some(qual) = qual {
+            let qualified = format!("{qual}_{name}");
+            let instance = crate::specialize::mangled_name(&qualified, args);
+            if structs.contains_key(&instance) {
+                return Some(instance);
+            }
+        }
+    }
+    structs.contains_key(name).then(|| name.to_string())
+}
+
+fn enum_layout_name_in_map(
+    ty: &crate::ast::Type,
+    enums: &HashMap<String, crate::ast::EnumDef>,
+) -> Option<String> {
+    let (name, args, qual) = match ty {
+        crate::ast::Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+        crate::ast::Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+        _ => return None,
+    };
+    // Option and Result are compiler-provided generic enums; their definitions are
+    // not necessarily present in the module layout map, but their runtime boxes
+    // still require enum destruction when stored in owned containers.
+    if !args.is_empty() && matches!(name, "Option" | "Result") {
+        return Some(name.to_string());
+    }
+    if !args.is_empty() {
+        let instance = crate::specialize::mangled_name(name, args);
+        if enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
+            return Some(instance);
+        }
+        if let Some(qual) = qual {
+            let qualified = format!("{qual}_{name}");
+            let instance = crate::specialize::mangled_name(&qualified, args);
+            if enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
+                return Some(instance);
+            }
+        }
+    }
+    if enums.contains_key(name) {
+        return Some(name.to_string());
+    }
+    enums.iter()
+        .find(|(candidate, e)| !e.type_params.is_empty() && name.starts_with(&format!("{candidate}__")))
+        .map(|(candidate, _)| candidate.clone())
+}
+
 /// Element descriptor of `list_new[T]()` (read by `sal_list_new_desc`): `i` a Copy
 /// scalar, `s` a String, `E` an enum, `S(d..)` a flat struct whose field k is described by d_k.
 /// Any other element type is a Copy scalar here, as before the descriptors.
@@ -4098,17 +4157,10 @@ pub(crate) fn list_desc(
         Some(crate::ast::TypeArg::Type(t)) => type_desc(t, structs, enums, owned),
         _ => "i".into(),
     };
-    // `+` marks an owned list: its `list_free` releases the elements (see sal_list_new_desc).
-    if owned {
-        format!("+{base}")
-    } else {
-        base
-    }
+    if owned { format!("+{base}") } else { base }
 }
 
-/// Descriptor of a struct value (`S(d..)`, one slot per field): a non-generic struct
-/// whose fields are all describable, `None` otherwise (a List, Dict, Bytes, generic…).
-/// A nested struct is boxed in its parent's slot, an enum field is an enum box.
+/// Descriptor of a concrete struct value (`S(d..)`), after generic specialization.
 pub(crate) fn struct_desc(
     name: &str,
     structs: &HashMap<String, crate::ast::StructDef>,
@@ -4123,12 +4175,8 @@ fn struct_desc_at(
     enums: &HashMap<String, crate::ast::EnumDef>,
     depth: u32,
 ) -> Option<String> {
-    if depth > 16 {
-        return None;
-    }
+    if depth > 16 { return None; }
     let sd = structs.get(name)?;
-    // One-field structs are transparent (the value is the field), so they have no box. A struct
-    // with `Drop` has none either: the runtime cannot run its `drop` (subplan 20, D8).
     if !sd.type_params.is_empty() || sd.fields.len() < 2 || sd.has_drop() {
         return None;
     }
@@ -4146,48 +4194,43 @@ fn field_desc(
     enums: &HashMap<String, crate::ast::EnumDef>,
     depth: u32,
 ) -> Option<String> {
-    let crate::ast::Type::Named { name, args, .. } = t else {
-        return None;
-    };
-    if !args.is_empty() {
-        return None;
+    if let crate::ast::Type::Named { name, args, .. } | crate::ast::Type::Qualified { name, args, .. } = t {
+        if args.is_empty() {
+            match name.as_str() {
+                "Int" | "Float" | "Bool" | "Symbol" => return Some("i".into()),
+                "String" => return Some("s".into()),
+                _ => {}
+            }
+        }
     }
-    Some(match name.as_str() {
-        "Int" | "Float" | "Bool" | "Symbol" => "i".into(),
-        "String" => "s".into(),
-        _ if enums.get(name).is_some_and(|e| e.type_params.is_empty()) => "E".into(),
-        _ => return struct_desc_at(name, structs, enums, depth),
-    })
+    if enum_layout_name_in_map(t, enums).is_some() {
+        return Some("E".into());
+    }
+    let name = struct_layout_name_in_map(t, structs)?;
+    struct_desc_at(&name, structs, enums, depth)
 }
 
-/// Element descriptor of `T` in `list_new[T]()`. Enum elements use `E` when the list owns
-/// them; struct descriptors also describe how their fields are copied and released; `Bool`
-/// is `b` (a byte per element). Inside a struct a `Bool` field stays `i` (`field_desc`).
+/// Descriptor of `T` in `list_new[T]()`; generic enum instances use `E` when owned.
 fn type_desc(
     t: &crate::ast::Type,
     structs: &HashMap<String, crate::ast::StructDef>,
     enums: &HashMap<String, crate::ast::EnumDef>,
     owned: bool,
 ) -> String {
-    if let crate::ast::Type::Named { name, args, .. } = t {
+    if let crate::ast::Type::Named { name, args, .. } | crate::ast::Type::Qualified { name, args, .. } = t {
         if args.is_empty() {
-            if name == "String" {
-                return "s".into();
-            }
-            // A `List[Bool]` keeps one byte per element (see `sal_list_new_desc`).
-            if name == "Bool" {
-                return "b".into();
-            }
-            if owned && enums.get(name).is_some_and(|e| e.type_params.is_empty()) {
-                return "E".into();
-            }
-            if let Some(d) = struct_desc(name, structs, enums) {
-                return d;
-            }
+            if name == "String" { return "s".into(); }
+            if name == "Bool" { return "b".into(); }
         }
     }
-    "i".into()
+    if owned && enum_layout_name_in_map(t, enums).is_some() {
+        return "E".into();
+    }
+    struct_layout_name_in_map(t, structs)
+        .and_then(|name| struct_desc(&name, structs, enums))
+        .unwrap_or_else(|| "i".into())
 }
+
 
 fn struct_val_kind(
     name: &str,
@@ -4212,17 +4255,13 @@ fn dict_val_kind(
     structs: &HashMap<String, crate::ast::StructDef>,
     enums: &HashMap<String, crate::ast::EnumDef>,
 ) -> i64 {
-    let crate::ast::Type::Named { name, args, .. } = ty else {
-        return 0;
-    };
-    if !args.is_empty() {
-        return 0;
+    if let crate::ast::Type::Named { name, args, .. } | crate::ast::Type::Qualified { name, args, .. } = ty {
+        if args.is_empty() && name == "String" { return 3; }
     }
-    match name.as_str() {
-        "String" => 3,
-        n if enums.get(n).is_some_and(|e| e.type_params.is_empty()) => 5,
-        n => struct_val_kind(n, structs, enums).unwrap_or(0),
-    }
+    if enum_layout_name_in_map(ty, enums).is_some() { return 5; }
+    struct_layout_name_in_map(ty, structs)
+        .and_then(|name| struct_val_kind(&name, structs, enums))
+        .unwrap_or(0)
 }
 
 /// Runtime kinds of `dict_new[K, V]()`: the key and the value.
@@ -4232,8 +4271,7 @@ fn dict_kinds(
     enums: &HashMap<String, crate::ast::EnumDef>,
 ) -> Vec<i64> {
     let mut out = vec![0i64, 0];
-    for (i, a) in type_args
-        .iter()
+    for (i, a) in type_args.iter()
         .filter_map(|a| match a {
             crate::ast::TypeArg::Type(t) => Some(t),
             crate::ast::TypeArg::Dim(_) => None,
@@ -4241,11 +4279,7 @@ fn dict_kinds(
         .take(2)
         .enumerate()
     {
-        out[i] = if i == 0 {
-            scalar_kind(a)
-        } else {
-            dict_val_kind(a, structs, enums)
-        };
+        out[i] = if i == 0 { scalar_kind(a) } else { dict_val_kind(a, structs, enums) };
     }
     out
 }
@@ -4365,6 +4399,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "map_get"
             | "map_put"
             | "map_free"
+            | "map_free_owned"
             | "ir_text"
             | "lex_src"
             | "str_slice"
@@ -4442,8 +4477,6 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
-            | "list_option_get_ref"
-            | "list_option_get_mut"
             | "dict_new"
             | "dict_put"
             | "dict_get"
@@ -5203,9 +5236,12 @@ fn lower_expr_inner(
             }
             if fname == "list_new" || fname == "list_new_owned" {
                 // The element descriptor travels as a string constant (see `list_desc`).
-                let enum_elements = matches!(type_args.first(),
-                    Some(TypeArg::Type(Type::Named { name, args, .. }))
-                        if args.is_empty() && strings.enums.get(name).is_some_and(|e| e.type_params.is_empty()));
+                let enum_elements = type_args.first()
+                    .and_then(|arg| match arg {
+                        TypeArg::Type(ty) => enum_layout_name_in_map(ty, &strings.enums),
+                        TypeArg::Dim(_) => None,
+                    })
+                    .is_some();
                 *counter += 1;
                 let desc = format!("t{counter}");
                 instructions.push(IrInst::ConstString {
@@ -5219,17 +5255,19 @@ fn lower_expr_inner(
                 });
                 // A list of structs that have glue owns them: its block holds their `drop.<S>`
                 // (SPEC «Liberación de locales»), so releasing the list releases each element.
-                if let Some(TypeArg::Type(Type::Named { name, args, .. })) = type_args.first() {
+                if let Some(TypeArg::Type(elem_ty)) = type_args.first() {
+                    let (name, args) = match elem_ty {
+                        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                            (name.as_str(), args.as_slice()),
+                        _ => ("", &[][..]),
+                    };
                     if name == "List" && !args.is_empty() && fname == "list_new" {
-                        // Elements that are lists are released by `sal_list_free_elem`.
                         instructions.push(IrInst::Call {
                             dest: None,
                             func: "sal_list_set_drop".into(),
                             args: vec![dest.clone(), "sal_list_free_elem".into()],
                         });
                     }
-                    // A container element is the list's: it releases it with its glue and
-                    // `xs.clone()` copies it (SPEC «Memoria»).
                     if fname == "list_new" && ((name == "Dict" && args.len() == 2) || (name == "Bytes" && args.is_empty())) {
                         let (drop, clone) = if name == "Dict" {
                             ("sal_dict_drop_glue", "sal_dict_clone_glue")
@@ -5247,21 +5285,24 @@ fn lower_expr_inner(
                             args: vec![dest.clone(), clone.into()],
                         });
                     }
-                    // An owned list whose descriptor cannot release the struct (a one-field struct
-                    // around a `String`, say) releases it with the glue as well.
-                    if args.is_empty() && struct_glue_has(name, strings) {
-                        instructions.push(IrInst::Call {
-                            dest: None,
-                            func: "sal_list_set_drop".into(),
-                            args: vec![dest.clone(), struct_elem_glue_name(name, strings)],
-                        });
-                        // `xs.clone()` copies each element with the glue of its type.
-                        if struct_clone_glue(name, strings) {
+                    if !matches!(elem_ty, Type::Ref { .. }) {
+                        if let Some(struct_name) = strings.struct_name_for_type(elem_ty) {
+                            if (fname == "list_new" || fname == "list_new_owned")
+                            && struct_glue_has(&struct_name, strings)
+                        {
                             instructions.push(IrInst::Call {
                                 dest: None,
-                                func: "sal_list_set_clone".into(),
-                                args: vec![dest.clone(), format!("clone.{name}")],
+                                func: "sal_list_set_drop".into(),
+                                args: vec![dest.clone(), struct_elem_glue_name(&struct_name, strings)],
                             });
+                            if struct_clone_glue(&struct_name, strings) {
+                                instructions.push(IrInst::Call {
+                                    dest: None,
+                                    func: "sal_list_set_clone".into(),
+                                    args: vec![dest.clone(), format!("clone.{struct_name}")],
+                                });
+                            }
+                            }
                         }
                     }
                 }
@@ -5288,8 +5329,13 @@ fn lower_expr_inner(
                 // value with its glue, on `put` over a key and when it goes (subplan 20, D8).
                 // A container value is the dict's: it releases it, `d.get(k)` copies it and
                 // `d.clone()` copies every value with the same glue (SPEC «Memoria»).
-                if let Some(TypeArg::Type(Type::Named { name, args, .. })) = type_args.get(1) {
-                    let container = match name.as_str() {
+                if let Some(TypeArg::Type(value_ty)) = type_args.get(1) {
+                    let (name, args) = match value_ty {
+                        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                            (name.as_str(), args.as_slice()),
+                        _ => ("", &[][..]),
+                    };
+                    let container = match name {
                         "List" if !args.is_empty() => Some(("sal_list_drop_glue", "sal_list_clone_glue")),
                         "Dict" if args.len() == 2 => Some(("sal_dict_drop_glue", "sal_dict_clone_glue")),
                         "Bytes" if args.is_empty() => Some(("sal_bytes_drop_glue", "sal_bytes_clone_glue")),
@@ -5306,12 +5352,23 @@ fn lower_expr_inner(
                             func: "sal_dict_set_clone".into(),
                             args: vec![dest.clone(), clone.into()],
                         });
-                    } else if args.is_empty() && struct_holds_drop(name, strings) {
-                        instructions.push(IrInst::Call {
-                            dest: None,
-                            func: "sal_dict_set_drop".into(),
-                            args: vec![dest.clone(), struct_elem_glue_name(name, strings)],
-                        });
+                    } else if !matches!(value_ty, Type::Ref { .. }) {
+                        if let Some(struct_name) = strings.struct_name_for_type(value_ty) {
+                            if struct_holds_drop(&struct_name, strings) {
+                            instructions.push(IrInst::Call {
+                                dest: None,
+                                func: "sal_dict_set_drop".into(),
+                                args: vec![dest.clone(), struct_elem_glue_name(&struct_name, strings)],
+                            });
+                            if struct_clone_glue(&struct_name, strings) {
+                                instructions.push(IrInst::Call {
+                                    dest: None,
+                                    func: "sal_dict_set_clone".into(),
+                                    args: vec![dest.clone(), format!("clone.{struct_name}")],
+                                });
+                                }
+                            }
+                        }
                     }
                 }
                 return dest;
@@ -6466,19 +6523,23 @@ fn enum_owned_mask(
 /// A boxed struct that frees nothing (scalar fields only): the enum box still owns it
 /// (`sal_enum_set_struct_flat` with its field count), as `Some(P)` owns its `P` in Rust.
 fn enum_struct_flat_fields(ty: &Type, strings: &StringEnv) -> Option<usize> {
-    let Type::Named { name, args, .. } = ty else { return None };
-    if !args.is_empty() || !struct_is_boxed(name, strings) || struct_glue_has(name, strings) {
+    if matches!(ty, Type::Ref { .. }) { return None; }
+    let name = strings.struct_name_for_type(ty)?;
+    if !struct_is_boxed(&name, strings) || struct_glue_has(&name, strings) {
         return None;
     }
-    strings.structs.get(name).map(|sd| sd.fields.len())
+    strings.structs.get(&name).map(|sd| sd.fields.len())
 }
 
-fn enum_struct_glue_type<'a>(ty: &'a Type, strings: &StringEnv) -> Option<&'a str> {
-    let Type::Named { name, args, .. } = ty else { return None };
-    // A one-field struct with `Drop` is its field's value, but the box still runs its `drop`.
-    let drop = strings.structs.get(name).is_some_and(|d| d.has_drop());
-    (args.is_empty() && (struct_is_boxed(name, strings) || drop) && struct_enum_glue(name, strings))
-        .then_some(name.as_str())
+fn enum_struct_glue_type(ty: &Type, strings: &StringEnv) -> Option<String> {
+    if matches!(ty, Type::Ref { .. }) { return None; }
+    let name = strings.struct_name_for_type(ty)?;
+    let drop = struct_glue_has(&name, strings);
+    if (struct_is_boxed(&name, strings) || drop) && struct_enum_glue(&name, strings) {
+        Some(name)
+    } else {
+        None
+    }
 }
 
 fn find_variant_in_enums<'a>(
@@ -6586,6 +6647,13 @@ fn lower_borrowed_field_assign(
     }
     let new_val = lower_expr(value, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
     let mut cur = lower_expr(root, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    // A mutable slot-producing call returns a cell handle, not the struct block itself.
+    if is_cell_handle(root, strings) {
+        *counter += 1;
+        let d = format!("t{counter}");
+        instructions.push(IrInst::Call { dest: Some(d.clone()), func: "sal_cell_get".into(), args: vec![cur] });
+        cur = d;
+    }
     // Down to the innermost container: every level is the same block or one it points to.
     let (leaf, outer) = steps.split_last().expect("one or more fields");
     for st in outer {
@@ -6621,7 +6689,7 @@ fn lower_borrowed_field_assign(
 fn lends_struct_block(e: &Expr, strings: &StringEnv) -> bool {
     let Expr::Call { func, .. } = e else { return false };
     let Expr::Ident { name, .. } = func.as_ref() else { return false };
-    matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
+    matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
 }
 
 /// The root local and the steps of a field chain `root.f1.….fk` whose every level is a known
@@ -6829,6 +6897,11 @@ fn peel_ref_ty(ty: &Type) -> &Type {
 }
 
 fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
+    if let Some(ty) = strings.expr_type(base) {
+        if let Some(sn) = strings.struct_name_for_type(ty) {
+            return Some(sn);
+        }
+    }
     match base {
         Expr::Ident { name, .. } => strings.struct_types.get(name).cloned(),
         // `o.i.a`: the struct type of `o.i` is the declared type of field `i`.
@@ -6837,30 +6910,16 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             let sdef = strings.structs.get(&outer)?;
             let f = sdef.fields.iter().find(|f| &f.name == field)?;
             // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
-            match peel_ref_ty(&f.ty) {
-                crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && strings.structs.contains_key(name) =>
-                {
-                    Some(name.clone())
-                }
-                _ => None,
-            }
+            strings.struct_name_for_type(&f.ty)
         }
         Expr::Call { func, args, .. } => match func.as_ref() {
             Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
             // `list_get(xs, i).f`: the element type of `xs`. (A field shares its base's span,
             // so the call's own recorded type is shadowed by the field's.)
-            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
+            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
-                        match targs.first() {
-                            Some(crate::ast::Type::Named { name, args, .. })
-                                if args.is_empty() && strings.structs.contains_key(name) =>
-                            {
-                                Some(name.clone())
-                            }
-                            _ => None,
-                        }
+                        targs.first().and_then(|ty| strings.struct_name_for_type(ty))
                     }
                     _ => None,
                 }
@@ -6888,14 +6947,7 @@ fn frame_name_for_where(expr: &Expr, strings: &StringEnv) -> Option<String> {
                 None
             }
         }
-        _ => strings.expr_type(expr).and_then(|ty| {
-            if let crate::ast::Type::Named { name, args, .. } = ty {
-                if args.is_empty() && strings.structs.contains_key(name) {
-                    return Some(name.clone());
-                }
-            }
-            None
-        }),
+        _ => strings.expr_type(expr).and_then(|ty| strings.struct_name_for_type(ty)),
     }
 }
 
@@ -8324,5 +8376,45 @@ mod arena_export_emission_tests {
             "an @arena Dict.put of an owned String must export the value to the container's allocator; IR: {:?}",
             handle.instructions
         );
+    }
+}
+
+
+#[cfg(test)]
+mod generic_container_drop_tests {
+    use super::*;
+    use crate::span::Span;
+
+    #[test]
+    fn generic_enum_and_struct_elements_keep_owned_drop_glue() {
+        let program = crate::parser::parse(
+            "struct Box[T]\n    value: T\nstruct Box__String\n    value: String\nenum Maybe[T]\n    Some(T)\n    None\n",
+        ).unwrap();
+        let env = StringEnv::from_program(&program);
+        let string = Type::Named { name: "String".into(), args: vec![], span: Span::default() };
+        let maybe = Type::Named { name: "Maybe".into(), args: vec![string.clone()], span: Span::default() };
+        let boxed = Type::Named { name: "Box".into(), args: vec![string], span: Span::default() };
+        let enum_args = vec![TypeArg::Type(maybe.clone())];
+
+        assert_eq!(env.enum_name_for_type(&maybe).as_deref(), Some("Maybe"));
+        assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, true), "+E");
+        assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, false), "i");
+        assert_eq!(dict_val_kind(&maybe, &env.structs, &env.enums), 5);
+        assert!(field_drop(&maybe, &env, Glue { nested: true, containers: true }, 0).is_some());
+        assert_eq!(enum_struct_glue_type(&boxed, &env).as_deref(), Some("Box__String"));
+        assert!(struct_holds_drop("Box__String", &env));
+    }
+
+    #[test]
+    fn builtin_option_elements_keep_owned_enum_drop_glue() {
+        let program = crate::parser::parse("").unwrap();
+        let env = StringEnv::from_program(&program);
+        let option = Type::Named {
+            name: "Option".into(),
+            args: vec![Type::Named { name: "String".into(), args: vec![], span: Span::default() }],
+            span: Span::default(),
+        };
+        let args = vec![TypeArg::Type(option)];
+        assert_eq!(list_desc(&args, &env.structs, &env.enums, true), "+E");
     }
 }

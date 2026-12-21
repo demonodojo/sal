@@ -1,9 +1,0 @@
-# error: E_TYPE
-fn change(d: &mut Dict[String, Dict[String, String]]) -> Unit ! alloc, panic
-    replacement = d"answer"
-    d.server.name = replacement
-
-fn main() -> Int ! alloc, panic
-    d = {server: {name: d"old"}}
-    change(&mut d)
-    0
