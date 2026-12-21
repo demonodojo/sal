@@ -1460,6 +1460,27 @@ fn mapping_index_assign(c: &mut IC, place: &Expr, value: &Expr) -> Int ! alloc
                 ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
         _ => ic_fail(c, &"E_TYPE: nested mapping index assignment requires contextual lowering")
 
+# Resolve the physical root separately from the shared result type of an
+# intermediate index. Only direct named roots are accepted for mutation.
+fn mapping_nested_root_type(c: &mut IC, e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, _, _) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && mapping_inert_read_key(&args.get(1)) == 1
+                mapping_nested_root_type(c, &args.get(0))
+            else
+                ""
+        XIdent(name) => infer_expr(c, e)
+        _ => ""
+
+fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
+    root = mapping_nested_root_type(c, e)
+    if ty_base(&ty_deref(&root)).eq("Dict") == 0
+        0
+    elsif mutating == 1 && tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0
+        0
+    else
+        1
+
 fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
     receiver = infer_expr(c, &args.get(0))
     target = ty_deref(&receiver)
@@ -1469,7 +1490,13 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
         return ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping")
     if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
         return ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
-    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+    nested = mapping_direct_local(&args.get(0)) == 0
+    if nested
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(0)) == 0
+            return ic_fail(c, &"E_TYPE: nested assignment requires a Dict path")
+        if mapping_nested_root_ok(c, &args.get(0), 1) == 0
+            return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
         return ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
     if mapping_write_contract(c, &target, &write) == 0
         return ic_fail(c, &"E_TYPE: mapping put operation does not match the indexing contract")
@@ -1484,8 +1511,8 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
     # Limit the initial write path to direct local places and scalar values.
     # This avoids moving owned handles or evaluating arbitrary code during
     # an exclusive receiver loan until those cases have dedicated coverage.
-    if mapping_direct_local(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0 || mapping_inert_read_key(value) == 0 || tg_is_ref(&mapping_index_result(&vt)) == 1
-        return ic_fail(c, &"E_TYPE: mapping assignment requires a local receiver and inert scalar value")
+    if mapping_inert_read_key(&args.get(1)) == 0 || mapping_inert_read_key(value) == 0 || tg_is_ref(&mapping_index_result(&vt)) == 1
+        return ic_fail(c, &"E_TYPE: mapping assignment requires inert keys and scalar value")
     if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
@@ -1520,9 +1547,13 @@ fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String 
     if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
         ic_fail(c, &"E_TYPE: membership requires concrete mapping types")
         return "Unknown"
-    if mapping_direct_local(&args.get(1)) == 0 || mapping_inert_read_key(&args.get(0)) == 0
-        ic_fail(c, &"E_TYPE: membership requires a local receiver and inert key")
+    if mapping_inert_read_key(&args.get(0)) == 0
+        ic_fail(c, &"E_TYPE: membership requires an inert key")
         return "Unknown"
+    if mapping_direct_local(&args.get(1)) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(1)) == 0 || mapping_nested_root_ok(c, &args.get(1), 0) == 0
+            ic_fail(c, &"E_TYPE: nested membership requires a stable Dict path")
+            return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
         ic_fail(c, &"E_TYPE: Dict membership requires an owned Int, String or Symbol key")
         return "Unknown"
@@ -1627,7 +1658,14 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
         ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
         return "Unknown"
-    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+    if mapping_direct_local(base) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(base) == 0
+            ic_fail(c, &"E_TYPE: nested delete requires a Dict path")
+            return "Unknown"
+        if mapping_nested_root_ok(c, base, 1) == 0
+            ic_fail(c, &"E_BORROW: nested delete requires an exclusive root")
+            return "Unknown"
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
         ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
         return "Unknown"
     key = infer_expr(c, key_expr)
@@ -1643,8 +1681,8 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0 || tg_concrete(&write.get(1)) == 0
         ic_fail(c, &"E_TYPE: delete requires concrete mapping types")
         return "Unknown"
-    if mapping_direct_local(base) == 0 || mapping_inert_read_key(key_expr) == 0
-        ic_fail(c, &"E_TYPE: delete requires a local receiver and inert key")
+    if mapping_inert_read_key(key_expr) == 0
+        ic_fail(c, &"E_TYPE: delete requires an inert key")
         return "Unknown"
     # Owned-value deletion needs a separate drop/effect audit.
     if tg_is_ref(&mapping_index_result(&write.get(1))) == 1
@@ -1843,20 +1881,27 @@ fn mapping_dict_key_supported(key: &String) -> Int ! alloc
 # value must be an owned Dict; no reference or nominal representation
 # may be passed to the runtime traversal.
 fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
-    if args.len() < 3
-        ic_fail(c, &"E_TYPE: nested dictionary lookup requires at least two keys")
+    store = name.eq("$dict_nested_put")
+    remove = name.eq("$dict_nested_remove")
+    slot = name.eq("$dict_nested_slot")
+    shared = name.eq("$dict_nested_at")
+    if args.len() < 3 + store
+        ic_fail(c, &"E_TYPE: nested dictionary operation requires at least two keys")
         return "Unknown"
     root = infer_expr(c, &args.get(0))
-    shared = name.eq("$dict_nested_at")
     if shared == 1 && tg_is_ref(&root) == 1
         ic_fail(c, &"E_TYPE: nested shared lookup requires an owned root")
         return "Unknown"
     if shared == 0 && tg_is_ref(&root) == 0
-        ic_fail(c, &"E_TYPE: nested copied lookup requires a root loan")
+        ic_fail(c, &"E_TYPE: nested dictionary operation requires a root loan")
+        return "Unknown"
+    if store + remove + slot > 0 && ty_is_mut_ref(&root) == 0
+        ic_fail(c, &"E_BORROW: nested mutation requires an exclusive root")
         return "Unknown"
     current = ty_deref(&root)
     i = 1
-    while i < args.len()
+    limit = args.len() - store
+    while i < limit
         pair = tg_args(&current)
         if tg_is_ref(&current) == 1 || ty_base(&current).eq("Dict") == 0 || pair.len() != 2
             ic_fail(c, &"E_TYPE: nested traversal requires fully typed owned Dict values")
@@ -1868,15 +1913,27 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
         current = pair.get(1).dup()
         i = i + 1
     if c.cur_fx.get(2) == 0
-        ic_fail(c, &"E_EFFECT: nested dictionary lookup requires panic")
+        ic_fail(c, &"E_EFFECT: nested dictionary operation requires panic")
         return "Unknown"
     scalar = current.eq("Int") + current.eq("Float") + current.eq("Bool") + current.eq("Symbol")
-    if shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
+    if store == 1
+        vt = infer_expr(c, &args.get(limit))
+        if scalar == 0 || mapping_type_equal(&vt, &current) == 0 || c.cur_fx.get(1) == 0
+            ic_fail(c, &"E_TYPE: nested scalar assignment requires matching value and alloc effect")
+            return "Unknown"
+        "Unit"
+    elsif name.eq("$dict_nested_has") == 1
+        "Bool"
+    elsif remove == 1 && scalar > 0
+        "Bool"
+    elsif slot == 1 && scalar > 0
+        "&mut " + current
+    elsif shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
         "&" + current
-    elsif shared == 0 && scalar > 0
+    elsif name.eq("$dict_nested_index") == 1 && scalar > 0
         current
     else
-        ic_fail(c, &"E_TYPE: unsupported nested dictionary lookup representation")
+        ic_fail(c, &"E_TYPE: unsupported nested dictionary operation representation")
         "Unknown"
 
 fn infer_dict_scalar_index(c: &mut IC, args: &List[Expr]) -> String ! alloc
@@ -2007,7 +2064,7 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_delete_checked(c, args, at)
     elsif mapping_compound_op(name).len() > 0
         mapping_compound_checked(c, name, args, at)
-    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") > 0
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         infer_dict_nested_read(c, name, args)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
