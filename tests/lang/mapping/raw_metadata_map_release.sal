@@ -1,0 +1,9 @@
+# exit: 42
+# Releasing a raw compiler map must not release its borrowed key.
+fn main() -> Int ! alloc
+    key = 123.to_str()
+    m = map_new()
+    map_put(m, key.to_int(), 39)
+    result = map_get(m, key.to_int())
+    map_free(m)
+    result + key.len()
