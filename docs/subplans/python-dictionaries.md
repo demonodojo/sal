@@ -971,3 +971,8 @@ The above corrections are development commits only and have not yet been validat
 - `4c1339d1e1edf54e621f6e5799eb2b3e95495406` removes a large transient AST clone in `compile_file_with_imports`: move desugaring now borrows function definitions from other modules (the current module is already supplied separately) rather than cloning every imported `FnDef` and body for every module. It explicitly drops graph borrows before replacing the desugared current module. This is intended to lower the peak RSS for large roots such as `selfhost/ir/fuse.sal`; the strict per-module measurement must prove the improvement.
 
 These are `[skip ci]` development commits and have not yet been validated. Next run one full CI matrix on a single exact HEAD. Require the generic `MappingBuilder`/TreeMap conformance and new Rust regression test, selfhost stage1/stage2, parity, borrow diagnostics, ASan/LSan, and `selfhost/ir/fuse.sal` strictly below 160000 KB. Do not change the cap, skip modules, or weaken expected diagnostics. Keep PR #36 open; do not merge.
+
+
+## CI #366 full validation gate
+
+CI #366 is the first full validation after the #365 corrections above. Validate the exact triggering HEAD across every required job. In particular: `TreeMap.build_insert` must satisfy `MappingBuilder` through generic `Self` substitution; the new protocol unit regression must pass; `StructMono.rw` must no longer move `base`; stage1/stage2 and parity must pass; all TreeMap/Dict language and expected `E_BORROW` fixtures must pass; ASan/LSan must pass; and the per-module RSS check must measure `selfhost/ir/fuse.sal` strictly below 160000 KB after removing the per-module imported-`FnDef` AST clone. Do not relax diagnostics or limits. Do not merge.
