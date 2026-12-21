@@ -972,9 +972,9 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
     fns = tp.fns.clone()
     i = start
     while i < end
-        receiver = sm.news_from.get(i).dup()
-        instance = sm.news.get(i).name.dup()
-        gi = sm.struct_index(receiver.dup(), 0)
+        receiver = sm.news_from.get(i)
+        instance = sm.news.get(i).name
+        gi = sm.struct_index(receiver, 0)
         if gi >= 0
             g = sm.gens.get(gi)
             params = tg_type_params(&g.tparams)
@@ -1064,7 +1064,7 @@ fn sp_ctor_renames(sm: &mut StructMono, recs: &List[String], i: Int, out: &mut L
         0
     else
         f = sp_split_tabs(&recs.get(i))
-        gi = sm.struct_index(f.get(2).dup(), 0)
+        gi = sm.struct_index(f.get(2), 0)
         vals = sp_tail(&f, 3)
         if gi >= 0 && sp_any_empty(&vals, 0) == 0
             name = sm.instance(gi, &vals)
