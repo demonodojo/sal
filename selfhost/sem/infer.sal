@@ -1869,8 +1869,9 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
         if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&operands.get(0)) == 0
             ic_fail(c, &"E_TYPE: compound assignment requires a Dict path")
             return "Unknown"
-        if mapping_nested_root_ok(c, &operands.get(0), 1) == 0
-            ic_fail(c, &"E_BORROW: compound assignment requires an exclusive root")
+        root = mapping_nested_root_type(c, &operands.get(0))
+        if mapping_nested_root_ok(c, &operands.get(0), 1) == 0 || tg_is_ref(&root) == 1
+            ic_fail(c, &"E_BORROW: compound assignment requires an owned exclusive root")
             return "Unknown"
     elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
         ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
@@ -1883,6 +1884,11 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
     if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
         ic_fail(c, &"E_TYPE: mapping compound assignment key type mismatch")
         return "Unknown"
+    if !nested && mapping_inert_read_key(&operands.get(1)) == 0
+        kt = mapping_index_result(&write.get(0))
+        if tg_is_ref(&key) == 1 || tg_is_ref(&kt) == 1
+            ic_fail(c, &"E_TYPE: bind a computed compound key to an owned local first")
+            return "Unknown"
     expected = trim_spaces(write.get(1).dup())
     # Initial arithmetic-only subset. Owned replacements and conversions
     # must not enter the raw scalar slot path.
@@ -2019,13 +2025,13 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
         ic_fail(c, &"E_TYPE: nested dictionary operation requires at least two keys")
         return "Unknown"
     root = infer_expr(c, &args.get(0))
-    if shared == 1 && tg_is_ref(&root) == 1
-        ic_fail(c, &"E_TYPE: nested shared lookup requires an owned root")
+    if shared + slot > 0 && tg_is_ref(&root) == 1
+        ic_fail(c, &"E_BORROW: nested slot lookup requires an owned root")
         return "Unknown"
-    if shared == 0 && tg_is_ref(&root) == 0
+    if shared + slot == 0 && tg_is_ref(&root) == 0
         ic_fail(c, &"E_TYPE: nested dictionary operation requires a root loan")
         return "Unknown"
-    if store + remove + slot > 0 && ty_is_mut_ref(&root) == 0
+    if store + remove > 0 && ty_is_mut_ref(&root) == 0
         ic_fail(c, &"E_BORROW: nested mutation requires an exclusive root")
         return "Unknown"
     current = ty_deref(&root)
