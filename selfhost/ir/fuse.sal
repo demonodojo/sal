@@ -1078,7 +1078,7 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_list_new(cx, targs, d, 0)
     elsif str_eq(name, "list_new_owned") == 1
         lower_list_new(cx, targs, d, 1)
-    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         lower_dict_nested_op(cx, name, args, arg_names, d)
     elsif str_eq(name, "list_option_get_mut") == 1
         lower_list_option_get_mut(cx, args, arg_names, d)
@@ -1095,7 +1095,7 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
 # two-argument runtime calls, never calling a fixed-arity nested symbol.
 fn lower_dict_nested_op(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
     receiver = vec_get(arg_names, 0)
-    store = name.eq("$dict_nested_put")
+    store = name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned")
     last = args.len() - store - 1
     i = 1
     while i < last
