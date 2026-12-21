@@ -897,16 +897,18 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
         0
     else
         a = list_get(args, i)
-        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, mode))
+        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, n, mode))
         c.fl.pend_arg(&a)
         _l = bk_call_arg_loan(c, &a, mode, apos)
         bk_call_args(c, name, args, i + 1, n, mode)
 
 # An argument the call moves (a `take` parameter, a constructor, the value `push` stores) is a
 # use by value; any other is read. A `&x` argument lends instead.
-fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, mode: Int) -> Int ! alloc
+fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, n: Int, mode: Int) -> Int ! alloc
     if mode == 0 || bk_is_ref_expr(a) == 1
         bk_child(mode)
+    elsif name.eq("$dict_nested_put_owned") == 1 && i + 1 == n
+        2
     elsif own_call_moves_arg(&c.ctors, name, i, &c.table.get(name)) == 1
         2
     else
@@ -941,6 +943,7 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "dict_put" => 1
         "dict_remove" => 1
         "$dict_nested_put" => 1
+        "$dict_nested_put_owned" => 1
         "$dict_nested_remove" => 1
         "$dict_nested_slot" => 1
         "dict_clear" => 1
