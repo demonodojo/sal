@@ -198,6 +198,20 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("dict_at_mut")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
+    # List accessors return references into the list's backing storage. TreeMap's
+    # arena and generic borrowed-field paths rely on these origins being preserved.
+    c.refs.rf_name.push("list_get")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("list_get_mut")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("list_option_get_ref")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("list_option_get_mut")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
     bk_ref_fns_go(c, fns, 0)
 
 # Imported methods can return a reference into their receiver. Their signatures
