@@ -1503,6 +1503,13 @@ fn place_call_args(
             if !matches!(inner, Expr::Field { .. }) {
                 return None;
             }
+            // A projection through transparent one-field wrappers may already be the
+            // caller's cell (for example &mut self.db when self: &mut App and both
+            // App and Db are transparent). Wrapping that pointer in another temporary
+            // cell would make the callee mutate the pointer value instead of the field.
+            if cell && transparent_cell_source(inner, strings).is_some() {
+                return None;
+            }
             let (root, steps) = field_path_steps(inner, env, strings)?;
             if !cell {
                 let in_block = BOX_PLACE.with(|b| b.borrow().contains(&root))
