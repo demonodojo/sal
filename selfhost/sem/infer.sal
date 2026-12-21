@@ -1125,6 +1125,10 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "dict_remove"
     elsif base.eq("Dict") + fld.eq("clear") == 2
         "dict_clear"
+    elsif base.eq("Dict") + fld.eq("at") == 2
+        "dict_at"
+    elsif base.eq("Dict") + fld.eq("at_mut") == 2
+        "dict_at_mut"
     elsif base.eq("Dict") + fld.eq("keys") == 2
         "dict_keys"
     elsif base.eq("Dict") + fld.eq("values") == 2
