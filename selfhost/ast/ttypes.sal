@@ -383,9 +383,7 @@ fn tt_is_cell_go(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! allo
                     0
                 else
                     args = tg_args(&t)
-                    if sd.tparams.len() == 0 && args.len() == 0
-                        1
-                    elsif sd.tparams.len() != args.len()
+                    if sd.tparams.len() != args.len()
                         0
                     else
                         field = tg_subst(&sd.fields.get(0).ty, &sd.tparams, &args)
