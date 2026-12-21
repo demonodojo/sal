@@ -331,15 +331,15 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
 
 method TreeMap.first_key(&self) -> Option[&K]
     if self.root < 0
-        None
+        return None
     else
-        tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
+        return tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
 
 method TreeMap.last_key(&self) -> Option[&K]
     if self.root < 0
-        None
+        return None
     else
-        tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
+        return tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
 
 # Smallest key >= key.
 method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
@@ -370,12 +370,12 @@ method TreeMap.has(&self, key: &K) -> Bool
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
     if index < 0
-        panic("TreeMap key not found")
+        return panic("TreeMap key not found")
     else
         entry = self.arena.nodes.get(index).entry
         match tree_entry_value[K, V](&self.arena, entry)
-            Some(value) => value
-            None => panic("TreeMap entry not found")
+            Some(value) => return value
+            None => return panic("TreeMap entry not found")
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
