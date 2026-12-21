@@ -692,6 +692,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_map_new()\n");
     s.push_str("declare i64 @sal_map_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_map_put(ptr, ptr, i64)\n");
+    s.push_str("declare void @sal_map_free(ptr)\n");
     s.push_str("declare ptr @sal_ir_text(ptr)\n");
     s.push_str("declare ptr @sal_lex_src(ptr)\n");
     s.push_str("declare ptr @sal_str_slice(ptr, i64, i64)\n");
@@ -4114,6 +4115,13 @@ fn emit_runtime_or_user_call(
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d}_p = call ptr @sal_map_new()\n"));
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
+            }
+        }
+        "sal_map_free" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_map_free(ptr {a})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
         "sal_map_get" => {
