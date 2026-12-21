@@ -3381,7 +3381,7 @@ fn selfhost_generic_struct_methods() {
     let stage1 = compile_selfhost(false);
     for source in [
         "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nfn main() -> Int\n    Box(42).get()\n",
-        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nmethod Box.set(&mut self, value: T)\n    self.value = value\nfn main() -> Int\n    b = Box(1)\n    b.set(42)\n    b.get()\n",
+        "struct Box[T]\n    value: T\nmethod Box.get(&self) -> T\n    self.value\nmethod Box.set(&mut self, value: T) -> Unit\n    self.value = value\nfn main() -> Int\n    b = Box(1)\n    b.set(42)\n    b.get()\n",
     ] {
         let path = write_temp_sal(source);
         let bin = path.with_extension("bin");
