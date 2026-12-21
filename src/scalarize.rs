@@ -92,25 +92,37 @@ fn tensor_param_sig(name: &str, ty: &Type) -> Option<TensorParamSig> {
 /// `T` in `&mut T` is reached through a cell: it has no box of its own (`Int`, `Float`, `Bool`,
 /// a one-field struct of a cell type), or it is a `String`, whose block `*s = v` replaces.
 pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
-    match ty {
-        Type::Named { name, args, .. } => {
-            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
-                && args.is_empty()
-                || structs.get(name).is_some_and(|sd| {
-                    crate::layout::is_transparent_struct(sd)
-                        && sd.type_params.len() == args.len()
-                })
+    fn is_cell(ty: &Type, structs: &HashMap<String, StructDef>, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
         }
-        Type::Qualified { name, args, .. } => {
-            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
-                && args.is_empty()
-                || structs.get(name).is_some_and(|sd| {
-                    crate::layout::is_transparent_struct(sd)
-                        && sd.type_params.len() == args.len()
-                })
+        let (name, args) = match ty {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name, args),
+            _ => return false,
+        };
+        if matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol") {
+            return args.is_empty();
         }
-        _ => false,
+        let Some(sd) = structs.get(name) else { return false };
+        if !crate::layout::is_transparent_struct(sd) {
+            return false;
+        }
+        // Preserve the established ABI for non-generic one-field newtypes. For a generic
+        // instance, classify the concrete field after substituting its arguments: a wrapper
+        // around Int/String is a cell, while a wrapper around a boxed multi-field struct is
+        // the struct object's reference, not a mutable slot cell.
+        if sd.type_params.is_empty() && args.is_empty() {
+            return true;
+        }
+        if sd.type_params.len() != args.len() {
+            return false;
+        }
+        let sub: HashMap<String, Type> = sd.type_params.iter().cloned()
+            .zip(args.iter().cloned()).collect();
+        let field = crate::specialize::subst(&sd.fields[0].ty, &sub);
+        is_cell(&field, structs, depth + 1)
     }
+    is_cell(ty, structs, 0)
 }
 
 /// A cell type whose value has to be released: a `String`, or a one-field struct around one.
