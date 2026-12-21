@@ -75,14 +75,58 @@ jobs:
       - name: Test area
         run: scripts/test-area.sh ${{ matrix.area }}
 
+  # End-to-end consumer check: use this branch's compiler, never a published SAL binary.
+  salkit-v030:
+    name: salkit-v0.3.0-cross-module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout candidate SAL
+        uses: actions/checkout@v4
+        with:
+          path: sal
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+
+      - name: Checkout Salkit v0.3.0
+        uses: actions/checkout@v4
+        with:
+          repository: demonodojo/salkit
+          ref: v0.3.0
+          path: salkit
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sal
+
+      - name: Build candidate compiler
+        run: cargo build --locked --release --manifest-path sal/Cargo.toml
+
+      - name: Run Salkit install and cross-module dispatch regression
+        working-directory: salkit
+        run: |
+          export PATH="$GITHUB_WORKSPACE/sal/target/release:$PATH"
+          test "$(command -v sal)" = "$GITHUB_WORKSPACE/sal/target/release/sal"
+          sal install
+          sal run tests/known/http_response_any.sal
+
   # Todas las áreas juntas son `cargo test --locked` (`rest` recoge lo que ninguna nombra):
   # este job solo las espera, para tener un check único. release.yml llama a este workflow
   # como puerta del tag.
   gate:
     name: gate
-    needs: area
+    needs: [area, salkit-v030]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Todas las áreas en verde
-        run: test "${{ needs.area.result }}" = success
+      - name: Todas las áreas y Salkit en verde
+        run: |
+          test "${{ needs.area.result }}" = success
+          test "${{ needs.salkit-v030.result }}" = success
