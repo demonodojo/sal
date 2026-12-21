@@ -3502,3 +3502,31 @@ fn selfhost_generic_mapping_builder_dispatch_and_ownership() {
     assert!(!out.status.success(), "consuming protocol dispatch must move its receiver");
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn selfhost_mapping_nested_operations_and_ownership() {
+    let stage1 = compile_selfhost(false);
+    for source in [
+        include_str!("lang/mapping/dict_nested_scalar_operations.sal"),
+        include_str!("lang/mapping/dict_nested_owned_replacement.sal"),
+        include_str!("lang/mapping/dict_nested_owned_list_replacement.sal"),
+    ] {
+        let path = write_temp_sal(source);
+        let bin = path.with_extension("bin");
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-nested-runtime")).current_dir(root());
+        let build = stage1_output(cmd);
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+        let _ = fs::remove_file(bin);
+        let _ = fs::remove_file(path);
+    }
+
+    let path = write_temp_sal(include_str!("lang/mapping/err_dict_nested_write_during_loan.sal"));
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-nested-loan")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(!out.status.success(), "a live shared root loan must reject nested mutation");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_BORROW"), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = fs::remove_file(path);
+}
