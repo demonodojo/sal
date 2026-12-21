@@ -1,0 +1,9 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    inner = Dict.new[Int, Int]()
+    inner.put(1, 10)
+    d = Dict.new[String, Dict[Int, Int]]()
+    d.put("server", inner)
+    loan = d["server"]
+    d["server"][1] = 42
+    loan.len()
