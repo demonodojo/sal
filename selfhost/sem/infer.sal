@@ -460,7 +460,9 @@ fn infer_check_known(c: &mut IC, t: &String) -> Int ! alloc
     else
         txt = ts_trim(t)
         base = infer_type_base(txt.dup(), 0, txt.len())
-        if base.len() <= 1
+        if c.typevars.get(0).contains(&("|" + base + "|")) == 1
+            0
+        elsif base.len() <= 1
             0
         elsif base.contains(".") == 1
             0
@@ -725,7 +727,7 @@ fn infer_is_alias(aliases: &List[String], q: &String, i: Int) -> Int ! alloc
 # `alias.f(args)`: the function `f` of the imported module (qualify links it by name).
 fn infer_module_item(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &String) -> String ! alloc
     if ic_get(&c.sigs, fld) > 0
-        infer_call(c, fld, args)
+        infer_call_ta(c, fld, args, ta)
     else
         infer_args_free(c, args, 0)
         ic_fail(c, &("module `" + q + "` has no item `" + fld + "`"))
@@ -757,11 +759,7 @@ fn infer_is_user_type(c: &IC, q: &String) -> Int ! alloc
 fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &String, id: &String) -> String ! alloc
     mangled = q + "__" + fld
     si = ic_get(&c.sigs, &mangled)
-    if ta.len() > 0
-        _a = infer_args_free(c, args, 0)
-        _f = ic_fail(c, &("`" + q + "." + fld + "` takes no type arguments"))
-        "Unknown"
-    elsif si == 0
+    if si == 0
         _a = infer_args_free(c, args, 0)
         _f = ic_fail(c, &("type `" + q + "` has no static `" + fld + "`"))
         "Unknown"
@@ -769,7 +767,11 @@ fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &St
         _f = ic_fail(c, &("`" + q + "." + fld + "` is an instance method: call it on a value, `x." + fld + "(...)`"))
         "Unknown"
     else
-        r = infer_call(c, &mangled, args)
+        f = c.fns.get(si - 1)
+        if tg_type_params(&f.tparams).len() > 0 && ta.len() == 0
+            ic_fail(c, &("E_TYPE: generic static " + q + "." + fld + " requires explicit type arguments"))
+            return "Unknown"
+        r = infer_call_ta(c, &mangled, args, ta)
         _r = infer_record(c, id, &("s" + mangled))
         r
 
