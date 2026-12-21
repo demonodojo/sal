@@ -1512,7 +1512,7 @@ fn place_call_args(
                     || MUT_REF_PLACE.with(|m| m.borrow().contains(&root))
                     || CELL_PARAMS.with(|c| c.borrow().contains(&root))
                     || steps.iter().any(|s| matches!(s.ty, Type::Ref { .. }));
-                let leaf_struct = steps.last().and_then(|s| struct_of_type(&s.ty)).and_then(|sn| {
+                let leaf_struct = steps.last().and_then(|s| struct_of_type(&s.ty, strings)).and_then(|sn| {
                     strings.structs.get(&sn).map(|d| !is_transparent_struct(d))
                 });
                 if in_block || leaf_struct != Some(true) {
@@ -1735,11 +1735,11 @@ fn lower_fn(
             .params
             .iter()
             .filter_map(|p| match &p.ty {
-                Type::Ref {
-                    mutable: true,
-                    inner,
-                    ..
-                } if matches!(peel_ref_ty(inner), Type::Named { .. }) => Some(p.name.clone()),
+                Type::Ref { mutable: true, inner, .. } => strings
+                    .struct_name_for_type(inner)
+                    .and_then(|sn| strings.structs.get(&sn))
+                    .filter(|sd| !is_transparent_struct(sd))
+                    .map(|_| p.name.clone()),
                 _ => None,
             })
             .collect();
@@ -2204,7 +2204,7 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
 fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     for p in &f.params {
-        if let Some(sn) = struct_of_type(&p.ty) {
+        if let Some(sn) = struct_of_type(&p.ty, strings) {
             out.insert(p.name.clone(), sn);
         }
     }
@@ -2218,7 +2218,7 @@ fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String>
                         anys.insert(name.clone());
                     }
                     let sn = match ty {
-                        Some(t) => struct_of_type(t),
+                        Some(t) => struct_of_type(t, strings),
                         None => value_struct(init, strings, out),
                     };
                     match sn {
@@ -2307,7 +2307,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             };
             let sd = strings.structs.get(out.get(b)?)?;
             let fd = sd.fields.iter().find(|f| &f.name == field)?;
-            let sn = struct_of_type(&fd.ty)?;
+            let sn = struct_of_type(&fd.ty, strings)?;
             strings.structs.contains_key(&sn).then_some(sn)
         }
         // `p = if c { f() } else { g() }`: every branch ends in a struct value of the same type,
@@ -2330,20 +2330,10 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
     }
 }
 
-/// The struct a type names (through references), when it is a non-generic struct.
-fn struct_of_type(t: &Type) -> Option<String> {
-    let mut t = t;
-    while let Type::Ref { inner, .. } = t {
-        t = inner;
-    }
-    match t {
-        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } if args.is_empty() => {
-            Some(name.clone())
-        }
-        _ => None,
-    }
+/// The concrete struct layout a type names (through references), if available.
+fn struct_of_type(t: &Type, strings: &StringEnv) -> Option<String> {
+    strings.struct_name_for_type(t)
 }
-
 /// A `return` inside an `if` branch leaves every open scope: the struct locals of the open
 /// branches (innermost first) and of the fn body are released before the value goes out. The return itself is part
 /// of each scope, so a local it moves is not released.
@@ -6587,6 +6577,13 @@ fn lower_borrowed_field_assign(
     }
     let new_val = lower_expr(value, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
     let mut cur = lower_expr(root, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    // A mutable slot-producing call returns a cell handle, not the struct block itself.
+    if is_cell_handle(root, strings) {
+        *counter += 1;
+        let d = format!("t{counter}");
+        instructions.push(IrInst::Call { dest: Some(d.clone()), func: "sal_cell_get".into(), args: vec![cur] });
+        cur = d;
+    }
     // Down to the innermost container: every level is the same block or one it points to.
     let (leaf, outer) = steps.split_last().expect("one or more fields");
     for st in outer {
@@ -6830,6 +6827,11 @@ fn peel_ref_ty(ty: &Type) -> &Type {
 }
 
 fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
+    if let Some(ty) = strings.expr_type(base) {
+        if let Some(sn) = strings.struct_name_for_type(ty) {
+            return Some(sn);
+        }
+    }
     match base {
         Expr::Ident { name, .. } => strings.struct_types.get(name).cloned(),
         // `o.i.a`: the struct type of `o.i` is the declared type of field `i`.
@@ -6838,14 +6840,7 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             let sdef = strings.structs.get(&outer)?;
             let f = sdef.fields.iter().find(|f| &f.name == field)?;
             // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
-            match peel_ref_ty(&f.ty) {
-                crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && strings.structs.contains_key(name) =>
-                {
-                    Some(name.clone())
-                }
-                _ => None,
-            }
+            strings.struct_name_for_type(&f.ty)
         }
         Expr::Call { func, args, .. } => match func.as_ref() {
             Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),

@@ -730,7 +730,11 @@ impl Cx<'_> {
                     return out;
                 }
                 let mut out = Src::default();
+                let returned_param = fname.and_then(|n| self.returns_param.get(n)).copied();
                 for (i, a) in args.iter().enumerate() {
+                    if returned_param.is_some_and(|returned| returned != i) {
+                        continue;
+                    }
                     let pty = fname.and_then(|n| self.sigs.get(n)).and_then(|s| s.get(i));
                     if pty.is_some_and(|pt| !self.ref_carrying(pt)) {
                         continue;
@@ -740,7 +744,7 @@ impl Cx<'_> {
                     if matches!(k, ParamKind::Shared | ParamKind::Mut) {
                         if let Some(p) = place_of(a) {
                             if self.root_binding(&p).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)) {
-                                out.new.push((p, k == ParamKind::Mut, a.span()));
+                                out.new.push((p, k == ParamKind::Mut, e.span()));
                             }
                         }
                     }

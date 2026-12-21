@@ -2269,9 +2269,7 @@ fn vs_bind(cx: &Cx, st: &TStmt, vs: &mut VS) -> Int ! alloc
 # The struct a type names through references, when it is a non-generic struct.
 fn vs_struct_of_type(cx: &Cx, ty: &String) -> String ! alloc
     t = tt_strip_lifetimes(&trim_spaces(ty_deref(ty)))
-    if find_char(&t, 91, 0, t.len()) >= 0
-        ""
-    elsif tt_struct_find(&cx.env.structs, &t) >= 0
+    if tt_struct_find(&cx.env.structs, &t) >= 0
         t
     else
         ""
@@ -3363,7 +3361,12 @@ fn field_root_type(cx: &Cx, e: &Expr) -> String ! alloc
 fn lower_field_root(cx: &mut Cx, e: &Expr) -> Int ! alloc
     match e
         XField(base, field) => lower_field_root(cx, &base)
-        _ => lower_expr(cx, e)
+        _ =>
+            v = lower_expr(cx, e)
+            if is_cell_handle(cx, e) == 1
+                local_cell_get(cx, v)
+            else
+                v
 
 fn lower_stmt_field_assign_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     match st.target

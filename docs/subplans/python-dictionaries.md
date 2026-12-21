@@ -1296,3 +1296,26 @@ now agree on that rule (and on enum-box/tensor release kinds). Added
 `tests/lang/mapping/annotated_dict_literal_drop.sal` as a focused ASan/LSan regression. This is
 a source-level correction, not yet a claim that the full sanitizer sweep or TreeMap ownership
 passes; validate it on the next exact HEAD.
+
+
+## Generic struct field layout, drops and returned slot loans (21 Dec)
+
+The latest instrumented run exposed that the Rust IR binding map discarded generic struct types
+whenever their type arguments were non-empty. This prevented concrete layout lookup for
+`ValueSlot[Int]`/TreeMap instances, affecting borrowed field returns, TreeMap mutation and
+automatic release of the TreeMap arena. The Rust `StringEnv` now resolves generic applications
+to their monomorphized struct name (falling back to the generic definition for field shape), and
+the IR uses that resolver for field paths and owned struct locals. The selfhost drop classifier no
+longer discards generic type strings before calling `tt_struct_find`.
+
+The same run exposed two related field-place issues: `&mut` parameters to transparent one-field
+structs were classified as boxed blocks, and assignment through a call-returned cell handle did
+not dereference the cell before updating the struct. Both Rust and selfhost field lowering now
+distinguish transparent cells from boxed blocks and load returned cell handles before field
+stores. The Rust borrow checker also anchors a returned mutable-reference loan at the call span
+and propagates it only from the parameter the callee actually returns, avoiding a self-conflict
+between `TreeMap.at_mut`'s receiver mutation event and its returned slot loan.
+
+These are source corrections pending the next full matrix; TreeMap runtime behavior, field
+assignment regressions, selfhost parity and the 160000 KB `fuse.sal` ceiling remain to be
+verified on the exact resulting HEAD.

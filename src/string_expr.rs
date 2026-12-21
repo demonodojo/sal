@@ -237,6 +237,7 @@ impl StringEnv {
     }
 
     /// Track the struct type of a binding: the declared type wins, else the initializer.
+    /// Track the struct type of a binding: the declared type wins, else the initializer.
     pub fn note_init(&mut self, name: &str, declared: Option<&Type>, init: &Expr) {
         if let Some(ty) = declared {
             self.note_struct_binding(name, ty);
@@ -246,31 +247,50 @@ impl StringEnv {
             if let Some(sn) = self.struct_types.get(src).cloned() {
                 self.struct_types.insert(name.to_string(), sn);
             }
-        } else if let Some(ty) = self.expr_type(init).map(peel_ref_type).cloned() {
-            // e.g. the result of a generic call instantiated with a struct
-            if let Type::Named { name: sn, args, .. } = ty {
-                if args.is_empty() && self.structs.contains_key(&sn) {
-                    self.struct_types.insert(name.to_string(), sn);
-                }
+        } else if let Some(ty) = self.expr_type(init).cloned() {
+            if let Some(sn) = self.struct_name_for_type(&ty) {
+                self.struct_types.insert(name.to_string(), sn);
             }
         }
     }
 
     pub fn note_struct_binding(&mut self, name: &str, ty: &Type) {
-        let mut ty = ty;
-        while let Type::Ref { inner, .. } = ty {
-            ty = inner;
-        }
-        if let Type::Named { name: sn, args, .. } | Type::Qualified { name: sn, args, .. } = ty {
-            if args.is_empty() && self.structs.contains_key(sn) {
-                self.struct_types.insert(name.to_string(), sn.clone());
-            }
+        if let Some(sn) = self.struct_name_for_type(ty) {
+            self.struct_types.insert(name.to_string(), sn);
         }
     }
 
     pub fn expr_type(&self, e: &Expr) -> Option<&Type> {
         let sp = e.span();
         self.types.get(&(sp.start, sp.end))
+    }
+
+    /// Resolve a struct type, including a generic application, to the concrete layout
+    /// emitted by monomorphization. Fall back to the generic definition for field shape only.
+    pub fn struct_name_for_type(&self, ty: &Type) -> Option<String> {
+        let ty = peel_ref_type(ty);
+        let (name, args, qual) = match ty {
+            Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+            Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+            _ => return None,
+        };
+        if !args.is_empty() {
+            let instance = crate::specialize::mangled_name(name, args);
+            if self.structs.contains_key(&instance) {
+                return Some(instance);
+            }
+            if let Some(qual) = qual {
+                let qualified = format!("{qual}_{name}");
+                let instance = crate::specialize::mangled_name(&qualified, args);
+                if self.structs.contains_key(&instance) {
+                    return Some(instance);
+                }
+                if self.structs.contains_key(&qualified) {
+                    return Some(qualified);
+                }
+            }
+        }
+        self.structs.contains_key(name).then(|| name.to_string())
     }
 
     pub fn expr_is_float(&self, e: &Expr) -> bool {
@@ -373,6 +393,11 @@ pub fn accumulates_into(target: &str, value: &Expr, leaf_is_ref: impl Fn(&Expr) 
 }
 
 pub(crate) fn struct_name_from_init(init: &Expr, env: &StringEnv) -> Option<String> {
+    if let Some(ty) = env.expr_type(init) {
+        if let Some(sn) = env.struct_name_for_type(ty) {
+            return Some(sn);
+        }
+    }
     match init {
         Expr::Call { func, args, .. } => {
             if let Expr::Ident { name, .. } = func.as_ref() {
@@ -388,7 +413,6 @@ pub(crate) fn struct_name_from_init(init: &Expr, env: &StringEnv) -> Option<Stri
         _ => None,
     }
 }
-
 /// Leftmost leaf of a `+` chain: `((a + b) + c)` -> `a`.
 pub fn add_chain_leftmost(e: &Expr) -> &Expr {
     match e {
@@ -452,4 +476,21 @@ pub fn is_string_type(t: &Type) -> bool {
         t = inner;
     }
     matches!(t, Type::Named { name, .. } if name == "String")
+}
+
+
+#[cfg(test)]
+mod generic_struct_name_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_generic_applications_to_monomorphized_layouts() {
+        let program = crate::parser::parse(
+            "struct Box[T]\n    value: T\nstruct Box__Int\n    value: Int\n",
+        ).unwrap();
+        let env = StringEnv::from_program(&program);
+        let int = Type::Named { name: "Int".into(), args: vec![], span: Span::default() };
+        let boxed = Type::Named { name: "Box".into(), args: vec![int], span: Span::default() };
+        assert_eq!(env.struct_name_for_type(&boxed).as_deref(), Some("Box__Int"));
+    }
 }
