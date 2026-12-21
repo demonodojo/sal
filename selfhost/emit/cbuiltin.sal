@@ -190,6 +190,11 @@ fn emit_c_builtin4(fname: &String, args: &List[String], stmts: &mut List[String]
 
 fn emit_c_builtin5(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
+        "map_free" =>
+            a0 = arg_at(args, 0)
+            _d = stmts.push("  extern void sal_map_free(void *);\n")
+            _p = stmts.push("  sal_map_free((void*)(uintptr_t)" + a0 + ");\n")
+            "0"
         "vec_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_vec_free((void*)(uintptr_t)" + a0 + ");\n"
