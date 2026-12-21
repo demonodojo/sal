@@ -11,10 +11,16 @@ struct TreeNode
 
 # Entry indices address parallel Option slots. This keeps key/value ownership paired while
 # avoiding generic entry-wrapper constructors in abstract helper bodies.
+struct TreeKey[K]
+    key: K
+
+struct TreeValue[V]
+    value: V
+
 struct TreeArena[K, V]
     nodes: List[TreeNode]
-    keys: List[Option[K]]
-    values: List[Option[V]]
+    keys: List[Option[TreeKey[K]]]
+    values: List[Option[TreeValue[V]]]
     entry_next: List[Int]
     free_node_head: Int
     free_entry_head: Int
@@ -25,25 +31,26 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
     size: Int
 
 fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
-    Some(list_option_get_ref(&arena.keys, index))
+    slot = list_option_get_ref(&arena.keys, index)
+    Some(&slot.key)
 
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
-    list_set(&mut arena.values, index, Some(value))
+    list_set(&mut arena.values, index, Some(TreeValue(value)))
 
 fn tree_alloc_entry[K, V](arena: &mut TreeArena[K, V], key: K, value: V) -> Int ! alloc
     if arena.free_entry_head >= 0
         index = arena.free_entry_head
         next = arena.entry_next.get(index)
         arena.free_entry_head = next
-        list_set(&mut arena.keys, index, Some(key))
-        list_set(&mut arena.values, index, Some(value))
+        list_set(&mut arena.keys, index, Some(TreeKey(key)))
+        list_set(&mut arena.values, index, Some(TreeValue(value)))
         next_slot = list_get(&mut arena.entry_next, index)
         *next_slot = -1
         index
     else
         index = arena.keys.len()
-        arena.keys.push(Some(key))
-        arena.values.push(Some(value))
+        arena.keys.push(Some(TreeKey(key)))
+        arena.values.push(Some(TreeValue(value)))
         arena.entry_next.push(-1)
         index
 
@@ -273,7 +280,8 @@ fn tree_key_at[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
         None
     else
         entry = arena.nodes.get(index).entry
-        tree_entry_key[K, V](arena, entry)
+        slot = list_option_get_ref(&arena.keys, entry)
+        Some(&slot.key)
 
 fn tree_remove_min[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
     left = arena.nodes.get(root).left
@@ -324,26 +332,56 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
                 tree_rebalance[K, V](arena, root)
 
 method TreeMap.first_key(&self) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
+    index = tree_min[K, V](&self.arena, self.root)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 method TreeMap.last_key(&self) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
+    index = tree_max[K, V](&self.arena, self.root)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 # Smallest key >= key.
 method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_lower_bound[K, V](&self.arena, self.root, key))
+    index = tree_lower_bound[K, V](&self.arena, self.root, key)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 # Smallest key > key.
 method TreeMap.upper_bound(&self, key: &K) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_upper_bound[K, V](&self.arena, self.root, key))
+    index = tree_upper_bound[K, V](&self.arena, self.root, key)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 # Borrowed successor/predecessor steps allow ordered traversal without cloning keys.
 # Each step is O(log n); a stack-backed cursor can be added with a general iterator contract.
 method TreeMap.next_key(&self, after: &K) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_upper_bound[K, V](&self.arena, self.root, after))
+    index = tree_upper_bound[K, V](&self.arena, self.root, after)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 method TreeMap.previous_key(&self, before: &K) -> Option[&K]
-    tree_key_at[K, V](&self.arena, tree_predecessor[K, V](&self.arena, self.root, before))
+    index = tree_predecessor[K, V](&self.arena, self.root, before)
+    if index < 0
+        None
+    else
+        slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(index).entry)
+        Some(&slot.key)
 
 method TreeMap.len(&self) -> Int
     self.size
@@ -357,12 +395,9 @@ method TreeMap.has(&self, key: &K) -> Bool
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    value = if index < 0
-        list_option_get_ref(&self.arena.values, -1)
-    else
-        entry = self.arena.nodes.get(index).entry
-        list_option_get_ref(&self.arena.values, entry)
-    value
+    entry = self.arena.nodes.get(index).entry
+    slot = list_option_get_ref(&self.arena.values, entry)
+    &slot.value
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
@@ -384,12 +419,9 @@ method TreeMap.remove(&mut self, key: &K) -> Bool
 
 method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    value = if index < 0
-        list_option_get_mut(&mut self.arena.values, -1)
-    else
-        entry = self.arena.nodes.get(index).entry
-        list_option_get_mut(&mut self.arena.values, entry)
-    value
+    entry = self.arena.nodes.get(index).entry
+    slot = list_option_get_mut(&mut self.arena.values, entry)
+    &mut slot.value
 
 method TreeMap.clear(&mut self) -> Unit
     self.root = -1
@@ -397,10 +429,16 @@ method TreeMap.clear(&mut self) -> Unit
     tree_arena_clear[K, V](&mut self.arena)
 
 static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
-    arena = TreeArena(List.new[TreeNode](), List.new[Option[K]](), List.new[Option[V]](), List.new[Int](), -1, -1)
+    arena = TreeArena(List.new[TreeNode](), List.new[Option[TreeKey[K]]](), List.new[Option[TreeValue[V]]](), List.new[Int](), -1, -1)
     TreeMap(arena, -1, 0)
 
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
-    self.put(key, value)
-    built = TreeMap(self.arena, self.root, self.size)
-    built
+    built = self
+    index = tree_find[K, V](&built.arena, built.root, &key)
+    if index >= 0
+        entry = built.arena.nodes.get(index).entry
+        tree_entry_set_value[K, V](&mut built.arena, entry, value)
+    else
+        built.root = tree_insert[K, V](&mut built.arena, built.root, key, value)
+        built.size = built.size + 1
+    TreeMap(built.arena, built.root, built.size)
