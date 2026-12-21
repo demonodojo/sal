@@ -1391,3 +1391,10 @@ Dict element drop+clone glue. This covers generic transparent wrappers and multi
 structs without relaxing ownership checks. The selfhost descriptor/drop path already resolves
 monomorphized type names through `tt_struct_find`/`enum_named_t`; its generic cell path was
 updated earlier to use the same concrete layout.
+
+
+The selfhost enum-constructor path had the same edge case: it excluded transparent one-field
+wrappers unless they had an explicit `Drop` implementation, even when their concrete field
+owned a String/container. `field_struct_glue` now delegates to `struct_enum_glue_t` (which
+checks the full nested heap graph), matching the Rust IR and preserving payload drop/clone
+glue for `Option[TreeKey[String]]` and equivalent generic wrappers.

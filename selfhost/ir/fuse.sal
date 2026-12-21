@@ -1686,13 +1686,13 @@ fn ascii_upper(c: Int) -> Int
     else
         0
 
-# A boxed struct with glue of the program in a field of type `ty`: its name, else "".
+# A struct payload with nested heap ownership needs enum drop/clone glue, including a
+# transparent one-field wrapper whose contained value owns a String or another container.
 fn field_struct_glue(cx: &Cx, ty: &String) -> String ! alloc
     si = struct_index_named(&cx.env.structs, ty, 0)
     if si < 0
         ""
-    elsif (struct_is_boxed_t(&cx.env.structs.get(si)) == 0 && tt_struct_has_drop(&cx.env.structs.get(si)) == 0) || struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
-        # A one-field struct with `Drop` is its field's value, but the box still runs its `drop`.
+    elsif struct_enum_glue_t(&cx.env.structs, &cx.enums, ty) == 0
         ""
     else
         ty.clone()
