@@ -356,7 +356,8 @@ fn tt_claims_drop(ps: &List[String], i: Int) -> Int ! alloc
 
 # Index of the struct `name` spells, or -1. Imported types may carry a module prefix.
 fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
-    t = tt_strip_lifetimes(name)
+    raw = tt_strip_lifetimes(name)
+    t = ty_base(&raw)
     direct = tt_struct_find_go(structs, &t, 0, structs.len())
     if direct >= 0
         direct
