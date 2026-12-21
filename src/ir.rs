@@ -6786,19 +6786,25 @@ fn peel_ref_ty(ty: &Type) -> &Type {
 
 fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
     match base {
-        Expr::Ident { name, .. } => strings.struct_types.get(name).cloned(),
-        // `o.i.a`: the struct type of `o.i` is the declared type of field `i`.
+        Expr::Ident { name, .. } => strings.struct_types.get(name).cloned().or_else(|| {
+            strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
+                crate::ast::Type::Named { name, .. }
+                | crate::ast::Type::Qualified { name, .. }
+                    if strings.structs.contains_key(name) => Some(name.clone()),
+                _ => None,
+            })
+        }),
+        // `o.i.a`: the struct type of `o.i` is the declared field type, including generic
+        // instances such as `TreeArena[K,V]` and transparent slot wrappers.
         Expr::Field { base: inner, field, .. } => {
             let outer = struct_name_of_base(inner, strings)?;
             let sdef = strings.structs.get(&outer)?;
             let f = sdef.fields.iter().find(|f| &f.name == field)?;
             // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
             match peel_ref_ty(&f.ty) {
-                crate::ast::Type::Named { name, args, .. }
-                    if args.is_empty() && strings.structs.contains_key(name) =>
-                {
-                    Some(name.clone())
-                }
+                crate::ast::Type::Named { name, .. }
+                | crate::ast::Type::Qualified { name, .. }
+                    if strings.structs.contains_key(name) => Some(name.clone()),
                 _ => None,
             }
         }
@@ -6810,11 +6816,9 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
                         match targs.first() {
-                            Some(crate::ast::Type::Named { name, args, .. })
-                                if args.is_empty() && strings.structs.contains_key(name) =>
-                            {
-                                Some(name.clone())
-                            }
+                            Some(crate::ast::Type::Named { name, .. })
+                            | Some(crate::ast::Type::Qualified { name, .. })
+                                if strings.structs.contains_key(name) => Some(name.clone()),
                             _ => None,
                         }
                     }
