@@ -1319,3 +1319,13 @@ between `TreeMap.at_mut`'s receiver mutation event and its returned slot loan.
 These are source corrections pending the next full matrix; TreeMap runtime behavior, field
 assignment regressions, selfhost parity and the 160000 KB `fuse.sal` ceiling remain to be
 verified on the exact resulting HEAD.
+
+
+## Generic transparent cell ABI (21 Dec)
+
+A further audit found that Rust scalarization and selfhost `tt_is_cell` rejected generic
+one-field struct instances. Those wrappers are transparent cells after monomorphization, so
+their mutable-reference ABI must be cell-backed just like their non-generic equivalents.
+Rust scalarization now resolves generic struct instances for both cell classification and
+nested drop requirements; selfhost no longer rejects a generic type string before looking up
+its concrete layout. Added a unit regression for generic `Slot[Int]` and `Slot[String]`.
