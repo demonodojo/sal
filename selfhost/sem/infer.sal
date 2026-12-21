@@ -1750,7 +1750,15 @@ fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], r
     if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
         ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
         return "Unknown"
-    if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+    nested = mapping_direct_local(&operands.get(0)) == 0
+    if nested
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&operands.get(0)) == 0
+            ic_fail(c, &"E_TYPE: compound assignment requires a Dict path")
+            return "Unknown"
+        if mapping_nested_root_ok(c, &operands.get(0), 1) == 0
+            ic_fail(c, &"E_BORROW: compound assignment requires an exclusive root")
+            return "Unknown"
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
         ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
         return "Unknown"
     if mapping_slot_contract(c, &target, &write) == 0
@@ -1781,8 +1789,8 @@ fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], r
         return "Unknown"
     # Initial scope: an owned local and inert key/RHS. In particular
     # no calls on the RHS may resize the table while its slot is lent.
-    if tg_is_ref(&receiver) == 1 || mapping_direct_local(&operands.get(0)) == 0 || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
-        ic_fail(c, &"E_TYPE: compound assignment requires an owned local receiver and inert operands")
+    if (!nested && tg_is_ref(&receiver) == 1) || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root and inert operands")
         return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
         ic_fail(c, &"E_TYPE: Dict compound assignment requires an owned Int, String or Symbol key")
@@ -1926,7 +1934,7 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
         "Bool"
     elsif remove == 1 && scalar > 0
         "Bool"
-    elsif slot == 1 && scalar > 0
+    elsif slot == 1 && current.eq("Int") + current.eq("Float") > 0
         "&mut " + current
     elsif shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
         "&" + current
