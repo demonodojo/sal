@@ -1325,7 +1325,7 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter")
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
                     || strings.fn_cell_rets.contains(name)) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
