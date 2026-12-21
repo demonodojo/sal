@@ -237,7 +237,6 @@ impl StringEnv {
     }
 
     /// Track the struct type of a binding: the declared type wins, else the initializer.
-    /// Track the struct type of a binding: the declared type wins, else the initializer.
     pub fn note_init(&mut self, name: &str, declared: Option<&Type>, init: &Expr) {
         if let Some(ty) = declared {
             self.note_struct_binding(name, ty);

@@ -1329,3 +1329,9 @@ their mutable-reference ABI must be cell-backed just like their non-generic equi
 Rust scalarization now resolves generic struct instances for both cell classification and
 nested drop requirements; selfhost no longer rejects a generic type string before looking up
 its concrete layout. Added a unit regression for generic `Slot[Int]` and `Slot[String]`.
+
+
+The IR's `list_get(...).field` path also now resolves a generic element type through the same
+concrete-layout lookup, rather than requiring the element type to have no arguments. This is
+needed for TreeMap arena nodes stored in generic lists and is covered by the existing TreeMap
+runtime and sanitizer fixtures.

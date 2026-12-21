@@ -6849,14 +6849,7 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
-                        match targs.first() {
-                            Some(crate::ast::Type::Named { name, args, .. })
-                                if args.is_empty() && strings.structs.contains_key(name) =>
-                            {
-                                Some(name.clone())
-                            }
-                            _ => None,
-                        }
+                        targs.first().and_then(|ty| strings.struct_name_for_type(ty))
                     }
                     _ => None,
                 }
@@ -6884,14 +6877,7 @@ fn frame_name_for_where(expr: &Expr, strings: &StringEnv) -> Option<String> {
                 None
             }
         }
-        _ => strings.expr_type(expr).and_then(|ty| {
-            if let crate::ast::Type::Named { name, args, .. } = ty {
-                if args.is_empty() && strings.structs.contains_key(name) {
-                    return Some(name.clone());
-                }
-            }
-            None
-        }),
+        _ => strings.expr_type(expr).and_then(|ty| strings.struct_name_for_type(ty)),
     }
 }
 
