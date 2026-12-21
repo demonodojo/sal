@@ -2401,7 +2401,25 @@ struct Ctx<'a> {
 /// The struct values `f` owns whose fields can be moved out (`Ctx::owned_structs`).
 fn owned_struct_locals(f: &FnDef) -> HashSet<String> {
     let is_struct = |t: &Type| {
-        matches!(t, Type::Named { name, args, .. } if args.is_empty() && STRUCT_NAMES.with(|s| s.borrow().contains(name)))
+        let names = STRUCT_NAMES.with(|s| s.borrow().clone());
+        match t {
+            Type::Named { name, args, .. } => {
+                if args.is_empty() {
+                    names.contains(name)
+                } else {
+                    names.contains(&crate::specialize::mangled_name(name, args))
+                }
+            }
+            Type::Qualified { qual, name, args, .. } => {
+                let base = format!("{qual}_{name}");
+                if args.is_empty() {
+                    names.contains(&base)
+                } else {
+                    names.contains(&crate::specialize::mangled_name(&base, args))
+                }
+            }
+            _ => false,
+        }
     };
     let mut out: HashSet<String> = f.params.iter().filter(|p| is_struct(&p.ty)).map(|p| p.name.clone()).collect();
     let mut inits = HashMap::new();
