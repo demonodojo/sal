@@ -861,9 +861,10 @@ fn parse_binary(pr: &mut Parser, min_prec: Int) -> Expr ! alloc
     parse_binary_loop(pr, min_prec, left)
 
 fn parse_binary_loop(pr: &mut Parser, min_prec: Int, left: Expr) -> Expr ! alloc
-    # A borrow beginning a new statement after a dedented block is not AND.
+    # A borrow, dereference or negation beginning a new statement
+    # after a dedented block is not a continuation of its expression.
     at = p_peek(pr)
-    if p_group(pr) == 0 && at > 0 && tok_kind(pr, at) == TK_AMP()
+    if p_group(pr) == 0 && at > 0
         prev = tok_kind(pr, at - 1)
         if prev == TK_DEDENT() || prev == TK_NL()
             return left
