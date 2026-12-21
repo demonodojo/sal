@@ -684,6 +684,9 @@ impl Cx<'_> {
             }
             Expr::Call { func, args, .. } => {
                 if !self.ty_of(e).is_some_and(|t| self.ref_carrying(&t)) {
+                // A reference returned from a call becomes live at the call boundary, after
+                // the temporary argument/receiver borrows used to evaluate that call.
+                let result_span = Span { start: e.span().end, end: e.span().end };
                     return Src::default();
                 }
                 let fname = match func.as_ref() {
@@ -701,7 +704,7 @@ impl Cx<'_> {
                     };
                     if let Some(p) = place {
                         if self.root_binding(&p).is_some() {
-                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), e.span()));
+                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), result_span));
                         }
                     }
                     return out;
@@ -744,7 +747,7 @@ impl Cx<'_> {
                     if matches!(k, ParamKind::Shared | ParamKind::Mut) {
                         if let Some(p) = place_of(a) {
                             if self.root_binding(&p).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)) {
-                                out.new.push((p, k == ParamKind::Mut, e.span()));
+                                out.new.push((p, k == ParamKind::Mut, result_span));
                             }
                         }
                     }
