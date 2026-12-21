@@ -1462,7 +1462,7 @@ fn check_loans(tp: &TProgram) -> Result[Int, String] ! alloc
 #
 # `structs`, `enums` and `seen` are the module graph's: an argument of a constructor or of a
 # by-value parameter of another module moves too (`set_extern_sigs` in the bootstrap).
-fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
+fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn], owners: Int) -> Int ! alloc
     out = map_new()
     c = bk_new(tp)
     c.cells.set(3, 1)
@@ -1488,12 +1488,32 @@ fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
         f = tp.fns.get(i)
         if f.extern_sym.len() == 0
             bk_fn(&mut c, &f)
-            map_put(out, str_own(&f.name), bk_published(&c))
+            key = str_own(&f.name)
+            moves = bk_published(&c)
+            # Keep all allocations, even if a repeated function name replaces a map entry.
+            vec_push(owners, key)
+            vec_push(owners, moves)
+            map_put(out, key, moves)
         bk_clear_fn(&mut c)
         while c.err.len() > 0
             c.err.pop()
         i = i + 1
     out
+
+## Release the owned keys and move vectors after all readers of the publication map finish.
+# Each move vector contains alternating owned place strings and plain integer ids.
+fn bk_publish_free(owners: Int) -> Int
+    i = 0
+    while i + 1 < vec_len(owners)
+        free(vec_get(owners, i))
+        moves = vec_get(owners, i + 1)
+        j = 0
+        while j + 1 < vec_len(moves)
+            free(vec_get(moves, j))
+            j = j + 2
+        vec_free(moves)
+        i = i + 2
+    vec_free(owners)
 
 # The modes of a fn of another module: a parameter that is not a reference takes its argument
 # (`callee_modes_put` in ir/fuse.sal).

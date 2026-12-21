@@ -5133,19 +5133,23 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, fr_summary(seen))
     denv
 
-## Release the metadata map shells after the last lowering use. Their raw
-# keys and values have separate lifetimes and are not owned by these maps.
+## Release the metadata map shells after the last lowering use. Slot 6, if
+# present, owns the publication keys and move vectors; it is not a map.
 fn drop_env_free(denv: Int) -> Int
     i = 0
-    while i < vec_len(denv)
+    while i < vec_len(denv) && i < 6
         map_free(vec_get(denv, i))
         i = i + 1
+    if vec_len(denv) > 6
+        bk_publish_free(vec_get(denv, 6))
     vec_free(denv)
 
 # Slot 5 of the drop facts: the moves `check_borrows` publishes for each fn of `tp`, over the
 # desugared bodies with their ids (`bk_publish`). The struct tail reads them per scope.
 fn drop_env_publish(denv: Int, tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
-    vec_push(denv, bk_publish(tp, structs, enums, seen))
+    owners = vec_new()
+    vec_push(denv, bk_publish(tp, structs, enums, seen, owners))
+    vec_push(denv, owners)
 
 fn modes_fill_t(m: Int, table: &HT, fns: &List[TFn], structs: &List[TStruct], i: Int, n: Int) -> Int ! alloc
     if i >= n
