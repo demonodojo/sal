@@ -2837,6 +2837,10 @@ fn parse_program_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> T
         parse_program_resolve_methods(tp, errs, ndots)
 
 fn parse_program_with_protocols(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
+    # Bind receiver parameters before adding synthetic protocol parameters;
+    # then check the unspecialized nominal claims exactly once.
+    _m = methods_bind_struct_params(&mut tp)
+    _l = lower_implicit_protocol_parameters(&mut tp, errs)
     tp = add_provided(tp)
     _p = check_program_protocols(&tp, errs)
     parse_program_resolve_methods(tp, errs, ndots)
