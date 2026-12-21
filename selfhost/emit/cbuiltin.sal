@@ -346,12 +346,14 @@ fn emit_c_nested_op(fname: &String, args: &List[String], stmts: &mut List[String
 
 # The clone builtins are `sal_<T>_clone_val` (`runtime_call_name` in src/ir.rs), not `sal_<name>`.
 fn emit_c_runtime_name(fname: &String) -> String ! alloc
-    if fname.eq("$dict_scalar_index") == 1
+    if fname.eq("$dict_scalar_index") + fname.eq("dict_index") + fname.eq("dict_at") > 0
         "sal_dict_borrow_raw"
     elsif fname.eq("$dict_membership") == 1
         "sal_dict_contains_key"
-    elsif fname.eq("$dict_scalar_slot") == 1
+    elsif fname.eq("$dict_scalar_slot") + fname.eq("dict_at_mut") > 0
         "sal_dict_borrow_slot"
+    elsif fname.eq("dict_clear") == 1
+        "sal_dict_clear_entries"
     elsif fname.eq("list_clone") == 1
         "sal_list_clone_val"
     elsif fname.eq("dict_clone") == 1
