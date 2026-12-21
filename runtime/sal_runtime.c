@@ -3300,7 +3300,7 @@ void sal_list_free_shell(void *vp) {
         return;
     }
     if (l->desc_owned) {
-        free((void *)l->desc);
+        sal_xfree((void *)l->desc);
     }
     if (l->vec.data && !sal_ptr_in_any(l->vec.data)) {
         free(l->vec.data);
