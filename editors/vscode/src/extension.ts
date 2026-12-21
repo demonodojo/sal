@@ -4,7 +4,7 @@ import os from "node:os";
 
 import * as vscode from "vscode";
 
-import { definitionsOf, dependencySearchBases, identifierAt } from "./definitions";
+import { definitionsOf, dependencySearchBases, identifierAt, projectRootFor } from "./definitions";
 import { materializeSource } from "./materialize";
 import { spawnProcess } from "./process";
 import {
@@ -334,10 +334,20 @@ async function holdSource(document: vscode.TextDocument): Promise<{
 }
 
 function cwdFor(document: vscode.TextDocument): string {
-  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-  if (folder) return folder.uri.fsPath;
-  if (document.uri.scheme === "file") return path.dirname(document.uri.fsPath);
+  const folder = workspaceFolderFor(document);
+  if (document.uri.scheme === "file") {
+    return projectRootFor(document.uri.fsPath, folder, isFile);
+  }
+  if (folder) return folder;
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.tmpdir();
+}
+
+function isFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function definitionAt(
@@ -362,13 +372,7 @@ function definitionAt(
     projectRoot,
     dependencyBases: dependencySearchBases(projectRoot, manifest),
     files: {
-      isFile: (filePath) => {
-        try {
-          return statSync(filePath).isFile();
-        } catch {
-          return false;
-        }
-      },
+      isFile,
       read: (filePath) => readSalText(filePath),
     },
   });

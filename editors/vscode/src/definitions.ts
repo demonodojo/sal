@@ -136,6 +136,23 @@ export function identifierAt(text: string, line: number, character: number): Nam
   return atEnd;
 }
 
+/** El workspace que contiene el fichero limita la búsqueda de manifiestos. */
+export function projectRootFor(
+  sourceFile: string,
+  workspaceFolder: string | undefined,
+  isFile: (filePath: string) => boolean,
+): string {
+  const sourceDir = path.dirname(sourceFile);
+  let dir = sourceDir;
+  while (dir !== workspaceFolder) {
+    if (isFile(path.join(dir, "Sal.toml"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return workspaceFolder ?? sourceDir;
+}
+
 export function dependencySearchBases(projectRoot: string, manifest: string | null): string[] {
   if (manifest == null) return [];
   const bases: string[] = [];
@@ -168,6 +185,7 @@ export function resolveImportPath(
   const candidates: string[] = [];
   pushCandidates(candidates, path.dirname(sourceFile), importPath);
   pushCandidates(candidates, projectRoot, importPath);
+  pushCandidates(candidates, path.join(projectRoot, "sal_modules"), importPath);
   for (const base of dependencyBases) {
     pushCandidates(candidates, base, importPath);
     const slash = importPath.indexOf("/");

@@ -13,6 +13,7 @@ import {
   functionDefinitionsIn,
   identifierAt,
   LEXER_WORDS,
+  projectRootFor,
   resolveImportPath,
   type TextFiles,
 } from "../definitions";
@@ -681,6 +682,37 @@ test("un fn comentado, una cadena y un import no son destinos", () => {
   const interp = 'fn helper() -> Int\n    1\n\nfn main() -> Int\n    "{helper}"\n';
   const interpLine = interp.split("\n")[4];
   assert.equal(identifierAt(interp, 4, interpLine.indexOf("helper"))?.name, "helper");
+});
+
+test("el manifiesto más cercano fija la raíz para imports del subproyecto", () => {
+  const files = memfs({
+    "/seawater/Sal.toml": "",
+    "/seawater/examples/blog/Sal.toml": "",
+    "/seawater/examples/blog/app/controllers/posts.sal": "",
+    "/seawater/examples/blog/sal_modules/io/io.sal": "",
+  });
+  const workspace = path.resolve("/seawater");
+  const source = path.join(workspace, "examples/blog/config/routes.sal");
+  const root = projectRootFor(source, workspace, files.isFile);
+  assert.equal(root, path.join(workspace, "examples/blog"));
+  assert.equal(projectRootFor(source, undefined, files.isFile), root);
+  assert.equal(projectRootFor(path.join(workspace, "src/app.sal"), workspace, files.isFile), workspace);
+  assert.equal(
+    resolveImportPath("app/controllers/posts.sal", source, root, [], files.isFile),
+    path.join(root, "app/controllers/posts.sal"),
+  );
+  assert.equal(
+    resolveImportPath("io/io.sal", source, root, [], files.isFile),
+    path.join(root, "sal_modules/io/io.sal"),
+  );
+});
+
+test("sin manifiesto se conserva el workspace o el directorio del fichero suelto", () => {
+  const files = memfs({ "/parent/Sal.toml": "" });
+  const workspace = path.resolve("/parent/workspace");
+  const source = path.join(workspace, "src/main.sal");
+  assert.equal(projectRootFor(source, workspace, files.isFile), workspace);
+  assert.equal(projectRootFor(source, undefined, () => false), path.dirname(source));
 });
 
 test("Sal.toml añade la base de un path de dependencia", () => {
