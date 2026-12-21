@@ -739,10 +739,6 @@ fn emit_c_expr(e: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut
         _ => "0"
 
 fn emit_c_unary(op: &String, operand: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    if str_eq(op, "ref") == 1 || str_eq(op, "refmut") == 1
-        root = emit_c_cell_field_root(operand, tc)
-        if root.len() > 0
-            return root + "__cell"
     inner = emit_c_expr(operand, user, stmts, tc)
     if str_eq(op, "neg") == 1
         if tt_is_float(&texpr_type(&tc.env, operand)) == 1
@@ -754,66 +750,6 @@ fn emit_c_unary(op: &String, operand: &Expr, user: &List[String], stmts: &mut Li
     else
         # `&x`, `&mut x` and `*x` share the handle of `x`.
         inner
-
-# Return the cell parameter/local that owns a transparent field path, if any. Every
-# intermediate field must itself be a cell type; otherwise the path has a real field offset.
-fn emit_c_cell_field_root(e: &Expr, tc: &Tc) -> String ! alloc
-    match e
-        XField(base, _field) =>
-            ty = ty_deref(&texpr_type(&tc.env, e))
-            if tt_is_cell(&tc.env.structs, &ty) == 0
-                ""
-            else
-                match base
-                    XIdent(name) =>
-                        if tc.pool.is_cell(&name) == 1
-                            name.dup()
-                        else
-                            ""
-                    XField(_, _) => emit_c_cell_field_root(&base, tc)
-                    _ => ""
-        _ => ""
-
-# The cell pointer represented by a reference expression. A local cell keeps its __cell handle;
-# a borrow through a transparent field returns the root handle; other expressions already emit
-# their own pointer (for example list_option_get_mut or a method returning &mut T).
-fn emit_c_cell_ref(e: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    match e
-        XIdent(name) =>
-            if tc.pool.is_cell(&name) == 1
-                name + "__cell"
-            else
-                emit_c_expr(e, user, stmts, tc)
-        XField(_, _) =>
-            root = emit_c_cell_field_root(e, tc)
-            if root.len() > 0
-                root + "__cell"
-            else
-                emit_c_expr(e, user, stmts, tc)
-        XUnary(op, inner) =>
-            if str_eq(&op, "ref") == 1 || str_eq(&op, "refmut") == 1
-                root = emit_c_cell_field_root(&inner, tc)
-                if root.len() > 0
-                    root + "__cell"
-                else
-                    emit_c_expr(e, user, stmts, tc)
-            else
-                emit_c_expr(e, user, stmts, tc)
-        _ => emit_c_expr(e, user, stmts, tc)
-
-# A dereference assignment to a cell is a store through its handle, not a C lvalue assignment.
-fn emit_c_cell_deref_target(target: &Expr, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    match target
-        XUnary(op, inner) =>
-            if str_eq(&op, "deref") == 1
-                ty = ty_deref(&texpr_type(&tc.env, &inner))
-                if tt_is_cell(&tc.env.structs, &ty) == 1
-                    emit_c_cell_ref(&inner, user, stmts, tc)
-                else
-                    ""
-            else
-                ""
-        _ => ""
 
 # The builtin that builds a string `+` chain of `n` leaves (same choice as `str_chain_name`).
 fn c_str_chain_fname(into_acc: Int, n: Int) -> String ! alloc
@@ -1800,18 +1736,12 @@ fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: &List[String], stmts: &
             _p = stmts.push(line)
             1
         elsif st.kind == 3
-            cell_target = emit_c_cell_deref_target(&st.target, user, stmts, tc)
-            if cell_target.len() > 0
-                val3 = emit_c_expr(&st.expr, user, stmts, tc)
-                line = "  sal_cell_set(" + cell_target + ", " + val3 + ");\n"
-                _p = stmts.push(line)
-            else
-                _cp = emit_c_field_copy(&st.target, user, stmts, tc)
-                lhs = emit_c_expr(&st.target, user, stmts, tc)
-                val3 = emit_c_expr(&st.expr, user, stmts, tc)
-                line = "  " + lhs + " = " + val3 + ";\n"
-                _p = stmts.push(line)
-                _wb = cell_write_back_c(&st.target, stmts, tc)
+            _cp = emit_c_field_copy(&st.target, user, stmts, tc)
+            lhs = emit_c_expr(&st.target, user, stmts, tc)
+            val3 = emit_c_expr(&st.expr, user, stmts, tc)
+            line = "  " + lhs + " = " + val3 + ";\n"
+            _p = stmts.push(line)
+            _wb = cell_write_back_c(&st.target, stmts, tc)
             emit_c_stmts(sts, i + 1, n, user, stmts, tc)
         else
             val1 = emit_c_expr(&st.expr, user, stmts, tc)
@@ -1861,8 +1791,6 @@ fn cell_write_back_c(target: &Expr, stmts: &mut List[String], tc: &Tc) -> Int ! 
 fn cell_target_name(e: &Expr) -> String ! alloc
     match e
         XIdent(name) => name.dup()
-        XField(base, _field) => cell_target_name(&base)
-        XUnary(_op, inner) => cell_target_name(&inner)
         _ => ""
 
 fn cell_set_c(name: &String, stmts: &mut List[String], tc: &Tc) -> Int ! alloc
