@@ -1019,3 +1019,8 @@ CI #367 (`50718261720`) ran on `613cb2f64f2ce54a2eda2ffdd2967b678e311297`. Seman
 - `area-rest` was cancelled before its per-module RSS check completed; `area-memory` failed during the selfhost effect error. Thus #367 provides no valid `fuse.sal` RSS result. The borrowed-reference correction and additional AST clone reduction are still unvalidated; the next full run must report `fuse.sal` strictly below 160000 KB.
 
 Next validation must be a full matrix on the exact latest HEAD. Require the new borrowed-return regression, generic `MappingBuilder`/TreeMap behavior including String and struct values, all `at`/`at_mut` borrow fixtures with their exact expected `E_BORROW`, selfhost stage1/stage2, parity, ASan/LSan, complete per-module memory measurement and aggregate gate. Do not relax diagnostics or limits. Keep PR #36 open; do not merge.
+
+
+## CI #368 full validation gate
+
+CI #368 validates the borrowed-name selfhost correction, the new generic borrowed-return semantics regression, TreeMap's value-producing `at`/`at_mut` branches and concrete non-Copy builder reconstruction, plus the two AST peak reductions. Require every area to pass on the exact triggering HEAD: semantics (including the new return regression), language conformance, generic builder dispatch, String/struct TreeMap values, all expected borrow-conflict fixtures, selfhost stage1/stage2 and instrumented stages, parity, ASan/LSan, the full per-module RSS check with `selfhost/ir/fuse.sal` strictly below 160000 KB, and the aggregate gate. No threshold or diagnostic relaxation. Keep PR #36 open; do not merge.
