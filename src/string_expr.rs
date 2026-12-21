@@ -313,9 +313,12 @@ impl StringEnv {
                 }
             }
         }
-        self.enums.get(name)
-            .filter(|e| e.type_params.is_empty())
-            .map(|_| name.to_string())
+        if self.enums.contains_key(name) {
+            return Some(name.to_string());
+        }
+        self.enums.iter()
+            .find(|(candidate, e)| !e.type_params.is_empty() && name.starts_with(&format!("{candidate}__")))
+            .map(|(candidate, _)| candidate.clone())
     }
 
 

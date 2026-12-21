@@ -4117,7 +4117,13 @@ fn enum_layout_name_in_map(
             }
         }
     }
-    enums.get(name).filter(|e| e.type_params.is_empty()).map(|_| name.to_string())
+    if enums.contains_key(name) {
+        return Some(name.to_string());
+    }
+    let prefix = format!("{name}__");
+    enums.iter()
+        .find(|(candidate, e)| !e.type_params.is_empty() && name.starts_with(&format!("{candidate}__")))
+        .map(|(candidate, _)| candidate.clone())
 }
 
 /// Element descriptor of `list_new[T]()` (read by `sal_list_new_desc`): `i` a Copy
@@ -5220,7 +5226,7 @@ fn lower_expr_inner(
                         TypeArg::Dim(_) => None,
                     })
                     .and_then(|name| strings.enums.get(&name))
-                    .is_some_and(|e| e.type_params.is_empty());
+                    .is_some();
                 *counter += 1;
                 let desc = format!("t{counter}");
                 instructions.push(IrInst::ConstString {
@@ -8367,7 +8373,7 @@ mod generic_container_drop_tests {
     #[test]
     fn generic_enum_and_struct_elements_keep_owned_drop_glue() {
         let program = crate::parser::parse(
-            "struct Box[T]\n    value: T\nstruct Box__String\n    value: String\nenum Maybe[T]\n    Some(T)\n    None\nenum Maybe__String\n    Some(String)\n    None\n",
+            "struct Box[T]\n    value: T\nstruct Box__String\n    value: String\nenum Maybe[T]\n    Some(T)\n    None\n",
         ).unwrap();
         let env = StringEnv::from_program(&program);
         let string = Type::Named { name: "String".into(), args: vec![], span: Span::default() };
@@ -8375,6 +8381,7 @@ mod generic_container_drop_tests {
         let boxed = Type::Named { name: "Box".into(), args: vec![string], span: Span::default() };
         let enum_args = vec![TypeArg::Type(maybe.clone())];
 
+        assert_eq!(env.enum_name_for_type(&maybe).as_deref(), Some("Maybe"));
         assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, true), "+E");
         assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, false), "i");
         assert_eq!(dict_val_kind(&maybe, &env.structs, &env.enums), 5);
