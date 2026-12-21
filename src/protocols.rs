@@ -720,7 +720,10 @@ fn check_type_protocols(
                 if crate::specialize::type_params_of(f) != type_params {
                     return Err(vec![Diagnostic::new(ErrorCode::EType, format!("method `{mangled}` must inherit its receiver type parameters"), pm.span)]);
                 }
-                (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())
+                (
+                    f.params.iter().map(|p| crate::specialize::subst(&p.ty, &sub)).collect(),
+                    crate::specialize::subst(&f.ret, &sub),
+                )
             } else if !pm.type_params.is_empty() {
                 let Some(f) = types.fn_defs.get(&mangled) else { unreachable!() };
                 if f.type_params.len() != pm.type_params.len() {
@@ -1301,6 +1304,23 @@ mod generic_builder_claim_tests {
         assert!(validate(src).is_ok());
         assert!(validate(&src.replace("-> Store[A, B]", "-> Store[B, A]")).is_err());
         assert!(validate(&src.replace("static Store.build_empty() -> Store[A, B] ! alloc", "static Store.build_empty() -> Store[A, B]")).is_err());
+    }
+
+    #[test]
+    fn generic_builder_method_returns_parameterized_self() {
+        let src = "protocol Builder[K, V]\\n    method build_insert(self, key: K, value: V) -> Self ! alloc\\nstruct Store[A, B] impl Builder[A, B]\\n    key: A\\n    value: B\\nmethod Store.build_insert(self, key: A, value: B) -> Self ! alloc\\n    self\\n";
+        let validate = |s: &str| -> DiagResult<()> {
+            let mut p = crate::parser::parse(s).map_err(|d| vec![d])?;
+            crate::methods::desugar_method_defs(&mut p)?;
+            let env = crate::infer::type_env_of_program(&p);
+            check_program_protocols(&p, &env)
+        };
+        assert!(validate(src).is_ok());
+        let wrong_return = src.replace(
+            "method Store.build_insert(self, key: A, value: B) -> Self ! alloc",
+            "method Store.build_insert(self, key: A, value: B) -> Store[B, A] ! alloc",
+        );
+        assert!(validate(&wrong_return).is_err());
     }
 }
 
