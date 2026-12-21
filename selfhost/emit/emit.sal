@@ -1809,7 +1809,7 @@ fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: &List[String], stmts: &
                 _cp = emit_c_field_copy(&st.target, user, stmts, tc)
                 lhs = emit_c_expr(&st.target, user, stmts, tc)
                 val3 = emit_c_expr(&st.expr, user, stmts, tc)
-                line = "  " + lhs + " = " + val3 + ";\\n"
+                line = "  " + lhs + " = " + val3 + ";\n"
                 _p = stmts.push(line)
                 _wb = cell_write_back_c(&st.target, stmts, tc)
             emit_c_stmts(sts, i + 1, n, user, stmts, tc)
