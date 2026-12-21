@@ -1105,7 +1105,9 @@ fn dr_any_temp_call(h: &HC, name: &String) -> Int ! alloc
 # The first argument of a builtin that only reads a container (`xs.len()`, `d.get(k)`): a
 # temporary passed there is still the caller's to release (`reads_container_arg` in src/drops.rs).
 fn dr_reads_container_arg(name: &String, i: Int) -> Int ! alloc
-    if i == 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+    if i == 0 && name.eq("$dict_nested_put_owned") == 1
+        1
+    elsif i == 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
     elsif i != 0
         0
@@ -1957,14 +1959,19 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
     else
         reads = dr_ro_at(ro, i)
         # `enum_set(e, i, v)`: borrow the box and the index; move `v` into the slot.
-        mov = if dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0
+        mov = if callee.eq("$dict_nested_put_owned") == 1
+            if i + 1 == n
+                2
+            else
+                1
+        elsif dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0
             1
         elsif str_eq(callee, "enum_set") == 1
             if i == 2
                 2
             else
                 1
-        elsif dr_reads_key_arg(callee, i) == 1
+        elsif dr_reads_key_arg(callee, i, n) == 1
             # `dict_put(d, k, v)` reads the key: the dict stores its own copy.
             1
         elsif callee.eq("chan_send") == 1 && i == 0
@@ -2773,7 +2780,12 @@ fn dr_args_from(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
     else
         # The key of `dict_put` is only read: the dict stores its own copy. A container stores
         # the handle as a plain `Int`: it owns no text (SPEC «Frontera de asas»).
-        mov = if dr_reads_key_arg(callee, i) == 1 || (dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0)
+        mov = if callee.eq("$dict_nested_put_owned") == 1
+            if i + 1 == n
+                2
+            else
+                1
+        elsif dr_reads_key_arg(callee, i, n) == 1 || (dr_stores_handle_at(c, callee, i) == 1 && dx_str_handle_local(&args.get(i)).len() > 0)
             1
         else
             2
@@ -4797,7 +4809,7 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
         a0 = dr_hoist_expr(h, &old, out)
         # `enc(..).ciphertext.len()`: the struct with glue a fn hands over, whose field a reader
         # builtin reads, is a temporary dropped after the statement (`Hoist::expr` in src/drops.rs).
-        a = if dr_field_base_temp(h, &a0, callee, i) == 1
+        a = if dr_field_base_temp(h, &a0, callee, i, n) == 1
             dr_bind_field_base(h, &a0, out)
         else
             a0
@@ -4809,7 +4821,7 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
             # hands over, lent to another user fn's `&self` / `&T` parameter, is dropped after
             # the statement (`lends_to_user_fn`, `user_struct_temp`).
             1
-        elsif dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i) > 0
+        elsif dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i, n) > 0
             # `x.name().len()` with `x: &any[P]`: the String the method hands over is the caller's.
             if dx_is_fresh_temp_v(h.vm, &a) == 1 || owned_any_string_call(h.vm, &a, &h.ps) == 1
                 1
@@ -4829,8 +4841,8 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
         dr_hoist_args(h, args, i + 1, n, callee, out)
 
 # A field of a struct temporary (`dr_user_struct_temp`) passed where a reader builtin only reads.
-fn dr_field_base_temp(h: &HC, a: &Expr, callee: &String, i: Int) -> Int ! alloc
-    reader = dr_reads_container_arg(callee, i) + dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i)
+fn dr_field_base_temp(h: &HC, a: &Expr, callee: &String, i: Int, n: Int) -> Int ! alloc
+    reader = dr_reads_container_arg(callee, i) + dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i, n)
     match a
         XField(base, fld) =>
             if reader == 0
@@ -5945,8 +5957,10 @@ fn dr_field_owned_t(fty: &String) -> Int ! alloc
 # statement, so the scope-end release frees it. `h` is `[counter]`.
 # The key of `dict_put` / `dict_get` / `dict_has` / `dict_remove` is only read: the dict keeps its
 # own copy (mirror of `reads_key_arg` in src/drops.rs).
-fn dr_reads_key_arg(name: &String, i: Int) -> Int ! alloc
-    if i > 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+fn dr_reads_key_arg(name: &String, i: Int, n: Int) -> Int ! alloc
+    if name.eq("$dict_nested_put_owned") == 1
+        i > 0 && i + 1 < n
+    elsif i > 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
     elsif i != 1
         0
