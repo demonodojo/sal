@@ -344,7 +344,7 @@ fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[
             _j = graph_protocol_import_impls(order, &ids, 0, &mut imported_impls)
             imported_fns = List.new[TFn]()
             has_nominal = graph_has_nominal_impl(&order.progs.get(i).impls, 0)
-            if has_nominal == 1
+            if has_nominal == 1 || graph_has_nominal_impl(&imported_impls, 0) == 1
                 _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
