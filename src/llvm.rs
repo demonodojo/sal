@@ -21,7 +21,43 @@ thread_local! {
     static EMIT_INSTRUMENT: Cell<bool> = Cell::new(false);
 }
 
+// A coercion can occur in an importing module, while the implementing
+// module owns the vtable. Declare only referenced, non-local tables.
+fn collect_any_vtable_refs(insts: &[IrInst], out: &mut std::collections::BTreeSet<String>) {
+    for inst in insts {
+        match inst {
+            IrInst::AnyBox { vtable, .. } => { out.insert(vtable.clone()); }
+            IrInst::If { then_body, else_body, .. } => {
+                collect_any_vtable_refs(then_body, out);
+                collect_any_vtable_refs(else_body, out);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                collect_any_vtable_refs(cond_insts, out);
+                collect_any_vtable_refs(body, out);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { collect_any_vtable_refs(&arm.body, out); }
+                collect_any_vtable_refs(default_body, out);
+            }
+            IrInst::KernelGrid { body, .. } => collect_any_vtable_refs(body, out),
+            _ => {}
+        }
+    }
+}
+
 fn emit_any_vtables(m: &IrModule, user_fns: &HashMap<String, &IrFunction>, s: &mut String) {
+    let mut referenced = std::collections::BTreeSet::new();
+    for f in &m.functions {
+        collect_any_vtable_refs(&f.instructions, &mut referenced);
+    }
+    for vt in &m.any_vtables {
+        referenced.remove(&vt.global);
+    }
+    for global in referenced {
+        // Only the address is used by AnyBox; the defining module supplies
+        // the complete array and its drop/method slots.
+        s.push_str(&format!("@{global} = external global [0 x i64]\n"));
+    }
     if m.any_vtables.is_empty() {
         return;
     }
