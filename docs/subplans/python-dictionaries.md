@@ -849,3 +849,8 @@ Outstanding from CI #357, not yet declared fixed:
 - The two generic TreeMap reference-returning helpers and the full generic-helper dispatch chain must be verified in both Rust and selfhost, including string and nominal struct values.
 
 No test has yet been run on the corrective commits above. Do not loosen diagnostics, borrow tests, memory limits, or parity assertions. At stabilization, run the complete required matrix for both compilers on one exact HEAD and record that SHA and every job result. Do not merge this PR.
+
+
+## CI #358 full validation gate
+
+This commit opens a fresh full CI matrix after the CI #357 corrective pass. All development corrections above were committed with `[skip ci]`; no result is claimed for them yet. The workflow's exact head SHA is the only acceptance reference. Require all Rust/bootstrap, toolchain, language, standard, LLVM/IR, all four instrumented selfhost stages, stage-2 selfhost, generic receiver/helper specialization, TreeMap/Dict protocol and borrow fixtures, selfhost/bootstrap IR parity, memory/ASan, the `fuse.sal` per-module RSS check (strictly below 160,000 KB), and aggregate gate to finish successfully on that same SHA. In particular verify `generic_static_builder.sal`, generic MappingBuilder dispatch, TreeMap String and nominal-struct `at_mut`, AVL stress/reuse/order, and the expected-`E_BORROW` fixtures. Do not relax diagnostics or limits. Keep PR #36 open; do not merge.
