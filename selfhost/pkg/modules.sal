@@ -1074,17 +1074,18 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
 fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     needed = 0
     i = 0
-    while i < order.progs.len() && needed == 0
-        needed = mapping_has_literals(&order.progs.get(i).fns)
+    while i < list_len(&order.progs) && needed == 0
+        current = list_get(&order.progs, i)
+        needed = mapping_has_literals(&current.fns)
         i = i + 1
     if needed == 0
         return result_ok(0)
     u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
-    _u = union_progs(&order.progs, 0, order.progs.len(), &mut u)
+    _u = union_progs(&order.progs, 0, list_len(&order.progs), &mut u)
     errs = List.new[String]()
     i = 0
-    while i < order.progs.len() && errs.len() == 0
-        tp = order.progs.get(i)
+    while i < list_len(&order.progs) && errs.len() == 0
+        tp = list_get(&order.progs, i)
         if mapping_has_literals(&tp.fns) == 1
             view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
             attach_local_impls(&mut view, 0)
@@ -1092,7 +1093,7 @@ fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
             fns = tp.fns.clone()
             mapping_prepare_fns(&mut fns, &mut c, &mut errs)
             if errs.len() == 0
-                order.progs.set(i, TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone()))
+                _s = list_set(&mut order.progs, i, TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone()))
         i = i + 1
     if errs.len() > 0
         result_err_int(&errs.get(0))
