@@ -1059,3 +1059,8 @@ No CI result is claimed for these corrections yet. In #373 the memory job stoppe
 The #370 constructor-reconstruction note above is superseded for the current candidate: CI #373 exposed a generic constructor/monomorphization return mismatch in `build_insert`. The current implementation returns the already-owned `built` local as the function's tail expression, preserving the specialized `TreeMap[K,V]` type without reconstructing it.
 
 Code candidate reviewed before the validation-trigger commit: `b33b13077e78eb5969554c177582f2f8b8f49725` (20 commits ahead of the supplied baseline; PR remains open and mergeable). The following full CI run must validate the exact triggering HEAD, including this documentation-only update.
+
+
+## CI #374 regression isolation and next validation
+
+CI #374 failed on `f5588913d1c0c336e7ca7ee7760a02a54376e226`: 10/21 areas passed. Toolchain now reports E_BORROW on `order.progs` at modules.sal:1096. Construct the replacement before taking the mutable borrow (61792b1). Revert the four experimental reference ABI files to their pre-#374 versions (8e23185, f3ba894, cc51757, 531891b) because #374 introduced widespread mutable-reference runtime failures and ASan crashes. This supersedes the experimental cell ABI notes above; the underlying TreeMap issue remains open. Missing-return diagnostics now identify the actual specialized function, without changing the diagnostic code or acceptance rules. Validate this isolated candidate before further ABI changes. Inspect exact-HEAD language, toolchain, ASan and parity logs, then address remaining TreeMap failures and the strict fuse.sal RSS gate (<160000 KB). No tests or limits relaxed. Do not merge.
