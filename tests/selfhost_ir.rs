@@ -3530,3 +3530,24 @@ fn selfhost_mapping_nested_operations_and_ownership() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("E_BORROW"), "{}", String::from_utf8_lossy(&out.stderr));
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn selfhost_cross_module_http_response_any_dispatch() {
+    let stage1 = compile_selfhost(false);
+    // Keep the fixture in its own directory so the relative import really
+    // compiles a separate implementation module.
+    let path = root().join("tests/lang/modules/http_response_any_import.sal");
+    let bin = std::env::temp_dir().join(format!(
+        "sal-http-response-any-{}", std::process::id()
+    ));
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin)
+        .env("SAL_SELFHOST_CACHE", unique_cache_dir("http-response-any-import"))
+        .current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "cross-module any dispatch failed: {}",
+        String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert_eq!(run.status.code(), Some(42), "{}", String::from_utf8_lossy(&run.stderr));
+}
