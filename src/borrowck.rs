@@ -1214,8 +1214,8 @@ impl Cx<'_> {
                 let dict_method = match func.as_ref() {
                     Expr::Field { base, field, .. } if matches!(field.as_str(), "at" | "at_mut") => {
                         let mut receiver_ty = self.ty_of(base);
-                        while let Some(Type::Ref { inner, .. }) = receiver_ty {
-                            receiver_ty = Some(*inner);
+                        while let Some(Type::Ref { inner, .. }) = receiver_ty.as_ref() {
+                            receiver_ty = Some((**inner).clone());
                         }
                         matches!(receiver_ty, Some(Type::Named { name, .. }) if name == "Dict")
                     }
