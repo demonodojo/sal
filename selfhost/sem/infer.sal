@@ -1839,6 +1839,46 @@ fn mapping_dict_key_supported(key: &String) -> Int ! alloc
 
 # Only compiler-generated calls reach this adapter. Recheck the concrete
 # receiver and key and disallow returning a raw owned handle as a value.
+# Recheck the flattened path after contextual lowering. Each intermediate
+# value must be an owned Dict; no reference or nominal representation
+# may be passed to the runtime traversal.
+fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    if args.len() < 3
+        ic_fail(c, &"E_TYPE: nested dictionary lookup requires at least two keys")
+        return "Unknown"
+    root = infer_expr(c, &args.get(0))
+    shared = name.eq("$dict_nested_at")
+    if shared == 1 && tg_is_ref(&root) == 1
+        ic_fail(c, &"E_TYPE: nested shared lookup requires an owned root")
+        return "Unknown"
+    if shared == 0 && tg_is_ref(&root) == 0
+        ic_fail(c, &"E_TYPE: nested copied lookup requires a root loan")
+        return "Unknown"
+    current = ty_deref(&root)
+    i = 1
+    while i < args.len()
+        pair = tg_args(&current)
+        if tg_is_ref(&current) == 1 || ty_base(&current).eq("Dict") == 0 || pair.len() != 2
+            ic_fail(c, &"E_TYPE: nested traversal requires fully typed owned Dict values")
+            return "Unknown"
+        key = infer_expr(c, &args.get(i))
+        if mapping_dict_key_supported(&pair.get(0)) == 0 || ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
+            ic_fail(c, &"E_TYPE: nested dictionary key type mismatch")
+            return "Unknown"
+        current = pair.get(1).dup()
+        i = i + 1
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_EFFECT: nested dictionary lookup requires panic")
+        return "Unknown"
+    scalar = current.eq("Int") + current.eq("Float") + current.eq("Bool") + current.eq("Symbol")
+    if shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
+        "&" + current
+    elsif shared == 0 && scalar > 0
+        current
+    else
+        ic_fail(c, &"E_TYPE: unsupported nested dictionary lookup representation")
+        "Unknown"
+
 fn infer_dict_scalar_index(c: &mut IC, args: &List[Expr]) -> String ! alloc
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid internal Dict scalar index")
@@ -1967,6 +2007,8 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_delete_checked(c, args, at)
     elsif mapping_compound_op(name).len() > 0
         mapping_compound_checked(c, name, args, at)
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") > 0
+        infer_dict_nested_read(c, name, args)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
     elsif name.eq("$dict_scalar_slot") == 1
