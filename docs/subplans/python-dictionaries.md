@@ -1129,3 +1129,19 @@ Development changes since the starting HEAD:
 - Raw compiler metadata maps had no destructor for their slot buffers/header. Added `sal_map_free` and matching bootstrap/selfhost inference and emission, release the metadata map shells at the end of IR/C lowering and move desugaring, and release the two temporary maps in struct drop glue generation. Keys and raw payloads are intentionally not freed by this non-owning map destructor. Added a regression checking that releasing the map does not consume its borrowed key. This addresses an identified allocation path, not proof that all imported-program leaks are solved; raw payload ownership still needs auditing.
 
 Candidate before this documentation commit: `2de1ca13b3440b41265733828a42dabc66f60aea` (715 commits). No tests have been executed on the new candidate. Remaining work: investigate list_filter_strings failure, finish borrowed-receiver/static protocol dispatch and TreeMap stress/runtime cases, audit remaining metadata allocations and cross-arena owned stores, and run exact-HEAD validation once the known failures are addressed. No diagnostic suppression, test exclusion, instrumentation allowlist change or RSS cap relaxation; retain the complete mapping sanitizer sweep and `fuse.sal < 160000 KB` requirement. Keep PR open; no merge or new CI wave yet.
+
+## Integration checkpoint and stabilization handoff
+
+PR #36 was merged **only** into `integration/mapping-protocols` at `ba6f7f3e58034ba808517d1c4891b7766f33b582`, preserving all 719 development commits through `9f5c6db4097ccacc78b74fe335cddd61b45067ec`. The user authorized this integration-only merge; it is not acceptance of the outstanding test failures and does not authorize merging into main. The previous "no merge" instructions remain applicable to main and release.
+
+Continue on `fix/mapping-protocols-stabilization`, targeting the integration branch. Keep each follow-up scoped and use incremental [skip ci] commits during correction. No new full CI wave until the identified failures have been addressed.
+
+### Remaining work and acceptance criteria
+
+- Diagnose and repair the reported `list_filter_strings` regression; finish borrowed-receiver dispatch, protocol alias/static dispatch, generic field references and TreeMap stress failures in both compilers.
+- Verify mixed nested indexing, writes, membership, deletion, owned replacement, exclusive loans and allocator ownership; keep cross-arena owned stores gated until transfer to the actual destination allocator is correct.
+- Fix remaining compiler metadata/arena leaks, including raw payload lifetimes, without suppressing instrumentation or excluding tests.
+- Integrate the independent changes that have landed on main before the final validation; main was four commits ahead of the checkpoint's original base `06c079dbe1ce64938276ee09be274119167557fc` when checked. Resolve any overlap explicitly, especially runtime and IR files.
+- At stabilization, run all 21 CI areas and the aggregate gate against the exact candidate SHA, including both compiler paths, selfhost parity, full mapping ASan/LSan/UBSan coverage and strict `fuse.sal < 160000 KB` RSS. No weakened checks or thresholds. Do not merge to main or publish a release until this validation succeeds and the final integration has been reviewed.
+
+Historical CI #376 is still the last completed validation cited here (14 passing areas, 7 failing). No new candidate is claimed to pass.
