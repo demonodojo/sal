@@ -133,6 +133,28 @@ impl StringEnv {
         }
         let fn_sigs = crate::scalarize::sigs_for_programs(progs, &structs);
         let mut fn_cell_rets = HashSet::new();
+        // A function that returns a mutable reference to a cell-backed value from a
+        // cell-backed parameter must keep the caller's cell alive across the call.
+        // Looking only at the syntactic tail misses aliases such as:
+        //   slot = &mut self.slot
+        //   &mut slot.value
+        // and explicit return statements. The signature and borrow-source contract
+        // are sufficient to identify this ABI independently of the local alias path.
+        for prog in progs {
+            for item in &prog.items {
+                let Item::Fn(f) = item else { continue };
+                let Some(param) = crate::borrowck::ref_return_param(f) else { continue };
+                let returns_cell = matches!(&f.ret, Type::Ref { mutable: true, inner, .. }
+                    if crate::scalarize::is_cell_type(inner, &structs));
+                let takes_cell = fn_sigs.get(&f.name)
+                    .and_then(|sig| sig.cell.get(param))
+                    .copied()
+                    .unwrap_or(false);
+                if returns_cell && takes_cell {
+                    fn_cell_rets.insert(f.name.clone());
+                }
+            }
+        }
         loop {
             let before = fn_cell_rets.len();
             for prog in progs {
