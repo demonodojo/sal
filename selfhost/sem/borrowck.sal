@@ -54,6 +54,9 @@ struct BKBranches
 struct BKTypes
     table: HT
     ctors: List[String]
+    protocols: List[TProtocol]
+    proto_keys: List[String]
+    proto_modes: List[String]
 
 struct BKRefs
     rf_name: List[String]
@@ -126,7 +129,10 @@ fn bk_branches_new() -> BKBranches ! alloc
 fn bk_types_new(tp: &TProgram) -> BKTypes ! alloc
     table = own_mode_table(tp)
     ctors = own_ctor_names(tp)
-    BKTypes(table, ctors)
+    protocols = tp.protocols.clone()
+    proto_keys = List.new[String]()
+    proto_modes = List.new[String]()
+    BKTypes(table, ctors, protocols, proto_keys, proto_modes)
 
 fn bk_refs_new() -> BKRefs ! alloc
     names = List.new[String]()
@@ -1066,6 +1072,7 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
+    bk_protocol_recv(c, name, mode, bk_tick(c))
     bk_recv_loan(c, name, args, mode, bk_tick(c))
     if mode == 0
         0
@@ -1087,6 +1094,8 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
 fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, n: Int, mode: Int) -> Int ! alloc
     if mode == 0 || bk_is_ref_expr(a) == 1
         bk_child(mode)
+    elsif bk_protocol_arg_mode(c, name, i) == 2
+        2
     elsif name.eq("$dict_nested_put_owned") == 1 && i + 1 == n
         2
     elsif own_call_moves_arg(&c.types.ctors, name, i, &c.types.table.get(name)) == 1
@@ -1396,6 +1405,7 @@ fn bk_escapes_elsifs(c: &BK, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! all
             bk_escapes_elsifs(c, elsifs, i + 1, n)
 
 fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
+    _pm = bk_prepare_protocol_modes(c, &f.generic_bounds, 0)
     _p = bk_params(c, &f.params, 0, list_len(&f.params))
     _s = bk_block(c, &f.body, 1, 0)
     _r = bk_reset_clock(c)
@@ -1412,6 +1422,127 @@ fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
     if bk_failed(c) == 0 && moved.len() > 0
         bk_fail(c, &moved)
     0
+
+# The generic protocol bounds of the function currently being walked. The first
+# mode character is self (0 consumes, 1 shared, 2 exclusive); following characters
+# describe explicit parameters (1 borrows, 2 takes by value).
+fn bk_prepare_protocol_modes(c: &mut BK, bounds: &List[TGenericBound], i: Int) -> Int ! alloc
+    _k = bk_clear_str(&mut c.types.proto_keys)
+    _m = bk_clear_str(&mut c.types.proto_modes)
+    bk_prepare_protocol_bounds(c, bounds, 0)
+
+fn bk_prepare_protocol_bounds(c: &mut BK, bounds: &List[TGenericBound], i: Int) -> Int ! alloc
+    if i >= bounds.len()
+        0
+    else
+        b = bounds.get(i)
+        bk_prepare_protocol_claims(c, &b.parameter, &b.protocols, 0)
+        bk_prepare_protocol_bounds(c, bounds, i + 1)
+
+fn bk_prepare_protocol_claims(c: &mut BK, parameter: &String, claims: &List[String], i: Int) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        claim = claims.get(i)
+        pname = ty_base(&claim)
+        pi = bk_protocol_find(c, &pname, 0)
+        if pi >= 0
+            p = c.types.protocols.get(pi)
+            bk_prepare_protocol_methods(c, parameter, &p.methods, 0)
+        bk_prepare_protocol_claims(c, parameter, claims, i + 1)
+
+fn bk_protocol_find(c: &BK, name: &String, i: Int) -> Int ! alloc
+    if i >= c.types.protocols.len()
+        0 - 1
+    elsif c.types.protocols.get(i).name.eq(name) == 1
+        i
+    else
+        bk_protocol_find(c, name, i + 1)
+
+fn bk_prepare_protocol_methods(c: &mut BK, parameter: &String, methods: &List[TProtocolMethod], i: Int) -> Int ! alloc
+    if i >= methods.len()
+        0
+    else
+        pm = methods.get(i)
+        if pm.is_static == 0
+            mode = int_to_str(pm.self_ref)
+            j = 0
+            while j < pm.params.len()
+                param = pm.params.get(j)
+                mode = if own_ty_is_ref(&param.ty) == 1
+                    mode + "1"
+                else
+                    mode + "2"
+                j = j + 1
+            key = parameter + "|" + pm.name
+            bk_protocol_mode_add(c, &key, &mode)
+        bk_prepare_protocol_methods(c, parameter, methods, i + 1)
+
+fn bk_protocol_mode_add(c: &mut BK, key: &String, mode: &String) -> Int ! alloc
+    i = bk_protocol_mode_find(c, key, 0)
+    if i < 0
+        c.types.proto_keys.push(key.dup())
+        c.types.proto_modes.push(mode.dup())
+    elsif c.types.proto_modes.get(i).eq(mode) == 0
+        _s = c.types.proto_modes.set(i, "?")
+    0
+
+fn bk_protocol_mode_find(c: &BK, key: &String, i: Int) -> Int ! alloc
+    if i >= c.types.proto_keys.len()
+        0 - 1
+    elsif c.types.proto_keys.get(i).eq(key) == 1
+        i
+    else
+        bk_protocol_mode_find(c, key, i + 1)
+
+# Bare receiver.method calls keep the receiver in the call name. Resolve the
+# method mode from the current generic bounds rather than treating it as a
+# read-only call with no receiver argument.
+fn bk_protocol_mode_text(c: &BK, name: &String) -> String ! alloc
+    dot = find_char(name, 46, 0, name.len())
+    if dot <= 0
+        ""
+    else
+        recv = name.slice(0, dot)
+        method = name.slice(dot + 1, name.len())
+        rty = tenv_type(&c.env, &recv)
+        deref = ty_deref(&rty)
+        parameter = ty_base(&deref)
+        key = parameter + "|" + method
+        i = bk_protocol_mode_find(c, &key, 0)
+        if i < 0
+            ""
+        else
+            c.types.proto_modes.get(i).clone()
+
+fn bk_protocol_arg_mode(c: &BK, name: &String, i: Int) -> Int ! alloc
+    modes = bk_protocol_mode_text(c, name)
+    if modes.len() <= i + 1
+        0
+    elsif modes.slice(i + 1, i + 2).eq("2") == 1
+        2
+    else
+        0
+
+fn bk_protocol_recv(c: &mut BK, name: &String, mode: Int, at: Int) -> Int ! alloc
+    if mode == 0
+        0
+    else
+        modes = bk_protocol_mode_text(c, name)
+        if modes.len() == 0 || modes.slice(0, 1).eq("?") == 1
+            0
+        else
+            dot = find_char(name, 46, 0, name.len())
+            recv = name.slice(0, dot)
+            self_mode = modes.slice(0, 1)
+            if self_mode.eq("0") == 1
+                bk_maybe_move(c, &recv, at)
+            elsif self_mode.eq("1") == 1
+                bk_loan(c, &recv, 0, at, at + 1)
+            elsif self_mode.eq("2") == 1
+                bk_loan(c, &recv, 1, at, at + 1)
+            else
+                0
 
 fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
