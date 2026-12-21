@@ -1443,3 +1443,38 @@ remain explicitly out of scope.
 The selfhost borrow checker now records the reference source of each method in a generic protocol bound. A reference returned by an implicit receiver method (for example `m.at(key)`) is attributed to the receiver, not to the first explicit argument; methods returning a reference to an explicit parameter retain that parameter's index. Ambiguous or conflicting protocol signatures deliberately do not create a borrow origin. Added `tests/lang/mapping/generic_protocol_borrowed_return.sal` to cover the receiver-borrow case through `Mapping.at`.
 
 This is a focused regression fix and is not yet validated by the complete matrix. The branch must still pass LLVM/IR parity, selfhost, mapping sanitizers, the `fuse.sal` RSS ceiling, and the original Salkit v0.3.0 install/run check on one exact HEAD.
+
+
+## Post-CI #384 corrective batch (21 Dec)
+
+The follow-up batch addresses the remaining concrete failures from CI #384:
+
+- Generic receiver calls now prefer an already-materialized concrete method symbol
+  (for example `TreeMap__Int_Int__build_insert`) before falling back to the generic
+  method template. This closes the cross-module constrained-method dispatch gap without
+  introducing runtime protocol dispatch or changing the Salkit v0.3.0 dynamic path.
+- Rust drop analysis recognizes owned generic struct locals by resolving their type
+  arguments to the monomorphized struct name. This ensures returned and locally-created
+  generic TreeMap instances receive their release glue.
+- Compiler-provided `Option[T]` and `Result[T,E]` are recognized as enum boxes even
+  when their definitions are absent from a module-local layout table. Rust IR and selfhost
+  now emit owned enum descriptors for lists containing those values.
+- Selfhost borrow checking records reference origins for `list_get`, `list_get_mut`,
+  and the option-list accessors. Generic TreeMap arena references therefore remain tied
+  to the list storage rather than being mistaken for references to locals.
+- Nested owned Dict writes through `&mut` parameters now inspect the root binding type,
+  including when the written place is a nested field path. Shared roots remain rejected.
+- The selfhost drop pass treats non-moved enum payload binders as aliases of the active
+  match scrutinee and avoids releasing them separately. Payloads moved out by a match
+  continue to use the existing take-and-clear path.
+- Temporary generic struct layouts cloned into the rewritten program are explicitly
+  released after placement, avoiding leaks from the struct-instancing scratch list.
+- Generic Result helpers use wildcard patterns for unused success/error payloads, avoiding
+  unnecessary generic payload temporaries during stage-1 compilation.
+- The large selfhost C-builtin lowering match is split into two smaller functions to reduce
+  peak compiler memory while preserving each builtin's emitted C.
+
+These changes are committed but not yet validated. CI #384 measured
+`cbuiltin.sal` at 160832 KB against the 160000 KB ceiling; the next validation must
+check both that module and the requested `fuse.sal` RSS ceiling, as well as the complete
+LLVM/IR, selfhost, parity, sanitizer, Dict/TreeMap, and original Salkit v0.3.0 checks.
