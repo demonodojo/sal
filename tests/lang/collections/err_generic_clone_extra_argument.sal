@@ -1,0 +1,8 @@
+# error: E_TYPE
+fn clone_value[T](value: &T) -> T ! alloc
+    value.clone(1)
+
+fn main() -> Int ! alloc
+    source = d"abc"
+    copied = clone_value(&source)
+    copied.len()
