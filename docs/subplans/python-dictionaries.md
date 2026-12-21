@@ -1024,3 +1024,20 @@ Next validation must be a full matrix on the exact latest HEAD. Require the new 
 ## CI #368 full validation gate
 
 CI #368 validates the borrowed-name selfhost correction, the new generic borrowed-return semantics regression, TreeMap's value-producing `at`/`at_mut` branches and concrete non-Copy builder reconstruction, plus the two AST peak reductions. Require every area to pass on the exact triggering HEAD: semantics (including the new return regression), language conformance, generic builder dispatch, String/struct TreeMap values, all expected borrow-conflict fixtures, selfhost stage1/stage2 and instrumented stages, parity, ASan/LSan, the full per-module RSS check with `selfhost/ir/fuse.sal` strictly below 160000 KB, and the aggregate gate. No threshold or diagnostic relaxation. Keep PR #36 open; do not merge.
+
+
+## CI #370 completed findings and TreeMap storage redesign
+
+CI #370 (`50719739405`) ran on `abbabfed0cbdbbca9b32612a43d84bb2b4393b16`. Semantics, IR, kernels, builtins, target, LLVM, drops, frontend, standard, instrument and std passed. Toolchain, all selfhost instrumented stages, parity, selfhost-rest, language and memory failed. `area-rest` was cancelled when the branch advanced, so it produced no valid per-module RSS result.
+
+The selfhost failure remained `monomorphize_graph` requiring undeclared `io` after the method-based `StructMono.struct_index` conversion. The candidate now restores the original borrowed free helper `sm_struct_index(xs, name, i)` and routes both generic method-copy and constructor-renaming lookups through it, avoiding method dispatch on `StructMono` while retaining borrowed names (`ae11f13853b7c4c3cd115424ae26b47f1aeef4de`, `3fae3c6fa6aeb37e248fd6f34947aca72e9cbaee`).
+
+The TreeMap language errors still showed missing borrowed return values for `at`, `at_mut`, ordered-key methods, and `build_insert`, including non-Copy String/struct values. The previous direct list-option reference return and local-alias forms were insufficient. The current candidate changes the parallel slot representation to `Option[TreeKey[K]]` and `Option[TreeValue[V]]`; the methods now return direct borrows of the wrapper fields (`&slot.key`, `&slot.value`, `&mut slot.value`). `build_insert` performs the same find/replace/insert logic as `put` on its owned local and reconstructs the concrete `TreeMap[K,V]`, avoiding the consuming receiver call. This adds no separate heap allocation per key/value; the one-field wrappers preserve inline layout (`ab1bf31218e3de8c143c62e49d34ec6ed9e9a5d7`, `641989a55e3a2ad9741e76ed9e3487056f1a3220`).
+
+A language fixture `generic_borrowed_field_return.sal` now covers generic methods returning field borrows through a local reference using both an implicit tail and explicit `return` (`4ed4a59e25747dc77a53a01461bdf7eae8787722`). This supplements the TreeMap slot-return fixtures. The Rust borrowed-return unit test remains useful for local runs, but the language fixture is the CI-level regression.
+
+No RSS result is claimed from #370: `area-memory` failed during the selfhost effect error and `area-rest` was cancelled. The next full matrix must include the free-helper selfhost fix, TreeKey/TreeValue field-borrow redesign, builder reconstruction and the new language fixture, and must measure `selfhost/ir/fuse.sal` strictly below 160000 KB. Keep the existing borrow diagnostics and limits unchanged. Do not merge.
+
+## CI #373 full validation gate
+
+Run the complete matrix on the exact current HEAD. Require all compiler stages, the 103+ semantics tests, generic borrowed-field fixture, Dict and TreeMap language suites for Int/String/struct values, builder dispatch, all expected `E_BORROW` fixtures, selfhost stage1/stage2 and instrumented stages, parity, ASan/LSan, full per-module RSS (`fuse.sal` <160000 KB), and aggregate gate. No threshold or diagnostic relaxation. Keep PR #36 open; do not merge.
