@@ -314,6 +314,14 @@ method StructMono.rw_arms(&mut self, xs: &List[TArm], i: Int, out: &mut List[TAr
         self.rw_arms(xs, i + 1, out)
 
 # ---- helpers ----
+method StructMono.struct_index(&self, name: &String, i: Int) -> Int ! alloc
+    if i >= self.gens.len()
+        0 - 1
+    elsif self.gens.get(i).name.eq(name) == 1
+        i
+    else
+        self.struct_index(name, i + 1)
+
 fn sm_struct_index(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
     if i >= xs.len()
         0 - 1
