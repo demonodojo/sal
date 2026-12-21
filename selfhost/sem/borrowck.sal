@@ -1073,15 +1073,15 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         _n = bk_bind_ref(c, st, &place, epos, mode)
         0
     elsif cplace.len() > 0
-        # The returned loan subsumes the temporary receiver loan of this call.
-        # Keep earlier loans, and retain argument checking during evaluation.
-        n0 = c.l_place.len()
+        # Argument loans end at the call boundary. The returned reference
+        # starts there, not at the start of argument evaluation: preserve
+        # conflicts between distinct arguments, without overlapping its
+        # own temporary receiver loan. The binding key stays epos.
         epos = bk_visit(c, &st.expr, bk_child(mode))
         if mode == 0
             bk_ne_set(c, epos, epos)
         else
-            bk_void_loans(c, n0, &cplace)
-            bk_loan_key(c, &cplace, bk_call_ref_mut(c, &st.expr), epos, bk_ne_get(c, epos), epos)
+            bk_loan_key(c, &cplace, bk_call_ref_mut(c, &st.expr), bk_clock(c) + 1, bk_ne_get(c, epos), epos)
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 2, &cplace, epos)
     elsif bk_is_call(&st.expr, &"thread_spawn") == 1
