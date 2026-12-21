@@ -4106,18 +4106,18 @@ fn enum_layout_name_in_map(
     };
     if !args.is_empty() {
         let instance = crate::specialize::mangled_name(name, args);
-        if enums.contains_key(&instance) {
+        if enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
             return Some(instance);
         }
         if let Some(qual) = qual {
             let qualified = format!("{qual}_{name}");
             let instance = crate::specialize::mangled_name(&qualified, args);
-            if enums.contains_key(&instance) {
+            if enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
                 return Some(instance);
             }
         }
     }
-    enums.contains_key(name).then(|| name.to_string())
+    enums.get(name).filter(|e| e.type_params.is_empty()).map(|_| name.to_string())
 }
 
 /// Element descriptor of `list_new[T]()` (read by `sal_list_new_desc`): `i` a Copy

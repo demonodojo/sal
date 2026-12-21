@@ -302,19 +302,22 @@ impl StringEnv {
         };
         if !args.is_empty() {
             let instance = crate::specialize::mangled_name(name, args);
-            if self.enums.contains_key(&instance) {
+            if self.enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
                 return Some(instance);
             }
             if let Some(qual) = qual {
                 let qualified = format!("{qual}_{name}");
                 let instance = crate::specialize::mangled_name(&qualified, args);
-                if self.enums.contains_key(&instance) {
+                if self.enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
                     return Some(instance);
                 }
             }
         }
-        self.enums.contains_key(name).then(|| name.to_string())
+        self.enums.get(name)
+            .filter(|e| e.type_params.is_empty())
+            .map(|_| name.to_string())
     }
+
 
     pub fn expr_is_float(&self, e: &Expr) -> bool {
         matches!(self.expr_type(e), Some(Type::Named { name, args, .. }) if args.is_empty() && name == "Float")
