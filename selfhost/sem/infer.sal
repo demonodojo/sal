@@ -1713,9 +1713,10 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     if mapping_inert_read_key(key_expr) == 0
         ic_fail(c, &"E_TYPE: delete requires an inert key")
         return "Unknown"
-    # Owned-value deletion needs a separate drop/effect audit.
-    if tg_is_ref(&mapping_index_result(&write.get(1))) == 1
-        ic_fail(c, &"E_TYPE: deletion of owned mapping values requires contextual lowering")
+    # The runtime removes the entry with its original value drop glue.
+    # Do not expose a raw owned handle or bypass nominal method checks.
+    if tg_is_ref(&mapping_index_result(&write.get(1))) == 1 && (ty_base(&target).eq("Dict") == 0 || dict_shared_value_supported(&write.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: unsupported owned mapping value deletion")
         return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
         ic_fail(c, &"E_TYPE: Dict deletion requires an owned Int, String or Symbol key")
@@ -1969,7 +1970,7 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
         "Unit"
     elsif name.eq("$dict_nested_has") == 1
         "Bool"
-    elsif remove == 1 && scalar > 0
+    elsif remove == 1 && dict_shared_value_supported(&current) == 1
         "Bool"
     elsif slot == 1 && current.eq("Int") + current.eq("Float") > 0
         "&mut " + current
