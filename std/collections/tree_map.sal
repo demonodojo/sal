@@ -357,11 +357,12 @@ method TreeMap.has(&self, key: &K) -> Bool
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    if index < 0
+    value = if index < 0
         list_option_get_ref(&self.arena.values, -1)
     else
         entry = self.arena.nodes.get(index).entry
         list_option_get_ref(&self.arena.values, entry)
+    value
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
@@ -383,11 +384,12 @@ method TreeMap.remove(&mut self, key: &K) -> Bool
 
 method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    if index < 0
+    value = if index < 0
         list_option_get_mut(&mut self.arena.values, -1)
     else
         entry = self.arena.nodes.get(index).entry
         list_option_get_mut(&mut self.arena.values, entry)
+    value
 
 method TreeMap.clear(&mut self) -> Unit
     self.root = -1
@@ -400,4 +402,5 @@ static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
 
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     self.put(key, value)
-    TreeMap(self.arena, self.root, self.size)
+    built = TreeMap(self.arena, self.root, self.size)
+    built
