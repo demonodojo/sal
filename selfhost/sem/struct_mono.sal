@@ -50,6 +50,14 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
         name
 
 # An instance of another module's generic that the defining module made.
+fn sm_struct_index(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0 - 1
+    elsif xs.get(i).name.eq(name) == 1
+        i
+    else
+        sm_struct_index(xs, name, i + 1)
+
 fn sm_subst_protocols(xs: &List[String], tps: &List[String], vals: &List[String], i: Int) -> List[String] ! alloc
     out = List.new[String]()
     sm_subst_protocols_go(xs, tps, vals, i, &mut out)
@@ -97,7 +105,7 @@ method StructMono.rw(&mut self, t0: &String) -> String ! alloc
     else
         base = ty_base(&t)
         args = tg_args(&t)
-        gi = self.struct_index(&base, 0)
+        gi = sm_struct_index(&self.gens, &base, 0)
         if gi >= 0 && sm_all_concrete(&args, 0) == 1
             self.instance(gi, &args)
         else
@@ -314,14 +322,6 @@ method StructMono.rw_arms(&mut self, xs: &List[TArm], i: Int, out: &mut List[TAr
         self.rw_arms(xs, i + 1, out)
 
 # ---- helpers ----
-method StructMono.struct_index(&self, name: &String, i: Int) -> Int ! alloc
-    if i >= self.gens.len()
-        0 - 1
-    elsif self.gens.get(i).name.eq(name) == 1
-        i
-    else
-        self.struct_index(name, i + 1)
-
 fn sm_all_concrete(xs: &List[String], i: Int) -> Int ! alloc
     if i >= xs.len()
         1
