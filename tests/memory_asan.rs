@@ -76,6 +76,8 @@ fn programs() -> Vec<PathBuf> {
             }
         }
     }
+    // Cross-module dynamic coercions must preserve the borrowed payload.
+    v.push(root().join("tests/lang/modules/http_response_any_import.sal"));
     v.sort();
     v
 }
