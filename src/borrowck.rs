@@ -1196,11 +1196,11 @@ impl Cx<'_> {
                             "nested owned assignment requires a local owned map or an exclusive mutable reference", *span));
                     }
                     let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
-                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                        if self.lookup_depth(name).is_some()
                             && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
                     if !valid_value {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "nested owned assignment currently requires a local owned replacement", *span));
+                            "nested owned assignment requires an owned local or parameter replacement", *span));
                     }
                 }
                 // A temporary `&` passed as an argument lives until the call returns.

@@ -1363,3 +1363,9 @@ shared roots), and permits call-scoped temporary slot references. The selfhost c
 the temporary-slot lifetime rule; its existing `bk_dict_mut_ref_root` path already validates
 exclusive roots. The replacement value must still be a local owned value, and loan tracking
 continues to govern escapes and conflicting accesses.
+
+
+The owned replacement operand may itself be an owned function parameter (for example
+`replacement: String` in an `@arena` function); it is not required to be declared in the
+function body. Shared/reference parameters remain rejected, and the operand is still moved into
+the nested map.
