@@ -72,6 +72,38 @@ fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr
                 out.push(tc_expr(e))
                 1
 
+# The first recorded lookup supplies the actual root type, not the
+# implicit shared reference of a later lookup.
+fn mapping_read_root_type(e: &Expr, fname: &String, records: &HT) -> String ! alloc
+    match e
+        XCall(name, args, _, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                if mapping_stable_key(&args.get(0)) == 1
+                    records.get(&mapping_record_key(fname, xp, 0))
+                else
+                    mapping_read_root_type(&args.get(0), fname, records)
+            else
+                ""
+        _ => ""
+
+fn mapping_nested_loan(e: &Expr, fname: &String, records: &HT, actual: &mut List[Expr], mutating: Int, errs: &mut List[String]) -> Int ! alloc
+    root_ty = mapping_read_root_type(e, fname, records)
+    if root_ty.len() == 0 || mapping_read_path(e, fname, records, actual, errs) == 0
+        errs.push("E_TYPE: unresolved nested mapping root")
+        return 0
+    if tg_is_ref(&root_ty) == 1
+        if mutating == 1 && ty_is_mut_ref(&root_ty) == 0
+            errs.push("E_BORROW: nested mutation requires an exclusive root")
+            return 0
+    else
+        root = tc_expr(&actual.get(0))
+        op = if mutating == 1
+            "refmut"
+        else
+            "ref"
+        actual.set(0, XUnary(op, root))
+    1
+
 fn mapping_direct_local(e: &Expr) -> Int
     match e
         XIdent(name) => 1
@@ -348,8 +380,10 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         actual.push(tc_expr(&args.get(1)))
         if tg_is_ref(&result_ty) == 1
             return XCall("$dict_nested_at", actual, "", mapping_fresh_offset(counter))
-        root = tc_expr(&actual.get(0))
-        actual.set(0, XUnary("ref", root))
+        root_ty = mapping_read_root_type(&args.get(0), fname, records)
+        if tg_is_ref(&root_ty) == 0
+            root = tc_expr(&actual.get(0))
+            actual.set(0, XUnary("ref", root))
         return XCall("$dict_nested_index", actual, "", mapping_fresh_offset(counter))
     if tg_is_ref(&result_ty) == 1
         if base.eq("Dict") == 0
@@ -423,6 +457,12 @@ fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, r
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
     actual = List.new[Expr]()
+    if mapping_direct_local(&args.get(0)) == 0
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        actual.push(tc_expr(value))
+        return XCall("$dict_nested_put", actual, "", mapping_fresh_offset(counter))
     receiver = tc_expr(&args.get(0))
     if tg_is_ref(&receiver_ty) == 1
         if ty_is_mut_ref(&receiver_ty) == 0
@@ -449,11 +489,20 @@ fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
         errs.push("E_TYPE: mapping membership has no resolved operation")
         return XNone
-    if mapping_direct_local(&args.get(1)) == 0 || mapping_inert_read_key(&args.get(0)) == 0
-        errs.push("E_TYPE: membership requires a local receiver and inert key")
+    if mapping_inert_read_key(&args.get(0)) == 0
+        errs.push("E_TYPE: membership requires an inert key")
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
+    if mapping_direct_local(&args.get(1)) == 0
+        actual = List.new[Expr]()
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(1), fname, records, &mut actual, 0, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(0)))
+        call = XCall("$dict_nested_has", actual, "", mapping_fresh_offset(counter))
+        if name.eq("$mapping_not_in") == 1
+            return XUnary("not", call)
+        return call
     receiver = tc_expr(&args.get(1))
     loan = if tg_is_ref(&receiver_ty) == 1
         receiver
@@ -510,14 +559,20 @@ fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
         errs.push("E_TYPE: mapping delete has no resolved operation")
         return XNone
-    if tg_is_ref(&receiver_ty) == 1 && ty_is_mut_ref(&receiver_ty) == 0
-        errs.push("E_BORROW: cannot mutate a shared mapping")
-        return XNone
-    if mapping_direct_local(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
-        errs.push("E_TYPE: delete requires a local receiver and inert key")
+    if mapping_inert_read_key(&args.get(1)) == 0
+        errs.push("E_TYPE: delete requires an inert key")
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
+    if mapping_direct_local(&args.get(0)) == 0
+        actual = List.new[Expr]()
+        if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        return XCall("$dict_nested_remove", actual, "", mapping_fresh_offset(counter))
+    if tg_is_ref(&receiver_ty) == 1 && ty_is_mut_ref(&receiver_ty) == 0
+        errs.push("E_BORROW: cannot mutate a shared mapping")
+        return XNone
     receiver = tc_expr(&args.get(0))
     actual = List.new[Expr]()
     if tg_is_ref(&receiver_ty) == 1
