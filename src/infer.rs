@@ -2380,6 +2380,9 @@ fn infer_method_call(
     // receiver is bound once to a synthetic name, so a chain of calls is
     // inferred in linear time.
     if field == "clone" {
+        if !args.is_empty() {
+            return err("`clone` takes no arguments".into(), span);
+        }
         // A generic T.clone() must stay a method call until the caller is
         // specialized. Resolving it here as struct_clone miscompiles
         // T = String (and other builtin types). The second method-resolution
