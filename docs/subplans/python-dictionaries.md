@@ -1250,3 +1250,10 @@ The old `selfhost_mapping_index_reaches_semantic_gate` test was a temporary nega
 Correction candidate: replace the temporary gate test with a runtime regression that reads a `Dict[Int, String]` through a borrowed function parameter and through a struct field, after inserting the value. The test requires the selfhost executable to return 42; it does not skip either path or relax the semantic gate.
 
 No test result is claimed for this candidate.
+## Selfhost mapping-path owner borrow (21 Dec)
+
+The first concrete blocker in run #50763165118 (`area-selfhost-inst-2`, `selfhost_instrumented_clean_on_imports_list_map_strings`) was `EType: expected &String, found String` at `selfhost/sem/mapping_literals.sal:116`. `mapping_path_record_owner` takes its owner/type-argument text by reference, but the `XCall` pattern binding `targs` was passed by value.
+
+Correction: pass `&targs` at that call. This changes neither mapping identity nor path replay; it is a type-correctness fix only. The previous run was on `b1879bc`, and its other queued jobs did not provide results.
+
+No test result is claimed for this commit. Trigger the full matrix on a single exact HEAD after the remaining known ownership and mapping failures have been resolved.
