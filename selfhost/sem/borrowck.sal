@@ -187,17 +187,29 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("dict_at_mut")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
-    i = 0
-    while i < fns.len()
+    bk_ref_fns_go(c, fns, 0)
+
+# Imported methods can return a reference into their receiver. Their signatures
+# must be in the origin table even though only this module's bodies are checked.
+fn bk_ref_fns_graph(c: &mut BK, progs: &List[TProgram], i: Int) -> Int ! alloc
+    if i >= progs.len()
+        0
+    else
+        bk_ref_fns_go(c, &progs.get(i).fns, 0)
+        bk_ref_fns_graph(c, progs, i + 1)
+
+fn bk_ref_fns_go(c: &mut BK, fns: &List[TFn], i: Int) -> Int ! alloc
+    if i >= fns.len()
+        0
+    else
         f = fns.get(i)
         if own_ty_is_ref(&f.ret) == 1
             k = bk_ref_source(&f.params, &bk_life_of(&f.ret))
-            if k >= 0
+            if k >= 0 && bk_rf_find(c, &f.name) < 0
                 c.refs.rf_name.push(f.name.clone())
                 c.refs.rf_arg.push(k)
                 c.refs.rf_mut.push(ty_is_mut_ref(&f.ret))
-        i = i + 1
-    0
+        bk_ref_fns_go(c, fns, i + 1)
 
 # The lifetime `'a` of a reference type `&'a T`, or "".
 fn bk_life_of(ty: &String) -> String ! alloc
@@ -1304,12 +1316,25 @@ fn bk_returned(c: &mut BK, e: &Expr) -> Int ! alloc
 
 fn bk_escapes(c: &BK, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => bk_escapes_spawn(c, e)
+        XCall(name, args, targs, xp) => bk_escapes_call(c, e)
         XUnary(op, inner) => bk_escapes_ref(c, &op, &inner)
         XIdent(name) => bk_escapes_ident(c, &name)
         XField(base, field) => bk_escapes_field(c, e, &base)
         XIf(cond, then_b, else_b, has_else, elsifs) => bk_escapes_if(c, &then_b, &else_b, has_else, &elsifs)
         _ => 0
+
+# A returned call result is safe only when its reference origin is a parameter
+# of the current function. Imported method signatures are included by
+# bk_ref_fns_graph, so this works for cross-module TreeMap/Dict accessors too.
+fn bk_escapes_call(c: &BK, e: &Expr) -> Int ! alloc
+    place = bk_call_ref_place(c, e)
+    if place.len() > 0
+        if bk_root_param(c, &place) == 1
+            0
+        else
+            1
+    else
+        bk_escapes_spawn(c, e)
 
 fn bk_escapes_ref(c: &BK, op: &String, inner: &Expr) -> Int ! alloc
     if str_eq(op, &"ref") + str_eq(op, &"refmut") == 0
@@ -1550,16 +1575,17 @@ fn bk_moved_loans(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
             bk_moved_loans(c, i, j + 1, n)
 
 # The borrow checker pass (SPEC «Memoria»): the moves first, then the loans.
-fn check_borrows(tp: &TProgram) -> Result[Int, String] ! alloc
+fn check_borrows(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     mv = check_moves(tp)
     if result_is_err(&mv) == 1
         mv
     else
-        check_loans(tp)
+        check_loans(tp, progs)
 
-fn check_loans(tp: &TProgram) -> Result[Int, String] ! alloc
+fn check_loans(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     c = bk_new(tp)
     bk_ref_fns(&mut c, &tp.fns)
+    bk_ref_fns_graph(&mut c, progs, 0)
     bk_fns(&mut c, &tp.fns, 0, list_len(&tp.fns))
 
 # The moves of each fn of `tp` (SPEC «Memoria»), for the struct tail of the lowering
