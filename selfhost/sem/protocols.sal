@@ -253,9 +253,6 @@ fn fx_equal_go(a: &List[Int], b: &List[Int], i: Int, n: Int) -> Int ! alloc
 fn check_type_protocols(tp: &TProgram, st: &TStruct, errs: &mut List[String]) -> Int ! alloc
     if (&st.protocols).len() == 0
         0
-    elsif (&st.tparams).len() > 0
-        _e = errs.push("E_PARSE: generic type cannot declare protocol impl")
-        0
     else
         check_claims(tp, &st.name, &st.protocols, 0, (&st.protocols).len(), errs)
 
