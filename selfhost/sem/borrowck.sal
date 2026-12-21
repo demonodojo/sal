@@ -935,7 +935,11 @@ fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
                 bk_dict_owned_place(c, &inner)
             else
                 0
-        XIdent(name) => bk_dict_mut_ref_root(c, e)
+        XIdent(name) =>
+            if bk_dict_mut_ref_root(c, e) == 1
+                1
+            else
+                bk_dict_owned_place(c, e)
         _ => bk_dict_owned_place(c, e)
 
 fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int) -> Int ! alloc

@@ -1274,3 +1274,4 @@ This extends the loop-backedge fix to ordinary sequential statements without wea
 The cross-arena export path now accepts a named `&mut Dict` root in the bootstrap compiler. Selfhost borrow checking mirrors that rule: it accepts a named mutable-reference binding, while shared-reference roots and by-value borrowed roots remain rejected. This is required for the new `@arena` String/List/Bytes export fixtures to exercise the same ownership contract in both compiler paths.
 
 No test result is claimed for this candidate.
+The selfhost root check also retains owned-local roots for nested reads and slots; the new mutable-reference acceptance is additive and does not replace the existing owned-local path.
