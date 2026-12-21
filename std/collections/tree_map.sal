@@ -405,7 +405,7 @@ method TreeMap.remove(&mut self, key: &K) -> Bool
     if index < 0
         false
     else
-        self.root = tree_remove(&mut self.arena, self.root, key)
+        self.root = tree_remove[K, V](&mut self.arena, self.root, key)
         self.size = self.size - 1
         true
 
