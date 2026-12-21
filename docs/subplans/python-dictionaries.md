@@ -1346,3 +1346,8 @@ returned-reference state into small typed records; this preserves every state ve
 keeping the top-level constructor compact. Also clear the new move-key and per-function scope
 vectors at function boundaries. This addresses the stage-1 selfhost build blocker before
 re-running selfhost parity and the full matrix.
+
+
+The compacted constructor also avoids single-letter throwaway locals in `bk_new`; those names
+overlapped the compiler's generated argument temporaries in this large state initialization.
+All four clock/state slots are now initialized directly through `List.push`.

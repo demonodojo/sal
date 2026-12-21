@@ -76,10 +76,10 @@ struct BK
 
 fn bk_new(tp: &TProgram) -> BK ! alloc
     cells = list_new[Int]()
-    _c = list_push(&mut cells, 0)
-    _g = list_push(&mut cells, 0)
     # The id of the statement or block tail the walk is in, and 1 while publishing the moves
     # (`bk_publish`).
+    cells.push(0)
+    cells.push(0)
     cells.push(0)
     cells.push(0)
     BK(
