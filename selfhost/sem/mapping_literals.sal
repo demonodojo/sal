@@ -641,12 +641,17 @@ fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &
     if operands.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0 || op.len() == 0 || val_ty.eq("Int") + val_ty.eq("Float") == 0
         errs.push("E_TYPE: mapping compound assignment has no resolved slot")
         return 0
-    if tg_is_ref(&receiver_ty) == 1 || mapping_direct_local(&operands.get(0)) == 0 || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
-        errs.push("E_TYPE: compound assignment requires an owned local receiver and inert operands")
+    nested = mapping_direct_local(&operands.get(0)) == 0
+    if (!nested && tg_is_ref(&receiver_ty) == 1) || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
+        errs.push("E_TYPE: compound assignment requires an owned local or nested exclusive root and inert operands")
         return 0
-    base = ty_base(&receiver_ty)
+    base = ty_base(&ty_deref(&receiver_ty))
     actual = List.new[Expr]()
-    actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
+    if nested
+        if base.eq("Dict") == 0 || mapping_nested_loan(&operands.get(0), fname, records, &mut actual, 1, errs) == 0
+            return 0
+    else
+        actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
     key = tc_expr(&operands.get(1))
     if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
@@ -654,7 +659,9 @@ fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &
         actual.push(XUnary("ref", key))
     at = mapping_fresh_offset(counter)
     slot = "$map_slot_" + at.to_str()
-    call = if base.eq("Dict") == 1
+    call = if nested
+        XCall("$dict_nested_slot", actual, "", at)
+    elsif base.eq("Dict") == 1
         XCall("$dict_scalar_slot", actual, "", at)
     else
         XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
