@@ -1199,3 +1199,10 @@ CI #376 reported selfhost rejecting `protocol_alias_any.sal` with `a.Value is no
 Correction candidate: `qx_stmt` now applies the same module type qualification to local statement annotations before rewriting the expression. This preserves the explicit alias target and does not fall back to ambiguous protocol basenames. The existing `protocol_alias_any.sal` fixture covers the local `any[alias.Protocol]` annotation.
 
 No test or CI result is claimed for this candidate. Keep the validation wave held; do not weaken protocol identity checks.
+## Generic static methods without protocol claims (21 Dec)
+
+CI #376 reported `generic_static_requires_types.sal` being accepted by selfhost even though `Store.empty()` omitted required type arguments. The standalone parser only called `methods_bind_struct_params` when a protocol or impl declaration was present; a plain generic struct with a static method therefore left the method's inherited type parameters empty, bypassing the explicit-type-argument gate.
+
+Correction candidate: the no-protocol parser branch now binds struct parameters to static and instance methods before method resolution. The existing negative `generic_static_requires_types.sal` fixture covers the missing-argument diagnostic; the positive generic static builder fixture covers explicit arguments.
+
+No test or CI result is claimed for this candidate. Keep exact diagnostics and generic arity enforcement unchanged.
