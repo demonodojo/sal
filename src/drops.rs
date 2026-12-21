@@ -3724,16 +3724,6 @@ pub fn set_drop_structs(names: HashSet<String>, holders: HashSet<String>) {
     DROP_HOLDERS.with(|g| *g.borrow_mut() = holders);
 }
 
-/// Whether `ty` holds a struct with `Drop`: itself, or as a type argument (`Option[F]`).
-fn type_holds_drop(ty: &Type) -> bool {
-    match ty {
-        Type::Named { name, args, .. } => {
-            DROP_HOLDERS.with(|g| g.borrow().contains(name)) || args.iter().any(type_holds_drop)
-        }
-        _ => false,
-    }
-}
-
 /// Whether `ty` is a struct with `Drop` (subplan 20).
 pub fn is_drop_struct(ty: &Type) -> bool {
     matches!(ty, Type::Named { name, args, .. } if args.is_empty() && DROP_STRUCTS.with(|g| g.borrow().contains(name)))
