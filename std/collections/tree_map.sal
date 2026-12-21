@@ -412,4 +412,4 @@ static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     built = self
     built.put(key, value)
-    TreeMap(built.root, built.arena)
+    TreeMap(built.arena, built.root, built.size)
