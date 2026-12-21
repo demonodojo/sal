@@ -1757,6 +1757,12 @@ impl Parser {
     fn parse_add(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_mul()?;
         loop {
+            // A dedented expression has consumed the preceding newline.
+            // A leading - is unary negation on the next statement.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
@@ -1779,6 +1785,12 @@ impl Parser {
     fn parse_mul(&mut self) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_unary()?;
         loop {
+            // A dedented expression has consumed the preceding newline.
+            // A leading * is a dereference on the next statement.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline) {
+                break;
+            }
             self.skip_group_newlines();
             let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
