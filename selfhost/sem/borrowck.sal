@@ -11,56 +11,67 @@ import move_flow
 
 # Positions are a counter shared by the scan (last use of each loan) and the
 # walk (the loans and the moves). `cells[0]` is that counter.
-struct BK
-    env: TEnv
-    err: List[String]
+struct BKLoans
     l_place: List[String]
     l_mut: List[Int]
     l_start: List[Int]
     l_end: List[Int]
+    l_key: List[Int]
+    ue_at: List[Int]
+    ue_pos: List[Int]
+
+struct BKMoves
     m_place: List[String]
     m_at: List[Int]
+    m_kind: List[Int]
+    m_id: List[Int]
+    m_key: List[Int]
+
+struct BKEvents
     ne_at: List[Int]
     ne_end: List[Int]
+
+struct BKOwners
     o_name: List[String]
     o_kind: List[Int]
     o_place: List[String]
     o_at: List[Int]
+
+struct BKScopes
     scope_o: List[Int]
     scope_t: List[Int]
     w_start: List[Int]
     w_end: List[Int]
-    cells: List[Int]
-    # The local whose uses keep each loan alive (its binding position), or -1 for a loan
-    # that ends where its range does (`Loan.uses` in src/borrowck.rs).
-    l_key: List[Int]
-    # Every use the scan noted: the binding position and the use.
-    ue_at: List[Int]
-    ue_pos: List[Int]
-    # The branches of each `if` / `match` (positions after `g_s`, up to `g_e`), by group.
-    g_id: List[Int]
-    g_s: List[Int]
-    g_e: List[Int]
-    # The parameter modes and constructors of the program: which call arguments move.
-    table: HT
-    ctors: List[String]
-    # `r = &b` writing an outer `r` with a `b` of the inner scope: the binding position of that
-    # `r` (whose later uses keep the loan), `b`, and the scope depth that ends `b`.
     sc_key: List[Int]
     sc_place: List[String]
     sc_depth: List[Int]
-    # The fns that return a reference, the argument it borrows from (by elision or by its
-    # lifetime) and whether it is `&mut`.
+
+struct BKBranches
+    g_id: List[Int]
+    g_s: List[Int]
+    g_e: List[Int]
+
+struct BKTypes
+    table: HT
+    ctors: List[String]
+
+struct BKRefs
     rf_name: List[String]
     rf_arg: List[Int]
     rf_mut: List[Int]
-    # Each entry of `m_place`: 0 a move, 1 a write (a rebinding, a field assignment), and the id of
-    # the innermost statement or block tail it is in (`cells[2]`, `tree_ids.sal`).
-    m_kind: List[Int]
-    m_id: List[Int]
-    # The binding identity targeted by each move/write, or -1 when there is no local binding.
-    m_key: List[Int]
-    # The places that may be moved along the check walk (E_MOVED).
+
+struct BK
+    env: TEnv
+    err: List[String]
+    loans: BKLoans
+    moves: BKMoves
+    events: BKEvents
+    owners: BKOwners
+    scopes: BKScopes
+    branches: BKBranches
+    cells: List[Int]
+    types: BKTypes
+    refs: BKRefs
     fl: MoveFlow
 
 fn bk_new(tp: &TProgram) -> BK ! alloc
@@ -71,7 +82,20 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     # (`bk_publish`).
     cells.push(0)
     cells.push(0)
-    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), MoveFlow.new(&tp.enums, &tp.structs))
+    BK(
+        tenv_new(tp),
+        List.new[String](),
+        BKLoans(List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]()),
+        BKMoves(List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]()),
+        BKEvents(List.new[Int](), List.new[Int]()),
+        BKOwners(List.new[String](), List.new[Int](), List.new[String](), List.new[Int]()),
+        BKScopes(List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int]()),
+        BKBranches(List.new[Int](), List.new[Int](), List.new[Int]()),
+        cells,
+        BKTypes(own_mode_table(tp), own_ctor_names(tp)),
+        BKRefs(List.new[String](), List.new[Int](), List.new[Int]()),
+        MoveFlow.new(&tp.enums, &tp.structs)
+    )
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
@@ -90,30 +114,30 @@ fn bk_reset_clock(c: &mut BK) -> Int ! alloc
 fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     # Internal scalar slot adapter lends from its first argument. The
     # same last-use calculation used for ordinary at_mut calls applies.
-    c.rf_name.push("$dict_scalar_slot")
-    c.rf_arg.push(0)
-    c.rf_mut.push(1)
-    c.rf_name.push("dict_at")
-    c.rf_arg.push(0)
-    c.rf_mut.push(0)
-    c.rf_name.push("$dict_nested_at")
-    c.rf_arg.push(0)
-    c.rf_mut.push(0)
-    c.rf_name.push("$dict_nested_slot")
-    c.rf_arg.push(0)
-    c.rf_mut.push(1)
-    c.rf_name.push("dict_at_mut")
-    c.rf_arg.push(0)
-    c.rf_mut.push(1)
+    c.refs.rf_name.push("$dict_scalar_slot")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("dict_at")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("$dict_nested_at")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("$dict_nested_slot")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("dict_at_mut")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
     i = 0
     while i < fns.len()
         f = fns.get(i)
         if own_ty_is_ref(&f.ret) == 1
             k = bk_ref_source(&f.params, &bk_life_of(&f.ret))
             if k >= 0
-                c.rf_name.push(f.name.clone())
-                c.rf_arg.push(k)
-                c.rf_mut.push(ty_is_mut_ref(&f.ret))
+                c.refs.rf_name.push(f.name.clone())
+                c.refs.rf_arg.push(k)
+                c.refs.rf_mut.push(ty_is_mut_ref(&f.ret))
         i = i + 1
     0
 
@@ -155,8 +179,8 @@ fn bk_ref_source(ps: &List[TParam], life: &String) -> Int ! alloc
 fn bk_rf_find(c: &BK, name: &String) -> Int ! alloc
     i = 0
     found = 0 - 1
-    while i < c.rf_name.len() && found < 0
-        if c.rf_name.get(i).eq(name) == 1
+    while i < c.refs.rf_name.len() && found < 0
+        if c.refs.rf_name.get(i).eq(name) == 1
             found = i
         i = i + 1
     found
@@ -169,10 +193,10 @@ fn bk_call_ref_place(c: &BK, e: &Expr) -> String ! alloc
 
 fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! alloc
     k = bk_rf_find(c, name)
-    if k < 0 || c.rf_arg.get(k) >= args.len()
+    if k < 0 || c.refs.rf_arg.get(k) >= args.len()
         ""
     else
-        a = args.get(c.rf_arg.get(k))
+        a = args.get(c.refs.rf_arg.get(k))
         place = bk_ref_place(&a)
         if place.len() > 0
             place
@@ -200,7 +224,7 @@ fn bk_call_ref_mut_go(c: &BK, name: &String) -> Int ! alloc
     if k < 0
         0
     else
-        c.rf_mut.get(k)
+        c.refs.rf_mut.get(k)
 
 fn bk_failed(c: &BK) -> Int ! alloc
     if list_len(&c.err) == 0
@@ -216,32 +240,32 @@ fn bk_fail(c: &mut BK, msg: &String) -> Int ! alloc
         0
 
 fn bk_push(c: &mut BK) -> Int ! alloc
-    _a = list_push(&mut c.scope_o, list_len(&c.o_name))
-    _b = list_push(&mut c.scope_t, tenv_len(&c.env))
+    _a = list_push(&mut c.scopes.scope_o, list_len(&c.owners.o_name))
+    _b = list_push(&mut c.scopes.scope_t, tenv_len(&c.env))
     0
 
 fn bk_trunc(c: &mut BK, n: Int) -> Int ! alloc
-    if list_len(&c.o_name) <= n
+    if list_len(&c.owners.o_name) <= n
         0
     else
-        _a = list_pop(&mut c.o_name)
-        _b = list_pop(&mut c.o_kind)
-        _c = list_pop(&mut c.o_place)
-        _d = list_pop(&mut c.o_at)
+        _a = list_pop(&mut c.owners.o_name)
+        _b = list_pop(&mut c.owners.o_kind)
+        _c = list_pop(&mut c.owners.o_place)
+        _d = list_pop(&mut c.owners.o_at)
         bk_trunc(c, n)
 
 fn bk_pop(c: &mut BK) -> Int ! alloc
-    bk_scope_ends(c, c.scope_o.len(), bk_clock(c))
-    _a = bk_trunc(c, list_pop(&mut c.scope_o))
-    tenv_truncate(&mut c.env, list_pop(&mut c.scope_t))
+    bk_scope_ends(c, c.scopes.scope_o.len(), bk_clock(c))
+    _a = bk_trunc(c, list_pop(&mut c.scopes.scope_o))
+    tenv_truncate(&mut c.env, list_pop(&mut c.scopes.scope_t))
 
 # The scope at `depth` ends at `end`: a reference into one of its locals that an outer local
 # holds must not be used after it (`referent_end` in src/borrowck.rs).
 fn bk_scope_ends(c: &mut BK, depth: Int, end: Int) -> Int ! alloc
-    while c.sc_depth.len() > 0 && c.sc_depth.get(c.sc_depth.len() - 1) >= depth
-        key = c.sc_key.pop()
-        place = c.sc_place.pop()
-        c.sc_depth.pop()
+    while c.scopes.sc_depth.len() > 0 && c.scopes.sc_depth.get(c.scopes.sc_depth.len() - 1) >= depth
+        key = c.scopes.sc_key.pop()
+        place = c.scopes.sc_place.pop()
+        c.scopes.sc_depth.pop()
         if bk_used_after(c, key, end) == 1
             bk_fail(c, &("E_BORROW: `" + place + "` does not live long enough: a reference to it is used after its scope"))
     0
@@ -249,40 +273,40 @@ fn bk_scope_ends(c: &mut BK, depth: Int, end: Int) -> Int ! alloc
 fn bk_used_after(c: &BK, key: Int, end: Int) -> Int ! alloc
     i = 0
     found = 0
-    while i < c.ue_at.len() && found == 0
-        if c.ue_at.get(i) == key && c.ue_pos.get(i) > end
+    while i < c.loans.ue_at.len() && found == 0
+        if c.loans.ue_at.get(i) == key && c.loans.ue_pos.get(i) > end
             found = 1
         i = i + 1
     found
 
 # `name = &place` writes a local of an outer scope with a loan of a local of this one.
 fn bk_note_scoped_ref(c: &mut BK, st: &TStmt, place: &String) -> Int ! alloc
-    here = c.scope_o.get(c.scope_o.len() - 1)
+    here = c.scopes.scope_o.get(c.scopes.scope_o.len() - 1)
     oi = bk_idx(c, &st.name)
     ri = bk_idx(c, &bk_root(place))
     key = bk_at(c, &st.name)
     if st.is_let == 0 && oi >= 0 && oi < here && ri >= here && key >= 0
-        c.sc_key.push(key)
-        c.sc_place.push(place.clone())
-        c.sc_depth.push(c.scope_o.len())
+        c.scopes.sc_key.push(key)
+        c.scopes.sc_place.push(place.clone())
+        c.scopes.sc_depth.push(c.scopes.scope_o.len())
     0
 
 fn bk_find(c: &BK, name: &String, i: Int) -> Int ! alloc
     if i < 0
         0 - 1
-    elsif str_eq(&list_get(&c.o_name, i), name) == 1
+    elsif str_eq(&list_get(&c.owners.o_name, i), name) == 1
         i
     else
         bk_find(c, name, i - 1)
 
 fn bk_idx(c: &BK, name: &String) -> Int ! alloc
-    bk_find(c, name, list_len(&c.o_name) - 1)
+    bk_find(c, name, list_len(&c.owners.o_name) - 1)
 
 fn bk_bind(c: &mut BK, name: &String, ty: &String, kind: Int, place: &String, at: Int) -> Int ! alloc
-    _a = list_push(&mut c.o_name, strdup(name))
-    _b = list_push(&mut c.o_kind, kind)
-    _c = list_push(&mut c.o_place, strdup(place))
-    _d = list_push(&mut c.o_at, at)
+    _a = list_push(&mut c.owners.o_name, strdup(name))
+    _b = list_push(&mut c.owners.o_kind, kind)
+    _c = list_push(&mut c.owners.o_place, strdup(place))
+    _d = list_push(&mut c.owners.o_at, at)
     tenv_bind(&mut c.env, name, ty)
 
 fn bk_kind(c: &BK, name: &String) -> Int ! alloc
@@ -290,14 +314,14 @@ fn bk_kind(c: &BK, name: &String) -> Int ! alloc
     if i < 0
         0 - 1
     else
-        list_get(&c.o_kind, i)
+        list_get(&c.owners.o_kind, i)
 
 fn bk_at(c: &BK, name: &String) -> Int ! alloc
     i = bk_idx(c, name)
     if i < 0
         0 - 1
-    elsif c.o_kind.get(i) == 2 || c.o_kind.get(i) == 4
-        list_get(&c.o_at, i)
+    elsif c.owners.o_kind.get(i) == 2 || c.owners.o_kind.get(i) == 4
+        list_get(&c.owners.o_at, i)
     else
         0 - 1
 
@@ -306,12 +330,12 @@ fn bk_origin_place(c: &BK, name: &String) -> String ! alloc
     if i < 0
         ""
     else
-        list_get(&c.o_place, i).clone()
+        list_get(&c.owners.o_place, i).clone()
 
 fn bk_ne_find(c: &BK, at: Int, i: Int) -> Int ! alloc
-    if i >= list_len(&c.ne_at)
+    if i >= list_len(&c.events.ne_at)
         0 - 1
-    elsif list_get(&c.ne_at, i) == at
+    elsif list_get(&c.events.ne_at, i) == at
         i
     else
         bk_ne_find(c, at, i + 1)
@@ -319,11 +343,11 @@ fn bk_ne_find(c: &BK, at: Int, i: Int) -> Int ! alloc
 fn bk_ne_set(c: &mut BK, at: Int, end: Int) -> Int ! alloc
     i = bk_ne_find(c, at, 0)
     if i < 0
-        _a = list_push(&mut c.ne_at, at)
-        _b = list_push(&mut c.ne_end, end)
+        _a = list_push(&mut c.events.ne_at, at)
+        _b = list_push(&mut c.events.ne_end, end)
         0
-    elsif list_get(&c.ne_end, i) < end
-        _s = list_set(&mut c.ne_end, i, end)
+    elsif list_get(&c.events.ne_end, i) < end
+        _s = list_set(&mut c.events.ne_end, i, end)
         0
     else
         0
@@ -333,15 +357,15 @@ fn bk_ne_get(c: &BK, at: Int) -> Int ! alloc
     if i < 0
         at
     else
-        list_get(&c.ne_end, i)
+        list_get(&c.events.ne_end, i)
 
 fn bk_note(c: &mut BK, name: &String, end: Int) -> Int ! alloc
     at = bk_at(c, name)
     if at < 0
         0
     else
-        c.ue_at.push(at)
-        c.ue_pos.push(end)
+        c.loans.ue_at.push(at)
+        c.loans.ue_pos.push(end)
         bk_ne_set(c, at, end)
 
 fn bk_copy(c: &BK, ty: &String) -> Int ! alloc
@@ -490,10 +514,10 @@ fn bk_root_param_before(c: &BK, place: &String, before: Int) -> Int ! alloc
     i = bk_find(c, &root, before)
     if i < 0
         0
-    elsif c.o_kind.get(i) == 1
+    elsif c.owners.o_kind.get(i) == 1
         1
-    elsif c.o_kind.get(i) == 2
-        origin = c.o_place.get(i)
+    elsif c.owners.o_kind.get(i) == 2
+        origin = c.owners.o_place.get(i)
         if origin.len() == 0
             0
         else
@@ -502,7 +526,7 @@ fn bk_root_param_before(c: &BK, place: &String, before: Int) -> Int ! alloc
         0
 
 fn bk_root_param(c: &BK, place: &String) -> Int ! alloc
-    bk_root_param_before(c, place, c.o_name.len() - 1)
+    bk_root_param_before(c, place, c.owners.o_name.len() - 1)
 
 fn bk_overlaps(a: &String, b: &String) -> Int ! alloc
     if str_eq(a, b) == 1
@@ -542,11 +566,11 @@ fn bk_loan_key(c: &mut BK, place: &String, mutable: Int, start: Int, end: Int, k
     if str_len(place) == 0
         0
     else
-        _a = list_push(&mut c.l_place, strdup(place))
-        _b = list_push(&mut c.l_mut, mutable)
-        _c = list_push(&mut c.l_start, start)
-        _d = list_push(&mut c.l_end, end)
-        c.l_key.push(key)
+        _a = list_push(&mut c.loans.l_place, strdup(place))
+        _b = list_push(&mut c.loans.l_mut, mutable)
+        _c = list_push(&mut c.loans.l_start, start)
+        _d = list_push(&mut c.loans.l_end, end)
+        c.loans.l_key.push(key)
         0
 
 fn bk_move(c: &mut BK, place: &String, at: Int) -> Int ! alloc
@@ -561,11 +585,11 @@ fn bk_move_kind(c: &mut BK, place: &String, at: Int, kind: Int) -> Int ! alloc
     if str_len(place) == 0
         0
     else
-        c.m_place.push(place.dup())
-        c.m_at.push(at)
-        c.m_kind.push(kind)
-        c.m_id.push(c.cells.get(2))
-        c.m_key.push(bk_at(c, place))
+        c.moves.m_place.push(place.dup())
+        c.moves.m_at.push(at)
+        c.moves.m_kind.push(kind)
+        c.moves.m_id.push(c.cells.get(2))
+        c.moves.m_key.push(bk_at(c, place))
         0
 
 # Runs `bk_stmt` / `bk_tail` under the id of their statement or block (`cells[2]`).
@@ -803,9 +827,9 @@ fn bk_group(c: &mut BK) -> Int ! alloc
 # The scan records the branch that began after `s` and ends now.
 fn bk_branch(c: &mut BK, mode: Int, gid: Int, s: Int) -> Int ! alloc
     if mode == 0
-        c.g_id.push(gid)
-        c.g_s.push(s)
-        c.g_e.push(bk_clock(c))
+        c.branches.g_id.push(gid)
+        c.branches.g_s.push(s)
+        c.branches.g_e.push(bk_clock(c))
     0
 
 fn bk_elsifs(c: &mut BK, elsifs: &List[TElsif], i: Int, n: Int, mode: Int, gid: Int, acc: &mut List[String]) -> Int ! alloc
@@ -825,11 +849,11 @@ fn bk_elsifs(c: &mut BK, elsifs: &List[TElsif], i: Int, n: Int, mode: Int, gid: 
 
 fn bk_visit_while(c: &mut BK, cond: &Expr, body: &TBlock, mode: Int, pos: Int) -> Int ! alloc
     if mode == 0
-        _w = list_push(&mut c.w_start, pos)
+        _w = list_push(&mut c.scopes.w_start, pos)
         _a = bk_visit(c, cond, 0)
         _b = bk_block(c, body, 0, 0)
         h466_0 = bk_clock(c)
-        _e = list_push(&mut c.w_end, h466_0)
+        _e = list_push(&mut c.scopes.w_end, h466_0)
         0
     else
         c.fl.loop_enter()
@@ -901,13 +925,13 @@ fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc
 # Match the bootstrap's deliberately restricted dictionary reference ABI.
 fn bk_dict_owned_place(c: &BK, e: &Expr) -> Int ! alloc
     place = bk_place(e)
-    if place.len() == 0 || c.scope_o.len() == 0
+    if place.len() == 0 || c.scopes.scope_o.len() == 0
         return 0
     root = bk_root(&place)
     i = bk_idx(c, &root)
-    if i < c.scope_o.get(0) || i < 0
+    if i < c.scopes.scope_o.get(0) || i < 0
         return 0
-    if c.o_kind.get(i) != 0 || bk_behind_ref(c, e) != 0 || bk_behind_shared(c, e) != 0
+    if c.owners.o_kind.get(i) != 0 || bk_behind_ref(c, e) != 0 || bk_behind_shared(c, e) != 0
         0
     else
         1
@@ -916,11 +940,11 @@ fn bk_dict_owned_place(c: &BK, e: &Expr) -> Int ! alloc
 # and by-value borrowed parameters remain rejected.
 fn bk_dict_mut_ref_root(c: &BK, e: &Expr) -> Int ! alloc
     place = bk_place(e)
-    if place.len() == 0 || c.scope_o.len() == 0
+    if place.len() == 0 || c.scopes.scope_o.len() == 0
         return 0
     root = bk_root(&place)
     i = bk_idx(c, &root)
-    if i < c.scope_o.get(0) || i < 0
+    if i < c.scopes.scope_o.get(0) || i < 0
         return 0
     ty = bk_local_ty(c, e)
     if bk_mut_ref(&ty) == 1 && bk_behind_shared(c, e) == 0
@@ -970,7 +994,7 @@ fn bk_visit_ref_initializer(c: &mut BK, e: &Expr, mode: Int) -> Int ! alloc
 fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_init: Int) -> Int ! alloc
     if mode != 0
         _check = bk_check_dict_slot(c, name, args, slot_init)
-    n0 = c.l_place.len()
+    n0 = c.loans.l_place.len()
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
@@ -978,7 +1002,7 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     if mode == 0
         0
     else
-        bk_extend_loans(c, n0, list_len(&c.l_place), bk_clock(c))
+        bk_extend_loans(c, n0, list_len(&c.loans.l_place), bk_clock(c))
 
 fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mode: Int) -> Int ! alloc
     if i >= n
@@ -997,7 +1021,7 @@ fn bk_arg_mode(c: &BK, name: &String, a: &Expr, i: Int, n: Int, mode: Int) -> In
         bk_child(mode)
     elsif name.eq("$dict_nested_put_owned") == 1 && i + 1 == n
         2
-    elsif own_call_moves_arg(&c.ctors, name, i, &c.table.get(name)) == 1
+    elsif own_call_moves_arg(&c.types.ctors, name, i, &c.types.table.get(name)) == 1
         2
     else
         bk_child(mode)
@@ -1069,8 +1093,8 @@ fn bk_call_arg_loan(c: &mut BK, a: &Expr, mode: Int, apos: Int) -> Int ! alloc
 fn bk_extend_loans(c: &mut BK, i: Int, n: Int, end: Int) -> Int ! alloc
     if i >= n
         0
-    elsif list_get(&c.l_end, i) < 0
-        _s = list_set(&mut c.l_end, i, end)
+    elsif list_get(&c.loans.l_end, i) < 0
+        _s = list_set(&mut c.loans.l_end, i, end)
         bk_extend_loans(c, i + 1, n, end)
     else
         bk_extend_loans(c, i + 1, n, end)
@@ -1084,7 +1108,7 @@ fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     bk_leave_id(c, saved)
     c.fl.block_exit()
     if mode == 0
-        bk_keep_threads(c, b, c.scope_o.get(c.scope_o.len() - 1))
+        bk_keep_threads(c, b, c.scopes.scope_o.get(c.scopes.scope_o.len() - 1))
     bk_pop(c)
 
 fn bk_tail(c: &mut BK, e: &Expr, fn_tail: Int, mode: Int) -> Int ! alloc
@@ -1179,7 +1203,7 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         # `m.enter()` and `xs.get_mut(i)` lend in exclusive while their `&mut T` lives, and
         # `xs.get(i)` of a non-`Copy` element shared while its `&T` does (SPEC «Hilos»,
         # «Memoria»). That loan covers the call's own `&mut xs`, which is dropped.
-        n0 = c.l_place.len()
+        n0 = c.loans.l_place.len()
         epos = bk_visit(c, &st.expr, bk_child(mode))
         mplace = bk_enter_place(&st.expr)
         if mode == 0
@@ -1322,28 +1346,32 @@ fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! 
             bk_fns(c, fns, i + 1, n)
 
 fn bk_clear_fn(c: &mut BK) -> Int ! alloc
-    _a = bk_clear_str(&mut c.l_place)
-    _b = bk_clear_int(&mut c.l_mut)
-    _c = bk_clear_int(&mut c.l_start)
-    _d = bk_clear_int(&mut c.l_end)
-    _e = bk_clear_str(&mut c.m_place)
-    _f = bk_clear_int(&mut c.m_at)
-    bk_clear_int(&mut c.m_kind)
-    bk_clear_int(&mut c.m_id)
-    _g = bk_clear_int(&mut c.ne_at)
-    _h = bk_clear_int(&mut c.ne_end)
-    _i = bk_clear_str(&mut c.o_name)
-    _j = bk_clear_int(&mut c.o_kind)
-    _k = bk_clear_str(&mut c.o_place)
-    _l = bk_clear_int(&mut c.o_at)
-    _m = bk_clear_int(&mut c.w_start)
-    _n = bk_clear_int(&mut c.w_end)
-    bk_clear_int(&mut c.l_key)
-    bk_clear_int(&mut c.ue_at)
-    bk_clear_int(&mut c.ue_pos)
-    bk_clear_int(&mut c.g_id)
-    bk_clear_int(&mut c.g_s)
-    bk_clear_int(&mut c.g_e)
+    _a = bk_clear_str(&mut c.loans.l_place)
+    _b = bk_clear_int(&mut c.loans.l_mut)
+    _c = bk_clear_int(&mut c.loans.l_start)
+    _d = bk_clear_int(&mut c.loans.l_end)
+    _e = bk_clear_str(&mut c.moves.m_place)
+    _f = bk_clear_int(&mut c.moves.m_at)
+    bk_clear_int(&mut c.moves.m_kind)
+    bk_clear_int(&mut c.moves.m_id)
+    bk_clear_int(&mut c.moves.m_key)
+    bk_clear_int(&mut c.scopes.sc_key)
+    _scope_places = bk_clear_str(&mut c.scopes.sc_place)
+    bk_clear_int(&mut c.scopes.sc_depth)
+    _g = bk_clear_int(&mut c.events.ne_at)
+    _h = bk_clear_int(&mut c.events.ne_end)
+    _i = bk_clear_str(&mut c.owners.o_name)
+    _j = bk_clear_int(&mut c.owners.o_kind)
+    _k = bk_clear_str(&mut c.owners.o_place)
+    _l = bk_clear_int(&mut c.owners.o_at)
+    _m = bk_clear_int(&mut c.scopes.w_start)
+    _n = bk_clear_int(&mut c.scopes.w_end)
+    bk_clear_int(&mut c.loans.l_key)
+    bk_clear_int(&mut c.loans.ue_at)
+    bk_clear_int(&mut c.loans.ue_pos)
+    bk_clear_int(&mut c.branches.g_id)
+    bk_clear_int(&mut c.branches.g_s)
+    bk_clear_int(&mut c.branches.g_e)
     c.cells.set(1, 0)
     _t = tenv_truncate(&mut c.env, 0)
     bk_reset_clock(c)
@@ -1363,25 +1391,25 @@ fn bk_clear_int(xs: &mut List[Int]) -> Int ! alloc
         bk_clear_int(xs)
 
 fn bk_finish(c: &mut BK) -> Int ! alloc
-    _w = bk_widen(c, 0, list_len(&c.l_place))
-    _a = bk_conf(c, 0, list_len(&c.l_place))
-    bk_moved(c, 0, list_len(&c.m_place))
+    _w = bk_widen(c, 0, list_len(&c.loans.l_place))
+    _a = bk_conf(c, 0, list_len(&c.loans.l_place))
+    bk_moved(c, 0, list_len(&c.moves.m_place))
 
 fn bk_widen(c: &mut BK, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
-        _a = bk_widen_one(c, i, 0, list_len(&c.w_start))
+        _a = bk_widen_one(c, i, 0, list_len(&c.scopes.w_start))
         bk_widen(c, i + 1, n)
 
 fn bk_widen_one(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
     if j >= n
         0
     else
-        start = list_get(&c.l_start, i)
-        end = list_get(&c.l_end, i)
-        ws = list_get(&c.w_start, j)
-        we = list_get(&c.w_end, j)
+        start = list_get(&c.loans.l_start, i)
+        end = list_get(&c.loans.l_end, i)
+        ws = list_get(&c.scopes.w_start, j)
+        we = list_get(&c.scopes.w_end, j)
         # The loan lives through the last event of the body (clock `we`), which the next
         # iteration follows: its ranges are half open (`bk_ranges`), so it ends at `we + 1`, as the
         # bootstrap's loan ends at the end of the body's block.
@@ -1390,7 +1418,7 @@ fn bk_widen_one(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
         if start < ws
             if end > ws
                 if end <= we
-                    _s = list_set(&mut c.l_end, i, we + 1)
+                    _s = list_set(&mut c.loans.l_end, i, we + 1)
                     bk_widen_one(c, i, j + 1, n)
                 else
                     bk_widen_one(c, i, j + 1, n)
@@ -1418,13 +1446,13 @@ fn bk_conf_j(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
         bk_conf_j(c, i, j + 1, n)
 
 fn bk_conf_pair(c: &mut BK, i: Int, j: Int) -> Int ! alloc
-    pi = list_get(&c.l_place, i)
-    pj = list_get(&c.l_place, j)
+    pi = list_get(&c.loans.l_place, i)
+    pj = list_get(&c.loans.l_place, j)
     if bk_overlaps(&pi, &pj) == 0
         0
-    elsif bk_ranges(list_get(&c.l_start, i), list_get(&c.l_end, i), list_get(&c.l_start, j), list_get(&c.l_end, j)) == 0
+    elsif bk_ranges(list_get(&c.loans.l_start, i), list_get(&c.loans.l_end, i), list_get(&c.loans.l_start, j), list_get(&c.loans.l_end, j)) == 0
         0
-    elsif list_get(&c.l_mut, i) + list_get(&c.l_mut, j) == 0
+    elsif list_get(&c.loans.l_mut, i) + list_get(&c.loans.l_mut, j) == 0
         0
     elsif bk_pair_live(c, i, j) == 0
         0
@@ -1443,7 +1471,7 @@ fn bk_moved(c: &mut BK, i: Int, n: Int) -> Int ! alloc
     elsif bk_failed(c) == 1
         0
     else
-        _a = bk_moved_loans(c, i, 0, list_len(&c.l_place))
+        _a = bk_moved_loans(c, i, 0, list_len(&c.loans.l_place))
         bk_moved(c, i + 1, n)
 
 fn bk_moved_loans(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
@@ -1452,13 +1480,13 @@ fn bk_moved_loans(c: &mut BK, i: Int, j: Int, n: Int) -> Int ! alloc
     elsif bk_failed(c) == 1
         0
     else
-        place = list_get(&c.m_place, i)
-        lp = list_get(&c.l_place, j)
-        at = list_get(&c.m_at, i)
+        place = list_get(&c.moves.m_place, i)
+        lp = list_get(&c.loans.l_place, j)
+        at = list_get(&c.moves.m_at, i)
         if bk_overlaps(&place, &lp) == 0
             bk_moved_loans(c, i, j + 1, n)
-        elsif at >= list_get(&c.l_start, j)
-            if at < list_get(&c.l_end, j) && bk_live_after(c, j, at) == 1
+        elsif at >= list_get(&c.loans.l_start, j)
+            if at < list_get(&c.loans.l_end, j) && bk_live_after(c, j, at) == 1
                 bk_fail(c, &("E_BORROW: `" + place + "` is already borrowed"))
             else
                 bk_moved_loans(c, i, j + 1, n)
@@ -1499,13 +1527,13 @@ fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
             c.env.structs.push(sd.clone())
         i = i + 1
     bk_ref_fns(&mut c, &tp.fns)
-    own_ctor_structs(&mut c.ctors, structs, 0, structs.len())
-    own_ctor_enums(&mut c.ctors, enums, 0, enums.len())
+    own_ctor_structs(&mut c.types.ctors, structs, 0, structs.len())
+    own_ctor_enums(&mut c.types.ctors, enums, 0, enums.len())
     i = 0
     while i < seen.len()
         g = seen.get(i)
-        if c.table.get(&g.name).len() == 0
-            c.table.put(&g.name, &bk_value_modes(&g.params))
+        if c.types.table.get(&g.name).len() == 0
+            c.types.table.put(&g.name, &bk_value_modes(&g.params))
         i = i + 1
     i = 0
     while i < tp.fns.len()
@@ -1555,10 +1583,10 @@ fn bk_value_modes(ps: &List[TParam]) -> String ! alloc
 fn bk_published(c: &BK) -> Int ! alloc
     v = vec_new()
     i = 0
-    while i < c.m_place.len()
-        if c.m_kind.get(i) == 0
-            vec_push(v, str_own(&c.m_place.get(i)))
-            vec_push(v, c.m_id.get(i))
+    while i < c.moves.m_place.len()
+        if c.moves.m_kind.get(i) == 0
+            vec_push(v, str_own(&c.moves.m_place.get(i)))
+            vec_push(v, c.moves.m_id.get(i))
         i = i + 1
     # The locals that leave their scope moved on some paths only (`published_cond_moved` in
     # src/borrowck.rs), as `?<name>` with id -1, which names no statement.
@@ -1617,10 +1645,10 @@ fn bk_enter_place(e: &Expr) -> String ! alloc
 # The loans from `n0` on `place` cover no position: they move before the first one.
 fn bk_void_loans(c: &mut BK, n0: Int, place: &String) -> Int ! alloc
     i = n0
-    while i < c.l_place.len()
-        if c.l_place.get(i).eq(place) == 1
-            c.l_start.set(i, 0 - 2)
-            c.l_end.set(i, 0 - 2)
+    while i < c.loans.l_place.len()
+        if c.loans.l_place.get(i).eq(place) == 1
+            c.loans.l_start.set(i, 0 - 2)
+            c.loans.l_end.set(i, 0 - 2)
         i = i + 1
     0
 
@@ -1670,7 +1698,7 @@ fn bk_spawn_local(c: &BK, args: &List[Expr], i: Int) -> String ! alloc
 
 # `t = Thread.spawn(f, &x…)`: the loans of the arguments live as long as `t` (kind 4).
 fn bk_bind_thread(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
-    n0 = c.l_place.len()
+    n0 = c.loans.l_place.len()
     epos = bk_visit(c, &st.expr, bk_move_mode(mode))
     lent = bk_spawn_lent(c, &st.expr)
     ty = bk_bound_ty(c, st)
@@ -1678,24 +1706,24 @@ fn bk_bind_thread(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         bk_ne_set(c, epos, epos)
         bk_bind(c, &st.name, &ty, 4, &lent, epos)
     else
-        bk_extend_to(c, n0, c.l_place.len(), bk_ne_get(c, epos))
+        bk_extend_to(c, n0, c.loans.l_place.len(), bk_ne_get(c, epos))
         bk_bind(c, &st.name, &ty, 4, &lent, epos)
 
 fn bk_extend_to(c: &mut BK, i: Int, n: Int, end: Int) -> Int ! alloc
     while i < n
-        if c.l_end.get(i) < end
-            c.l_end.set(i, end)
+        if c.loans.l_end.get(i) < end
+            c.loans.l_end.set(i, end)
         i = i + 1
     0
 
 # A Thread of this block that the block does not join at its top level is joined by its glue at
 # the end of the block: its loans last until then.
 fn bk_keep_threads(c: &mut BK, b: &TBlock, i: Int) -> Int ! alloc
-    if i >= c.o_name.len()
+    if i >= c.owners.o_name.len()
         0
     else
-        name = c.o_name.get(i)
-        if c.o_kind.get(i) == 4 && bk_joined(b, &name) == 0
+        name = c.owners.o_name.get(i)
+        if c.owners.o_kind.get(i) == 4 && bk_joined(b, &name) == 0
             bk_note(c, &name, bk_clock(c))
         bk_keep_threads(c, b, i + 1)
 
@@ -1750,24 +1778,24 @@ fn bk_escapes_spawn(c: &BK, e: &Expr) -> Int ! alloc
 
 # Loans `i` and `j` overlap in range: the earlier one is still live where the later one starts.
 fn bk_pair_live(c: &BK, i: Int, j: Int) -> Int ! alloc
-    if c.l_start.get(i) <= c.l_start.get(j)
-        bk_live_after(c, i, c.l_start.get(j))
+    if c.loans.l_start.get(i) <= c.loans.l_start.get(j)
+        bk_live_after(c, i, c.loans.l_start.get(j))
     else
-        bk_live_after(c, j, c.l_start.get(i))
+        bk_live_after(c, j, c.loans.l_start.get(i))
 
 # A keyed loan is live after `at` when a use of its binding after `at` is reachable and
 # no intervening rebind has replaced that reference.
 fn bk_live_after(c: &BK, k: Int, at: Int) -> Int ! alloc
-    key = c.l_key.get(k)
+    key = c.loans.l_key.get(k)
     if key < 0
         1
     else
-        start = c.l_start.get(k)
+        start = c.loans.l_start.get(k)
         i = 0
         live = 0
-        while i < c.ue_at.len() && live == 0
-            if c.ue_at.get(i) == key
-                u = c.ue_pos.get(i)
+        while i < c.loans.ue_at.len() && live == 0
+            if c.loans.ue_at.get(i) == key
+                u = c.loans.ue_pos.get(i)
                 if u > at && bk_reachable(c, at, u, start) == 1 && bk_rebound_between(c, key, at, u) == 0
                     live = 1
                 elsif bk_loop_end_after(c, key, u, start, at) == 1
@@ -1779,14 +1807,14 @@ fn bk_live_after(c: &BK, k: Int, at: Int) -> Int ! alloc
 # branch or nested loop is not guaranteed to execute before the next use.
 fn bk_write_unconditional(c: &BK, write_at: Int, lo: Int, hi: Int) -> Int ! alloc
     g = 0
-    while g < c.g_id.len()
+    while g < c.branches.g_id.len()
         if bk_within(c, g, write_at) == 1
             return 0
         g = g + 1
     j = 0
-    while j < c.w_start.len()
-        ns = c.w_start.get(j)
-        ne = c.w_end.get(j)
+    while j < c.scopes.w_start.len()
+        ns = c.scopes.w_start.get(j)
+        ne = c.scopes.w_end.get(j)
         if ns > lo && ns < write_at && write_at <= ne && ne <= hi
             return 0
         j = j + 1
@@ -1795,9 +1823,9 @@ fn bk_write_unconditional(c: &BK, write_at: Int, lo: Int, hi: Int) -> Int ! allo
 fn bk_rebound_between(c: &BK, key: Int, at: Int, u: Int) -> Int ! alloc
     i = 0
     found = 0
-    while i < c.m_place.len() && found == 0
-        write_at = c.m_at.get(i)
-        if c.m_kind.get(i) == 1 && c.m_key.get(i) == key && write_at > at && write_at <= u && bk_write_unconditional(c, write_at, at, u) == 1
+    while i < c.moves.m_place.len() && found == 0
+        write_at = c.moves.m_at.get(i)
+        if c.moves.m_kind.get(i) == 1 && c.moves.m_key.get(i) == key && write_at > at && write_at <= u && bk_write_unconditional(c, write_at, at, u) == 1
             found = 1
         i = i + 1
     found
@@ -1807,9 +1835,9 @@ fn bk_rebound_between(c: &BK, key: Int, at: Int, u: Int) -> Int ! alloc
 fn bk_loop_rebound_before_use(c: &BK, key: Int, u: Int, ws: Int, we: Int) -> Int ! alloc
     i = 0
     found = 0
-    while i < c.m_place.len() && found == 0
-        write_at = c.m_at.get(i)
-        if c.m_kind.get(i) == 1 && c.m_key.get(i) == key && write_at >= ws && write_at <= u && write_at <= we && bk_write_unconditional(c, write_at, ws, we) == 1
+    while i < c.moves.m_place.len() && found == 0
+        write_at = c.moves.m_at.get(i)
+        if c.moves.m_kind.get(i) == 1 && c.moves.m_key.get(i) == key && write_at >= ws && write_at <= u && write_at <= we && bk_write_unconditional(c, write_at, ws, we) == 1
             found = 1
         i = i + 1
     found
@@ -1818,9 +1846,9 @@ fn bk_loop_rebound_before_use(c: &BK, key: Int, u: Int, ws: Int, we: Int) -> Int
 fn bk_loop_end_after(c: &BK, key: Int, u: Int, start: Int, at: Int) -> Int ! alloc
     j = 0
     found = 0
-    while j < c.w_start.len() && found == 0
-        ws = c.w_start.get(j)
-        we = c.w_end.get(j)
+    while j < c.scopes.w_start.len() && found == 0
+        ws = c.scopes.w_start.get(j)
+        we = c.scopes.w_end.get(j)
         # `we` is the clock of the last event of the body: a mutation there (`at == we`) still
         # comes before the next iteration's use. A definite rebind before `u` ends the old loan.
         if start < ws && u >= ws && u <= we && we >= at && bk_reachable(c, at, we, start) == 1 && bk_loop_rebound_before_use(c, key, u, ws, we) == 0
@@ -1833,18 +1861,18 @@ fn bk_loop_end_after(c: &BK, key: Int, u: Int, start: Int, at: Int) -> Int ! all
 fn bk_reachable(c: &BK, at: Int, u: Int, start: Int) -> Int ! alloc
     a = 0
     ok = 1
-    while a < c.g_id.len() && ok == 1
+    while a < c.branches.g_id.len() && ok == 1
         if bk_within(c, a, at) == 1
             b = 0
-            while b < c.g_id.len() && ok == 1
-                if b != a && c.g_id.get(b) == c.g_id.get(a) && bk_within(c, b, u) == 1 && bk_looped(c, a, start) == 0
+            while b < c.branches.g_id.len() && ok == 1
+                if b != a && c.branches.g_id.get(b) == c.branches.g_id.get(a) && bk_within(c, b, u) == 1 && bk_looped(c, a, start) == 0
                     ok = 0
                 b = b + 1
         a = a + 1
     ok
 
 fn bk_within(c: &BK, g: Int, x: Int) -> Int ! alloc
-    if x > c.g_s.get(g) && x <= c.g_e.get(g)
+    if x > c.branches.g_s.get(g) && x <= c.branches.g_e.get(g)
         1
     else
         0
@@ -1852,9 +1880,9 @@ fn bk_within(c: &BK, g: Int, x: Int) -> Int ! alloc
 fn bk_looped(c: &BK, g: Int, start: Int) -> Int ! alloc
     j = 0
     found = 0
-    while j < c.w_start.len() && found == 0
-        ws = c.w_start.get(j)
-        if ws > start && ws <= c.g_s.get(g) && c.g_e.get(g) <= c.w_end.get(j)
+    while j < c.scopes.w_start.len() && found == 0
+        ws = c.scopes.w_start.get(j)
+        if ws > start && ws <= c.branches.g_s.get(g) && c.branches.g_e.get(g) <= c.scopes.w_end.get(j)
             found = 1
         j = j + 1
     found

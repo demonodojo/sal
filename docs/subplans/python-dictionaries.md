@@ -1335,3 +1335,14 @@ The IR's `list_get(...).field` path also now resolves a generic element type thr
 concrete-layout lookup, rather than requiring the element type to have no arguments. This is
 needed for TreeMap arena nodes stored in generic lists and is covered by the existing TreeMap
 runtime and sanitizer fixtures.
+
+
+## Selfhost borrow-checker state construction
+
+The selfhost borrow checker had grown to a positional state constructor with 37 fields. Adding the
+missing move-key vector exposed a compiler temporary-name/type collision in that large
+constructor. Grouped related loan, move, event, owner, scope, branch, protocol-table and
+returned-reference state into small typed records; this preserves every state vector while
+keeping the top-level constructor compact. Also clear the new move-key and per-function scope
+vectors at function boundaries. This addresses the stage-1 selfhost build blocker before
+re-running selfhost parity and the full matrix.
