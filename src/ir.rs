@@ -4365,6 +4365,7 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "map_get"
             | "map_put"
             | "map_free"
+            | "map_free_owned"
             | "ir_text"
             | "lex_src"
             | "str_slice"

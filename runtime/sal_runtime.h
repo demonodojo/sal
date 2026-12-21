@@ -331,3 +331,5 @@ int64_t sal_chan_close(int64_t h);
 void sal_chan_free(int64_t h);
 
 #endif
+
+void sal_map_free_owned(void *map, int64_t mode);

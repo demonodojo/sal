@@ -195,6 +195,12 @@ fn emit_c_builtin5(fname: &String, args: &List[String], stmts: &mut List[String]
             _d = stmts.push("  extern void sal_map_free(void *);\n")
             _p = stmts.push("  sal_map_free((void*)(uintptr_t)" + a0 + ");\n")
             "0"
+        "map_free_owned" =>
+            a0 = arg_at(args, 0)
+            a1 = arg_at(args, 1)
+            _d = stmts.push("  extern void sal_map_free_owned(void *, int64_t);\n")
+            _p = stmts.push("  sal_map_free_owned((void*)(uintptr_t)" + a0 + ", (int64_t)" + a1 + ");\n")
+            "0"
         "vec_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_vec_free((void*)(uintptr_t)" + a0 + ");\n"

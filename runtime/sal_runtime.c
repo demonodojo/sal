@@ -1597,6 +1597,44 @@ void sal_map_free(void *mp) {
     sal_xfree(m);
 }
 
+/* Drop-env maps have explicit payload layouts. mode 0 owns String keys only;
+ * mode 1 owns String keys and Int-vector values; mode 2 owns String keys and
+ * the String-valued variant descriptors identified by their key prefixes. */
+static int sal_map_key_prefix(const char *key, const char *prefix) {
+    return key && strncmp(key, prefix, strlen(prefix)) == 0;
+}
+
+void sal_map_free_owned(void *mp, int64_t mode) {
+    SalMap *m = (SalMap *)mp;
+    if (!m) {
+        return;
+    }
+    for (size_t i = 0; i < m->nslots; i++) {
+        const char *key = m->slots[i].key;
+        if (!key) {
+            continue;
+        }
+        int64_t value = m->slots[i].val;
+        if (mode == 1) {
+            sal_vec_free((void *)(uintptr_t)value);
+        } else if (mode == 2 &&
+            (sal_map_key_prefix(key, "rets:") ||
+             sal_map_key_prefix(key, "rty:") ||
+             sal_map_key_prefix(key, "vfd:") ||
+             sal_map_key_prefix(key, "vst:") ||
+             sal_map_key_prefix(key, "dropkind:") ||
+             sal_map_key_prefix(key, "desc:") ||
+             sal_map_key_prefix(key, "sdesc:") ||
+             sal_map_key_prefix(key, "fst:") ||
+             sal_map_key_prefix(key, "fd:") ||
+             sal_map_key_prefix(key, "fs:"))) {
+            sal_free((void *)(uintptr_t)value);
+        }
+        sal_free((void *)key);
+    }
+    sal_map_free(mp);
+}
+
 int64_t sal_map_get(void *mp, const char *key) {
     SalMap *m = (SalMap *)mp;
     if (!m || !m->nslots || !key) {

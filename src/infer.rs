@@ -2705,7 +2705,7 @@ fn infer_call(
         "map" => infer_map_like(args, env, ctx, types, entries, span),
         "print" | "print_str" | "eprint_str" | "argc" | "str_eq" | "str_contains" | "str_index_of"
         | "str_index_from" | "str_len"
-        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "map_free" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
+        | "str_char" | "str_skip" | "str_hash" | "map_get" | "map_put" | "map_free" | "map_free_owned" | "not" | "free" | "copy_file" | "copy_self" | "gated_print_str"
         | "gated_copy_self" | "write_file" | "path_readable" | "regex_valid" | "mkdir_p" | "vec_push" | "vec_get" | "vec_set"
         | "vec_len" | "vec_free" | "list_free" | "list_free_shell" | "list_push_share" | "dict_free" | "enum_free" | "enum_free_shell" | "enum_set" | "enum_owns" | "enum_box_id"
         | "list_box_id" | "bytes_free" | "thread_free" | "sem_free" | "mutex_free" | "chan_free" | "clang" | "clang_obj" | "link_objs" | "exec_compile"

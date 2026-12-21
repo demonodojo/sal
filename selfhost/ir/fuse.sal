@@ -5141,10 +5141,14 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
 ## Release the metadata map shells after the last lowering use. Slot 6, if
 # present, owns the publication keys and move vectors; it is not a map.
 fn drop_env_free(denv: Int) -> Int
-    i = 0
-    while i < vec_len(denv) && i < 6
-        map_free(vec_get(denv, i))
-        i = i + 1
+    # Slots 0..4 own typed metadata payloads; slot 5 is the BK publication
+    # map whose keys and move vectors are released by its companion owners vector.
+    map_free_owned(vec_get(denv, 0), 2)
+    map_free_owned(vec_get(denv, 1), 1)
+    map_free_owned(vec_get(denv, 2), 1)
+    map_free_owned(vec_get(denv, 3), 1)
+    map_free_owned(vec_get(denv, 4), 0)
+    map_free(vec_get(denv, 5))
     if vec_len(denv) > 6
         bk_publish_free(vec_get(denv, 6))
     vec_free(denv)
