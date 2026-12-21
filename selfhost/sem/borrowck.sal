@@ -919,6 +919,7 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "list_reverse" => 1
         "dict_put" => 1
         "dict_remove" => 1
+        "dict_clear" => 1
         "bytes_set_u8" => 1
         "bytes_set_u32" => 1
         "bytes_fill" => 1
