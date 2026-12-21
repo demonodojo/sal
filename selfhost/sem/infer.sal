@@ -1481,6 +1481,31 @@ fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
     else
         1
 
+# A move into an interior dictionary is only enabled for the same
+# scope-owned heap case as the bootstrap. Cross-arena export is separate.
+fn mapping_owned_store_scope(c: &IC) -> Int ! alloc
+    idx = ic_get(&c.sigs, &c.cur.get(0))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    if f.arena == 1
+        return 0
+    i = 0
+    while i < f.params.len()
+        if f.params.get(i).mode == 3
+            return 0
+        i = i + 1
+    1
+
+fn mapping_owned_store_root(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                mapping_direct_local(&inner)
+            else
+                0
+        _ => 0
+
 fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
     receiver = infer_expr(c, &args.get(0))
     target = ty_deref(&receiver)
@@ -1508,11 +1533,15 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
         return ic_fail(c, &"E_TYPE: mapping index value type mismatch")
     if c.cur_fx.get(1) == 0
         return ic_fail(c, &"E_TYPE: mapping index assignment requires alloc effect")
-    # Limit the initial write path to direct local places and scalar values.
-    # This avoids moving owned handles or evaluating arbitrary code during
-    # an exclusive receiver loan until those cases have dedicated coverage.
-    if mapping_inert_read_key(&args.get(1)) == 0 || mapping_inert_read_key(value) == 0 || tg_is_ref(&mapping_index_result(&vt)) == 1
-        return ic_fail(c, &"E_TYPE: mapping assignment requires inert keys and scalar value")
+    if mapping_inert_read_key(&args.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: mapping assignment requires inert keys")
+    if tg_is_ref(&mapping_index_result(&vt)) == 1
+        root = mapping_nested_root_type(c, &args.get(0))
+        if !nested || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
+            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
+    elsif mapping_inert_read_key(value) == 0
+        return ic_fail(c, &"E_TYPE: mapping assignment requires inert scalar value")
     if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
@@ -1889,7 +1918,8 @@ fn mapping_dict_key_supported(key: &String) -> Int ! alloc
 # value must be an owned Dict; no reference or nominal representation
 # may be passed to the runtime traversal.
 fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
-    store = name.eq("$dict_nested_put")
+    owned = name.eq("$dict_nested_put_owned")
+    store = name.eq("$dict_nested_put") + owned
     remove = name.eq("$dict_nested_remove")
     slot = name.eq("$dict_nested_slot")
     shared = name.eq("$dict_nested_at")
@@ -1926,8 +1956,15 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
     scalar = current.eq("Int") + current.eq("Float") + current.eq("Bool") + current.eq("Symbol")
     if store == 1
         vt = infer_expr(c, &args.get(limit))
-        if scalar == 0 || mapping_type_equal(&vt, &current) == 0 || c.cur_fx.get(1) == 0
-            ic_fail(c, &"E_TYPE: nested scalar assignment requires matching value and alloc effect")
+        if mapping_type_equal(&vt, &current) == 0 || c.cur_fx.get(1) == 0
+            ic_fail(c, &"E_TYPE: nested assignment requires matching value and alloc effect")
+            return "Unknown"
+        if owned == 1
+            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(&args.get(0)) == 0 || mapping_owned_store_scope(c) == 0
+                ic_fail(c, &"E_TYPE: unsupported nested owned store or arena/keep scope")
+                return "Unknown"
+        elsif scalar == 0
+            ic_fail(c, &"E_TYPE: nested scalar assignment requires scalar value")
             return "Unknown"
         "Unit"
     elsif name.eq("$dict_nested_has") == 1
@@ -2072,7 +2109,7 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_delete_checked(c, args, at)
     elsif mapping_compound_op(name).len() > 0
         mapping_compound_checked(c, name, args, at)
-    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         infer_dict_nested_read(c, name, args)
     elsif name.eq("$dict_scalar_index") == 1
         infer_dict_scalar_index(c, args)
