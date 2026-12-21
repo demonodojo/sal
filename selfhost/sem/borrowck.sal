@@ -94,6 +94,9 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.rf_name.push("dict_at")
     c.rf_arg.push(0)
     c.rf_mut.push(0)
+    c.rf_name.push("$dict_nested_at")
+    c.rf_arg.push(0)
+    c.rf_mut.push(0)
     c.rf_name.push("dict_at_mut")
     c.rf_arg.push(0)
     c.rf_mut.push(1)
@@ -169,9 +172,18 @@ fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! al
         if place.len() > 0
             place
         else
-            match a
-                XIdent(n) => bk_origin_place(c, &n)
-                _ => ""
+            origin = bk_place(&a)
+            if origin.len() == 0
+                ""
+            else
+                match a
+                    XIdent(n) =>
+                        outer = bk_origin_place(c, &n)
+                        if outer.len() > 0
+                            outer
+                        else
+                            origin
+                    _ => origin
 
 fn bk_call_ref_mut(c: &BK, e: &Expr) -> Int ! alloc
     match e
