@@ -941,7 +941,7 @@ fn union_enums(dst: &mut List[TEnum], src: &List[TEnum], i: Int, n: Int) -> Int 
 # those of other modules that it calls: it calls the copy the defining module already made, or
 # makes its own. The originals nobody calls any more go at the end (`sp_sweep_generics`). Mirror of
 # `monomorphize_graph` in src/modules.rs.
-fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
+fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! io, alloc
     errs = List.new[String]()
     taken = List.new[String]()
     mono_names(&order.progs, 0, &mut taken)
