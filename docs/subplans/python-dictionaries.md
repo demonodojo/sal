@@ -1243,3 +1243,10 @@ CI #376 reported selfhost `E_BORROW: d already borrowed` in mapping-dot mutation
 Correction candidate: loop liveness now identifies the local binding associated with a keyed reference loan and checks for an unconditional rebind in the loop body before the next use. Writes inside conditional branches or nested loops are not treated as definite kills. Genuine loop-carried borrows remain live and continue to conflict. The mapping-dot condition/mutation and mutable-slot conflict fixtures remain required.
 
 No test or CI result is claimed for this candidate; no borrow diagnostic or sanitizer coverage is suppressed.
+## Contextual mapping index selfhost regression (21 Dec)
+
+The old `selfhost_mapping_index_reaches_semantic_gate` test was a temporary negative gate: it expected `d[1]` and `s.entries[1]` to fail until contextual Mapping lowering existed. That lowering is now implemented and exercised by the language fixtures, so retaining the old assertion incorrectly treated the implemented feature as a failure.
+
+Correction candidate: replace the temporary gate test with a runtime regression that reads a `Dict[Int, String]` through a borrowed function parameter and through a struct field, after inserting the value. The test requires the selfhost executable to return 42; it does not skip either path or relax the semantic gate.
+
+No test result is claimed for this candidate.

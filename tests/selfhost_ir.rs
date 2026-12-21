@@ -2744,23 +2744,36 @@ fn selfhost_deprecation_warnings_match_bootstrap() {
 }
 
 #[test]
-fn selfhost_mapping_index_reaches_semantic_gate() {
-    // Temporary gate regression: remove the gate assertion when contextual
-    // mapping lowering is implemented and replace it with a successful build.
+fn selfhost_mapping_index_contextual_lowering_runtime() {
     let stage1 = compile_selfhost(false);
-    for source in [
-        "fn read(d: &Dict[Int, String]) -> &String ! panic\n    d[1]\n",
-        "struct Store\n    entries: Dict[Int, String]\nfn read(s: &Store) -> &String ! panic\n    s.entries[1]\n",
-    ] {
-        let path = write_temp_sal(source);
-        let mut cmd = Command::new(&stage1);
-        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-gate")).current_dir(root());
-        let out = stage1_output(cmd);
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("mapping index requires contextual lowering"),
-            "unexpected diagnostic: {}", String::from_utf8_lossy(&out.stderr));
-        let _ = fs::remove_file(path);
-    }
+    let source = r#"
+fn read(d: &Dict[Int, String]) -> &String ! panic
+    d[1]
+
+struct Store
+    entries: Dict[Int, String]
+
+fn read_store(s: &Store) -> &String ! panic
+    s.entries[1]
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, String]()
+    d.put(1, "one")
+    s = Store(d)
+    if read(&d) == "one" && read_store(&s) == "one"
+        42
+    else
+        0
+"#;
+    let path = write_temp_sal(source);
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-contextual")).current_dir(root());
+    let out = stage1_output(cmd);
+    assert!(out.status.success(),
+        "contextual mapping index failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42",
+        "contextual mapping index returned the wrong value");
+    let _ = fs::remove_file(path);
 }
 
 #[test]
