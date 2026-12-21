@@ -2423,38 +2423,47 @@ fn infer_method_call(
             return Ok(ty);
         }
     }
-    if let Type::Named { name, args: receiver_args, .. } = &bty {
-        if !receiver_args.is_empty() {
-            let mangled = format!("{name}__{field}");
-            if types.fn_defs.contains_key(&mangled) {
-                let recv = "__recv".to_string();
-                let mut env2 = env.clone();
-                env2.insert(recv.clone(), bty.clone());
-                let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
-                call_args.extend(args.iter().cloned());
-                let callee = Expr::Ident { name: mangled.clone(), span };
-                let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
-                types.method_calls.borrow_mut().insert((span.start, span.end), (mangled, false));
-                return Ok(ty);
-            }
-        }
-    }
-    let tname = match &bty {
-        Type::Named { name, args, .. } if args.is_empty() => name.clone(),
+    let (tname, receiver_args) = match &bty {
+        Type::Named { name, args, .. } => (name.clone(), args.as_slice()),
+        Type::Qualified { qual, name, args, .. } => (format!("{qual}_{name}"), args.as_slice()),
         other => {
             return err(
-                format!("cannot call method `{field}` on type {}", type_name(other)),
+                format!("cannot call method '{}' on type {}", field, type_name(other)),
                 base.span(),
             )
         }
     };
+    if !receiver_args.is_empty() {
+        let mangled = format!("{tname}__{field}");
+        let target = types.fn_def(&mangled).map(|fd| fd.name.clone())
+            .or_else(|| types.fn_defs.contains_key(&mangled).then(|| mangled.clone()));
+        if let Some(target) = target {
+            let recv = "__recv".to_string();
+            let mut env2 = env.clone();
+            env2.insert(recv.clone(), bty.clone());
+            let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
+            call_args.extend(args.iter().cloned());
+            let callee = Expr::Ident { name: target.clone(), span };
+            let ty = infer_call(&callee, type_args, &call_args, &env2, ctx, types, entries, span)?;
+            types.method_calls.borrow_mut().insert((span.start, span.end), (target, false));
+            return Ok(ty);
+        }
+    }
+    if !receiver_args.is_empty() {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
+    }
     let mangled = format!("{tname}__{field}");
-    let Some((params, ret)) = types.fns.get(&mangled) else {
-        return err(format!("type `{tname}` has no method `{field}`"), span);
+    let target = types.fn_def(&mangled).map(|fd| fd.name.clone())
+        .or_else(|| types.fns.contains_key(&mangled).then(|| mangled.clone()));
+    let Some(target) = target else {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
     };
-    if types.statics.contains(&mangled) {
+    let Some((params, ret)) = types.fns.get(&target) else {
+        return err(format!("type '{}' has no method '{}'", tname, field), span);
+    };
+    if types.statics.contains(&target) {
         return err(
-            format!("`{tname}.{field}` is static: call it as `{tname}.{field}(…)`"),
+            format!("'{}.{}' is static: call it as '{}.{}(...)'", tname, field, tname, field),
             span,
         );
     }
@@ -2484,7 +2493,7 @@ fn infer_method_call(
     types
         .method_calls
         .borrow_mut()
-        .insert((span.start, span.end), (mangled, false));
+        .insert((span.start, span.end), (target, false));
     Ok(ret.clone())
 }
 

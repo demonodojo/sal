@@ -26,7 +26,7 @@ pub fn ref_return_param(f: &FnDef) -> Option<usize> {
     let refs: Vec<usize> = f.params.iter().enumerate()
         .filter_map(|(i, p)| matches!(&p.ty, Type::Ref { .. }).then_some(i))
         .collect();
-    (refs.len() == 1).then_some(refs[0])
+    if refs.len() == 1 { Some(refs[0]) } else { None }
 }
 
 #[derive(Clone)]
@@ -656,6 +656,22 @@ impl Cx<'_> {
         }
     }
 
+    fn returned_param(&self, fname: &str) -> Option<usize> {
+        self.ret_params.get(fname).copied().or_else(|| {
+            let suffix = format!("__{fname}");
+            let mut found = None;
+            for (name, index) in self.ret_params {
+                if name.ends_with(&suffix) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(*index);
+                }
+            }
+            found
+        })
+    }
+
     fn param_kind(&self, fname: Option<&str>, i: usize) -> ParamKind {
         let Some(n) = fname else { return ParamKind::Unknown };
         if let Some(sig) = self.sigs.get(n) {
@@ -775,7 +791,7 @@ impl Cx<'_> {
                     return out;
                 }
                 let mut out = Src::default();
-                let returned_param = fname.and_then(|name| self.ret_params.get(name).copied());
+                let returned_param = fname.and_then(|name| self.returned_param(name));
                 for (i, a) in args.iter().enumerate() {
                     if returned_param.is_some_and(|returned| returned != i) {
                         continue;
