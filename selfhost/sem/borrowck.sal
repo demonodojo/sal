@@ -975,12 +975,10 @@ fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: I
         else
             bk_dict_owned_place(c, &args.get(0))
         if valid == 0
-            return bk_fail(c, &"E_BORROW: dictionary slot lookup currently requires an owned local receiver or its owned field")
-        if slot_init == 0
-            return bk_fail(c, &"E_BORROW: bind the dictionary slot reference to a local before using it")
+            return bk_fail(c, &"E_BORROW: dictionary slot lookup requires an owned local receiver or an exclusive mutable reference")
     elsif name.eq("$dict_nested_put_owned") == 1 && args.len() > 0
         if bk_dict_owned_root(c, &args.get(0)) == 0
-            return bk_fail(c, &"E_BORROW: nested owned assignment currently requires a local owned map")
+            return bk_fail(c, &"E_BORROW: nested owned assignment requires a local owned map or an exclusive mutable reference")
     0
 
 fn bk_visit_ref_initializer(c: &mut BK, e: &Expr, mode: Int) -> Int ! alloc

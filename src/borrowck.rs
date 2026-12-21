@@ -1154,22 +1154,29 @@ impl Cx<'_> {
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
                 if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                    let nested = matches!(fname.as_deref(), Some("$dict_nested_at" | "$dict_nested_slot"));
                     let valid = args.first().is_some_and(|receiver| {
-                        place_of(receiver).is_some_and(|place| {
+                        let place = match receiver {
+                            Expr::Unary { op: UnOp::RefMut, expr, .. } => place_of(expr),
+                            _ => place_of(receiver),
+                        };
+                        place.is_some_and(|place| {
                             let root = place.split('.').next().unwrap_or(&place);
-                            self.lookup_depth(root).is_some_and(|depth| depth > 0)
-                                && self.root_binding(&place).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
-                                && !self.behind_ref(receiver)
-                                && !self.behind_shared(receiver)
+                            let binding = self.root_binding(&place);
+                            let explicit_mut = matches!(receiver, Expr::Unary { op: UnOp::RefMut, .. });
+                            let local_owned = self.lookup_depth(root).is_some_and(|depth| depth > 0)
+                                && binding.is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
+                                && (explicit_mut || !self.behind_ref(receiver))
+                                && !self.behind_shared(receiver);
+                            let exclusive_ref = nested
+                                && binding.is_some_and(|b| matches!(b.ty, Type::Ref { mutable: true, .. }))
+                                && !self.behind_shared(receiver);
+                            local_owned || exclusive_ref
                         })
                     });
                     if !valid {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "dictionary slot lookup currently requires an owned local receiver or its owned field", *span));
-                    }
-                    if self.slot_initializer != Some((span.start, span.end)) {
-                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "bind the dictionary slot reference to a local before using it", *span));
+                            "dictionary slot lookup requires an owned local receiver or an exclusive mutable reference", *span));
                     }
                 }
                 if fname.as_deref() == Some("$dict_nested_put_owned") {
@@ -1179,7 +1186,7 @@ impl Cx<'_> {
                                 if self.lookup_depth(name).is_some_and(|depth| depth > 0)
                                     && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))),
                         Some(Expr::Ident { name, .. }) =>
-                            self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                            self.lookup_depth(name).is_some()
                                 && self.lookup(name).is_some_and(|b|
                                     matches!(b.ty, Type::Ref { mutable: true, .. })),
                         _ => false,

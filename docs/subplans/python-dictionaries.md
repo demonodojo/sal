@@ -1351,3 +1351,15 @@ re-running selfhost parity and the full matrix.
 The compacted constructor also avoids single-letter throwaway locals in `bk_new`; those names
 overlapped the compiler's generated argument temporaries in this large state initialization.
 All four clock/state slots are now initialized directly through `List.push`.
+
+
+## Nested owned Dict access through exclusive references
+
+The previous borrow gate admitted only an owned local receiver and required every slot reference
+to be bound to a local, which rejected valid nested operations through a function parameter
+`&mut Dict` and temporary slot use contained within a method call. The Rust checker now accepts
+an exclusive mutable-reference root for nested access/owned replacement (while still rejecting
+shared roots), and permits call-scoped temporary slot references. The selfhost checker mirrors
+the temporary-slot lifetime rule; its existing `bk_dict_mut_ref_root` path already validates
+exclusive roots. The replacement value must still be a local owned value, and loan tracking
+continues to govern escapes and conflicting accesses.
