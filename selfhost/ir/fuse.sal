@@ -1078,6 +1078,8 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_list_new(cx, targs, d, 0)
     elsif str_eq(name, "list_new_owned") == 1
         lower_list_new(cx, targs, d, 1)
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") > 0
+        lower_dict_nested_read(cx, args, arg_names, d)
     elsif str_eq(name, "list_option_get_mut") == 1
         lower_list_option_get_mut(cx, args, arg_names, d)
     elsif str_eq(name, "dict_new") == 1
@@ -1088,6 +1090,24 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_struct_clone(cx, args, arg_names, d)
     else
         lower_user_call(cx, name, args, arg_names, d, fname, vec_new())
+
+# Match the bootstrap LLVM path: walk the typed Dict chain with ordinary
+# two-argument runtime calls, never calling a fixed-arity nested symbol.
+fn lower_dict_nested_read(cx: &mut Cx, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
+    receiver = vec_get(arg_names, 0)
+    i = 1
+    while i < args.len()
+        argv = vec_new()
+        vec_push(argv, receiver)
+        vec_push(argv, vec_get(arg_names, i))
+        step = if i + 1 == args.len()
+            dest
+        else
+            fresh(cx)
+        ir_push(cx, ir_call(step, str_own(&"sal_dict_borrow_raw"), argv, 1))
+        receiver = step
+        i = i + 1
+    dest
 
 fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
     if args.len() != 2
