@@ -370,7 +370,7 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
-    if mapping_read_receiver(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
+    if mapping_read_receiver(&args.get(0)) == 0 || (mapping_inert_read_key(&args.get(1)) == 0 && (tg_is_ref(&result_ty) == 1 || mapping_direct_local(&args.get(0)) == 0))
         errs.push("E_TYPE: mapping index requires contextual lowering")
         return XNone
     actual = List.new[Expr]()
@@ -397,7 +397,7 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         actual.push(receiver)
     else
         actual.push(XUnary("ref", receiver))
-    key = tc_expr(&args.get(1))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
     if base.eq("Dict") == 1
         if tg_is_ref(&key_ty) == 1
             errs.push("E_TYPE: borrowed Dict index keys require contextual lowering")
@@ -475,9 +475,9 @@ fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, r
         actual.push(receiver)
     else
         actual.push(XUnary("refmut", receiver))
-    key = tc_expr(&args.get(1))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
     actual.push(key)
-    actual.push(tc_expr(value))
+    actual.push(mapping_visit(value, fname, records, counter, errs))
     at = mapping_fresh_offset(counter)
     if base.eq("Dict") == 1
         XCall("dict_put", actual, "", at)
@@ -493,11 +493,11 @@ fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
         errs.push("E_TYPE: mapping membership has no resolved operation")
         return XNone
-    if mapping_inert_read_key(&args.get(0)) == 0
-        errs.push("E_TYPE: membership requires an inert key")
-        return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
+    if mapping_inert_read_key(&args.get(0)) == 0 && (base.eq("Dict") == 0 || mapping_direct_local(&args.get(1)) == 0)
+        errs.push("E_TYPE: nested or nominal membership requires an inert key")
+        return XNone
     if mapping_direct_local(&args.get(1)) == 0
         actual = List.new[Expr]()
         if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(1), fname, records, &mut actual, 0, errs) == 0
@@ -512,7 +512,7 @@ fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp
         receiver
     else
         XUnary("ref", receiver)
-    key = tc_expr(&args.get(0))
+    key = mapping_visit(&args.get(0), fname, records, counter, errs)
     actual = List.new[Expr]()
     at = mapping_fresh_offset(counter)
     call = if base.eq("Dict") == 1
@@ -563,8 +563,8 @@ fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
         errs.push("E_TYPE: mapping delete has no resolved operation")
         return XNone
-    if mapping_inert_read_key(&args.get(1)) == 0
-        errs.push("E_TYPE: delete requires an inert key")
+    if mapping_direct_local(&args.get(0)) == 0 && mapping_inert_read_key(&args.get(1)) == 0
+        errs.push("E_TYPE: nested delete requires an inert key")
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
@@ -583,7 +583,7 @@ fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT
         actual.push(receiver)
     else
         actual.push(XUnary("refmut", receiver))
-    key = tc_expr(&args.get(1))
+    key = mapping_visit(&args.get(1), fname, records, counter, errs)
     if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
@@ -646,8 +646,8 @@ fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &
         errs.push("E_TYPE: mapping compound assignment has no resolved slot")
         return 0
     nested = mapping_direct_local(&operands.get(0)) == 0
-    if (!nested && tg_is_ref(&receiver_ty) == 1) || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
-        errs.push("E_TYPE: compound assignment requires an owned local or nested exclusive root and inert operands")
+    if (!nested && tg_is_ref(&receiver_ty) == 1) || (nested && mapping_inert_read_key(&operands.get(1)) == 0)
+        errs.push("E_TYPE: compound assignment requires an owned local or nested exclusive root with inert path keys")
         return 0
     base = ty_base(&ty_deref(&receiver_ty))
     actual = List.new[Expr]()
@@ -656,7 +656,7 @@ fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &
             return 0
     else
         actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
-    key = tc_expr(&operands.get(1))
+    key = mapping_visit(&operands.get(1), fname, records, counter, errs)
     if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
@@ -671,7 +671,7 @@ fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &
         XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
     out.push(mapping_bind(&slot, &("&mut " + val_ty), call))
     left = XUnary("deref", XIdent(slot.dup()))
-    value = XBin(op, left, tc_expr(rhs))
+    value = XBin(op, left, mapping_visit(rhs, fname, records, counter, errs))
     dest = XUnary("deref", XIdent(slot))
     out.push(TStmt(3, "", value, "", 0, dest, 0, 0, 0))
     0
