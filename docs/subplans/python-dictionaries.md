@@ -1427,3 +1427,12 @@ boundary and in two `struct_of_type` call sites. Those compile errors were corre
 borrow-checker no longer references a nonexistent per-function return-parameter map, and
 `struct_of_type` receives its `StringEnv` explicitly. The next matrix run is the first
 validation of this corrected source state.
+
+
+## Validation checkpoint after compile fixes
+
+The first full matrix on `05ea5ae` stopped at Rust compilation. The follow-up correction at
+`28b324e` fixes the call-boundary loan span, removes an unsupported return-parameter lookup,
+and passes `StringEnv` into the generic struct type resolver. This commit triggers a fresh
+full PR matrix against the corrected tree. The merge, Salkit release and production rollout
+remain explicitly out of scope.
