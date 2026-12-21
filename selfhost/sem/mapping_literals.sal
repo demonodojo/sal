@@ -90,7 +90,8 @@ fn mapping_path_replay(e: &Expr, fname: &String, xp: Int, depth: Int, records: &
                 actual = List.new[Expr]()
                 actual.push(mapping_path_replay(&args.get(0), fname, xp, depth + 1, records))
                 actual.push(tc_expr(&args.get(1)))
-                XCall(name.dup(), actual, ta.dup(), at)
+                owner = mapping_path_record_fn(fname, xp, depth)
+                XCall(name.dup(), actual, owner, 0)
             else
                 tc_expr(e)
         _ => tc_expr(e)
