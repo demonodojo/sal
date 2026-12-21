@@ -1391,7 +1391,7 @@ fn mapping_read_contract(c: &mut IC, target: &String, pair: &List[String]) -> In
     self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
     key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
     ret = tg_subst(&f.ret, &tps, &actual)
-    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_type_equal(&key_ty, &pair.get(0)) == 0 || mapping_shared_type_matches(&ret, &pair.get(1)) == 0
+    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || mapping_shared_type_matches(&ret, &pair.get(1)) == 0
         return 0
     mapping_panic_only(&f.fx)
 
@@ -1436,7 +1436,7 @@ fn mapping_write_contract(c: &mut IC, target: &String, pair: &List[String]) -> I
     key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
     val_ty = tg_subst(&f.params.get(2).ty, &tps, &actual)
     ret = tg_subst(&f.ret, &tps, &actual)
-    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || mapping_type_equal(&val_ty, &pair.get(1)) == 0 || ret.eq("Unit") == 0
+    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_type_equal(&key_ty, &pair.get(0)) == 0 || mapping_type_equal(&val_ty, &pair.get(1)) == 0 || trim_spaces(ret.dup()).eq("Unit") == 0
         return 0
     if f.fx.len() != 5
         return 0
@@ -1628,7 +1628,7 @@ fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &
             return 0
     elsif mapping_shared_type_matches(&self_ty, target) == 0
         return 0
-    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || ret.eq("Bool") == 0 || f.fx.len() != 5
+    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || trim_spaces(ret.dup()).eq("Bool") == 0 || f.fx.len() != 5
         return 0
     i = 0
     while i < f.fx.len()
