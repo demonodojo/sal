@@ -982,7 +982,7 @@ fn infer_recv_call(c: &mut IC, rty: &String, target: &String, args: &List[Expr],
     tenv_bind(&mut c.env, &"__recv", rty)
     args2 = List.new[Expr]()
     (&mut args2).push(XIdent("__recv"))
-    infer_push_from(&mut args2, args, 1, args.len())
+    infer_push_from(&mut args2, args, 1, list_len(args))
     # A fresh copy: the call's result may be an element of a list that the call frees.
     dot_skip = if kind.eq("l") == 1
         1
