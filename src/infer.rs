@@ -751,8 +751,8 @@ fn check_block(
         return Err(vec![Diagnostic::new(
             ErrorCode::EType,
             format!(
-                "function must return a value of type {}",
-                type_name(expected)
+                "function must return a value of type {} (in `{}`)",
+                type_name(expected), ctx.fn_name
             ),
             b.span,
         )]);
