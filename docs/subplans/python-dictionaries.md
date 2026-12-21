@@ -935,3 +935,12 @@ CI #363 (`50709338716`) ran on `116bb435623d666933b85a2c81e98711b631f190`. The T
 CI #363 also retained the selfhost borrow error at `specialize.sal:976:31` after the borrowed name was duplicated. The current candidate passes the owned receiver name by value into `StructMono.struct_index`, and routes `StructMono.rw` through the same receiver method rather than borrowing `self.gens` into a free helper (`e5117e9d7ab377fb0b3be8b4f4ff0210a1abed8b`, `e87e2d9e6311644978337ac38540ccd2cf81d922`, `cf58fa495bbf27e0d020a75567a7eaaf1de05167`).
 
 CI #364 must validate the exact current HEAD across all jobs. The `area-rest` job in #363 remained active and was superseded before producing a fresh RSS measurement; #364 must complete the per-module memory test and report `fuse.sal` strictly below 160000 KB. Require both compiler paths, TreeMap/Dict language and borrow tests, generic builder dispatch, parity, ASan/LSan, and the complete gate. No threshold or expected diagnostic changes. Do not merge.
+
+
+## CI #364 follow-up
+
+CI #364 (`50710053389`, HEAD `f05ae9bf6e7ad4e30d83a66805b75570ac38b37a`) confirmed the TreeMap return issue is now narrowed to the static builder signature: `build_insert` no longer reports a protocol return error, while `build_empty -> Self` reports a mismatch with the static protocol method. Commit `d795835df1c26f557324ead7fd21a4ce6ea82578` restores the concrete `TreeMap[K,V]` return for `build_empty`; `build_insert` remains `Self`.
+
+The selfhost jobs in #364 still fail on the stale call to removed `sm_struct_index` in `sp_ctor_renames` at line 1067. Commit `e2135f0912a7cccd94b54dd5fc44fc5f4d52bee7` routes that final constructor-renaming path through `sm.struct_index(f.get(2).dup(), 0)`. The older stage-1 and parity results therefore do not validate this latest selfhost change.
+
+At the time of this note, `area-rest` (including per-module RSS) and `area-memory` in #364 are still running; no RSS value is claimed yet. Wait for those jobs before starting the next full matrix. The next matrix must include `d795835...` and `e2135f...`, and verify TreeMap borrow-conflict fixtures and both compiler paths. No merge.
