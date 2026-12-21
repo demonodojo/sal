@@ -1308,7 +1308,7 @@ mod generic_builder_claim_tests {
 
     #[test]
     fn generic_builder_method_returns_parameterized_self() {
-        let src = "protocol Builder[K, V]\\n    method build_insert(self, key: K, value: V) -> Self ! alloc\\nstruct Store[A, B] impl Builder[A, B]\\n    key: A\\n    value: B\\nmethod Store.build_insert(self, key: A, value: B) -> Self ! alloc\\n    self\\n";
+        let src = "protocol Builder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Store[A, B] impl Builder[A, B]\n    key: A\n    value: B\nmethod Store.build_insert(self, key: A, value: B) -> Self ! alloc\n    self\n";
         let validate = |s: &str| -> DiagResult<()> {
             let mut p = crate::parser::parse(s).map_err(|d| vec![d])?;
             crate::methods::desugar_method_defs(&mut p)?;
