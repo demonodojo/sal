@@ -97,7 +97,7 @@ method StructMono.rw(&mut self, t0: &String) -> String ! alloc
     else
         base = ty_base(&t)
         args = tg_args(&t)
-        gi = self.struct_index(base.dup(), 0)
+        gi = self.struct_index(&base, 0)
         if gi >= 0 && sm_all_concrete(&args, 0) == 1
             self.instance(gi, &args)
         else
@@ -314,10 +314,10 @@ method StructMono.rw_arms(&mut self, xs: &List[TArm], i: Int, out: &mut List[TAr
         self.rw_arms(xs, i + 1, out)
 
 # ---- helpers ----
-method StructMono.struct_index(&self, name: String, i: Int) -> Int ! alloc
+method StructMono.struct_index(&self, name: &String, i: Int) -> Int ! alloc
     if i >= self.gens.len()
         0 - 1
-    elsif self.gens.get(i).name.eq(&name) == 1
+    elsif self.gens.get(i).name.eq(name) == 1
         i
     else
         self.struct_index(name, i + 1)
