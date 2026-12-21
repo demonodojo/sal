@@ -872,3 +872,12 @@ The `selfhost/sem/specialize.sal` fix is committed separately; it is not yet val
 ## CI #359
 
 The shared selfhost blocker identified in CI #358 is corrected in commit `eea78f34f8c87a6b40d322782c2f8fb296a41239`: `sp_append_struct_method_copies` now uses `list_len(methods)` and `list_get(methods, j)` for its borrowed `&List[TFn]`, including the duplicate-method lookup bound. CI #359 is the first full-matrix validation of this actual line-985 correction. Keep the 160000 KB RSS limit and all borrow/parity assertions unchanged. If CI #359 reaches language conformance, prioritize `TreeMap.at_mut` reference return and `TreeMap.build_insert` concrete receiver return errors, then re-measure `fuse.sal` independently.
+
+
+## Post-CI #359 corrective commits (not yet validated)
+
+- `eea78f34f8c87a6b40d322782c2f8fb296a41239` fixes the actual borrowed-list access in `selfhost/sem/specialize.sal:985`; CI #359 confirms that the former `len` diagnostic is gone, but then exposes a missing direct import in `selfhost/emit/emit.sal`.
+- `b03e55ce8845955d1bf0042d07d0a0b29a09ff72` adds the direct `../sem/specialize.sal` import to `emit.sal`, where `prepare_single_protocols` calls `mapping_prepare_fns`. `modules.sal` importing the same module transitively did not make those functions visible to `emit.sal`.
+- `e19433eb1af614c82caa77df620955485d3c1d08`, `52ed16c36c4fa3ebceeeb07db426b211409be1f8`, and `145855d4eff2413c1da860a3e2331a9201c3d319` make TreeMap's borrowed and consuming method returns explicit. `first_key`, `last_key`, `at`, and `at_mut` now explicitly return from their branches; `build_insert` explicitly returns its owned local. These target CI #358's missing-return diagnostics for `Option[&K]`, `&V`, `&mut V`, and concrete `TreeMap[K,V]` instances. The expected borrow-conflict fixtures remain unchanged.
+
+CI #359 was triggered on `aef872b5bf7847d3c9e1037c9d1bd89aaba42fc6`, before these later commits. Do not treat it as validation of `emit.sal` or the explicit TreeMap returns. Run the full matrix again on the final candidate HEAD after CI #359 completes; also record the fresh `fuse.sal` RSS result. No merge.
