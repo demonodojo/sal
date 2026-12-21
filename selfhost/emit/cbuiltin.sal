@@ -5,6 +5,8 @@ import "../ir/tensorops.sal"
 
 fn emit_c_builtin(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
     match fname
+        "$dict_nested_at" => emit_c_nested_read(args, stmts)
+        "$dict_nested_index" => emit_c_nested_read(args, stmts)
         "str_as_int" => arg_at(args, 0)
         # `s.into_raw()`: the address of the bytes, and the block is nobody's afterwards.
         "str_into_raw" => arg_at(args, 0)
@@ -306,6 +308,18 @@ fn emit_c_syscall(args: &List[String], stmts: &mut List[String]) -> String ! all
     acc = "sal_os_syscall("
     acc = join_commas(&padded, 0, padded.len(), acc)
     acc + ")"
+
+# Each key and the stable root occur exactly once. Intermediate Dict handles
+# are used only inside this expression; the checked root loan remains live.
+fn emit_c_nested_read(args: &List[String], stmts: &mut List[String]) -> String ! alloc
+    stmts.push("  extern int64_t sal_dict_borrow_raw();\n")
+    receiver = arg_at(args, 0)
+    i = 1
+    while i < args.len()
+        key = arg_at(args, i)
+        receiver = "((int64_t)sal_dict_borrow_raw(" + receiver + ", " + key + "))"
+        i = i + 1
+    receiver
 
 # The clone builtins are `sal_<T>_clone_val` (`runtime_call_name` in src/ir.rs), not `sal_<name>`.
 fn emit_c_runtime_name(fname: &String) -> String ! alloc
