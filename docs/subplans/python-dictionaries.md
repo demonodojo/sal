@@ -1129,3 +1129,17 @@ Development changes since the starting HEAD:
 - Raw compiler metadata maps had no destructor for their slot buffers/header. Added `sal_map_free` and matching bootstrap/selfhost inference and emission, release the metadata map shells at the end of IR/C lowering and move desugaring, and release the two temporary maps in struct drop glue generation. Keys and raw payloads are intentionally not freed by this non-owning map destructor. Added a regression checking that releasing the map does not consume its borrowed key. This addresses an identified allocation path, not proof that all imported-program leaks are solved; raw payload ownership still needs auditing.
 
 Candidate before this documentation commit: `2de1ca13b3440b41265733828a42dabc66f60aea` (715 commits). No tests have been executed on the new candidate. Remaining work: investigate list_filter_strings failure, finish borrowed-receiver/static protocol dispatch and TreeMap stress/runtime cases, audit remaining metadata allocations and cross-arena owned stores, and run exact-HEAD validation once the known failures are addressed. No diagnostic suppression, test exclusion, instrumentation allowlist change or RSS cap relaxation; retain the complete mapping sanitizer sweep and `fuse.sal < 160000 KB` requirement. Keep PR open; no merge or new CI wave yet.
+
+
+## CI #376 final results and further source fixes (CI held)
+
+The completed #376 run on `fdbe78a` has 14 successful area jobs, seven failed area jobs and a failed aggregate gate. All four instrumented groups reported LEAK at the older ambiguous site "arena"; parity stopped at `protocol_alias_claim.sal` (synthetic protocol receiver method marker unresolved). The logs do not establish which individual allocation is still outstanding on the new HEAD.
+
+Further corrections on this branch:
+- `647768b`: keep explicit K/V in both recursive TreeMap.remove calls, not just the public entry.
+- `2de1ca1`: reuse selfhost concrete generic struct identities across graph rounds, including instances of templates defined in the current module.
+- `fb706d8`, `88480a2`, `9f5c6db`: distinguish a unary dereference/negation after a dedented suite from binary continuation, in both parsers. This addresses a plausible source of the numeric-operation diagnostic at tree_map_stress.sal:31; its existing expected result is unchanged.
+- `db9426e`, `22ac8c9`, `9d8cfe0`, `366f39a`: guard raw vector destruction by allocator provenance; exercise both heap and arena vector/map growth and cleanup under the existing ASan/LSan harness. No sanitizer expectations were relaxed.
+- Other commits already present in the branch add mixed dot/bracket paths and release the metadata map shells via map_free. The shell cleanup targets a concrete source of the old arena-site leak; raw keys and payloads need separate lifetime auditing.
+
+Development HEAD before this note: `9f5c6db4097ccacc78b74fe335cddd61b45067ec` (719 commits). No fresh CI or local compiler execution is claimed. Remaining: review ownership of raw metadata map keys and heterogeneous payloads, verify generic borrowed-return and TreeMap dispatch through both compiler stages, and keep cross-arena owned nested stores gated until export to the actual inner destination is correct. The exact-HEAD full test wave remains held until known source blockers have been addressed. Keep PR open; no merge.
