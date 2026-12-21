@@ -84,7 +84,7 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         fx_mark(used, 1)
     elsif fx_call_is_io(name) == 1
         fx_mark(used, 0)
-    elsif name.eq("$dict_nested_put") == 1
+    elsif name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") > 0
         _a = fx_mark(used, 1)
         fx_mark(used, 2)
     elsif fx_call_is_alloc(name) == 1
