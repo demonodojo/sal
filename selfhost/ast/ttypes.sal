@@ -4,7 +4,6 @@
 import tast
 import tytext
 import tshape
-import tygeneric
 
 struct TEnv
     names: List[String]
@@ -354,87 +353,42 @@ fn tt_claims_drop(ps: &List[String], i: Int) -> Int ! alloc
     else
         tt_claims_drop(ps, i + 1)
 
-# Index of the struct `name` spells, or -1. Imported types may carry a module prefix.
+# Index of the struct `name` spells, or -1.
 fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
-    raw = tt_strip_lifetimes(name)
-    t = ty_base(&raw)
-    direct = tt_struct_find_go(structs, &t, 0, structs.len())
-    if direct >= 0
-        direct
-    else
-        dot = tt_last_dot(&t, 0, -1)
-        if dot < 0
-            -1
-        else
-            short = t.slice(dot + 1, t.len())
-            tt_struct_find_go(structs, &short, 0, structs.len())
+    t = tt_strip_lifetimes(name)
+    tt_struct_find_go(structs, &t, 0, structs.len())
 
-fn tt_last_dot(s: &String, i: Int, last: Int) -> Int ! alloc
-    if i >= s.len()
-        last
-    elsif s.char(i) == 46
-        tt_last_dot(s, i + 1, i)
-    else
-        tt_last_dot(s, i + 1, last)
-
-# `ty` has no separate box: primitive cells and transparent one-field wrappers around them.
-# Resolve generic fields before deciding: a wrapper around a boxed multi-field struct is a
-# borrowed object handle, not a mutable cell slot (mirror of scalarize::is_cell_type).
+# `ty` (without `&`) has no box of its own: `Int`, `Float`, `Bool` or a one-field struct that is
+# not generic. A `&mut` to it goes in a cell (`sal_cell_new`), as `scalarize::is_cell_type`.
 fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
-    tt_is_cell_go(structs, ty, 0)
-
-fn tt_is_cell_go(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
-    if depth > 16
+    t = trim_spaces(ty.dup())
+    if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1 || t.eq("Symbol") == 1
+        1
+    elsif tt_find_byte(&t, 91, 0) >= 0
         0
     else
-        t = ty_deref(ty)
-        base = ty_base(&t)
-        if base.eq("Int") == 1 || base.eq("Float") == 1 || base.eq("Bool") == 1 || base.eq("String") == 1 || base.eq("Symbol") == 1
+        si = tt_struct_find(structs, &t)
+        if si < 0
+            0
+        elsif structs.get(si).fields.len() == 1 && structs.get(si).tparams.len() == 0
             1
         else
-            si = tt_struct_find(structs, &base)
-            if si < 0
-                0
-            else
-                sd = structs.get(si)
-                if sd.fields.len() != 1
-                    0
-                else
-                    args = tg_args(&t)
-                    if sd.tparams.len() != args.len()
-                        0
-                    else
-                        field = tg_subst(&sd.fields.get(0).ty, &sd.tparams, &args)
-                        tt_is_cell_go(structs, &field, depth + 1)
+            0
 
-# A cell type whose value has to be released: a `String`, or a transparent wrapper around one.
-# Substitute generic arguments before following the field (mirror of scalarize::cell_needs_drop).
+# A cell type whose value has to be released: a `String`, or a one-field struct around one
+# (`scalarize::cell_needs_drop`).
 fn tt_cell_needs_drop(structs: &List[TStruct], ty: &String) -> Int ! alloc
-    tt_cell_needs_drop_go(structs, ty, 0)
-
-fn tt_cell_needs_drop_go(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
-    if depth > 16
-        0
+    t = trim_spaces(ty.dup())
+    if t.eq("String") == 1
+        1
     else
-        t = ty_deref(ty)
-        base = ty_base(&t)
-        if base.eq("String") == 1
-            1
+        si = tt_struct_find(structs, &t)
+        if si < 0
+            0
+        elsif structs.get(si).fields.len() == 1 && structs.get(si).tparams.len() == 0
+            tt_cell_needs_drop(structs, &structs.get(si).fields.get(0).ty)
         else
-            si = tt_struct_find(structs, &base)
-            if si < 0
-                0
-            else
-                sd = structs.get(si)
-                if sd.fields.len() != 1
-                    0
-                else
-                    args = tg_args(&t)
-                    if args.len() != sd.tparams.len()
-                        0
-                    else
-                        field = tg_subst(&sd.fields.get(0).ty, &sd.tparams, &args)
-                        tt_cell_needs_drop_go(structs, &field, depth + 1)
+            0
 
 # The parameter type `&mut T` with `T` a cell type (`tt_is_cell`).
 fn tt_is_cell_param(structs: &List[TStruct], ty: &String) -> Int ! alloc
