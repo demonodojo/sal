@@ -296,12 +296,12 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
             None => 1
         if cmp < 0
             left = arena.nodes.get(root).left
-            new_left = tree_remove(arena, left, key)
+            new_left = tree_remove[K, V](arena, left, key)
             arena.nodes.get_mut(root).left = new_left
             tree_rebalance[K, V](arena, root)
         elsif cmp > 0
             right = arena.nodes.get(root).right
-            new_right = tree_remove(arena, right, key)
+            new_right = tree_remove[K, V](arena, right, key)
             arena.nodes.get_mut(root).right = new_right
             tree_rebalance[K, V](arena, root)
         else
