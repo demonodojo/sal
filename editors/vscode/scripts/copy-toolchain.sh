@@ -14,10 +14,11 @@ esac
 dest="$ext/bin/$triplet"
 mkdir -p "$dest"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
-cargo build --locked --release --manifest-path "$root/Cargo.toml" --bin sal --bin standard
+cargo build --locked --release --manifest-path "$root/Cargo.toml" --bin sal
 cp "$CARGO_TARGET_DIR/release/sal" "$dest/sal"
-cp "$CARGO_TARGET_DIR/release/standard" "$dest/standard"
+# El lanzador de Cargo necesita las fuentes del linter en la máquina del usuario.
+cd "$root"
+"$dest/sal" build "$root/standard/main.sal" --release -o "$dest/standard"
 chmod +x "$dest/sal" "$dest/standard"
 "$dest/sal" --version
-"$dest/standard" --version 2>/dev/null || true
 echo "toolchain en $dest"

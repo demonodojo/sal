@@ -3985,18 +3985,19 @@ fn lower_stmts(cx: &mut Cx, stmts: &List[TStmt], i: Int, n: Int) -> Int ! alloc
 
 # One statement: 1 when it is a `return`.
 fn lower_stmt_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
-    if st.kind == 1
-        lower_stmt_assign(cx, st)
-        0
-    elsif st.kind == 2
-        lower_stmt_return(cx, st)
-        1
-    elsif st.kind == 3
-        lower_stmt_field_assign(cx, st)
-        0
-    else
-        lower_expr(cx, &st.expr)
-        0
+    match st.kind
+        1 =>
+            lower_stmt_assign(cx, st)
+            0
+        2 =>
+            lower_stmt_return(cx, st)
+            1
+        3 =>
+            lower_stmt_field_assign(cx, st)
+            0
+        _ =>
+            lower_expr(cx, &st.expr)
+            0
 
 # ---- struct drops ----
 # ---- escapes: bare identifiers bound, returned, in a tail, or passed to a user fn parameter

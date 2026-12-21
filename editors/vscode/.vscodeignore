@@ -9,3 +9,4 @@ node_modules/**
 !out/**
 out/test/**
 **/*.js.map
+target/**
