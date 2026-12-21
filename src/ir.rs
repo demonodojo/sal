@@ -6797,16 +6797,23 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
         // `o.i.a`: the struct type of `o.i` is the declared field type, including generic
         // instances such as `TreeArena[K,V]` and transparent slot wrappers.
         Expr::Field { base: inner, field, .. } => {
-            let outer = struct_name_of_base(inner, strings)?;
-            let sdef = strings.structs.get(&outer)?;
-            let f = sdef.fields.iter().find(|f| &f.name == field)?;
-            // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
-            match peel_ref_ty(&f.ty) {
+            strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
                 crate::ast::Type::Named { name, .. }
                 | crate::ast::Type::Qualified { name, .. }
                     if strings.structs.contains_key(name) => Some(name.clone()),
                 _ => None,
-            }
+            }).or_else(|| {
+                let outer = struct_name_of_base(inner, strings)?;
+                let sdef = strings.structs.get(&outer)?;
+                let f = sdef.fields.iter().find(|f| &f.name == field)?;
+                // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
+                match peel_ref_ty(&f.ty) {
+                    crate::ast::Type::Named { name, .. }
+                    | crate::ast::Type::Qualified { name, .. }
+                        if strings.structs.contains_key(name) => Some(name.clone()),
+                    _ => None,
+                }
+            })
         }
         Expr::Call { func, args, .. } => {
             strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
