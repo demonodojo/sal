@@ -10,4 +10,7 @@ fn main() -> Int ! alloc
     copied_number = clone_value(&number)
     if copied.len() != 3 || copied_number != 41
         return 1
+    drop(copied)
+    if source.len() != 3
+        return 2
     42
