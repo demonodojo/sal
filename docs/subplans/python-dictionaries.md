@@ -1098,3 +1098,19 @@ Development changes after `22a59d3`:
 - Runtime instrumentation distinguishes arena_frame, arena_page, map_slots, dict_slots, dict_order and owner_heap. Previously all of those allocation sites could report LEAK at site arena. This is diagnostic only; it does not fix a leak or suppress any instrumentation.
 
 Next: validate the existing generic_borrowed_field_return, compound scalar-slot, Dict at_mut, and live-loan rejection regressions on both compilers. Inspect the remaining #376 jobs, then run the full matrix on a new exact HEAD. Use the refined leak site to locate the actual allocation lifetime problem; cross-arena owned stores remain gated. Other open selfhost failures include nominal protocol contracts, generic static dispatch, unresolved methods on borrowed values, computed operand order and diagnostic parity. Do not claim completion until the expanded mapping sanitizer sweep, all language tests, selfhost instrumented tests, IR parity and fuse.sal RSS below 160000 KB pass. No merge.
+
+
+## CI #376 outstanding-failure correction batch (CI intentionally held)
+
+Starting development HEAD: `e2c1aeb0b6f5356e028dedd1bc838457be257e8f`. The user requested that already identified failures be addressed before starting another test wave. All changes in this batch are development commits with [skip ci]; no new test results are claimed.
+
+- `3b929f9`: restore Mapping signature contract (lookup borrows the key, insertion consumes it), and compare normalized return types.
+- `ce3477a`, `f1feba`: compare protocol signatures by type tokens rather than whitespace and substitute synthetic protocol type variables as whole identifiers.
+- `e2ccb9b`: consume an invalid lifetime bound while retaining the parser diagnostic.
+- `bbd32fe`, `2cea2f5`: accept computed direct mapping keys and scalar expressions and lower each once; retain nested-path key restrictions and the exclusive slot during compound RHS evaluation.
+- `912560c`, `b31aea9`: recognize declared synthetic/multi-character type variables, resolve explicit static generic arguments and qualified calls, and remove parser resolution stamps from direct calls before inference.
+- `5f8e4e4`, `ce84e7d`: release the arena frame on implicit Unit fallthrough in Rust IR, after local cleanup, and add a repeated-call regression. This fixes a concrete missing cleanup path, not proof that all reported arena leaks are resolved.
+- `f2abf3b`: mirror the bootstrap's local-owned receiver and initializer restrictions for Dict reference slots, preserve scoped reference checking, and reject owned nested stores rooted in parameters.
+- `2465ab0`: hide internal nested dictionary ABI names from source calls, with the expected E_TYPE diagnostic.
+
+Still open before the next CI wave: complete typed nested dot/mixed bracket lowering in selfhost, inspect unresolved borrowed-receiver method dispatch and the remaining generic/static protocol and TreeMap stress paths, and audit remaining allocator ownership paths (including cross-arena owned stores). The above changes need exact-HEAD validation; do not mark the corresponding regressions passed. Keep the existing sanitizer coverage, borrow diagnostics, parity tests and strict `fuse.sal < 160000 KB` requirement. Do not merge or trigger a new full test wave yet.
