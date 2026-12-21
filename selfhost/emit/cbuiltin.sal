@@ -234,6 +234,10 @@ fn emit_c_builtin5(fname: &String, args: &List[String], stmts: &mut List[String]
         "list_pop_drop" => "sal_list_pop_drop((void *)(uintptr_t)" + arg_at(args, 0) + ")"
         "enum_box_id" => "sal_enum_box_id(" + arg_at(args, 0) + ")"
         "list_box_id" => "sal_list_box_id((void *)(uintptr_t)" + arg_at(args, 0) + ")"
+        _ => emit_c_builtin5_rest(fname, args, stmts)
+
+fn emit_c_builtin5_rest(fname: &String, args: &List[String], stmts: &mut List[String]) -> String ! alloc
+    match fname
         "dict_free" =>
             a0 = arg_at(args, 0)
             line = "  sal_dict_free((void*)(uintptr_t)" + a0 + ");\n"
