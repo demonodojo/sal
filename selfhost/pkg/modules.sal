@@ -1064,8 +1064,12 @@ fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String])
     i = 0
     while i < list_len(fns) && list_len(errs) == 0
         f = list_get(fns, i)
-        lowered = mapping_lower_fn(&f, &c.res, errs)
-        _s = list_set(fns, i, lowered)
+        checked = infer_fn(c, &f)
+        if result_is_err(&checked) == 1
+            errs.push(result_err_text(&checked))
+        else
+            lowered = mapping_lower_fn(&f, &c.res, errs)
+            _s = list_set(fns, i, lowered)
         i = i + 1
     0
 
