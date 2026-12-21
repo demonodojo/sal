@@ -1294,10 +1294,30 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
             if crate::scalarize::is_cell_type(inner, &strings.structs))
 }
 
+// A transparent field shares the word of its enclosing value. Follow only
+// transparent projections; a normal boxed field has a different location.
+fn transparent_cell_source<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a Expr> {
+    let Expr::Field { base, .. } = e else { return None };
+    let sn = struct_name_of_base(base, strings)?;
+    if !strings.structs.get(&sn).is_some_and(is_transparent_struct) {
+        return None;
+    }
+    if cell_param_alias(base).is_some()
+        || matches!(base.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some())
+        || is_cell_handle(base, strings)
+    {
+        Some(base)
+    } else {
+        transparent_cell_source(base, strings)
+    }
+}
+
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
         Expr::Unary { op: UnOp::RefMut, expr, .. } => {
             matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
+                || cell_param_alias(expr).is_some()
+                || transparent_cell_source(expr, strings).is_some()
         }
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
@@ -1348,11 +1368,27 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
                 if let Expr::Ident { name: fname, .. } = func.as_ref() {
                     let flags = CELL_SIGS.with(|c| c.borrow().get(fname).cloned()).unwrap_or_default();
                     for (i, a) in args.iter().enumerate() {
-                        if let Expr::Unary { op: UnOp::RefMut, expr, .. } = a {
-                            if let Expr::Ident { name, .. } = expr.as_ref() {
-                                if flags.get(i).copied().unwrap_or(false) {
-                                    *direct.entry(name.clone()).or_default() += 1;
+                        if !flags.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let inner = match a {
+                            Expr::Unary { op: UnOp::RefMut, expr, .. } => expr.as_ref(),
+                            _ => a,
+                        };
+                        if let Expr::Ident { name, .. } = inner {
+                            if strings.fn_cell_rets.contains(fname) {
+                                // A returned cell can outlive the call. Its owned
+                                // local argument must not use a temporary cell.
+                                if !params.contains(name.as_str())
+                                    && strings.expr_type(inner).is_some_and(|t|
+                                        !matches!(t, Type::Ref { .. })
+                                            && crate::scalarize::is_cell_type(t, &strings.structs))
+                                    && !kept.contains(name)
+                                {
+                                    kept.push(name.clone());
                                 }
+                            } else if matches!(a, Expr::Unary { op: UnOp::RefMut, .. }) {
+                                *direct.entry(name.clone()).or_default() += 1;
                             }
                         }
                     }
@@ -1375,7 +1411,7 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
         &mut |_| {},
     );
     for (name, n) in &total {
-        if *n > direct.get(name).copied().unwrap_or(0) {
+        if *n > direct.get(name).copied().unwrap_or(0) && !kept.contains(name) {
             kept.push(name.clone());
         }
     }
@@ -4748,16 +4784,21 @@ fn lower_expr_inner(
                         return cell;
                     }
                 }
-                // A transparent wrapper stored in a list slot has no separate block:
-                // borrowing its field mutably must return the slot cell, not a loaded copy.
-                if let Expr::Field { base, .. } = expr.as_ref() {
-                    if struct_name_of_base(base, strings)
-                        .and_then(|sn| strings.structs.get(&sn).cloned())
-                        .is_some_and(|sd| is_transparent_struct(&sd))
-                        && is_cell_handle(base, strings)
-                    {
-                        return lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
+                if let Some(cell) = cell_param_alias(expr) {
+                    return cell;
+                }
+                // Transparent wrappers (including a generic wrapper instantiated
+                // over a scalar) share their underlying cell.
+                if let Some(base) = transparent_cell_source(expr, strings) {
+                    if let Some(cell) = cell_param_alias(base) {
+                        return cell;
                     }
+                    if let Expr::Ident { name, .. } = base {
+                        if let Some(cell) = cell_local(name) {
+                            return cell;
+                        }
+                    }
+                    return lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
                 }
             }
             // `&*r` / `&mut *r` of a `Copy` struct is the same pointer, not a copy (below).
@@ -5723,7 +5764,15 @@ fn lower_expr_inner(
             let mut arg_names = arg_names;
             if let Some(sig) = strings.fn_sigs.get(&fname) {
                 for (i, arg) in args.iter().enumerate() {
-                    if sig.shared_ref.get(i).copied().unwrap_or(false) && is_cell_handle(arg, strings) {
+                    if sig.cell.get(i).copied().unwrap_or(false) {
+                        // Method resolution passes a bare receiver. A local
+                        // already kept in a cell must pass that cell, not its load.
+                        if let Expr::Ident { name, .. } = arg {
+                            if let Some(cell) = cell_local(name) {
+                                arg_names[i] = cell;
+                            }
+                        }
+                    } else if sig.shared_ref.get(i).copied().unwrap_or(false) && is_cell_handle(arg, strings) {
                         arg_names[i] = cell_get(&arg_names[i], counter, instructions);
                     }
                 }
