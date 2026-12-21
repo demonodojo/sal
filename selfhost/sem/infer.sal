@@ -1123,6 +1123,8 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "dict_len"
     elsif base.eq("Dict") + fld.eq("remove") == 2
         "dict_remove"
+    elsif base.eq("Dict") + fld.eq("clear") == 2
+        "dict_clear"
     elsif base.eq("Dict") + fld.eq("keys") == 2
         "dict_keys"
     elsif base.eq("Dict") + fld.eq("values") == 2
@@ -2136,7 +2138,7 @@ fn infer_t_is_list(name: &String) -> Int ! alloc
 fn infer_t_is_dict(name: &String) -> Int ! alloc
     if name.eq("dict_get") + name.eq("dict_put") + name.eq("dict_has") + name.eq("dict_len") > 0
         1
-    elsif name.eq("dict_remove") + name.eq("dict_keys") + name.eq("dict_values") > 0
+    elsif name.eq("dict_remove") + name.eq("dict_clear") + name.eq("dict_keys") + name.eq("dict_values") > 0
         1
     else
         0
@@ -2245,7 +2247,16 @@ fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
         infer_t_dict_op(c, name, tys, &d, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
 
 fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k: &String, v: &String) -> String ! alloc
-    if name.eq("dict_len") == 1
+    if name.eq("dict_clear") == 1
+        if tys.len() != 1
+            ic_fail(c, &"dict_clear expects one argument")
+            "Unknown"
+        elsif tg_is_ref(&tys.get(0)) == 1 && ty_is_mut_ref(&tys.get(0)) == 0
+            ic_fail(c, &"E_BORROW: cannot clear a shared Dict")
+            "Unknown"
+        else
+            "Unit"
+    elsif name.eq("dict_len") == 1
         "Int"
     elsif name.eq("dict_keys") == 1
         infer_t_wrap_list(k)
