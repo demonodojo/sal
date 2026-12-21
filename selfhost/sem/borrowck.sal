@@ -57,6 +57,9 @@ struct BKTypes
     protocols: List[TProtocol]
     proto_keys: List[String]
     proto_modes: List[String]
+    # For generic protocol methods returning references: 0 is self, n>0 is explicit arg n-1.
+    proto_ref_args: List[Int]
+    proto_ref_mut: List[Int]
 
 struct BKRefs
     rf_name: List[String]
@@ -132,7 +135,9 @@ fn bk_types_new(tp: &TProgram) -> BKTypes ! alloc
     protocols = tp.protocols.clone()
     proto_keys = List.new[String]()
     proto_modes = List.new[String]()
-    BKTypes(table, ctors, protocols, proto_keys, proto_modes)
+    proto_ref_args = List.new[Int]()
+    proto_ref_mut = List.new[Int]()
+    BKTypes(table, ctors, protocols, proto_keys, proto_modes, proto_ref_args, proto_ref_mut)
 
 fn bk_refs_new() -> BKRefs ! alloc
     names = List.new[String]()
@@ -269,10 +274,26 @@ fn bk_call_ref_place(c: &BK, e: &Expr) -> String ! alloc
 
 fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! alloc
     k = bk_rf_find(c, name)
-    if k < 0 || c.refs.rf_arg.get(k) >= args.len()
+    if k >= 0
+        bk_call_ref_place_arg(c, args, c.refs.rf_arg.get(k))
+    else
+        pi = bk_protocol_call_index(c, name)
+        if pi < 0
+            ""
+        else
+            source = c.types.proto_ref_args.get(pi)
+            if source == 0
+                bk_protocol_receiver_place(c, name)
+            elsif source > 0
+                bk_call_ref_place_arg(c, args, source - 1)
+            else
+                ""
+
+fn bk_call_ref_place_arg(c: &BK, args: &List[Expr], index: Int) -> String ! alloc
+    if index < 0 || index >= args.len()
         ""
     else
-        a = args.get(c.refs.rf_arg.get(k))
+        a = args.get(index)
         place = bk_ref_place(&a)
         if place.len() > 0
             place
@@ -290,6 +311,19 @@ fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! al
                             origin
                     _ => origin
 
+# A protocol method receiver is implicit in m.method(...), not in args.
+fn bk_protocol_receiver_place(c: &BK, name: &String) -> String ! alloc
+    dot = find_char(name, 46, 0, name.len())
+    if dot <= 0
+        ""
+    else
+        recv = name.slice(0, dot)
+        origin = bk_origin_place(c, &recv)
+        if origin.len() > 0
+            origin
+        else
+            recv
+
 fn bk_call_ref_mut(c: &BK, e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => bk_call_ref_mut_go(c, &name)
@@ -297,10 +331,14 @@ fn bk_call_ref_mut(c: &BK, e: &Expr) -> Int ! alloc
 
 fn bk_call_ref_mut_go(c: &BK, name: &String) -> Int ! alloc
     k = bk_rf_find(c, name)
-    if k < 0
-        0
-    else
+    if k >= 0
         c.refs.rf_mut.get(k)
+    else
+        pi = bk_protocol_call_index(c, name)
+        if pi < 0
+            0
+        else
+            c.types.proto_ref_mut.get(pi)
 
 fn bk_failed(c: &BK) -> Int ! alloc
     if list_len(&c.err) == 0
@@ -1429,6 +1467,8 @@ fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
 fn bk_prepare_protocol_modes(c: &mut BK, bounds: &List[TGenericBound], i: Int) -> Int ! alloc
     _k = bk_clear_str(&mut c.types.proto_keys)
     _m = bk_clear_str(&mut c.types.proto_modes)
+    _a = bk_clear_int(&mut c.types.proto_ref_args)
+    _r = bk_clear_int(&mut c.types.proto_ref_mut)
     bk_prepare_protocol_bounds(c, bounds, 0)
 
 fn bk_prepare_protocol_bounds(c: &mut BK, bounds: &List[TGenericBound], i: Int) -> Int ! alloc
@@ -1475,16 +1515,47 @@ fn bk_prepare_protocol_methods(c: &mut BK, parameter: &String, methods: &List[TP
                     mode + "2"
                 j = j + 1
             key = parameter + "|" + pm.name
-            bk_protocol_mode_add(c, &key, &mode)
+            ref_arg = bk_protocol_ref_source(&pm)
+            ref_mut = ty_is_mut_ref(&pm.ret)
+            bk_protocol_mode_add(c, &key, &mode, ref_arg, ref_mut)
         bk_prepare_protocol_methods(c, parameter, methods, i + 1)
 
-fn bk_protocol_mode_add(c: &mut BK, key: &String, mode: &String) -> Int ! alloc
+# A protocol method result borrows from self when self is a reference receiver,
+# otherwise from its uniquely identified reference parameter. Index 0 denotes
+# the implicit receiver; explicit parameters are shifted by one.
+fn bk_protocol_ref_source(pm: &TProtocolMethod) -> Int ! alloc
+    if own_ty_is_ref(&pm.ret) == 0
+        0 - 1
+    else
+        life = bk_life_of(&pm.ret)
+        if life.len() > 0
+            k = bk_ref_source(&pm.params, &life)
+            if k >= 0
+                k + 1
+            elsif pm.self_ref > 0
+                0
+            else
+                0 - 1
+        elsif pm.self_ref > 0
+            0
+        else
+            k = bk_ref_source(&pm.params, &"")
+            if k >= 0
+                k + 1
+            else
+                0 - 1
+
+fn bk_protocol_mode_add(c: &mut BK, key: &String, mode: &String, ref_arg: Int, ref_mut: Int) -> Int ! alloc
     i = bk_protocol_mode_find(c, key, 0)
     if i < 0
         c.types.proto_keys.push(key.dup())
         c.types.proto_modes.push(mode.dup())
-    elsif c.types.proto_modes.get(i).eq(mode) == 0
+        c.types.proto_ref_args.push(ref_arg)
+        c.types.proto_ref_mut.push(ref_mut)
+    elsif c.types.proto_modes.get(i).eq(mode) == 0 || c.types.proto_ref_args.get(i) != ref_arg || c.types.proto_ref_mut.get(i) != ref_mut
         _s = c.types.proto_modes.set(i, "?")
+        _a = c.types.proto_ref_args.set(i, 0 - 1)
+        _m = c.types.proto_ref_mut.set(i, 0)
     0
 
 fn bk_protocol_mode_find(c: &BK, key: &String, i: Int) -> Int ! alloc
@@ -1498,10 +1569,10 @@ fn bk_protocol_mode_find(c: &BK, key: &String, i: Int) -> Int ! alloc
 # Bare receiver.method calls keep the receiver in the call name. Resolve the
 # method mode from the current generic bounds rather than treating it as a
 # read-only call with no receiver argument.
-fn bk_protocol_mode_text(c: &BK, name: &String) -> String ! alloc
+fn bk_protocol_call_index(c: &BK, name: &String) -> Int ! alloc
     dot = find_char(name, 46, 0, name.len())
     if dot <= 0
-        ""
+        0 - 1
     else
         recv = name.slice(0, dot)
         method = name.slice(dot + 1, name.len())
@@ -1509,11 +1580,14 @@ fn bk_protocol_mode_text(c: &BK, name: &String) -> String ! alloc
         deref = ty_deref(&rty)
         parameter = ty_base(&deref)
         key = parameter + "|" + method
-        i = bk_protocol_mode_find(c, &key, 0)
-        if i < 0
-            ""
-        else
-            c.types.proto_modes.get(i).clone()
+        bk_protocol_mode_find(c, &key, 0)
+
+fn bk_protocol_mode_text(c: &BK, name: &String) -> String ! alloc
+    i = bk_protocol_call_index(c, name)
+    if i < 0
+        ""
+    else
+        c.types.proto_modes.get(i).clone()
 
 fn bk_protocol_arg_mode(c: &BK, name: &String, i: Int) -> Int ! alloc
     modes = bk_protocol_mode_text(c, name)
