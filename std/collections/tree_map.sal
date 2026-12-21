@@ -413,5 +413,7 @@ static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
     TreeMap(arena, -1, 0)
 
 method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
-    self.put(key, value)
-    self
+    # The consuming builder owns a mutable local copy; return that same owner.
+    built = self
+    built.put(key, value)
+    built
