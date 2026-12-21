@@ -1375,3 +1375,19 @@ The selfhost exclusive-root check now accepts mutable-reference parameters as we
 mutable-reference bindings; it still rejects shared references and references reached through
 a shared path. This matches the Rust checker and allows `@arena` functions to update nested
 owned dictionaries through `&mut Dict` parameters.
+
+
+## Generic container element drop/clone glue
+
+The TreeMap arena stores `Option[TreeKey[K]]` and `Option[TreeValue[V]]` in lists, and the
+TreeMap itself owns a generic `TreeArena[K,V]`. The prior Rust IR descriptor and glue paths
+only recognized non-generic enum/struct elements: generic enum list elements were emitted as
+Copy scalars, generic struct fields were skipped by `field_drop`, and Dict runtime kinds also
+discarded generic enums. This left enum boxes and nested arena/container allocations unreleased.
+
+The Rust IR now resolves generic enum and struct applications to their concrete monomorphized
+layouts for list descriptors, Dict value kinds, struct field drop, enum payload glue, and list/
+Dict element drop+clone glue. This covers generic transparent wrappers and multi-field arena
+structs without relaxing ownership checks. The selfhost descriptor/drop path already resolves
+monomorphized type names through `tt_struct_find`/`enum_named_t`; its generic cell path was
+updated earlier to use the same concrete layout.

@@ -292,6 +292,30 @@ impl StringEnv {
         self.structs.contains_key(name).then(|| name.to_string())
     }
 
+    /// Resolve an enum type, including a generic application, to its monomorphized variant layout.
+    pub fn enum_name_for_type(&self, ty: &Type) -> Option<String> {
+        let ty = peel_ref_type(ty);
+        let (name, args, qual) = match ty {
+            Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+            Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+            _ => return None,
+        };
+        if !args.is_empty() {
+            let instance = crate::specialize::mangled_name(name, args);
+            if self.enums.contains_key(&instance) {
+                return Some(instance);
+            }
+            if let Some(qual) = qual {
+                let qualified = format!("{qual}_{name}");
+                let instance = crate::specialize::mangled_name(&qualified, args);
+                if self.enums.contains_key(&instance) {
+                    return Some(instance);
+                }
+            }
+        }
+        self.enums.contains_key(name).then(|| name.to_string())
+    }
+
     pub fn expr_is_float(&self, e: &Expr) -> bool {
         matches!(self.expr_type(e), Some(Type::Named { name, args, .. }) if args.is_empty() && name == "Float")
     }
@@ -485,11 +509,13 @@ mod generic_struct_name_resolution_tests {
     #[test]
     fn resolves_generic_applications_to_monomorphized_layouts() {
         let program = crate::parser::parse(
-            "struct Box[T]\n    value: T\nstruct Box__Int\n    value: Int\n",
+            "struct Box[T]\n    value: T\nstruct Box__Int\n    value: Int\nenum Maybe[T]\n    Some(T)\n    None\nenum Maybe__Int\n    Some(Int)\n    None\n",
         ).unwrap();
         let env = StringEnv::from_program(&program);
         let int = Type::Named { name: "Int".into(), args: vec![], span: Span::default() };
-        let boxed = Type::Named { name: "Box".into(), args: vec![int], span: Span::default() };
+        let boxed = Type::Named { name: "Box".into(), args: vec![int.clone()], span: Span::default() };
+        let maybe = Type::Named { name: "Maybe".into(), args: vec![int], span: Span::default() };
         assert_eq!(env.struct_name_for_type(&boxed).as_deref(), Some("Box__Int"));
+        assert_eq!(env.enum_name_for_type(&maybe).as_deref(), Some("Maybe__Int"));
     }
 }
