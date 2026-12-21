@@ -1073,11 +1073,14 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         _n = bk_bind_ref(c, st, &place, epos, mode)
         0
     elsif cplace.len() > 0
-        # The reference a call returns keeps the loan of the argument it borrows from.
+        # The returned loan subsumes the temporary receiver loan of this call.
+        # Keep earlier loans, and retain argument checking during evaluation.
+        n0 = c.l_place.len()
         epos = bk_visit(c, &st.expr, bk_child(mode))
         if mode == 0
             bk_ne_set(c, epos, epos)
         else
+            bk_void_loans(c, n0, &cplace)
             bk_loan_key(c, &cplace, bk_call_ref_mut(c, &st.expr), epos, bk_ne_get(c, epos), epos)
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 2, &cplace, epos)
