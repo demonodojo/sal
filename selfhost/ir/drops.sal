@@ -3682,15 +3682,41 @@ fn dr_clear_go(c: &DC, st: Int, out: &mut List[TStmt], i: Int, n: Int, keyed: In
                 out.push(dr_flag_clear(&name))
         dr_clear_go(c, st, out, i + 1, n, keyed)
 
-# Releases live[from..] in reverse order.
-# A local that escaped (handed out whole on some path) is not released here: its new owner
-# does (`!escaped` in `xform_block_scope`, src/drops.rs).
+# A payload binder in a variant match aliases the enum's storage until it is moved.
+# m_bound contains the owned binders for every active match; do not release those aliases.
+fn dr_match_bound_has(c: &DC, name: &String) -> Int ! alloc
+    dr_match_bound_has_go(c, name, 0, c.m_bound.len())
+
+fn dr_match_bound_has_go(c: &DC, name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0
+    elsif dr_bound_text_has(&c.m_bound.get(i), name, 0, 0) == 1
+        1
+    else
+        dr_match_bound_has_go(c, name, i + 1, n)
+
+fn dr_bound_text_has(text: &String, name: &String, i: Int, start: Int) -> Int ! alloc
+    if i >= text.len()
+        if text.slice(start, i).eq(name) == 1
+            1
+        else
+            0
+    elsif text.char(i) == 44
+        if text.slice(start, i).eq(name) == 1
+            1
+        else
+            dr_bound_text_has(text, name, i + 1, i + 1)
+    else
+        dr_bound_text_has(text, name, i + 1, start)
+
+# Releases live[from..] in reverse order. A local that escaped or aliases an active enum
+# payload is not released here.
 fn dr_push_frees(c: &DC, out: &mut List[TStmt], from: Int, i: Int) -> Int ! alloc
     if i < from
         0
     else
         name = (&c.live).get(i)
-        if nm_get(&c.esc, &name) == 0
+        if nm_get(&c.esc, &name) == 0 && dr_match_bound_has(c, &name) == 0
             out.push(dr_release_stmt(c, &name))
         dr_push_frees(c, out, from, i - 1)
 
@@ -3927,7 +3953,7 @@ fn dr_try_rel(c: &DC, st: Int) -> List[String] ! alloc
     i = c.live.len() - 1
     while i >= 0
         name = c.live.get(i)
-        if nm_get(&c.esc, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
+        if nm_get(&c.esc, &name) == 0 && dr_match_bound_has(c, &name) == 0 && dr_moved_at(c, st, &name, 0) == 0
             out.push(name.clone())
         i = i - 1
     out
@@ -4328,7 +4354,7 @@ fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
         ""
     _l = out.push(TStmt(1, tmp.dup(), init, ty, 1, XNone, 0, 0, 0))
     _m = dr_clear_moved(c, st.id, out)
-    if nm_get(&c.esc, &st.name) == 0
+    if nm_get(&c.esc, &st.name) == 0 && dr_match_bound_has(c, &st.name) == 0
         _r = out.push(dr_release_stmt(c, &st.name))
     _a = out.push(TStmt(1, st.name.dup(), XIdent(tmp.dup()), "", 0, XNone, 0, 0, 0))
     if dr_mixed(c, &st.name) != 0 && rto_is_ref(&st.expr) == 1
