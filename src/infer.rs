@@ -2434,6 +2434,29 @@ fn infer_method_call(
         }
     };
     if !receiver_args.is_empty() {
+        // Prefer the concrete receiver method emitted by struct monomorphization.
+        // This is important for constrained calls in another module: after T is
+        // specialized to G[A, B], T.method must dispatch to G__A_B__method rather
+        // than leaving a call to the unspecialized G__method template.
+        let concrete = crate::specialize::specialized_receiver_method_name(&tname, field, receiver_args);
+        let concrete_target = if type_args.is_empty() {
+            types.fn_def(&concrete)
+                .filter(|fd| fd.type_params.is_empty())
+                .map(|fd| fd.name.clone())
+        } else {
+            None
+        };
+        if let Some(target) = concrete_target {
+            let recv = "__recv".to_string();
+            let mut env2 = env.clone();
+            env2.insert(recv.clone(), bty.clone());
+            let mut call_args = vec![Expr::Ident { name: recv, span: base.span() }];
+            call_args.extend(args.iter().cloned());
+            let callee = Expr::Ident { name: target.clone(), span };
+            let ty = infer_call(&callee, &[], &call_args, &env2, ctx, types, entries, span)?;
+            types.method_calls.borrow_mut().insert((span.start, span.end), (target, false));
+            return Ok(ty);
+        }
         let mangled = format!("{tname}__{field}");
         let target = types.fn_def(&mangled).map(|fd| fd.name.clone())
             .or_else(|| types.fn_defs.contains_key(&mangled).then(|| mangled.clone()));
