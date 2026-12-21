@@ -1653,7 +1653,8 @@ mod generic_claim_tests {
         let mut ctx = StructCtx::default();
         let env = crate::infer::type_env_of_program(&p);
         let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
-            made: vec![], new_structs: vec![], names: HashMap::new() };
+            made: vec![], new_structs: vec![], new_methods: vec![], new_struct_args: vec![],
+            names: HashMap::new(), span_stride: 1, method_copy_count: 0 };
         let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
         let instance = inst.instance("Store", &[named("String"), named("Int")]).unwrap();
         assert_eq!(instance, "Store__String_Int");
@@ -1766,7 +1767,8 @@ mod concrete_struct_specialization_bound_tests {
         let defs = HashMap::from([("Store".into(), env.structs["Store"].clone())]);
         let mut ctx = StructCtx::default();
         let mut inst = Instancer { generics: &defs, own: &defs, env: &env, ctx: &mut ctx,
-            made: vec![], new_structs: vec![], names: HashMap::new() };
+            made: vec![], new_structs: vec![], new_methods: vec![], new_struct_args: vec![],
+            names: HashMap::new(), span_stride: 1, method_copy_count: 0 };
         let named = |name: &str| Type::Named { name: name.into(), args: vec![], span: Span::default() };
         assert!(inst.instance("Store", &[named("String")]).is_err());
         assert!(inst.instance("Store", &[]).is_err());
