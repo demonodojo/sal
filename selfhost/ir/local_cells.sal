@@ -79,11 +79,46 @@ fn cell_scan_direct(e: &Expr) -> Int ! alloc
                 0
         _ => 0
 
+# A callee returning a mutable cell reference may lend its argument
+# beyond the call. Its owned local cannot use the temporary-call cell ABI.
+fn cell_scan_returned_ref(env: &TEnv, fns: &List[TFn], name: &String, i: Int) -> Int ! alloc
+    if i >= fns.len()
+        0
+    elsif fns.get(i).name.eq(name) == 1
+        tt_is_cell_param(&env.structs, &fns.get(i).ret)
+    else
+        cell_scan_returned_ref(env, fns, name, i + 1)
+
+fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut List[String]) -> Int ! alloc
+    match e
+        XIdent(name) =>
+            ty = cell_scan_type(env, e)
+            if cell_scan_param(params, &name, 0) == 0 && tt_is_ref(&ty) == 0 && tt_is_cell(&env.structs, &ty) == 1
+                cell_scan_add(names, &name)
+            else
+                0
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                cell_scan_keep_owned(env, params, &inner, names)
+            else
+                0
+        _ => 0
+
 fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: &String, args: &List[Expr], names: &mut List[String]) -> Int ! alloc
     flags = cell_scan_flags(env, fns, name, 0)
+    returns_cell = if flags.len() > 0
+        cell_scan_returned_ref(env, fns, name, 0)
+    else
+        0
     i = 0
     while i < args.len()
-        direct = if i < flags.len() && flags.char(i) == 49 && cell_scan_direct(&args.get(i)) == 1
+        cell_param = if i < flags.len() && flags.char(i) == 49
+            1
+        else
+            0
+        if cell_param == 1 && returns_cell == 1
+            cell_scan_keep_owned(env, params, &args.get(i), names)
+        direct = if cell_param == 1 && cell_scan_direct(&args.get(i)) == 1
             1
         else
             0
