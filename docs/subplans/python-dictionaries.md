@@ -1408,3 +1408,12 @@ pins the generic container ownership path independently of the TreeMap stress te
 Added `tree_map_string_stress.sal`: a 64-entry insert/lookup/remove cycle using owned String
 keys and values. It exercises generic `Option[TreeKey[String]]` / `Option[TreeValue[String]]`
 payload cleanup in the arena, in addition to the existing integer TreeMap stress case.
+
+
+## Validation checkpoint
+
+The known generic container ownership, nested arena drop, call-boundary reborrow, and
+selfhost transparent-wrapper glue fixes are committed. Run the complete PR matrix on this
+revision, including both compiler paths, sanitizers, the 160000 KB RSS gate, and the Salkit
+v0.3.0 cross-module `sal install` / `sal run tests/known/http_response_any.sal` check.
+No merge or Salkit release change is authorized.
