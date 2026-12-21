@@ -373,9 +373,10 @@ method TreeMap.at(&self, key: &K) -> &V ! panic
         panic("TreeMap key not found")
     else
         entry = self.arena.nodes.get(index).entry
-        match tree_entry_value[K, V](&self.arena, entry)
-            Some(value) => return value
+        value = match tree_entry_value[K, V](&self.arena, entry)
+            Some(value) => value
             None => panic("TreeMap entry not found")
+        return value
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
