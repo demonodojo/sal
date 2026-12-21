@@ -19,9 +19,9 @@ struct StructMono
     news_args: List[String]
     # Type names already taken in the graph (instances included).
     taken: List[String]
-    # Instances the defining modules already made (`MonoCtx.existing`).
+    # Instances already materialized in the graph (`MonoCtx.existing`).
     existing: List[String]
-    # Instances made here of this module's own generic structs.
+    # Instances materialized by this pass, including imported templates.
     made: List[String]
 
 # The instance of generic `gi` for the concrete types `vals`, made when it does not exist yet.
@@ -29,7 +29,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
     g = self.gens.get(gi)
     key = sm_join(vals, 0, g.name.dup())
     found = sm_lookup(&self.insts, &key, 0)
-    there = self.reuse(gi, &key)
+    there = self.reuse(&key)
     if found.len() > 0
         found
     elsif there.len() > 0
@@ -39,8 +39,9 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
         name = self.free_name(tg_copy_name(&g.name, vals))
         self.taken.push(name.dup())
         self.insts.push(key + "\t" + name)
-        if gi < self.nown
-            self.made.push(key + "\t" + name)
+        # All instances in the graph are visible to mono_others, including
+        # those made by a consumer of a dependency's generic template.
+        self.made.push(key + "\t" + name)
         fields = List.new[TField]()
         self.instance_fields(&g, vals, 0, &mut fields)
         protocols = sm_subst_protocols(&g.protocols, &g.tparams, vals, 0)
@@ -49,7 +50,7 @@ method StructMono.instance(&mut self, gi: Int, vals: &List[String]) -> String ! 
         self.news_args.push(sm_join_raw(vals, 0, ""))
         name
 
-# An instance of another module's generic that the defining module made.
+# Locate a generic template by its original name.
 fn sm_struct_index(xs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
     if i >= xs.len()
         0 - 1
@@ -70,11 +71,10 @@ fn sm_subst_protocols_go(xs: &List[String], tps: &List[String], vals: &List[Stri
         out.push(tg_subst(&xs.get(i), tps, vals))
         sm_subst_protocols_go(xs, tps, vals, i + 1, out)
 
-method StructMono.reuse(&self, gi: Int, key: &String) -> String ! alloc
-    if gi < self.nown
-        ""
-    else
-        sm_lookup(&self.existing, key, 0)
+method StructMono.reuse(&self, key: &String) -> String ! alloc
+    # The second graph round must reuse the first round's own instances
+    # too, rather than inventing a suffixed type with a different ABI.
+    sm_lookup(&self.existing, key, 0)
 
 method StructMono.free_name(&self, name: String) -> String ! alloc
     if sm_has(&self.taken, &name) == 1
