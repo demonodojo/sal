@@ -2787,7 +2787,11 @@ fn infer_has_symbolic_values(c: &IC, vals: &List[String], i: Int) -> Int ! alloc
         infer_has_symbolic_values(c, vals, i + 1)
 
 fn infer_type_has_caller_param(c: &IC, ty: &String) -> Int ! alloc
-    if tg_is_ref(ty) == 1
+    # Compiler-generated implicit protocol parameters are always caller
+    # type parameters and must use their attached nominal protocol bounds.
+    if ty.len() >= 14 && ty.slice(0, 14).eq("$protocol_arg_") == 1
+        1
+    elsif tg_is_ref(ty) == 1
         inner = ty_deref(ty)
         infer_type_has_caller_param(c, &inner)
     else
