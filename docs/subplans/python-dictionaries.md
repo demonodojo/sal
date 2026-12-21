@@ -1275,3 +1275,8 @@ The cross-arena export path now accepts a named `&mut Dict` root in the bootstra
 
 No test result is claimed for this candidate.
 The selfhost root check also retains owned-local roots for nested reads and slots; the new mutable-reference acceptance is additive and does not replace the existing owned-local path.
+## Memory-audit checkpoint (21 Dec)
+
+Clarification from the current source audit: the published borrow-check map is not merely shell-freed. `bk_publish` records every owned key and move-vector payload in its companion `owners` vector; `drop_env_free` first releases the map shell and then calls `bk_publish_free` to release those payloads. Do not add a second destructor for that map. The other `drop_env_t` metadata maps (variant, modes, read-only, took, and frame-summary) still use non-owning `map_free`; their key/value ownership and duplicate-key replacement behavior remain to be audited before changing cleanup.
+
+Cross-arena nested owned-store support and its String/List/Bytes regressions are now on the branch. This commit starts the full validation wave; all results must be tied to the exact resulting HEAD.

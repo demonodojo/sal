@@ -1182,7 +1182,7 @@ impl Cx<'_> {
                     };
                     if !valid_root {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "nested owned assignment currently requires a local owned map", *span));
+                            "nested owned assignment requires a local owned map or an exclusive mutable reference", *span));
                     }
                     let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
                         if self.lookup_depth(name).is_some_and(|depth| depth > 0)
