@@ -1041,3 +1041,16 @@ No RSS result is claimed from #370: `area-memory` failed during the selfhost eff
 ## CI #373 full validation gate
 
 Run the complete matrix on the exact current HEAD. Require all compiler stages, the 103+ semantics tests, generic borrowed-field fixture, Dict and TreeMap language suites for Int/String/struct values, builder dispatch, all expected `E_BORROW` fixtures, selfhost stage1/stage2 and instrumented stages, parity, ASan/LSan, full per-module RSS (`fuse.sal` <160000 KB), and aggregate gate. No threshold or diagnostic relaxation. Keep PR #36 open; do not merge.
+
+
+## CI #373 diagnosis and follow-up corrections (development; not yet validated)
+
+The supplied baseline was HEAD `7005a1a9764f769a52c24c32a15a57e904308f2e` (574 commits). CI #373 (`50721049177`) passed semantics, frontend, LLVM and IR, but the first common blocker was the selfhost effect error in `selfhost/pkg/modules.sal:monomorphize_graph`: the body performs I/O but the signature declared only `alloc`. The signature now declares `! io, alloc`. This was the first correction because toolchain, selfhost, parity and memory stages all depended on that path.
+
+The TreeMap regressions exposed generic transparent-field handling in both compilers. Generic struct lookup previously rejected type arguments (and module-qualified names) in selfhost `tt_struct_find` and Rust IR `struct_name_of_base`; generic field borrows could consequently lower as a copied wrapper rather than the field's address. The lookup paths now normalize the base type and preserve the concrete generic field layout. Rust field resolution also accepts qualified generic types.
+
+Cell classification now follows the substituted field type of a transparent one-field wrapper in both `src/scalarize.rs` and `selfhost/ast/ttypes.sal`: `TreeValue[Int]`/`TreeValue[String]` use the cell-slot ABI, while `TreeValue[Payload]` remains a borrow of the boxed multi-field object. The Rust IR and selfhost C emitter now preserve cell handles when borrowing through those transparent fields, and the C emitter stores through returned cell references rather than assigning to a call expression. Generic cell drop detection substitutes type arguments too.
+
+The generic builder's final expression now returns its already-owned `built` local, avoiding a second generic `TreeMap(...)` constructor inference after specialization. This keeps the concrete `TreeMap[K,V]` type and does not change the MappingBuilder protocol.
+
+No CI result is claimed for these corrections yet. In #373 the memory job stopped at the common selfhost effect error; its logs contain no completed `fuse.sal` RSS measurement. Next step: trigger and inspect the complete matrix on the exact new HEAD. Confirm the borrowed-field runtime regression, TreeMap Int/String/struct values, builder dispatch, all expected `E_BORROW` diagnostics, stage1/stage2 selfhost parity and the strict `fuse.sal < 160000 KB` RSS gate. Fix any remaining failures without relaxing tests or limits. Keep PR #36 open; do not merge.
