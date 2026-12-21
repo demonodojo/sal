@@ -37,6 +37,41 @@ fn mapping_inert_read_key(e: &Expr) -> Int ! alloc
                 0
         _ => mapping_stable_key(e)
 
+# Nested bracket receivers are accepted only as a chain of inert keys.
+fn mapping_read_receiver(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                mapping_read_receiver(&args.get(0)) * mapping_inert_read_key(&args.get(1))
+            else
+                0
+        _ => mapping_stable_key(e)
+
+# Flatten the path using the recorded type at each step. The runtime
+# traverses from one borrowed root, never from a temporary owned handle.
+fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr], errs: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2
+                errs.push("E_TYPE: invalid nested mapping path")
+                return 0
+            receiver = records.get(&mapping_record_key(fname, xp, 0))
+            result = records.get(&mapping_record_key(fname, xp, 0 - 1))
+            if ty_base(&ty_deref(&receiver)).eq("Dict") == 0 || ty_base(&ty_deref(&result)).eq("Dict") == 0
+                errs.push("E_TYPE: nested traversal requires Dict-valued entries")
+                return 0
+            ok = mapping_read_path(&args.get(0), fname, records, out, errs)
+            if ok == 1
+                out.push(tc_expr(&args.get(1)))
+            ok
+        _ =>
+            if mapping_stable_key(e) == 0
+                errs.push("E_TYPE: nested mapping requires a stable root")
+                0
+            else
+                out.push(tc_expr(e))
+                1
+
 fn mapping_direct_local(e: &Expr) -> Int
     match e
         XIdent(name) => 1
@@ -303,10 +338,26 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         return XNone
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
-    if tg_is_ref(&result_ty) == 1 || mapping_stable_key(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
+    if mapping_read_receiver(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
         errs.push("E_TYPE: mapping index requires contextual lowering")
         return XNone
     actual = List.new[Expr]()
+    if mapping_stable_key(&args.get(0)) == 0
+        if base.eq("Dict") == 0 || mapping_read_path(&args.get(0), fname, records, &mut actual, errs) == 0
+            return XNone
+        actual.push(tc_expr(&args.get(1)))
+        if tg_is_ref(&result_ty) == 1
+            return XCall("$dict_nested_at", actual, "", mapping_fresh_offset(counter))
+        root = tc_expr(&actual.get(0))
+        actual.set(0, XUnary("ref", root))
+        return XCall("$dict_nested_index", actual, "", mapping_fresh_offset(counter))
+    if tg_is_ref(&result_ty) == 1
+        if base.eq("Dict") == 0
+            errs.push("E_TYPE: unsupported borrowed mapping")
+            return XNone
+        actual.push(tc_expr(&args.get(0)))
+        actual.push(tc_expr(&args.get(1)))
+        return XCall("dict_at", actual, "", mapping_fresh_offset(counter))
     receiver = tc_expr(&args.get(0))
     if tg_is_ref(&receiver_ty) == 1
         actual.push(receiver)
