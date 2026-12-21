@@ -1269,3 +1269,8 @@ Regression fixtures: `nested_owned_arena_string_export.sal` now exercises an `@a
 The mapping compound-slot regressions also exercise sequential assignments outside loops. A lowering temporary may be rebound to a new `dict_at_mut` slot, but the previous loan was still considered live because later uses were attributed to the same binding. The borrow checker now records the binding identity at each move/write and ends a keyed loan when that exact binding is unconditionally rebound before its next use. Conditional and nested-loop writes remain conservative; a write to a shadowed local cannot kill the original binding's loan.
 
 This extends the loop-backedge fix to ordinary sequential statements without weakening genuine alias conflicts. The existing scalar-slot runtime and borrow-conflict fixtures remain required. Validation is pending.
+### Selfhost parity for exclusive mutable roots
+
+The cross-arena export path now accepts a named `&mut Dict` root in the bootstrap compiler. Selfhost borrow checking mirrors that rule: it accepts a named mutable-reference binding, while shared-reference roots and by-value borrowed roots remain rejected. This is required for the new `@arena` String/List/Bytes export fixtures to exercise the same ownership contract in both compiler paths.
+
+No test result is claimed for this candidate.

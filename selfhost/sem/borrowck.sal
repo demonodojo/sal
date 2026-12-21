@@ -912,6 +912,22 @@ fn bk_dict_owned_place(c: &BK, e: &Expr) -> Int ! alloc
     else
         1
 
+# A named exclusive reference can be the root of an owned nested store. Shared references
+# and by-value borrowed parameters remain rejected.
+fn bk_dict_mut_ref_root(c: &BK, e: &Expr) -> Int ! alloc
+    place = bk_place(e)
+    if place.len() == 0 || c.scope_o.len() == 0
+        return 0
+    root = bk_root(&place)
+    i = bk_idx(c, &root)
+    if i < c.scope_o.get(0) || i < 0
+        return 0
+    ty = bk_local_ty(c, e)
+    if bk_mut_ref(&ty) == 1 && bk_behind_shared(c, e) == 0
+        1
+    else
+        0
+
 fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
     match e
         XUnary(op, inner) =>
@@ -919,6 +935,7 @@ fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
                 bk_dict_owned_place(c, &inner)
             else
                 0
+        XIdent(name) => bk_dict_mut_ref_root(c, e)
         _ => bk_dict_owned_place(c, e)
 
 fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int) -> Int ! alloc
