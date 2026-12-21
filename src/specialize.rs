@@ -262,6 +262,12 @@ pub fn mangled_name(callee: &str, args: &[Type]) -> String {
 /// A generic method on `G[K, ...]` is emitted beside its concrete receiver:
 /// `G__String_Int__get`, not `G__get__String_Int`. Mapping protocol
 /// lowering and ordinary method resolution use the concrete receiver name.
+/// Concrete symbol for a method of a monomorphized generic receiver.
+pub(crate) fn specialized_receiver_method_name(receiver: &str, method: &str, args: &[Type]) -> String {
+    let receiver_args = args.iter().map(mangle_ty).collect::<Vec<_>>().join("_");
+    format!("{receiver}__{receiver_args}__{method}")
+}
+
 fn specialized_name(g: &FnDef, args: &[Type], env: &TypeEnv) -> String {
     let Some((receiver, method)) = g.name.rsplit_once("__") else {
         return mangled_name(&g.name, args);
