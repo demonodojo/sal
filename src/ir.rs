@@ -1296,10 +1296,22 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
 
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
-        Expr::Unary { op: UnOp::RefMut, expr, .. } => {
-            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
+        Expr::Unary { op: UnOp::RefMut, expr, .. } => match expr.as_ref() {
+            Expr::Ident { name, .. } => {
+                cell_local(name).is_some()
+                    || is_ref_cell(name)
+                    || CELL_PARAMS.with(|c| c.borrow().contains(name))
+            }
+            // Borrowing a field whose concrete type is a transparent one-field instance
+            // keeps the same cell address. This includes generic newtypes after substitution.
+            Expr::Field { .. } => strings.expr_type(expr).is_some_and(|ty| {
+                crate::scalarize::is_cell_type(peel_ref_ty(ty), &strings.structs)
+            }),
+            _ => false,
+        },
+        Expr::Ident { name, .. } => {
+            is_ref_cell(name) || CELL_PARAMS.with(|c| c.borrow().contains(name))
         }
-        Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
