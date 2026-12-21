@@ -199,23 +199,29 @@ fn compile_file_with_imports(
     let mut infers = Vec::with_capacity(graph.order.len());
     for i in 0..graph.order.len() {
         let cur = graph.order[i].program.clone();
-        let callees: Vec<FnDef> = graph
+        // Local functions are already in the current program; borrow only the other modules'
+        // definitions instead of cloning every imported FnDef and its AST for each module.
+        let callees: Vec<&FnDef> = graph
             .order
             .iter()
-            .flat_map(|m| m.program.items.iter().filter_map(|it| if let Item::Fn(f) = it { Some(f.clone()) } else { None }))
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, m)| m.program.items.iter().filter_map(|it| if let Item::Fn(f) = it { Some(f) } else { None }))
             .collect();
-        let callee_refs: Vec<&FnDef> = callees.iter().collect();
         let infer_m = infer_module(&graph.order[i], &graph, opts.toolchain.target)?;
         let progs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
         let strings = StringEnv::from_module_graph(&progs).with_infer(&infer_m);
+        drop(progs);
         crate::ir::set_struct_drops(&strings);
         let desugared = crate::drops::desugar_moves(
             &cur,
             &strings.types,
             &strings.structs,
             &strings.enums,
-            &callee_refs,
+            &callees,
         );
+        // Release graph borrows before replacing the current module's desugared program.
+        drop(callees);
         graph.order[i].program = desugared;
         infers.push(infer_m);
     }
