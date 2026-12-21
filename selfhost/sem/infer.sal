@@ -692,7 +692,9 @@ fn mapping_dot_plain_param(param: &String) -> Int ! alloc
 fn infer_call_t(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     p = mth_dot(name, 0, name.len())
     if p < 0
-        infer_call_ta(c, name, args, targs)
+        # Qualification may have removed the dot from alias.f while its
+        # parser stamp is still attached. A stamp is not a type argument.
+        infer_call_ta(c, name, args, &mth_targs(targs.dup()))
     else
         infer_dotted(c, name, p, args, targs)
 
