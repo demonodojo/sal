@@ -401,7 +401,7 @@ method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
         panic("TreeMap key not found")
     else
         entry = self.arena.nodes.get(index).entry
-        tree_entry_value_mut[K, V](&mut self.arena, entry)
+        return tree_entry_value_mut[K, V](&mut self.arena, entry)
 
 method TreeMap.clear(&mut self) -> Unit
     self.root = -1
@@ -416,4 +416,4 @@ method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     # The consuming builder owns a mutable local copy; return that same owner.
     built = self
     built.put(key, value)
-    built
+    return built
