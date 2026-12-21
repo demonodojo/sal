@@ -829,6 +829,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_instrument_check_index(i64, i64, ptr)\n");
     s.push_str("declare ptr @sal_dict_new(i64, i64)\n");
     s.push_str("declare ptr @sal_dict_put(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_put_owned_export(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
@@ -4895,7 +4896,11 @@ fn emit_runtime_or_user_call(
             let key = ptr_arg(&args[key_end - 1], s, tmp);
             if store {
                 let value = i64_operand(&args[key_end], consts);
-                s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                if func == "sal_dict_nested_put_owned" {
+                    s.push_str(&format!("  call i64 @sal_dict_put_owned_export(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                } else {
+                    s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                }
                 if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
             } else {
                 let callee = match func {

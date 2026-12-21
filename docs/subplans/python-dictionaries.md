@@ -1257,3 +1257,10 @@ The first concrete blocker in run #50763165118 (`area-selfhost-inst-2`, `selfhos
 Correction: pass `&targs` at that call. This changes neither mapping identity nor path replay; it is a type-correctness fix only. The previous run was on `b1879bc`, and its other queued jobs did not provide results.
 
 No test result is claimed for this commit. Trigger the full matrix on a single exact HEAD after the remaining known ownership and mapping failures have been resolved.
+## Cross-arena nested owned stores (21 Dec)
+
+The first owned nested-store implementation deliberately rejected `@arena` functions and mutable-reference roots because codegen stored the raw handle directly into the inner Dict. That could leave a caller-owned map pointing into a callee arena. The runtime now resolves the leaf Dict and calls `sal_dict_put_owned_export`, which derives the value clone/drop glue from that Dict and transfers the value into the destination allocator before replacement. Arena lifetime comparison uses the actual source and destination allocation owners, including parent/child arena relationships.
+
+The Rust borrow checker and mapping lowering now permit a named exclusive `&mut Dict` root while continuing to reject shared roots and by-value borrowed parameters. The selfhost C emitter and LLVM emitter use the same export helper. List clone descriptors now use the arena-aware allocator/free pair, avoiding a metadata leak when cloning nested Lists into an arena.
+
+Regression fixtures: `nested_owned_borrowed_root_rejected.sal` now exercises an `@arena` String replacement and deletion through `&mut`; new `nested_owned_arena_list_export.sal` and `nested_owned_arena_bytes_export.sal` exercise container clone glue and metadata. No test result is claimed until the full matrix runs on the resulting HEAD.

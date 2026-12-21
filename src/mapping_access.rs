@@ -176,19 +176,6 @@ pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
         let Item::Fn(f) = item else { continue };
         if let Some(types) = per_fn.get(&f.name) {
             lower_block(&mut f.body, types, env)?;
-            // Cross-arena moves need export into the actual destination
-            // inner map, not the outer map. Do not silently skip that step.
-            if f.arena || f.params.iter().any(|p| p.mode == ParamMode::Keep) {
-                let mut body = f.body.clone();
-                let mut owned_store = false;
-                crate::specialize::walk_block(&mut body, &mut |e| {
-                    owned_store |= matches!(e, Expr::Call { func, .. }
-                        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "$dict_nested_put_owned"));
-                }, &mut |_| {});
-                if owned_store {
-                    return Err(error("nested owned assignment in @arena/keep functions is not yet supported", f.span));
-                }
-            }
         }
     }
     if has_indexes(program) {
@@ -408,12 +395,16 @@ fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes
                 || matches!(ty_at(&value, types), None | Some(Type::Ref { .. })) {
                 return Err(error("bind the replacement to an owned local of a supported builtin type first", value.span()));
             }
-            let Expr::Unary { op: UnOp::RefMut, expr, .. } = &path[0] else {
-                return Err(error("nested owned assignment requires a root loan", span));
+            let root_ok = match &path[0] {
+                Expr::Unary { op: UnOp::RefMut, expr, .. } =>
+                    matches!(expr.as_ref(), Expr::Ident { .. })
+                        && !matches!(ty_at(expr, types), None | Some(Type::Ref { .. })),
+                Expr::Ident { .. } =>
+                    matches!(ty_at(&path[0], types), Some(Type::Ref { mutable: true, .. })),
+                _ => false,
             };
-            if !matches!(expr.as_ref(), Expr::Ident { .. })
-                || matches!(ty_at(expr, types), None | Some(Type::Ref { .. })) {
-                return Err(error("nested owned assignment requires a named owned root", expr.span()));
+            if !root_ok {
+                return Err(error("nested owned assignment requires an owned root or an exclusive mutable reference", span));
             }
             "$dict_nested_put_owned"
         };

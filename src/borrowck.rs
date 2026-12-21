@@ -1169,11 +1169,17 @@ impl Cx<'_> {
                     }
                 }
                 if fname.as_deref() == Some("$dict_nested_put_owned") {
-                    let valid_root = matches!(args.first(),
-                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. })
-                        if matches!(expr.as_ref(), Expr::Ident { name, .. }
-                            if self.lookup_depth(name).is_some_and(|depth| depth > 0)
-                                && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))));
+                    let valid_root = match args.first() {
+                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. }) =>
+                            matches!(expr.as_ref(), Expr::Ident { name, .. }
+                                if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                                    && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))),
+                        Some(Expr::Ident { name, .. }) =>
+                            self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                                && self.lookup(name).is_some_and(|b|
+                                    matches!(b.ty, Type::Ref { mutable: true, .. })),
+                        _ => false,
+                    };
                     if !valid_root {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
                             "nested owned assignment currently requires a local owned map", *span));
