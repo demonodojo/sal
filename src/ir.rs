@@ -2201,8 +2201,10 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
 fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     for p in &f.params {
-        if let Some(sn) = struct_of_type(&p.ty, strings) {
-            out.insert(p.name.clone(), sn);
+        if !matches!(&p.ty, Type::Ref { .. }) {
+            if let Some(sn) = struct_of_type(&p.ty, strings) {
+                out.insert(p.name.clone(), sn);
+            }
         }
     }
     // `anys`: locals declared `any[P]`. A struct assigned to one goes into a box the local owns
@@ -2215,6 +2217,7 @@ fn fn_struct_bindings(f: &FnDef, strings: &StringEnv) -> HashMap<String, String>
                         anys.insert(name.clone());
                     }
                     let sn = match ty {
+                        Some(t) if matches!(t, Type::Ref { .. }) => None,
                         Some(t) => struct_of_type(t, strings),
                         None => value_struct(init, strings, out),
                     };
@@ -2266,6 +2269,9 @@ fn let_bound_names(b: &Block) -> HashSet<String> {
 /// field of a bound struct local it reads (`q = w.p`). Expression types are not used: their spans
 /// are only unique within one file, and the graph has many.
 fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>) -> Option<String> {
+    if matches!(value, Expr::Unary { op: UnOp::Ref | UnOp::RefMut, .. }) {
+        return None;
+    }
     // A call whose result is a reference borrows from an argument: nothing to release.
     if let Expr::Call { func, .. } = value {
         if matches!(func.as_ref(), Expr::Ident { name, .. } if strings.fn_ref_rets.contains(name)) {

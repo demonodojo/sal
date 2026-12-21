@@ -11,6 +11,24 @@ use crate::infer::InferOutput;
 use crate::span::Span;
 use crate::typed::ExprTypeEntry;
 
+/// Parameter from which a function's returned reference is borrowed.
+pub fn ref_return_param(f: &FnDef) -> Option<usize> {
+    let Type::Ref { lifetime, .. } = &f.ret else { return None };
+    if let Some(life) = lifetime {
+        return f.params.iter().enumerate().find_map(|(i, p)| match &p.ty {
+            Type::Ref { lifetime: Some(param_life), .. } if param_life == life => Some(i),
+            _ => None,
+        });
+    }
+    if f.params.first().is_some_and(|p| p.name == "self" && matches!(&p.ty, Type::Ref { .. })) {
+        return Some(0);
+    }
+    let refs: Vec<usize> = f.params.iter().enumerate()
+        .filter_map(|(i, p)| matches!(&p.ty, Type::Ref { .. }).then_some(i))
+        .collect();
+    (refs.len() == 1).then_some(refs[0])
+}
+
 #[derive(Clone)]
 struct Loan {
     place: String,
@@ -89,6 +107,7 @@ struct Cx<'a> {
     types: HashMap<(u32, u32), Type>,
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
+    ret_params: &'a HashMap<String, usize>,
     ret_refs: bool,
     slot_initializer: Option<(u32, u32)>,
     scopes: Vec<Scope>,
@@ -109,6 +128,8 @@ struct Cx<'a> {
 thread_local! {
     /// Parameter types of the fns of the other modules of the graph, by final name.
     static EXTERN_SIGS: std::cell::RefCell<HashMap<String, Vec<Type>>> = std::cell::RefCell::new(HashMap::new());
+    /// Parameter index borrowed by each reference-returning function in other modules.
+    static EXTERN_REF_RETURNS: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// Signatures of the fns this module can call from other modules. Without them a call across
@@ -229,6 +250,22 @@ pub fn set_extern_sigs(sigs: HashMap<String, Vec<Type>>) {
     EXTERN_SIGS.with(|s| *s.borrow_mut() = sigs);
 }
 
+pub fn set_extern_ref_returns(returns: HashMap<String, usize>) {
+    EXTERN_REF_RETURNS.with(|s| *s.borrow_mut() = returns);
+}
+
+fn collect_ref_return_params(prog: &Program) -> HashMap<String, usize> {
+    let mut out = EXTERN_REF_RETURNS.with(|s| s.borrow().clone());
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if let Some(i) = ref_return_param(f) {
+                out.insert(f.name.clone(), i);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     Read,
@@ -259,6 +296,7 @@ pub fn check_borrows(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
 fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
+    let ret_params = collect_ref_return_params(prog);
     let mut diags = Vec::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
@@ -269,7 +307,7 @@ fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        diags.extend(check_fn(f, entries, &structs, &sigs));
+        diags.extend(check_fn(f, entries, &structs, &sigs, &ret_params));
     }
     if diags.is_empty() {
         Ok(())
@@ -377,6 +415,7 @@ pub fn moved_places(prog: &Program, infer: &InferOutput) -> HashMap<String, Hash
 fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<PublishedMove>> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
+    let ret_params = collect_ref_return_params(prog);
     let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
     let mut cond: HashMap<String, HashSet<String>> = HashMap::new();
     let mut live: HashMap<String, HashSet<String>> = HashMap::new();
@@ -389,7 +428,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        let cx = run_fn(f, entries, &structs, &sigs, true);
+        let cx = run_fn(f, entries, &structs, &sigs, &ret_params, true);
         let (c, l) = crate::move_flow::exits(f, &event_uses(&cx.events));
         cond.entry(f.name.clone()).or_default().extend(c);
         live.entry(f.name.clone()).or_default().extend(l);
@@ -424,8 +463,9 @@ fn check_fn(
     entries: &[ExprTypeEntry],
     structs: &HashMap<String, StructDef>,
     sigs: &HashMap<String, Vec<Type>>,
+    ret_params: &HashMap<String, usize>,
 ) -> Vec<Diagnostic> {
-    let cx = run_fn(f, entries, structs, sigs, false);
+    let cx = run_fn(f, entries, structs, sigs, ret_params, false);
     let uses = event_uses(&cx.events);
     let mut diags = cx.diags;
     diags.extend(crate::move_flow::check(f, &uses));
@@ -437,6 +477,7 @@ fn run_fn<'a>(
     entries: &[ExprTypeEntry],
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
+    ret_params: &'a HashMap<String, usize>,
     publish_moves: bool,
 ) -> Cx<'a> {
     let mut types = HashMap::new();
@@ -448,6 +489,7 @@ fn run_fn<'a>(
         types,
         structs,
         sigs,
+        ret_params,
         ret_refs: false,
         slot_initializer: None,
         scopes: vec![Scope { vars: HashMap::new(), end: u32::MAX }],
@@ -685,8 +727,7 @@ impl Cx<'_> {
             Expr::Call { func, args, .. } => {
                 // A reference returned from a call becomes live at the call boundary, after
                 // the temporary argument/receiver borrows used to evaluate that call.
-                let mut result_span = e.span();
-                result_span.start = result_span.end;
+                let result_span = e.span();
                 if !self.ty_of(e).is_some_and(|t| self.ref_carrying(&t)) {
                     return Src::default();
                 }
@@ -734,7 +775,11 @@ impl Cx<'_> {
                     return out;
                 }
                 let mut out = Src::default();
+                let returned_param = fname.and_then(|name| self.ret_params.get(name).copied());
                 for (i, a) in args.iter().enumerate() {
+                    if returned_param.is_some_and(|returned| returned != i) {
+                        continue;
+                    }
                     let pty = fname.and_then(|n| self.sigs.get(n)).and_then(|s| s.get(i));
                     if pty.is_some_and(|pt| !self.ref_carrying(pt)) {
                         continue;
@@ -1150,6 +1195,13 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
+                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) && use_kind == Use::Read {
+                    self.diags.push(Diagnostic::new(
+                        ErrorCode::EBorrow,
+                        "bind the dictionary slot reference to a local before using it",
+                        *span,
+                    ));
+                }
                 // A named local and an owned field of it are stable places.
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
