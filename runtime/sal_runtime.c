@@ -120,10 +120,6 @@ static void *sal_sys_alloc_site(size_t n, const char *site) {
 #endif
 }
 
-static void *sal_sys_alloc(size_t n) {
-    return sal_sys_alloc_site(n, "arena");
-}
-
 static void sal_sys_free(void *p) {
     if (!p) {
         return;
@@ -157,7 +153,7 @@ static SalPage *sal_page_map(size_t cap) {
     pg->map_size = map_size;
     pg->data = raw + hdr;
 #ifdef SAL_INSTRUMENT
-    sal_instrument_alloc(pg->data, (int64_t)cap, 0, "arena");
+    sal_instrument_alloc(pg->data, (int64_t)cap, 0, "arena_page");
 #endif
     return pg;
 }
@@ -238,7 +234,7 @@ static void sal_arena_restore(SalArena *prev) {
 }
 
 void sal_arena_enter(void) {
-    SalArena *a = (SalArena *)sal_sys_alloc(sizeof(SalArena));
+    SalArena *a = (SalArena *)sal_sys_alloc_site(sizeof(SalArena), "arena_frame");
     if (!a) {
         sal_panic("oom");
     }
@@ -262,13 +258,20 @@ void sal_arena_leave(void) {
     sal_sys_free(a);
 }
 
-void *sal_arena_alloc_in(void *owner, int64_t n) {
+/* Distinguish heap-backed container storage from a genuinely unclosed
+ * arena frame/page in the instrumented leak report. Allocation and
+ * release semantics are unchanged. */
+static void *sal_arena_alloc_in_site(void *owner, int64_t n, const char *site) {
     size_t sz = n > 0 ? (size_t)n : 1;
     SalArena *own = owner ? sal_arena_owning(owner) : NULL;
     if (!own) {
-        return sal_sys_alloc(sz);
+        return sal_sys_alloc_site(sz, site);
     }
     return sal_arena_bump(own, sz);
+}
+
+void *sal_arena_alloc_in(void *owner, int64_t n) {
+    return sal_arena_alloc_in_site(owner, n, "owner_heap");
 }
 
 void *sal_arena_realloc(void *old, int64_t old_n, int64_t new_n) {
@@ -1548,7 +1551,7 @@ static size_t sal_map_hash(const char *s) {
 
 static void sal_map_rehash(SalMap *m, size_t nslots) {
     size_t bytes = nslots * sizeof(SalMapSlot);
-    SalMapSlot *ns = (SalMapSlot *)sal_arena_alloc_in(m, (int64_t)bytes);
+    SalMapSlot *ns = (SalMapSlot *)sal_arena_alloc_in_site(m, (int64_t)bytes, "map_slots");
     if (!ns) {
         return;
     }
@@ -3805,7 +3808,7 @@ static size_t sal_dict_find(const SalDict *d, int64_t key, uint64_t h, int *foun
 /* Moves every entry into a table of `nslots` (a power of two), in the dict's allocator. */
 static void sal_dict_resize(SalDict *d, size_t nslots) {
     size_t bytes = nslots * (sizeof(SalDictSlot) + 1);
-    SalDictSlot *ns = (SalDictSlot *)sal_arena_alloc_in(d, (int64_t)bytes);
+    SalDictSlot *ns = (SalDictSlot *)sal_arena_alloc_in_site(d, (int64_t)bytes, "dict_slots");
     if (!ns) {
         sal_panic("oom");
     }
@@ -3839,7 +3842,7 @@ static void sal_dict_order_reserve(SalDict *d, size_t need) {
         cap *= 2;
     }
     size_t bytes = cap * sizeof(int64_t);
-    int64_t *next = (int64_t *)sal_arena_alloc_in(d, (int64_t)bytes);
+    int64_t *next = (int64_t *)sal_arena_alloc_in_site(d, (int64_t)bytes, "dict_order");
     if (!next) {
         sal_panic("oom");
     }
