@@ -854,3 +854,16 @@ No test has yet been run on the corrective commits above. Do not loosen diagnost
 ## CI #358 full validation gate
 
 This commit opens a fresh full CI matrix after the CI #357 corrective pass. All development corrections above were committed with `[skip ci]`; no result is claimed for them yet. The workflow's exact head SHA is the only acceptance reference. Require all Rust/bootstrap, toolchain, language, standard, LLVM/IR, all four instrumented selfhost stages, stage-2 selfhost, generic receiver/helper specialization, TreeMap/Dict protocol and borrow fixtures, selfhost/bootstrap IR parity, memory/ASan, the `fuse.sal` per-module RSS check (strictly below 160,000 KB), and aggregate gate to finish successfully on that same SHA. In particular verify `generic_static_builder.sal`, generic MappingBuilder dispatch, TreeMap String and nominal-struct `at_mut`, AVL stress/reuse/order, and the expected-`E_BORROW` fixtures. Do not relax diagnostics or limits. Keep PR #36 open; do not merge.
+
+
+## CI #358 findings and next corrective pass (2026-12-21)
+
+CI #358 ran on `7f759f9b9f60b1f44acf60033653bac9ad4c71f0` and failed. The earlier edit to `selfhost/sem/infer.sal:985` changed `infer_recv_call` to `list_len(args)`, but the identical diagnostic line number came from a different file: `selfhost/sem/specialize.sal:985`, in `sp_append_struct_method_copies`. The borrowed `methods: &List[TFn]` was still accessed via `methods.len()` and `methods.get(j)`. Correct that actual source with `list_len(methods)` and `list_get(methods, j)` before interpreting downstream failures. CI #358 otherwise passed semantics (including the new Rust specialization regressions), frontend, LLVM, IR, kernels, standard, builtins, drops, std, instrument and target.
+
+Independent failures exposed after the common selfhost error:
+
+- Language conformance reached TreeMap tests. `tree_map_at_blocks_clear.sal` and `_drop.sal` report `function must return a value of type &mut Int` from `TreeMap.at_mut` (source `std/collections/tree_map.sal:398-404`). String and nominal-struct value tests report failures in helper return typing (including `Int_String` and `Int_Payload`), and the String test reports a numeric operation type error in its own line 31. Diagnose the reference-returning helper specialization/dispatch path and the fixture-specific errors without weakening expected borrow diagnostics.
+- `each_selfhost_module_checks_under_memory_cap` now reaches its RSS measurement and reports `selfhost/ir/fuse.sal: 160696 KB`, above the unchanged 160000 KB cap. `leaf_selfhost_modules_report_known_leaks` passed. Reduce actual compiler memory use; do not change the cap or skip fuse.sal.
+- `area-rest` passed its unit-test groups (90 library tests and the other logged suites) but fails in the per-module RSS check because it checks every selfhost source independently and the same common line-985 compile error affected many modules.
+
+The `selfhost/sem/specialize.sal` fix is committed separately; it is not yet validated. Re-run the full matrix on a single exact SHA after fixing the actual blocker, then use the newly reachable TreeMap and RSS diagnostics to drive further corrections. No merge.
