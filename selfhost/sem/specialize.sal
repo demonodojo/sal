@@ -982,8 +982,8 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
             prefix = receiver + "__"
             candidates = List.new[TFn]()
             j = 0
-            while j < methods.len()
-                f = methods.get(j)
+            while j < list_len(methods)
+                f = list_get(methods, j)
                 tps = tg_type_params(&f.tparams)
                 if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
                     candidates.push(f.clone())
@@ -994,7 +994,7 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
                 f = sorted.get(j)
                 method = f.name.slice(prefix.len(), f.name.len())
                 name = instance + "__" + method
-                if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, methods.len()) < 0
+                if sp_fn_index(&fns, &name, 0, fns.len()) < 0 && sp_fn_index(methods, &name, 0, list_len(methods)) < 0
                     fns.push(sp_instantiate(&f, &name, &vals))
                 j = j + 1
         i = i + 1
