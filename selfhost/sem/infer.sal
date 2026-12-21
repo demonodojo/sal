@@ -1510,7 +1510,59 @@ fn mapping_owned_store_root(e: &Expr) -> Int ! alloc
                 0
         _ => 0
 
+# Normalize receiver paths before ordinary index inference. The selected
+# dot is represented only in this temporary tree; source fields remain
+# unchanged until the lowering pass replays its typed records.
+fn mapping_path_prepare(c: &mut IC, e: &Expr, fname: &String, xp: Int, depth: Int) -> Expr ! alloc
+    match e
+        XField(base, fld) =>
+            child = mapping_path_prepare(c, &base, fname, xp, depth + 1)
+            receiver = infer_expr(c, &child)
+            target = ty_deref(&receiver)
+            bn = ty_base(&target)
+            if tt_struct_find(&c.env.structs, &bn) >= 0
+                if tt_field_type(&c.env.structs, &bn, &fld).len() > 0
+                    return XField(child, fld.dup())
+            pair = mapping_read_pair(c, &target)
+            if pair.len() != 2
+                return XField(child, fld.dup())
+            if mapping_type_equal(&pair.get(0), &"String") == 0
+                ic_fail(c, &"E_TYPE: mapping dot access requires String keys")
+                return XNone
+            owner = mapping_path_record_fn(fname, xp, depth)
+            actual = List.new[Expr]()
+            actual.push(child)
+            actual.push(XStr(fld.dup()))
+            XCall("$mapping_index", actual, owner, 0)
+        XCall(name, args, ta, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                actual = List.new[Expr]()
+                actual.push(mapping_path_prepare(c, &args.get(0), fname, xp, depth + 1))
+                actual.push(tc_expr(&args.get(1)))
+                XCall(name.dup(), actual, ta.dup(), at)
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn mapping_path_prepare_args(c: &mut IC, args: &List[Expr], root: Int, fname: &String, xp: Int) -> List[Expr] ! alloc
+    actual = List.new[Expr]()
+    i = 0
+    while i < args.len()
+        if i == root
+            actual.push(mapping_path_prepare(c, &args.get(i), fname, xp, 0))
+        else
+            actual.push(tc_expr(&args.get(i)))
+        i = i + 1
+    actual
+
 fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, args, 0, &fname, xp)
+        return mapping_index_assign_args_resolved(c, &actual, value, xp)
+    mapping_index_assign_args_resolved(c, args, value, xp)
+
+fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
     receiver = infer_expr(c, &args.get(0))
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -1558,6 +1610,13 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
 # Membership is key-first, unlike at/put. Neither operand is consumed.
 # Validate the selected nominal operation before any later rewriting.
 fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(1)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, args, 1, &fname, xp)
+        return mapping_membership_checked_resolved(c, &actual, xp)
+    mapping_membership_checked_resolved(c, args, xp)
+
+fn mapping_membership_checked_resolved(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid mapping membership")
         return "Unknown"
@@ -1643,11 +1702,13 @@ fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &
 
 # Dot mutation may select a String key only if no physical field exists.
 # Restrict this increment to direct locals, as for indexed mutation.
-fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String) -> Int ! alloc
-    if mapping_direct_local(base) == 0
-        ic_fail(c, &"E_TYPE: mapping dot mutation requires a local receiver")
+fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String, xp: Int) -> Int ! alloc
+    if t_dot_path_candidate(base) == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires a stable receiver")
         return 0
-    target = ty_deref(&infer_expr(c, base))
+    fname = c.cur.get(0).dup()
+    root = mapping_path_prepare(c, base, &fname, xp, 0)
+    target = ty_deref(&infer_expr(c, &root))
     bn = ty_base(&target)
     if tt_struct_find(&c.env.structs, &bn) >= 0
         if tt_field_type(&c.env.structs, &bn, fld).len() > 0
@@ -1671,7 +1732,7 @@ fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! al
                 ic_fail(c, &"E_TYPE: delete expects a mapping entry")
                 "Unknown"
         XField(base, fld) =>
-            if mapping_dot_mutation_ok(c, &base, &fld) == 0
+            if mapping_dot_mutation_ok(c, &base, &fld, xp) == 0
                 "Unknown"
             else
                 key = XStr(fld.dup())
@@ -1681,6 +1742,13 @@ fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! al
             "Unknown"
 
 fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
+    if mapping_path_has_dot(base) == 1
+        fname = c.cur.get(0).dup()
+        root = mapping_path_prepare(c, base, &fname, xp, 0)
+        return mapping_delete_operands_resolved(c, &root, key_expr, xp)
+    mapping_delete_operands_resolved(c, base, key_expr, xp)
+
+fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
     receiver = infer_expr(c, base)
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -1764,7 +1832,7 @@ fn mapping_compound_checked(c: &mut IC, name: &String, args: &List[Expr], xp: In
                 ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
                 "Unknown"
         XField(base, fld) =>
-            if mapping_dot_mutation_ok(c, &base, &fld) == 0
+            if mapping_dot_mutation_ok(c, &base, &fld, xp) == 0
                 "Unknown"
             else
                 operands = mapping_dot_operands(&base, &fld)
@@ -1774,6 +1842,13 @@ fn mapping_compound_checked(c: &mut IC, name: &String, args: &List[Expr], xp: In
             "Unknown"
 
 fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
+    if operands.len() == 2 && mapping_path_has_dot(&operands.get(0)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, operands, 0, &fname, xp)
+        return mapping_compound_operands_resolved(c, name, &actual, rhs, xp)
+    mapping_compound_operands_resolved(c, name, operands, rhs, xp)
+
+fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
     receiver = infer_expr(c, &operands.get(0))
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -1872,6 +1947,12 @@ fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! all
     mapping_index_checked_record(c, args, xp, &record_fn)
 
 fn mapping_index_checked_record(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String) -> String ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_prepare_args(c, args, 0, record_fn, xp)
+        return mapping_index_checked_record_resolved(c, &actual, xp, record_fn)
+    mapping_index_checked_record_resolved(c, args, xp, record_fn)
+
+fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String) -> String ! alloc
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid mapping index")
         return "Unknown"
@@ -2108,7 +2189,10 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
     elsif name.eq("$mapping_index") == 1
-        mapping_index_checked(c, args, at)
+        if targs.len() > 0
+            mapping_index_checked_record(c, args, at, targs)
+        else
+            mapping_index_checked(c, args, at)
     elsif name.eq("$mapping_in") + name.eq("$mapping_not_in") > 0
         mapping_membership_checked(c, args, at)
     elsif name.eq("$mapping_delete") == 1
@@ -4263,10 +4347,10 @@ fn mapping_dot_write_checked(c: &mut IC, st: &TStmt) -> Int ! alloc
         _ => 0
 
 fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) -> Int ! alloc
-    name = match base
-        XIdent(n) => n.dup()
-        _ => ""
-    receiver = tenv_type(&c.env, &name)
+    fname = c.cur.get(0).dup()
+    xp = mapping_dot_stmt_offset(st.id)
+    root = mapping_path_prepare(c, base, &fname, xp, 0)
+    receiver = infer_expr(c, &root)
     if receiver.len() == 0
         return 0
     target = ty_deref(&receiver)
@@ -4325,7 +4409,7 @@ fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: 
             rt = mapping_dot_value_at(c, &r, id, &"", &(path + "R"))
             infer_binary_types(c, &op, &lt, &rt)
         XField(base, fld) =>
-            if mapping_direct_local(&base) == 1
+            if t_dot_path_candidate(&base) == 1
                 record_fn = mapping_dot_record_fn(&c.cur.get(0), path)
                 mapping_dot_read_field(c, e, id, &base, &fld, expected, &record_fn)
             else
@@ -4333,10 +4417,9 @@ fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: 
         _ => infer_mapping_expected(c, e, expected)
 
 fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String, record_fn: &String) -> String ! alloc
-    name = match base
-        XIdent(n) => n.dup()
-        _ => ""
-    receiver = tenv_type(&c.env, &name)
+    xp = mapping_dot_stmt_offset(id)
+    root = mapping_path_prepare(c, base, record_fn, xp, 0)
+    receiver = infer_expr(c, &root)
     if receiver.len() == 0
         return infer_mapping_expected(c, e, expected)
     target = ty_deref(&receiver)
@@ -4366,10 +4449,10 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
     elsif st.kind == 1
         infer_binding(c, st)
     elsif st.kind == 3
-        if mapping_index_place(&st.target) == 1
-            return mapping_index_assign(c, &st.target, &st.expr)
         if mapping_dot_write_checked(c, st) == 1
             return 0
+        if mapping_index_place(&st.target) == 1
+            return mapping_index_assign(c, &st.target, &st.expr)
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)
