@@ -4576,6 +4576,7 @@ fn drops_desugar_program(tp: &mut TProgram, env: &TEnv, em: &List[TEnum], seen: 
     n = tp.fns.len()
     drops_desugar_fns(&mut tp.fns, vec_get(denv, 0), 0, n)
     stradd_unmark_fns(&tp.fns, 0, n)
+    drop_env_free(denv)
 
 # The move desugaring of a single-file program, with the facts `lower_program_with_callables` uses.
 fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
@@ -4611,6 +4612,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
     struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
     any_glue_all(tp, &env_tpl.structs, em, &mut out)
+    drop_env_free(denv)
     out
 
 # The functions an `any[P]` vtable points at besides the methods (`any_glue_fns` in src/ir.rs),
@@ -4877,12 +4879,16 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     prots0 = List.new[TProtocol]()
     params0 = List.new[TParam]()
     env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
-    fr = fr_new(&env, enums, map_new(), &params0, map_new())
+    md = map_new()
+    fsum = map_new()
+    fr = fr_new(&env, enums, md, &params0, fsum)
     fm0 = HT.new(0)
     cx = cx_new(&fm0, env, enums, &fns0, &prots0)
     base = glue_user_drop(&mut cx, sd)
     drop_fields(&mut cx, base, sd, &sd.fields, 0, sd.fields.len(), 0, 3, &fr, &sd.name, &"")
     insts = cx_end_body(&mut cx)
+    map_free(md)
+    map_free(fsum)
     if insts.len() == 0
         # Both branches take `insts`: a value moved on one path only is not released on the other.
         list_free(insts)
@@ -5126,6 +5132,15 @@ fn drop_env_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
     vec_push(denv, took)
     vec_push(denv, fr_summary(seen))
     denv
+
+## Release the metadata map shells after the last lowering use. Their raw
+# keys and values have separate lifetimes and are not owned by these maps.
+fn drop_env_free(denv: Int) -> Int
+    i = 0
+    while i < vec_len(denv)
+        map_free(vec_get(denv, i))
+        i = i + 1
+    vec_free(denv)
 
 # Slot 5 of the drop facts: the moves `check_borrows` publishes for each fn of `tp`, over the
 # desugared bodies with their ids (`bk_publish`). The struct tail reads them per scope.
