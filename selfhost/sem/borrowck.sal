@@ -1080,8 +1080,33 @@ fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
                 bk_dict_owned_place(c, e)
         _ => bk_dict_owned_place(c, e)
 
-fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int) -> Int ! alloc
-    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("$dict_nested_at") + name.eq("$dict_nested_slot") > 0
+fn bk_dict_method_slot(c: &BK, name: &String) -> Int ! alloc
+    dot = find_char(name, 46, 0, name.len())
+    if dot <= 0
+        0
+    else
+        recv = name.slice(0, dot)
+        method = name.slice(dot + 1, name.len())
+        if method.eq("at") + method.eq("at_mut") == 0
+            0
+        else
+            rty = tenv_type(&c.env, &recv)
+            deref = ty_deref(&rty)
+            ty_base(&deref).eq("Dict")
+
+fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int, mode: Int) -> Int ! alloc
+    method_slot = bk_dict_method_slot(c, name)
+    direct = name.eq("dict_at") + name.eq("dict_at_mut") + method_slot
+    if direct > 0 && mode == 0 && slot_init == 0
+        return bk_fail(c, &"E_BORROW: bind the dictionary slot reference to a local before using it")
+    if method_slot == 1
+        if mode != 0
+            dot = find_char(name, 46, 0, name.len())
+            recv = name.slice(0, dot)
+            receiver = XIdent(recv)
+            if bk_dict_owned_place(c, &receiver) == 0
+                return bk_fail(c, &"E_BORROW: dictionary slot lookup requires an owned local receiver or an exclusive mutable reference")
+    elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("$dict_nested_at") + name.eq("$dict_nested_slot") > 0
         if args.len() == 0
             return 0
         valid = if name.eq("$dict_nested_slot") + name.eq("$dict_nested_at") > 0
@@ -1104,8 +1129,7 @@ fn bk_visit_ref_initializer(c: &mut BK, e: &Expr, mode: Int) -> Int ! alloc
         _ => bk_visit(c, e, mode)
 
 fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_init: Int) -> Int ! alloc
-    if mode != 0
-        _check = bk_check_dict_slot(c, name, args, slot_init)
+    _check = bk_check_dict_slot(c, name, args, slot_init, mode)
     n0 = c.loans.l_place.len()
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
