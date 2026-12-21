@@ -165,14 +165,17 @@ fn tparams_copy_go(xs: &List[TParam], i: Int, n: Int, out: List[TParam]) -> List
 
 fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[String], copy_ok: List[Int], pst: NM) -> DC ! alloc
     cells = list_new[Int]()
-    _a = list_push(&mut cells, 0)
-    _b = list_push(&mut cells, 0)
-    _c = list_push(&mut cells, 0)
-    _d = list_push(&mut cells, 0)
-    _e = list_push(&mut cells, 0)
-    _f = list_push(&mut cells, 0)
-    _g = list_push(&mut cells, 0)
-    _h = list_push(&mut cells, 0)
+    # Do not bind these push results to short temporary names: the selfhost compiler
+    # uses those names for generated argument temporaries, including the List[String]
+    # argument above when it builds this large DC record.
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
+    cells.push(0)
     # Branch depth, reset by loops: an identifier tail moves on that path only.
     cells.push(0)
     # `str_as_int(&s)` whose address a `Dict` value or an enum payload stores (SPEC «Frontera
