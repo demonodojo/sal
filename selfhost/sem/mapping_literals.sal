@@ -742,21 +742,30 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
     base = ty_base(&ty_deref(&receiver_ty))
     actual = List.new[Expr]()
     if nested
-        if base.eq("Dict") == 0 || mapping_nested_loan(&operands.get(0), fname, records, &mut actual, 1, errs) == 0
+        root_ty = mapping_read_root_type(&operands.get(0), fname, records)
+        if base.eq("Dict") == 0 || root_ty.len() == 0 || tg_is_ref(&root_ty) == 1 || mapping_read_path(&operands.get(0), fname, records, &mut actual, errs) == 0
+            errs.push("E_BORROW: nested compound update requires an owned root")
             return 0
+    elsif base.eq("Dict") == 1
+        # The slot call mints the persistent exclusive loan itself.
+        actual.push(tc_expr(&operands.get(0)))
     else
         actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
     key = mapping_visit(&operands.get(1), fname, records, counter, errs)
+    at = mapping_fresh_offset(counter)
+    slot = "$map_slot_" + at.to_str()
+    if !nested && mapping_inert_read_key(&operands.get(1)) == 0
+        key_name = slot + "_key"
+        out.push(mapping_bind(&key_name, &key_ty, key))
+        key = XIdent(key_name)
     if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
-    at = mapping_fresh_offset(counter)
-    slot = "$map_slot_" + at.to_str()
     call = if nested
         XCall("$dict_nested_slot", actual, "", at)
     elsif base.eq("Dict") == 1
-        XCall("$dict_scalar_slot", actual, "", at)
+        XCall("dict_at_mut", actual, "", at)
     else
         XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
     out.push(mapping_bind(&slot, &("&mut " + val_ty), call))
