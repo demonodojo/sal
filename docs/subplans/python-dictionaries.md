@@ -903,3 +903,12 @@ CI #361 ran on `0580ccf39770f39fb9b31aab0389617509dd23a6`. The direct-import dup
 - Selfhost stage1/stage2, toolchain and ASan jobs now reach a borrow-check failure at `selfhost/sem/specialize.sal:976:31`: `sm.gens` is accessed as a field through `&StructMono` while passed into a free helper. Commits `50ae4338b033826da0df7bf76fdefaaf4018ed2f` and `37d011eaf7874b74752ed4eedd79ea13a6942aa6` add `StructMono.struct_index(&self, ...)` and route the caller through that method, avoiding moving/reborrowing the field directly.
 
 CI #361's remaining `area-rest` job is still running at the time of this note; it is the only outstanding job in that run. It is not validation of the post-run fixes above. The next full matrix must use one exact new HEAD and verify the generic reference-return cases, expected `E_BORROW` cases, selfhost stage1/stage2 and parity, ASan/LSan, and the strict `fuse.sal` RSS cap. No test threshold or expected diagnostic may be relaxed. Do not merge.
+
+
+## CI #362 full validation gate
+
+CI #361 (`50708116688`) confirmed that the emitter adapter removes the duplicate-import diagnostic. The language suite then reached reference-return typing: `TreeMap.at` returned `V` instead of `&V`, and `first_key`/`last_key` produced `Unit` when their `if` branches contained explicit returns. The current candidate fixes those paths with `tree_entry_value_ref` and a typed conditional result returned at function scope (`73e2471935da721c2fdc1b07d4458cf28382f07a` plus the current tree_map source).
+
+CI #361's remaining selfhost/toolchain/ASan blocker was `E_BORROW: cannot move a field out of a reference` at `selfhost/sem/specialize.sal:976:31`, on `sm.gens`. The current candidate adds `StructMono.struct_index(&self, ...)` and calls it from `sp_append_struct_method_copies` (`50ae4338b033826da0df7bf76fdefaaf4018ed2f`, `37d011eaf7874b74752ed4eedd79ea13a6942aa6`).
+
+CI #362 is the first full matrix for the candidate including these changes. Require no line-976 borrow error; both selfhost stage1 and stage2; parity; the TreeMap/Dict language suite including `at`, `at_mut`, `first_key`, `last_key`, String and nominal struct values; all expected `E_BORROW` fixtures; memory/ASan; and `fuse.sal` strictly below 160000 KB in `area-rest`. Do not change thresholds or expected diagnostics. Do not merge.
