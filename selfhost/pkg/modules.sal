@@ -1093,7 +1093,8 @@ fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
             fns = tp.fns.clone()
             mapping_prepare_fns(&mut fns, &mut c, &mut errs)
             if errs.len() == 0
-                _s = list_set(&mut order.progs, i, TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone()))
+                replacement = TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+                _s = list_set(&mut order.progs, i, replacement)
         i = i + 1
     if errs.len() > 0
         result_err_int(&errs.get(0))
