@@ -681,6 +681,10 @@ fn is_prelude_wrapper(name: &String) -> Int ! alloc
 fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
     if str_eq(fname, "$dict_scalar_index") + str_eq(fname, "dict_index") + str_eq(fname, "dict_at") > 0
         str_own(&"sal_dict_borrow_raw")
+    elsif str_eq(fname, "$dict_nested_at") == 1
+        str_own(&"sal_dict_nested_at")
+    elsif str_eq(fname, "$dict_nested_index") == 1
+        str_own(&"sal_dict_nested_index")
     elsif str_eq(fname, "dict_clear") == 1
         str_own(&"sal_dict_clear_entries")
     elsif str_eq(fname, "$dict_membership") == 1
