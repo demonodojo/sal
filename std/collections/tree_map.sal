@@ -30,6 +30,9 @@ fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
 fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
     Some(list_option_get_ref(&arena.values, index))
 
+fn tree_entry_value_ref[K, V](arena: &TreeArena[K, V], index: Int) -> &V ! panic
+    list_option_get_ref(&arena.values, index)
+
 fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
     list_option_get_mut(&mut arena.values, index)
 
@@ -330,16 +333,18 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
                 tree_rebalance[K, V](arena, root)
 
 method TreeMap.first_key(&self) -> Option[&K]
-    if self.root < 0
-        return None
+    result = if self.root < 0
+        None
     else
-        return tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
+        tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
+    return result
 
 method TreeMap.last_key(&self) -> Option[&K]
-    if self.root < 0
-        return None
+    result = if self.root < 0
+        None
     else
-        return tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
+        tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
+    return result
 
 # Smallest key >= key.
 method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
@@ -369,14 +374,12 @@ method TreeMap.has(&self, key: &K) -> Bool
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    if index < 0
+    result = if index < 0
         panic("TreeMap key not found")
     else
         entry = self.arena.nodes.get(index).entry
-        value = match tree_entry_value[K, V](&self.arena, entry)
-            Some(value) => value
-            None => panic("TreeMap entry not found")
-        return value
+        tree_entry_value_ref[K, V](&self.arena, entry)
+    return result
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
