@@ -359,23 +359,37 @@ fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
     t = tt_strip_lifetimes(name)
     tt_struct_find_go(structs, &t, 0, structs.len())
 
-# `ty` has no separate box: primitive cells and every instantiated one-field newtype.
-# Generic transparent wrappers have the same cell ABI once their type arguments are concrete.
+# `ty` has no separate box: primitive cells and transparent one-field wrappers around them.
+# Resolve generic fields before deciding: a wrapper around a boxed multi-field struct is a
+# borrowed object handle, not a mutable cell slot (mirror of scalarize::is_cell_type).
 fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
-    t = ty_deref(ty)
-    base = ty_base(&t)
-    if base.eq("Int") == 1 || base.eq("Float") == 1 || base.eq("Bool") == 1 || base.eq("String") == 1 || base.eq("Symbol") == 1
-        1
+    tt_is_cell_go(structs, ty, 0)
+
+fn tt_is_cell_go(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
+    if depth > 16
+        0
     else
-        si = tt_struct_find(structs, &base)
-        if si < 0
-            0
+        t = ty_deref(ty)
+        base = ty_base(&t)
+        if base.eq("Int") == 1 || base.eq("Float") == 1 || base.eq("Bool") == 1 || base.eq("String") == 1 || base.eq("Symbol") == 1
+            1
         else
-            sd = structs.get(si)
-            if sd.fields.len() == 1 && sd.tparams.len() == tt_type_arg_count(&t, 0)
-                1
-            else
+            si = tt_struct_find(structs, &base)
+            if si < 0
                 0
+            else
+                sd = structs.get(si)
+                if sd.fields.len() != 1
+                    0
+                else
+                    args = tg_args(&t)
+                    if sd.tparams.len() == 0 && args.len() == 0
+                        1
+                    elsif sd.tparams.len() != args.len()
+                        0
+                    else
+                        field = tg_subst(&sd.fields.get(0).ty, &sd.tparams, &args)
+                        tt_is_cell_go(structs, &field, depth + 1)
 
 fn tt_type_arg_count(ty: &String, i: Int) -> Int ! alloc
     if ty_type_arg(ty, i).len() == 0
