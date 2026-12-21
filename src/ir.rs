@@ -4117,6 +4117,12 @@ fn enum_layout_name_in_map(
         crate::ast::Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
         _ => return None,
     };
+    // Option and Result are compiler-provided generic enums; their definitions are
+    // not necessarily present in the module layout map, but their runtime boxes
+    // still require enum destruction when stored in owned containers.
+    if !args.is_empty() && matches!(name, "Option" | "Result") {
+        return Some(name.to_string());
+    }
     if !args.is_empty() {
         let instance = crate::specialize::mangled_name(name, args);
         if enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
@@ -5238,7 +5244,6 @@ fn lower_expr_inner(
                         TypeArg::Type(ty) => enum_layout_name_in_map(ty, &strings.enums),
                         TypeArg::Dim(_) => None,
                     })
-                    .and_then(|name| strings.enums.get(&name))
                     .is_some();
                 *counter += 1;
                 let desc = format!("t{counter}");
@@ -8401,5 +8406,18 @@ mod generic_container_drop_tests {
         assert!(field_drop(&maybe, &env, Glue { nested: true, containers: true }, 0).is_some());
         assert_eq!(enum_struct_glue_type(&boxed, &env).as_deref(), Some("Box__String"));
         assert!(struct_holds_drop("Box__String", &env));
+    }
+
+    #[test]
+    fn builtin_option_elements_keep_owned_enum_drop_glue() {
+        let program = crate::parser::parse("").unwrap();
+        let env = StringEnv::from_program(&program);
+        let option = Type::Named {
+            name: "Option".into(),
+            args: vec![Type::Named { name: "String".into(), args: vec![], span: Span::default() }],
+            span: Span::default(),
+        };
+        let args = vec![TypeArg::Type(option)];
+        assert_eq!(list_desc(&args, &env.structs, &env.enums, true), "+E");
     }
 }
