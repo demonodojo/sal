@@ -996,3 +996,14 @@ These TreeMap changes are development-only and not yet validated. The language r
 ## Additional memory peak reduction
 
 `4c1339d1e1edf54e621f6e5799eb2b3e95495406` removed the imported-function deep clones in the module move-desugaring pass. A second redundant clone of the current module remained: `compile_file_with_imports` cloned `graph.order[i].program` into `cur`, then `drops::desugar_moves` immediately cloned that program again before rewriting it. Commit `f42991e10f3bf75e168c45f4bce153b144031769` now passes the current module by reference directly to `desugar_moves`; its own transformed copy is the only mutable copy. Imported callee references still exclude the current module and are dropped before replacing it. This is another actual AST peak reduction; the unchanged RSS cap remains the acceptance criterion. Not yet CI-validated.
+
+
+## CI #366 completed findings
+
+CI #366 (`50717400114`) completed with failure on its triggering HEAD `333c3410be1bc60b2628126d885aff6b2cfadfd4`. Rust semantics passed (103 tests), as did drops, kernels, LLVM, instrument, standard, builtins, target, frontend, std and IR. The failures were:
+
+- Stage2 toolchain, all four instrumented selfhost stages, selfhost-rest and parity shared the `sp_append_struct_method_copies` ownership errors at lines 976-988. The corrective commit `4a18d7194a3d9cf7bab79d9ea6be4d53641a73de` owns the borrowed struct name with `.dup()` and passes `receiver.dup()` to the consuming index lookup. It is not in #366's tested SHA.
+- Language conformance confirmed the generic protocol validator's Rust unit suite passes but the TreeMap implementation still used unsupported `Self` in an ordinary method signature and the reference-returning `at`/`at_mut` functions did not produce their required return value. The current candidate fixes those in `73c1dacb529493e5c62ff7357907fcb7a486b5fd`: concrete `TreeMap[K,V]` implementation return type, explicit terminal returns for both borrowed slot methods. Downstream assignment, unknown-Self and stress numeric diagnostics are expected to clear with these root corrections; expected `E_BORROW` fixtures must then be checked directly.
+- `area-memory` and `area-rest` failed before yielding a valid `fuse.sal` RSS result because the shared selfhost ownership errors made the module checks fail. No memory number is claimed from #366. The extra redundant current-module AST clone removal (`f42991e10f3bf75e168c45f4bce153b144031769`) is also later than #366 and remains unvalidated.
+
+CI #367 must run the full matrix on the exact latest branch HEAD, validate all post-#366 changes, and produce a successful per-module memory check with `selfhost/ir/fuse.sal` strictly below 160000 KB. Require stage1/stage2, parity, TreeMap/Dict language and borrow fixtures, the 103-test semantics suite, ASan/LSan and aggregate gate. No threshold or expected diagnostic changes. Keep PR #36 open; do not merge.
