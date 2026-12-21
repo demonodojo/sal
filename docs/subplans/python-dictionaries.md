@@ -1436,3 +1436,10 @@ The first full matrix on `05ea5ae` stopped at Rust compilation. The follow-up co
 and passes `StringEnv` into the generic struct type resolver. This commit triggers a fresh
 full PR matrix against the corrected tree. The merge, Salkit release and production rollout
 remain explicitly out of scope.
+
+
+## Generic protocol returned-reference provenance (21 Dec)
+
+The selfhost borrow checker now records the reference source of each method in a generic protocol bound. A reference returned by an implicit receiver method (for example `m.at(key)`) is attributed to the receiver, not to the first explicit argument; methods returning a reference to an explicit parameter retain that parameter's index. Ambiguous or conflicting protocol signatures deliberately do not create a borrow origin. Added `tests/lang/mapping/generic_protocol_borrowed_return.sal` to cover the receiver-borrow case through `Mapping.at`.
+
+This is a focused regression fix and is not yet validated by the complete matrix. The branch must still pass LLVM/IR parity, selfhost, mapping sanitizers, the `fuse.sal` RSS ceiling, and the original Salkit v0.3.0 install/run check on one exact HEAD.
