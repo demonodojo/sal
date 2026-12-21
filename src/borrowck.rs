@@ -683,10 +683,11 @@ impl Cx<'_> {
                 }
             }
             Expr::Call { func, args, .. } => {
-                if !self.ty_of(e).is_some_and(|t| self.ref_carrying(&t)) {
                 // A reference returned from a call becomes live at the call boundary, after
                 // the temporary argument/receiver borrows used to evaluate that call.
-                let result_span = Span { start: e.span().end, end: e.span().end };
+                let mut result_span = e.span();
+                result_span.start = result_span.end;
+                if !self.ty_of(e).is_some_and(|t| self.ref_carrying(&t)) {
                     return Src::default();
                 }
                 let fname = match func.as_ref() {
@@ -733,11 +734,7 @@ impl Cx<'_> {
                     return out;
                 }
                 let mut out = Src::default();
-                let returned_param = fname.and_then(|n| self.returns_param.get(n)).copied();
                 for (i, a) in args.iter().enumerate() {
-                    if returned_param.is_some_and(|returned| returned != i) {
-                        continue;
-                    }
                     let pty = fname.and_then(|n| self.sigs.get(n)).and_then(|s| s.get(i));
                     if pty.is_some_and(|pt| !self.ref_carrying(pt)) {
                         continue;

@@ -2281,7 +2281,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
         // one the call was given, as `struct_clone` below reads its receiver's.
         Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop") => strings
             .expr_type(value)
-            .and_then(struct_of_type)
+            .and_then(|ty| struct_of_type(&ty, strings))
             .filter(|sn| strings.structs.contains_key(sn)),
         // `x.clone()` of a struct whose copy is made by its glue (`clone.<S>`): a fresh value the
         // local owns (SPEC «Memoria»). The clone of a describable struct is a `struct:<desc>`
@@ -2295,7 +2295,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             }
             // A receiver that is not a bound local (`xs.get(i).clone()`) has the type the
             // lowering reads to pick `clone.<S>`.
-            let sn = value_struct(src, strings, out).or_else(|| strings.expr_type(src).and_then(struct_of_type))?;
+            let sn = value_struct(src, strings, out).or_else(|| strings.expr_type(src).and_then(|ty| struct_of_type(&ty, strings)))?;
             struct_clone_glue(&sn, strings).then_some(sn)
         }
         Expr::Field { base, field, .. } => {
