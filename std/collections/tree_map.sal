@@ -334,13 +334,15 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
 
 method TreeMap.first_key(&self) -> Option[&K]
     if self.root < 0
-        return None
-    tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
+        None
+    else
+        Some(list_option_get_ref(&self.arena.keys, tree_min[K, V](&self.arena, self.root)))
 
 method TreeMap.last_key(&self) -> Option[&K]
     if self.root < 0
-        return None
-    tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
+        None
+    else
+        Some(list_option_get_ref(&self.arena.keys, tree_max[K, V](&self.arena, self.root)))
 
 # Smallest key >= key.
 method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
@@ -370,10 +372,8 @@ method TreeMap.has(&self, key: &K) -> Bool
 
 method TreeMap.at(&self, key: &K) -> &V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    if index < 0
-        panic("TreeMap key not found")
     entry = self.arena.nodes.get(index).entry
-    tree_entry_value_ref[K, V](&self.arena, entry)
+    list_option_get_ref(&self.arena.values, entry)
 
 method TreeMap.put(&mut self, key: K, value: V) -> Unit ! alloc
     index = tree_find[K, V](&self.arena, self.root, &key)
@@ -395,21 +395,18 @@ method TreeMap.remove(&mut self, key: &K) -> Bool
 
 method TreeMap.at_mut(&mut self, key: &K) -> &mut V ! panic
     index = tree_find[K, V](&self.arena, self.root, key)
-    if index < 0
-        panic("TreeMap key not found")
     entry = self.arena.nodes.get(index).entry
-    tree_entry_value_mut[K, V](&mut self.arena, entry)
+    list_option_get_mut(&mut self.arena.values, entry)
 
 method TreeMap.clear(&mut self) -> Unit
     self.root = -1
     self.size = 0
     tree_arena_clear[K, V](&mut self.arena)
 
-static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
+static TreeMap.build_empty() -> Self ! alloc
     arena = TreeArena(List.new[TreeNode](), List.new[Option[K]](), List.new[Option[V]](), List.new[Int](), -1, -1)
     TreeMap(arena, -1, 0)
 
-method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
-    built = self
-    built.put(key, value)
-    TreeMap(built.arena, built.root, built.size)
+method TreeMap.build_insert(self, key: K, value: V) -> Self ! alloc
+    self.put(key, value)
+    self
