@@ -131,8 +131,22 @@ fn fn_sig_index(fns: &List[TFn], mangled: &String, i: Int, n: Int) -> Int ! allo
     else
         fn_sig_index(fns, mangled, i + 1, n)
 
+# The parser and generic substitution insert spaces at different token
+# boundaries. Compare tokens, not formatting; keep word boundaries,
+# reference modifiers, lifetimes and qualified names significant.
+fn proto_type_tokens(t: &String, i: Int, acc: String) -> String ! alloc
+    if i >= t.len()
+        acc
+    elsif t.char(i) == 32 || t.char(i) == 9 || t.char(i) == 10
+        proto_type_tokens(t, i + 1, acc)
+    elsif tg_ident_char(t.char(i)) == 1
+        end = tg_ident_end(t, i, t.len())
+        proto_type_tokens(t, end, acc + "|" + t.slice(i, end) + "|")
+    else
+        proto_type_tokens(t, i + 1, acc + t.slice(i, i + 1))
+
 fn types_equal_text(a: &String, b: &String) -> Int ! alloc
-    trim_spaces(a.dup()).eq(trim_spaces(b.dup()))
+    proto_type_tokens(a, 0, "").eq(&proto_type_tokens(b, 0, ""))
 
 fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod, errs: &mut List[String]) -> Int ! alloc
     mangled = type_name + "__" + pm.name
