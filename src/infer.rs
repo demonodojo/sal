@@ -333,6 +333,21 @@ pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<Inf
     })
 }
 
+/// Whether ty is the current function's bare type parameter. Generic clone calls are
+/// deliberately left dotted until specialization can choose the concrete builtin.
+fn current_type_parameter(types: &TypeEnv, ty: &Type) -> bool {
+    let Type::Named { name, args, .. } = peel_refs(ty) else {
+        return false;
+    };
+    if !args.is_empty() {
+        return false;
+    }
+    let current = types.current_fn.borrow();
+    types
+        .fn_defs
+        .get(current.as_str())
+        .is_some_and(|f| f.type_params.iter().any(|p| p == name))
+}
 /// A generic fn is checked once, with its type parameters erased to `Unknown`
 /// (every value shares one representation, so there is nothing to specialize).
 fn erase_type_params(ty: &Type, params: &[String]) -> Type {
@@ -2331,7 +2346,8 @@ fn infer_method_call(
     let bty_full = check_expr(base, env, ctx, types, entries)?;
     let bty = peel_refs(&bty_full).clone();
     if let Some(caller) = active_bounded_function(types) {
-        if matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
+        if field != "clone"
+            && matches!(&bty, Type::Named { name, args, .. } if args.is_empty() && caller.type_params.contains(name)) {
             let method = crate::protocols::abstract_method_signature(types, caller, &bty, field, span)?;
             if args.len() != method.params.len() {
                 return err(format!("constrained method `{field}` has incorrect argument count"), span);
@@ -2364,6 +2380,13 @@ fn infer_method_call(
     // receiver is bound once to a synthetic name, so a chain of calls is
     // inferred in linear time.
     if field == "clone" {
+        // A generic T.clone() must stay a method call until the caller is
+        // specialized. Resolving it here as struct_clone miscompiles
+        // T = String (and other builtin types). The second method-resolution
+        // pass sees the concrete receiver and selects strdup/list_clone/etc.
+        if current_type_parameter(types, &bty) {
+            return Ok(bty.clone());
+        }
         return infer_clone_method(&bty, base, env, ctx, types, entries, span);
     }
     if field == "drop" {

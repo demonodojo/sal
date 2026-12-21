@@ -1161,3 +1161,11 @@ The user explicitly added this regression to the stabilization scope. Salkit com
 - `tests/lang/modules/http_response_any_import.sal` and its helper reproduce the cross-module borrowed coercion using two concrete response types, a default method, a borrowed String result, and reuse of the original values after dispatch. The fixture participates in ordinary language conformance, selfhost execution, and the ASan/LSan/UBSan sweep with no xfail marker.
 
 Acceptance: validate this fixture on both compilers, verify borrowed-shell cleanup and the full CI/parity requirements, and run the original Salkit reproducer against the stabilized compiler before removing its documented workaround. The code changes are committed, but no new CI wave has been started or regression results claimed.
+
+## Generic clone dispatch on borrowed type parameters (21 Dec)
+
+The known `list_filter_strings.sal` selfhost crash exercises `Collection.filter`: its generic `T` is borrowed from `List.get`, passed to the predicate, then cloned before insertion into the result. The generic clone path previously resolved `T.clone()` too early as `struct_clone`; after `T` specialized to `String`, the concrete builtin should instead be `strdup`. This is also wrong for other builtin receiver types and for generic functions with constrained type parameters.
+
+Correction candidate: Rust inference now leaves a clone call on the current function's bare type parameter as a dotted call and returns the owned `T` type; it also keeps the language clone builtin ahead of protocol-bound dispatch. The existing post-monomorphization method-resolution pass then resolves the concrete receiver to `strdup`, `list_clone`, `struct_clone`, `enum_copy`, etc. Selfhost inference mirrors the deferred call and concrete re-resolution. Added `tests/lang/collections/generic_clone_builtin_dispatch.sal` for String and Int specializations; the existing `list_filter_strings.sal` remains the protocol-default/borrowed-String regression.
+
+This is a source-level diagnosis and corrective candidate only. No local compiler execution or CI result is claimed. Keep the full CI wave held until the remaining known failures are addressed; do not weaken ownership checks, sanitizer coverage or the `fuse.sal < 160000 KB` RSS gate.

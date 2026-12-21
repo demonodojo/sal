@@ -806,8 +806,15 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     proto = ty_any_protocol(&ty_deref(rty))
     if proto.len() > 0
         infer_any_method(c, &proto, fld, args, id)
+    elsif fld.eq("clone") == 1 && infer_type_has_caller_param(c, base) == 1
+        # Keep T.clone() dotted until monomorphization. The concrete receiver
+        # then selects strdup/list_clone/struct_clone/enum_copy as appropriate.
+        if args.len() != 1
+            ic_fail(c, &"clone takes no arguments")
+            "Unknown"
+        else
+            ty_deref(rty)
     elsif fld.eq("clone") == 1
-        # Clone is a language builtin for generic values, not a user protocol bound.
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
     elsif infer_type_has_caller_param(c, base) == 1
         infer_constrained_method(c, base, fld, args, id)
