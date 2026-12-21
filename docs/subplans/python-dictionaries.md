@@ -1236,3 +1236,10 @@ CI #376 reported `selfhost_mapping_dot_method_arguments` returning 36 instead of
 Correction candidate: the synthetic receiver is now skipped unconditionally when indexing explicit method arguments. This keeps `w.add(d.port)` and `Worker(20).add(d.port)` on the same mapping argument path. The existing selfhost method-argument regression covers both forms, binary mapping arguments, and struct-field arguments.
 
 No test or CI result is claimed for this candidate.
+## Loop-carried mapping slot temporary loans (21 Dec)
+
+CI #376 reported selfhost `E_BORROW: d already borrowed` in mapping-dot mutation/condition loops. The borrow checker widened a reference loan across a loop backedge whenever its binding had a use in the loop. That is correct for a reference retained unchanged across iterations, but wrong for a lowering temporary that is rebound unconditionally at the top of each iteration: the new binding ends the previous slot loan before the next use.
+
+Correction candidate: loop liveness now identifies the local binding associated with a keyed reference loan and checks for an unconditional rebind in the loop body before the next use. Writes inside conditional branches or nested loops are not treated as definite kills. Genuine loop-carried borrows remain live and continue to conflict. The mapping-dot condition/mutation and mutable-slot conflict fixtures remain required.
+
+No test or CI result is claimed for this candidate; no borrow diagnostic or sanitizer coverage is suppressed.
