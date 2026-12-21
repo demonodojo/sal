@@ -835,12 +835,15 @@ Corrections committed incrementally on the existing PR branch, all with `[skip c
 - `fc34ac13d5c7f549fcad573b24da1ed7d2a93fa5`: additionally hardened `mapping_prepare_graph` to access the mutable `order.progs` list through `list_len`, `list_get`, and `list_set`. This was a useful adjacent correction, but was not the source of CI #357's line-985 diagnostic.
 - `38d13dd926e483616b4da986f137937bb207f3d8`: updated the two Rust test-only `Instancer` initializers to include the fields added by receiver-method specialization. CI #357's toolchain failure was a Rust test compile error, not a production compiler diagnostic.
 - `134abca67591fbfe22d3d716e154b453451a49fd`: replaced the borrowed-list method call `args.len()` with the explicit `list_len(args)` builtin in `infer_recv_call`. This is the actual correction for the shared line-985 selfhost failure.
+- `c27c04577964aba77b90df1b59a181c6b24ab89d`: enabled the existing erased-generic Dict-key deferral during generic-struct preparation. This pass re-infers abstract templates before it can discover concrete struct constructors; without the same narrow deferral used by function specialization, a generic static factory can prevent all struct instances from being emitted.
+- `cee385437efc11561583541c5f132e0f344a2608`: the consuming TreeMap builder now moves `self` into a mutable local, mutates that owner, and returns it. This targets the by-value receiver copy error from `build_insert`.
+- `ed89e4359ce01bf7c5481d06280e3b3cbf70867b`: strengthened the generic static-factory regression to assert that `Store__String_Int` is actually materialized, and added a consuming generic receiver regression that mutates a local copy and returns the concrete receiver type.
 - `538d8e17cffc24a0040bba8e7ead676dad0d6d70`: forwarded explicit `[K, V]` type arguments at 72 TreeMap arena-helper call sites. CI #357 showed that helpers whose only generic evidence came from `TreeArena[K, V]` were left unspecialized after struct monomorphization rewrote the arena to its concrete nominal instance. This is a targeted specialization/dispatch correction; it remains unverified until the next test run.
 
 Outstanding from CI #357, not yet declared fixed:
 
-- `generic_static_builder.sal` reached the backend with unresolved `sal_Store`; investigate the struct-constructor/second struct-monomorphization path for concrete generic static-factory copies.
-- TreeMap's concrete `build_insert` receiver copy returned a type error for `TreeMap[Int, String]` and `TreeMap[Int, Payload]`; confirm whether receiver-method specialization rewrites the by-value `self` parameter and return type consistently.
+- `generic_static_builder.sal` reached the backend with unresolved `sal_Store`. The struct-preparation pass now defers only erased generic Dict keys, and the regression asserts the concrete `Store__String_Int` instance; this candidate fix remains unverified.
+- TreeMap's concrete `build_insert` receiver copy returned a type error for `TreeMap[Int, String]` and `TreeMap[Int, Payload]`. The implementation now mutates a local owner and returns it, with a matching generic consuming-receiver regression; both remain unverified.
 - Re-run the expected-`E_BORROW` tests after the TreeMap helper specialization fix; CI #357 instead saw earlier type errors. Recheck `tree_map_stress`'s line-31 type error as well.
 - The two generic TreeMap reference-returning helpers and the full generic-helper dispatch chain must be verified in both Rust and selfhost, including string and nominal struct values.
 
