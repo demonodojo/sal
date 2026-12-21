@@ -1,0 +1,7 @@
+# error: E_TYPE
+# Unused generic struct declarations still have to resolve their nominal bounds.
+struct Bad[T: Missing]
+    value: T
+
+fn main() -> Int
+    0
