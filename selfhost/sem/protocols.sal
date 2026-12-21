@@ -160,8 +160,10 @@ fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod,
         # Be defensive about Self in associated return/parameter types. The
         # claim arguments are substituted by check_proto_methods; this final
         # substitution binds Self to the concrete generic receiver instance.
-        self_tps = with_self(&List.new[String](), &"Self")
-        self_vals = with_self(&List.new[String](), &self_type)
+        self_tps = List.new[String]()
+        self_tps.push("Self")
+        self_vals = List.new[String]()
+        self_vals.push(self_type.clone())
         concrete = proto_subst_method(pm, &self_tps, &self_vals)
         want_self = provided_self_type(&self_type, concrete.self_ref)
         is_static = if f.mkind >= 2

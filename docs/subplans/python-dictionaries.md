@@ -1225,3 +1225,7 @@ Development HEAD before this validation trigger: `8fe31cc422d523948d8ff5d5790d89
 - Preserve the other corrections in this branch, including cross-module vtables, generic clone dispatch, associated Self conformance, qualified protocol annotations, static generic parameters, and module-call type-argument stamps.
 
 Run the complete 21-area CI matrix and aggregate gate against the exact triggering commit. This is a validation/diagnostic run of the corrective batch, not a claim that all bugs or leaks are resolved. Cross-arena owned nested stores remain deliberately gated until destination-allocator transfer is implemented and verified; additional heterogeneous metadata payload lifetimes remain open. No test exclusion, weakened diagnostic, instrumentation suppression, RSS relaxation, merge into main, or release. Require full mapping ASan/LSan/UBSan, both compilers and selfhost parity, and fuse.sal RSS strictly below 160000 KB. Inspect actual remaining failures before changing code again.
+
+### Protocol conformance substitution cleanup
+
+The final `Self` substitution now builds its one-element type-parameter and value lists as named locals before borrowing them. This avoids relying on references to temporary lists while preserving the same idempotent signature normalization.
