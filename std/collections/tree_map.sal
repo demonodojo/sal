@@ -324,16 +324,10 @@ fn tree_remove[K: Ord, V](arena: &mut TreeArena[K, V], root: Int, key: &K) -> In
                 tree_rebalance[K, V](arena, root)
 
 method TreeMap.first_key(&self) -> Option[&K]
-    if self.root < 0
-        None
-    else
-        Some(list_option_get_ref(&self.arena.keys, tree_min[K, V](&self.arena, self.root)))
+    tree_key_at[K, V](&self.arena, tree_min[K, V](&self.arena, self.root))
 
 method TreeMap.last_key(&self) -> Option[&K]
-    if self.root < 0
-        None
-    else
-        Some(list_option_get_ref(&self.arena.keys, tree_max[K, V](&self.arena, self.root)))
+    tree_key_at[K, V](&self.arena, tree_max[K, V](&self.arena, self.root))
 
 # Smallest key >= key.
 method TreeMap.lower_bound(&self, key: &K) -> Option[&K]
