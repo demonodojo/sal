@@ -481,12 +481,26 @@ fn bk_dot(place: &String, i: Int, n: Int) -> Int ! alloc
     else
         bk_dot(place, i + 1, n)
 
-fn bk_root_param(c: &BK, place: &String) -> Int ! alloc
+# Resolve the provenance of a reborrow of a local alias. Search older
+# bindings only, so a shadowed name cannot change the original referent.
+fn bk_root_param_before(c: &BK, place: &String, before: Int) -> Int ! alloc
     root = bk_root(place)
-    if bk_kind(c, &root) == 1
+    i = bk_find(c, &root, before)
+    if i < 0
+        0
+    elsif c.o_kind.get(i) == 1
         1
+    elsif c.o_kind.get(i) == 2
+        origin = c.o_place.get(i)
+        if origin.len() == 0
+            0
+        else
+            bk_root_param_before(c, &origin, i - 1)
     else
         0
+
+fn bk_root_param(c: &BK, place: &String) -> Int ! alloc
+    bk_root_param_before(c, place, c.o_name.len() - 1)
 
 fn bk_overlaps(a: &String, b: &String) -> Int ! alloc
     if str_eq(a, b) == 1
