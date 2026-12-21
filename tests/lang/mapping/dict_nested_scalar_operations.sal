@@ -9,9 +9,10 @@ fn main() -> Int ! alloc, panic
     middle.put(7, leaf)
     d = Dict.new[String, Dict[Int, Dict[String, Int]]]()
     d.put("server", middle)
-    d["server"][7]["x"] = 41
+    d["server"][7]["x"] = 40
+    d["server"][7]["x"] += 1
     d["server"][7]["new"] = 1
-    if "remove" in d["server"][7] && delete d["server"][7]["remove"] && !("remove" in d["server"][7]) && !delete d["server"][7]["remove"]
+    if "remove" in d["server"][7] && delete d["server"][7]["remove"] && !("remove" in d["server"][7]) && !(delete d["server"][7]["remove"])
         d["server"][7]["x"] + d["server"][7]["new"]
     else
         0
