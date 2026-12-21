@@ -1169,3 +1169,11 @@ The known `list_filter_strings.sal` selfhost crash exercises `Collection.filter`
 Correction candidate: Rust inference now leaves a clone call on the current function's bare type parameter as a dotted call and returns the owned `T` type; it also keeps the language clone builtin ahead of protocol-bound dispatch. The existing post-monomorphization method-resolution pass then resolves the concrete receiver to `strdup`, `list_clone`, `struct_clone`, `enum_copy`, etc. Selfhost inference mirrors the deferred call and concrete re-resolution. Added `tests/lang/collections/generic_clone_builtin_dispatch.sal` for String and Int specializations; the existing `list_filter_strings.sal` remains the protocol-default/borrowed-String regression.
 
 This is a source-level diagnosis and corrective candidate only. No local compiler execution or CI result is claimed. Keep the full CI wave held until the remaining known failures are addressed; do not weaken ownership checks, sanitizer coverage or the `fuse.sal < 160000 KB` RSS gate.
+
+### Clone dispatch follow-up
+
+- `47d7571`: check clone arity in bootstrap inference before the generic early return, matching the selfhost requirement that `clone()` takes no arguments.
+- `0e7f0dd`: add a negative generic-clone arity conformance fixture.
+- `eb42dec`: extend the positive generic clone fixture to drop the cloned String and then read the original borrowed source, checking independent ownership in addition to concrete dispatch.
+
+The original `list_filter_strings.sal` fixture is unchanged. These are source-level corrections and regression tests, not passing execution results. No CI wave was triggered; validate both compilers and mapping sanitizers at the agreed gate before declaring this bug fixed.
