@@ -389,12 +389,6 @@ fn tt_is_cell_go(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! allo
                         field = tg_subst(&sd.fields.get(0).ty, &sd.tparams, &args)
                         tt_is_cell_go(structs, &field, depth + 1)
 
-fn tt_type_arg_count(ty: &String, i: Int) -> Int ! alloc
-    if ty_type_arg(ty, i).len() == 0
-        i
-    else
-        tt_type_arg_count(ty, i + 1)
-
 # A cell type whose value has to be released: a `String`, or a transparent wrapper around one.
 # Substitute generic arguments before following the field (mirror of scalarize::cell_needs_drop).
 fn tt_cell_needs_drop(structs: &List[TStruct], ty: &String) -> Int ! alloc
