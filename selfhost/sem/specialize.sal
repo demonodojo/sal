@@ -973,7 +973,7 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
     i = start
     while i < end
         receiver = sm.news_from.get(i)
-        instance = sm.news.get(i).name
+        instance = &sm.news.get(i).name
         gi = sm.struct_index(receiver, 0)
         if gi >= 0
             g = sm.gens.get(gi)
