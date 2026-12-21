@@ -1369,3 +1369,9 @@ The owned replacement operand may itself be an owned function parameter (for exa
 `replacement: String` in an `@arena` function); it is not required to be declared in the
 function body. Shared/reference parameters remain rejected, and the operand is still moved into
 the nested map.
+
+
+The selfhost exclusive-root check now accepts mutable-reference parameters as well as local
+mutable-reference bindings; it still rejects shared references and references reached through
+a shared path. This matches the Rust checker and allows `@arena` functions to update nested
+owned dictionaries through `&mut Dict` parameters.

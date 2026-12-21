@@ -944,7 +944,7 @@ fn bk_dict_mut_ref_root(c: &BK, e: &Expr) -> Int ! alloc
         return 0
     root = bk_root(&place)
     i = bk_idx(c, &root)
-    if i < c.scopes.scope_o.get(0) || i < 0
+    if i < 0
         return 0
     ty = bk_local_ty(c, e)
     if bk_mut_ref(&ty) == 1 && bk_behind_shared(c, e) == 0
