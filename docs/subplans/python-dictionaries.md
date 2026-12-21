@@ -1398,3 +1398,8 @@ wrappers unless they had an explicit `Drop` implementation, even when their conc
 owned a String/container. `field_struct_glue` now delegates to `struct_enum_glue_t` (which
 checks the full nested heap graph), matching the Rust IR and preserving payload drop/clone
 glue for `Option[TreeKey[String]]` and equivalent generic wrappers.
+
+
+Added a Rust IR regression that checks the concrete generic enum descriptor (`+E`), Dict enum
+kind, enum payload free, and nested String drop glue for a transparent generic wrapper. This
+pins the generic container ownership path independently of the TreeMap stress test.

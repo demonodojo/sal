@@ -8357,3 +8357,29 @@ mod arena_export_emission_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod generic_container_drop_tests {
+    use super::*;
+    use crate::span::Span;
+
+    #[test]
+    fn generic_enum_and_struct_elements_keep_owned_drop_glue() {
+        let program = crate::parser::parse(
+            "struct Box[T]\n    value: T\nstruct Box__String\n    value: String\nenum Maybe[T]\n    Some(T)\n    None\nenum Maybe__String\n    Some(String)\n    None\n",
+        ).unwrap();
+        let env = StringEnv::from_program(&program);
+        let string = Type::Named { name: "String".into(), args: vec![], span: Span::default() };
+        let maybe = Type::Named { name: "Maybe".into(), args: vec![string.clone()], span: Span::default() };
+        let boxed = Type::Named { name: "Box".into(), args: vec![string], span: Span::default() };
+        let enum_args = vec![TypeArg::Type(maybe.clone())];
+
+        assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, true), "+E");
+        assert_eq!(list_desc(&enum_args, &env.structs, &env.enums, false), "i");
+        assert_eq!(dict_val_kind(&maybe, &env.structs, &env.enums), 5);
+        assert!(field_drop(&maybe, &env, Glue { nested: true, containers: true }, 0).is_some());
+        assert_eq!(enum_struct_glue_type(&boxed, &env).as_deref(), Some("Box__String"));
+        assert!(struct_holds_drop("Box__String", &env));
+    }
+}
