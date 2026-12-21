@@ -93,27 +93,50 @@ fn tensor_param_sig(name: &str, ty: &Type) -> Option<TensorParamSig> {
 /// a one-field struct of a cell type), or it is a `String`, whose block `*s = v` replaces.
 pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     match ty {
-        Type::Named { name, args, .. } if args.is_empty() => {
+        Type::Named { name, args, .. } => {
             matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
-                || structs.get(name).is_some_and(|sd| sd.type_params.is_empty() && crate::layout::is_transparent_struct(sd))
+                && args.is_empty()
+                || structs.get(name).is_some_and(|sd| {
+                    crate::layout::is_transparent_struct(sd)
+                        && sd.type_params.len() == args.len()
+                })
+        }
+        Type::Qualified { name, args, .. } => {
+            matches!(name.as_str(), "Int" | "Float" | "Bool" | "String" | "Symbol")
+                && args.is_empty()
+                || structs.get(name).is_some_and(|sd| {
+                    crate::layout::is_transparent_struct(sd)
+                        && sd.type_params.len() == args.len()
+                })
         }
         _ => false,
     }
 }
 
 /// A cell type whose value has to be released: a `String`, or a one-field struct around one.
+/// Substitute the concrete arguments before following a generic transparent wrapper.
 pub fn cell_needs_drop(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
-    match ty {
-        Type::Named { name, args, .. } if args.is_empty() => {
-            name == "String"
-                || structs.get(name).is_some_and(|sd| {
-                    sd.type_params.is_empty()
-                        && crate::layout::is_transparent_struct(sd)
-                        && sd.fields.first().is_some_and(|f| cell_needs_drop(&f.ty, structs))
-                })
+    fn needs_drop(ty: &Type, structs: &HashMap<String, StructDef>, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
         }
-        _ => false,
+        let (name, args) = match ty {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name, args),
+            _ => return false,
+        };
+        if name == "String" && args.is_empty() {
+            return true;
+        }
+        let Some(sd) = structs.get(name) else { return false };
+        if !crate::layout::is_transparent_struct(sd) || sd.type_params.len() != args.len() {
+            return false;
+        }
+        let sub: HashMap<String, Type> = sd.type_params.iter().cloned()
+            .zip(args.iter().cloned()).collect();
+        let field = crate::specialize::subst(&sd.fields[0].ty, &sub);
+        needs_drop(&field, structs, depth + 1)
     }
+    needs_drop(ty, structs, 0)
 }
 
 /// Name of the struct that `ty` is passed as, when it is scalarised.
