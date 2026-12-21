@@ -9,3 +9,14 @@ fn f(n: Int) -> Int
 
 fn main() -> Int
     f(1)
+
+fn dispatch(kind: Int) -> Int
+    if kind == 1
+        f(kind)
+        0
+    elsif kind == 2
+        f(kind)
+        1
+    else
+        f(kind)
+        0

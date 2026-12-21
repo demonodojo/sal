@@ -8,3 +8,15 @@ fn f(n: Int) -> Int
 
 fn main() -> Int
     f(1)
+
+fn dispatch(kind: Int) -> Int
+    match kind
+        1 =>
+            f(kind)
+            0
+        2 =>
+            f(kind)
+            1
+        _ =>
+            f(kind)
+            0

@@ -429,6 +429,13 @@ fn standard_fix_matchif_block() {
     let (_dir, got, out) = fix_in_temp(&input);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(got, read_fixture("matchif_block_out.sal"));
+    sal_compiler::parser::parse(&got).expect("fixed match must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+    let (_dir, no_newline, out) = fix_in_temp(input.trim_end());
+    assert!(out.status.success());
+    assert_eq!(no_newline, got);
 }
 
 // A comment at the head of the last branch stays in it; the comment of the next item stays

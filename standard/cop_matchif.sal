@@ -480,19 +480,21 @@ fn mi_suite_start(lex: &Lex, indent_i: Int) -> Int ! alloc
     else
         lex.end(indent_i)
 
-# The last token of the suite that is not a newline, an INDENT or a DEDENT.
-fn mi_last_code(lex: &Lex, lo: Int, i: Int) -> Int ! alloc
-    if i <= lo
+# Numeric literals have no token in the style lexer. Walk back from DEDENT
+# over blank lines and comments so a final numeric value stays in the arm.
+fn mi_last_code_end(src: &String, lo: Int, end: Int) -> Int ! alloc
+    if end <= lo
         lo
-    elsif lex.kind(i) == TK_NL || lex.kind(i) == TK_INDENT || lex.kind(i) == TK_DEDENT
-        mi_last_code(lex, lo, i - 1)
     else
-        i
+        start = mi_find_line_start(src, end - 1)
+        first = mi_trim_left(src, start, end)
+        if first == end || src.char(first) == 35
+            mi_last_code_end(src, lo, start - 1)
+        else
+            end
 
-# The end of the suite's last line of code (its newline excluded; a trailing comment included).
 fn mi_suite_code_end(src: &String, lex: &Lex, indent_i: Int, suite_end: Int) -> Int ! alloc
-    last = mi_last_code(lex, indent_i, suite_end - 1)
-    mi_find_first_nl(src, lex.end(last), src.len())
+    mi_last_code_end(src, mi_suite_start(lex, indent_i), lex.start(suite_end - 1))
 
 # The end of the `if` that becomes a `match`: the newline of its last line of code.
 fn mi_if_end(src: &String, lex: &Lex, indent_i: Int, suite_end: Int) -> Int ! alloc
@@ -543,23 +545,6 @@ fn body_is_block(b: &String) -> Int ! alloc
         1
     else
         0
-
-fn mi_multiple_code_lines(b: &String, i: Int, count: Int) -> Int ! alloc
-    if i >= b.len()
-        if count > 1
-            1
-        else
-            0
-    else
-        end = mi_find_first_nl(b, i, b.len())
-        line = mi_trim(&b.slice(i, end))
-        next = if line.len() == 0
-            count
-        elsif line.char(0) == 35
-            count
-        else
-            count + 1
-        mi_multiple_code_lines(b, end + 1, next)
 
 fn body_has_break(b: &String) -> Int ! alloc
     if b.contains(d"\nbreak\n") == 1
@@ -711,7 +696,7 @@ fn mi_finish_else(src: &String, lex: &Lex, n: Int, if_i: Int, scrut: String, arm
         return mi_fail()
     suite_end = mi_consume_suite(lex, n, ind)
     b = suite_body(src, lex, ind, suite_end, 0)
-    if mi_multiple_code_lines(&b, 0, 0) == 1 || b.contains(d" = ") == 1
+    if b.contains(d" = ") == 1
         return mi_fail()
     if body_has_break(&b) == 1
         return mi_fail()
