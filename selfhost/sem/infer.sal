@@ -2141,7 +2141,7 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
     elsif infer_is_lambda_marker(&tenv_type(&c.env, name)) == 1
         infer_lambda_marker_call(c, name, args, tys, &tenv_type(&c.env, name))
     elsif lowering_only_runtime_fn(name) == 1
-        ic_fail(c, &("unknown function `" + name + "`"))
+        ic_fail(c, &("E_TYPE: unknown function `" + name + "`"))
         "Unknown"
     elsif name.len() > 18 && name.slice(0, 18).eq("__protocol_static_") == 1
         # `Self.m(..)` in a provided body where `m` is not a static of the protocol.
@@ -2226,6 +2226,14 @@ fn lowering_only_runtime_fn(name: &String) -> Int ! alloc
         "sal_dict_borrow_raw" => 1
         "dict_borrow_slot" => 1
         "sal_dict_borrow_slot" => 1
+        "dict_nested_index" => 1
+        "sal_dict_nested_index" => 1
+        "dict_nested_put" => 1
+        "sal_dict_nested_put" => 1
+        "dict_nested_at" => 1
+        "dict_nested_slot" => 1
+        "dict_nested_has" => 1
+        "dict_nested_remove" => 1
         _ => 0
 
 # ---- typed builtins ----
