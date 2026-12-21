@@ -991,3 +991,8 @@ The #366 language suite also reached the TreeMap surface and exposed two remaini
 - `TreeMap.at` and `at_mut` still failed the required reference return check when the final expression was the list-option reference intrinsic. Both now use explicit terminal `return` statements for the borrowed slot result. The expected borrow-conflict fixtures remain unchanged; this change only makes the reference result explicit.
 
 These TreeMap changes are development-only and not yet validated. The language run also showed downstream `Self` assignment/unknown-type and stress numeric-type errors caused by the same builder/reference return issues. #366 continues on its original SHA and must finish to capture the RSS result; the next full matrix must include these fixes and the `sp_append_struct_method_copies` ownership correction. No limits or expected diagnostics may be relaxed. Do not merge.
+
+
+## Additional memory peak reduction
+
+`4c1339d1e1edf54e621f6e5799eb2b3e95495406` removed the imported-function deep clones in the module move-desugaring pass. A second redundant clone of the current module remained: `compile_file_with_imports` cloned `graph.order[i].program` into `cur`, then `drops::desugar_moves` immediately cloned that program again before rewriting it. Commit `f42991e10f3bf75e168c45f4bce153b144031769` now passes the current module by reference directly to `desugar_moves`; its own transformed copy is the only mutable copy. Imported callee references still exclude the current module and are dropped before replacing it. This is another actual AST peak reduction; the unchanged RSS cap remains the acceptance criterion. Not yet CI-validated.
