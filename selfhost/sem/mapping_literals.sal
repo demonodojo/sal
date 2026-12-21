@@ -49,14 +49,72 @@ fn mapping_read_receiver(e: &Expr) -> Int ! alloc
 
 # Flatten the path using the recorded type at each step. The runtime
 # traverses from one borrowed root, never from a temporary owned handle.
+# A source field has no byte offset in Expr. Give every selected dot in
+# a receiver chain its own structural record namespace, relative to the
+# enclosing operation, including the depth of intervening brackets.
+fn mapping_path_record_fn(fname: &String, xp: Int, depth: Int) -> String ! alloc
+    "$mapping-path:" + fname + ":" + xp.to_str() + ":" + depth.to_str()
+
+fn mapping_path_has_dot(e: &Expr) -> Int
+    match e
+        XField(base, fld) => 1
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                mapping_path_has_dot(&args.get(0))
+            else
+                0
+        _ => 0
+
+fn mapping_path_record_owner(fname: &String, ta: &String) -> String ! alloc
+    if ta.len() > 0
+        ta.dup()
+    else
+        fname.dup()
+
+# Replay only the dot selections made by typed preliminary inference.
+# Structural fields remain fields, even when their spelling is a key.
+fn mapping_path_replay(e: &Expr, fname: &String, xp: Int, depth: Int, records: &HT) -> Expr ! alloc
+    match e
+        XField(base, fld) =>
+            owner = mapping_path_record_fn(fname, xp, depth)
+            child = mapping_path_replay(&base, fname, xp, depth + 1, records)
+            if records.get(&mapping_record_key(&owner, 0, 0 - 1)).len() > 0
+                args = List.new[Expr]()
+                args.push(child)
+                args.push(XStr(fld.dup()))
+                XCall("$mapping_index", args, owner, 0)
+            else
+                XField(child, fld.dup())
+        XCall(name, args, ta, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                actual = List.new[Expr]()
+                actual.push(mapping_path_replay(&args.get(0), fname, xp, depth + 1, records))
+                actual.push(tc_expr(&args.get(1)))
+                XCall(name.dup(), actual, ta.dup(), at)
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn mapping_path_replay_args(args: &List[Expr], root: Int, fname: &String, xp: Int, records: &HT) -> List[Expr] ! alloc
+    actual = List.new[Expr]()
+    i = 0
+    while i < args.len()
+        if i == root
+            actual.push(mapping_path_replay(&args.get(i), fname, xp, 0, records))
+        else
+            actual.push(tc_expr(&args.get(i)))
+        i = i + 1
+    actual
+
 fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr], errs: &mut List[String]) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_index") == 0 || args.len() != 2
                 errs.push("E_TYPE: invalid nested mapping path")
                 return 0
-            receiver = records.get(&mapping_record_key(fname, xp, 0))
-            result = records.get(&mapping_record_key(fname, xp, 0 - 1))
+            owner = mapping_path_record_owner(fname, targs)
+            receiver = records.get(&mapping_record_key(&owner, xp, 0))
+            result = records.get(&mapping_record_key(&owner, xp, 0 - 1))
             if ty_base(&ty_deref(&receiver)).eq("Dict") == 0 || ty_base(&ty_deref(&result)).eq("Dict") == 0
                 errs.push("E_TYPE: nested traversal requires Dict-valued entries")
                 return 0
@@ -76,10 +134,11 @@ fn mapping_read_path(e: &Expr, fname: &String, records: &HT, out: &mut List[Expr
 # implicit shared reference of a later lookup.
 fn mapping_read_root_type(e: &Expr, fname: &String, records: &HT) -> String ! alloc
     match e
-        XCall(name, args, _, xp) =>
+        XCall(name, args, ta, xp) =>
             if name.eq("$mapping_index") == 1 && args.len() == 2
                 if mapping_stable_key(&args.get(0)) == 1
-                    records.get(&mapping_record_key(fname, xp, 0))
+                    owner = mapping_path_record_owner(fname, &ta)
+                    records.get(&mapping_record_key(&owner, xp, 0))
                 else
                     mapping_read_root_type(&args.get(0), fname, records)
             else
@@ -121,7 +180,7 @@ fn mapping_dot_write_place(st: &TStmt) -> Int
     if st.kind != 3 || st.id <= 0
         return 0
     match st.target
-        XField(base, fld) => mapping_direct_local(&base)
+        XField(base, fld) => t_dot_path_candidate(&base)
         _ => 0
 
 # Binding and return expressions have stable source statement IDs too.
@@ -244,10 +303,10 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
             mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
             0
-        elsif st.kind == 3 && mapping_index_place(&st.target) == 1
+        elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
             0
-        elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
+        elsif st.kind == 3 && mapping_index_place(&st.target) == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
             0
         else
@@ -362,6 +421,12 @@ fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! all
 # followed immediately by a scalar dereference. The regular ownership
 # and effect passes see both the actual receiver and key.
 fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_read_resolved(&actual, fname, xp, records, counter, errs)
+    mapping_lower_read_resolved(args, fname, xp, records, counter, errs)
+
+fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
     result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
@@ -427,7 +492,7 @@ fn mapping_lower_dot_at(e: &Expr, id: Int, fname: &String, path: &String, record
         XField(base, fld) =>
             record_fn = mapping_dot_record_fn(fname, path)
             xp = mapping_dot_stmt_offset(id)
-            if mapping_direct_local(&base) == 1 && records.get(&mapping_record_key(&record_fn, xp, 0 - 1)).len() > 0
+            if records.get(&mapping_record_key(&record_fn, xp, 0 - 1)).len() > 0
                 operands = mapping_dot_operands(&base, &fld)
                 mapping_lower_read(&operands, &record_fn, xp, records, counter, errs)
             else
@@ -448,6 +513,12 @@ fn mapping_lower_write(st: &TStmt, fname: &String, records: &HT, counter: &mut L
             tc_stmt(st)
 
 fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_put_resolved(&actual, value, fname, xp, records, counter, errs)
+    mapping_lower_put_resolved(args, value, fname, xp, records, counter, errs)
+
+fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
     result_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
@@ -488,6 +559,12 @@ fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, r
 # order in the call itself. Nominal dispatch may reorder only inert keys
 # and a direct local receiver, as checked by preliminary inference.
 fn mapping_lower_membership(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(1)) == 1
+        actual = mapping_path_replay_args(args, 1, fname, xp, records)
+        return mapping_lower_membership_resolved(name, &actual, fname, xp, records, counter, errs)
+    mapping_lower_membership_resolved(name, args, fname, xp, records, counter, errs)
+
+fn mapping_lower_membership_resolved(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
@@ -558,6 +635,12 @@ fn mapping_lower_delete(args: &List[Expr], fname: &String, xp: Int, records: &HT
             XNone
 
 fn mapping_lower_remove(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_replay_args(args, 0, fname, xp, records)
+        return mapping_lower_remove_resolved(&actual, fname, xp, records, counter, errs)
+    mapping_lower_remove_resolved(args, fname, xp, records, counter, errs)
+
+fn mapping_lower_remove_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
     if args.len() != 2 || receiver_ty.len() == 0 || key_ty.len() == 0
@@ -638,6 +721,12 @@ fn mapping_lower_compound(e: &Expr, fname: &String, records: &HT, counter: &mut 
             0
 
 fn mapping_lower_slot(name: &String, operands: &List[Expr], rhs: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    if operands.len() == 2 && mapping_path_has_dot(&operands.get(0)) == 1
+        actual = mapping_path_replay_args(operands, 0, fname, xp, records)
+        return mapping_lower_slot_resolved(name, &actual, rhs, fname, xp, records, counter, out, errs)
+    mapping_lower_slot_resolved(name, operands, rhs, fname, xp, records, counter, out, errs)
+
+fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr, fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
     val_ty = records.get(&mapping_record_key(fname, xp, 0 - 1))
