@@ -107,13 +107,9 @@ pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
         if !crate::layout::is_transparent_struct(sd) {
             return false;
         }
-        // Preserve the established ABI for non-generic one-field newtypes. For a generic
-        // instance, classify the concrete field after substituting its arguments: a wrapper
-        // around Int/String is a cell, while a wrapper around a boxed multi-field struct is
-        // the struct object's reference, not a mutable slot cell.
-        if sd.type_params.is_empty() && args.is_empty() {
-            return true;
-        }
+        // A transparent wrapper inherits the cell ABI of its concrete field: wrappers around
+        // Int/String are cells, while wrappers around boxed multi-field structs borrow the
+        // object itself. Substitute even for specialized non-generic instances.
         if sd.type_params.len() != args.len() {
             return false;
         }
