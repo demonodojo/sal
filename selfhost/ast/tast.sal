@@ -473,12 +473,22 @@ fn text_is_word(text: &String, word: &String) -> Int ! alloc
 # Direct local dot reads beneath binary operators are candidates for the
 # contextual mapping pass. A field's actual meaning is determined by types.
 # Calls, unary loans and nested receiver chains are deliberately excluded.
+# Only stable receiver chains are candidates. Type inference, not this
+# syntactic scan, decides whether each dot is a field or a mapping key.
+fn t_dot_path_candidate(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        XField(base, fld) => t_dot_path_candidate(&base)
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                t_dot_path_candidate(&args.get(0))
+            else
+                0
+        _ => 0
+
 fn t_dot_read_candidate(e: &Expr) -> Int
     match e
-        XField(base, fld) =>
-            match base
-                XIdent(name) => 1
-                _ => 0
+        XField(base, fld) => t_dot_path_candidate(&base)
         XBin(op, l, r) =>
             if t_dot_read_candidate(&l) + t_dot_read_candidate(&r) > 0
                 1
