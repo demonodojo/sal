@@ -157,36 +157,42 @@ fn method_matches_proto(tp: &TProgram, type_name: &String, pm: &TProtocolMethod,
     else
         f = (&tp.fns).get(fi)
         self_type = protocol_struct_type(tp, type_name)
-        want_self = provided_self_type(&self_type, pm.self_ref)
+        # Be defensive about Self in associated return/parameter types. The
+        # claim arguments are substituted by check_proto_methods; this final
+        # substitution binds Self to the concrete generic receiver instance.
+        self_tps = with_self(&List.new[String](), &"Self")
+        self_vals = with_self(&List.new[String](), &self_type)
+        concrete = proto_subst_method(pm, &self_tps, &self_vals)
+        want_self = provided_self_type(&self_type, concrete.self_ref)
         is_static = if f.mkind >= 2
             1
         else
             0
-        if is_static != pm.is_static
-            _e = errs.push("E_TYPE: `" + type_name + "." + pm.name + "` must be a " + proto_kind(pm.is_static) + " for the protocol, found a " + proto_kind(is_static))
+        if is_static != concrete.is_static
+            _e = errs.push("E_TYPE: `" + type_name + "." + concrete.name + "` must be a " + proto_kind(concrete.is_static) + " for the protocol, found a " + proto_kind(is_static))
             0
-        elsif pm.is_static == 1
-            static_matches_proto(&f, pm, &mangled, errs)
+        elsif concrete.is_static == 1
+            static_matches_proto(&f, &concrete, &mangled, errs)
         elsif (&f.params).len() == 0
             _e = errs.push("E_TYPE: method `" + mangled + "` missing `self`")
             0
         elsif types_equal_text(&(&f.params).get(0).ty, &want_self) == 0
             _e = errs.push("E_TYPE: method `" + mangled + "` self type mismatch")
             0
-        elsif (&f.params).len() != (&pm.params).len() + 1
+        elsif (&f.params).len() != (&concrete.params).len() + 1
             _e = errs.push("E_TYPE: method `" + mangled + "` arity mismatch")
             0
-        elsif types_equal_text(&f.ret, &pm.ret) == 0
+        elsif types_equal_text(&f.ret, &concrete.ret) == 0
             _e = errs.push("E_TYPE: method `" + mangled + "` return mismatch")
             0
-        elsif fx_equal(&f.fx, &pm.fx) == 0
+        elsif fx_equal(&f.fx, &concrete.fx) == 0
             _e = errs.push("E_TYPE: method `" + mangled + "` effects mismatch")
             0
-        elsif (&f.params).get(0).mode != pm.self_mode
+        elsif (&f.params).get(0).mode != concrete.self_mode
             _e = errs.push("E_TYPE: method `" + mangled + "` self mode mismatch")
             0
         else
-            proto_params_match(&f.params, &pm.params, 1, (&f.params).len(), &mangled, errs)
+            proto_params_match(&f.params, &concrete.params, 1, (&f.params).len(), &mangled, errs)
 
 # Whether the signature of `pm` names `Self` (such a method is not called through `any[P]`).
 fn proto_mentions_self(pm: &TProtocolMethod) -> Int ! alloc

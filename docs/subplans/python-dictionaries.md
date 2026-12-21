@@ -1185,3 +1185,10 @@ CI #376 parity reproduced `protocol_alias_claim.sal` failing only in selfhost wi
 Correction candidate: `infer_type_has_caller_param` now recognizes the reserved `$protocol_arg_` prefix directly before consulting the current type-variable table. The subsequent lookup still uses the stored nominal protocol claim and its concrete type arguments; no structural fallback or method-name-only conformance is introduced. Existing `protocol_alias_claim.sal` exercises aliased protocol arguments and explicit generic bounds.
 
 No test or CI result is claimed for this candidate. Keep the full validation wave held; preserve nominal protocol checks and all existing diagnostics.
+## Generic static protocol methods returning Self (21 Dec)
+
+CI #376 reported selfhost rejecting both `generic_static_builder.sal` and every TreeMap fixture with `static ...__build_empty return mismatch`. Protocol conformance must compare a static method's associated `Self` return against the concrete receiver instantiation (`Store[A, B]`, `TreeMap[K, V]`), not the raw protocol placeholder.
+
+Correction candidate: selfhost protocol conformance now performs a final `Self` substitution against `protocol_struct_type` before comparing static or instance method signatures. Protocol type arguments remain substituted by the claim-specific pass; the additional receiver substitution is idempotent and also covers `Self` nested in associated parameter/return types. Existing generic static builder and TreeMap fixtures are the regressions.
+
+No test or CI result is claimed for this candidate. Keep the validation wave held and preserve exact protocol signatures and generic constraints.
