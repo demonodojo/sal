@@ -1064,7 +1064,7 @@ fn sp_ctor_renames(sm: &mut StructMono, recs: &List[String], i: Int, out: &mut L
         0
     else
         f = sp_split_tabs(&recs.get(i))
-        gi = sm_struct_index(&sm.gens, &f.get(2), 0)
+        gi = sm.struct_index(f.get(2).dup(), 0)
         vals = sp_tail(&f, 3)
         if gi >= 0 && sp_any_empty(&vals, 0) == 0
             name = sm.instance(gi, &vals)
