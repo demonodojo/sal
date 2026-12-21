@@ -5264,8 +5264,9 @@ fn lower_expr_inner(
                             args: vec![dest.clone(), clone.into()],
                         });
                     }
-                    if let Some(struct_name) = strings.struct_name_for_type(elem_ty) {
-                        if (fname == "list_new" || fname == "list_new_owned")
+                    if !matches!(elem_ty, Type::Ref { .. }) {
+                        if let Some(struct_name) = strings.struct_name_for_type(elem_ty) {
+                            if (fname == "list_new" || fname == "list_new_owned")
                             && struct_glue_has(&struct_name, strings)
                         {
                             instructions.push(IrInst::Call {
@@ -5279,6 +5280,7 @@ fn lower_expr_inner(
                                     func: "sal_list_set_clone".into(),
                                     args: vec![dest.clone(), format!("clone.{struct_name}")],
                                 });
+                            }
                             }
                         }
                     }
@@ -5329,8 +5331,9 @@ fn lower_expr_inner(
                             func: "sal_dict_set_clone".into(),
                             args: vec![dest.clone(), clone.into()],
                         });
-                    } else if let Some(struct_name) = strings.struct_name_for_type(value_ty) {
-                        if struct_holds_drop(&struct_name, strings) {
+                    } else if !matches!(value_ty, Type::Ref { .. }) {
+                        if let Some(struct_name) = strings.struct_name_for_type(value_ty) {
+                            if struct_holds_drop(&struct_name, strings) {
                             instructions.push(IrInst::Call {
                                 dest: None,
                                 func: "sal_dict_set_drop".into(),
@@ -5342,6 +5345,7 @@ fn lower_expr_inner(
                                     func: "sal_dict_set_clone".into(),
                                     args: vec![dest.clone(), format!("clone.{struct_name}")],
                                 });
+                                }
                             }
                         }
                     }
@@ -6498,6 +6502,7 @@ fn enum_owned_mask(
 /// A boxed struct that frees nothing (scalar fields only): the enum box still owns it
 /// (`sal_enum_set_struct_flat` with its field count), as `Some(P)` owns its `P` in Rust.
 fn enum_struct_flat_fields(ty: &Type, strings: &StringEnv) -> Option<usize> {
+    if matches!(ty, Type::Ref { .. }) { return None; }
     let name = strings.struct_name_for_type(ty)?;
     if !struct_is_boxed(&name, strings) || struct_glue_has(&name, strings) {
         return None;
@@ -6506,6 +6511,7 @@ fn enum_struct_flat_fields(ty: &Type, strings: &StringEnv) -> Option<usize> {
 }
 
 fn enum_struct_glue_type(ty: &Type, strings: &StringEnv) -> Option<String> {
+    if matches!(ty, Type::Ref { .. }) { return None; }
     let name = strings.struct_name_for_type(ty)?;
     let drop = struct_glue_has(&name, strings);
     if (struct_is_boxed(&name, strings) || drop) && struct_enum_glue(&name, strings) {
