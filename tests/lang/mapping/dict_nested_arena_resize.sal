@@ -1,0 +1,17 @@
+# exit: 42
+# An arena function grows an inner Dict that must survive its arena.
+@arena
+fn fill(d: &mut Dict[String, Dict[Int, Int]]) -> Int ! alloc, panic
+    i = 0
+    while i < 128
+        d["server"][i] = i
+        i = i + 1
+    0
+
+fn main() -> Int ! alloc, panic
+    inner = Dict.new[Int, Int]()
+    inner.put(0, 0)
+    d = Dict.new[String, Dict[Int, Int]]()
+    d.put("server", inner)
+    fill(&mut d)
+    d["server"][42]
