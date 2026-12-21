@@ -1453,12 +1453,15 @@ fn resolve_field(
     types: &TypeEnv,
     span: Span,
 ) -> DiagResult<Type> {
-    let Type::Named { name, args, .. } = base_ty else {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::EType,
-            format!("type `{base}` has no field `{field}`", base = type_name(base_ty)),
-            span,
-        )]);
+    let (name, args) = match base_ty {
+        Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name, args),
+        _ => {
+            return Err(vec![Diagnostic::new(
+                ErrorCode::EType,
+                format!("type `{base}` has no field `{field}`", base = type_name(base_ty)),
+                span,
+            )]);
+        }
     };
     let Some(def) = types.structs.get(name) else {
         if name == "Unknown" {
