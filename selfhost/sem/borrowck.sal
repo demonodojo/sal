@@ -74,28 +74,86 @@ struct BK
     refs: BKRefs
     fl: MoveFlow
 
+# Build each typed state record separately. Keeping nested List.new expressions out of
+# the outer BK constructor prevents stage-1 generated argument temporaries from aliasing
+# one another when this file is compiled into stage 2.
+fn bk_loans_new() -> BKLoans ! alloc
+    places = List.new[String]()
+    mutable = List.new[Int]()
+    starts = List.new[Int]()
+    ends = List.new[Int]()
+    keys = List.new[Int]()
+    used_at = List.new[Int]()
+    used_pos = List.new[Int]()
+    BKLoans(places, mutable, starts, ends, keys, used_at, used_pos)
+
+fn bk_moves_new() -> BKMoves ! alloc
+    places = List.new[String]()
+    at = List.new[Int]()
+    kinds = List.new[Int]()
+    ids = List.new[Int]()
+    keys = List.new[Int]()
+    BKMoves(places, at, kinds, ids, keys)
+
+fn bk_events_new() -> BKEvents ! alloc
+    at = List.new[Int]()
+    ends = List.new[Int]()
+    BKEvents(at, ends)
+
+fn bk_owners_new() -> BKOwners ! alloc
+    names = List.new[String]()
+    kinds = List.new[Int]()
+    places = List.new[String]()
+    at = List.new[Int]()
+    BKOwners(names, kinds, places, at)
+
+fn bk_scopes_new() -> BKScopes ! alloc
+    owners = List.new[Int]()
+    types = List.new[Int]()
+    starts = List.new[Int]()
+    ends = List.new[Int]()
+    keys = List.new[Int]()
+    places = List.new[String]()
+    depths = List.new[Int]()
+    BKScopes(owners, types, starts, ends, keys, places, depths)
+
+fn bk_branches_new() -> BKBranches ! alloc
+    ids = List.new[Int]()
+    starts = List.new[Int]()
+    ends = List.new[Int]()
+    BKBranches(ids, starts, ends)
+
+fn bk_types_new(tp: &TProgram) -> BKTypes ! alloc
+    table = own_mode_table(tp)
+    ctors = own_ctor_names(tp)
+    BKTypes(table, ctors)
+
+fn bk_refs_new() -> BKRefs ! alloc
+    names = List.new[String]()
+    args = List.new[Int]()
+    mutable = List.new[Int]()
+    BKRefs(names, args, mutable)
+
 fn bk_new(tp: &TProgram) -> BK ! alloc
-    cells = list_new[Int]()
+    cells = List.new[Int]()
     # The id of the statement or block tail the walk is in, and 1 while publishing the moves
     # (`bk_publish`).
     cells.push(0)
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    BK(
-        tenv_new(tp),
-        List.new[String](),
-        BKLoans(List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]()),
-        BKMoves(List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int]()),
-        BKEvents(List.new[Int](), List.new[Int]()),
-        BKOwners(List.new[String](), List.new[Int](), List.new[String](), List.new[Int]()),
-        BKScopes(List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int]()),
-        BKBranches(List.new[Int](), List.new[Int](), List.new[Int]()),
-        cells,
-        BKTypes(own_mode_table(tp), own_ctor_names(tp)),
-        BKRefs(List.new[String](), List.new[Int](), List.new[Int]()),
-        MoveFlow.new(&tp.enums, &tp.structs)
-    )
+    env = tenv_new(tp)
+    err = List.new[String]()
+    loans = bk_loans_new()
+    moves = bk_moves_new()
+    events = bk_events_new()
+    owners = bk_owners_new()
+    scopes = bk_scopes_new()
+    branches = bk_branches_new()
+    types = bk_types_new(tp)
+    refs = bk_refs_new()
+    flow = MoveFlow.new(&tp.enums, &tp.structs)
+    BK(env, err, loans, moves, events, owners, scopes, branches, cells, types, refs, flow)
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
