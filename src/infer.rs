@@ -5842,7 +5842,7 @@ mod generic_method_borrowed_return_tests {
 
     #[test]
     fn generic_method_borrowed_tail_and_explicit_return_are_checked() {
-        let src = "struct Store[V]\\n    value: V\\nmethod Store.get_tail(&mut self) -> &mut V\\n    &mut self.value\\nmethod Store.get_return(&mut self) -> &mut V\\n    return &mut self.value\\n";
+        let src = "struct Store[V]\n    value: V\nmethod Store.get_tail(&mut self) -> &mut V\n    &mut self.value\nmethod Store.get_return(&mut self) -> &mut V\n    return &mut self.value\n";
         let mut program = crate::parser::parse(src).unwrap();
         crate::methods::desugar_method_defs(&mut program).unwrap();
         let env = type_env_of_program(&program);
