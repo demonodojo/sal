@@ -1533,15 +1533,15 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
         return ic_fail(c, &"E_TYPE: mapping index value type mismatch")
     if c.cur_fx.get(1) == 0
         return ic_fail(c, &"E_TYPE: mapping index assignment requires alloc effect")
-    if mapping_inert_read_key(&args.get(1)) == 0
-        return ic_fail(c, &"E_TYPE: mapping assignment requires inert keys")
+    if nested && mapping_inert_read_key(&args.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
     if tg_is_ref(&mapping_index_result(&vt)) == 1
         root = mapping_nested_root_type(c, &args.get(0))
         if !nested || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
             return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
-    elsif mapping_inert_read_key(value) == 0
-        return ic_fail(c, &"E_TYPE: mapping assignment requires inert scalar value")
+    elsif nested && mapping_inert_read_key(value) == 0
+        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert scalar value")
     if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
@@ -1576,8 +1576,8 @@ fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String 
     if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
         ic_fail(c, &"E_TYPE: membership requires concrete mapping types")
         return "Unknown"
-    if mapping_inert_read_key(&args.get(0)) == 0
-        ic_fail(c, &"E_TYPE: membership requires an inert key")
+    if mapping_inert_read_key(&args.get(0)) == 0 && (ty_base(&target).eq("Dict") == 0 || mapping_direct_local(&args.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: nested or nominal membership requires an inert key")
         return "Unknown"
     if mapping_direct_local(&args.get(1)) == 0
         if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(1)) == 0 || mapping_nested_root_ok(c, &args.get(1), 0) == 0
@@ -1710,8 +1710,8 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0 || tg_concrete(&write.get(1)) == 0
         ic_fail(c, &"E_TYPE: delete requires concrete mapping types")
         return "Unknown"
-    if mapping_inert_read_key(key_expr) == 0
-        ic_fail(c, &"E_TYPE: delete requires an inert key")
+    if mapping_direct_local(base) == 0 && mapping_inert_read_key(key_expr) == 0
+        ic_fail(c, &"E_TYPE: nested delete requires an inert key")
         return "Unknown"
     # The runtime removes the entry with its original value drop glue.
     # Do not expose a raw owned handle or bypass nominal method checks.
@@ -1817,10 +1817,11 @@ fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], r
     if c.rec != 2
         ic_fail(c, &"E_TYPE: mapping compound assignment requires contextual lowering")
         return "Unknown"
-    # Initial scope: an owned local and inert key/RHS. In particular
-    # no calls on the RHS may resize the table while its slot is lent.
-    if (!nested && tg_is_ref(&receiver) == 1) || mapping_inert_read_key(&operands.get(1)) == 0 || mapping_inert_read_key(rhs) == 0
-        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root and inert operands")
+    # The slot is lent before RHS evaluation. The persistent exclusive
+    # loan rejects conflicting access by that RHS; computed direct keys
+    # are evaluated once, as arguments of the slot lookup.
+    if (!nested && tg_is_ref(&receiver) == 1) || (nested && mapping_inert_read_key(&operands.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root with inert path keys")
         return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
         ic_fail(c, &"E_TYPE: Dict compound assignment requires an owned Int, String or Symbol key")
@@ -1902,8 +1903,8 @@ fn mapping_index_checked_record(c: &mut IC, args: &List[Expr], xp: Int, record_f
         ic_fail(c, &"E_TYPE: unsupported borrowed mapping value representation")
     elsif ty_base(&target).eq("Dict") == 1 && (mapping_dict_key_supported(&key) == 0)
         ic_fail(c, &"E_TYPE: Dict scalar indexing requires an owned Int, String or Symbol key")
-    elsif mapping_read_receiver(&args.get(0)) == 0 || mapping_inert_read_key(&args.get(1)) == 0
-        ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert key")
+    elsif mapping_read_receiver(&args.get(0)) == 0 || (mapping_inert_read_key(&args.get(1)) == 0 && (tg_is_ref(&result) == 1 || mapping_direct_local(&args.get(0)) == 0))
+        ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert nested or borrowed key")
     result
 
 fn mapping_dict_key_supported(key: &String) -> Int ! alloc
