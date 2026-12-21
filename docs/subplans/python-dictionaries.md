@@ -828,7 +828,7 @@ CI #356 exposed one selfhost bootstrap integration error before the semantic tes
 
 ## CI #357 corrective pass (2026-12-20)
 
-Baseline: CI #357 ran on `1f14ef1a63cf0b494db2ad2894f8d4106725fbf1`. Frontend, LLVM and IR passed; toolchain, selfhost, parity, language and memory failed. The first common selfhost diagnostic was `E_TYPE: len is not exported from that module` at line 985 of `selfhost/sem/infer.sal`, in `infer_recv_call`. The four instrumented selfhost jobs, stage-2 toolchain selfhost, parity and one memory test shared this compile failure; the later poisoned-lock report was secondary. The other two memory/ASan tests passed, and no RSS-cap failure was reported.
+Baseline: CI #357 ran on `1f14ef1a63cf0b494db2ad2894f8d4106725fbf1`. Frontend, LLVM and IR passed; toolchain, selfhost, parity, language and memory failed. The first common selfhost diagnostic was `E_TYPE: len is not exported from that module` at line 985 of `selfhost/sem/infer.sal`, in `infer_recv_call`. The four instrumented selfhost jobs, stage-2 toolchain selfhost, parity and one memory test shared this compile failure; the later poisoned-lock report was secondary. The other two memory/ASan tests passed. CI #357 did not execute the `fuse.sal` RSS-cap measurement: the area-rest selfhost suite stopped at the same compile failure. The last recorded over-cap measurement was 160,088 KB against 160,000 KB; the later `cx_structs` borrow-based reduction retained the limit but still needs a fresh measurement.
 
 Corrections committed incrementally on the existing PR branch, all with `[skip ci]`:
 
@@ -838,6 +838,7 @@ Corrections committed incrementally on the existing PR branch, all with `[skip c
 - `c27c04577964aba77b90df1b59a181c6b24ab89d`: enabled the existing erased-generic Dict-key deferral during generic-struct preparation. This pass re-infers abstract templates before it can discover concrete struct constructors; without the same narrow deferral used by function specialization, a generic static factory can prevent all struct instances from being emitted.
 - `cee385437efc11561583541c5f132e0f344a2608`: the consuming TreeMap builder now moves `self` into a mutable local, mutates that owner, and returns it. This targets the by-value receiver copy error from `build_insert`.
 - `ed89e4359ce01bf7c5481d06280e3b3cbf70867b`: strengthened the generic static-factory regression to assert that `Store__String_Int` is actually materialized, and added a consuming generic receiver regression that mutates a local copy and returns the concrete receiver type.
+- `3c187a283f81d807b4af7ad63a8b11f0a42b063d`: added `generic_static_builder.sal`, `tree_map_string_values.sal` and `tree_map_struct_values.sal` to the bootstrap/selfhost IR parity set, so the generic constructor and both reference-returning value ABIs are compared directly.
 - `538d8e17cffc24a0040bba8e7ead676dad0d6d70`: forwarded explicit `[K, V]` type arguments at 72 TreeMap arena-helper call sites. CI #357 showed that helpers whose only generic evidence came from `TreeArena[K, V]` were left unspecialized after struct monomorphization rewrote the arena to its concrete nominal instance. This is a targeted specialization/dispatch correction; it remains unverified until the next test run.
 
 Outstanding from CI #357, not yet declared fixed:
