@@ -1213,3 +1213,15 @@ CI #376 reported `qualified_type_param.sal` failing in selfhost with `function m
 Correction candidate: `qx_call` now removes only the `@id` suffix when it rewrites an imported module-alias call, preserving any explicit `[T, ...]` arguments before the stamp. The ordinary method resolver still owns stamps on calls that remain dotted. The existing `qualified_type_param.sal` fixture covers the no-explicit-type-arguments case.
 
 No test or CI result is claimed for this candidate.
+
+## Stabilization validation checkpoint
+
+Development HEAD before this validation trigger: `8fe31cc422d523948d8ff5d5790d892f0e371699` (27 PR commits). The historical #376 logs are not results for this candidate.
+
+- `4427415`: retain ownership of all published borrow-metadata keys and move vectors, then release each owned place string, vector, and key after the IR/C readers have finished.
+- `7af6d9f`: avoid transferring ownership for read-only lookup names and allocate variant-map keys only when inserting.
+- `22f4968` / `9e15199`: validate unused standalone generic bounds even with no protocol declarations; add the unknown struct-bound regression.
+- `3666fd9` / `25baa62`: use the SSA cell handle, not the binding index, when reborrowing a mutable reference alias; add TreeMap slot reborrow conformance coverage.
+- Preserve the other corrections in this branch, including cross-module vtables, generic clone dispatch, associated Self conformance, qualified protocol annotations, static generic parameters, and module-call type-argument stamps.
+
+Run the complete 21-area CI matrix and aggregate gate against the exact triggering commit. This is a validation/diagnostic run of the corrective batch, not a claim that all bugs or leaks are resolved. Cross-arena owned nested stores remain deliberately gated until destination-allocator transfer is implemented and verified; additional heterogeneous metadata payload lifetimes remain open. No test exclusion, weakened diagnostic, instrumentation suppression, RSS relaxation, merge into main, or release. Require full mapping ASan/LSan/UBSan, both compilers and selfhost parity, and fuse.sal RSS strictly below 160000 KB. Inspect actual remaining failures before changing code again.
