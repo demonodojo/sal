@@ -985,7 +985,7 @@ fn sp_append_struct_method_copies(tp: TProgram, sm: &StructMono, methods: &List[
             while j < list_len(methods)
                 f = list_get(methods, j)
                 tps = tg_type_params(&f.tparams)
-                if f.recv.eq(&receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
+                if f.recv.eq(receiver) == 1 && f.mkind > 0 && tps.len() == params.len() && sm_same(&tps, &params, 0) == 1 && f.name.len() > prefix.len() && f.name.slice(0, prefix.len()).eq(&prefix) == 1
                     candidates.push(f.clone())
                 j = j + 1
             sorted = sp_sorted_fns(&candidates)
