@@ -1902,5 +1902,12 @@ mod generic_dict_factory_regressions {
         }).collect();
         assert!(names.contains("Box__Int_String__at"));
         assert!(names.contains("Box__Int_String__len"));
+        for name in ["Box__Int_String__at", "Box__Int_String__len"] {
+            let method = p.items.iter().find_map(|item| match item {
+                Item::Fn(f) if f.name == name => Some(f),
+                _ => None,
+            }).expect("specialized method");
+            assert!(method.body.tail.is_some(), "{name} lost its return expression");
+        }
     }
 }
