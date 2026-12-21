@@ -477,7 +477,7 @@ pub fn exports_for_module(module: &LoadedModule) -> ModuleExports {
                 out.enums.insert(e.name.clone(), e.clone());
             }
             Item::Fn(f) => {
-                out.fns.insert(f.name.clone(), f.signature());
+                out.fns.insert(f.name.clone(), if crate::infer::generic_receiver_body(f) { f.clone() } else { f.signature() });
             }
             Item::Frame(f) => {
                 out.frames.insert(f.name.clone(), f.clone());
