@@ -1086,3 +1086,15 @@ Selfhost now has a distinct owned nested store candidate, with a named owned val
 Added String and List[String] owned-replacement and deletion fixtures, a selfhost regression invoking scalar/owned operations and the live-loan rejection, and an arena-boundary scalar-resize fixture. The sanitizer sweep previously omitted the mapping area: `d675f433aef4ec38aeea567a2b87245816f45dab` adds it without exceptions. Thus the green #376 memory job does NOT establish that the mapping or new arena regressions are clean.
 
 Development candidate before this note: `6749e40262407e9a36d27ca21620c95bc3044c1f` (659 commits). Do not supersede #376 while the instrumented/parity results are still outstanding. Once complete, inspect its exact failures, finish the root/owned loan diagnostics and generic borrowed-field ABI, and run a full matrix on the exact new HEAD. Require all mapping fixtures (including ASan/LSan/UBSan), both compiler stages, parity, TreeMap stress, and strict fuse.sal RSS below 160000 KB. Arena export and leaks remain open until validated. No test/limit relaxation or merge.
+
+
+## CI #376: returned reference ABI and leak localization follow-up
+
+The same CI run on `fdbe78a` now has failures in language, selfhost-rest (43 passed, 25 failed), and selfhost-inst-4 (all five imported-program instrumented cases reported LEAK at site arena). Other instrumented groups and parity were still running when this was recorded. No new-head CI result is implied.
+
+Development changes after `22a59d3`:
+- Selfhost reference bindings start their persistent returned loan at the call boundary, preserving temporary argument loans and their conflict checks. Reference provenance follows older local alias bindings back to borrowed parameters.
+- Rust IR and selfhost IR retain the original cell through transparent generic field reborrows. Cell-returning calls keep owned local receiver cells alive beyond the call; scalar Dict slots are recognized as cell references. Selfhost's backend type environment now records the concrete leaf type for direct Dict at/at_mut/index adapters.
+- Runtime instrumentation distinguishes arena_frame, arena_page, map_slots, dict_slots, dict_order and owner_heap. Previously all of those allocation sites could report LEAK at site arena. This is diagnostic only; it does not fix a leak or suppress any instrumentation.
+
+Next: validate the existing generic_borrowed_field_return, compound scalar-slot, Dict at_mut, and live-loan rejection regressions on both compilers. Inspect the remaining #376 jobs, then run the full matrix on a new exact HEAD. Use the refined leak site to locate the actual allocation lifetime problem; cross-arena owned stores remain gated. Other open selfhost failures include nominal protocol contracts, generic static dispatch, unresolved methods on borrowed values, computed operand order and diagnostic parity. Do not claim completion until the expanded mapping sanitizer sweep, all language tests, selfhost instrumented tests, IR parity and fuse.sal RSS below 160000 KB pass. No merge.
