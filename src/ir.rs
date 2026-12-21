@@ -1924,6 +1924,12 @@ fn lower_fn(
         for c in cells {
             instructions.push(IrInst::Call { dest: None, func: "sal_cell_free".into(), args: vec![c] });
         }
+        // Unit functions can fall through to the backend's implicit return.
+        // insert_arena_leaves only visits explicit IR Return instructions;
+        // the implicit exit must release its frame after all drops as well.
+        if f.arena && !fn_diverged {
+            instructions.push(arena_leave());
+        }
     }
 
     let unresolved: Vec<String> = instructions.iter().filter_map(|inst| {
