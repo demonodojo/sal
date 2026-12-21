@@ -1,0 +1,12 @@
+# error: E_TYPE
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+
+struct Plain
+    n: Int
+
+fn needs[T: Comparable](x: T) -> Int
+    x.compare(x)
+
+fn main() -> Int
+    needs(Plain(42))

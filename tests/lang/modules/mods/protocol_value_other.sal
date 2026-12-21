@@ -1,0 +1,2 @@
+protocol Value
+    method value(&self) -> Int

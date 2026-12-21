@@ -41,13 +41,25 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
         .collect::<Result<Vec<_>, _>>()?;
     let known_protocols: HashSet<String> = graph.order.iter().flat_map(|m| m.program.items.iter())
         .filter_map(|i| match i { Item::Protocol(p) => Some(p.name.clone()), _ => None }).collect();
+    let mut type_links = graph.order.iter().map(|m| visible_type_links(m, graph, &export_links))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Qualified protocol names are also legal in type positions, e.g. P[T].
+    for (types, protocols) in type_links.iter_mut().zip(&protocol_links) {
+        for (name, link) in protocols {
+            types.entry(name.clone()).or_insert_with(|| link.clone());
+        }
+    }
+    let known_types: HashSet<String> = graph.order.iter()
+        .flat_map(|m| export_type_names(&m.program)).collect();
     let n = graph.order.len();
     for i in 0..n {
         let qualifiers = module_qualifiers(&graph.order[i], graph)?;
         let path = graph.order[i].path.clone();
         let scope = &scopes[i];
         check_protocol_reference_scope(&graph.order[i].program, &protocol_links[i], &known_protocols)?;
+        check_type_reference_scope(&graph.order[i].program, &type_links[i], &known_types)?;
         rename_visible_protocol_refs(&mut graph.order[i].program, &protocol_links[i]);
+        rename_visible_type_refs(&mut graph.order[i].program, &type_links[i]);
         qualify_program(
             &mut graph.order[i].program,
             &qualifiers,
@@ -149,6 +161,19 @@ fn export_item_names(prog: &Program) -> Vec<String> {
     out
 }
 
+fn export_type_names(prog: &Program) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) => out.push(s.name.clone()),
+            Item::Enum(e) => out.push(e.name.clone()),
+            Item::Frame(f) => out.push(f.name.clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Resolve bare protocol names using only the declaring module and its flat
 /// imports. Aliased imports do not introduce a bare protocol name.
 fn visible_protocol_links(
@@ -187,8 +212,38 @@ fn visible_protocol_links(
     Ok(visible)
 }
 
-// The type environment contains canonical protocol declarations required by
-// aliased dependencies. Source claims must still obey the import namespace.
+/// Resolve bare and alias-qualified type names with the same visibility rules
+/// as protocol names. Alias-only imports expose only `alias.Type`.
+fn visible_type_links(
+    module: &LoadedModule,
+    graph: &ModuleGraph,
+    links: &HashMap<PathBuf, HashMap<String, String>>,
+) -> Result<HashMap<String, String>, Vec<Diagnostic>> {
+    let mut visible = HashMap::new();
+    let mut modules = crate::modules::flat_transitive_import_modules(module, graph)?;
+    modules.push(module);
+    for m in modules {
+        for name in export_type_names(&m.program) {
+            let Some(link) = links.get(&path_key(&m.path)).and_then(|l| l.get(&name)) else { continue };
+            visible.insert(name, link.clone());
+        }
+    }
+    let qualifiers = module_qualifiers(module, graph)?;
+    for (alias, key) in qualifiers.explicit.iter().chain(
+        qualifiers.implicit.iter().filter(|(alias, _)| !qualifiers.explicit.contains_key(*alias))
+    ) {
+        let Some(dep) = graph.order.iter().find(|m| path_key(&m.path) == *key) else { continue };
+        for name in export_type_names(&dep.program) {
+            if let Some(link) = links.get(key).and_then(|l| l.get(&name)) {
+                visible.insert(format!("{alias}.{name}"), link.clone());
+            }
+        }
+    }
+    Ok(visible)
+}
+
+// The type environment contains imported type declarations required by aliases.
+// Source references must still obey the import namespace.
 fn check_protocol_reference_scope(
     prog: &Program, visible: &HashMap<String, String>, known: &HashSet<String>,
 ) -> Result<(), Vec<Diagnostic>> {
@@ -244,9 +299,198 @@ fn check_protocol_reference_scope(
     Ok(())
 }
 
+/// Reject unqualified references to types that are visible only through an
+/// alias. Qualified references are resolved by qualify_type immediately after.
+fn check_type_reference_scope(
+    prog: &Program,
+    visible: &HashMap<String, String>,
+    known: &HashSet<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    fn ty(
+        t: &Type,
+        params: &[String],
+        visible: &HashMap<String, String>,
+        known: &HashSet<String>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        match t {
+            Type::Named { name, args, span } => {
+                if known.contains(name) && !params.contains(name) && !visible.contains_key(name) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("type `{name}` requires an import qualifier"),
+                        *span,
+                    )]);
+                }
+                for arg in args {
+                    ty(arg, params, visible, known)?;
+                }
+            }
+            Type::Qualified { qual, name, args, span } => {
+                if !visible.contains_key(&format!("{qual}.{name}")) {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EType,
+                        format!("type `{qual}.{name}` is not visible in this module"),
+                        *span,
+                    )]);
+                }
+                for arg in args {
+                    ty(arg, params, visible, known)?;
+                }
+            }
+            Type::Ref { inner, .. } => ty(inner, params, visible, known)?,
+            Type::Fn { params: ps, ret, .. } => {
+                for p in ps {
+                    ty(p, params, visible, known)?;
+                }
+                ty(ret, params, visible, known)?;
+            }
+            Type::Tensor { .. } => {}
+        }
+        Ok(())
+    }
+    fn claims(
+        cs: &[ProtocolClaim],
+        params: &[String],
+        visible: &HashMap<String, String>,
+        known: &HashSet<String>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        for claim in cs {
+            for arg in &claim.args {
+                ty(arg, params, visible, known)?;
+            }
+        }
+        Ok(())
+    }
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                for bound in &f.generic_bounds {
+                    claims(&bound.protocols, &f.type_params, visible, known)?;
+                }
+                for param in &f.params {
+                    ty(&param.ty, &f.type_params, visible, known)?;
+                }
+                ty(&f.ret, &f.type_params, visible, known)?;
+            }
+            Item::Struct(s) => {
+                for bound in &s.generic_bounds {
+                    claims(&bound.protocols, &s.type_params, visible, known)?;
+                }
+                claims(&s.protocols, &s.type_params, visible, known)?;
+                for field in &s.fields {
+                    ty(&field.ty, &s.type_params, visible, known)?;
+                }
+            }
+            Item::Enum(e) => {
+                claims(&e.protocols, &e.type_params, visible, known)?;
+                for variant in &e.variants {
+                    for field in &variant.fields {
+                        ty(field, &e.type_params, visible, known)?;
+                    }
+                }
+            }
+            Item::Protocol(p) => {
+                for method in &p.methods {
+                    let mut params = p.type_params.clone();
+                    params.extend(method.type_params.iter().cloned());
+                    for param in &method.params {
+                        ty(&param.ty, &params, visible, known)?;
+                    }
+                    ty(&method.ret, &params, visible, known)?;
+                }
+            }
+            Item::Const(c) => {
+                if let Some(t) = &c.ty {
+                    ty(t, &[], visible, known)?;
+                }
+            }
+            Item::Impl(i) => claims(&i.protocols, &[], visible, known)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn rename_protocol_claim_names(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
     for claim in claims {
         if let Some(link) = links.get(&claim.name) { claim.name = link.clone(); }
+    }
+}
+
+fn rename_visible_type_refs(prog: &mut Program, links: &HashMap<String, String>) {
+    fn rename_claim_args(claims: &mut [ProtocolClaim], links: &HashMap<String, String>) {
+        for claim in claims {
+            for arg in &mut claim.args {
+                rename_type_refs(arg, links);
+            }
+        }
+    }
+    for item in &mut prog.items {
+        match item {
+            Item::Fn(f) => {
+                let mut visible = links.clone();
+                for param in &f.type_params {
+                    visible.remove(param);
+                }
+                for bound in &mut f.generic_bounds {
+                    rename_claim_args(&mut bound.protocols, &visible);
+                }
+                for param in &mut f.params {
+                    rename_type_refs(&mut param.ty, &visible);
+                }
+                rename_type_refs(&mut f.ret, &visible);
+            }
+            Item::Struct(s) => {
+                let mut visible = links.clone();
+                for param in &s.type_params {
+                    visible.remove(param);
+                }
+                for bound in &mut s.generic_bounds {
+                    rename_claim_args(&mut bound.protocols, &visible);
+                }
+                rename_claim_args(&mut s.protocols, &visible);
+                for field in &mut s.fields {
+                    rename_type_refs(&mut field.ty, &visible);
+                }
+            }
+            Item::Enum(e) => {
+                let mut visible = links.clone();
+                for param in &e.type_params {
+                    visible.remove(param);
+                }
+                rename_claim_args(&mut e.protocols, &visible);
+                for variant in &mut e.variants {
+                    for field in &mut variant.fields {
+                        rename_type_refs(field, &visible);
+                    }
+                }
+            }
+            Item::Protocol(p) => {
+                for method in &mut p.methods {
+                    let mut visible = links.clone();
+                    for param in &p.type_params {
+                        visible.remove(param);
+                    }
+                    for param in &method.type_params {
+                        visible.remove(param);
+                    }
+                    for param in &mut method.params {
+                        rename_type_refs(&mut param.ty, &visible);
+                    }
+                    rename_type_refs(&mut method.ret, &visible);
+                }
+            }
+            Item::Impl(imp) => {
+                rename_type_refs(&mut imp.target, links);
+                rename_claim_args(&mut imp.protocols, links);
+            }
+            Item::Const(c) => {
+                if let Some(t) = &mut c.ty {
+                    rename_type_refs(t, links);
+                }
+            }
+            Item::Frame(_) | Item::Import(_) => {}
+        }
     }
 }
 
@@ -351,11 +595,28 @@ fn modid_from_path(path: &Path, project_root: &Path) -> String {
     }
 }
 
+
 fn link_name(modid: &str, name: &str, clashing: bool) -> String {
     if clashing {
         format!("{modid}__{name}")
     } else {
         name.to_string()
+    }
+}
+
+// The standard mapping contracts need stable module identities. Dict has
+// compiler-provided evidence only for Mapping and MutableMapping; MappingBuilder
+// remains an opt-in contract for custom literal builders.
+fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
+    (modid == "std__collections__mapping" || modid.ends_with("__std__collections__mapping"))
+        && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder")
+}
+
+fn protocol_link_name(modid: &str, name: &str, clashing: bool) -> String {
+    if is_std_mapping_protocol(modid, name) {
+        format!("std__collections__mapping__{name}")
+    } else {
+        link_name(modid, name, clashing)
     }
 }
 
@@ -370,11 +631,17 @@ fn build_export_links(
         let key = path_key(&module.path);
         let modid = modids.get(&key).cloned().unwrap_or_else(|| "mod".into());
         let mut links = HashMap::new();
-        for name in export_item_names(&module.program) {
-            links.insert(
-                name.clone(),
-                link_name(&modid, &name, clashes.contains(&name)),
-            );
+        for item in &module.program.items {
+            let (name, link) = match item {
+                Item::Struct(s) => (s.name.clone(), link_name(&modid, &s.name, clashes.contains(&s.name))),
+                Item::Enum(e) => (e.name.clone(), link_name(&modid, &e.name, clashes.contains(&e.name))),
+                Item::Frame(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
+                Item::Protocol(p) => (p.name.clone(), protocol_link_name(&modid, &p.name, clashes.contains(&p.name))),
+                Item::Fn(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
+                Item::Const(c) => (c.name.clone(), link_name(&modid, &c.name, clashes.contains(&c.name))),
+                Item::Import(_) | Item::Impl(_) => continue,
+            };
+            links.insert(name, link);
         }
         out.insert(key, links);
     }
@@ -687,8 +954,9 @@ fn rename_clashing_defs(
                 renames.insert(f.name.clone(), new.clone());
                 f.name = new;
             }
-            Item::Protocol(p) if p.name != "Drop" && clashes.contains(&p.name) => {
-                let new = link_name(&modid, &p.name, true);
+            Item::Protocol(p) if p.name != "Drop"
+                && (clashes.contains(&p.name) || is_std_mapping_protocol(&modid, &p.name)) => {
+                let new = protocol_link_name(&modid, &p.name, true);
                 renames.insert(p.name.clone(), new.clone());
                 p.name = new;
             }
@@ -1373,5 +1641,24 @@ mod alias_protocol_scope_tests {
             let bad = crate::parser::parse_with_generic_bounds(source).unwrap();
             assert!(check_protocol_reference_scope(&bad, &links, &known).is_err());
         }
+    }
+}
+
+
+#[cfg(test)]
+mod builtin_mapping_link_tests {
+    use super::*;
+
+    #[test]
+    fn standard_mapping_contracts_have_stable_links_without_collisions() {
+        assert_eq!(
+            protocol_link_name("std__collections__mapping", "Mapping", false),
+            "std__collections__mapping__Mapping",
+        );
+        assert_eq!(
+            protocol_link_name("std__collections__mapping", "MappingBuilder", false),
+            "std__collections__mapping__MappingBuilder",
+        );
+        assert_eq!(protocol_link_name("foreign__mapping", "Mapping", false), "Mapping");
     }
 }

@@ -427,7 +427,7 @@ fn ar_mut_builtin(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "dict_put") == 1
         1
-    elsif str_eq(name, "dict_remove") == 1
+    elsif str_eq(name, "dict_remove") + str_eq(name, "dict_clear") + str_eq(name, "dict_at_mut") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
     elsif str_eq(name, "bytes_set_u8") == 1
         1
@@ -819,7 +819,7 @@ fn ar_report(fns: &List[TFn], i: Int, n: Int, table: &HT, muts: &HT) -> Result[I
         else
             msg = ar_fn_err(&f, table, muts)
             if str_len(msg) > 0
-                result_err_str(&msg)
+                result_err_int(&msg)
             else
                 ar_report(fns, i + 1, n, table, muts)
 

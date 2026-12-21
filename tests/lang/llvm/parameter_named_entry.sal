@@ -1,0 +1,7 @@
+# exit: 17
+# LLVM basic-block labels must not collide with legal parameter identifiers.
+fn identity(entry: Int) -> Int
+    entry
+
+fn main() -> Int
+    identity(17)

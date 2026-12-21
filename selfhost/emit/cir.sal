@@ -774,6 +774,9 @@ fn cir_sret_store(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     0
 
 fn cir_anybox(cc: &mut Cc, dest: &String, inst: &Inst) -> Int ! alloc
+    # A table may belong to a different translation unit. A block-scope
+    # extern also respects an already visible local table declaration.
+    cc_line(&mut cc, &("  extern int64_t " + inst.s1 + "[];\n"))
     vt = "(int64_t)(uintptr_t)" + inst.s1
     pl = cir_op(&mut cc, &inst.s2)
     expr = "sal_any_box(" + vt + ", " + inst.n1.to_str() + ", " + pl + ")"

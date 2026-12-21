@@ -1138,10 +1138,9 @@ fn double_underscore_in_method_name_is_e_type() {
 }
 
 #[test]
-fn method_on_generic_receiver_is_e_type() {
-    expect_code(
-        "struct B[T]\n    x: Int\n\nmethod B.get() -> Int\n    self.x\n\nfn main() -> Int\n    0\n",
-        ErrorCode::EType,
+fn method_on_generic_receiver_is_supported() {
+    expect_ok(
+        "struct B[T]\n    x: T\n\nmethod B.get(&self) -> Int\n    42\n\nfn main() -> Int\n    b = B(1)\n    b.get()\n",
     );
 }
 

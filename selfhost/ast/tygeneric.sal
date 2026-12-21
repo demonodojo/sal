@@ -124,7 +124,7 @@ fn tg_ident_char(c: Int) -> Int ! alloc
         1
     elsif c >= 48 && c <= 57
         1
-    elsif c == 95
+    elsif c == 95 || c == 36
         1
     else
         0

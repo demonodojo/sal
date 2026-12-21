@@ -8,13 +8,16 @@ fn result_ok(v: Int) -> Result[Int, String]
 fn result_ok_str(v: String) -> Result[String, String]
     Ok(v)
 
-fn result_err_str[T](e: &String) -> Result[T, String] ! alloc
+fn result_err_int(e: &String) -> Result[Int, String] ! alloc
+    Err(e.dup())
+
+fn result_err_string(e: &String) -> Result[String, String] ! alloc
     Err(e.dup())
 
 fn result_is_err[T](r: &Result[T, String]) -> Int
     match r
-        Ok(v) => 0
-        Err(e) => 1
+        Ok(_) => 0
+        Err(_) => 1
 
 fn result_unwrap(r: &Result[Int, String]) -> Int
     match r
@@ -30,12 +33,12 @@ fn result_text(r: &Result[String, String]) -> String ! alloc
 # The message of an `Err`, or "" on `Ok`.
 fn result_err_text[T](r: &Result[T, String]) -> String ! alloc
     match r
-        Ok(v) => ""
+        Ok(_) => ""
         Err(e) => e.dup()
 
 fn result_format_err[T](r: &Result[T, String]) -> String ! alloc
     "Err(" + result_err_text(r) + ")\n"
 
 # The error of `r` as a result with another `Ok` type, to hand it on.
-fn result_pass_err[T, U](r: &Result[T, String]) -> Result[U, String] ! alloc
+fn result_pass_err_string[T](r: &Result[T, String]) -> Result[String, String] ! alloc
     Err(result_err_text(r))

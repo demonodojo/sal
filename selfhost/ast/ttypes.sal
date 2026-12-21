@@ -77,7 +77,18 @@ fn tt_list_elem(t0: &String) -> String ! alloc
 # structs owns its own copies: sharing the definitions of another program would let its glue
 # release them while that program still uses them.
 fn tstruct_copy(s: &TStruct) -> TStruct ! alloc
-    TStruct(s.name.dup(), tfields_copy(&s.fields, 0, s.fields.len(), List.new[TField]()), s.layout_c, strs_copy(&s.tparams), s.is_frame, strs_copy(&s.protocols), s.deprecated.dup(), s.tyat.dup(), strs_copy(&s.lifetimes), s.stays)
+    TStruct(s.name.dup(), tfields_copy(&s.fields, 0, s.fields.len(), List.new[TField]()), s.layout_c, strs_copy(&s.tparams), tgeneric_bounds_copy(&s.generic_bounds), s.is_frame, strs_copy(&s.protocols), s.deprecated.dup(), s.tyat.dup(), strs_copy(&s.lifetimes), s.stays)
+
+fn tgeneric_bounds_copy(xs: &List[TGenericBound]) -> List[TGenericBound] ! alloc
+    tgeneric_bounds_copy_go(xs, 0, xs.len(), List.new[TGenericBound]())
+
+fn tgeneric_bounds_copy_go(xs: &List[TGenericBound], i: Int, n: Int, out: List[TGenericBound]) -> List[TGenericBound] ! alloc
+    if i >= n
+        out
+    else
+        b = xs.get(i)
+        out.push(TGenericBound(b.parameter.dup(), strs_copy(&b.protocols)))
+        tgeneric_bounds_copy_go(xs, i + 1, n, out)
 
 fn tstructs_copy(xs: &List[TStruct]) -> List[TStruct] ! alloc
     tstructs_copy_go(xs, 0, xs.len(), List.new[TStruct]())
@@ -347,14 +358,12 @@ fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
     t = tt_strip_lifetimes(name)
     tt_struct_find_go(structs, &t, 0, structs.len())
 
-# `ty` (without `&`) has no box of its own: `Int`, `Float`, `Bool` or a one-field struct that is
-# not generic. A `&mut` to it goes in a cell (`sal_cell_new`), as `scalarize::is_cell_type`.
+# `ty` (without `&`) has no box of its own: scalar values or a concrete one-field struct instance.
+# Generic type strings are looked up after monomorphization, as in `scalarize::is_cell_type`.
 fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
     t = trim_spaces(ty.dup())
     if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1 || t.eq("Symbol") == 1
         1
-    elsif tt_find_byte(&t, 91, 0) >= 0
-        0
     else
         si = tt_struct_find(structs, &t)
         if si < 0
@@ -529,8 +538,47 @@ fn tt_any_call(env: &TEnv, name: &String, args: &List[Expr]) -> String ! alloc
         else
             d""
 
+# The checked nested adapters carry a flat list of keys. Retain the
+# concrete leaf type for subsequent lowering rather than the root Dict.
+fn tt_dict_nested_leaf(env: &TEnv, args: &List[Expr]) -> String ! alloc
+    if args.len() < 3
+        return ""
+    current = ty_deref(&texpr_type(env, &args.get(0)))
+    i = 1
+    while i < args.len()
+        current = tt_arg(&current, 1)
+        i = i + 1
+    current
+
 fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
-    if tt_call_returns_string(name) == 1
+    if name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_slot") > 0
+        val = tt_dict_nested_leaf(env, args)
+        if val.len() == 0
+            ""
+        elsif name.eq("$dict_nested_at") == 1
+            "&" + val
+        elsif name.eq("$dict_nested_slot") == 1
+            "&mut " + val
+        else
+            val
+    elsif name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") > 0
+        "Bool"
+    elsif name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") > 0
+        "Unit"
+    elsif name.eq("$dict_scalar_slot") + name.eq("dict_at_mut") + name.eq("dict_at") + name.eq("dict_index") + name.eq("$dict_scalar_index") > 0 && args.len() == 2
+        d = ty_deref(&texpr_type(env, &args.get(0)))
+        val = tt_arg(&d, 1)
+        if val.len() == 0
+            ""
+        elsif name.eq("$dict_scalar_slot") + name.eq("dict_at_mut") > 0
+            "&mut " + val
+        elsif name.eq("dict_at") == 1
+            "&" + val
+        else
+            val
+    elsif name.eq("$dict_membership") + name.eq("dict_contains_key") + name.eq("dict_remove") > 0
+        "Bool"
+    elsif tt_call_returns_string(name) == 1
         "String"
     elsif name.eq("enum_take") == 1 && targs.eq("1") == 1
         # A `String` payload moved out of a box (its release kind travels in `targs`).

@@ -7,10 +7,40 @@ import "../ast/tygeneric.sal"
 # `self_ty` replaces `Self` in the body (`Self.make()`, `x: Self`); "" leaves it. With `statics`, a
 # static call `Self.make(..)` becomes the plain call `<statics>__make(..)` (the stubs of the abstract
 # check); otherwise it becomes `<self_ty>.make(..)`.
+fn pc_replace_type_params(t: &String, params: &List[String], i: Int, acc: String) -> String ! alloc
+    if i >= t.len()
+        acc
+    elsif t.char(i) == 64
+        end = pc_placeholder_end(t, i + 1)
+        if end > i + 1
+            index = pc_placeholder_number(t, i + 1, end, 0) - 1
+            if index >= 0 && index < params.len()
+                pc_replace_type_params(t, params, end, acc + params.get(index))
+            else
+                pc_replace_type_params(t, params, end, acc + t.slice(i, end))
+        else
+            pc_replace_type_params(t, params, i + 1, acc + t.slice(i, i + 1))
+    else
+        pc_replace_type_params(t, params, i + 1, acc + t.slice(i, i + 1))
+
+fn pc_placeholder_end(t: &String, i: Int) -> Int ! alloc
+    if i >= t.len() || t.char(i) < 48 || t.char(i) > 57
+        i
+    else
+        pc_placeholder_end(t, i + 1)
+
+fn pc_placeholder_number(t: &String, i: Int, end: Int, value: Int) -> Int ! alloc
+    if i >= end
+        value
+    else
+        pc_placeholder_number(t, i + 1, end, value * 10 + t.char(i) - 48)
+
 struct ProvidedCopy
     stamp: String
     self_ty: String
     statics: String
+    # Protocol type parameters used by abstract static dispatch stubs.
+    tparams: List[String]
 
 method ProvidedCopy.block(&self, b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
@@ -48,12 +78,26 @@ method ProvidedCopy.exprs(&self, xs: &List[Expr], i: Int, out: &mut List[Expr]) 
         self.exprs(xs, i + 1, out)
 
 method ProvidedCopy.targs(&self, targs: &String) -> String ! alloc
-    if self.stamp.len() == 0 || stamped(targs, 0) == 0
+    if self.statics.len() > 0
+        if self.tparams.len() == 0
+            ""
+        else
+            pc_replace_type_params(targs, &self.tparams, 0, "")
+    elsif self.stamp.len() == 0 || stamped(targs, 0) == 0
         targs.dup()
     else
         targs.dup() + "~" + self.stamp
 
 # `Self.make` → `T.make`, or `<statics>__make`.
+method ProvidedCopy.call_targs(&self, name: &String, targs: &String) -> String ! alloc
+    if self.statics.len() > 0
+        if name.len() > 5 && name.slice(0, 5).eq("Self.") == 1
+            self.targs(targs)
+        else
+            targs.dup()
+    else
+        self.targs(targs)
+
 method ProvidedCopy.callee(&self, name: &String) -> String ! alloc
     if self.self_ty.len() == 0 || name.len() <= 5 || name.slice(0, 5).eq("Self.") == 0
         name.dup()
@@ -72,7 +116,7 @@ method ProvidedCopy.expr(&self, e: &Expr) -> Expr ! alloc
     match e
         XIdent(name) => XIdent(self.ident(&name))
         XBin(op, l, r) => XBin(op.dup(), self.expr(&l), self.expr(&r))
-        XCall(name, args, targs, xp) => XCall(self.callee(&name), self.list(&args), self.targs(&targs), xp)
+        XCall(name, args, targs, xp) => XCall(self.callee(&name), self.list(&args), self.call_targs(&name, &targs), xp)
         XTo(place, inner) => XTo(place.dup(), self.expr(&inner))
         XOn(place, body, kern, idx) => XOn(place.dup(), self.block(&body), kern, idx)
         XIf(cond, then_b, else_b, has_else, elsifs) => XIf(self.expr(&cond), self.block(&then_b), self.block(&else_b), has_else, self.elsifs(&elsifs))

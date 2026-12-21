@@ -1,0 +1,11 @@
+# exit: 42
+import "../../../std/collections/mapping.sal"
+import "../../../std/collections/tree_map.sal"
+
+fn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc
+    m.build_insert(key, value)
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Int, Int]()
+    built = add(m, 42, 42)
+    built[42]

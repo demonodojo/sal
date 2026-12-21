@@ -1,0 +1,13 @@
+# error: E_TYPE
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+
+struct Holder[T: Comparable]
+    item: T
+
+struct Plain
+    n: Int
+
+fn main() -> Int
+    holder = Holder(Plain(42))
+    holder.item.n

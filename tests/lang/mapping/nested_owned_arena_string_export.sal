@@ -1,0 +1,15 @@
+# exit: 42
+# The value is allocated in the callee arena but must survive in the caller's inner Dict.
+@arena
+fn change(d: &mut Dict[String, Dict[String, String]]) -> Int ! alloc, panic
+    replacement = int_to_str(42)
+    d.server.name = replacement
+    0
+
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    _changed = change(&mut d)
+    if d.server.name.len() == 2 && delete d.server.name && !("name" in d.server)
+        42
+    else
+        0

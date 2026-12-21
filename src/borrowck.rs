@@ -11,6 +11,24 @@ use crate::infer::InferOutput;
 use crate::span::Span;
 use crate::typed::ExprTypeEntry;
 
+/// Parameter from which a function's returned reference is borrowed.
+pub fn ref_return_param(f: &FnDef) -> Option<usize> {
+    let Type::Ref { lifetime, .. } = &f.ret else { return None };
+    if let Some(life) = lifetime {
+        return f.params.iter().enumerate().find_map(|(i, p)| match &p.ty {
+            Type::Ref { lifetime: Some(param_life), .. } if param_life == life => Some(i),
+            _ => None,
+        });
+    }
+    if f.params.first().is_some_and(|p| p.name == "self" && matches!(&p.ty, Type::Ref { .. })) {
+        return Some(0);
+    }
+    let refs: Vec<usize> = f.params.iter().enumerate()
+        .filter_map(|(i, p)| matches!(&p.ty, Type::Ref { .. }).then_some(i))
+        .collect();
+    if refs.len() == 1 { Some(refs[0]) } else { None }
+}
+
 #[derive(Clone)]
 struct Loan {
     place: String,
@@ -89,6 +107,7 @@ struct Cx<'a> {
     types: HashMap<(u32, u32), Type>,
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
+    ret_params: &'a HashMap<String, usize>,
     ret_refs: bool,
     slot_initializer: Option<(u32, u32)>,
     scopes: Vec<Scope>,
@@ -109,6 +128,8 @@ struct Cx<'a> {
 thread_local! {
     /// Parameter types of the fns of the other modules of the graph, by final name.
     static EXTERN_SIGS: std::cell::RefCell<HashMap<String, Vec<Type>>> = std::cell::RefCell::new(HashMap::new());
+    /// Parameter index borrowed by each reference-returning function in other modules.
+    static EXTERN_REF_RETURNS: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// Signatures of the fns this module can call from other modules. Without them a call across
@@ -229,6 +250,22 @@ pub fn set_extern_sigs(sigs: HashMap<String, Vec<Type>>) {
     EXTERN_SIGS.with(|s| *s.borrow_mut() = sigs);
 }
 
+pub fn set_extern_ref_returns(returns: HashMap<String, usize>) {
+    EXTERN_REF_RETURNS.with(|s| *s.borrow_mut() = returns);
+}
+
+fn collect_ref_return_params(prog: &Program) -> HashMap<String, usize> {
+    let mut out = EXTERN_REF_RETURNS.with(|s| s.borrow().clone());
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if let Some(i) = ref_return_param(f) {
+                out.insert(f.name.clone(), i);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     Read,
@@ -259,6 +296,7 @@ pub fn check_borrows(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
 fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
+    let ret_params = collect_ref_return_params(prog);
     let mut diags = Vec::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
@@ -269,7 +307,7 @@ fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        diags.extend(check_fn(f, entries, &structs, &sigs));
+        diags.extend(check_fn(f, entries, &structs, &sigs, &ret_params));
     }
     if diags.is_empty() {
         Ok(())
@@ -377,6 +415,7 @@ pub fn moved_places(prog: &Program, infer: &InferOutput) -> HashMap<String, Hash
 fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<PublishedMove>> {
     let structs = collect_structs(prog);
     let sigs = collect_sigs(prog);
+    let ret_params = collect_ref_return_params(prog);
     let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
     let mut cond: HashMap<String, HashSet<String>> = HashMap::new();
     let mut live: HashMap<String, HashSet<String>> = HashMap::new();
@@ -389,7 +428,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
             .or_else(|| infer.expr_types_by_fn.iter().find(|(fd, _)| fd.name == f.name))
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
-        let cx = run_fn(f, entries, &structs, &sigs, true);
+        let cx = run_fn(f, entries, &structs, &sigs, &ret_params, true);
         let (c, l) = crate::move_flow::exits(f, &event_uses(&cx.events));
         cond.entry(f.name.clone()).or_default().extend(c);
         live.entry(f.name.clone()).or_default().extend(l);
@@ -424,8 +463,9 @@ fn check_fn(
     entries: &[ExprTypeEntry],
     structs: &HashMap<String, StructDef>,
     sigs: &HashMap<String, Vec<Type>>,
+    ret_params: &HashMap<String, usize>,
 ) -> Vec<Diagnostic> {
-    let cx = run_fn(f, entries, structs, sigs, false);
+    let cx = run_fn(f, entries, structs, sigs, ret_params, false);
     let uses = event_uses(&cx.events);
     let mut diags = cx.diags;
     diags.extend(crate::move_flow::check(f, &uses));
@@ -437,6 +477,7 @@ fn run_fn<'a>(
     entries: &[ExprTypeEntry],
     structs: &'a HashMap<String, StructDef>,
     sigs: &'a HashMap<String, Vec<Type>>,
+    ret_params: &'a HashMap<String, usize>,
     publish_moves: bool,
 ) -> Cx<'a> {
     let mut types = HashMap::new();
@@ -448,6 +489,7 @@ fn run_fn<'a>(
         types,
         structs,
         sigs,
+        ret_params,
         ret_refs: false,
         slot_initializer: None,
         scopes: vec![Scope { vars: HashMap::new(), end: u32::MAX }],
@@ -614,6 +656,22 @@ impl Cx<'_> {
         }
     }
 
+    fn returned_param(&self, fname: &str) -> Option<usize> {
+        self.ret_params.get(fname).copied().or_else(|| {
+            let suffix = format!("__{fname}");
+            let mut found = None;
+            for (name, index) in self.ret_params {
+                if name.ends_with(&suffix) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(*index);
+                }
+            }
+            found
+        })
+    }
+
     fn param_kind(&self, fname: Option<&str>, i: usize) -> ParamKind {
         let Some(n) = fname else { return ParamKind::Unknown };
         if let Some(sig) = self.sigs.get(n) {
@@ -641,12 +699,12 @@ impl Cx<'_> {
         if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index") {
             return ParamKind::Shared;
         }
-        if i == 0 && matches!(n, "list_get" | "dict_get" | "dict_at" | "dict_index") {
+        if i == 0 && matches!(n, "list_get" | "list_option_get_ref" | "dict_get" | "dict_at" | "dict_index") {
             return ParamKind::Shared;
         }
         // SPEC «Hilos»: what `m.enter()` hands out is exclusive until its last use, so the
         // lock cannot be left (`m.leave()` lends `m`) while it is still reachable.
-        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut") {
+        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut" | "list_option_get_mut") {
             return ParamKind::Mut;
         }
         ParamKind::Unknown
@@ -683,6 +741,9 @@ impl Cx<'_> {
                 }
             }
             Expr::Call { func, args, .. } => {
+                // A reference returned from a call becomes live at the call boundary, after
+                // the temporary argument/receiver borrows used to evaluate that call.
+                let result_span = e.span();
                 if !self.ty_of(e).is_some_and(|t| self.ref_carrying(&t)) {
                     return Src::default();
                 }
@@ -701,7 +762,7 @@ impl Cx<'_> {
                     };
                     if let Some(p) = place {
                         if self.root_binding(&p).is_some() {
-                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), e.span()));
+                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), result_span));
                         }
                     }
                     return out;
@@ -730,7 +791,11 @@ impl Cx<'_> {
                     return out;
                 }
                 let mut out = Src::default();
+                let returned_param = fname.and_then(|name| self.returned_param(name));
                 for (i, a) in args.iter().enumerate() {
+                    if returned_param.is_some_and(|returned| returned != i) {
+                        continue;
+                    }
                     let pty = fname.and_then(|n| self.sigs.get(n)).and_then(|s| s.get(i));
                     if pty.is_some_and(|pt| !self.ref_carrying(pt)) {
                         continue;
@@ -740,7 +805,7 @@ impl Cx<'_> {
                     if matches!(k, ParamKind::Shared | ParamKind::Mut) {
                         if let Some(p) = place_of(a) {
                             if self.root_binding(&p).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)) {
-                                out.new.push((p, k == ParamKind::Mut, a.span()));
+                                out.new.push((p, k == ParamKind::Mut, result_span));
                             }
                         }
                     }
@@ -872,7 +937,7 @@ impl Cx<'_> {
             Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
             Expr::Call { func, .. } => {
                 is_ref_ty(self.ty_of(e))
-                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
             }
             _ => false,
         }
@@ -1146,44 +1211,76 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
+                let dict_method = match func.as_ref() {
+                    Expr::Field { base, field, .. } if matches!(field.as_str(), "at" | "at_mut") => {
+                        let mut receiver_ty = self.ty_of(base);
+                        while let Some(Type::Ref { inner, .. }) = receiver_ty.as_ref() {
+                            receiver_ty = Some((**inner).clone());
+                        }
+                        matches!(receiver_ty, Some(Type::Named { name, .. }) if name == "Dict")
+                    }
+                    _ => false,
+                };
+                if (matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) || dict_method)
+                    && use_kind == Use::Read
+                {
+                    self.diags.push(Diagnostic::new(
+                        ErrorCode::EBorrow,
+                        "bind the dictionary slot reference to a local before using it",
+                        *span,
+                    ));
+                }
                 // A named local and an owned field of it are stable places.
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
                 if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                    let nested = matches!(fname.as_deref(), Some("$dict_nested_at" | "$dict_nested_slot"));
                     let valid = args.first().is_some_and(|receiver| {
-                        place_of(receiver).is_some_and(|place| {
+                        let place = match receiver {
+                            Expr::Unary { op: UnOp::RefMut, expr, .. } => place_of(expr),
+                            _ => place_of(receiver),
+                        };
+                        place.is_some_and(|place| {
                             let root = place.split('.').next().unwrap_or(&place);
-                            self.lookup_depth(root).is_some_and(|depth| depth > 0)
-                                && self.root_binding(&place).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
-                                && !self.behind_ref(receiver)
-                                && !self.behind_shared(receiver)
+                            let binding = self.root_binding(&place);
+                            let explicit_mut = matches!(receiver, Expr::Unary { op: UnOp::RefMut, .. });
+                            let local_owned = self.lookup_depth(root).is_some_and(|depth| depth > 0)
+                                && binding.is_some_and(|b| !b.param_ref && !is_ref(&b.ty))
+                                && (explicit_mut || !self.behind_ref(receiver))
+                                && !self.behind_shared(receiver);
+                            let exclusive_ref = nested
+                                && binding.is_some_and(|b| matches!(b.ty, Type::Ref { mutable: true, .. }))
+                                && !self.behind_shared(receiver);
+                            local_owned || exclusive_ref
                         })
                     });
                     if !valid {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "dictionary slot lookup currently requires an owned local receiver or its owned field", *span));
-                    }
-                    if self.slot_initializer != Some((span.start, span.end)) {
-                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "bind the dictionary slot reference to a local before using it", *span));
+                            "dictionary slot lookup requires an owned local receiver or an exclusive mutable reference", *span));
                     }
                 }
                 if fname.as_deref() == Some("$dict_nested_put_owned") {
-                    let valid_root = matches!(args.first(),
-                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. })
-                        if matches!(expr.as_ref(), Expr::Ident { name, .. }
-                            if self.lookup_depth(name).is_some_and(|depth| depth > 0)
-                                && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))));
+                    let valid_root = match args.first() {
+                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. }) =>
+                            matches!(expr.as_ref(), Expr::Ident { name, .. }
+                                if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                                    && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))),
+                        Some(Expr::Ident { name, .. }) =>
+                            self.lookup_depth(name).is_some()
+                                && self.lookup(name).is_some_and(|b|
+                                    matches!(b.ty, Type::Ref { mutable: true, .. })),
+                        _ => false,
+                    };
                     if !valid_root {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "nested owned assignment currently requires a local owned map", *span));
+                            "nested owned assignment requires a local owned map or an exclusive mutable reference", *span));
                     }
                     let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
-                        if self.lookup_depth(name).is_some_and(|depth| depth > 0)
+                        if self.lookup_depth(name).is_some()
                             && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
                     if !valid_value {
                         self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "nested owned assignment currently requires a local owned replacement", *span));
+                            "nested owned assignment requires an owned local or parameter replacement", *span));
                     }
                 }
                 // A temporary `&` passed as an argument lives until the call returns.

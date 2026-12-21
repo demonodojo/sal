@@ -310,44 +310,67 @@ struct Graph
 fn graph_new() -> Graph ! alloc
     Graph(list_new[Mod](), list_new[TProgram]())
 
+# Isolate shared reads of the module program before the graph is mutably traversed.
+fn graph_check_builtin_impl_origins(order: &Graph, i: Int, origins: &mut List[String]) -> Unit ! alloc
+    origin_impls = order.progs.get(i).impls.clone()
+    origin_protocols = order.progs.get(i).protocols.clone()
+    origin_structs = order.progs.get(i).structs.clone()
+    origin_enums = order.progs.get(i).enums.clone()
+    let _a = check_builtin_impl_origins(&origin_impls, &origin_protocols, &origin_structs, &origin_enums, 0, origins)
+
 # Complete protocol claims after imports and qualification are available.
 fn prepare_graph_protocols(order: &mut Graph, proot: &String, i: Int) -> Result[Int, String] ! io, alloc
     if i >= order.progs.len()
         result_ok(0)
     else
         origins = List.new[String]()
-        check_builtin_impl_origins(&order.progs.get(i), 0, &mut origins)
+        graph_check_builtin_impl_origins(order, i, &mut origins)
         ids = List.new[Int]()
         deps = flat_transitive_import_modules(order, i, proot, &mut ids)
         if origins.len() > 0
-            result_err_str(&origins.get(0))
+            result_err_int(&origins.get(0))
         elsif result_is_err(&deps) == 1
             deps
         else
+            # Protocol declarations are visible through both flat and aliased imports.
+            # Keep impls/functions flat-only: aliases expose signatures, not bare names.
+            protocol_ids = List.new[Int]()
+            protocol_deps = transitive_import_modules(order, i, proot, &mut protocol_ids)
+            if result_is_err(&protocol_deps) == 1
+                return protocol_deps
             imported = List.new[TProtocol]()
-            _p = graph_protocol_imports(order, &ids, 0, &mut imported)
+            _p = graph_protocol_imports(order, &protocol_ids, 0, &mut imported)
+            imported_impls = List.new[TImpl]()
+            _j = graph_protocol_import_impls(order, &ids, 0, &mut imported_impls)
             imported_fns = List.new[TFn]()
-            if graph_has_nominal_impl(&order.progs.get(i).impls, 0) == 1
+            has_nominal = graph_has_nominal_impl(&order.progs.get(i).impls, 0)
+            if has_nominal == 1 || graph_has_nominal_impl(&imported_impls, 0) == 1
                 _d = graph_protocol_import_fns(order, &ids, 0, &mut imported_fns)
             tp = list_get(&mut order.progs, i)
             _a = graph_protocol_append(&imported, 0, &mut tp.protocols)
+            _j = graph_protocol_append_impls(&imported_impls, 0, &mut tp.impls)
             errs = List.new[String]()
+            _bind = methods_bind_struct_params(&mut tp)
+            _l = lower_implicit_protocol_parameters(&mut tp, &mut errs)
             if imported_fns.len() > 0
                 checked = TProgram(tp.fns.clone(), tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
                 _d = graph_protocol_append_fns(&imported_fns, 0, &mut checked.fns)
                 extra = provided_functions(&checked)
                 _f = provided_append(&mut tp.fns, &extra, 0)
                 provided_append(&mut checked.fns, &extra, 0)
+                _m = methods_bind_struct_params(&mut tp)
+                methods_bind_struct_params(&mut checked)
                 _i = attach_local_impls(&mut tp, 0)
                 attach_local_impls(&mut checked, 0)
                 _c = check_program_protocols(&checked, &mut errs)
             else
                 extra = provided_functions(&tp)
                 _f = provided_append(&mut tp.fns, &extra, 0)
+                _m = methods_bind_struct_params(&mut tp)
                 _i = attach_local_impls(&mut tp, 0)
                 _c = check_program_protocols(&tp, &mut errs)
             if errs.len() > 0
-                result_err_str(&errs.get(0))
+                result_err_int(&errs.get(0))
             else
                 prepare_graph_protocols(order, proot, i + 1)
 
@@ -358,6 +381,44 @@ fn graph_has_nominal_impl(impls: &List[TImpl], i: Int) -> Int ! alloc
         1
     else
         graph_has_nominal_impl(impls, i + 1)
+
+fn graph_protocol_import_impls(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TImpl]) -> Int ! alloc
+    if i >= ids.len()
+        0
+    else
+        dep = order.progs.get(ids.get(i))
+        graph_protocol_append_impls(&dep.impls, 0, out)
+        graph_protocol_import_impls(order, ids, i + 1, out)
+
+fn graph_protocol_append_impls(src: &List[TImpl], i: Int, out: &mut List[TImpl]) -> Int ! alloc
+    if i >= src.len()
+        0
+    else
+        imp = src.get(i)
+        if graph_impl_exists(out, &imp, 0) == 0
+            out.push(imp.clone())
+        graph_protocol_append_impls(src, i + 1, out)
+
+fn graph_impl_exists(xs: &List[TImpl], imp: &TImpl, i: Int) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        old = xs.get(i)
+        if old.target.eq(&imp.target) == 1 && graph_impl_claims_equal(&old.protocols, &imp.protocols, 0) == 1
+            1
+        else
+            graph_impl_exists(xs, imp, i + 1)
+
+fn graph_impl_claims_equal(a: &List[String], b: &List[String], i: Int) -> Int ! alloc
+    if i >= a.len() || i >= b.len()
+        if a.len() == b.len()
+            1
+        else
+            0
+    elsif a.get(i).eq(&b.get(i)) == 0
+        0
+    else
+        graph_impl_claims_equal(a, b, i + 1)
 
 fn graph_protocol_import_fns(order: &Graph, ids: &List[Int], i: Int, out: &mut List[TFn]) -> Int ! alloc
     if i >= ids.len()
@@ -438,7 +499,7 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
         imp = list_get(imps, i)
         dep = resolve_import_path_with_manifest(&imp, source_file, proot)
         if str_len(dep) == 0
-            result_err_str(&("import not found: " + imp))
+            result_err_int(&("import not found: " + imp))
         else
             step = load_module_recursive(&dep, proot, order, visited, stack, sp)
             if result_is_err(&step) == 1
@@ -449,11 +510,11 @@ fn load_imports_of_go(imps: &List[String], i: Int, n: Int, source_file: &String,
 fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visited: &mut List[String], stack: &mut List[String], sp: Int) -> Result[Int, String] ! io, alloc
     key = path_key(path)
     if stack_has_key(stack, sp, &key, 0) == 1
-        result_err_str(&"import cycle")
+        result_err_int(&"import cycle")
     elsif list_has_str(visited, &key) == 1
         result_ok(0)
     elsif path_readable(path) == 0
-        result_err_str(&("import not found: " + path))
+        result_err_int(&("import not found: " + path))
     else
         src = read_file(path)
         pre = preprocess(&src)
@@ -464,7 +525,7 @@ fn load_module_recursive(path: &String, proot: &String, order: &mut Graph, visit
         if str_len(msg) > 0
             # `tp` is taken on both paths: a value moved on one path only is not released on the other.
             tp_discard(tp)
-            result_err_str(&msg)
+            result_err_int(&msg)
         else
             load_parsed_module(tp, list_get(&nd, 0), &key, path, proot, order, visited, stack, sp)
 
@@ -493,7 +554,7 @@ fn resolve_module_graph(root_path: &String, proot: &String, order: &mut Graph) -
     if result_is_err(&step) == 1
         step
     elsif list_len(&order.mods) == 0
-        result_err_str(&"empty module graph")
+        result_err_int(&"empty module graph")
     else
         result_ok(0)
 
@@ -530,7 +591,7 @@ fn merge_fn_names(fns: &List[TFn], env: &mut List[String]) -> Result[Int, String
             env.push(fns.get(i).name.clone())
         i = i + 1
     if clash.len() > 0
-        result_err_str(&("name `" + clash + "` defined in more than one imported module"))
+        result_err_int(&("name `" + clash + "` defined in more than one imported module"))
     else
         result_ok(0)
 
@@ -558,7 +619,7 @@ fn walk_import_dep(imp: &String, order: &Graph, mi: Int, proot: &String, visited
     mpath = mod_path_at(order, mi)
     dep_path = resolve_import_path_with_manifest(imp, &mpath, proot)
     if str_len(dep_path) == 0
-        result_err_str(&("import not found: " + imp))
+        result_err_int(&("import not found: " + imp))
     else
         key = path_key(&dep_path)
         if list_has_str(visited, &key) == 1
@@ -631,7 +692,7 @@ fn check_local_names(fns: &List[TFn], env: &List[String]) -> Result[Int, String]
             clash = fns.get(i).name.clone()
         i = i + 1
     if clash.len() > 0
-        result_err_str(&("name `" + clash + "` already defined in an imported module"))
+        result_err_int(&("name `" + clash + "` already defined in an imported module"))
     else
         result_ok(0)
 
@@ -697,11 +758,27 @@ fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Res
         if result_is_err(&step) == 1
             step
         else
-            fx = check_program_in(&list_get(&order.progs, i), &order.progs)
+            tp = list_get(&order.progs, i)
+            view = check_graph_type_view(&tp, &order.progs)
+            fx = check_program_in(&view, &order.progs)
             if result_is_err(&fx) == 1
                 fx
             else
                 check_all_modules_order(order, i + 1, n, proot)
+
+# Type inference for a module must see the graph's imported nominal layouts.
+# The module keeps its own functions, aliases, protocols and impls; only the
+# struct/enum tables are graph-wide, as in methods_resolve_one.
+fn check_graph_type_view(tp: &TProgram, progs: &List[TProgram]) -> TProgram ! alloc
+    structs = List.new[TStruct]()
+    enums = List.new[TEnum]()
+    i = 0
+    while i < progs.len()
+        dep = progs.get(i)
+        _s = union_structs(&mut structs, &dep.structs, 0, dep.structs.len())
+        _e = union_enums(&mut enums, &dep.enums, 0, dep.enums.len())
+        i = i + 1
+    TProgram(tp.fns.clone(), tp.imports.clone(), structs, tp.aliases.clone(), enums, tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
 
 fn check_all_effects(order: &Graph, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
@@ -768,7 +845,7 @@ fn lambda_specialize_graph_go(order: &mut Graph, defs: &List[TFn], i: Int, n: In
         # Stored on both paths: a value moved on one path only is not released on the other.
         _s = order.progs.set(i, specialized)
         if errs.len() > 0
-            result_err_str(&errs.get(0))
+            result_err_int(&errs.get(0))
         else
             lambda_specialize_graph_go(order, defs, i + 1, n)
 
@@ -881,17 +958,32 @@ fn union_enums(dst: &mut List[TEnum], src: &List[TEnum], i: Int, n: Int) -> Int 
 # those of other modules that it calls: it calls the copy the defining module already made, or
 # makes its own. The originals nobody calls any more go at the end (`sp_sweep_generics`). Mirror of
 # `monomorphize_graph` in src/modules.rs.
-fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
+fn monomorphize_graph(order: &mut Graph) -> Result[Int, String] ! io, alloc
     errs = List.new[String]()
     taken = List.new[String]()
     mono_names(&order.progs, 0, &mut taken)
     existing = List.new[String]()
     mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
     if errs.len() == 0
-        sp_sweep_generics(&mut order.progs)
-        mono_structs_graph(order, &mut errs)
+        # Keep generic struct templates and their instance map alive across
+        # rounds: concrete helper copies may introduce nested generic values.
+        type_taken = List.new[String]()
+        mono_type_names(&order.progs, 0, &mut type_taken)
+        type_existing = List.new[String]()
+        mono_structs_graph(order, &mut type_taken, &mut type_existing, &mut errs)
+        if errs.len() == 0
+            _mr = methods_resolve_graph(order)
+            mono_names(&order.progs, 0, &mut taken)
+            mono_modules(order, 0, order.progs.len(), &mut taken, &mut existing, &mut errs)
+            if errs.len() == 0
+                _mr2 = methods_resolve_graph(order)
+                mono_structs_graph(order, &mut type_taken, &mut type_existing, &mut errs)
+                if errs.len() == 0
+                    _mr3 = methods_resolve_graph(order)
+                    sp_sweep_generics(&mut order.progs)
+                    sp_sweep_structs(&mut order.progs)
     if errs.len() > 0
-        result_err_str(&errs.get(0))
+        result_err_int(&errs.get(0))
     else
         result_ok(0)
 
@@ -949,13 +1041,8 @@ fn mono_others(progs: &List[TProgram], i: Int, k: Int, n: Int, ext: &mut TProgra
 # The same for generic structs, once the functions are concrete: a module instantiates its own
 # generic structs and those of other modules that it names, reusing the instance the defining module
 # made (`monomorphize_graph_structs` in src/modules.rs).
-fn mono_structs_graph(order: &mut Graph, errs: &mut List[String]) -> Int ! alloc
-    taken = List.new[String]()
-    mono_type_names(&order.progs, 0, &mut taken)
-    existing = List.new[String]()
-    mono_struct_modules(order, 0, order.progs.len(), &mut taken, &mut existing, errs)
-    if errs.len() == 0
-        sp_sweep_structs(&mut order.progs)
+fn mono_structs_graph(order: &mut Graph, taken: &mut List[String], existing: &mut List[String], errs: &mut List[String]) -> Int ! alloc
+    mono_struct_modules(order, 0, order.progs.len(), taken, existing, errs)
     0
 
 fn mono_type_names(progs: &List[TProgram], i: Int, out: &mut List[String]) -> Int ! alloc
@@ -988,3 +1075,56 @@ fn mono_struct_modules(order: &mut Graph, i: Int, n: Int, taken: &mut List[Strin
             sp_append_strs(existing, &cx.made, 0, cx.made.len())
             order.progs.set(i, tp)
         mono_struct_modules(order, i + 1, n, taken, existing, errs)
+
+# Lower mapping literals and index/dot operations using contextual inference records.
+fn mapping_prepare_fns(fns: &mut List[TFn], c: &mut IC, errs: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < list_len(fns) && list_len(errs) == 0
+        f = list_get(fns, i)
+        checked = infer_fn(c, &f)
+        if result_is_err(&checked) == 1
+            errs.push(result_err_text(&checked))
+        else
+            lowered = mapping_lower_fn(&f, &c.res, errs)
+            _s = list_set(fns, i, lowered)
+        i = i + 1
+    0
+
+# Contextual literal inference uses the same graph-wide type/signature view
+# as method resolution, but writes only the current module's own functions.
+fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
+    needed = 0
+    i = 0
+    while i < list_len(&order.progs) && needed == 0
+        current = list_get(&order.progs, i)
+        needed = mapping_has_literals(&current.fns)
+        i = i + 1
+    if needed == 0
+        return result_ok(0)
+    u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
+    _u = union_progs(&order.progs, 0, list_len(&order.progs), &mut u)
+    errs = List.new[String]()
+    i = 0
+    while i < list_len(&order.progs) && errs.len() == 0
+        tp = list_get(&order.progs, i)
+        if mapping_has_literals(&tp.fns) == 1
+            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+            attach_local_impls(&mut view, 0)
+            c = ic_build(&view, 0, 2)
+            fns = tp.fns.clone()
+            mapping_prepare_fns(&mut fns, &mut c, &mut errs)
+            if errs.len() == 0
+                replacement = TProgram(fns, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+                _s = list_set(&mut order.progs, i, replacement)
+        i = i + 1
+    if errs.len() > 0
+        result_err_int(&errs.get(0))
+    else
+        result_ok(0)
+
+
+# Single-file protocol/mapping preparation is hosted by the module driver so its imports
+# remain the single visible owner of infer/specialize symbols for the emitter.
+fn mapping_prepare_single_fns(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
+    c = ic_build(tp, 0, 2)
+    mapping_prepare_fns(&mut tp.fns, &mut c, errs)

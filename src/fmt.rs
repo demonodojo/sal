@@ -737,7 +737,15 @@ fn format_expr(e: &Expr, indent: usize) -> String {
             // Left associative: the right operand needs parentheses at equal precedence.
             let l = format_operand(left, p, indent);
             let r = format_tail_operand(right, p + 1, indent);
-            format!("{} {} {}", l, format_binop(op), r)
+            let block_left = matches!(
+                left.as_ref(),
+                Expr::Match { .. } | Expr::If { .. } | Expr::On { .. } | Expr::Block(_)
+            ) && l.contains('\n');
+            if block_left {
+                format!("{}{} {}", l, format_binop(op), r)
+            } else {
+                format!("{} {} {}", l, format_binop(op), r)
+            }
         }
         Expr::Unary { op, expr, .. } => {
             format!("{}{}", format_unop(op), format_tail_operand(expr, ATOM_PREC, indent))
@@ -1187,10 +1195,26 @@ fn expr_prec(e: &Expr) -> u8 {
 /// The base of `.field` or of a call: anything looser than a postfix
 /// (operators, prefixes, `try`, lambdas, `if`/`match`/`to`…) keeps its parentheses,
 /// so `(a - b).abs()` does not turn into `a - b.abs()`.
+fn format_block_prefix(e: &Expr, s: &str, indent: usize) -> Option<String> {
+    let block = matches!(
+        e,
+        Expr::Match { .. } | Expr::If { .. } | Expr::On { .. } | Expr::Block(_)
+    );
+    if block && s.contains('\n') {
+        // Multiline blocks close at the end of their suite. Keep a following
+        // postfix/operator on the next source line instead of wrapping the block
+        // in parentheses (the SAL parser does not accept that form).
+        Some(format!("{s}\n{}", "    ".repeat(indent)))
+    } else {
+        None
+    }
+}
+
 fn format_postfix_base(e: &Expr, indent: usize) -> String {
     let s = format_expr(e, indent);
-    // A number before `.` keeps its parentheses: `1.to_str()` would lex `1.` as a float.
-    if expr_prec(e) < ATOM_PREC
+    if let Some(prefix) = format_block_prefix(e, &s, indent) {
+        prefix
+    } else if expr_prec(e) < ATOM_PREC
         || matches!(e, Expr::Unary { .. } | Expr::Int { .. } | Expr::Float { .. })
     {
         format!("({s})")
@@ -1219,7 +1243,9 @@ fn format_tail_operand(e: &Expr, min: u8, indent: usize) -> String {
 /// `e` as an operand that needs at least precedence `min`.
 fn format_operand(e: &Expr, min: u8, indent: usize) -> String {
     let s = format_expr(e, indent);
-    if expr_prec(e) < min {
+    if let Some(prefix) = format_block_prefix(e, &s, indent) {
+        prefix
+    } else if expr_prec(e) < min {
         format!("({s})")
     } else {
         s

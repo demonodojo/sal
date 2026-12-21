@@ -21,7 +21,43 @@ thread_local! {
     static EMIT_INSTRUMENT: Cell<bool> = Cell::new(false);
 }
 
+// A coercion can occur in an importing module, while the implementing
+// module owns the vtable. Declare only referenced, non-local tables.
+fn collect_any_vtable_refs(insts: &[IrInst], out: &mut std::collections::BTreeSet<String>) {
+    for inst in insts {
+        match inst {
+            IrInst::AnyBox { vtable, .. } => { out.insert(vtable.clone()); }
+            IrInst::If { then_body, else_body, .. } => {
+                collect_any_vtable_refs(then_body, out);
+                collect_any_vtable_refs(else_body, out);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                collect_any_vtable_refs(cond_insts, out);
+                collect_any_vtable_refs(body, out);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { collect_any_vtable_refs(&arm.body, out); }
+                collect_any_vtable_refs(default_body, out);
+            }
+            IrInst::KernelGrid { body, .. } => collect_any_vtable_refs(body, out),
+            _ => {}
+        }
+    }
+}
+
 fn emit_any_vtables(m: &IrModule, user_fns: &HashMap<String, &IrFunction>, s: &mut String) {
+    let mut referenced = std::collections::BTreeSet::new();
+    for f in &m.functions {
+        collect_any_vtable_refs(&f.instructions, &mut referenced);
+    }
+    for vt in &m.any_vtables {
+        referenced.remove(&vt.global);
+    }
+    for global in referenced {
+        // Only the address is used by AnyBox; the defining module supplies
+        // the complete array and its drop/method slots.
+        s.push_str(&format!("@{global} = external global [0 x i64]\n"));
+    }
     if m.any_vtables.is_empty() {
         return;
     }
@@ -448,7 +484,7 @@ fn hoist_allocas(text: &str) -> String {
             }
             let mut placed = hoisted.is_empty();
             for l in body {
-                let is_entry = l == "entry:";
+                let is_entry = l == "sal.entry:";
                 out.push(l);
                 if is_entry && !placed {
                     out.extend(hoisted.drain(..));
@@ -693,6 +729,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare ptr @sal_map_new()\n");
     s.push_str("declare i64 @sal_map_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_map_put(ptr, ptr, i64)\n");
+    s.push_str("declare void @sal_map_free(ptr)\n");
+    s.push_str("declare void @sal_map_free_owned(ptr, i64)\n");
     s.push_str("declare ptr @sal_ir_text(ptr)\n");
     s.push_str("declare ptr @sal_lex_src(ptr)\n");
     s.push_str("declare ptr @sal_str_slice(ptr, i64, i64)\n");
@@ -769,6 +807,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_list_len(ptr)\n");
     s.push_str("declare i64 @sal_list_get(ptr, i64)\n");
     s.push_str("declare i64 @sal_list_slot(ptr, i64)\n");
+    s.push_str("declare i64 @sal_list_option_get_ref(ptr, i64)\n");
+    s.push_str("declare i64 @sal_list_option_get_mut(ptr, i64)\n");
     s.push_str("declare i64 @sal_desc_copy(ptr, i64)\n");
     s.push_str("declare i64 @sal_list_clone_val(i64)\n");
     s.push_str("declare i64 @sal_dict_clone_val(i64)\n");
@@ -791,6 +831,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_instrument_check_index(i64, i64, ptr)\n");
     s.push_str("declare ptr @sal_dict_new(i64, i64)\n");
     s.push_str("declare ptr @sal_dict_put(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_put_owned_export(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_get(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_has(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
@@ -1547,7 +1588,7 @@ fn emit_host_tensor_fn(
     match entry {
         HostFnEntry::Main => {
             s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
-            s.push_str("entry:\n");
+            s.push_str("sal.entry:\n");
             s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
             if opts.instrument {
                 s.push_str("  call void @sal_instrument_init()\n");
@@ -1564,7 +1605,7 @@ fn emit_host_tensor_fn(
                 llsym(&f.name),
                 params.join(", ")
             ));
-            s.push_str("entry:\n");
+            s.push_str("sal.entry:\n");
         }
     }
 
@@ -3003,7 +3044,7 @@ fn emit_matmul_fn(f: &IrFunction, s: &mut String) {
         "define void @{}(ptr %a, ptr %b, ptr %out, i64 %m, i64 %k, i64 %n) {{\n",
         llsym(&f.name)
     ));
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     if !place_i.is_cpu() {
         s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
     }
@@ -3998,6 +4039,10 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
             }
         }
+        "sal_panic" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_panic(ptr {a})\n  unreachable\n"));
+        }
         "sal_free" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             s.push_str(&format!("  call void @sal_free(ptr {a})\n"));
@@ -4103,6 +4148,21 @@ fn emit_runtime_or_user_call(
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d}_p = call ptr @sal_map_new()\n"));
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{d}_p to i64\n"));
+            }
+        }
+        "sal_map_free" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            s.push_str(&format!("  call void @sal_map_free(ptr {a})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+        "sal_map_free_owned" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let mode = args.get(1).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
+            s.push_str(&format!("  call void @sal_map_free_owned(ptr {a}, i64 {mode})\n"));
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             }
         }
         "sal_map_get" => {
@@ -4552,7 +4612,7 @@ fn emit_runtime_or_user_call(
                 ));
             }
         }
-        "sal_list_get" | "sal_list_slot" => {
+        "sal_list_get" | "sal_list_slot" | "sal_list_option_get_ref" | "sal_list_option_get_mut" => {
             let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             let b = args.get(1).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
             if let Some(d) = dest {
@@ -4840,7 +4900,11 @@ fn emit_runtime_or_user_call(
             let key = ptr_arg(&args[key_end - 1], s, tmp);
             if store {
                 let value = i64_operand(&args[key_end], consts);
-                s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                if func == "sal_dict_nested_put_owned" {
+                    s.push_str(&format!("  call i64 @sal_dict_put_owned_export(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                } else {
+                    s.push_str(&format!("  call ptr @sal_dict_put(ptr {receiver}, ptr {key}, i64 {value})\n"));
+                }
                 if let Some(d) = dest { s.push_str(&format!("  %{d} = add i64 0, 0\n")); }
             } else {
                 let callee = match func {
@@ -5267,7 +5331,7 @@ fn emit_body_insts(
 ) -> String {
     let mut label_id = 0u32;
     let mut tmp = 0u32;
-    let mut cur_block = "entry".to_string();
+    let mut cur_block = "sal.entry".to_string();
     let (ret, _, _) = emit_inst_list(
         &f.instructions,
         str_globals,
@@ -6520,7 +6584,7 @@ fn emit_general_fn(
         llsym(&f.name),
         params.join(", ")
     ));
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     emit_layout_scope(struct_defs, || {
         let mut consts = const_int_map(f);
@@ -6557,7 +6621,7 @@ fn emit_general_fn(
         };
         let mut label_id = 0u32;
         let mut tmp = 0u32;
-        let mut cur_block = "entry".to_string();
+        let mut cur_block = "sal.entry".to_string();
         if let Some(IrInst::Return { value }) = f.instructions.last() {
             let prefix = &f.instructions[..f.instructions.len() - 1];
             if tctx.is_some() && !is_tail_return(prefix, value, user_fns) {
@@ -6803,7 +6867,7 @@ fn emit_main_general(
     s: &mut String,
 ) {
     s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
-    s.push_str("entry:\n");
+    s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
     if opts.instrument {
@@ -6846,7 +6910,7 @@ fn emit_main_general(
     };
     let mut label_id = 0u32;
     let mut tmp = 0u32;
-    let mut cur_block = "entry".to_string();
+    let mut cur_block = "sal.entry".to_string();
     if let Some(IrInst::Return { value }) = f.instructions.last() {
         let prefix = &f.instructions[..f.instructions.len() - 1];
         let (_, _, term) = emit_inst_list(

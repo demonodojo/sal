@@ -300,23 +300,27 @@ pub fn desugar_method_defs(prog: &mut Program) -> DiagResult<()> {
 /// what resolved before an error is rewritten, the rest keeps its `Call{Field}`
 /// and fails there with the real diagnostic.
 pub fn resolve_methods(prog: &mut Program, env: &TypeEnv) {
-    env.method_calls.borrow_mut().clear();
-    let _ = infer_program_with_env(prog, env);
-    let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
+    // Method resolution precedes concrete specialization.
+    let mut preliminary = env.clone();
+    preliminary.defer_generic_dict_keys = true;
+    preliminary.method_calls.borrow_mut().clear();
+    let _ = infer_program_with_env(prog, &preliminary);
+    let resolved = std::mem::take(&mut *preliminary.method_calls.borrow_mut());
     if resolved.is_empty() {
         return;
     }
     for item in &mut prog.items {
         if let Item::Fn(f) = item {
-            block(&mut f.body, &resolved);
+            let _ = block(&mut f.body, &resolved);
         }
     }
 }
 
 /// Lower only method calls already checked by inference in this body.
-/// Specialization needs this between inference and generic-call renaming.
-pub(crate) fn lower_recorded_calls(f: &mut FnDef, resolved: &Resolved) {
-    block(&mut f.body, resolved);
+/// Returns true when a method call was rewritten, so specialization can
+/// re-infer the newly exposed generic function call in its next round.
+pub(crate) fn lower_recorded_calls(f: &mut FnDef, resolved: &Resolved) -> bool {
+    block(&mut f.body, resolved)
 }
 
 /// Single-file entry: desugar the definitions, then resolve the calls.
@@ -326,13 +330,19 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     crate::protocols::reject_unenabled_implicit_bounds(prog)?;
     if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
         && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
-        crate::specialize::monomorphize_program(prog)?;
+        crate::specialize::monomorphize_program_preserving(prog)?;
         crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
             let mut env = type_env_of_program(p);
             env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
             Some(env)
         })?;
         crate::specialize::monomorphize_structs_program(prog)?;
+        crate::specialize::finish_monomorphize_program(prog)?;
+        crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
+            let mut env = type_env_of_program(p);
+            env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+            Some(env)
+        })?;
         crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
         return Ok(());
     }
@@ -355,7 +365,7 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     if has_methods(prog) || has_field_calls(prog) {
         resolve_methods(prog, &type_env_of_program(prog));
     }
-    crate::specialize::monomorphize_program(prog)?;
+    crate::specialize::monomorphize_program_preserving(prog)?;
     resolve_methods(prog, &type_env_of_program(prog));
     crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
         let mut env = type_env_of_program(p);
@@ -363,6 +373,13 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         Some(env)
     })?;
     crate::specialize::monomorphize_structs_program(prog)?;
+    resolve_methods(prog, &type_env_of_program(prog));
+    crate::specialize::finish_monomorphize_program(prog)?;
+    crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
+        let mut env = type_env_of_program(p);
+        env.consts = crate::consteval::eval_consts(p, &HashMap::new()).unwrap_or_default();
+        Some(env)
+    })?;
     crate::for_loops::resolve_by_value(prog, &type_env_of_program(prog));
     Ok(())
 }
@@ -370,41 +387,43 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
 /// Call span → (`T__m`, whether it was a static call `T.m(…)`).
 pub type Resolved = HashMap<(u32, u32), (String, bool)>;
 
-fn block(b: &mut Block, r: &Resolved) {
+fn block(b: &mut Block, r: &Resolved) -> bool {
+    let mut changed = false;
     for st in &mut b.stmts {
         match st {
-            Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
-            Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
-            Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
+            Stmt::InlineFor { .. } => unreachable!("inline for is unrolled before this pass"),
+            Stmt::For { .. } => unreachable!("for is rewritten before this pass"),
+            Stmt::Parallel { .. } => unreachable!("parallel is rewritten before this pass"),
             Stmt::Break { .. } => {}
-            Stmt::Let { init, .. } => expr(init, r),
-            Stmt::Expr(e) => expr(e, r),
+            Stmt::Let { init, .. } => changed |= expr(init, r),
+            Stmt::Expr(e) => changed |= expr(e, r),
             Stmt::Assign { target, value, .. } => {
-                expr(target, r);
-                expr(value, r);
+                changed |= expr(target, r);
+                changed |= expr(value, r);
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    expr(v, r);
+                    changed |= expr(v, r);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                expr(cond, r);
-                block(body, r);
+                changed |= expr(cond, r);
+                changed |= block(body, r);
             }
         }
     }
     if let Some(t) = &mut b.tail {
-        expr(t, r);
+        changed |= expr(t, r);
     }
+    changed
 }
 
-fn expr(e: &mut Expr, r: &Resolved) {
+fn expr(e: &mut Expr, r: &Resolved) -> bool {
     match e {
         Expr::Call { func, args, span, .. } => {
-            expr(func, r);
+            let mut changed = expr(func, r);
             for a in args.iter_mut() {
-                expr(a, r);
+                changed |= expr(a, r);
             }
             if let (Expr::Field { base, .. }, Some((name, is_static))) =
                 (&mut **func, r.get(&(span.start, span.end)))
@@ -415,7 +434,7 @@ fn expr(e: &mut Expr, r: &Resolved) {
                         &mut **base,
                         Expr::Bool { value: false, span: *span },
                     );
-                    // `xs.get_mut(i)` is `list_get(&mut xs, i)`: the element comes as `&mut T`.
+                    // A mutable List.get is represented by list_get with a mutable borrow.
                     if name == "list_get_mut" {
                         name = "list_get".to_string();
                         if !matches!(recv, Expr::Unary { op: UnOp::RefMut, .. }) {
@@ -426,13 +445,12 @@ fn expr(e: &mut Expr, r: &Resolved) {
                     args.insert(0, recv);
                 }
                 **func = Expr::Ident { name, span: *span };
+                changed = true;
             }
+            changed
         }
         Expr::Field { base, .. } => expr(base, r),
-        Expr::Binary { left, right, .. } => {
-            expr(left, r);
-            expr(right, r);
-        }
+        Expr::Binary { left, right, .. } => expr(left, r) | expr(right, r),
         Expr::Unary { expr: inner, .. }
         | Expr::To { expr: inner, .. }
         | Expr::Try { expr: inner, .. } => expr(inner, r),
@@ -440,30 +458,33 @@ fn expr(e: &mut Expr, r: &Resolved) {
         Expr::Lambda { body, .. } => expr(body, r),
         Expr::On { body, .. } => block(body, r),
         Expr::TensorLit { rows, .. } => {
+            let mut changed = false;
             for row in rows {
                 for c in row {
-                    expr(c, r);
+                    changed |= expr(c, r);
                 }
             }
+            changed
         }
         Expr::Match { scrutinee, arms, .. } => {
-            expr(scrutinee, r);
+            let mut changed = expr(scrutinee, r);
             for arm in arms {
-                expr(&mut arm.body, r);
+                changed |= expr(&mut arm.body, r);
             }
+            changed
         }
         Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            expr(cond, r);
-            block(then_block, r);
+            let mut changed = expr(cond, r) | block(then_block, r);
             for arm in elsifs {
-                expr(&mut arm.cond, r);
-                block(&mut arm.body, r);
+                changed |= expr(&mut arm.cond, r);
+                changed |= block(&mut arm.body, r);
             }
             if let Some(b) = else_block {
-                block(b, r);
+                changed |= block(b, r);
             }
+            changed
         }
-        _ => {}
+        _ => false,
     }
 }
 

@@ -10,6 +10,7 @@ import "../ast/thash.sal"
 import "../ast/tytext.sal"
 import protocols
 import provided_copy
+import mapping_literals
 import consteval
 import "../ast/tygeneric.sal"
 
@@ -36,6 +37,7 @@ struct IC
     aliases: List[String]
     protocols: List[TProtocol]
     structs: List[TStruct]
+    impls: List[TImpl]
     cur_fx: List[Int]
     cvals: List[CVal]
     # Calls to a generic fn (see `ic_record_generic`), for `specialize.sal`.
@@ -46,6 +48,7 @@ struct IC
     # Constructions of a generic struct (`Box(d"a", 2)`), recorded like `gcalls`.
     gctors: List[String]
     typevars: List[String]
+    typebounds: List[TGenericBound]
     # Each `for x in xs` still unresolved (`__forN_v`), as "fn\tlocal\ttype": `for_resolve`
     # (`for_loops.sal`) rewrites the loop by it.
     fors: List[String]
@@ -78,7 +81,7 @@ fn ic_build_vals(tp: &TProgram, nres: Int, rec: Int, vals: List[CVal]) -> IC ! a
     infer_names_enums(&mut names, &mut arity, &mut vtab, &mut tnames, &tp.enums, 0, (&tp.enums).len())
     infer_type_names_structs(&mut tnames, &tp.structs, 0, (&tp.structs).len())
     imports = (&tp.imports).len()
-    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[String]())
+    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String]())
 
 fn ic_cell_str() -> List[String] ! alloc
     xs = List.new[String]()
@@ -148,7 +151,7 @@ fn fx_has_alloc(fx: &List[Int]) -> Int ! alloc
         0
 
 fn ic_tp(c: &IC) -> TProgram ! alloc
-    TProgram(c.fns.clone(), List.new[String](), c.structs.clone(), c.aliases.clone(), c.enums.clone(), c.protocols.clone(), List.new[TConst](), List.new[TImpl]())
+    TProgram(c.fns.clone(), List.new[String](), c.structs.clone(), c.aliases.clone(), c.enums.clone(), c.protocols.clone(), List.new[TConst](), c.impls.clone())
 
 fn ty_compat_or_any(c: &mut IC, at: &String, pt: &String) -> Int ! alloc
     if ty_any_protocol(&ty_deref(pt)).len() > 0
@@ -204,6 +207,7 @@ fn ty_try_any_coerce(c: &mut IC, at: &String, pt: &String) -> Int ! alloc
 fn ic_reset(c: &mut IC) -> Int ! alloc
     tenv_truncate(&mut c.env, 0)
     ic_clear(&mut c.err)
+    c.typebounds = List.new[TGenericBound]()
     _c = c.allow.set(0, 1)
     0
 
@@ -456,7 +460,9 @@ fn infer_check_known(c: &mut IC, t: &String) -> Int ! alloc
     else
         txt = ts_trim(t)
         base = infer_type_base(txt.dup(), 0, txt.len())
-        if base.len() <= 1
+        if c.typevars.get(0).contains(&("|" + base + "|")) == 1
+            0
+        elsif base.len() <= 1
             0
         elsif base.contains(".") == 1
             0
@@ -529,9 +535,23 @@ fn infer_lifetime_arg_count(txt: &String, i: Int, n: Int, depth: Int, prev: Int,
 fn infer_check_targs(c: &mut IC, base: &String, txt: &String, want: Int) -> Int ! alloc
     got = infer_targ_count(txt, 0, txt.len(), 0, 0, 0) - infer_lifetime_arg_count(txt, 0, txt.len(), 0, 0, 0)
     if got == want
-        0
+        infer_check_struct_bound_args(c, base, txt)
     else
         ic_fail(c, &("`" + base + "` expects " + want.to_str() + " type argument(s), found " + got.to_str()))
+
+fn infer_check_struct_bound_args(c: &mut IC, base: &String, txt: &String) -> Int ! alloc
+    si = tt_struct_find(&c.structs, base)
+    if si < 0
+        0
+    else
+        sd = c.structs.get(si)
+        if sd.generic_bounds.len() == 0
+            0
+        else
+            args = tg_args(txt)
+            tps = tg_type_params(&sd.tparams)
+            _v = infer_validate_bound_values(c, &tps, &sd.generic_bounds, &args, &sd.name)
+            0
 
 fn infer_check_builtin_targs(c: &mut IC, base: &String, txt: &String) -> Int ! alloc
     match base
@@ -623,12 +643,58 @@ fn infer_record(c: &mut IC, id: &String, val: &String) -> Int ! alloc
 # Notes where the call is, for the record of a generic call (`ic_record_generic`).
 fn infer_call_at(c: &mut IC, name: &String, args: &List[Expr], targs: &String, xp: Int) -> String ! alloc
     c.xp.set(0, xp)
+    # Ordinary direct calls, including inferred unbounded generics, use
+    # this argument context. Resolve scalar reads before binding generic
+    # parameters. Methods, explicit type arguments and builtin special
+    # typing keep their existing paths.
+    if c.rec == 2 && xp > 0 && targs.len() == 0 && t_dot_call_candidate(args) == 1
+        si = mapping_dot_call_signature(c, name)
+        if si > 0
+            tys = List.new[String]()
+            return infer_user_call_with_dot(c, name, &c.fns.get(si - 1), args, &mut tys, xp)
     infer_call_t(c, name, args, targs)
+
+fn mapping_dot_call_signature(c: &IC, name: &String) -> Int ! alloc
+    if mth_dot(name, 0, name.len()) >= 0
+        return 0
+    if name.eq("list_new") + name.eq("dict_new") + infer_t_is_list(name) + infer_t_is_dict(name) > 0
+        return 0
+    si = ic_get(&c.sigs, name)
+    if si <= 0
+        return 0
+    f = c.fns.get(si - 1)
+    if f.mkind != 0 || f.extern_sym.len() > 0
+        return 0
+    # Keep bounded or otherwise non-plain parameters on their existing
+    # validation path. Plain generic parameters can be inferred from the
+    # resolved scalar argument using the ordinary generic call machinery.
+    i = 0
+    while i < f.tparams.len()
+        param = f.tparams.get(i)
+        if mapping_dot_plain_param(&param) == 0
+            return 0
+        i = i + 1
+    si
+
+fn mapping_dot_plain_param(param: &String) -> Int ! alloc
+    if param.len() == 0
+        return 0
+    i = 0
+    while i < param.len()
+        ch = param.char(i)
+        letter = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+        digit = ch >= 48 && ch <= 57
+        if !letter && (i == 0 || !digit)
+            return 0
+        i = i + 1
+    1
 
 fn infer_call_t(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     p = mth_dot(name, 0, name.len())
     if p < 0
-        infer_call_ta(c, name, args, targs)
+        # Qualification may have removed the dot from alias.f while its
+        # parser stamp is still attached. A stamp is not a type argument.
+        infer_call_ta(c, name, args, &mth_targs(targs.dup()))
     else
         infer_dotted(c, name, p, args, targs)
 
@@ -663,7 +729,7 @@ fn infer_is_alias(aliases: &List[String], q: &String, i: Int) -> Int ! alloc
 # `alias.f(args)`: the function `f` of the imported module (qualify links it by name).
 fn infer_module_item(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &String) -> String ! alloc
     if ic_get(&c.sigs, fld) > 0
-        infer_call(c, fld, args)
+        infer_call_ta(c, fld, args, ta)
     else
         infer_args_free(c, args, 0)
         ic_fail(c, &("module `" + q + "` has no item `" + fld + "`"))
@@ -695,11 +761,7 @@ fn infer_is_user_type(c: &IC, q: &String) -> Int ! alloc
 fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &String, id: &String) -> String ! alloc
     mangled = q + "__" + fld
     si = ic_get(&c.sigs, &mangled)
-    if ta.len() > 0
-        _a = infer_args_free(c, args, 0)
-        _f = ic_fail(c, &("`" + q + "." + fld + "` takes no type arguments"))
-        "Unknown"
-    elsif si == 0
+    if si == 0
         _a = infer_args_free(c, args, 0)
         _f = ic_fail(c, &("type `" + q + "` has no static `" + fld + "`"))
         "Unknown"
@@ -707,14 +769,22 @@ fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &St
         _f = ic_fail(c, &("`" + q + "." + fld + "` is an instance method: call it on a value, `x." + fld + "(...)`"))
         "Unknown"
     else
-        r = infer_call(c, &mangled, args)
+        f = c.fns.get(si - 1)
+        if tg_type_params(&f.tparams).len() > 0 && ta.len() == 0
+            ic_fail(c, &("E_TYPE: generic static " + q + "." + fld + " requires explicit type arguments"))
+            return "Unknown"
+        r = infer_call_ta(c, &mangled, args, ta)
         _r = infer_record(c, id, &("s" + mangled))
         r
 
 # `recv.name(args)`: `args[0]` is the receiver, typed once and bound as `__recv` so a chain of calls
 # is inferred in linear time.
 fn infer_instance(c: &mut IC, fld: &String, args: &List[Expr], ta: &String, id: &String, kind: &String) -> String ! alloc
+    at = c.xp.get(0)
     rty = infer_expr(c, &args.get(0))
+    # A nested receiver can itself contain a generic call. Its offset is
+    # not the offset of this method specialization or argument context.
+    c.xp.set(0, at)
     if ic_failed(c) == 1
         "Unknown"
     elsif ta.len() > 0
@@ -736,10 +806,90 @@ fn infer_instance_on(c: &mut IC, rty: &String, base: &String, fld: &String, args
     proto = ty_any_protocol(&ty_deref(rty))
     if proto.len() > 0
         infer_any_method(c, &proto, fld, args, id)
-    elsif c.typevars.get(0).contains("|" + base + "|") == 1
-        infer_unresolved(c, args)
+    elsif fld.eq("clone") == 1 && infer_type_has_caller_param(c, base) == 1
+        # Keep T.clone() dotted until monomorphization. The concrete receiver
+        # then selects strdup/list_clone/struct_clone/enum_copy as appropriate.
+        if args.len() != 1
+            ic_fail(c, &"clone takes no arguments")
+            "Unknown"
+        else
+            ty_deref(rty)
+    elsif fld.eq("clone") == 1
+        infer_instance_nominal(c, rty, base, fld, args, id, kind)
+    elsif infer_type_has_caller_param(c, base) == 1
+        infer_constrained_method(c, base, fld, args, id)
     else
         infer_instance_nominal(c, rty, base, fld, args, id, kind)
+
+# Abstract dispatch is based only on declared caller bounds. The call remains
+# dotted until the specialized caller is inferred again with its concrete
+# receiver; methods_resolve_graph then selects the concrete implementation.
+fn infer_constrained_method(c: &mut IC, base: &String, fld: &String, args: &List[Expr], id: &String) -> String ! alloc
+    found = List.new[TProtocolMethod]()
+    _s = infer_constrained_method_scan(c, base, fld, 0, &mut found)
+    if ic_failed(c) == 1
+        "Unknown"
+    elsif found.len() == 0
+        ic_fail(c, &("E_TYPE: type parameter " + base + " has no bound providing method " + fld))
+        "Unknown"
+    else
+        pm = found.get(0)
+        if pm.tparams.len() > 0 || (pm.self_ref != 0 && pm.self_ref != 1 && pm.self_ref != 2) || pm.is_static == 1
+            ic_fail(c, &("E_TYPE: constrained method " + fld + " must be a non-generic shared, mutable or consuming instance method"))
+            "Unknown"
+        else
+            infer_any_method_args(c, &pm.params, args, 1, args.len())
+            _r = infer_record(c, id, &"p")
+            pm.ret.dup()
+
+fn infer_constrained_method_scan(c: &mut IC, base: &String, fld: &String, i: Int, found: &mut List[TProtocolMethod]) -> Int ! alloc
+    if i >= c.typebounds.len() || ic_failed(c) == 1
+        0
+    else
+        b = c.typebounds.get(i)
+        if b.parameter.eq(base) == 1
+            _c = infer_constrained_method_claims(c, base, fld, &b.protocols, 0, found)
+        infer_constrained_method_scan(c, base, fld, i + 1, found)
+
+fn infer_constrained_method_claims(c: &mut IC, base: &String, fld: &String, claims: &List[String], i: Int, found: &mut List[TProtocolMethod]) -> Int ! alloc
+    if i >= claims.len() || ic_failed(c) == 1
+        0
+    else
+        claim = claims.get(i)
+        pname = ty_base(&claim)
+        pi = proto_find(&c.protocols, &pname, 0, c.protocols.len())
+        if pi < 0
+            ic_fail(c, &("E_TYPE: unknown protocol " + pname + " in bound on " + base))
+            0
+        else
+            p = c.protocols.get(pi)
+            args = tg_args(&claim)
+            if args.len() != p.tparams.len()
+                ic_fail(c, &("E_TYPE: protocol " + pname + " has incorrect type argument count"))
+                0
+            else
+                mi = infer_protocol_instance_method(&p.methods, fld, 0)
+                if mi >= 0
+                    if found.len() > 0
+                        ic_fail(c, &("E_TYPE: ambiguous constrained method " + fld + " for " + base))
+                        0
+                    else
+                        tps = with_self(&tg_type_params(&p.tparams), &"Self")
+                        vals = with_self(&args, base)
+                        pm = proto_subst_method(&p.methods.get(mi), &tps, &vals)
+                        _p = found.push(pm)
+                        0
+                else
+                    0
+        infer_constrained_method_claims(c, base, fld, claims, i + 1, found)
+
+fn infer_protocol_instance_method(methods: &List[TProtocolMethod], name: &String, i: Int) -> Int ! alloc
+    if i >= methods.len()
+        0 - 1
+    elsif methods.get(i).name.eq(name) == 1 && methods.get(i).is_static == 0
+        i
+    else
+        infer_protocol_instance_method(methods, name, i + 1)
 
 fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String, args: &List[Expr], id: &String, kind: &String) -> String ! alloc
     bi = clone_builtin_for(c, base, fld, mth_builtin(base, fld))
@@ -773,6 +923,8 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
 fn clone_builtin_for(c: &IC, base: &String, fld: &String, bi: String) -> String ! alloc
     if bi.len() > 0 || fld.eq("clone") == 0
         bi
+    elsif c.typevars.get(0).contains("|" + base + "|") == 1
+        "struct_clone"
     elsif tt_struct_find(&c.env.structs, base) >= 0
         "struct_clone"
     elsif enum_find(&c.enums, base, 0, (&c.enums).len()) >= 0
@@ -845,9 +997,12 @@ fn infer_recv_call(c: &mut IC, rty: &String, target: &String, args: &List[Expr],
     tenv_bind(&mut c.env, &"__recv", rty)
     args2 = List.new[Expr]()
     (&mut args2).push(XIdent("__recv"))
-    infer_push_from(&mut args2, args, 1, args.len())
+    infer_push_from(&mut args2, args, 1, list_len(args))
     # A fresh copy: the call's result may be an element of a list that the call frees.
-    res = infer_call(c, target, &args2)
+    # args2 always starts with the synthetic __recv argument, regardless
+    # of whether the source receiver was a local or a receiver expression.
+    # Mapping-dot argument paths are indexed over explicit arguments only.
+    res = infer_call_ta_skip(c, target, &args2, &"", 1)
     r = "" + res
     tenv_truncate(&mut c.env, mark)
     _r = infer_record(c, id, &(kind + target))
@@ -982,6 +1137,12 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "dict_len"
     elsif base.eq("Dict") + fld.eq("remove") == 2
         "dict_remove"
+    elsif base.eq("Dict") + fld.eq("clear") == 2
+        "dict_clear"
+    elsif base.eq("Dict") + fld.eq("at") == 2
+        "dict_at"
+    elsif base.eq("Dict") + fld.eq("at_mut") == 2
+        "dict_at_mut"
     elsif base.eq("Dict") + fld.eq("keys") == 2
         "dict_keys"
     elsif base.eq("Dict") + fld.eq("values") == 2
@@ -1109,28 +1270,979 @@ fn infer_call(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
 
 # `targs` is the text of the type arguments (`list_new[Int]()`).
 fn infer_call_ta(c: &mut IC, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
+    infer_call_ta_skip(c, name, args, targs, 0)
+
+fn infer_call_ta_skip(c: &mut IC, name: &String, args: &List[Expr], targs: &String, dot_skip: Int) -> String ! alloc
     tys = List.new[String]()
-    r = infer_call_go(c, name, args, &mut tys, targs)
+    r = infer_call_go_skip(c, name, args, &mut tys, targs, dot_skip)
     list_free(tys)
     r
 
+# Mapping entries need structural type equality, not the permissive
+# compatibility used by some legacy erased generic operations.
+fn mapping_type_equal(a: &String, b: &String) -> Int ! alloc
+    x = trim_spaces(a.dup())
+    y = trim_spaces(b.dup())
+    if x.eq(&y) == 1
+        return 1
+    if tg_is_ref(&x) == 1 || tg_is_ref(&y) == 1
+        return 0
+    if ty_base(&x).eq(&ty_base(&y)) == 0
+        return 0
+    xa = tg_args(&x)
+    ya = tg_args(&y)
+    if xa.len() != ya.len() || xa.len() == 0
+        return 0
+    i = 0
+    while i < xa.len()
+        if mapping_type_equal(&xa.get(i), &ya.get(i)) == 0
+            return 0
+        i = i + 1
+    1
+
+# Empty means no usable claim. Reject repeated claims rather than silently
+# selecting one. Generic receiver substitutions retain the nominal identity.
+fn mapping_claim_pair(c: &mut IC, claims: &List[String], proto: &String, tps: &List[String], actual: &List[String]) -> List[String] ! alloc
+    pair = List.new[String]()
+    found = 0
+    i = 0
+    while i < claims.len()
+        claim = claims.get(i)
+        claim_name = ty_base(&claim)
+        if proto_name_eq(&claim_name, proto) == 1
+            if found == 1
+                ic_fail(c, &"E_TYPE: ambiguous mapping protocol claim")
+                return List.new[String]()
+            found = 1
+            instantiated = tg_subst(&claim, tps, actual)
+            pair = tg_args(&instantiated)
+            if pair.len() != 2
+                ic_fail(c, &"E_TYPE: mapping protocol requires key and value arguments")
+                return List.new[String]()
+        i = i + 1
+    pair
+
+fn mapping_nominal_builder_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    si = tt_struct_find(&c.env.structs, &base)
+    if si < 0
+        return List.new[String]()
+    st = c.env.structs.get(si)
+    tps = tg_type_params(&st.tparams)
+    if tps.len() != actual.len()
+        return List.new[String]()
+    if proto_find(&c.protocols, &"Mapping", 0, c.protocols.len()) < 0 || proto_find(&c.protocols, &"MappingBuilder", 0, c.protocols.len()) < 0
+        return List.new[String]()
+    read = mapping_claim_pair(c, &st.protocols, &"Mapping", &tps, &actual)
+    build = mapping_claim_pair(c, &st.protocols, &"MappingBuilder", &tps, &actual)
+    if read.len() != 2 || build.len() != 2
+        return List.new[String]()
+    if mapping_type_equal(&read.get(0), &build.get(0)) == 0 || mapping_type_equal(&read.get(1), &build.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MappingBuilder key/value arguments must match Mapping")
+        return List.new[String]()
+    read
+
+# Indexing requires a nominal Mapping claim, not merely a method named at.
+fn mapping_read_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    if base.eq("Dict") == 1
+        return actual
+    if proto_find(&c.protocols, &"Mapping", 0, c.protocols.len()) < 0
+        return List.new[String]()
+    si = tt_struct_find(&c.env.structs, &base)
+    if si >= 0
+        st = c.env.structs.get(si)
+        tps = tg_type_params(&st.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &st.protocols, &"Mapping", &tps, &actual)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        tps = tg_type_params(&en.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &en.protocols, &"Mapping", &tps, &actual)
+    List.new[String]()
+
+# A same-named protocol cannot change the indexing operation contract.
+# Accept only one shared reference with the expected concrete pointee.
+fn mapping_shared_type_matches(actual: &String, expected: &String) -> Int ! alloc
+    t = trim_spaces(actual.dup())
+    if tg_is_ref(&t) == 0 || ty_is_mut_ref(&t) == 1
+        return 0
+    inner = ty_peel_ref(&t)
+    if tg_is_ref(&inner) == 1
+        return 0
+    mapping_type_equal(&inner, expected)
+
+fn mapping_panic_only(fx: &List[Int]) -> Int ! alloc
+    if fx.len() != 5
+        return 0
+    i = 0
+    while i < fx.len()
+        want = if i == 2
+            1
+        else
+            0
+        if fx.get(i) != want
+            return 0
+        i = i + 1
+    1
+
+fn mapping_read_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__at"))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || mapping_shared_type_matches(&ret, &pair.get(1)) == 0
+        return 0
+    mapping_panic_only(&f.fx)
+
+# The bootstrap copies only these scalar values. Owned values must remain
+# shared loans from the receiver; String is deliberately not a scalar here.
+# MutableMapping must agree with the Mapping key/value pair. Do not
+# infer writability from the mere presence of a method named put.
+fn mapping_write_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    if base.eq("Dict") == 1
+        return actual
+    if proto_find(&c.protocols, &"MutableMapping", 0, c.protocols.len()) < 0
+        return List.new[String]()
+    si = tt_struct_find(&c.env.structs, &base)
+    if si >= 0
+        st = c.env.structs.get(si)
+        tps = tg_type_params(&st.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &st.protocols, &"MutableMapping", &tps, &actual)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        tps = tg_type_params(&en.tparams)
+        if tps.len() == actual.len()
+            return mapping_claim_pair(c, &en.protocols, &"MutableMapping", &tps, &actual)
+    List.new[String]()
+
+fn mapping_write_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__put"))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 3 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    val_ty = tg_subst(&f.params.get(2).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_type_equal(&key_ty, &pair.get(0)) == 0 || mapping_type_equal(&val_ty, &pair.get(1)) == 0 || trim_spaces(ret.dup()).eq("Unit") == 0
+        return 0
+    if f.fx.len() != 5
+        return 0
+    i = 0
+    while i < f.fx.len()
+        want = if i == 1
+            1
+        else
+            0
+        if f.fx.get(i) != want
+            return 0
+        i = i + 1
+    1
+
+fn mapping_index_assign(c: &mut IC, place: &Expr, value: &Expr) -> Int ! alloc
+    match place
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && c.rec == 2
+                mapping_index_assign_args(c, &args, value, xp)
+            else
+                ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
+        _ => ic_fail(c, &"E_TYPE: nested mapping index assignment requires contextual lowering")
+
+# Resolve the physical root separately from the shared result type of an
+# intermediate index. Only direct named roots are accepted for mutation.
+fn mapping_nested_root_type(c: &mut IC, e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, _, _) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && mapping_inert_read_key(&args.get(1)) == 1
+                mapping_nested_root_type(c, &args.get(0))
+            else
+                ""
+        XIdent(name) => infer_expr(c, e)
+        _ => ""
+
+fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
+    root = mapping_nested_root_type(c, e)
+    if ty_base(&ty_deref(&root)).eq("Dict") == 0
+        0
+    elsif mutating == 1 && tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0
+        0
+    else
+        1
+
+# A move into an interior dictionary is only enabled for the same
+# scope-owned heap case as the bootstrap. Cross-arena export is separate.
+fn mapping_owned_store_scope(c: &IC) -> Int ! alloc
+    idx = ic_get(&c.sigs, &c.cur.get(0))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    if f.arena == 1
+        return 0
+    i = 0
+    while i < f.params.len()
+        if f.params.get(i).mode == 3
+            return 0
+        i = i + 1
+    1
+
+fn mapping_owned_store_root(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                mapping_direct_local(&inner)
+            else
+                0
+        _ => 0
+
+# Normalize receiver paths before ordinary index inference. The selected
+# dot is represented only in this temporary tree; source fields remain
+# unchanged until the lowering pass replays its typed records.
+fn mapping_path_prepare(c: &mut IC, e: &Expr, fname: &String, xp: Int, depth: Int) -> Expr ! alloc
+    match e
+        XField(base, fld) =>
+            child = mapping_path_prepare(c, &base, fname, xp, depth + 1)
+            receiver = infer_expr(c, &child)
+            target = ty_deref(&receiver)
+            bn = ty_base(&target)
+            if tt_struct_find(&c.env.structs, &bn) >= 0
+                if tt_field_type(&c.env.structs, &bn, &fld).len() > 0
+                    return XField(child, fld.dup())
+            pair = mapping_read_pair(c, &target)
+            if pair.len() != 2
+                return XField(child, fld.dup())
+            if mapping_type_equal(&pair.get(0), &"String") == 0
+                ic_fail(c, &"E_TYPE: mapping dot access requires String keys")
+                return XNone
+            owner = mapping_path_record_fn(fname, xp, depth)
+            actual = List.new[Expr]()
+            actual.push(child)
+            actual.push(XStr(fld.dup()))
+            XCall("$mapping_index", actual, owner, 0)
+        XCall(name, args, ta, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                actual = List.new[Expr]()
+                actual.push(mapping_path_prepare(c, &args.get(0), fname, xp, depth + 1))
+                actual.push(tc_expr(&args.get(1)))
+                owner = mapping_path_record_fn(fname, xp, depth)
+                XCall(name.dup(), actual, owner, 0)
+            else
+                tc_expr(e)
+        _ => tc_expr(e)
+
+fn mapping_path_prepare_args(c: &mut IC, args: &List[Expr], root: Int, fname: &String, xp: Int) -> List[Expr] ! alloc
+    actual = List.new[Expr]()
+    i = 0
+    while i < args.len()
+        if i == root
+            actual.push(mapping_path_prepare(c, &args.get(i), fname, xp, 0))
+        else
+            actual.push(tc_expr(&args.get(i)))
+        i = i + 1
+    actual
+
+fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, args, 0, &fname, xp)
+        return mapping_index_assign_args_resolved(c, &actual, value, xp)
+    mapping_index_assign_args_resolved(c, args, value, xp)
+
+fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+    receiver = infer_expr(c, &args.get(0))
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        return ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping")
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+    nested = mapping_direct_local(&args.get(0)) == 0
+    if nested
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(0)) == 0
+            return ic_fail(c, &"E_TYPE: nested assignment requires a Dict path")
+        if mapping_nested_root_ok(c, &args.get(0), 1) == 0
+            return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        return ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+    if mapping_write_contract(c, &target, &write) == 0
+        return ic_fail(c, &"E_TYPE: mapping put operation does not match the indexing contract")
+    key = infer_expr(c, &args.get(1))
+    vt = infer_expr(c, value)
+    if mapping_type_equal(&key, &write.get(0)) == 0
+        return ic_fail(c, &"E_TYPE: mapping index key type mismatch")
+    if mapping_type_equal(&vt, &write.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: mapping index value type mismatch")
+    if c.cur_fx.get(1) == 0
+        return ic_fail(c, &"E_TYPE: mapping index assignment requires alloc effect")
+    if nested && mapping_inert_read_key(&args.get(1)) == 0
+        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
+    if nested && tg_is_ref(&mapping_index_result(&vt)) == 1
+        root = mapping_nested_root_type(c, &args.get(0))
+        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
+            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
+    elsif nested && mapping_inert_read_key(value) == 0
+        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert scalar value")
+    if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
+        return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        return ic_fail(c, &"E_TYPE: Dict assignment requires an owned Int, String or Symbol key")
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
+    0
+
+# Membership is key-first, unlike at/put. Neither operand is consumed.
+# Validate the selected nominal operation before any later rewriting.
+fn mapping_membership_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(1)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, args, 1, &fname, xp)
+        return mapping_membership_checked_resolved(c, &actual, xp)
+    mapping_membership_checked_resolved(c, args, xp)
+
+fn mapping_membership_checked_resolved(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid mapping membership")
+        return "Unknown"
+    key = infer_expr(c, &args.get(0))
+    receiver = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        ic_fail(c, &"E_TYPE: membership requires a Mapping receiver")
+        return "Unknown"
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping membership key type mismatch")
+        return "Unknown"
+    if mapping_bool_contract(c, &target, &pair, &"has", 0) == 0
+        ic_fail(c, &"E_TYPE: mapping has operation does not match the membership contract")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping membership requires contextual lowering")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
+        ic_fail(c, &"E_TYPE: membership requires concrete mapping types")
+        return "Unknown"
+    if mapping_inert_read_key(&args.get(0)) == 0 && (ty_base(&target).eq("Dict") == 0 || mapping_direct_local(&args.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: nested or nominal membership requires an inert key")
+        return "Unknown"
+    if mapping_direct_local(&args.get(1)) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(1)) == 0 || mapping_nested_root_ok(c, &args.get(1), 0) == 0
+            ic_fail(c, &"E_TYPE: nested membership requires a stable Dict path")
+            return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict membership requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    "Bool"
+
+# Internal key-first adapter: the generated call preserves source evaluation
+# order and does not expose a raw value or transfer either operand.
+fn infer_dict_membership(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict membership")
+        return "Unknown"
+    key = infer_expr(c, &args.get(0))
+    receiver = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if tg_is_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict membership requires a borrowed Dict")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict membership key type mismatch")
+        return "Unknown"
+    "Bool"
+
+fn mapping_bool_contract(c: &mut IC, target: &String, pair: &List[String], op: &String, mutating: Int) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__" + op))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if mutating == 1
+        if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0
+            return 0
+    elsif mapping_shared_type_matches(&self_ty, target) == 0
+        return 0
+    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || trim_spaces(ret.dup()).eq("Bool") == 0 || f.fx.len() != 5
+        return 0
+    i = 0
+    while i < f.fx.len()
+        if f.fx.get(i) != 0
+            return 0
+        i = i + 1
+    1
+
+# Dot mutation may select a String key only if no physical field exists.
+# Restrict this increment to direct locals, as for indexed mutation.
+fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String, xp: Int) -> Int ! alloc
+    if t_dot_path_candidate(base) == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires a stable receiver")
+        return 0
+    fname = c.cur.get(0).dup()
+    root = mapping_path_prepare(c, base, &fname, xp, 0)
+    target = ty_deref(&infer_expr(c, &root))
+    bn = ty_base(&target)
+    if tt_struct_find(&c.env.structs, &bn) >= 0
+        if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            ic_fail(c, &"E_TYPE: mapping dot mutation cannot target a structural field; use brackets for a key")
+            return 0
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2 || mapping_type_equal(&pair.get(0), &"String") == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires String keys")
+        return 0
+    1
+
+fn mapping_delete_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 1
+        ic_fail(c, &"E_TYPE: invalid mapping delete")
+        return "Unknown"
+    match args.get(0)
+        XCall(name, operands, targs, at) =>
+            if name.eq("$mapping_index") == 1 && operands.len() == 2
+                mapping_delete_operands(c, &operands.get(0), &operands.get(1), xp)
+            else
+                ic_fail(c, &"E_TYPE: delete expects a mapping entry")
+                "Unknown"
+        XField(base, fld) =>
+            if mapping_dot_mutation_ok(c, &base, &fld, xp) == 0
+                "Unknown"
+            else
+                key = XStr(fld.dup())
+                mapping_delete_operands(c, &base, &key, xp)
+        _ =>
+            ic_fail(c, &"E_TYPE: delete expects a mapping entry")
+            "Unknown"
+
+fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
+    if mapping_path_has_dot(base) == 1
+        fname = c.cur.get(0).dup()
+        root = mapping_path_prepare(c, base, &fname, xp, 0)
+        return mapping_delete_operands_resolved(c, &root, key_expr, xp)
+    mapping_delete_operands_resolved(c, base, key_expr, xp)
+
+fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
+    receiver = infer_expr(c, base)
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        ic_fail(c, &"E_TYPE: delete requires MutableMapping")
+        return "Unknown"
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+        return "Unknown"
+    if mapping_direct_local(base) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(base) == 0
+            ic_fail(c, &"E_TYPE: nested delete requires a Dict path")
+            return "Unknown"
+        if mapping_nested_root_ok(c, base, 1) == 0
+            ic_fail(c, &"E_BORROW: nested delete requires an exclusive root")
+            return "Unknown"
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return "Unknown"
+    key = infer_expr(c, key_expr)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping delete key type mismatch")
+        return "Unknown"
+    if mapping_bool_contract(c, &target, &write, &"remove", 1) == 0
+        ic_fail(c, &"E_TYPE: mapping remove operation does not match the deletion contract")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping delete requires contextual lowering")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0 || tg_concrete(&write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: delete requires concrete mapping types")
+        return "Unknown"
+    if mapping_direct_local(base) == 0 && mapping_inert_read_key(key_expr) == 0
+        ic_fail(c, &"E_TYPE: nested delete requires an inert key")
+        return "Unknown"
+    # The runtime removes the entry with its original value drop glue.
+    # Do not expose a raw owned handle or bypass nominal method checks.
+    if tg_is_ref(&mapping_index_result(&write.get(1))) == 1 && (ty_base(&target).eq("Dict") == 0 || dict_shared_value_supported(&write.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: unsupported owned mapping value deletion")
+        return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict deletion requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    "Bool"
+
+# Compound operations require a mutable slot, not a read followed by put.
+# Verify the actual method signature independently of protocol spelling.
+fn mapping_slot_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    base = ty_base(target)
+    if base.eq("Dict") == 1
+        return 1
+    idx = ic_get(&c.sigs, &(base + "__at_mut"))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if ty_is_mut_ref(&self_ty) == 0 || mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0
+        return 0
+    if mapping_shared_type_matches(&key_ty, &pair.get(0)) == 0 || ty_is_mut_ref(&ret) == 0 || mapping_type_equal(&ty_peel_ref(&ret), &pair.get(1)) == 0
+        return 0
+    mapping_panic_only(&f.fx)
+
+fn mapping_compound_checked(c: &mut IC, name: &String, args: &List[Expr], xp: Int) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid mapping compound assignment")
+        return "Unknown"
+    match args.get(0)
+        XCall(marker, operands, targs, at) =>
+            if marker.eq("$mapping_index") == 1 && operands.len() == 2
+                mapping_compound_operands(c, name, &operands, &args.get(1), xp)
+            else
+                ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
+                "Unknown"
+        XField(base, fld) =>
+            if mapping_dot_mutation_ok(c, &base, &fld, xp) == 0
+                "Unknown"
+            else
+                operands = mapping_dot_operands(&base, &fld)
+                mapping_compound_operands(c, name, &operands, &args.get(1), xp)
+        _ =>
+            ic_fail(c, &"E_TYPE: compound assignment requires a mapping entry")
+            "Unknown"
+
+fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
+    if operands.len() == 2 && mapping_path_has_dot(&operands.get(0)) == 1
+        fname = c.cur.get(0).dup()
+        actual = mapping_path_prepare_args(c, operands, 0, &fname, xp)
+        return mapping_compound_operands_resolved(c, name, &actual, rhs, xp)
+    mapping_compound_operands_resolved(c, name, operands, rhs, xp)
+
+fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
+    receiver = infer_expr(c, &operands.get(0))
+    target = ty_deref(&receiver)
+    read = mapping_read_pair(c, &target)
+    write = mapping_write_pair(c, &target)
+    if read.len() != 2 || write.len() != 2
+        ic_fail(c, &"E_TYPE: compound assignment requires MutableMapping")
+        return "Unknown"
+    if mapping_type_equal(&read.get(0), &write.get(0)) == 0 || mapping_type_equal(&read.get(1), &write.get(1)) == 0
+        ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
+        return "Unknown"
+    nested = mapping_direct_local(&operands.get(0)) == 0
+    if nested
+        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&operands.get(0)) == 0
+            ic_fail(c, &"E_TYPE: compound assignment requires a Dict path")
+            return "Unknown"
+        root = mapping_nested_root_type(c, &operands.get(0))
+        if mapping_nested_root_ok(c, &operands.get(0), 1) == 0 || tg_is_ref(&root) == 1
+            ic_fail(c, &"E_BORROW: compound assignment requires an owned exclusive root")
+            return "Unknown"
+    elsif tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return "Unknown"
+    if mapping_slot_contract(c, &target, &write) == 0
+        ic_fail(c, &"E_TYPE: mapping at_mut operation does not match the compound assignment contract")
+        return "Unknown"
+    key = infer_expr(c, &operands.get(1))
+    value = infer_expr(c, rhs)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment key type mismatch")
+        return "Unknown"
+    if !nested && mapping_inert_read_key(&operands.get(1)) == 0
+        kt = mapping_index_result(&write.get(0))
+        if tg_is_ref(&key) == 1 || tg_is_ref(&kt) == 1
+            ic_fail(c, &"E_TYPE: bind a computed compound key to an owned local first")
+            return "Unknown"
+    expected = trim_spaces(write.get(1).dup())
+    # Initial arithmetic-only subset. Owned replacements and conversions
+    # must not enter the raw scalar slot path.
+    if expected.eq("Int") + expected.eq("Float") == 0 || mapping_type_equal(&value, &expected) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires matching numeric scalar values")
+        return "Unknown"
+    if name.eq("$mapping_mod_assign") == 1 && expected.eq("Int") == 0
+        ic_fail(c, &"E_TYPE: compound remainder requires Int values")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires panic effect")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0
+        ic_fail(c, &"E_TYPE: compound assignment requires concrete mapping types")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires contextual lowering")
+        return "Unknown"
+    # The slot is lent before RHS evaluation. The persistent exclusive
+    # loan rejects conflicting access by that RHS; computed direct keys
+    # are evaluated once, as arguments of the slot lookup.
+    if (!nested && tg_is_ref(&receiver) == 1) || (nested && mapping_inert_read_key(&operands.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root with inert path keys")
+        return "Unknown"
+    if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
+        ic_fail(c, &"E_TYPE: Dict compound assignment requires an owned Int, String or Symbol key")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
+    "Unit"
+
+# Private scalar slot ABI, minted only by contextual lowering.
+# The result is a mutable loan of the first argument, not an owned handle.
+fn infer_dict_scalar_slot(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict slot")
+        return "Unknown"
+    receiver = infer_expr(c, &args.get(0))
+    key = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if ty_is_mut_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict slot requires an exclusive Dict loan")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict slot key type mismatch")
+        return "Unknown"
+    val = trim_spaces(pair.get(1).dup())
+    if val.eq("Int") + val.eq("Float") == 0
+        ic_fail(c, &"E_TYPE: internal Dict slot requires a numeric scalar")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping compound assignment requires panic effect")
+        return "Unknown"
+    "&mut " + val
+
+fn mapping_index_result(value: &String) -> String ! alloc
+    v = trim_spaces(value.dup())
+    if v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol") > 0
+        v
+    else
+        "&" + v
+
+fn mapping_index_checked(c: &mut IC, args: &List[Expr], xp: Int) -> String ! alloc
+    record_fn = c.cur.get(0).dup()
+    mapping_index_checked_record(c, args, xp, &record_fn)
+
+fn mapping_index_checked_record(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String) -> String ! alloc
+    if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
+        actual = mapping_path_prepare_args(c, args, 0, record_fn, xp)
+        return mapping_index_checked_record_resolved(c, &actual, xp, record_fn)
+    mapping_index_checked_record_resolved(c, args, xp, record_fn)
+
+fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid mapping index")
+        return "Unknown"
+    receiver = infer_expr(c, &args.get(0))
+    target = ty_deref(&receiver)
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        ic_fail(c, &"E_TYPE: indexing requires a Mapping receiver")
+        return "Unknown"
+    if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires concrete key and value types")
+        return "Unknown"
+    if mapping_read_contract(c, &target, &pair) == 0
+        ic_fail(c, &"E_TYPE: mapping operation does not match the indexing contract")
+        return "Unknown"
+    key = infer_expr(c, &args.get(1))
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping index key type mismatch")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires panic effect")
+        return "Unknown"
+    result = mapping_index_result(&pair.get(1))
+    if c.rec == 2
+        c.res.put(&mapping_record_key(record_fn, xp, 0), &receiver)
+        c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
+        c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &result)
+    # Scalar Dict reads use a private checked runtime adapter. Persistent
+    # receiver-origin loans and borrowed keys still require their own ABI.
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    elsif tg_is_ref(&result) == 1 && (ty_base(&target).eq("Dict") == 0 || dict_shared_value_supported(&pair.get(1)) == 0)
+        ic_fail(c, &"E_TYPE: unsupported borrowed mapping value representation")
+    elsif ty_base(&target).eq("Dict") == 1 && (mapping_dict_key_supported(&key) == 0)
+        ic_fail(c, &"E_TYPE: Dict scalar indexing requires an owned Int, String or Symbol key")
+    elsif mapping_read_receiver(&args.get(0)) == 0 || (mapping_inert_read_key(&args.get(1)) == 0 && (tg_is_ref(&result) == 1 || mapping_direct_local(&args.get(0)) == 0))
+        ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert nested or borrowed key")
+    result
+
+fn mapping_dict_key_supported(key: &String) -> Int ! alloc
+    k = trim_spaces(key.dup())
+    if k.eq("Int") + k.eq("String") + k.eq("Symbol") > 0
+        1
+    else
+        0
+
+# Only compiler-generated calls reach this adapter. Recheck the concrete
+# receiver and key and disallow returning a raw owned handle as a value.
+# Recheck the flattened path after contextual lowering. Each intermediate
+# value must be an owned Dict; no reference or nominal representation
+# may be passed to the runtime traversal.
+fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    owned = name.eq("$dict_nested_put_owned")
+    store = name.eq("$dict_nested_put") + owned
+    remove = name.eq("$dict_nested_remove")
+    slot = name.eq("$dict_nested_slot")
+    shared = name.eq("$dict_nested_at")
+    if args.len() < 3 + store
+        ic_fail(c, &"E_TYPE: nested dictionary operation requires at least two keys")
+        return "Unknown"
+    root = infer_expr(c, &args.get(0))
+    if shared + slot > 0 && tg_is_ref(&root) == 1
+        ic_fail(c, &"E_BORROW: nested slot lookup requires an owned root")
+        return "Unknown"
+    if shared + slot == 0 && tg_is_ref(&root) == 0
+        ic_fail(c, &"E_TYPE: nested dictionary operation requires a root loan")
+        return "Unknown"
+    if store + remove > 0 && ty_is_mut_ref(&root) == 0
+        ic_fail(c, &"E_BORROW: nested mutation requires an exclusive root")
+        return "Unknown"
+    current = ty_deref(&root)
+    i = 1
+    limit = args.len() - store
+    while i < limit
+        pair = tg_args(&current)
+        if tg_is_ref(&current) == 1 || ty_base(&current).eq("Dict") == 0 || pair.len() != 2
+            ic_fail(c, &"E_TYPE: nested traversal requires fully typed owned Dict values")
+            return "Unknown"
+        key = infer_expr(c, &args.get(i))
+        if mapping_dict_key_supported(&pair.get(0)) == 0 || ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
+            ic_fail(c, &"E_TYPE: nested dictionary key type mismatch")
+            return "Unknown"
+        current = pair.get(1).dup()
+        i = i + 1
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_EFFECT: nested dictionary operation requires panic")
+        return "Unknown"
+    scalar = current.eq("Int") + current.eq("Float") + current.eq("Bool") + current.eq("Symbol")
+    if store == 1
+        vt = infer_expr(c, &args.get(limit))
+        if mapping_type_equal(&vt, &current) == 0 || c.cur_fx.get(1) == 0
+            ic_fail(c, &"E_TYPE: nested assignment requires matching value and alloc effect")
+            return "Unknown"
+        if owned == 1
+            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(&args.get(0)) == 0 || mapping_owned_store_scope(c) == 0
+                ic_fail(c, &"E_TYPE: unsupported nested owned store or arena/keep scope")
+                return "Unknown"
+        elsif scalar == 0
+            ic_fail(c, &"E_TYPE: nested scalar assignment requires scalar value")
+            return "Unknown"
+        "Unit"
+    elsif name.eq("$dict_nested_has") == 1
+        "Bool"
+    elsif remove == 1 && dict_shared_value_supported(&current) == 1
+        "Bool"
+    elsif slot == 1 && current.eq("Int") + current.eq("Float") > 0
+        "&mut " + current
+    elsif shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
+        "&" + current
+    elsif name.eq("$dict_nested_index") == 1 && scalar > 0
+        current
+    else
+        ic_fail(c, &"E_TYPE: unsupported nested dictionary operation representation")
+        "Unknown"
+
+fn infer_dict_scalar_index(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Dict scalar index")
+        return "Unknown"
+    receiver = infer_expr(c, &args.get(0))
+    key = infer_expr(c, &args.get(1))
+    target = ty_deref(&receiver)
+    pair = tg_args(&target)
+    if tg_is_ref(&receiver) == 0 || ty_base(&target).eq("Dict") == 0 || pair.len() != 2
+        ic_fail(c, &"E_TYPE: internal Dict index requires a borrowed Dict")
+        return "Unknown"
+    if mapping_dict_key_supported(&key) == 0 || mapping_type_equal(&key, &pair.get(0)) == 0
+        ic_fail(c, &"E_TYPE: internal Dict index key type mismatch")
+        return "Unknown"
+    value = mapping_index_result(&pair.get(1))
+    if tg_is_ref(&value) == 1
+        ic_fail(c, &"E_TYPE: internal Dict scalar index cannot return an owned handle")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires panic effect")
+        return "Unknown"
+    value
+
+fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
+    match expr
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_literal_type(c, &args, expected, xp)
+            else
+                infer_expr(c, expr)
+        _ => infer_expr(c, expr)
+
+fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
+    if args.len() % 2 != 0
+        ic_fail(c, &"E_TYPE: invalid mapping literal entry list")
+        return "Unknown"
+    target = trim_spaces(expected.dup())
+    builtin = target.len() == 0 || ty_base(&target).eq("Dict") == 1
+    pair = List.new[String]()
+    if target.len() > 0
+        if tg_is_ref(&target) == 1 || tg_concrete(&target) == 0
+            ic_fail(c, &"E_TYPE: mapping literal requires an owned concrete target type")
+            return "Unknown"
+        if builtin
+            pair = tg_args(&target)
+        else
+            pair = mapping_nominal_builder_pair(c, &target)
+        if pair.len() != 2
+            ic_fail(c, &"E_TYPE: mapping literal target must implement MappingBuilder and Mapping")
+            return "Unknown"
+    i = 0
+    while i < args.len()
+        raw_key = infer_expr(c, &args.get(i))
+        key = ty_peel_ref(&raw_key)
+        if c.rec == 2
+            c.res.put(&mapping_record_key(&c.cur.get(0), xp, i), &raw_key)
+        want = if pair.len() == 2
+            pair.get(1).dup()
+        else
+            ""
+        value = mapping_literal_value_type(c, &args.get(i + 1), &want)
+        if tg_concrete(&key) == 0 || tg_concrete(&value) == 0 || tg_is_ref(&value) == 1
+            ic_fail(c, &"E_TYPE: mapping literal requires concrete owned values")
+            return "Unknown"
+        if pair.len() == 0
+            pair.push(key.dup())
+            pair.push(value.dup())
+        elsif mapping_type_equal(&key, &pair.get(0)) == 0
+            ic_fail(c, &"E_TYPE: mapping literal key type mismatch")
+            return "Unknown"
+        elsif mapping_type_equal(&value, &pair.get(1)) == 0
+            ic_fail(c, &"E_TYPE: mapping literal value type mismatch")
+            return "Unknown"
+        i = i + 2
+    if pair.len() != 2
+        ic_fail(c, &"E_TYPE: empty mapping literal requires a contextual type")
+        return "Unknown"
+    if tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0 || tg_is_ref(&pair.get(1)) == 1
+        ic_fail(c, &"E_TYPE: mapping literal requires concrete owned values")
+        return "Unknown"
+    if builtin
+        key = trim_spaces(pair.get(0).dup())
+        if key.eq("Int") + key.eq("String") + key.eq("Symbol") == 0
+            ic_fail(c, &"E_TYPE: Dict literal requires Int, String or Symbol keys")
+            return "Unknown"
+    result = if target.len() == 0
+        "Dict[" + pair.get(0) + ", " + pair.get(1) + "]"
+    else
+        target
+    if c.rec == 2 && ic_failed(c) == 0
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
+    result
+
+# Successful selection is still gated until the AST is rewritten into
+# checked constructor calls. Never allow the marker to reach emission.
+fn mapping_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
+    ty = mapping_literal_type(c, args, expected, xp)
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping literal requires contextual lowering")
+    ty
+
+fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
+    match expr
+        XCall(name, args, targs, xp) =>
+            if name.eq("$mapping_literal") == 1
+                mapping_literal_checked(c, &args, expected, xp)
+            else
+                infer_expr(c, expr)
+        _ => infer_expr(c, expr)
+
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
+    infer_call_go_skip(c, name, args, tys, targs, 0)
+
+fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
+    if name.eq("$mapping_dot_condition") == 1
+        mapping_dot_condition_checked(c, args, at)
+    elsif name.eq("$mapping_literal") == 1
+        mapping_literal_checked(c, args, &"", at)
+    elsif name.eq("$mapping_index") == 1
+        if targs.len() > 0
+            mapping_index_checked_record(c, args, at, targs)
+        else
+            mapping_index_checked(c, args, at)
+    elsif name.eq("$mapping_in") + name.eq("$mapping_not_in") > 0
+        mapping_membership_checked(c, args, at)
+    elsif name.eq("$mapping_delete") == 1
+        mapping_delete_checked(c, args, at)
+    elsif mapping_compound_op(name).len() > 0
+        mapping_compound_checked(c, name, args, at)
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+        infer_dict_nested_read(c, name, args)
+    elsif name.eq("$dict_scalar_index") == 1
+        infer_dict_scalar_index(c, args)
+    elsif name.eq("$dict_scalar_slot") == 1
+        infer_dict_scalar_slot(c, args)
+    elsif name.eq("$dict_membership") == 1
+        infer_dict_membership(c, args)
+    elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
         # The container builtins keep their own typing over the prelude's stubs (`dict_get` there
         # is declared over `Dict[String, Int]`).
         infer_args(c, args, 0, args.len(), tys)
         c.xp.set(0, at)
         infer_builtin_call(c, name, args, tys, targs)
     elsif si != 0
-        infer_user_call(c, name, &c.fns.get(si - 1), args, tys)
+        if targs.len() > 0
+            infer_user_call_explicit(c, name, &c.fns.get(si - 1), args, tys, targs, at, dot_skip)
+        elsif c.rec == 2 && at > 0 && t_dot_call_candidate(args) == 1
+            infer_user_call_with_dot_skip(c, name, &c.fns.get(si - 1), args, tys, at, dot_skip)
+        else
+            infer_user_call(c, name, &c.fns.get(si - 1), args, tys)
     elsif infer_is_fn_type(&tenv_type(&c.env, name)) == 1
         infer_fn_value_call(c, name, args, tys, &tenv_type(&c.env, name))
     elsif infer_is_lambda_marker(&tenv_type(&c.env, name)) == 1
         infer_lambda_marker_call(c, name, args, tys, &tenv_type(&c.env, name))
     elsif lowering_only_runtime_fn(name) == 1
-        ic_fail(c, &("unknown function `" + name + "`"))
+        ic_fail(c, &("E_TYPE: unknown function `" + name + "`"))
         "Unknown"
     elsif name.len() > 18 && name.slice(0, 18).eq("__protocol_static_") == 1
         # `Self.m(..)` in a provided body where `m` is not a static of the protocol.
@@ -1211,6 +2323,18 @@ fn lowering_only_runtime_fn(name: &String) -> Int ! alloc
         "str_append" => 1
         "str_append_n" => 1
         "str_concat_n" => 1
+        "dict_borrow_raw" => 1
+        "sal_dict_borrow_raw" => 1
+        "dict_borrow_slot" => 1
+        "sal_dict_borrow_slot" => 1
+        "dict_nested_index" => 1
+        "sal_dict_nested_index" => 1
+        "dict_nested_put" => 1
+        "sal_dict_nested_put" => 1
+        "dict_nested_at" => 1
+        "dict_nested_slot" => 1
+        "dict_nested_has" => 1
+        "dict_nested_remove" => 1
         _ => 0
 
 # ---- typed builtins ----
@@ -1271,7 +2395,7 @@ fn infer_t_dict_new(targs: &String) -> String ! alloc
         "Dict[String, Int]"
 
 fn infer_t_is_list(name: &String) -> Int ! alloc
-    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_set") + name.eq("list_pop") + name.eq("list_reverse") > 0
+    if name.eq("list_len") + name.eq("list_push") + name.eq("list_get") + name.eq("list_option_get_ref") + name.eq("list_option_get_mut") + name.eq("list_set") + name.eq("list_pop") + name.eq("list_reverse") > 0
         1
     else
         0
@@ -1279,7 +2403,9 @@ fn infer_t_is_list(name: &String) -> Int ! alloc
 fn infer_t_is_dict(name: &String) -> Int ! alloc
     if name.eq("dict_get") + name.eq("dict_put") + name.eq("dict_has") + name.eq("dict_len") > 0
         1
-    elsif name.eq("dict_remove") + name.eq("dict_keys") + name.eq("dict_values") > 0
+    elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
+        1
+    elsif name.eq("dict_remove") + name.eq("dict_clear") + name.eq("dict_keys") + name.eq("dict_values") > 0
         1
     else
         0
@@ -1338,6 +2464,20 @@ fn infer_t_list_op(c: &mut IC, name: &String, tys: &List[String], xs: &String, e
     elsif name.eq("list_set") == 1
         _a = infer_t_elem_ok(c, tys, 2, elem)
         xs.dup()
+    elsif name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
+        if ty_base(&elem).eq("Option") == 0 || ty_type_arg(&elem, 0).len() == 0
+            ic_fail(c, &(name + " expects List[Option[T]]"))
+            "Unknown"
+        elsif name.eq("list_option_get_mut") == 1 && ty_is_mut_ref(&infer_t_arg(tys, 0)) == 0
+            ic_fail(c, &"list_option_get_mut requires a mutable borrow of the list")
+            "Unknown"
+        elsif name.eq("list_option_get_ref") == 1 && tg_is_ref(&infer_t_arg(tys, 0)) == 0
+            ic_fail(c, &"list_option_get_ref requires a borrowed list")
+            "Unknown"
+        elsif name.eq("list_option_get_mut") == 1
+            "&mut " + ty_type_arg(&elem, 0)
+        else
+            "&" + ty_type_arg(&elem, 0)
     elsif elem.len() == 0
         "Unknown"
     else
@@ -1373,8 +2513,68 @@ fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
     else
         infer_t_dict_op(c, name, tys, &d, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
 
+# Match the bootstrap's supported shared dictionary value representations.
+fn dict_shared_value_supported(value: &String) -> Int ! alloc
+    base = ty_base(value)
+    args = tg_args(value)
+    if base.eq("Int") + base.eq("Float") + base.eq("Bool") + base.eq("Symbol") + base.eq("String") + base.eq("Bytes") > 0
+        if args.len() == 0
+            1
+        else
+            0
+    elsif base.eq("List") == 1 && args.len() == 1
+        dict_shared_value_supported(&args.get(0))
+    elsif base.eq("Dict") == 1 && args.len() == 2
+        mapping_dict_key_supported(&args.get(0)) * dict_shared_value_supported(&args.get(1))
+    else
+        0
+
+fn infer_t_dict_reference(c: &mut IC, name: &String, tys: &List[String], k: &String, v: &String) -> String ! alloc
+    if tys.len() != 2
+        ic_fail(c, &"E_TYPE: dictionary lookup expects a receiver and key")
+        return "Unknown"
+    key = tys.get(1)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), k) == 0
+        ic_fail(c, &"E_TYPE: dictionary lookup key type mismatch")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_EFFECT: dictionary lookup requires panic")
+        return "Unknown"
+    scalar = v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol")
+    if name.eq("dict_at_mut") == 1
+        if scalar == 0
+            ic_fail(c, &"E_TYPE: mutable dictionary lookup requires a scalar")
+            "Unknown"
+        elsif tg_is_ref(&tys.get(0)) == 1 && ty_is_mut_ref(&tys.get(0)) == 0
+            ic_fail(c, &"E_BORROW: cannot mutably borrow a shared Dict")
+            "Unknown"
+        else
+            "&mut " + v
+    elsif name.eq("dict_index") == 1
+        if scalar == 0
+            ic_fail(c, &"E_TYPE: copied dictionary lookup requires a scalar")
+            "Unknown"
+        else
+            v.dup()
+    elsif dict_shared_value_supported(v) == 1
+        "&" + v
+    else
+        ic_fail(c, &"E_TYPE: unsupported shared dictionary value representation")
+        "Unknown"
+
 fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k: &String, v: &String) -> String ! alloc
-    if name.eq("dict_len") == 1
+    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
+        infer_t_dict_reference(c, name, tys, k, v)
+    elsif name.eq("dict_clear") == 1
+        if tys.len() != 1
+            ic_fail(c, &"dict_clear expects one argument")
+            "Unknown"
+        elsif tg_is_ref(&tys.get(0)) == 1 && ty_is_mut_ref(&tys.get(0)) == 0
+            ic_fail(c, &"E_BORROW: cannot clear a shared Dict")
+            "Unknown"
+        else
+            "Unit"
+    elsif name.eq("dict_len") == 1
         "Int"
     elsif name.eq("dict_keys") == 1
         infer_t_wrap_list(k)
@@ -1420,14 +2620,74 @@ fn infer_t_dict_val_ok(c: &mut IC, tys: &List[String], v: &String) -> Int ! allo
     else
         0
 
+fn infer_user_call_explicit(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], targs: &String, at: Int, dot_skip: Int) -> String ! alloc
+    tps = tg_type_params(&f.tparams)
+    vals = tg_args(&("X[" + targs + "]"))
+    if tps.len() == 0 || vals.len() != tps.len()
+        ic_fail(c, &("function " + name + " expects " + tps.len().to_str() + " explicit type argument(s), found " + vals.len().to_str()))
+        "Unknown"
+    elsif args.len() != f.params.len()
+        _a = infer_args(c, args, 0, args.len(), tys)
+        ic_fail(c, &("function " + name + " expects " + f.params.len().to_str() + " argument(s), found " + args.len().to_str()))
+        "Unknown"
+    else
+        _k = infer_explicit_type_args_known(c, &vals, 0)
+        _a = infer_user_call_args_explicit(c, f, args, 0, tys, &tps, &vals, at, dot_skip)
+        _t = infer_user_args_explicit(c, name, &f.params, tys, &tps, &vals, 0)
+        _b = infer_validate_bound_values(c, &tps, &f.generic_bounds, &vals, name)
+        if ic_failed(c) == 1
+            "Unknown"
+        else
+            rec = c.cur.get(0) + "\t" + at.to_str() + "\t" + f.name
+            c.gcalls.push(ic_join_concrete(&vals, 0, rec))
+            tg_subst(&f.ret, &tps, &vals)
+
+fn infer_explicit_type_args_known(c: &mut IC, vals: &List[String], i: Int) -> Int ! alloc
+    if i >= vals.len() || ic_failed(c) == 1
+        0
+    else
+        _k = infer_check_known(c, &vals.get(i))
+        infer_explicit_type_args_known(c, vals, i + 1)
+
+fn infer_user_call_args_explicit(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], tps: &List[String], vals: &List[String], at: Int, dot_skip: Int) -> Int ! alloc
+    if i >= args.len() || ic_failed(c) == 1
+        0
+    else
+        expected = tg_subst(&f.params.get(i).ty, tps, vals)
+        arg = args.get(i)
+        ty = if infer_is_fn_type(&expected) == 1
+            infer_callback_expected(c, &arg, &expected)
+        elsif at > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_dot_value_at(c, &arg, at, &expected, &mapping_dot_arg_path(i - dot_skip))
+        else
+            infer_mapping_expected(c, &arg, &expected)
+        tys.push(ty.dup())
+        infer_user_call_args_explicit(c, f, args, i + 1, tys, tps, vals, at, dot_skip)
+
+fn infer_user_args_explicit(c: &mut IC, name: &String, params: &List[TParam], tys: &List[String], tps: &List[String], vals: &List[String], i: Int) -> Int ! alloc
+    if i >= params.len() || ic_failed(c) == 1
+        0
+    else
+        expected = tg_subst(&params.get(i).ty, tps, vals)
+        actual = tys.get(i)
+        if ty_compat_or_any(c, &actual, &expected) == 0
+            ic_fail(c, &("argument type mismatch calling " + name + ": expected " + ty_msg(&expected) + ", found " + ty_msg(&actual)))
+        infer_user_args_explicit(c, name, params, tys, tps, vals, i + 1)
+
 fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String]) -> String ! alloc
+    infer_user_call_with_dot(c, name, f, args, tys, 0)
+
+fn infer_user_call_with_dot(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], dot_at: Int) -> String ! alloc
+    infer_user_call_with_dot_skip(c, name, f, args, tys, dot_at, 0)
+
+fn infer_user_call_with_dot_skip(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &mut List[String], dot_at: Int, dot_skip: Int) -> String ! alloc
     at = c.xp.get(0)
     if args.len() != (&f.params).len()
         _a = infer_args(c, args, 0, args.len(), tys)
         _f = ic_fail(c, &("function `" + name + "` expects " + (&f.params).len().to_str() + " argument(s), found " + args.len().to_str()))
         "Unknown"
     else
-        _a = infer_user_call_args(c, f, args, 0, tys)
+        _a = infer_user_call_args(c, f, args, 0, tys, dot_at, dot_skip)
         infer_user_args(c, name, &f.params, tys, 0, args.len())
         tps = tg_type_params(&f.tparams)
         if f.ret.len() == 0
@@ -1437,7 +2697,7 @@ fn infer_user_call(c: &mut IC, name: &String, f: &TFn, args: &List[Expr], tys: &
         else
             f.ret.dup()
 
-fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String]) -> Int ! alloc
+fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mut List[String], dot_at: Int, dot_skip: Int) -> Int ! alloc
     if i >= args.len()
         0
     else
@@ -1449,10 +2709,12 @@ fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mu
         arg = args.get(i)
         ty = if infer_is_fn_type(&expected) == 1
             infer_callback_expected(c, &arg, &expected)
+        elsif dot_at > 0 && t_dot_read_candidate(&arg) == 1
+            mapping_dot_value_at(c, &arg, dot_at, &expected, &mapping_dot_arg_path(i - dot_skip))
         else
-            infer_expr(c, &arg)
+            infer_mapping_expected(c, &arg, &expected)
         tys.push(ty.dup())
-        infer_user_call_args(c, f, args, i + 1, tys)
+        infer_user_call_args(c, f, args, i + 1, tys, dot_at, dot_skip)
 
 fn infer_callback_expected(c: &mut IC, arg: &Expr, expected: &String) -> String ! alloc
     op = expected.index_of("(")
@@ -1507,9 +2769,177 @@ fn ic_record_generic(c: &mut IC, f: &TFn, tps: &List[String], tys: &List[String]
     vals = List.new[String]()
     ic_fill_empty(&mut vals, tps.len())
     ic_bind_params(&f.params, tys, 0, f.params.len(), tps, &mut vals)
+    _v = infer_validate_bound_values(c, tps, &f.generic_bounds, &vals, &f.name)
+    if ic_failed(c) == 1
+        return "Unknown"
     rec = c.cur.get(0) + "\t" + at.to_str() + "\t" + f.name
     c.gcalls.push(ic_join_concrete(&vals, 0, rec))
     tg_subst(&f.ret, tps, &vals)
+
+# Nominal bound evidence. A same-named method without an explicit claim is not evidence.
+fn infer_has_symbolic_values(c: &IC, vals: &List[String], i: Int) -> Int ! alloc
+    if i >= vals.len()
+        0
+    elsif infer_type_has_caller_param(c, &vals.get(i)) == 1
+        1
+    else
+        infer_has_symbolic_values(c, vals, i + 1)
+
+fn infer_type_has_caller_param(c: &IC, ty: &String) -> Int ! alloc
+    # Compiler-generated implicit protocol parameters are always caller
+    # type parameters and must use their attached nominal protocol bounds.
+    if ty.len() >= 14 && ty.slice(0, 14).eq("$protocol_arg_") == 1
+        1
+    elsif tg_is_ref(ty) == 1
+        inner = ty_deref(ty)
+        infer_type_has_caller_param(c, &inner)
+    else
+        base = ty_base(ty)
+        if ty.eq(&base) == 1 && c.typevars.get(0).contains(&("|" + base + "|")) == 1
+            1
+        else
+            args = tg_args(ty)
+            infer_type_args_have_caller_param(c, &args, 0)
+
+fn infer_type_args_have_caller_param(c: &IC, args: &List[String], i: Int) -> Int ! alloc
+    if i >= args.len()
+        0
+    elsif infer_type_has_caller_param(c, &args.get(i)) == 1
+        1
+    else
+        infer_type_args_have_caller_param(c, args, i + 1)
+
+fn infer_validate_bound_values(c: &mut IC, tps: &List[String], bounds: &List[TGenericBound], vals: &List[String], owner: &String) -> Int ! alloc
+    infer_validate_bound_values_go(c, tps, bounds, vals, owner, 0)
+
+fn infer_validate_bound_values_go(c: &mut IC, tps: &List[String], bounds: &List[TGenericBound], vals: &List[String], owner: &String, i: Int) -> Int ! alloc
+    if i >= bounds.len() || ic_failed(c) == 1
+        0
+    else
+        b = bounds.get(i)
+        k = tg_index(tps, &b.parameter, 0, tps.len())
+        if k < 0 || k >= vals.len() || vals.get(k).len() == 0 || vals.get(k).contains("Unknown") == 1
+            ic_fail(c, &("E_TYPE: missing type argument for constrained parameter " + b.parameter))
+            0
+        else
+            actual = vals.get(k)
+            _p = infer_validate_bound_claims(c, &actual, tps, vals, &b, owner, 0)
+            0
+        infer_validate_bound_values_go(c, tps, bounds, vals, owner, i + 1)
+
+fn infer_validate_bound_claims(c: &mut IC, actual: &String, tps: &List[String], vals: &List[String], b: &TGenericBound, owner: &String, i: Int) -> Int ! alloc
+    if i >= b.protocols.len() || ic_failed(c) == 1
+        0
+    else
+        want = tg_subst(&b.protocols.get(i), tps, vals)
+        if infer_bound_evidence(c, actual, &want) == 0
+            ic_fail(c, &("E_TYPE: type argument for " + b.parameter + " does not implement protocol " + ty_base(&want)))
+        infer_validate_bound_claims(c, actual, tps, vals, b, owner, i + 1)
+
+fn infer_bound_evidence(c: &mut IC, actual: &String, want: &String) -> Int ! alloc
+    pname = ty_base(want)
+    pi = proto_find(&c.protocols, &pname, 0, c.protocols.len())
+    if pi < 0
+        ic_fail(c, &("E_TYPE: unknown protocol " + pname))
+        0
+    else
+        p = c.protocols.get(pi)
+        args = tg_args(want)
+        if args.len() != p.tparams.len()
+            ic_fail(c, &("E_TYPE: protocol " + pname + " has incorrect type argument count"))
+            0
+        else
+            base = infer_type_base(actual.dup(), 0, actual.len())
+            if actual.eq(&base) == 1 && c.typevars.get(0).contains(&("|" + base + "|")) == 1
+                infer_scope_bound_evidence(c, &base, want, 0)
+            else
+                infer_concrete_bound_evidence(c, actual, want)
+
+fn infer_scope_bound_evidence(c: &IC, name: &String, want: &String, i: Int) -> Int ! alloc
+    if i >= c.typebounds.len()
+        0
+    else
+        b = c.typebounds.get(i)
+        empty = List.new[String]()
+        if b.parameter.eq(name) == 1 && infer_claim_list_has(&b.protocols, &empty, &empty, want, 0) == 1
+            1
+        else
+            infer_scope_bound_evidence(c, name, want, i + 1)
+
+fn infer_concrete_bound_evidence(c: &IC, actual: &String, want: &String) -> Int ! alloc
+    base = infer_type_base(actual.dup(), 0, actual.len())
+    args = tg_args(actual)
+    si = tt_struct_find(&c.structs, &base)
+    if si >= 0
+        s = c.structs.get(si)
+        tps = tg_type_params(&s.tparams)
+        infer_claim_list_has(&s.protocols, &tps, &args, want, 0)
+    else
+        ei = enum_find(&c.enums, &base, 0, c.enums.len())
+        if ei >= 0
+            e = c.enums.get(ei)
+            tps = tg_type_params(&e.tparams)
+            infer_claim_list_has(&e.protocols, &tps, &args, want, 0)
+        else
+            if base.eq("Dict") == 1
+                infer_dict_mapping_evidence(actual, want)
+            else
+                infer_impl_list_has(&c.impls, actual, want, 0)
+
+fn infer_dict_mapping_evidence(actual: &String, want: &String) -> Int ! alloc
+    args = tg_args(actual)
+    wanted = tg_args(want)
+    pname = ty_base(want)
+    if args.len() != 2 || wanted.len() != 2 || mapping_dict_key_supported(&args.get(0)) == 0
+        0
+    elsif proto_name_eq(&pname, &"Mapping") + proto_name_eq(&pname, &"MutableMapping") == 0
+        0
+    elsif mapping_type_equal(&args.get(0), &wanted.get(0)) == 1 && mapping_type_equal(&args.get(1), &wanted.get(1)) == 1
+        1
+    else
+        0
+
+fn infer_claim_list_has(claims: &List[String], params: &List[String], vals: &List[String], want: &String, i: Int) -> Int ! alloc
+    if i >= claims.len()
+        0
+    else
+        claim = tg_subst(&claims.get(i), params, vals)
+        if infer_protocol_claim_equal(&claim, want) == 1
+            1
+        else
+            infer_claim_list_has(claims, params, vals, want, i + 1)
+
+fn infer_protocol_claim_equal(a: &String, b: &String) -> Int ! alloc
+    abase = ty_base(a)
+    bbase = ty_base(b)
+    if abase.eq(&bbase) == 0
+        0
+    else
+        aa = tg_args(a)
+        ba = tg_args(b)
+        if aa.len() != ba.len()
+            0
+        else
+            infer_protocol_claim_args_equal(&aa, &ba, 0)
+
+fn infer_protocol_claim_args_equal(a: &List[String], b: &List[String], i: Int) -> Int ! alloc
+    if i >= a.len()
+        1
+    elsif mapping_type_equal(&a.get(i), &b.get(i)) == 0
+        0
+    else
+        infer_protocol_claim_args_equal(a, b, i + 1)
+
+fn infer_impl_list_has(impls: &List[TImpl], actual: &String, want: &String, i: Int) -> Int ! alloc
+    if i >= impls.len()
+        0
+    else
+        imp = impls.get(i)
+        empty = List.new[String]()
+        if mapping_type_equal(&imp.target, actual) == 1 && infer_claim_list_has(&imp.protocols, &empty, &empty, want, 0) == 1
+            1
+        else
+            infer_impl_list_has(impls, actual, want, i + 1)
 
 fn ic_fill_empty(xs: &mut List[String], n: Int) -> Int ! alloc
     if n <= 0
@@ -1655,7 +3085,7 @@ fn infer_int_to_str_arg(c: &mut IC, tys: &List[String]) -> Int ! alloc
 # The builtins that are only checked for their arguments; their result is `Int` (the group in
 # `check_expr` of src/infer.rs).
 fn infer_check_only_int(name: &String) -> Int ! alloc
-    if name.eq("print") + name.eq("print_str") + name.eq("eprint_str") + name.eq("argc") + name.eq("str_eq") + name.eq("str_contains") + name.eq("str_index_of") + name.eq("str_index_from") + name.eq("str_len") + name.eq("str_char") + name.eq("str_skip") + name.eq("str_hash") + name.eq("map_get") + name.eq("map_put") + name.eq("not") + name.eq("free") + name.eq("copy_file") + name.eq("copy_self") + name.eq("gated_print_str") > 0
+    if name.eq("print") + name.eq("print_str") + name.eq("eprint_str") + name.eq("argc") + name.eq("str_eq") + name.eq("str_contains") + name.eq("str_index_of") + name.eq("str_index_from") + name.eq("str_len") + name.eq("str_char") + name.eq("str_skip") + name.eq("str_hash") + name.eq("map_get") + name.eq("map_put") + name.eq("map_free") + name.eq("map_free_owned") + name.eq("not") + name.eq("free") + name.eq("copy_file") + name.eq("copy_self") + name.eq("gated_print_str") > 0
         1
     elsif name.eq("gated_copy_self") + name.eq("write_file") + name.eq("path_readable") + name.eq("regex_valid") + name.eq("mkdir_p") + name.eq("vec_push") + name.eq("vec_get") + name.eq("vec_set") + name.eq("vec_len") + name.eq("vec_free") + name.eq("list_free") + name.eq("list_free_shell") + name.eq("list_push_share") + name.eq("dict_free") + name.eq("enum_free") > 0
         1
@@ -1722,7 +3152,13 @@ fn infer_generic_struct(c: &mut IC, name: &String, sd: &TStruct, tys: &List[Stri
     vals = List.new[String]()
     ic_fill_empty(&mut vals, sd.tparams.len())
     infer_bind_fields(&sd.fields, tys, 0, &sd.tparams, &mut vals)
-    if infer_all_concrete(&vals, 0) == 1
+    tps = tg_type_params(&sd.tparams)
+    _v = infer_validate_bound_values(c, &tps, &sd.generic_bounds, &vals, name)
+    if ic_failed(c) == 1
+        name.dup()
+    elsif infer_has_symbolic_values(c, &vals, 0) == 1
+        infer_type_with_args(name, &vals)
+    elsif infer_all_concrete(&vals, 0) == 1
         rec = c.cur.get(0) + "\t" + c.xp.get(0).to_str() + "\t" + name
         c.gctors.push(ic_join_concrete(&vals, 0, rec))
         infer_type_with_args(name, &vals)
@@ -2261,19 +3697,22 @@ fn infer_matmul_type(pa: &List[String], pb: &List[String], ta: &String) -> Strin
 fn infer_binary(c: &mut IC, op: &String, l: &Expr, r: &Expr) -> String ! alloc
     lt = infer_expr(c, l)
     rt = infer_expr(c, r)
-    if ty_is_tensor(&lt) + ty_is_tensor(&rt) > 0
-        infer_scalar_left(c, op, &lt, &rt)
-        infer_tensor_binary(c, op, &lt, &rt)
+    infer_binary_types(c, op, &lt, &rt)
+
+fn infer_binary_types(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
+    if ty_is_tensor(lt) + ty_is_tensor(rt) > 0
+        infer_scalar_left(c, op, lt, rt)
+        infer_tensor_binary(c, op, lt, rt)
     elsif infer_is_logic(op) == 1
-        infer_logic(c, &lt, &rt)
+        infer_logic(c, lt, rt)
     elsif op.eq("add") == 1
-        infer_add(c, &lt, &rt)
+        infer_add(c, lt, rt)
     elsif infer_is_bitop(op) == 1
-        infer_bitop(c, &lt, &rt)
-    elsif ty_is(&ty_deref(&lt), &"Symbol") + ty_is(&ty_deref(&rt), &"Symbol") > 0
-        infer_symbol_cmp(c, op, &lt, &rt)
+        infer_bitop(c, lt, rt)
+    elsif ty_is(&ty_deref(lt), &"Symbol") + ty_is(&ty_deref(rt), &"Symbol") > 0
+        infer_symbol_cmp(c, op, lt, rt)
     else
-        infer_numeric(c, &lt, &rt)
+        infer_numeric(c, lt, rt)
 
 # A `Symbol` (subplan 19) only compares with `==` and `!=` against another `Symbol`, giving an
 # `Int` as a comparison of `Int`s does. Mirror of the `Symbol` arm of `src/infer.rs`.
@@ -2448,7 +3887,7 @@ fn infer_tail_type(c: &mut IC, b: &TBlock) -> String ! alloc
     match b.tail
         XNone => "Unit"
         XWhile(cond, body) => infer_while_tail(c, &b.tail)
-        _ => infer_expr(c, &b.tail)
+        _ => mapping_dot_tail_checked(c, b, &"")
 
 fn infer_while_tail(c: &mut IC, e: &Expr) -> String ! alloc
     infer_expr(c, e)
@@ -2682,6 +4121,9 @@ fn infer_tensor_lit(nr: Int, nc: Int) -> String ! alloc
     "Tensor[F32, " + nr.to_str() + ", " + nc.to_str() + "] on cpu"
 
 fn infer_unary(c: &mut IC, op: &String, inner: &Expr) -> String ! alloc
+    if op.eq("ref") + op.eq("refmut") > 0 && mapping_index_place(inner) == 1
+        ic_fail(c, &"E_TYPE: explicit mapping index loans require contextual lowering")
+        return "Unknown"
     ut = infer_expr(c, inner)
     match op
         "not" =>
@@ -2865,10 +4307,10 @@ fn infer_match_pat_ok(c: &mut IC, p: &TPat, sty: &String) -> Int ! alloc
 fn infer_tail_expr(c: &mut IC, b: &TBlock) -> Int ! alloc
     match b.tail
         XNone => 0
-        _ => infer_tail_value(c, &b.tail)
+        _ => infer_tail_value(c, b)
 
-fn infer_tail_value(c: &mut IC, e: &Expr) -> Int ! alloc
-    _t = infer_expr(c, e)
+fn infer_tail_value(c: &mut IC, b: &TBlock) -> Int ! alloc
+    _t = mapping_dot_tail_checked(c, b, &"")
     0
 
 fn infer_pattern_binds(c: &mut IC, p: &TPat) -> Int ! alloc
@@ -2919,15 +4361,122 @@ fn infer_match_arms(c: &mut IC, arms: &List[TArm], i: Int, n: Int, sty: &String,
         infer_match_arm_join(c, &t, first)
         infer_match_arms(c, arms, i + 1, n, sty, first)
 
+# Contextual dot assignment, limited to a source statement with a
+# named local receiver. Physical fields always keep ordinary semantics.
+fn mapping_dot_write_checked(c: &mut IC, st: &TStmt) -> Int ! alloc
+    if mapping_dot_write_place(st) == 0
+        return 0
+    match st.target
+        XField(base, fld) => mapping_dot_write_field(c, st, &base, &fld)
+        _ => 0
+
+fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) -> Int ! alloc
+    fname = c.cur.get(0).dup()
+    xp = mapping_dot_stmt_offset(st.id)
+    root = mapping_path_prepare(c, base, &fname, xp, 0)
+    receiver = infer_expr(c, &root)
+    if receiver.len() == 0
+        return 0
+    target = ty_deref(&receiver)
+    bn = ty_base(&target)
+    if tt_struct_find(&c.env.structs, &bn) >= 0
+        if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            return 0
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        return 0
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping dot assignment requires contextual lowering")
+        return 1
+    # Distinguish selected but invalid mapping writes from ordinary field
+    # assignments, including when preliminary inference reports an error.
+    c.res.put(&mapping_dot_selected_key(&c.cur.get(0)), &"1")
+    if mapping_type_equal(&pair.get(0), &"String") == 0
+        ic_fail(c, &"E_TYPE: mapping dot mutation requires String keys")
+        return 1
+    operands = mapping_dot_operands(base, fld)
+    mapping_index_assign_args(c, &operands, &st.expr, mapping_dot_stmt_offset(st.id))
+    1
+
+# Source statement and tail identities share the parser counter.
+# Other fields retain normal inference; no global name-based resolution.
+fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String ! alloc
+    if mapping_dot_read_place(st) == 0
+        return infer_mapping_expected(c, &st.expr, expected)
+    mapping_dot_value_checked(c, &st.expr, st.id, expected)
+
+fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
+    if mapping_dot_tail_place(b) == 0
+        return infer_mapping_expected(c, &b.tail, expected)
+    mapping_dot_value_checked(c, &b.tail, 0 - b.id, expected)
+
+fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
+    mapping_dot_value_at(c, e, id, expected, &"")
+
+# The condition is still typed by infer_cond at its original use site.
+# This wrapper supplies only an identity and the normal binary/field rules.
+fn mapping_dot_condition_checked(c: &mut IC, args: &List[Expr], at: Int) -> String ! alloc
+    if args.len() != 1
+        ic_fail(c, &"E_TYPE: invalid internal mapping condition")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping condition requires contextual preparation")
+        return "Unknown"
+    mapping_dot_value_at(c, &args.get(0), at, &"", &"Q/")
+
+fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: &String) -> String ! alloc
+    if ic_failed(c) == 1
+        return "Unknown"
+    match e
+        XBin(op, l, r) =>
+            lt = mapping_dot_value_at(c, &l, id, &"", &(path + "L"))
+            rt = mapping_dot_value_at(c, &r, id, &"", &(path + "R"))
+            infer_binary_types(c, &op, &lt, &rt)
+        XField(base, fld) =>
+            if t_dot_path_candidate(&base) == 1
+                record_fn = mapping_dot_record_fn(&c.cur.get(0), path)
+                mapping_dot_read_field(c, e, id, &base, &fld, expected, &record_fn)
+            else
+                infer_mapping_expected(c, e, expected)
+        _ => infer_mapping_expected(c, e, expected)
+
+fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String, record_fn: &String) -> String ! alloc
+    xp = mapping_dot_stmt_offset(id)
+    root = mapping_path_prepare(c, base, record_fn, xp, 0)
+    receiver = infer_expr(c, &root)
+    if receiver.len() == 0
+        return infer_mapping_expected(c, e, expected)
+    target = ty_deref(&receiver)
+    bn = ty_base(&target)
+    if tt_struct_find(&c.env.structs, &bn) >= 0
+        if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            return infer_mapping_expected(c, e, expected)
+    pair = mapping_read_pair(c, &target)
+    if pair.len() != 2
+        return infer_mapping_expected(c, e, expected)
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: mapping dot read requires contextual lowering")
+        return "Unknown"
+    c.res.put(&mapping_dot_selected_key(&c.cur.get(0)), &"1")
+    if mapping_type_equal(&pair.get(0), &"String") == 0
+        ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
+        return "Unknown"
+    operands = mapping_dot_operands(base, fld)
+    mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
+
 # ---- statements ----
 # Returns 1 when the statement diverges.
 fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
     if st.kind == 2
-        _f = infer_return(c, &st.expr)
+        _f = infer_return(c, st)
         1
     elsif st.kind == 1
         infer_binding(c, st)
     elsif st.kind == 3
+        if mapping_dot_write_checked(c, st) == 1
+            return 0
+        if mapping_index_place(&st.target) == 1
+            return mapping_index_assign(c, &st.target, &st.expr)
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)
@@ -2988,16 +4537,16 @@ fn infer_place_assign(c: &mut IC, vt: &String, tt: &String) -> Int ! alloc
     else
         0
 
-fn infer_return(c: &mut IC, ex: &Expr) -> Int ! alloc
+fn infer_return(c: &mut IC, st: &TStmt) -> Int ! alloc
     if (&c.allow).get(0) == 0
         ic_fail(c, &"return not allowed here")
     else
-        match ex
+        match st.expr
             XNone => infer_return_unit(c)
-            _ => infer_return_value(c, ex)
+            _ => infer_return_value(c, st)
 
-fn infer_return_value(c: &mut IC, ex: &Expr) -> Int ! alloc
-    vt = infer_expr(c, ex)
+fn infer_return_value(c: &mut IC, st: &TStmt) -> Int ! alloc
+    vt = mapping_dot_read_checked(c, st, &ic_ret(c))
     if ty_compat_or_any_owned(c, &vt, &ic_ret(c)) == 0
         ic_fail(c, &("return type mismatch: expected " + ty_msg(&ic_ret(c)) + ", found " + ty_msg(&vt)))
     else
@@ -3014,7 +4563,7 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
         if ce_has(&c.cvals, &st.name) == 1
             if tt_index_of(&c.env.names, &st.name, 0, (&c.env.names).len()) < 0
                 _k = ic_fail(c, &("`" + st.name + "` is a constant and cannot be assigned"))
-    ty = infer_expr(c, &st.expr)
+    ty = mapping_dot_read_checked(c, st, &st.ty)
     if st.ty.len() != 0
         _k = infer_check_known(c, &st.ty)
         infer_declared(c, &ty, &st.ty)
@@ -3065,7 +4614,7 @@ fn infer_fn_body(c: &mut IC, f: &TFn) -> Int ! alloc
     else
         match f.body.tail
             XNone => infer_no_tail(c, div, &f.ret)
-            _ => infer_with_tail(c, &f.body.tail, div, &f.ret)
+            _ => infer_with_tail(c, &f.body, div, &f.ret)
 
 fn infer_no_tail(c: &mut IC, div: Int, ret: &String) -> Int ! alloc
     if div == 0
@@ -3073,20 +4622,20 @@ fn infer_no_tail(c: &mut IC, div: Int, ret: &String) -> Int ! alloc
     else
         0
 
-fn infer_with_tail(c: &mut IC, tail: &Expr, div: Int, ret: &String) -> Int ! alloc
+fn infer_with_tail(c: &mut IC, b: &TBlock, div: Int, ret: &String) -> Int ! alloc
     if div == 1
         ic_fail(c, &"unreachable code after return")
     else
-        match tail
-            XWhile(cond, body) => infer_while_value(c, tail, ret)
-            _ => infer_tail_matches(c, tail, ret)
+        match b.tail
+            XWhile(cond, body) => infer_while_value(c, &b.tail, ret)
+            _ => infer_tail_matches(c, b, ret)
 
 fn infer_while_value(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
     infer_expr(c, tail)
     infer_missing_value(c, ret)
 
-fn infer_tail_matches(c: &mut IC, tail: &Expr, ret: &String) -> Int ! alloc
-    ty = infer_expr(c, tail)
+fn infer_tail_matches(c: &mut IC, b: &TBlock, ret: &String) -> Int ! alloc
+    ty = mapping_dot_tail_checked(c, b, ret)
     if ty_compat_or_any_owned(c, &ty, ret) == 0
         ic_fail(c, &("expected " + ty_msg(ret) + ", found " + ty_msg(&ty)))
     else
@@ -3111,9 +4660,9 @@ fn infer_fn(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
 fn check_extern_fn(f: &TFn) -> Result[Int, String] ! alloc
     bad = extern_bad_param(&f.params, 0)
     if bad >= 0
-        result_err_str(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
+        result_err_int(&("E_TYPE: an `extern fn` parameter is Int, Float, Bool, String, Bytes, &String, &Bytes or &mut Bytes, not " + ty_msg(&f.params.get(bad).ty)))
     elsif extern_ret_ok(&f.ret) == 0
-        result_err_str(&("E_TYPE: an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not " + ty_msg(&f.ret)))
+        result_err_int(&("E_TYPE: an `extern fn` returns Int, Float, Bool, Unit, String or Bytes, not " + ty_msg(&f.ret)))
     else
         result_ok(0)
 
@@ -3157,6 +4706,7 @@ fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
     ic_reset(c)
     c.cur.set(0, f.name.dup())
     c.typevars.set(0, infer_typevars(&f.tparams, 0, "|"))
+    c.typebounds = f.generic_bounds.clone()
     _fx = ic_load_fx(c, &f.fx)
     infer_seed(c, &f.params, 0, (&f.params).len())
     if infer_is_fn_type(&f.ret) == 1
@@ -3166,7 +4716,7 @@ fn infer_fn_body_sig(c: &mut IC, f: &TFn) -> Result[Int, String] ! alloc
         _u = infer_check_known(c, &f.ret)
     infer_fn_body(c, f)
     if ic_failed(c) == 1
-        result_err_str(&(&c.err).get(0))
+        result_err_int(&(&c.err).get(0))
     else
         result_ok(0)
 
@@ -3249,8 +4799,8 @@ fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Result[I
             provided_params(&pm.params, 0, &mut params)
             tparams = p.tparams.clone()
             provided_type_params(&pm.tparams, 0, &mut tparams)
-            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name).block(&pm.body)
-            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, "", 0, "", "", "")
+            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name, p.tparams.clone()).block(&pm.body)
+            f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, List.new[TGenericBound](), "", 0, "", "", "")
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1
                 r
@@ -3271,7 +4821,7 @@ fn infer_protocol_stubs(c: &mut IC, p: &TProtocol, i: Int) -> Int ! alloc
             name = "__protocol_static_" + p.name + "__" + pm.name
             params = List.new[TParam]()
             provided_params(&pm.params, 0, &mut params)
-            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone, 0), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), "", 0, "", "", ""))
+            c.fns.push(TFn(name.dup(), params, TBlock(List.new[TStmt](), XNone, 0), pm.ret.dup(), 0, 0, pm.fx.clone(), p.tparams.clone(), List.new[TGenericBound](), "", 0, "", "", ""))
             c.sigs.put(&name, &c.fns.len().to_str())
         infer_protocol_stubs(c, p, i + 1)
 
@@ -3282,7 +4832,7 @@ fn infer_program(tp: &TProgram) -> Result[Int, String] ! alloc
     err = ce_eval(&tp.consts, &seed, &mut vals)
     if err.len() > 0
         list_free(vals)
-        result_err_str(&err)
+        result_err_int(&err)
     else
         infer_with_vals(tp, vals)
 
@@ -3297,7 +4847,7 @@ fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Result[Int, String] ! all
         infer_program_go(&mut c, 0, (&tp.fns).len())
     # A `__forN_v` here: some path did not call `for_resolve`.
     if result_is_err(&r) == 0 && c.fors.len() > 0
-        r = result_err_str(&("E_INTERNAL: `for` by value was not resolved (" + c.fors.get(0) + ")"))
+        r = result_err_int(&("E_INTERNAL: `for` by value was not resolved (" + c.fors.get(0) + ")"))
     ic_free(&c)
     r
 

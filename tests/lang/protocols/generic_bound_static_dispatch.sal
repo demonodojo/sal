@@ -1,0 +1,18 @@
+# exit: 42
+protocol Comparable
+    method compare(&self, other: Self) -> Int
+
+struct Number impl Comparable
+    n: Int
+
+method Number.compare(&self, other: Number) -> Int
+    self.n - other.n
+
+fn maximum[T: Comparable](a: T, b: T) -> T
+    if a.compare(b) >= 0
+        a
+    else
+        b
+
+fn main() -> Int
+    maximum(Number(42), Number(1)).n

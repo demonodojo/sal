@@ -1,0 +1,18 @@
+# exit: 42
+import "mods/protocol_value.sal"
+import "mods/protocol_value_other.sal" as other
+
+protocol Uses[T]
+    method use(&self, value: T) -> Int
+
+struct Number impl Uses[Int]
+    n: Int
+
+method Number.use(&self, value: Int) -> Int
+    value
+
+fn apply[Value, T: Uses[Value]](x: T, value: Value) -> Int
+    x.use(value)
+
+fn main() -> Int
+    apply(Number(42), 42)

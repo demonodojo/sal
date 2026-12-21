@@ -1,5 +1,5 @@
 # exit: 42
-import "std/collections/ordering.sal"
+import "../../../std/collections/ordering.sal"
 
 fn main() -> Int
     if compare_string(&"", &"") != 0

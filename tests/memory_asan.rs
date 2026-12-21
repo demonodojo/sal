@@ -17,7 +17,7 @@ use std::process::Command;
 
 const AREAS: &[&str] = &[
     "drops", "ownership", "collections", "structs", "enums", "strings", "methods", "generics", "threads",
-    "protocols", "reflect", "drop_impl",
+    "protocols", "reflect", "drop_impl", "mapping",
 ];
 
 fn root() -> PathBuf {
@@ -76,6 +76,8 @@ fn programs() -> Vec<PathBuf> {
             }
         }
     }
+    // Cross-module dynamic coercions must preserve the borrowed payload.
+    v.push(root().join("tests/lang/modules/http_response_any_import.sal"));
     v.sort();
     v
 }
@@ -224,4 +226,17 @@ fn sanitizer_catches_deliberate_memory_bugs() {
             "{name}: expected {needle:?} in:\n{stderr}"
         );
     }
+}
+
+
+#[test]
+fn arena_vector_storage_is_released_by_its_allocator() {
+    let work = root().join("target/test-asan");
+    std::fs::create_dir_all(&work).unwrap();
+    if !sanitizer_available(&work) {
+        return;
+    }
+    let (code, stderr) = run_negative("asan_arena_vec_free", &work);
+    assert_eq!(code, Some(0), "arena vector regression: {stderr}");
+    assert!(!report(&stderr), "sanitizer report: {stderr}");
 }

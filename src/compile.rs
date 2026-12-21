@@ -55,6 +55,8 @@ pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArti
     crate::loops::desugar_break(&mut program)?;
     crate::threads::desugar_thread_spawn(&mut program)?;
     crate::protocols::desugar_drop_calls(&mut program);
+    let visible_protocols = crate::infer::type_env_of_program(&program).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(&mut program, &visible_protocols)?;
     crate::methods::prepare_program(&mut program)?;
     compile_program(&program, opts)
 }
@@ -79,7 +81,10 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
 }
 
 pub fn compile_program(program: &Program, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
-    compile_program_at(program, opts, None)
+    let mut lowered = program.clone();
+    let visible_protocols = crate::infer::type_env_of_program(&lowered).protocols;
+    crate::protocols::lower_implicit_protocol_parameters(&mut lowered, &visible_protocols)?;
+    compile_program_at(&lowered, opts, None)
 }
 
 fn compile_program_at(
@@ -187,30 +192,36 @@ fn compile_file_with_imports(
     // External names for the borrow checker, as `check_module_semantics` sets them; the move
     // desugaring reads signatures too.
     crate::borrowck::set_extern_sigs(crate::modules::graph_sigs(&graph));
+    crate::borrowck::set_extern_ref_returns(crate::modules::graph_ref_returns(&graph));
     crate::borrowck::set_extern_enums(crate::modules::graph_enums(&graph));
     crate::borrowck::set_extern_structs(crate::modules::graph_structs(&graph));
     // The types are inferred once, before the move desugaring: the desugared body reuses the
     // spans of the expressions it replaces, and re-inferring it would lose their types.
     let mut infers = Vec::with_capacity(graph.order.len());
     for i in 0..graph.order.len() {
-        let cur = graph.order[i].program.clone();
-        let callees: Vec<FnDef> = graph
+        // Local functions are already in the current program; borrow only the other modules'
+        // definitions instead of cloning every imported FnDef and its AST for each module.
+        let callees: Vec<&FnDef> = graph
             .order
             .iter()
-            .flat_map(|m| m.program.items.iter().filter_map(|it| if let Item::Fn(f) = it { Some(f.clone()) } else { None }))
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, m)| m.program.items.iter().filter_map(|it| if let Item::Fn(f) = it { Some(f) } else { None }))
             .collect();
-        let callee_refs: Vec<&FnDef> = callees.iter().collect();
         let infer_m = infer_module(&graph.order[i], &graph, opts.toolchain.target)?;
         let progs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
         let strings = StringEnv::from_module_graph(&progs).with_infer(&infer_m);
+        drop(progs);
         crate::ir::set_struct_drops(&strings);
         let desugared = crate::drops::desugar_moves(
-            &cur,
+            &graph.order[i].program,
             &strings.types,
             &strings.structs,
             &strings.enums,
-            &callee_refs,
+            &callees,
         );
+        // Release graph borrows before replacing the current module's desugared program.
+        drop(callees);
         graph.order[i].program = desugared;
         infers.push(infer_m);
     }

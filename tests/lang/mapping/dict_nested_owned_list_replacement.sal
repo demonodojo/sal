@@ -1,0 +1,18 @@
+# exit: 42
+fn main() -> Int ! alloc, panic
+    old = List.new[String]()
+    old.push(d"old")
+    inner = Dict.new[Int, List[String]]()
+    inner.put(1, old)
+    d = Dict.new[String, Dict[Int, List[String]]]()
+    d.put("server", inner)
+    replacement = List.new[String]()
+    replacement.push(d"new")
+    replacement.push(d"value")
+    d["server"][1] = replacement
+    values = d["server"][1]
+    n = values.len()
+    if n == 2 && delete d["server"][1] && !(1 in d["server"])
+        42
+    else
+        0

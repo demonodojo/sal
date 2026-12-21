@@ -1,0 +1,11 @@
+# error: E_BORROW
+# A shared root cannot be used for a nested owned mutation.
+fn change(d: &Dict[String, Dict[String, String]]) -> Int ! alloc
+    replacement = d"answer"
+    d.server.name = replacement
+    0
+
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    change(&d)
+    0

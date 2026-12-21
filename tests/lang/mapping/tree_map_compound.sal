@@ -1,0 +1,7 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    let m: TreeMap[Int, Int] = {[1]: 10, [2]: 20}
+    m[2] += 22
+    m[2]

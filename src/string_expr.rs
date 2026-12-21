@@ -24,6 +24,8 @@ pub struct StringEnv {
     /// The subset of `fn_struct_rets` whose declared result is a reference (`-> &P`): the
     /// result borrows from an argument, so the caller's local does not own the struct.
     pub fn_ref_rets: Rc<HashSet<String>>,
+    /// User functions that return a mutable reference forwarded from a container slot.
+    pub fn_cell_rets: Rc<HashSet<String>>,
     /// User functions that return `Tensor[…]` (for IR shape on call results).
     pub fn_tensor_rets: Rc<HashMap<String, Type>>,
     /// Scalarised signature of every function in the graph (see `scalarize`).
@@ -43,6 +45,38 @@ pub struct StringEnv {
     pub returns_param: Rc<HashMap<String, Vec<usize>>>,
     /// Module constants visible while lowering this function, after qualify.
     pub consts: Rc<HashMap<String, crate::consteval::ConstValue>>,
+}
+
+
+/// True only when a function result is structurally forwarded from a mutable container slot.
+/// The call site's inferred result type is checked separately before using the cell ABI.
+fn expr_returns_cell_handle(expr: &Expr, cell_fns: &HashSet<String>) -> bool {
+    fn slot_call(expr: &Expr, cell_fns: &HashSet<String>) -> bool {
+        let Expr::Call { func, args, .. } = expr else { return false };
+        let Expr::Ident { name, .. } = func.as_ref() else { return false };
+        match name.as_str() {
+            "list_get" => matches!(args.first(), Some(Expr::Unary { op: crate::ast::UnOp::RefMut, .. })),
+            "list_option_get_mut" | "dict_at_mut" | "$dict_nested_slot" | "mutex_enter" => true,
+            _ => cell_fns.contains(name),
+        }
+    }
+    match expr {
+        Expr::Call { .. } => slot_call(expr, cell_fns),
+        Expr::Unary { op: crate::ast::UnOp::RefMut, expr: inner, .. } => match inner.as_ref() {
+            Expr::Field { base, .. } => slot_call(base, cell_fns),
+            _ => slot_call(inner, cell_fns),
+        },
+        Expr::Block(block) => block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)),
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            let then_returns = then_block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns));
+            let elsifs_return = elsifs.iter().all(|branch| branch.body.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)));
+            let else_returns = else_block.as_ref().is_some_and(|block| block.tail.as_deref().is_some_and(|tail| expr_returns_cell_handle(tail, cell_fns)));
+            then_returns && elsifs_return && else_returns
+        }
+        Expr::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|arm| expr_returns_cell_handle(&arm.body, cell_fns)),
+        Expr::Try { expr, .. } => expr_returns_cell_handle(expr, cell_fns),
+        _ => false,
+    }
 }
 
 fn peel_ref_type(ty: &Type) -> &Type {
@@ -98,6 +132,46 @@ impl StringEnv {
             }
         }
         let fn_sigs = crate::scalarize::sigs_for_programs(progs, &structs);
+        let mut fn_cell_rets = HashSet::new();
+        // A function that returns a mutable reference to a cell-backed value from a
+        // cell-backed parameter must keep the caller's cell alive across the call.
+        // Looking only at the syntactic tail misses aliases such as:
+        //   slot = &mut self.slot
+        //   &mut slot.value
+        // and explicit return statements. The signature and borrow-source contract
+        // are sufficient to identify this ABI independently of the local alias path.
+        for prog in progs {
+            for item in &prog.items {
+                let Item::Fn(f) = item else { continue };
+                let Some(param) = crate::borrowck::ref_return_param(f) else { continue };
+                let returns_cell = matches!(&f.ret, Type::Ref { mutable: true, inner, .. }
+                    if crate::scalarize::is_cell_type(inner, &structs));
+                let takes_cell = fn_sigs.get(&f.name)
+                    .and_then(|sig| sig.cell.get(param))
+                    .copied()
+                    .unwrap_or(false);
+                if returns_cell && takes_cell {
+                    fn_cell_rets.insert(f.name.clone());
+                }
+            }
+        }
+        loop {
+            let before = fn_cell_rets.len();
+            for prog in progs {
+                for item in &prog.items {
+                    if let Item::Fn(f) = item {
+                        if f.body.tail.as_deref().is_some_and(|tail| {
+                            expr_returns_cell_handle(tail, &fn_cell_rets)
+                        }) {
+                            fn_cell_rets.insert(f.name.clone());
+                        }
+                    }
+                }
+            }
+            if fn_cell_rets.len() == before {
+                break;
+            }
+        }
         let mut returns_param = HashMap::new();
         for prog in progs {
             returns_param.extend(crate::ir::returns_param_map(prog));
@@ -129,6 +203,7 @@ impl StringEnv {
             lambdas: HashMap::new(),
             fn_struct_rets: Rc::new(fn_struct_rets),
             fn_ref_rets: Rc::new(fn_ref_rets),
+            fn_cell_rets: Rc::new(fn_cell_rets),
             fn_tensor_rets: Rc::new(fn_tensor_rets),
             accumulate: None,
             protocol_calls: Rc::new(HashMap::new()),
@@ -193,25 +268,16 @@ impl StringEnv {
             if let Some(sn) = self.struct_types.get(src).cloned() {
                 self.struct_types.insert(name.to_string(), sn);
             }
-        } else if let Some(ty) = self.expr_type(init).map(peel_ref_type).cloned() {
-            // e.g. the result of a generic call instantiated with a struct
-            if let Type::Named { name: sn, args, .. } = ty {
-                if args.is_empty() && self.structs.contains_key(&sn) {
-                    self.struct_types.insert(name.to_string(), sn);
-                }
+        } else if let Some(ty) = self.expr_type(init).cloned() {
+            if let Some(sn) = self.struct_name_for_type(&ty) {
+                self.struct_types.insert(name.to_string(), sn);
             }
         }
     }
 
     pub fn note_struct_binding(&mut self, name: &str, ty: &Type) {
-        let mut ty = ty;
-        while let Type::Ref { inner, .. } = ty {
-            ty = inner;
-        }
-        if let Type::Named { name: sn, args, .. } | Type::Qualified { name: sn, args, .. } = ty {
-            if args.is_empty() && self.structs.contains_key(sn) {
-                self.struct_types.insert(name.to_string(), sn.clone());
-            }
+        if let Some(sn) = self.struct_name_for_type(ty) {
+            self.struct_types.insert(name.to_string(), sn);
         }
     }
 
@@ -219,6 +285,64 @@ impl StringEnv {
         let sp = e.span();
         self.types.get(&(sp.start, sp.end))
     }
+
+    /// Resolve a struct type, including a generic application, to the concrete layout
+    /// emitted by monomorphization. Fall back to the generic definition for field shape only.
+    pub fn struct_name_for_type(&self, ty: &Type) -> Option<String> {
+        let ty = peel_ref_type(ty);
+        let (name, args, qual) = match ty {
+            Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+            Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+            _ => return None,
+        };
+        if !args.is_empty() {
+            let instance = crate::specialize::mangled_name(name, args);
+            if self.structs.contains_key(&instance) {
+                return Some(instance);
+            }
+            if let Some(qual) = qual {
+                let qualified = format!("{qual}_{name}");
+                let instance = crate::specialize::mangled_name(&qualified, args);
+                if self.structs.contains_key(&instance) {
+                    return Some(instance);
+                }
+                if self.structs.contains_key(&qualified) {
+                    return Some(qualified);
+                }
+            }
+        }
+        self.structs.contains_key(name).then(|| name.to_string())
+    }
+
+    /// Resolve an enum type, including a generic application, to its monomorphized variant layout.
+    pub fn enum_name_for_type(&self, ty: &Type) -> Option<String> {
+        let ty = peel_ref_type(ty);
+        let (name, args, qual) = match ty {
+            Type::Named { name, args, .. } => (name.as_str(), args.as_slice(), None),
+            Type::Qualified { qual, name, args, .. } => (name.as_str(), args.as_slice(), Some(qual.as_str())),
+            _ => return None,
+        };
+        if !args.is_empty() {
+            let instance = crate::specialize::mangled_name(name, args);
+            if self.enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
+                return Some(instance);
+            }
+            if let Some(qual) = qual {
+                let qualified = format!("{qual}_{name}");
+                let instance = crate::specialize::mangled_name(&qualified, args);
+                if self.enums.get(&instance).is_some_and(|e| e.type_params.is_empty()) {
+                    return Some(instance);
+                }
+            }
+        }
+        if self.enums.contains_key(name) {
+            return Some(name.to_string());
+        }
+        self.enums.iter()
+            .find(|(candidate, e)| !e.type_params.is_empty() && name.starts_with(&format!("{candidate}__")))
+            .map(|(candidate, _)| candidate.clone())
+    }
+
 
     pub fn expr_is_float(&self, e: &Expr) -> bool {
         matches!(self.expr_type(e), Some(Type::Named { name, args, .. }) if args.is_empty() && name == "Float")
@@ -320,6 +444,11 @@ pub fn accumulates_into(target: &str, value: &Expr, leaf_is_ref: impl Fn(&Expr) 
 }
 
 pub(crate) fn struct_name_from_init(init: &Expr, env: &StringEnv) -> Option<String> {
+    if let Some(ty) = env.expr_type(init) {
+        if let Some(sn) = env.struct_name_for_type(ty) {
+            return Some(sn);
+        }
+    }
     match init {
         Expr::Call { func, args, .. } => {
             if let Expr::Ident { name, .. } = func.as_ref() {
@@ -335,7 +464,6 @@ pub(crate) fn struct_name_from_init(init: &Expr, env: &StringEnv) -> Option<Stri
         _ => None,
     }
 }
-
 /// Leftmost leaf of a `+` chain: `((a + b) + c)` -> `a`.
 pub fn add_chain_leftmost(e: &Expr) -> &Expr {
     match e {
@@ -399,4 +527,23 @@ pub fn is_string_type(t: &Type) -> bool {
         t = inner;
     }
     matches!(t, Type::Named { name, .. } if name == "String")
+}
+
+
+#[cfg(test)]
+mod generic_struct_name_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_generic_applications_to_monomorphized_layouts() {
+        let program = crate::parser::parse(
+            "struct Box[T]\n    value: T\nstruct Box__Int\n    value: Int\nenum Maybe[T]\n    Some(T)\n    None\nenum Maybe__Int\n    Some(Int)\n    None\n",
+        ).unwrap();
+        let env = StringEnv::from_program(&program);
+        let int = Type::Named { name: "Int".into(), args: vec![], span: Span::default() };
+        let boxed = Type::Named { name: "Box".into(), args: vec![int.clone()], span: Span::default() };
+        let maybe = Type::Named { name: "Maybe".into(), args: vec![int], span: Span::default() };
+        assert_eq!(env.struct_name_for_type(&boxed).as_deref(), Some("Box__Int"));
+        assert_eq!(env.enum_name_for_type(&maybe).as_deref(), Some("Maybe__Int"));
+    }
 }

@@ -1,0 +1,2 @@
+protocol Marker[T]
+    method marker(&self) -> T

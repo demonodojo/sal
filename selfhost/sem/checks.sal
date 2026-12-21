@@ -23,7 +23,7 @@ fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String
         err = ce_eval_all(progs, &mut vals)
         if str_len(err) > 0
             _f = list_free(vals)
-            result_err_str(&err)
+            result_err_int(&err)
         elsif tp.impls.len() > 0
             view = check_impl_view(tp, progs)
             check_after_infer(tp, progs, infer_with_vals(&view, vals))
@@ -79,7 +79,7 @@ fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! a
         if result_is_err(&fx) == 1
             fx
         else
-            br = check_borrows(tp)
+            br = check_borrows(tp, progs)
             if result_is_err(&br) == 1
                 br
             else

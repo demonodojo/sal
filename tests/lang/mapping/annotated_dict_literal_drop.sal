@@ -1,0 +1,5 @@
+# exit: 42
+# An annotated Dict literal owns its table even when the value type is Copy.
+fn main() -> Int ! alloc, panic
+    let d: Dict[String, Int] = {answer: 42}
+    d["answer"]

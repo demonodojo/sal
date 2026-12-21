@@ -1,0 +1,9 @@
+# error: E_BORROW
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[Int, Int]()
+    m.put(1, 42)
+    r = m.at(&1)
+    m.clear()
+    *r

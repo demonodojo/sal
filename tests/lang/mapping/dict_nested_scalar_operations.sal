@@ -1,0 +1,18 @@
+# exit: 42
+# Exercise three-level lookup, insertion, replacement, membership and deletion
+# with distinct key types. The parent dictionaries must remain usable.
+fn main() -> Int ! alloc, panic
+    leaf = Dict.new[String, Int]()
+    leaf.put("x", 40)
+    leaf.put("remove", 1)
+    middle = Dict.new[Int, Dict[String, Int]]()
+    middle.put(7, leaf)
+    d = Dict.new[String, Dict[Int, Dict[String, Int]]]()
+    d.put("server", middle)
+    d["server"][7]["x"] = 40
+    d["server"][7]["x"] += 1
+    d["server"][7]["new"] = 1
+    if "remove" in d["server"][7] && delete d["server"][7]["remove"] && !("remove" in d["server"][7]) && !(delete d["server"][7]["remove"])
+        d["server"][7]["x"] + d["server"][7]["new"]
+    else
+        0

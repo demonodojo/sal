@@ -121,10 +121,6 @@ static void *sal_sys_alloc_site(size_t n, const char *site) {
 #endif
 }
 
-static void *sal_sys_alloc(size_t n) {
-    return sal_sys_alloc_site(n, "arena");
-}
-
 static void sal_sys_free(void *p) {
     if (!p) {
         return;
@@ -158,7 +154,7 @@ static SalPage *sal_page_map(size_t cap) {
     pg->map_size = map_size;
     pg->data = raw + hdr;
 #ifdef SAL_INSTRUMENT
-    sal_instrument_alloc(pg->data, (int64_t)cap, 0, "arena");
+    sal_instrument_alloc(pg->data, (int64_t)cap, 0, "arena_page");
 #endif
     return pg;
 }
@@ -239,7 +235,7 @@ static void sal_arena_restore(SalArena *prev) {
 }
 
 void sal_arena_enter(void) {
-    SalArena *a = (SalArena *)sal_sys_alloc(sizeof(SalArena));
+    SalArena *a = (SalArena *)sal_sys_alloc_site(sizeof(SalArena), "arena_frame");
     if (!a) {
         sal_panic("oom");
     }
@@ -263,13 +259,20 @@ void sal_arena_leave(void) {
     sal_sys_free(a);
 }
 
-void *sal_arena_alloc_in(void *owner, int64_t n) {
+/* Distinguish heap-backed container storage from a genuinely unclosed
+ * arena frame/page in the instrumented leak report. Allocation and
+ * release semantics are unchanged. */
+static void *sal_arena_alloc_in_site(void *owner, int64_t n, const char *site) {
     size_t sz = n > 0 ? (size_t)n : 1;
     SalArena *own = owner ? sal_arena_owning(owner) : NULL;
     if (!own) {
-        return sal_sys_alloc(sz);
+        return sal_sys_alloc_site(sz, site);
     }
     return sal_arena_bump(own, sz);
+}
+
+void *sal_arena_alloc_in(void *owner, int64_t n) {
+    return sal_arena_alloc_in_site(owner, n, "owner_heap");
 }
 
 void *sal_arena_realloc(void *old, int64_t old_n, int64_t new_n) {
@@ -1582,8 +1585,7 @@ static size_t sal_map_hash(const char *s) {
 
 static void sal_map_rehash(SalMap *m, size_t nslots) {
     size_t bytes = nslots * sizeof(SalMapSlot);
-    SalMapSlot *ns = (SalMapSlot *)(sal_ptr_in_any(m) ? sal_arena_alloc_in(m, (int64_t)bytes)
-                                                      : sal_xmalloc(bytes, "map"));
+    SalMapSlot *ns = (SalMapSlot *)sal_arena_alloc_in_site(m, (int64_t)bytes, "map_slots");
     if (!ns) {
         return;
     }
@@ -1616,6 +1618,55 @@ void *sal_map_new(void) {
     m->fill = 0;
     sal_map_rehash(m, 16);
     return m;
+}
+
+/* Compiler metadata maps borrow keys and store untyped words. Release only
+ * their own allocation; the callers retain ownership of keys and payloads. */
+void sal_map_free(void *mp) {
+    SalMap *m = (SalMap *)mp;
+    if (!m) {
+        return;
+    }
+    sal_xfree(m->slots);
+    sal_xfree(m);
+}
+
+/* Drop-env maps have explicit payload layouts. mode 0 owns String keys only;
+ * mode 1 owns String keys and Int-vector values; mode 2 owns String keys and
+ * the String-valued variant descriptors identified by their key prefixes. */
+static int sal_map_key_prefix(const char *key, const char *prefix) {
+    return key && strncmp(key, prefix, strlen(prefix)) == 0;
+}
+
+void sal_map_free_owned(void *mp, int64_t mode) {
+    SalMap *m = (SalMap *)mp;
+    if (!m) {
+        return;
+    }
+    for (size_t i = 0; i < m->nslots; i++) {
+        const char *key = m->slots[i].key;
+        if (!key) {
+            continue;
+        }
+        int64_t value = m->slots[i].val;
+        if (mode == 1) {
+            sal_vec_free((void *)(uintptr_t)value);
+        } else if (mode == 2 &&
+            (sal_map_key_prefix(key, "rets:") ||
+             sal_map_key_prefix(key, "rty:") ||
+             sal_map_key_prefix(key, "vfd:") ||
+             sal_map_key_prefix(key, "vst:") ||
+             sal_map_key_prefix(key, "dropkind:") ||
+             sal_map_key_prefix(key, "desc:") ||
+             sal_map_key_prefix(key, "sdesc:") ||
+             sal_map_key_prefix(key, "fst:") ||
+             sal_map_key_prefix(key, "fd:") ||
+             sal_map_key_prefix(key, "fs:"))) {
+            sal_free((void *)(uintptr_t)value);
+        }
+        sal_free((void *)key);
+    }
+    sal_map_free(mp);
 }
 
 int64_t sal_map_get(void *mp, const char *key) {
@@ -2627,7 +2678,11 @@ void sal_vec_free(void *vp) {
     if (!v) {
         return;
     }
-    free(v->data);
+    /* sal_vec_reserve uses raw realloc for heap buffers, but bump
+     * allocation for arena-backed vectors. Only free the former. */
+    if (v->data && !sal_ptr_in_any(v->data)) {
+        free(v->data);
+    }
     sal_xfree(v);
 }
 
@@ -3300,7 +3355,7 @@ void sal_list_free(void *vp) {
         }
     }
     if (l->desc_owned) {
-        free((void *)l->desc);
+        sal_xfree((void *)l->desc);
     }
     /* The buffer comes from realloc, not from the probe table. An interior page
      * pointer must not reach libc free. */
@@ -3317,7 +3372,7 @@ void sal_list_free_shell(void *vp) {
         return;
     }
     if (l->desc_owned) {
-        free((void *)l->desc);
+        sal_xfree((void *)l->desc);
     }
     if (l->vec.data && !sal_ptr_in_any(l->vec.data)) {
         free(l->vec.data);
@@ -3683,6 +3738,46 @@ int64_t sal_list_get_typed(void *vp, int64_t i) {
     return sal_list_word_at(l, (size_t)i);
 }
 
+/* Borrow the payload of a List[Option[T]] slot without copying its enum box. For shared
+ * references, cell-like payloads are already represented by their handle; Copy scalars and
+ * flat Copy structs are represented by the address of their payload slot. */
+static int64_t *sal_list_option_payload(void *vp, int64_t i, const char *operation) {
+    SalList *l = (SalList *)vp;
+    int64_t len = l ? (int64_t)l->count : 0;
+#ifdef SAL_INSTRUMENT
+    sal_instrument_check_index(i, len, operation);
+#endif
+    if (!l || i < 0 || (size_t)i >= (size_t)len || l->flat) {
+        sal_panic(operation);
+    }
+    int64_t option = sal_list_word_at(l, (size_t)i);
+    if (option < 4096) {
+        sal_panic("TreeMap entry not found");
+    }
+    int64_t *box = (int64_t *)(intptr_t)option;
+    if (box[1] < 1) {
+        sal_panic("invalid Option payload");
+    }
+    return box + 2;
+}
+
+int64_t sal_list_option_get_ref(void *vp, int64_t i) {
+    int64_t *payload = sal_list_option_payload(vp, i, "list_option_get_ref: out of bounds");
+    int64_t option = (int64_t)(intptr_t)(payload - 2);
+    int64_t *box = (int64_t *)(intptr_t)option;
+    int64_t kind = (int64_t)(((uint64_t)box[0] >> 8) & 3);
+    int64_t clone_meta = box[2 + 2 * box[1]];
+    if (kind != 0 || clone_meta < 0) {
+        return payload[0];
+    }
+    return (int64_t)(intptr_t)payload;
+}
+
+int64_t sal_list_option_get_mut(void *vp, int64_t i) {
+    int64_t *payload = sal_list_option_payload(vp, i, "list_option_get_mut: out of bounds");
+    return (int64_t)(intptr_t)payload;
+}
+
 /* Dict: open addressing with linear probing. `slots` holds `nslots` (key, val) pairs and
  * right after them one control byte per slot: 0 marks an empty slot, anything else is
  * 0x80 | the top 7 bits of the key's hash, so most mismatches are rejected without
@@ -3700,6 +3795,12 @@ typedef struct {
     uint8_t *ctrl;
     size_t nslots;
     size_t fill;
+    /* Stable insertion order. Store key values rather than slot indices:
+     * resizing and backward-shift deletion may move slots, while owned String
+     * key pointers remain stable until that key is removed. */
+    int64_t *order;
+    size_t order_len;
+    size_t order_cap;
     /* Value glue: set by sal_dict_set_drop for values whose struct has `Drop` or that are
      * containers. A glue returns int64_t, like the element glue of a list. */
     int64_t (*val_drop)(int64_t);
@@ -3794,8 +3895,7 @@ static size_t sal_dict_find(const SalDict *d, int64_t key, uint64_t h, int *foun
 /* Moves every entry into a table of `nslots` (a power of two), in the dict's allocator. */
 static void sal_dict_resize(SalDict *d, size_t nslots) {
     size_t bytes = nslots * (sizeof(SalDictSlot) + 1);
-    SalDictSlot *ns = (SalDictSlot *)(sal_ptr_in_any(d) ? sal_arena_alloc_in(d, (int64_t)bytes)
-                                                        : sal_xmalloc(bytes, "dict"));
+    SalDictSlot *ns = (SalDictSlot *)sal_arena_alloc_in_site(d, (int64_t)bytes, "dict_slots");
     if (!ns) {
         sal_panic("oom");
     }
@@ -3820,6 +3920,44 @@ static void sal_dict_resize(SalDict *d, size_t nslots) {
     d->nslots = nslots;
 }
 
+static void sal_dict_order_reserve(SalDict *d, size_t need) {
+    if (need <= d->order_cap) {
+        return;
+    }
+    size_t cap = d->order_cap ? d->order_cap * 2 : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    size_t bytes = cap * sizeof(int64_t);
+    int64_t *next = (int64_t *)sal_arena_alloc_in_site(d, (int64_t)bytes, "dict_order");
+    if (!next) {
+        sal_panic("oom");
+    }
+    if (d->order_len) {
+        memcpy(next, d->order, d->order_len * sizeof(int64_t));
+    }
+    sal_xfree(d->order);
+    d->order = next;
+    d->order_cap = cap;
+}
+
+static void sal_dict_order_push(SalDict *d, int64_t key) {
+    sal_dict_order_reserve(d, d->order_len + 1);
+    d->order[d->order_len++] = key;
+}
+
+static void sal_dict_order_remove(SalDict *d, int64_t key) {
+    for (size_t i = 0; i < d->order_len; i++) {
+        if (d->order[i] == key) {
+            if (i + 1 < d->order_len) {
+                memmove(&d->order[i], &d->order[i + 1], (d->order_len - i - 1) * sizeof(int64_t));
+            }
+            d->order_len--;
+            return;
+        }
+    }
+}
+
 void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     SalDict *d = (SalDict *)sal_xmalloc(sizeof(SalDict), "dict_new");
     if (!d) {
@@ -3831,6 +3969,9 @@ void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     d->ctrl = NULL;
     d->nslots = 0;
     d->fill = 0;
+    d->order = NULL;
+    d->order_len = 0;
+    d->order_cap = 0;
     d->val_drop = NULL;
     d->val_clone = NULL;
     sal_dict_resize(d, 16);
@@ -3899,6 +4040,7 @@ void sal_dict_clear_entries(void *dp) {
         }
     }
     d->fill = 0;
+    d->order_len = 0;
 }
 
 /* Frees a dict with its String keys (its own copies) and owned values. */
@@ -3909,6 +4051,7 @@ void sal_dict_free(void *dp) {
     }
     sal_dict_clear_entries(d);
     sal_xfree(d->slots);
+    sal_xfree(d->order);
     sal_xfree(d);
 }
 
@@ -3943,6 +4086,7 @@ void *sal_dict_put(void *dp, const char *key, int64_t val) {
     d->slots[i].key = k;
     d->slots[i].val = val;
     d->fill++;
+    sal_dict_order_push(d, k);
     return d;
 }
 
@@ -3964,7 +4108,7 @@ static void *sal_list_clone(void *vp) {
     out->plain = in->plain;
     if (in->desc_owned && in->desc) {
         size_t n = strlen(in->desc) + 1;
-        char *copy = (char *)malloc(n);
+        char *copy = (char *)sal_xmalloc(n, "list_desc");
         if (!copy) {
             sal_panic("oom");
         }
@@ -4101,25 +4245,21 @@ static void *sal_dict_clone(SalDict *in) {
     if (out->nslots != in->nslots) {
         sal_dict_resize(out, in->nslots);
     }
-    /* Same table size and hash: every entry keeps its slot. */
-    int str = sal_dict_str_keys(in);
-    /* The copy owns values like the source: same glue, or the kind's copy for a String,
-     * an enum or a struct. */
+    /* Clone in insertion order. sal_dict_put copies String keys, copies owned
+     * values with the source glue, and builds the destination order vector. */
     out->val_drop = in->val_drop;
     out->val_clone = in->val_clone;
-    for (size_t i = 0; i < in->nslots; i++) {
-        if (!in->ctrl[i]) {
+    for (size_t j = 0; j < in->order_len; j++) {
+        int64_t key = in->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(in, key, sal_dict_hash_key(in, key), &found);
+        if (!found) {
             continue;
         }
-        int64_t k = in->slots[i].key;
-        if (str) {
-            k = (int64_t)(uintptr_t)sal_key_export((const char *)(uintptr_t)k);
-        }
-        out->ctrl[i] = in->ctrl[i];
-        out->slots[i].key = k;
-        out->slots[i].val = dict_val_copy_in(in, in->slots[i].val);
+        const char *arg = (const char *)(intptr_t)in->slots[i].key;
+        int64_t value = dict_val_copy_in(in, in->slots[i].val);
+        sal_dict_put(out, arg, value);
     }
-    out->fill = in->fill;
     return outp;
 }
 
@@ -4139,8 +4279,29 @@ int64_t sal_bytes_clone_val(int64_t v) {
     return (int64_t)(uintptr_t)sal_bytes_clone((void *)(uintptr_t)v);
 }
 
+static int sal_arena_value_outlives_owner(SalArena *owner, SalArena *value) {
+    if (owner == value) {
+        return 1;
+    }
+    if (!value) {
+        return owner == NULL;
+    }
+    /* An arena ancestor outlives a container in any of its descendants. */
+    for (SalArena *a = owner; a; a = a->parent) {
+        if (a == value) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc) {
     if (tag == 0 || !owner) {
+        return raw;
+    }
+    /* Copy only when the source allocation would die before the destination container. */
+    if (sal_arena_value_outlives_owner(sal_arena_owning(owner),
+            sal_arena_owning((void *)(uintptr_t)raw))) {
         return raw;
     }
     SalArena *prev = sal_arena_hold(owner);
@@ -4165,6 +4326,41 @@ int64_t sal_arena_export(void *owner, int64_t raw, int64_t tag, const char *desc
     }
     sal_arena_restore(prev);
     return out;
+}
+
+/* Store an owned nested value in the allocator of the actual leaf Dict. */
+int64_t sal_dict_put_owned_export(void *dp, const char *key, int64_t raw) {
+    SalDict *d = (SalDict *)dp;
+    if (!d) {
+        return 0;
+    }
+    int64_t tag = 0;
+    if (d->val_kind == 3) {
+        tag = 1;
+    } else if (d->val_clone == sal_list_clone_glue) {
+        tag = 2;
+    } else if (d->val_clone == sal_dict_clone_glue) {
+        tag = 3;
+    } else if (d->val_clone == sal_bytes_clone_glue) {
+        tag = 4;
+    } else if (d->val_kind == 5) {
+        tag = 5;
+    } else if ((d->val_kind & 15) == 4) {
+        tag = 6;
+    }
+    if (tag == 0) {
+        sal_panic("nested owned Dict value has no export glue");
+    }
+    int desc_owned = 0;
+    const char *desc = tag == 6 ? desc_from_kind((int64_t)d->val_kind, &desc_owned) : NULL;
+    int64_t exported = sal_arena_export(d, raw, tag, desc);
+    if (desc_owned) {
+        free((void *)desc);
+    }
+    if (exported != raw) {
+        dict_val_release_in(d, raw);
+    }
+    return (int64_t)(uintptr_t)sal_dict_put(d, key, exported);
 }
 
 /* Slot of `key`, or -1 (also for a missing String key). */
@@ -4283,6 +4479,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
         return 0;
     }
     size_t i = (size_t)at;
+    sal_dict_order_remove(d, d->slots[i].key);
     dict_val_release_in(d, d->slots[i].val);
     if (sal_dict_str_keys(d)) {
         sal_free((void *)(uintptr_t)d->slots[i].key);
@@ -4310,8 +4507,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
     return 1;
 }
 
-/* A fresh List of the keys (String keys are copied: the list owns them; Int keys
- * are the integers). The order is unspecified. */
+/* A fresh List of the keys in insertion order (String keys are copied). */
 void *sal_dict_keys(void *dp) {
     SalDict *d = (SalDict *)dp;
     void *out = sal_list_new_typed(d ? d->key_kind : 0);
@@ -4319,19 +4515,23 @@ void *sal_dict_keys(void *dp) {
         return out;
     }
     int str = sal_dict_str_keys(d);
-    for (size_t i = 0; i < d->nslots; i++) {
-        if (d->ctrl[i]) {
-            int64_t raw = d->slots[i].key;
-            if (str) {
-                raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
-            }
-            sal_list_push(out, raw);
+    for (size_t j = 0; j < d->order_len; j++) {
+        int64_t key = d->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+        if (!found) {
+            continue;
         }
+        int64_t raw = d->slots[i].key;
+        if (str) {
+            raw = (int64_t)(uintptr_t)sal_strdup((const char *)(uintptr_t)raw);
+        }
+        sal_list_push(out, raw);
     }
     return out;
 }
 
-/* A fresh List of the values, in the same order as `sal_dict_keys` (String
+/* A fresh List of the values, in the same insertion order as `sal_dict_keys` (String
  * values are copied). */
 void *sal_dict_values(void *dp) {
     SalDict *d = (SalDict *)dp;
@@ -4339,8 +4539,11 @@ void *sal_dict_values(void *dp) {
     if (!d || !out) {
         return out;
     }
-    for (size_t i = 0; i < d->nslots; i++) {
-        if (d->ctrl[i]) {
+    for (size_t j = 0; j < d->order_len; j++) {
+        int64_t key = d->order[j];
+        int found = 0;
+        size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+        if (found) {
             sal_list_push(out, dict_val_copy_in(d, d->slots[i].val));
         }
     }

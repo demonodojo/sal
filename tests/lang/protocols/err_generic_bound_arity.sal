@@ -1,0 +1,9 @@
+# error: E_TYPE
+protocol Getter[T]
+    method get(&self) -> T
+
+fn bad[K: Getter](x: K) -> Int
+    0
+
+fn main() -> Int
+    0

@@ -693,16 +693,49 @@ fn sal_selfhost_builds_stage2() {
     let tmp = isolated_root();
     let project = tmp.path().to_path_buf();
     let stage2 = project.join("stage2-bin");
-    let status = Command::new(sal_bin())
+    let output = Command::new(sal_bin())
         .args([
             "selfhost",
             "--out",
             stage2.to_str().expect("utf8 path"),
         ])
         .current_dir(root())
-        .status()
+        .output()
         .expect("sal selfhost");
-    assert!(status.success(), "sal selfhost failed");
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        eprintln!("{stdout}");
+        eprintln!("{stderr}");
+        if let Some(token) = stderr
+            .lines()
+            .flat_map(str::split_whitespace)
+            .find(|token| token.contains("module.ll:"))
+        {
+            let mut parts = token.trim_end_matches(':').rsplitn(3, ':');
+            let _column = parts.next();
+            let line_no = parts.next().and_then(|n| n.parse::<usize>().ok());
+            let path = parts.next().map(PathBuf::from);
+            if let (Some(line_no), Some(path)) = (line_no, path) {
+                if let Ok(module) = fs::read_to_string(&path) {
+                    let lines: Vec<&str> = module.lines().collect();
+                    let start = line_no.saturating_sub(16);
+                    let end = (line_no + 16).min(lines.len());
+                    let function = lines[..line_no.min(lines.len())]
+                        .iter()
+                        .rposition(|line| line.starts_with("define "));
+                    if let Some(index) = function {
+                        eprintln!("LLVM function containing duplicate block: {}", lines[index]);
+                    }
+                    eprintln!("LLVM IR context ({start}..{end}) from {}:", path.display());
+                    for (index, line) in lines[start..end].iter().enumerate() {
+                        eprintln!("{}: {}", start + index + 1, line);
+                    }
+                }
+            }
+        }
+    }
+    assert!(output.status.success(), "sal selfhost failed");
     assert!(stage2.is_file(), "stage2 binary missing");
     let nm = Command::new("nm").arg(&stage2).output().expect("nm");
     let txt = String::from_utf8_lossy(&nm.stdout);

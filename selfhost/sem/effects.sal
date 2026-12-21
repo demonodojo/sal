@@ -84,11 +84,14 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         fx_mark(used, 1)
     elsif fx_call_is_io(name) == 1
         fx_mark(used, 0)
+    elsif name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") > 0
+        _a = fx_mark(used, 1)
+        fx_mark(used, 2)
     elsif fx_call_is_alloc(name) == 1
         fx_mark(used, 1)
     elsif str_eq(name, "syscall") == 1
         fx_mark(used, 0)
-    elsif str_eq(name, "panic") == 1
+    elsif str_eq(name, "panic") + str_eq(name, "$dict_scalar_index") + str_eq(name, "$dict_scalar_slot") + str_eq(name, "dict_at") + str_eq(name, "dict_at_mut") + str_eq(name, "dict_index") + str_eq(name, "$dict_nested_at") + str_eq(name, "$dict_nested_index") + str_eq(name, "$dict_nested_has") + str_eq(name, "$dict_nested_remove") + str_eq(name, "$dict_nested_slot") > 0
         fx_mark(used, 2)
     else
         0
@@ -377,12 +380,12 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Result[Int, Strin
         fx_first_missing(used, &f.fx, 0)
     stack_bad = fx_used(used, 5)
     if stack_bad == 1
-        result_err_str(&"@stack let cannot hold a heap value")
+        result_err_int(&"@stack let cannot hold a heap value")
     elsif miss < 0
         result_ok(0)
     else
         nm = fx_effect_name(miss)
-        result_err_str(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
+        result_err_int(&("E_EFFECT: function `" + f.name + "` uses effect `" + nm + "` but signature does not declare it\nhint: add `! " + nm + "` to the signature"))
 
 fn check_effects_go(tp: &TProgram, i: Int, n: Int, env: &mut TEnv, used: &mut Fx) -> Result[Int, String] ! alloc
     if i >= n
@@ -430,10 +433,10 @@ fn check_protocol_method_effects(p: &TProtocol, i: Int, env: &mut TEnv, used: &m
             if pm.is_static == 0
                 _s = list_push(&mut params, TParam("self", "any[" + p.name + "]", pm.self_mode))
             _p = provided_params(&pm.params, 0, &mut params)
-            f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), "", 0, "", "", "")
+            f = TFn("__protocol_body", params, tc_block(&pm.body), pm.ret.dup(), 0, 0, pm.fx.clone(), list_new[String](), list_new[TGenericBound](), "", 0, "", "", "")
             r = check_fn_effects(&f, env, used)
             if result_is_err(&r) == 1
-                result_err_str(&("E_EFFECT: " + result_err_text(&r)))
+                result_err_int(&("E_EFFECT: " + result_err_text(&r)))
             else
                 check_protocol_method_effects(p, i + 1, env, used)
         else

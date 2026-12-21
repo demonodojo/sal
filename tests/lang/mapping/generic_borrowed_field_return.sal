@@ -1,0 +1,20 @@
+# exit: 7
+struct ValueSlot[V]
+    value: V
+
+struct Holder[T]
+    slot: ValueSlot[T]
+
+method Holder.get_tail(&mut self) -> &mut T
+    slot = &mut self.slot
+    &mut slot.value
+
+method Holder.get_return(&mut self) -> &mut T
+    slot = &mut self.slot
+    return &mut slot.value
+
+fn main() -> Int
+    holder = Holder(ValueSlot(1))
+    *holder.get_tail() = 3
+    *holder.get_return() = 7
+    *holder.get_tail()

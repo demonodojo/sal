@@ -330,7 +330,7 @@ fn reads_container_arg(name: &str, i: usize) -> bool {
     (i == 0 && matches!(name, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")) || (i == 1 && name == "dict_contains_key") || i == 0
         && matches!(
             name,
-            "list_len" | "list_get" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
+            "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
                 | "bytes_get_i64" | "bytes_to_str" | "bytes_view"
         )
@@ -371,7 +371,7 @@ fn is_lent_place(e: &Expr) -> bool {
 /// A call whose result is a reference: `list_get`/`list_get_mut`, or one typed `&T`.
 fn lends_result(e: &Expr) -> bool {
     let Expr::Call { func, .. } = e else { return false };
-    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut"))
+    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut"))
         || matches!(type_at(e), Some(Type::Ref { .. }))
 }
 
@@ -482,7 +482,7 @@ fn list_elem_structs(f: &FnDef) -> HashMap<String, String> {
 
 /// `list_get(..)` or `list_pop(..)`: a read of an element of a list.
 fn is_elem_read(e: &Expr) -> bool {
-    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_get" || name == "list_pop"))
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_pop")))
 }
 
 /// `dict_get(..)` or `chan_recv(..)`: the runtime hands out a fresh `Option` that owns a copy
@@ -1235,6 +1235,8 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
+            | "list_option_get_ref"
+            | "list_option_get_mut"
             | "list_pop"
             | "list_reverse"
             | "dict_get"
@@ -2399,7 +2401,27 @@ struct Ctx<'a> {
 /// The struct values `f` owns whose fields can be moved out (`Ctx::owned_structs`).
 fn owned_struct_locals(f: &FnDef) -> HashSet<String> {
     let is_struct = |t: &Type| {
-        matches!(t, Type::Named { name, args, .. } if args.is_empty() && STRUCT_NAMES.with(|s| s.borrow().contains(name)))
+        STRUCT_NAMES.with(|s| {
+            let names = s.borrow();
+            match t {
+                Type::Named { name, args, .. } => {
+                    if args.is_empty() {
+                        names.contains(name)
+                    } else {
+                        names.contains(&crate::specialize::mangled_name(name, args))
+                    }
+                }
+                Type::Qualified { qual, name, args, .. } => {
+                    let base = format!("{qual}_{name}");
+                    if args.is_empty() {
+                        names.contains(&base)
+                    } else {
+                        names.contains(&crate::specialize::mangled_name(&base, args))
+                    }
+                }
+                _ => false,
+            }
+        })
     };
     let mut out: HashSet<String> = f.params.iter().filter(|p| is_struct(&p.ty)).map(|p| p.name.clone()).collect();
     let mut inits = HashMap::new();
@@ -2957,18 +2979,17 @@ impl Ctx<'_> {
     }
 }
 
-/// Whether a `let` annotated `t` holds the kind of value `kind` releases. Besides a `String`,
-/// only a type that holds a `Drop` (subplan 20) for now: the selfhost keeps the others out.
+/// Whether a `let` annotation agrees with the owned value's release operation.
+/// Built-in containers and enum boxes own their allocation even when their payloads do not
+/// themselves contain a user `Drop`; custom struct glue is classified separately.
 fn annotation_matches_release(t: &Type, kind: &str) -> bool {
-    if kind != "free" && !type_holds_drop(t) {
-        return false;
-    }
     match (t, kind) {
         (_, "free") => crate::string_expr::is_string_type(t),
-        (Type::Named { name, .. }, "list_free") => name == "List",
-        (Type::Named { name, .. }, "dict_free") => name == "Dict",
+        (Type::Named { name, args, .. }, "list_free") => name == "List" && args.len() == 1,
+        (Type::Named { name, args, .. }, "dict_free") => name == "Dict" && args.len() == 2,
         (Type::Named { name, args, .. }, "bytes_free") => name == "Bytes" && args.is_empty(),
         (Type::Named { name, .. }, "enum_free") => is_ownable_enum(name),
+        (Type::Tensor { .. }, "tensor_free") => true,
         _ => false,
     }
 }
@@ -3187,7 +3208,7 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
             let Expr::Ident { name, .. } = func.as_ref() else {
                 return None;
             };
-            if name == "list_get" {
+            if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") {
                 if let Some(Expr::Ident { name: xs, .. }) = args.first() {
                     if SHARED_LISTS.with(|s| s.borrow().contains(xs)) {
                         return None;
@@ -3701,16 +3722,6 @@ pub fn set_glue_structs(names: HashSet<String>) {
 pub fn set_drop_structs(names: HashSet<String>, holders: HashSet<String>) {
     DROP_STRUCTS.with(|g| *g.borrow_mut() = names);
     DROP_HOLDERS.with(|g| *g.borrow_mut() = holders);
-}
-
-/// Whether `ty` holds a struct with `Drop`: itself, or as a type argument (`Option[F]`).
-fn type_holds_drop(ty: &Type) -> bool {
-    match ty {
-        Type::Named { name, args, .. } => {
-            DROP_HOLDERS.with(|g| g.borrow().contains(name)) || args.iter().any(type_holds_drop)
-        }
-        _ => false,
-    }
 }
 
 /// Whether `ty` is a struct with `Drop` (subplan 20).
@@ -4836,5 +4847,17 @@ mod nested_owned_drop_classification_tests {
             assert!(!reads_key_arg("$dict_nested_put_owned", nargs - 1, nargs));
             assert!(!reads_container_arg("$dict_nested_put_owned", nargs - 1));
         }
+    }
+
+    #[test]
+    fn annotated_builtin_containers_keep_their_release() {
+        let int = Type::Named { name: "Int".into(), args: vec![], span: Default::default() };
+        let list = Type::Named { name: "List".into(), args: vec![int.clone()], span: Default::default() };
+        let dict = Type::Named { name: "Dict".into(), args: vec![int.clone(), int.clone()], span: Default::default() };
+        let bytes = Type::Named { name: "Bytes".into(), args: vec![], span: Default::default() };
+        assert!(annotation_matches_release(&list, "list_free"));
+        assert!(annotation_matches_release(&dict, "dict_free"));
+        assert!(annotation_matches_release(&bytes, "bytes_free"));
+        assert!(!annotation_matches_release(&int, "dict_free"));
     }
 }
