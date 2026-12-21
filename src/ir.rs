@@ -6687,7 +6687,7 @@ fn lower_borrowed_field_assign(
 fn lends_struct_block(e: &Expr, strings: &StringEnv) -> bool {
     let Expr::Call { func, .. } = e else { return false };
     let Expr::Ident { name, .. } = func.as_ref() else { return false };
-    matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
+    matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut") || strings.fn_ref_rets.contains(name)
 }
 
 /// The root local and the steps of a field chain `root.f1.….fk` whose every level is a known
@@ -6914,7 +6914,7 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
             Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
             // `list_get(xs, i).f`: the element type of `xs`. (A field shares its base's span,
             // so the call's own recorded type is shadowed by the field's.)
-            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
+            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
                 match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
                     Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
                         targs.first().and_then(|ty| strings.struct_name_for_type(ty))
