@@ -1,0 +1,31 @@
+# exit: 42
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    m = TreeMap.build_empty[String, String]()
+    i = 0
+    while i < 64
+        key = int_to_str(i)
+        value = int_to_str(i + 100)
+        m.put(key, value)
+        i = i + 1
+    i = 0
+    while i < 64
+        key = int_to_str(i)
+        if !m.has(&key) || m.at(&key).len() == 0
+            return 0
+        i = i + 1
+    i = 0
+    while i < 64
+        key = int_to_str(i)
+        if !m.remove(&key)
+            return 0
+        i = i + 1
+    if m.len() != 0
+        return 0
+    final_key = d"final"
+    m.put(final_key.dup(), d"42")
+    if m.len() == 1 && m.at(&final_key).len() == 2
+        42
+    else
+        0

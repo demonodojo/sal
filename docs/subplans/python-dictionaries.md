@@ -1403,3 +1403,8 @@ glue for `Option[TreeKey[String]]` and equivalent generic wrappers.
 Added a Rust IR regression that checks the concrete generic enum descriptor (`+E`), Dict enum
 kind, enum payload free, and nested String drop glue for a transparent generic wrapper. This
 pins the generic container ownership path independently of the TreeMap stress test.
+
+
+Added `tree_map_string_stress.sal`: a 64-entry insert/lookup/remove cycle using owned String
+keys and values. It exercises generic `Option[TreeKey[String]]` / `Option[TreeValue[String]]`
+payload cleanup in the arena, in addition to the existing integer TreeMap stress case.
