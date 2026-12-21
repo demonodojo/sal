@@ -824,3 +824,23 @@ The final source pass also rewrites methods of nested concrete struct instances 
 
 
 CI #356 exposed one selfhost bootstrap integration error before the semantic tests could run: the mutable mapping-lowering buffer used method syntax for `len/get/set`, which was resolved as a module export. The helper now uses the same `list_len/list_get/list_set` primitives as the rest of selfhost. The failure was in the orchestration helper, not a reason to alter mapping semantics or relax tests.
+
+
+## CI #357 corrective pass (2026-12-20)
+
+Baseline: CI #357 ran on `1f14ef1a63cf0b494db2ad2894f8d4106725fbf1`. Frontend, LLVM and IR passed; toolchain, selfhost, parity, language and memory failed. The first common selfhost diagnostic was `E_TYPE: len is not exported from that module` in the mapping-preparation path. The four instrumented selfhost jobs, stage-2 toolchain selfhost, and parity shared this compile failure; the later poisoned-lock report was secondary. The memory job's failure was likewise before the memory assertions could exercise the affected build.
+
+Corrections committed incrementally on the existing PR branch, all with `[skip ci]`:
+
+- `fc34ac13d5c7f549fcad573b24da1ed7d2a93fa5`: `mapping_prepare_graph` now accesses the mutable `order.progs` list through `list_len`, `list_get`, and `list_set`, matching the explicit list-primitive correction already made for `mapping_prepare_fns`.
+- `38d13dd926e483616b4da986f137937bb207f3d8`: updated the two Rust test-only `Instancer` initializers to include the fields added by receiver-method specialization. CI #357's toolchain failure was a Rust test compile error, not a production compiler diagnostic.
+- `538d8e17cffc24a0040bba8e7ead676dad0d6d70`: forwarded explicit `[K, V]` type arguments at 72 TreeMap arena-helper call sites. CI #357 showed that helpers whose only generic evidence came from `TreeArena[K, V]` were left unspecialized after struct monomorphization rewrote the arena to its concrete nominal instance. This is a targeted specialization/dispatch correction; it remains unverified until the next test run.
+
+Outstanding from CI #357, not yet declared fixed:
+
+- `generic_static_builder.sal` reached the backend with unresolved `sal_Store`; investigate the struct-constructor/second struct-monomorphization path for concrete generic static-factory copies.
+- TreeMap's concrete `build_insert` receiver copy returned a type error for `TreeMap[Int, String]` and `TreeMap[Int, Payload]`; confirm whether receiver-method specialization rewrites the by-value `self` parameter and return type consistently.
+- Re-run the expected-`E_BORROW` tests after the TreeMap helper specialization fix; CI #357 instead saw earlier type errors. Recheck `tree_map_stress`'s line-31 type error as well.
+- The two generic TreeMap reference-returning helpers and the full generic-helper dispatch chain must be verified in both Rust and selfhost, including string and nominal struct values.
+
+No test has yet been run on the corrective commits above. Do not loosen diagnostics, borrow tests, memory limits, or parity assertions. At stabilization, run the complete required matrix for both compilers on one exact HEAD and record that SHA and every job result. Do not merge this PR.
