@@ -225,3 +225,16 @@ fn sanitizer_catches_deliberate_memory_bugs() {
         );
     }
 }
+
+
+#[test]
+fn arena_vector_storage_is_released_by_its_allocator() {
+    let work = root().join("target/test-asan");
+    std::fs::create_dir_all(&work).unwrap();
+    if !sanitizer_available(&work) {
+        return;
+    }
+    let (code, stderr) = run_negative("asan_arena_vec_free", &work);
+    assert_eq!(code, Some(0), "arena vector regression: {stderr}");
+    assert!(!report(&stderr), "sanitizer report: {stderr}");
+}
