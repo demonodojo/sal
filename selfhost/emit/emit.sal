@@ -1803,7 +1803,7 @@ fn emit_c_stmts(sts: &List[TStmt], i: Int, n: Int, user: &List[String], stmts: &
             cell_target = emit_c_cell_deref_target(&st.target, user, stmts, tc)
             if cell_target.len() > 0
                 val3 = emit_c_expr(&st.expr, user, stmts, tc)
-                line = "  sal_cell_set(" + cell_target + ", " + val3 + ");\\n"
+                line = "  sal_cell_set(" + cell_target + ", " + val3 + ");\n"
                 _p = stmts.push(line)
             else
                 _cp = emit_c_field_copy(&st.target, user, stmts, tc)
