@@ -433,4 +433,4 @@ method TreeMap.build_insert(self, key: K, value: V) -> TreeMap[K, V] ! alloc
     else
         built.root = tree_insert[K, V](&mut built.arena, built.root, key, value)
         built.size = built.size + 1
-    TreeMap(built.arena, built.root, built.size)
+    built
