@@ -462,7 +462,11 @@ fn mapping_lower_put(args: &List[Expr], value: &Expr, fname: &String, xp: Int, r
             return XNone
         actual.push(tc_expr(&args.get(1)))
         actual.push(tc_expr(value))
-        return XCall("$dict_nested_put", actual, "", mapping_fresh_offset(counter))
+        callee = if records.get(&mapping_record_key(fname, xp, 2)).eq("owned") == 1
+            "$dict_nested_put_owned"
+        else
+            "$dict_nested_put"
+        return XCall(callee, actual, "", mapping_fresh_offset(counter))
     receiver = tc_expr(&args.get(0))
     if tg_is_ref(&receiver_ty) == 1
         if ty_is_mut_ref(&receiver_ty) == 0
