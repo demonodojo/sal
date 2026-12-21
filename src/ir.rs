@@ -4139,7 +4139,6 @@ fn enum_layout_name_in_map(
     if enums.contains_key(name) {
         return Some(name.to_string());
     }
-    let prefix = format!("{name}__");
     enums.iter()
         .find(|(candidate, e)| !e.type_params.is_empty() && name.starts_with(&format!("{candidate}__")))
         .map(|(candidate, _)| candidate.clone())
@@ -4478,8 +4477,6 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "list_len"
             | "list_box_id"
             | "list_get"
-            | "list_option_get_ref"
-            | "list_option_get_mut"
             | "dict_new"
             | "dict_put"
             | "dict_get"
