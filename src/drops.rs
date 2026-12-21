@@ -2959,18 +2959,17 @@ impl Ctx<'_> {
     }
 }
 
-/// Whether a `let` annotated `t` holds the kind of value `kind` releases. Besides a `String`,
-/// only a type that holds a `Drop` (subplan 20) for now: the selfhost keeps the others out.
+/// Whether a `let` annotation agrees with the owned value's release operation.
+/// Built-in containers and enum boxes own their allocation even when their payloads do not
+/// themselves contain a user `Drop`; custom struct glue is classified separately.
 fn annotation_matches_release(t: &Type, kind: &str) -> bool {
-    if kind != "free" && !type_holds_drop(t) {
-        return false;
-    }
     match (t, kind) {
         (_, "free") => crate::string_expr::is_string_type(t),
-        (Type::Named { name, .. }, "list_free") => name == "List",
-        (Type::Named { name, .. }, "dict_free") => name == "Dict",
+        (Type::Named { name, args, .. }, "list_free") => name == "List" && args.len() == 1,
+        (Type::Named { name, args, .. }, "dict_free") => name == "Dict" && args.len() == 2,
         (Type::Named { name, args, .. }, "bytes_free") => name == "Bytes" && args.is_empty(),
         (Type::Named { name, .. }, "enum_free") => is_ownable_enum(name),
+        (Type::Tensor { .. }, "tensor_free") => true,
         _ => false,
     }
 }
@@ -4838,5 +4837,17 @@ mod nested_owned_drop_classification_tests {
             assert!(!reads_key_arg("$dict_nested_put_owned", nargs - 1, nargs));
             assert!(!reads_container_arg("$dict_nested_put_owned", nargs - 1));
         }
+    }
+
+    #[test]
+    fn annotated_builtin_containers_keep_their_release() {
+        let int = Type::Named { name: "Int".into(), args: vec![], span: Default::default() };
+        let list = Type::Named { name: "List".into(), args: vec![int.clone()], span: Default::default() };
+        let dict = Type::Named { name: "Dict".into(), args: vec![int.clone(), int.clone()], span: Default::default() };
+        let bytes = Type::Named { name: "Bytes".into(), args: vec![], span: Default::default() };
+        assert!(annotation_matches_release(&list, "list_free"));
+        assert!(annotation_matches_release(&dict, "dict_free"));
+        assert!(annotation_matches_release(&bytes, "bytes_free"));
+        assert!(!annotation_matches_release(&int, "dict_free"));
     }
 }

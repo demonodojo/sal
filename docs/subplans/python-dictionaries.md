@@ -1285,3 +1285,14 @@ Cross-arena nested owned-store support and its String/List/Bytes regressions are
 Completed the per-map payload audit in `drop_env_free`: the variant map owns its String keys plus descriptor/type strings selected by explicit key prefixes; modes, read-only and took maps own String keys plus Int-vector payloads; frame-summary owns String keys and scalar Int values. These maps now use `map_free_owned` with the corresponding layout mode. The BK publication map remains shell-freed followed by `bk_publish_free`, because its companion owners vector already tracks duplicate keys and move-vector payloads. The cleanup does not infer ownership for arbitrary user maps and leaves generic `map_free` non-owning.
 
 Duplicate-key audit: the drop-env builders use their `seen` maps or unique function-name keys before insertion; no duplicate owned key allocations are intentionally retained by these five tables. Revalidate under instrumented selfhost CI.
+
+## Annotated built-in container ownership (21 Dec)
+
+The sanitizer failures on mapping literals exposed an ownership-classification bug: an explicit
+`Dict[K, V]` annotation was rejected by the drop pass unless its payload type itself contained a
+user `Drop`. The table allocation is owned independently of its payload, so annotated Dict,
+List and Bytes locals must still receive their container release. The Rust and selfhost classifiers
+now agree on that rule (and on enum-box/tensor release kinds). Added
+`tests/lang/mapping/annotated_dict_literal_drop.sal` as a focused ASan/LSan regression. This is
+a source-level correction, not yet a claim that the full sanitizer sweep or TreeMap ownership
+passes; validate it on the next exact HEAD.

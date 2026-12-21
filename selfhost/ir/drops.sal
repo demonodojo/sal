@@ -3401,14 +3401,13 @@ fn dr_if_branches_hand(c: &DC, then_b: &TBlock, else_b: &TBlock, has_else: Int, 
             i = i + 1
         ok
 
-# Whether a `let` annotated `ty` holds the kind of value `kind` releases: a `String`, or, for now,
-# a type that holds a `Drop` (`annotation_matches_release` in src/drops.rs).
+# Whether a `let` annotation agrees with the owned value's release operation.
+# Built-in containers and enum boxes own their allocation even when their payloads do not
+# themselves contain a user `Drop` (`annotation_matches_release` in src/drops.rs).
 fn dr_ann_matches(c: &DC, ty: &String, kind: Int) -> Int ! alloc
     base = ty_base(&trim_spaces(ty.dup()))
     if kind == 1
         ty_is_string(ty)
-    elsif dr_ty_holds_drop(c, ty, 0) == 0
-        0
     elsif kind == 2 || kind == 6
         base.eq("List")
     elsif kind == 4 || kind == 7
@@ -3416,7 +3415,9 @@ fn dr_ann_matches(c: &DC, ty: &String, kind: Int) -> Int ! alloc
     elsif kind == 3
         base.eq("Bytes")
     elsif kind == 5
-        1
+        map_get_str(c.variants, &("enum:" + base))
+    elsif kind == 10
+        base.eq("Tensor")
     else
         0
 
