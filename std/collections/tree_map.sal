@@ -9,8 +9,8 @@ struct TreeNode
     height: Int
     next: Int
 
-# Entry indices address parallel Option slots. This keeps key/value ownership paired while
-# avoiding generic entry-wrapper constructors in abstract helper bodies.
+# Entry indices address parallel Option slots. One-field wrappers keep ownership paired
+# while exposing stable borrowed key/value fields from occupied slots.
 struct TreeKey[K]
     key: K
 
@@ -274,14 +274,6 @@ fn tree_predecessor[K: Ord, V](arena: &TreeArena[K, V], root: Int, key: &K) -> I
                     left = arena.nodes.get(root).left
                     tree_predecessor[K, V](arena, left, key)
             None => -1
-
-fn tree_key_at[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
-    if index < 0
-        None
-    else
-        entry = arena.nodes.get(index).entry
-        slot = list_option_get_ref(&arena.keys, entry)
-        Some(&slot.key)
 
 fn tree_remove_min[K, V](arena: &mut TreeArena[K, V], root: Int) -> Int
     left = arena.nodes.get(root).left
