@@ -651,7 +651,11 @@ fn qx_call(e: &Expr, nm: &String, args: &mut List[Expr], targs: &String, xp: Int
     _a = qx_args(args, 0, list_len(args), ctx, links)
     neu = qx_call_name(nm, ctx, links)
     if neu.eq(nm) == 0
-        built = XCall(neu, qx_share_list(args), qx_share_str(targs), pos)
+        # The parser's @id suffix is a method-resolution stamp, never an
+        # explicit type argument. Once an alias call is qualified to a direct
+        # function name, discard the stamp while preserving any real [T, ...].
+        clean_targs = qx_call_targs(targs)
+        built = XCall(neu, qx_share_list(args), qx_share_str(&clean_targs), pos)
         built
     elsif pos != xp
         _p = enum_set(e, 3, pos)
@@ -659,6 +663,14 @@ fn qx_call(e: &Expr, nm: &String, args: &mut List[Expr], targs: &String, xp: Int
     else
         qx_same(e)
 
+# Remove the parser's dotted-call identity suffix after a module alias is rewritten.
+fn qx_call_targs(targs: &String) -> String ! alloc
+    i = 0
+    while i < targs.len()
+        if targs.char(i) == 64
+            return targs.slice(0, i)
+        i = i + 1
+    targs.dup()
 # A call through a module qualifier is placed at its qualifier (the start of `alias.f`), as the
 # bootstrap reports it; the position of any other call is kept.
 fn qx_call_pos(nm: &String, xp: Int, ctx: &QualCtx) -> Int ! alloc

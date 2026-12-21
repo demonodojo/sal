@@ -1206,3 +1206,10 @@ CI #376 reported `generic_static_requires_types.sal` being accepted by selfhost 
 Correction candidate: the no-protocol parser branch now binds struct parameters to static and instance methods before method resolution. The existing negative `generic_static_requires_types.sal` fixture covers the missing-argument diagnostic; the positive generic static builder fixture covers explicit arguments.
 
 No test or CI result is claimed for this candidate. Keep exact diagnostics and generic arity enforcement unchanged.
+## Module-qualified generic function call stamps (21 Dec)
+
+CI #376 reported `qualified_type_param.sal` failing in selfhost with `function mk1 expects 0 explicit type argument(s), found 1`. The parser attaches an `@id` method-resolution stamp to every dotted call; after `alias.f()` is rewritten to a direct module function name, that stamp must not survive as type-argument text.
+
+Correction candidate: `qx_call` now removes only the `@id` suffix when it rewrites an imported module-alias call, preserving any explicit `[T, ...]` arguments before the stamp. The ordinary method resolver still owns stamps on calls that remain dotted. The existing `qualified_type_param.sal` fixture covers the no-explicit-type-arguments case.
+
+No test or CI result is claimed for this candidate.
