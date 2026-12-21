@@ -212,7 +212,7 @@ fn tbinary_ir_op(env: &TEnv, op: &String, left: &Expr, right: &Expr) -> Int ! al
 
 fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
     if op.eq("refmut") == 1
-        cell = local_cell_operand(cx, operand)
+        cell = lower_cell_reborrow(cx, operand)
         if cell != 0
             return cell
     if str_eq(op, "ref") + str_eq(op, "refmut") > 0
@@ -3440,9 +3440,54 @@ fn local_cell(cx: &Cx, name: &String) -> Int ! alloc
         i = i + 1
     0
 
-fn local_cell_operand(cx: &Cx, e: &Expr) -> Int ! alloc
+# A transparent field has the same storage word as the wrapper.
+fn transparent_cell_base(cx: &Cx, base: &Expr) -> Int ! alloc
+    ty = ty_base(&ty_deref(&texpr_type(&cx.env, base)))
+    i = tt_struct_find(&cx.env.structs, &ty)
+    if i < 0
+        0
+    elsif cx.env.structs.get(i).fields.len() == 1
+        1
+    else
+        0
+
+fn cell_reborrow_place(cx: &Cx, e: &Expr) -> Int ! alloc
     match e
-        XIdent(name) => local_cell(cx, &name)
+        XIdent(name) =>
+            if local_cell(cx, &name) != 0 || cx_is_cell(cx, &name) == 1 || is_cell_ref_name(cx, &name) == 1
+                1
+            else
+                0
+        XField(base, field) =>
+            if transparent_cell_base(cx, &base) == 1
+                cell_reborrow_place(cx, &base)
+            else
+                0
+        XCall(name, args, targs, xp) => is_cell_handle(cx, e)
+        _ => 0
+
+fn lower_cell_reborrow(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) =>
+            cell = local_cell(cx, &name)
+            if cell != 0
+                cell
+            elsif cx_is_cell(cx, &name) == 1
+                str_own(&name)
+            elsif is_cell_ref_name(cx, &name) == 1
+                cx_find(cx, str_own(&name))
+            else
+                0
+        XField(base, field) =>
+            if transparent_cell_base(cx, &base) == 1
+                lower_cell_reborrow(cx, &base)
+            else
+                0
+        XCall(name, args, targs, xp) =>
+            if is_cell_handle(cx, e) == 1
+                lower_expr(cx, e)
+            else
+                0
         _ => 0
 
 # `list_get(&mut xs, i)` (`xs.get_mut(i)`) of a `T` without a block of its own: the `&mut T` is
@@ -3532,26 +3577,30 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
         XIdent(name) => is_cell_ref_name(cx, &name)
         XField(base, field) => tt_is_cell_param(&cx.env.structs, &texpr_type(&cx.env, expr))
         XUnary(op, inner) =>
-            if op.eq("refmut") == 1 && local_cell_operand(cx, &inner) != 0
-                1
+            if op.eq("refmut") == 1
+                cell_reborrow_place(cx, &inner)
             else
                 0
         XCall(name, args, targs, xp) =>
             if mutex_enter_cell(cx, &name, &args) + list_slot_call(cx, &name, &args) > 0
                 1
-            elsif name.eq("dict_at_mut") + name.eq("$dict_nested_slot") == 0
-                0
             else
                 ty = texpr_type(&cx.env, expr)
                 if ty_is_mut_ref(&ty) == 0
                     0
-                else
+                elsif name.eq("dict_at_mut") + name.eq("$dict_nested_slot") > 0
                     value_ty = ty_deref(&ty)
                     base = ty_base(&value_ty)
                     if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
                         1
                     else
                         0
+                else
+                    fi = cx_fn_index(cx, &name)
+                    if fi < 0
+                        0
+                    else
+                        tt_is_cell_param(&cx.env.structs, &cx.fns.get(fi).ret)
         _ => 0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
@@ -3644,7 +3693,10 @@ fn cell_args_new(cx: &mut Cx, fname: &String, args: &List[Expr], arg_names: Int)
     while i < args.len() && i < flags.len()
         if flags.char(i) == 49
             x = cell_arg_name(&args.get(i))
-            if x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0 && local_cell(cx, &x) == 0
+            kept = local_cell(cx, &x)
+            if kept != 0
+                vec_set(arg_names, i, kept)
+            elsif x.len() > 0 && cx_find(cx, str_own(&x)) != 0 && is_cell_ref_name(cx, &x) == 0
                 c = fresh(cx)
                 argv = vec_new()
                 vec_push(argv, vec_get(arg_names, i))
