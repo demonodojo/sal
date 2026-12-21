@@ -1264,7 +1264,11 @@ fn monomorphize_structs_inner(
     if generics.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(env) = make_env(prog) else { return Ok(Vec::new()) };
+    let Some(mut env) = make_env(prog) else { return Ok(Vec::new()) };
+    // This is a preparatory pass over generic templates as well as concrete
+    // copies. Match the function-specialization pass: only an erased generic
+    // Dict key may be deferred here; concrete copies are still checked.
+    env.defer_generic_dict_keys = true;
     env.generic_ctors.borrow_mut().clear();
     if infer_program_with_env(prog, &env).is_err() {
         return Ok(Vec::new());
