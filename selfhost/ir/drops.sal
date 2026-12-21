@@ -5959,7 +5959,10 @@ fn dr_field_owned_t(fty: &String) -> Int ! alloc
 # own copy (mirror of `reads_key_arg` in src/drops.rs).
 fn dr_reads_key_arg(name: &String, i: Int, n: Int) -> Int ! alloc
     if name.eq("$dict_nested_put_owned") == 1
-        i > 0 && i + 1 < n
+        if i > 0 && i + 1 < n
+            1
+        else
+            0
     elsif i > 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
     elsif i != 1
