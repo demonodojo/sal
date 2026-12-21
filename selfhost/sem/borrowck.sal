@@ -91,6 +91,12 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.rf_name.push("$dict_scalar_slot")
     c.rf_arg.push(0)
     c.rf_mut.push(1)
+    c.rf_name.push("dict_at")
+    c.rf_arg.push(0)
+    c.rf_mut.push(0)
+    c.rf_name.push("dict_at_mut")
+    c.rf_arg.push(0)
+    c.rf_mut.push(1)
     i = 0
     while i < fns.len()
         f = fns.get(i)
