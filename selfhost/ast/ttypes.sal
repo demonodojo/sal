@@ -567,13 +567,19 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
         "Bool"
     elsif name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") > 0
         "Unit"
-    elsif name.eq("$dict_scalar_slot") == 1 && args.len() == 2
+    elsif name.eq("$dict_scalar_slot") + name.eq("dict_at_mut") + name.eq("dict_at") + name.eq("dict_index") + name.eq("$dict_scalar_index") > 0 && args.len() == 2
         d = ty_deref(&texpr_type(env, &args.get(0)))
         val = tt_arg(&d, 1)
-        if val.len() > 0
-            "&mut " + val
-        else
+        if val.len() == 0
             ""
+        elsif name.eq("$dict_scalar_slot") + name.eq("dict_at_mut") > 0
+            "&mut " + val
+        elsif name.eq("dict_at") == 1
+            "&" + val
+        else
+            val
+    elsif name.eq("$dict_membership") + name.eq("dict_contains_key") + name.eq("dict_remove") > 0
+        "Bool"
     elsif tt_call_returns_string(name) == 1
         "String"
     elsif name.eq("enum_take") == 1 && targs.eq("1") == 1
