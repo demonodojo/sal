@@ -1264,3 +1264,8 @@ The first owned nested-store implementation deliberately rejected `@arena` funct
 The Rust borrow checker and mapping lowering now permit a named exclusive `&mut Dict` root while continuing to reject shared roots and by-value borrowed parameters. The selfhost C emitter and LLVM emitter use the same export helper. List clone descriptors now use the arena-aware allocator/free pair, avoiding a metadata leak when cloning nested Lists into an arena.
 
 Regression fixtures: `nested_owned_borrowed_root_rejected.sal` now exercises an `@arena` String replacement and deletion through `&mut`; new `nested_owned_arena_list_export.sal` and `nested_owned_arena_bytes_export.sal` exercise container clone glue and metadata. No test result is claimed until the full matrix runs on the resulting HEAD.
+## Reference binding reassignments outside loops (21 Dec)
+
+The mapping compound-slot regressions also exercise sequential assignments outside loops. A lowering temporary may be rebound to a new `dict_at_mut` slot, but the previous loan was still considered live because later uses were attributed to the same binding. The borrow checker now records the binding identity at each move/write and ends a keyed loan when that exact binding is unconditionally rebound before its next use. Conditional and nested-loop writes remain conservative; a write to a shadowed local cannot kill the original binding's loan.
+
+This extends the loop-backedge fix to ordinary sequential statements without weakening genuine alias conflicts. The existing scalar-slot runtime and borrow-conflict fixtures remain required. Validation is pending.

@@ -58,6 +58,8 @@ struct BK
     # the innermost statement or block tail it is in (`cells[2]`, `tree_ids.sal`).
     m_kind: List[Int]
     m_id: List[Int]
+    # The binding identity targeted by each move/write, or -1 when there is no local binding.
+    m_key: List[Int]
     # The places that may be moved along the check walk (E_MOVED).
     fl: MoveFlow
 
@@ -563,6 +565,7 @@ fn bk_move_kind(c: &mut BK, place: &String, at: Int, kind: Int) -> Int ! alloc
         c.m_at.push(at)
         c.m_kind.push(kind)
         c.m_id.push(c.cells.get(2))
+        c.m_key.push(bk_at(c, place))
         0
 
 # Runs `bk_stmt` / `bk_tail` under the id of their statement or block (`cells[2]`).
@@ -1731,8 +1734,8 @@ fn bk_pair_live(c: &BK, i: Int, j: Int) -> Int ! alloc
     else
         bk_live_after(c, j, c.l_start.get(i))
 
-# A keyed loan is live after `at` when a use of its local after `at` is reachable from there;
-# a use inside a loop that began after the loan counts again at the loop's end.
+# A keyed loan is live after `at` when a use of its binding after `at` is reachable and
+# no intervening rebind has replaced that reference.
 fn bk_live_after(c: &BK, k: Int, at: Int) -> Int ! alloc
     key = c.l_key.get(k)
     if key < 0
@@ -1744,52 +1747,51 @@ fn bk_live_after(c: &BK, k: Int, at: Int) -> Int ! alloc
         while i < c.ue_at.len() && live == 0
             if c.ue_at.get(i) == key
                 u = c.ue_pos.get(i)
-                if u > at && bk_reachable(c, at, u, start) == 1
+                if u > at && bk_reachable(c, at, u, start) == 1 && bk_rebound_between(c, key, at, u) == 0
                     live = 1
                 elsif bk_loop_end_after(c, key, u, start, at) == 1
                     live = 1
             i = i + 1
         live
 
-# A loop-carried use keeps a loan alive only when the same reference binding survives the
-# backedge. A slot temporary hoisted for lowering can be rebound at the top of each iteration;
-# that write kills the previous iteration's loan before the next use.
-fn bk_loop_binding_name(c: &BK, key: Int) -> String ! alloc
-    i = c.o_at.len()
-    while i > 0
-        i = i - 1
-        if c.o_at.get(i) == key && c.o_kind.get(i) == 2
-            return c.o_name.get(i).dup()
-    ""
- 
-fn bk_loop_write_unconditional(c: &BK, at: Int, ws: Int, we: Int) -> Int ! alloc
+# Only unconditional writes to the same binding kill its old reference loan. A write in a
+# branch or nested loop is not guaranteed to execute before the next use.
+fn bk_write_unconditional(c: &BK, write_at: Int, lo: Int, hi: Int) -> Int ! alloc
     g = 0
     while g < c.g_id.len()
-        if bk_within(c, g, at) == 1
+        if bk_within(c, g, write_at) == 1
             return 0
         g = g + 1
     j = 0
     while j < c.w_start.len()
         ns = c.w_start.get(j)
         ne = c.w_end.get(j)
-        if ns > ws && ns < at && at <= ne && ne <= we
+        if ns > lo && ns < write_at && write_at <= ne && ne <= hi
             return 0
         j = j + 1
     1
 
+fn bk_rebound_between(c: &BK, key: Int, at: Int, u: Int) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < c.m_place.len() && found == 0
+        write_at = c.m_at.get(i)
+        if c.m_kind.get(i) == 1 && c.m_key.get(i) == key && write_at > at && write_at <= u && bk_write_unconditional(c, write_at, at, u) == 1
+            found = 1
+        i = i + 1
+    found
+
+# A loop-carried use keeps a loan alive only when the same reference binding survives the
+# backedge. A temporary rebound before the next iteration's use kills the previous loan.
 fn bk_loop_rebound_before_use(c: &BK, key: Int, u: Int, ws: Int, we: Int) -> Int ! alloc
-    name = bk_loop_binding_name(c, key)
-    if name.len() == 0
-        0
-    else
-        i = 0
-        found = 0
-        while i < c.m_place.len() && found == 0
-            at = c.m_at.get(i)
-            if c.m_kind.get(i) == 1 && c.m_place.get(i).eq(&name) == 1 && at >= ws && at <= u && at <= we && bk_loop_write_unconditional(c, at, ws, we) == 1
-                found = 1
-            i = i + 1
-        found
+    i = 0
+    found = 0
+    while i < c.m_place.len() && found == 0
+        write_at = c.m_at.get(i)
+        if c.m_kind.get(i) == 1 && c.m_key.get(i) == key && write_at >= ws && write_at <= u && write_at <= we && bk_write_unconditional(c, write_at, ws, we) == 1
+            found = 1
+        i = i + 1
+    found
 
 # `u` is in a loop that began after `start` and ends at or after `at`, reachable from `at`.
 fn bk_loop_end_after(c: &BK, key: Int, u: Int, start: Int, at: Int) -> Int ! alloc
