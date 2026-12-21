@@ -867,3 +867,8 @@ Independent failures exposed after the common selfhost error:
 - `area-rest` passed its unit-test groups (90 library tests and the other logged suites) but fails in the per-module RSS check because it checks every selfhost source independently and the same common line-985 compile error affected many modules.
 
 The `selfhost/sem/specialize.sal` fix is committed separately; it is not yet validated. Re-run the full matrix on a single exact SHA after fixing the actual blocker, then use the newly reachable TreeMap and RSS diagnostics to drive further corrections. No merge.
+
+
+## CI #359
+
+The shared selfhost blocker identified in CI #358 is corrected in commit `eea78f34f8c87a6b40d322782c2f8fb296a41239`: `sp_append_struct_method_copies` now uses `list_len(methods)` and `list_get(methods, j)` for its borrowed `&List[TFn]`, including the duplicate-method lookup bound. CI #359 is the first full-matrix validation of this actual line-985 correction. Keep the 160000 KB RSS limit and all borrow/parity assertions unchanged. If CI #359 reaches language conformance, prioritize `TreeMap.at_mut` reference return and `TreeMap.build_insert` concrete receiver return errors, then re-measure `fuse.sal` independently.
