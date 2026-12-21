@@ -129,6 +129,21 @@ fn bind(decl: &Type, actual: &Type, tps: &[String], out: &mut HashMap<String, Ty
                 bind(x, y, tps, out);
             }
         }
+        // A later graph pass can receive the already materialized struct
+        // while a generic helper still declares its template application.
+        // Recover the original arguments from the instance registry, never
+        // by splitting a mangled name (underscores are valid identifiers).
+        (Type::Named { name: a, args: aa, .. }, Type::Named { name: b, args: ba, .. })
+            if !aa.is_empty() && ba.is_empty() =>
+        {
+            if let Some((origin, args)) = INSTANCE_ORIGINS.with(|m| m.borrow().get(b).cloned()) {
+                if origin == *a && args.len() == aa.len() {
+                    for (d, v) in aa.iter().zip(&args) {
+                        bind(d, v, tps, out);
+                    }
+                }
+            }
+        }
         (Type::Qualified { name: a, args: aa, .. }, Type::Qualified { name: b, args: ba, .. })
             if a == b && aa.len() == ba.len() =>
         {
@@ -1172,11 +1187,21 @@ thread_local! {
     /// Inference treats `G[tipos]` and its instance as one type (`canonical_instance`).
     static INSTANCES: std::cell::RefCell<HashMap<(String, Vec<String>), String>> =
         std::cell::RefCell::new(HashMap::new());
+    static INSTANCE_ORIGINS: std::cell::RefCell<HashMap<String, (String, Vec<Type>)>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// Forgets the instances of a previous compilation.
 pub fn reset_instances() {
     INSTANCES.with(|m| m.borrow_mut().clear());
+    INSTANCE_ORIGINS.with(|m| m.borrow_mut().clear());
+}
+
+fn remember_instance_origin(instance: &str, generic: &str, args: &[Type]) {
+    INSTANCE_ORIGINS.with(|m| {
+        m.borrow_mut().insert(instance.to_owned(),
+            (generic.to_owned(), args.iter().map(strip_span).collect()));
+    });
 }
 
 /// The instance type of `G[tipos]`, when one was made (`Box[String]` → `Box__String`).
@@ -1231,6 +1256,7 @@ pub fn monomorphize_structs(
     let mut candidate = prog.clone();
     let mut candidate_ctx = ctx.clone();
     let previous = INSTANCES.with(|m| m.borrow().clone());
+    let previous_origins = INSTANCE_ORIGINS.with(|m| m.borrow().clone());
     match monomorphize_structs_inner(&mut candidate, &mut candidate_ctx, make_env) {
         Ok(made) => {
             *prog = candidate;
@@ -1239,6 +1265,7 @@ pub fn monomorphize_structs(
         }
         Err(err) => {
             INSTANCES.with(|m| *m.borrow_mut() = previous);
+            INSTANCE_ORIGINS.with(|m| *m.borrow_mut() = previous_origins);
             Err(err)
         }
     }
@@ -1441,6 +1468,7 @@ impl Instancer<'_> {
         if !self.own.contains_key(g) {
             if let Some(n) = self.ctx.existing.get(&key) {
                 INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
+                remember_instance_origin(n, g, args);
                 self.names.insert(key, n.clone());
                 return Ok(n.clone());
             }
@@ -1452,6 +1480,7 @@ impl Instancer<'_> {
         self.ctx.taken.insert(n.clone());
         self.names.insert(key.clone(), n.clone());
         INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
+        remember_instance_origin(&n, g, args);
         if self.own.contains_key(g) {
             self.made.push((key, n.clone()));
         }
@@ -1772,6 +1801,28 @@ mod concrete_specialization_bound_tests {
 #[cfg(test)]
 mod concrete_struct_specialization_bound_tests {
     use super::*;
+    #[test]
+    fn binds_generic_helper_from_materialized_receiver() {
+        reset_instances();
+        let named = |name: &str, args: Vec<Type>| Type::Named {
+            name: name.into(), args, span: Span::default()
+        };
+        let int = named("Int", vec![]);
+        let value = named("Payload_with_underscore", vec![]);
+        remember_instance_origin("Arena__Int_Payload_with_underscore_", "Arena",
+            &[int.clone(), value.clone()]);
+        let decl = named("Arena", vec![named("K", vec![]), named("V", vec![])]);
+        let actual = named("Arena__Int_Payload_with_underscore_", vec![]);
+        let params = vec!["K".into(), "V".into()];
+        let bound = bind_all(&[decl.clone()], &[actual.clone()], &params).unwrap();
+        assert_eq!(bound.iter().map(mangle_ty).collect::<Vec<_>>(),
+            vec!["Int", "Payload_with_underscore"]);
+        assert!(bind_all(&[named("Other", vec![named("K", vec![]), named("V", vec![])])],
+            &[actual.clone()], &params).is_none());
+        reset_instances();
+        assert!(bind_all(&[decl], &[actual], &params).is_none());
+    }
+
     #[test]
     fn checks_bounds_before_registering_an_instance() {
         reset_instances();
