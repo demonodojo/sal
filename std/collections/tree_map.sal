@@ -27,15 +27,6 @@ struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuild
 fn tree_entry_key[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&K]
     Some(list_option_get_ref(&arena.keys, index))
 
-fn tree_entry_value[K, V](arena: &TreeArena[K, V], index: Int) -> Option[&V]
-    Some(list_option_get_ref(&arena.values, index))
-
-fn tree_entry_value_ref[K, V](arena: &TreeArena[K, V], index: Int) -> &V ! panic
-    list_option_get_ref(&arena.values, index)
-
-fn tree_entry_value_mut[K, V](arena: &mut TreeArena[K, V], index: Int) -> &mut V ! panic
-    list_option_get_mut(&mut arena.values, index)
-
 fn tree_entry_set_value[K, V](arena: &mut TreeArena[K, V], index: Int, value: V) -> Unit
     list_set(&mut arena.values, index, Some(value))
 
