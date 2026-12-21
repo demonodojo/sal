@@ -976,3 +976,8 @@ These are `[skip ci]` development commits and have not yet been validated. Next 
 ## CI #366 full validation gate
 
 CI #366 is the first full validation after the #365 corrections above. Validate the exact triggering HEAD across every required job. In particular: `TreeMap.build_insert` must satisfy `MappingBuilder` through generic `Self` substitution; the new protocol unit regression must pass; `StructMono.rw` must no longer move `base`; stage1/stage2 and parity must pass; all TreeMap/Dict language and expected `E_BORROW` fixtures must pass; ASan/LSan must pass; and the per-module RSS check must measure `selfhost/ir/fuse.sal` strictly below 160000 KB after removing the per-module imported-`FnDef` AST clone. Do not relax diagnostics or limits. Do not merge.
+
+
+## CI #366 early selfhost finding
+
+CI #366 (`50717400114`, HEAD `333c3410be1bc60b2628126d885aff6b2cfadfd4`) passed the Rust semantics suite (103 tests) and the completed frontend/IR/LLVM/kernels/instrument/standard/builtins/target/std jobs. The toolchain stage2 selfhost build exposed two remaining ownership errors in `sp_append_struct_method_copies` (`selfhost/sem/specialize.sal`): `sm.news.get(i).name` moved a String field out of a borrowed `TStruct`, and `sm.struct_index(receiver, 0)` consumed `receiver` before it was used to form `prefix` and compare method receivers. Commit `4a18d7194a3d9cf7bab79d9ea6be4d53641a73de` fixes both by duplicating the borrowed name and passing `receiver.dup()` to the consuming lookup. This is a `[skip ci]` development correction; it is not validated by #366. Let #366 finish to capture its remaining language and RSS results, then validate the exact latest HEAD with the next full matrix. No borrow expectations or memory limits change. Do not merge.
