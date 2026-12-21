@@ -1229,3 +1229,10 @@ Run the complete 21-area CI matrix and aggregate gate against the exact triggeri
 ### Protocol conformance substitution cleanup
 
 The final `Self` substitution now builds its one-element type-parameter and value lists as named locals before borrowing them. This avoids relying on references to temporary lists while preserving the same idempotent signature normalization.
+## Mapping-dot method argument indexing (21 Dec)
+
+CI #376 reported `selfhost_mapping_dot_method_arguments` returning 36 instead of 42 for a mapping scalar read passed to a method. In `infer_recv_call`, the call is normalized to `args2 = [__recv, explicit_args...]`, but the mapping-dot path offset was set to 1 only for local receivers and 0 for receiver expressions. That made the first explicit mapping-dot argument use a different recorded path depending on receiver syntax.
+
+Correction candidate: the synthetic receiver is now skipped unconditionally when indexing explicit method arguments. This keeps `w.add(d.port)` and `Worker(20).add(d.port)` on the same mapping argument path. The existing selfhost method-argument regression covers both forms, binary mapping arguments, and struct-field arguments.
+
+No test or CI result is claimed for this candidate.

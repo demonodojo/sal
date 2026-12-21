@@ -999,11 +999,10 @@ fn infer_recv_call(c: &mut IC, rty: &String, target: &String, args: &List[Expr],
     (&mut args2).push(XIdent("__recv"))
     infer_push_from(&mut args2, args, 1, list_len(args))
     # A fresh copy: the call's result may be an element of a list that the call frees.
-    dot_skip = if kind.eq("l") == 1
-        1
-    else
-        0
-    res = infer_call_ta_skip(c, target, &args2, &"", dot_skip)
+    # args2 always starts with the synthetic __recv argument, regardless
+    # of whether the source receiver was a local or a receiver expression.
+    # Mapping-dot argument paths are indexed over explicit arguments only.
+    res = infer_call_ta_skip(c, target, &args2, &"", 1)
     r = "" + res
     tenv_truncate(&mut c.env, mark)
     _r = infer_record(c, id, &(kind + target))
