@@ -327,7 +327,7 @@ fn bk_call_ref_place_arg(c: &BK, args: &List[Expr], index: Int) -> String ! allo
 
 # A protocol method receiver is implicit in m.method(...), not in args.
 fn bk_protocol_receiver_place(c: &BK, name: &String) -> String ! alloc
-    dot = find_char(name, 46, 0, name.len())
+    dot = bk_find_char(name, 46, 0, name.len())
     if dot <= 0
         ""
     else
@@ -337,6 +337,14 @@ fn bk_protocol_receiver_place(c: &BK, name: &String) -> String ! alloc
             origin
         else
             recv
+
+fn bk_find_char(name: &String, ch: Int, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0 - 1
+    elsif name.char(i) == ch
+        i
+    else
+        bk_find_char(name, ch, i + 1, n)
 
 fn bk_call_ref_mut(c: &BK, e: &Expr) -> Int ! alloc
     match e
