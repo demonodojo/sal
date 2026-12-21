@@ -2595,7 +2595,11 @@ void sal_vec_free(void *vp) {
     if (!v) {
         return;
     }
-    free(v->data);
+    /* sal_vec_reserve uses raw realloc for heap buffers, but bump
+     * allocation for arena-backed vectors. Only free the former. */
+    if (v->data && !sal_ptr_in_any(v->data)) {
+        free(v->data);
+    }
     sal_xfree(v);
 }
 
