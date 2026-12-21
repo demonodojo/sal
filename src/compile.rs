@@ -198,7 +198,6 @@ fn compile_file_with_imports(
     // spans of the expressions it replaces, and re-inferring it would lose their types.
     let mut infers = Vec::with_capacity(graph.order.len());
     for i in 0..graph.order.len() {
-        let cur = graph.order[i].program.clone();
         // Local functions are already in the current program; borrow only the other modules'
         // definitions instead of cloning every imported FnDef and its AST for each module.
         let callees: Vec<&FnDef> = graph
@@ -214,7 +213,7 @@ fn compile_file_with_imports(
         drop(progs);
         crate::ir::set_struct_drops(&strings);
         let desugared = crate::drops::desugar_moves(
-            &cur,
+            &graph.order[i].program,
             &strings.types,
             &strings.structs,
             &strings.enums,
