@@ -1169,7 +1169,7 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &Li
     elsif variant_code(tc, fname) != 0
         emit_c_variant_make(variant_tag(variant_code(tc, fname)) + emit_c_owned_mask(tc, args_e, 0, list_len(args_e), 0, 1) * 256, &arg_parts)
     elsif str_eq(fname, "dict_new") == 1
-        emit_c_dict_new(targs)
+        emit_c_dict_new(targs, stmts, tc)
     elsif str_eq(fname, "list_new") == 1
         emit_c_list_new(targs, 0, tc)
     elsif str_eq(fname, "list_new_owned") == 1
@@ -1269,14 +1269,39 @@ fn emit_c_list_desc(targs: &String, owned: Int, tc: &Tc) -> String ! alloc
     desc_type_text(&tc.env.structs, &tc.enums, targs, owned)
 
 # `dict_new[K, V]()` passes both runtime kinds (Int 0, Float 1, Bool 2, String 3).
-fn emit_c_dict_new(targs: &String) -> String ! alloc
+fn emit_c_dict_new(targs: &String, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     comma = find_char(targs, 44, 0, str_len(targs))
     k1 = 0
     k2 = 0
     if comma >= 0
         k1 = scalar_kind_text(targs, 0, comma)
         k2 = scalar_kind_text(targs, comma + 1, str_len(targs))
-    "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
+    expr = "((int64_t)(uintptr_t)sal_dict_new(" + int_to_str(k1) + ", " + int_to_str(k2) + "))"
+    pair = tg_args(&("Dict[" + targs + "]"))
+    if pair.len() != 2
+        return expr
+    base = ty_base(&pair.get(1))
+    glue = if base.eq("List") == 1
+        "sal_list"
+    elsif base.eq("Dict") == 1
+        "sal_dict"
+    elsif base.eq("Bytes") == 1
+        "sal_bytes"
+    else
+        ""
+    if glue.len() == 0
+        return expr
+    # Match the IR constructor: nested owned containers need both drop
+    # and clone glue before their first insertion, not just a scalar kind.
+    tname = tmp_fresh(tc)
+    stmts.push("  int64_t " + tname + " = " + expr + ";\n")
+    stmts.push("  extern void sal_dict_set_drop(void *, int64_t (*)(int64_t));\n")
+    stmts.push("  extern void sal_dict_set_clone(void *, int64_t (*)(int64_t));\n")
+    stmts.push("  extern int64_t " + glue + "_drop_glue(int64_t);\n")
+    stmts.push("  extern int64_t " + glue + "_clone_glue(int64_t);\n")
+    stmts.push("  sal_dict_set_drop((void *)(uintptr_t)" + tname + ", " + glue + "_drop_glue);\n")
+    stmts.push("  sal_dict_set_clone((void *)(uintptr_t)" + tname + ", " + glue + "_clone_glue);\n")
+    tname
 
 # Inline a lambda call: the parameter is a fresh C local in its own block.
 fn emit_c_lambda_call(idx: Int, arg_parts: &List[String], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
