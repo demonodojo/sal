@@ -1296,22 +1296,10 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
 
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
-        Expr::Unary { op: UnOp::RefMut, expr, .. } => match expr.as_ref() {
-            Expr::Ident { name, .. } => {
-                cell_local(name).is_some()
-                    || is_ref_cell(name)
-                    || CELL_PARAMS.with(|c| c.borrow().contains(name))
-            }
-            // Borrowing a field whose concrete type is a transparent one-field instance
-            // keeps the same cell address. This includes generic newtypes after substitution.
-            Expr::Field { .. } => strings.expr_type(expr).is_some_and(|ty| {
-                crate::scalarize::is_cell_type(peel_ref_ty(ty), &strings.structs)
-            }),
-            _ => false,
-        },
-        Expr::Ident { name, .. } => {
-            is_ref_cell(name) || CELL_PARAMS.with(|c| c.borrow().contains(name))
+        Expr::Unary { op: UnOp::RefMut, expr, .. } => {
+            matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
         }
+        Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
         Expr::Call { .. } if is_list_slot_call(e, strings) => true,
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
@@ -6786,60 +6774,43 @@ fn peel_ref_ty(ty: &Type) -> &Type {
 
 fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
     match base {
-        Expr::Ident { name, .. } => strings.struct_types.get(name).cloned().or_else(|| {
-            strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
-                crate::ast::Type::Named { name, .. }
-                | crate::ast::Type::Qualified { name, .. }
-                    if strings.structs.contains_key(name) => Some(name.clone()),
-                _ => None,
-            })
-        }),
-        // `o.i.a`: the struct type of `o.i` is the declared field type, including generic
-        // instances such as `TreeArena[K,V]` and transparent slot wrappers.
+        Expr::Ident { name, .. } => strings.struct_types.get(name).cloned(),
+        // `o.i.a`: the struct type of `o.i` is the declared type of field `i`.
         Expr::Field { base: inner, field, .. } => {
-            strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
-                crate::ast::Type::Named { name, .. }
-                | crate::ast::Type::Qualified { name, .. }
-                    if strings.structs.contains_key(name) => Some(name.clone()),
+            let outer = struct_name_of_base(inner, strings)?;
+            let sdef = strings.structs.get(&outer)?;
+            let f = sdef.fields.iter().find(|f| &f.name == field)?;
+            // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
+            match peel_ref_ty(&f.ty) {
+                crate::ast::Type::Named { name, args, .. }
+                    if args.is_empty() && strings.structs.contains_key(name) =>
+                {
+                    Some(name.clone())
+                }
                 _ => None,
-            }).or_else(|| {
-                let outer = struct_name_of_base(inner, strings)?;
-                let sdef = strings.structs.get(&outer)?;
-                let f = sdef.fields.iter().find(|f| &f.name == field)?;
-                // A reference field (`pool: &'a mut Pool`) reads the struct it points at.
-                match peel_ref_ty(&f.ty) {
-                    crate::ast::Type::Named { name, .. }
-                    | crate::ast::Type::Qualified { name, .. }
-                        if strings.structs.contains_key(name) => Some(name.clone()),
+            }
+        }
+        Expr::Call { func, args, .. } => match func.as_ref() {
+            Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
+            // `list_get(xs, i).f`: the element type of `xs`. (A field shares its base's span,
+            // so the call's own recorded type is shadowed by the field's.)
+            Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
+                match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
+                    Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
+                        match targs.first() {
+                            Some(crate::ast::Type::Named { name, args, .. })
+                                if args.is_empty() && strings.structs.contains_key(name) =>
+                            {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 }
-            })
-        }
-        Expr::Call { func, args, .. } => {
-            strings.expr_type(base).and_then(|ty| match peel_ref_ty(ty) {
-                crate::ast::Type::Named { name, .. }
-                | crate::ast::Type::Qualified { name, .. }
-                    if strings.structs.contains_key(name) => Some(name.clone()),
-                _ => None,
-            }).or_else(|| match func.as_ref() {
-                Expr::Ident { name, .. } if strings.structs.contains_key(name) => Some(name.clone()),
-                // Fallback for call sites whose inferred call type is not recorded on the call span.
-                Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_pop") => {
-                    match args.first().map(skip_ref_expr).and_then(|a| strings.expr_type(a)).map(peel_ref_ty) {
-                        Some(crate::ast::Type::Named { name: l, args: targs, .. }) if l == "List" => {
-                            match targs.first() {
-                                Some(crate::ast::Type::Named { name, .. })
-                                | Some(crate::ast::Type::Qualified { name, .. })
-                                    if strings.structs.contains_key(name) => Some(name.clone()),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    }
-                }
-                Expr::Ident { name, .. } => strings.fn_struct_rets.get(name).cloned(),
-                _ => None,
-            })
+            }
+            Expr::Ident { name, .. } => strings.fn_struct_rets.get(name).cloned(),
+            _ => None,
         },
         Expr::Unary { op: UnOp::Ref | UnOp::RefMut | UnOp::Deref, expr, .. } => {
             struct_name_of_base(expr, strings)
