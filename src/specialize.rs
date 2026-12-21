@@ -1429,6 +1429,15 @@ impl Instancer<'_> {
         if let Some(n) = self.names.get(&key) {
             return Ok(n.clone());
         }
+        // A later graph pass may revisit an instance created in the same
+        // module (or a visible dependency). Reuse its identity rather than
+        // treating its occupied name as a collision and inventing G__T_.
+        let visible_instance = INSTANCES.with(|m| m.borrow().get(&key).cloned())
+            .filter(|n| self.env.structs.contains_key(n));
+        if let Some(n) = visible_instance {
+            self.names.insert(key, n.clone());
+            return Ok(n);
+        }
         if !self.own.contains_key(g) {
             if let Some(n) = self.ctx.existing.get(&key) {
                 INSTANCES.with(|m| m.borrow_mut().insert(key.clone(), n.clone()));
