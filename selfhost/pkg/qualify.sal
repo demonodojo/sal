@@ -854,9 +854,12 @@ fn own_one_enum(vs: &List[TVariant], out: &mut List[String]) -> Int ! alloc
     0
 
 fn qx_stmt(st: &mut TStmt, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc
-    neu = qx(&st.expr, ctx, links)
-    if qx_moved(&st.expr, &neu) == 1
-        st.expr = neu
+    # Local type ascriptions participate in the same module namespace as
+    # parameter and return types (notably any[alias.Protocol]).
+    st.ty = qx_apply_ty(&st.ty, ctx, links)
+    expr = qx(&st.expr, ctx, links)
+    if qx_moved(&st.expr, &expr) == 1
+        st.expr = expr
     0
 
 fn qx_stmts(xs: &mut List[TStmt], i: Int, n: Int, ctx: &mut QualCtx, links: &List[Link]) -> Int ! alloc

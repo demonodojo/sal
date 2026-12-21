@@ -1192,3 +1192,10 @@ CI #376 reported selfhost rejecting both `generic_static_builder.sal` and every 
 Correction candidate: selfhost protocol conformance now performs a final `Self` substitution against `protocol_struct_type` before comparing static or instance method signatures. Protocol type arguments remain substituted by the claim-specific pass; the additional receiver substitution is idempotent and also covers `Self` nested in associated parameter/return types. Existing generic static builder and TreeMap fixtures are the regressions.
 
 No test or CI result is claimed for this candidate. Keep the validation wave held and preserve exact protocol signatures and generic constraints.
+## Qualified protocol names in local type ascriptions (21 Dec)
+
+CI #376 reported selfhost rejecting `protocol_alias_any.sal` with `a.Value is not a protocol`. The fixture's function parameter types were module-qualified, but its local `let boxed: any[a.Value]` annotation was not: `qx_stmt` rewrote the expression only and left `TStmt.ty` in source-alias form.
+
+Correction candidate: `qx_stmt` now applies the same module type qualification to local statement annotations before rewriting the expression. This preserves the explicit alias target and does not fall back to ambiguous protocol basenames. The existing `protocol_alias_any.sal` fixture covers the local `any[alias.Protocol]` annotation.
+
+No test or CI result is claimed for this candidate. Keep the validation wave held; do not weaken protocol identity checks.
