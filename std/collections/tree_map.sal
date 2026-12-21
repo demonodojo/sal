@@ -394,7 +394,7 @@ method TreeMap.clear(&mut self) -> Unit
     self.size = 0
     tree_arena_clear[K, V](&mut self.arena)
 
-static TreeMap.build_empty() -> Self ! alloc
+static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
     arena = TreeArena(List.new[TreeNode](), List.new[Option[K]](), List.new[Option[V]](), List.new[Int](), -1, -1)
     TreeMap(arena, -1, 0)
 
