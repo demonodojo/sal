@@ -4593,6 +4593,24 @@ fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
     fns = tp.fns.clone()
     drops_desugar_program(tp, &env, &em, &fns)
 
+# Merge the current module's monomorphized struct instances into the graph environment.
+# The graph template is built before StructMono adds instances such as Box__String to tp.structs.
+fn fuse_structs(own: &List[TStruct], graph: &List[TStruct]) -> List[TStruct] ! alloc
+    out = graph.clone()
+    i = 0
+    while i < own.len()
+        s = own.get(i)
+        found = 0
+        j = 0
+        while j < out.len()
+            if out.get(j).name.eq(&s.name) == 1
+                found = 1
+            j = j + 1
+        if found == 0
+            out.push(s.clone())
+        i = i + 1
+    out
+
 # Lowers a module whose own structs and fn results are the only ones in scope.
 fn lower_program_with_callables(tp: &mut TProgram, extra: &List[String]) -> List[IrFn] ! alloc
     env = tenv_new(tp)
@@ -4610,16 +4628,21 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     sa_enums = List.new[TEnum]()
     sa_enums_push(&mut sa_enums, em, 0, em.len())
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
-    stradd_fns(&tp.fns, env_tpl, &sa_enums, 0, tp.fns.len())
-    denv = drop_env_t(tp, &env_tpl.structs, em, seen)
-    drop_env_publish(denv, tp, &env_tpl.structs, em, seen)
+    env_all = env_tpl.clone()
+    env_all.structs = fuse_structs(&tp.structs, &env_tpl.structs)
+    stradd_fns(&tp.fns, &env_all, &sa_enums, 0, tp.fns.len())
+    # StructMono adds concrete generic instances to tp.structs after the module graph template
+    # was built. All drop analysis and lowering must see those instances alongside imported
+    # templates, otherwise Box[String] in a consumer module is not recognized as owned.
+    denv = drop_env_t(tp, &env_all.structs, &sa_enums, seen)
+    drop_env_publish(denv, tp, &env_all.structs, &sa_enums, seen)
     n_fns = (&tp.fns).len()
     # The signatures of the whole graph: a callee in another module also takes cells and
     # `&mut` places (`fn_sigs` in the bootstrap).
     h2112_3 = seen.clone()
-    lower_fns(&mut tp.fns, &fm, env_tpl, em, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
-    struct_glue_all(&tp.structs, &env_tpl.structs, em, &mut out)
-    any_glue_all(tp, &env_tpl.structs, em, &mut out)
+    lower_fns(&mut tp.fns, &fm, &env_all, &sa_enums, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
+    struct_glue_all(&tp.structs, &env_all.structs, &sa_enums, &mut out)
+    any_glue_all(tp, &env_all.structs, &sa_enums, &mut out)
     drop_env_free(denv)
     out
 
