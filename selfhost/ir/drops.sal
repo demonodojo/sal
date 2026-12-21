@@ -1236,7 +1236,7 @@ fn dx_call_is_copy(c: &DC, callee: &String, args: &List[Expr]) -> Int ! alloc
         1
     elsif callee.eq("list_len") + callee.eq("dict_len") + callee.eq("int_to_float") > 0
         1
-    elsif callee.eq("dict_has") + callee.eq("dict_remove") + callee.eq("sem_try_acquire") + callee.eq("$dict_nested_index") + callee.eq("$dict_nested_has") + callee.eq("$dict_nested_remove") > 0
+    elsif callee.eq("dict_has") + callee.eq("dict_remove") + callee.eq("sem_try_acquire") + callee.eq("$dict_nested_index") + callee.eq("$dict_nested_has") + callee.eq("$dict_nested_remove") + callee.eq("$dict_scalar_index") + callee.eq("dict_index") + callee.eq("$dict_membership") > 0
         1
     elsif callee.eq("list_get") + callee.eq("list_pop") > 0
         dx_list_elem_is_copy(c, args)
@@ -5785,7 +5785,9 @@ fn dr_escaped_published(c: &mut DC) -> Int ! alloc
 # Builtins whose String arguments are only read.
 fn dr_borrows(name: &String) -> Int ! alloc
     # `enum_set(e, i, v)` is not a whole-call borrow: it moves `v` (see `dr_call_args`).
-    if name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
+    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") + name.eq("$dict_scalar_index") + name.eq("$dict_scalar_slot") + name.eq("$dict_membership") > 0
+        1
+    elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
     elsif str_eq(name, "str_share") + str_eq(name, "list_push_share") == 1
         1
@@ -5965,6 +5967,11 @@ fn dr_reads_key_arg(name: &String, i: Int, n: Int) -> Int ! alloc
             0
     elsif i > 0 && name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_put") + name.eq("$dict_nested_has") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1
+    elsif name.eq("$dict_membership") == 1
+        if i == 0
+            1
+        else
+            0
     elsif i != 1
         0
     else
@@ -5973,6 +5980,11 @@ fn dr_reads_key_arg(name: &String, i: Int, n: Int) -> Int ! alloc
             "dict_get" => 1
             "dict_has" => 1
             "dict_remove" => 1
+            "dict_at" => 1
+            "dict_at_mut" => 1
+            "dict_index" => 1
+            "$dict_scalar_index" => 1
+            "$dict_scalar_slot" => 1
             _ => 0
 
 fn dr_reads_string_arg(name: &String) -> Int ! alloc
