@@ -1829,10 +1829,21 @@ mod generic_dict_factory_regressions {
         let mut p = crate::parser::parse(src).unwrap();
         crate::methods::prepare_program(&mut p).unwrap();
         assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == "Store__String_Int__build_empty" && type_params_of(f).is_empty())));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Struct(s) if s.name == "Store__String_Int")));
         crate::infer::infer_program(&p).unwrap();
         let bad = src.replace("build_empty[String, Int]", "build_empty[Bool, Int]");
         let mut p = crate::parser::parse(&bad).unwrap();
         assert!(crate::methods::prepare_program(&mut p).is_err() || crate::infer::infer_program(&p).is_err());
+    }
+
+    #[test]
+    fn consuming_generic_receiver_mutates_a_local_and_returns_concrete_self() {
+        let src = "struct Box[T]\n    value: T\nmethod Box.set(&mut self, value: T) -> Unit\n    self.value = value\nmethod Box.with_value(self, value: T) -> Box[T]\n    built = self\n    built.set(value)\n    built\nfn main() -> Int\n    b = Box(1)\n    c = b.with_value(42)\n    c.value\n";
+        let mut p = crate::parser::parse(src).unwrap();
+        crate::methods::prepare_program(&mut p).unwrap();
+        assert!(p.items.iter().any(|i| matches!(i, Item::Fn(f)
+            if f.name == "Box__Int__with_value" && type_params_of(f).is_empty())));
+        crate::infer::infer_program(&p).unwrap();
     }
 
     #[test]
