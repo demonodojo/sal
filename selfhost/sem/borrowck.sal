@@ -71,7 +71,7 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     # (`bk_publish`).
     cells.push(0)
     cells.push(0)
-    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), MoveFlow.new(&tp.enums, &tp.structs))
+    BK(tenv_new(tp), List.new[String](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), cells, List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), own_mode_table(tp), own_ctor_names(tp), List.new[Int](), List.new[String](), List.new[Int](), List.new[String](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), List.new[Int](), MoveFlow.new(&tp.enums, &tp.structs))
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
