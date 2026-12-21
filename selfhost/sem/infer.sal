@@ -2138,6 +2138,8 @@ fn infer_t_is_list(name: &String) -> Int ! alloc
 fn infer_t_is_dict(name: &String) -> Int ! alloc
     if name.eq("dict_get") + name.eq("dict_put") + name.eq("dict_has") + name.eq("dict_len") > 0
         1
+    elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
+        1
     elsif name.eq("dict_remove") + name.eq("dict_clear") + name.eq("dict_keys") + name.eq("dict_values") > 0
         1
     else
@@ -2246,8 +2248,56 @@ fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
     else
         infer_t_dict_op(c, name, tys, &d, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
 
+# Match the bootstrap's supported shared dictionary value representations.
+fn dict_shared_value_supported(value: &String) -> Int ! alloc
+    base = ty_base(value)
+    args = tg_args(value)
+    if base.eq("Int") + base.eq("Float") + base.eq("Bool") + base.eq("Symbol") + base.eq("String") + base.eq("Bytes") > 0
+        args.len() == 0
+    elsif base.eq("List") == 1 && args.len() == 1
+        dict_shared_value_supported(&args.get(0))
+    elsif base.eq("Dict") == 1 && args.len() == 2
+        mapping_dict_key_supported(&args.get(0)) * dict_shared_value_supported(&args.get(1))
+    else
+        0
+
+fn infer_t_dict_reference(c: &mut IC, name: &String, tys: &List[String], k: &String, v: &String) -> String ! alloc
+    if tys.len() != 2
+        ic_fail(c, &"E_TYPE: dictionary lookup expects a receiver and key")
+        return "Unknown"
+    key = tys.get(1)
+    if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), k) == 0
+        ic_fail(c, &"E_TYPE: dictionary lookup key type mismatch")
+        return "Unknown"
+    if c.cur_fx.get(2) == 0
+        ic_fail(c, &"E_EFFECT: dictionary lookup requires panic")
+        return "Unknown"
+    scalar = v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol")
+    if name.eq("dict_at_mut") == 1
+        if scalar == 0
+            ic_fail(c, &"E_TYPE: mutable dictionary lookup requires a scalar")
+            "Unknown"
+        elsif tg_is_ref(&tys.get(0)) == 1 && ty_is_mut_ref(&tys.get(0)) == 0
+            ic_fail(c, &"E_BORROW: cannot mutably borrow a shared Dict")
+            "Unknown"
+        else
+            "&mut " + v
+    elsif name.eq("dict_index") == 1
+        if scalar == 0
+            ic_fail(c, &"E_TYPE: copied dictionary lookup requires a scalar")
+            "Unknown"
+        else
+            v.dup()
+    elsif dict_shared_value_supported(v) == 1
+        "&" + v
+    else
+        ic_fail(c, &"E_TYPE: unsupported shared dictionary value representation")
+        "Unknown"
+
 fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k: &String, v: &String) -> String ! alloc
-    if name.eq("dict_clear") == 1
+    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
+        infer_t_dict_reference(c, name, tys, k, v)
+    elsif name.eq("dict_clear") == 1
         if tys.len() != 1
             ic_fail(c, &"dict_clear expects one argument")
             "Unknown"
