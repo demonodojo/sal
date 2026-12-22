@@ -1142,7 +1142,7 @@ Continue on `fix/mapping-protocols-stabilization`, targeting the integration bra
 - Verify mixed nested indexing, writes, membership, deletion, owned replacement, exclusive loans and allocator ownership; keep cross-arena owned stores gated until transfer to the actual destination allocator is correct.
 - Fix remaining compiler metadata/arena leaks, including raw payload lifetimes, without suppressing instrumentation or excluding tests.
 - Integrate the independent changes that have landed on main before the final validation; main was four commits ahead of the checkpoint's original base `06c079dbe1ce64938276ee09be274119167557fc` when checked. Resolve any overlap explicitly, especially runtime and IR files.
-- At stabilization, run all 21 CI areas and the aggregate gate against the exact candidate SHA, including both compiler paths, selfhost parity, full mapping ASan/LSan/UBSan coverage and strict `fuse.sal < 160000 KB` RSS. No weakened checks or thresholds. Do not merge to main or publish a release until this validation succeeds and the final integration has been reviewed.
+- At stabilization, run all 21 CI areas and the aggregate gate against the exact candidate SHA, including both compiler paths, selfhost parity, full mapping ASan/LSan/UBSan coverage and every selfhost module checking under the 200000 KB RSS cap (raised from 160000 KB on 22 Dec; see «Per-module RSS cap raised to 200 MB»). No other weakened checks or thresholds. Do not merge to main or publish a release until this validation succeeds and the final integration has been reviewed.
 
 Historical CI #376 is still the last completed validation cited here (14 passing areas, 7 failing). No new candidate is claimed to pass.
 
@@ -1478,3 +1478,24 @@ These changes are committed but not yet validated. CI #384 measured
 `cbuiltin.sal` at 160832 KB against the 160000 KB ceiling; the next validation must
 check both that module and the requested `fuse.sal` RSS ceiling, as well as the complete
 LLVM/IR, selfhost, parity, sanitizer, Dict/TreeMap, and original Salkit v0.3.0 checks.
+
+
+## Per-module RSS cap raised to 200 MB (22 Dec)
+
+The user decided to raise the cap in `each_selfhost_module_checks_under_memory_cap`
+(`tests/selfhost_module_mem.rs`) from 160000 KB to 200000 KB (commit `afd2194` on `main`).
+This replaces the strict `fuse.sal < 160000 KB` requirement stated in the earlier entries of
+this subplan; those entries are kept as history.
+
+Reason: the 160000 KB figure was never met by a passing run. On `main` before PR #39, the
+check of `cbuiltin.sal`, `cir.sal` and `parser.sal` stopped on `unknown function find_char`,
+so their memory was not measured. On the stabilization branch, `fuse.sal` measured 160676 to
+160696 KB and `cbuiltin.sal` 160832 KB. With PR #39 every module checks again. CI on `ba0bf40`
+measured `ir/fuse.sal` at 163764 KB and `emit/cbuiltin.sal` at 162472 KB. Locally they take
+about 157 MB and 152 MB.
+
+The new cap leaves about 35 MB of headroom over the heaviest module. Reducing the actual
+compiler memory of these modules is still worthwhile, but it no longer blocks acceptance.
+PR #39 was merged into `main` by the user's decision before its full CI gate passed. The
+complete 21-area gate on one exact HEAD of `main` is still required before release.
+
