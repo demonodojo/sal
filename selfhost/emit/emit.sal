@@ -520,7 +520,7 @@ fn vtable_entry_symbols_c(type_name: &String, p: &TProtocol, all: &List[TStruct]
 # The `any` thunks of the module's vtables (`any_glue_all`), before the vtables that name them.
 fn emit_any_thunks(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], user: &List[String], pool: &mut LitPool, sc: &mut Scalarize) -> String ! alloc
     out = List.new[IrFn]()
-    any_glue_all(tp, all, enums, &mut out)
+    any_glue_all(tp, all, enums, 0, &mut out)
     acc = ""
     i = 0
     while i < out.len()

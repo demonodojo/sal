@@ -45,6 +45,8 @@ struct TProtocol
 struct TImpl
     target: String
     protocols: List[String]
+    # 1 for an impl another module declares, carried into this one for its checks.
+    imported: Int
 
 struct TStruct
     name: String

@@ -576,6 +576,15 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
             "&" + val
         else
             val
+    elsif name.eq("list_option_get_mut") + name.eq("list_option_get_ref") > 0 && args.len() == 2
+        # The payload of the list's `Option[T]` element, lent (`T` of `List[Option[T]]`).
+        val = ty_type_arg(&tt_list_elem(&ty_deref(&texpr_type(env, &args.get(0)))), 0)
+        if val.len() == 0
+            ""
+        elsif name.eq("list_option_get_mut") == 1
+            "&mut " + val
+        else
+            "&" + val
     elsif name.eq("$dict_membership") + name.eq("dict_contains_key") + name.eq("dict_remove") > 0
         "Bool"
     elsif tt_call_returns_string(name) == 1

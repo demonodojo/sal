@@ -1,0 +1,24 @@
+# exit: 42
+# In a loop, `cur = grow(cur)` moves the old value in and binds a new one; `cur = copy(&cur)`
+# then overwrites that new value, which is still owned: the overwrite releases it (SPEC
+# «Memoria»), as `sp_mono_struct_program` in the selfhost does.
+struct P
+    xs: List[Int]
+    n: Int
+
+fn grow(p: P) -> P ! alloc
+    ys = p.xs.clone()
+    ys.push(1)
+    P(ys, p.n + 1)
+
+fn copy(p: &P) -> P ! alloc
+    P(p.xs.clone(), 0)
+
+fn main() -> Int ! alloc
+    cur = P(List.new[Int](), 0)
+    i = 0
+    while i < 3
+        cur = grow(cur)
+        cur = copy(&cur)
+        i = i + 1
+    cur.xs.len() + cur.n + 39

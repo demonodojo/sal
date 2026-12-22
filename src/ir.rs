@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::ast::*;
+use crate::span::Span;
 use crate::layout::{enum_variant_index, is_transparent_struct, struct_field_index};
 use crate::string_expr::{
     add_left_is_fresh_call, add_right_is_fresh_temp, StringEnv,
@@ -1296,7 +1297,12 @@ fn is_list_slot_call(e: &Expr, strings: &StringEnv) -> bool {
 fn transparent_cell_source<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a Expr> {
     let Expr::Field { base, .. } = e else { return None };
     let sn = struct_name_of_base(base, strings)?;
-    if !strings.structs.get(&sn).is_some_and(is_transparent_struct) {
+    let wrapper = strings.structs.get(&sn)?;
+    // A boxed field already has an address. Only cell-backed fields share
+    // the wrapper's storage when reborrowed.
+    if !is_transparent_struct(wrapper)
+        || !crate::scalarize::is_cell_type(&wrapper.fields[0].ty, &strings.structs)
+    {
         return None;
     }
     if cell_param_alias(base).is_some()
@@ -1398,7 +1404,8 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
                     }
                     let cell_ty = strings
                         .expr_type(expr)
-                        .is_some_and(|ty| crate::scalarize::is_cell_type(peel_ref_ty(ty), &strings.structs));
+                        .is_some_and(|ty| !matches!(ty, Type::Ref { mutable: true, .. })
+                            && crate::scalarize::is_cell_type(ty, &strings.structs));
                     if cell_ty {
                         *total.entry(name.clone()).or_default() += 1;
                     }
@@ -2281,7 +2288,7 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
     }
     // A call whose result is a reference borrows from an argument: nothing to release.
     if let Expr::Call { func, .. } = value {
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if strings.fn_ref_rets.contains(name)) {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if strings.fn_ref_rets.contains(name) || name == "mutex_enter") {
             return None;
         }
     }
@@ -2428,6 +2435,105 @@ fn reassign_struct_drop(
     };
     let env: HashMap<String, String> = [(name.to_string(), old.to_string())].into_iter().collect();
     emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &HashSet::new(), &HashSet::new());
+}
+
+/// `name = value` over a struct local that is moved somewhere in the fn (so
+/// `reassign_struct_drop` leaves it alone), where the old value was assigned by an earlier
+/// statement of the same block and `check_borrows` publishes no move of `name` (or a place in
+/// it) from the end of that statement through this one, its own value included: on every path
+/// the old value is still owned, as Rust's drop flag would say, and its glue releases it
+/// (`cur = f(cur); cur = g(&cur)` in a loop). Any other case keeps the old rule.
+fn overwrite_reinit_struct(
+    name: &str,
+    old: &str,
+    at: Span,
+    end: u32,
+    instructions: &mut Vec<IrInst>,
+    strings: &StringEnv,
+) -> bool {
+    let Some(f) = SCOPE_CTX.with(|c| c.borrow().as_ref().map(|ctx| ctx.f.clone())) else {
+        return false;
+    };
+    if !moved_in_scope(&f).contains(name)
+        || crate::drops::released_locals(&f.name).contains(name)
+        || list_alias_locals(&f, strings).contains(name)
+        || cell_local(name).is_some()
+        || f.params.iter().any(|p| p.name == name)
+    {
+        return false;
+    }
+    let reads = field_reads(&f, strings);
+    if reads.struct_valued.contains(name) || reads.strings_moved.get(name).is_some_and(|s| !s.is_empty()) {
+        return false;
+    }
+    let Some(sn) = fn_struct_bindings(&f, strings).get(name).cloned() else {
+        return false;
+    };
+    if !struct_glue_has(&sn, strings) {
+        return false;
+    }
+    let Some(prev) = prev_sibling_assign(&f.body, name, at) else {
+        return false;
+    };
+    let dotted = format!("{name}.");
+    // An assignment's span is its target's: each statement reaches to the end of its value.
+    let moved = crate::borrowck::published_moves_within(&f.name, prev, end);
+    if moved.iter().any(|p| p == name || p.starts_with(&dotted)) {
+        return false;
+    }
+    instructions.push(IrInst::Call {
+        dest: None,
+        func: format!("drop.{sn}"),
+        args: vec![old.to_string()],
+    });
+    true
+}
+
+/// Where the last statement before the assignment at `at` (its target's span), in the same
+/// block, that binds or assigns `name` itself ends: the end of its value.
+fn prev_sibling_assign(body: &Block, name: &str, at: Span) -> Option<u32> {
+    fn in_block(b: &Block, name: &str, at: Span) -> Option<Option<u32>> {
+        let i = b.stmts.iter().position(|st| matches!(st, Stmt::Assign { span, .. } if *span == at))?;
+        Some(b.stmts[..i].iter().rev().find_map(|st| match st {
+            Stmt::Assign { target: Expr::Ident { name: n, .. }, value, .. } if n == name => Some(value.span().end),
+            Stmt::Let { name: n, init, .. } if n == name => Some(init.span().end),
+            _ => None,
+        }))
+    }
+    if let Some(found) = in_block(body, name, at) {
+        return found;
+    }
+    let found: RefCell<Option<Option<u32>>> = RefCell::new(None);
+    let mut b = body.clone();
+    crate::specialize::walk_block(
+        &mut b,
+        &mut |e| {
+            if found.borrow().is_some() {
+                return;
+            }
+            let hit = match e {
+                Expr::Block(inner) => in_block(inner, name, at),
+                Expr::If { then_block, elsifs, else_block, .. } => in_block(then_block, name, at)
+                    .or_else(|| elsifs.iter().find_map(|x| in_block(&x.body, name, at)))
+                    .or_else(|| else_block.as_ref().and_then(|x| in_block(x, name, at))),
+                _ => None,
+            };
+            if hit.is_some() {
+                *found.borrow_mut() = hit;
+            }
+        },
+        &mut |st| {
+            if found.borrow().is_none() {
+                if let Stmt::While { body, .. } = st {
+                    let hit = in_block(body, name, at);
+                    if hit.is_some() {
+                        *found.borrow_mut() = hit;
+                    }
+                }
+            }
+        },
+    );
+    found.into_inner().flatten()
 }
 
 /// Releases the struct locals declared in `block` when the block ends. Its moves are those of
@@ -3391,7 +3497,7 @@ fn lower_stmt(
             }
             strings.note_init(name, ty.as_ref(), init);
         }
-        Stmt::Assign { target, value, .. } => {
+        Stmt::Assign { target, value, span: assign_span } => {
             // A `List.new[String]()` stored straight into a field is owned by the struct, whose
             // glue releases its strings: built owned (`+s`), as inline in a constructor.
             let owned_value = match target {
@@ -3577,7 +3683,7 @@ fn lower_stmt(
                 // Rebinding a struct local releases its previous value first (SPEC «Memoria»:
                 // the new value is computed first, then the old one is released).
                 if let Some(old) = env.get(name).cloned() {
-                    if old != v {
+                    if old != v && !overwrite_reinit_struct(name, &old, *assign_span, value.span().end, instructions, strings) {
                         reassign_struct_drop(name, &old, instructions, counter, strings);
                     }
                 }
@@ -5375,6 +5481,11 @@ fn lower_expr_inner(
             }
             if fname == "clone_copy" && arg_names.len() == 1 {
                 return arg_names.into_iter().next().unwrap_or(dest);
+            }
+            // The mutable borrow selects the element ABI. The list primitive
+            // itself takes the list handle even through a transparent wrapper.
+            if fname == "list_get" && arg_names.len() == 2 && is_cell_handle(&args[0], strings) {
+                arg_names[0] = cell_get(&arg_names[0], counter, instructions);
             }
             // `xs.get_mut(i)` of a cell type: the `&mut T` is the element's own word.
             if fname == "list_get" && arg_names.len() == 2 && is_list_slot_call(e, strings) {

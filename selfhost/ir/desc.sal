@@ -265,3 +265,63 @@ fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], fields: 
         1
     else
         struct_has_heap_fields(structs, enums, fields, i + 1, n, depth, g)
+
+# A struct passed in registers (`agg_struct` in src/scalarize.rs): no type parameters, not kept
+# as a heap block (`stays`), and two or more fields with neither a tensor nor a struct that stays
+# a block; a single field is looked through.
+fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
+    si = tt_struct_find(all, name)
+    if depth > 16 || si < 0
+        return 0
+    sd = all.get(si)
+    if sd.tparams.len() > 0 || sd.stays == 1 || sd.fields.len() == 0
+        0
+    elsif sd.fields.len() == 1
+        any_agg_struct(all, &ts_trim(&sd.fields.get(0).ty), depth + 1)
+    else
+        ok = 1
+        i = 0
+        while i < sd.fields.len()
+            fty = ts_trim(&sd.fields.get(i).ty)
+            fi = tt_struct_find(all, &fty)
+            if fty.contains("Tensor") || (fi >= 0 && all.get(fi).stays == 1)
+                ok = 0
+            i = i + 1
+        ok
+
+# A `Copy` struct kept in slots (`copy_value_struct` in src/ir.rs): scalarised as itself (two or
+# more fields) and `Copy` (SPEC «Memoria»: no `Drop`, every field `Copy`).
+fn copy_value_struct_t(all: &List[TStruct], name: &String) -> Int ! alloc
+    si = tt_struct_find(all, name)
+    if si < 0
+        0
+    elsif all.get(si).fields.len() < 2 || any_agg_struct(all, name, 0) == 0
+        0
+    else
+        ty_is_copy_t(all, name, 0)
+
+# `ty` is `Copy` (`is_copy_type_ext` in src/ownership.rs): a scalar, a shared reference, or a
+# struct without `Drop` whose fields all are.
+fn ty_is_copy_t(all: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
+    t = ts_trim(ty)
+    if depth > 16 || t.len() == 0
+        0
+    elsif t.char(0) == 38
+        1 - ty_is_mut_ref(&t)
+    elsif t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("Unit") == 1 || t.eq("Symbol") == 1
+        1
+    else
+        si = tt_struct_find(all, &t)
+        if si < 0
+            0
+        else
+            sd = all.get(si)
+            if tt_struct_has_drop(&sd) == 1
+                0
+            else
+                ok = 1
+                k = 0
+                while k < sd.fields.len() && ok == 1
+                    ok = ty_is_copy_t(all, &sd.fields.get(k).ty, depth + 1)
+                    k = k + 1
+                ok

@@ -2441,7 +2441,7 @@ fn infer_method_call(
         let concrete = crate::specialize::specialized_receiver_method_name(&tname, field, receiver_args);
         let concrete_target = if type_args.is_empty() {
             types.fn_def(&concrete)
-                .filter(|fd| fd.type_params.is_empty())
+                .filter(|fd| fd.type_params.is_empty() && fd.name.ends_with(&concrete))
                 .map(|fd| fd.name.clone())
         } else {
             None

@@ -1,0 +1,8 @@
+# error: E_TYPE
+# An argument has its parameter's type: a `&String` is not an `Int`.
+fn take(n: Int) -> Int
+    n
+
+fn main() -> Int ! alloc
+    s = "a"
+    take(&s)

@@ -159,10 +159,31 @@ fn ty_compat_or_any(c: &mut IC, at: &String, pt: &String) -> Int ! alloc
             ty_compat_any_text(at, pt)
         else
             ty_try_any_coerce(c, at, pt)
-    elsif ty_compat(at, pt) == 1
+    elsif ty_compat_in(c, at, pt) == 1
         1
     else
         0
+
+# `ty_compat` inside the fn being inferred: a generic fn is checked once, with its own type
+# parameters erased to `Unknown` (src/infer.rs `erase_type_params`).
+fn ty_compat_in(c: &IC, a: &String, b: &String) -> Int ! alloc
+    tvs = ic_typevar_list(c)
+    ty_compat(&ty_erase_params(a, &tvs), &ty_erase_params(b, &tvs))
+
+# The names of `c.typevars` (`|T|U|`), lifetimes left out.
+fn ic_typevar_list(c: &IC) -> List[String] ! alloc
+    out = List.new[String]()
+    if c.typevars.len() > 0
+        text = c.typevars.get(0)
+        start = 0
+        i = 0
+        while i <= text.len()
+            if i == text.len() || text.char(i) == 124
+                if i > start && text.char(start) != 39
+                    out.push(text.slice(start, i))
+                start = i + 1
+            i = i + 1
+    out
 
 # `ty_compat_or_any` where the value is kept (a `let`, an assignment, a returned value): only an
 # owned value goes into an `any[P]` there. A borrowed one (`&p` as `&any[P]`) is a box that
@@ -258,14 +279,94 @@ fn ty_is_tensor(t: &String) -> Int ! alloc
     else
         ts_trim(t).contains("Tensor")
 
+# `a` is the value, `b` what is expected (src/infer.rs `types_compatible`): the same type
+# structurally, `Unknown` matching anything, `&mut T` reborrowing as `&T` but not the other way
+# round, a bare generic name matching any of its instances, and `Box[String]` its instance
+# `Box__String`. One divergence: the self-host types a list element read (`list_get`) as the
+# value `T` where the bootstrap lends `&T`, so a value against a reference of the same type is
+# not decided here (the `&T`/`T` clash of `if` and `match` arms is `ty_ref_owned_clash`).
 fn ty_compat(a: &String, b: &String) -> Int ! alloc
-    if ty_is_scalar(a) == 1 && ty_is_scalar(b) == 1
-        ts_trim(a).eq(ts_trim(b))
-    elsif ty_is_mut_ref(b) == 1 && ty_is_shared_ref(a) == 1
+    ta = ts_trim(a)
+    tb = ts_trim(b)
+    if ta.eq(tb) == 1 || ty_wild(&ta) == 1 || ty_wild(&tb) == 1
+        1
+    elsif ty_is_fn_text(&ta) == 1 && ty_is_fn_text(&tb) == 1
+        # A lambda is checked against its parameter where it is passed.
+        1
+    elsif tg_is_ref(&ta) == 1 || tg_is_ref(&tb) == 1
+        ty_compat_refs(&ta, &tb)
+    else
+        ty_compat_named(&ta, &tb)
+
+# `Unknown`, and the `$protocol_arg_N` that stands for a protocol's type argument.
+fn ty_wild(t: &String) -> Int ! alloc
+    if t.eq("Unknown") == 1 || (t.len() > 0 && t.char(0) == 36)
+        1
+    else
+        0
+
+fn ty_is_fn_text(t: &String) -> Int ! alloc
+    if t.len() >= 2 && t.slice(0, 2).eq("fn") == 1 && (t.len() == 2 || t.char(2) == 32 || t.char(2) == 40)
+        1
+    else
+        0
+
+fn ty_compat_refs(a: &String, b: &String) -> Int ! alloc
+    if tg_is_ref(a) == 0
+        ty_compat(a, &ty_ref_inner(b))
+    elsif tg_is_ref(b) == 0
+        ty_compat(&ty_ref_inner(a), b)
+    elsif ty_is_mut_ref(b) == 1 && ty_is_mut_ref(a) == 0
         # A `&T` does not lend what a `&mut T` asks for.
         0
     else
+        ty_compat(&ty_ref_inner(a), &ty_ref_inner(b))
+
+# One level of `&`, `&'a` and `mut` off a reference.
+fn ty_ref_inner(t: &String) -> String ! alloc
+    n = t.len()
+    i = ty_deref_mut(t, ty_deref_life(t, 1, n), n)
+    trim_spaces(t.slice(i, n))
+
+fn ty_compat_named(a: &String, b: &String) -> Int ! alloc
+    na = ty_base(a)
+    nb = ty_base(b)
+    aa = tg_args(a)
+    ab = tg_args(b)
+    if na.eq("Tensor") == 1 && nb.eq("Tensor") == 1
         1
+    elsif na.eq(nb) == 0
+        ty_compat_instance(&na, &aa, &nb, &ab)
+    elsif aa.len() != ab.len()
+        if aa.len() == 0 || ab.len() == 0
+            1
+        else
+            0
+    else
+        ty_compat_args(&aa, &ab, 0)
+
+fn ty_compat_args(aa: &List[String], ab: &List[String], i: Int) -> Int ! alloc
+    if i >= aa.len()
+        1
+    elsif ty_compat(&aa.get(i), &ab.get(i)) == 0
+        0
+    else
+        ty_compat_args(aa, ab, i + 1)
+
+fn ty_has_prefix(s: &String, p: &String) -> Int ! alloc
+    if s.len() > p.len() && s.slice(0, p.len()).eq(p) == 1
+        1
+    else
+        0
+
+# `Box[String]` against `Box__String`: the instance is named after its generic.
+fn ty_compat_instance(na: &String, aa: &List[String], nb: &String, ab: &List[String]) -> Int ! alloc
+    if aa.len() > 0 && ab.len() == 0 && ty_has_prefix(nb, &(na + "__")) == 1
+        1
+    elsif ab.len() > 0 && aa.len() == 0 && ty_has_prefix(na, &(nb + "__")) == 1
+        1
+    else
+        0
 
 fn ty_is_shared_ref(t: &String) -> Int ! alloc
     if ts_trim(t).slice(0, 1).eq("&") == 1 && ty_is_mut_ref(t) == 0
@@ -582,19 +683,33 @@ fn infer_args_free(c: &mut IC, args: &List[Expr], i: Int) -> Int ! alloc
     infer_args(c, args, i, args.len(), &mut tys)
     list_free(tys)
 
-fn infer_user_args(c: &mut IC, name: &String, params: &List[TParam], tys: &List[String], i: Int, n: Int) -> Int ! alloc
+# A generic callee's parameters are checked with its type parameters erased to `Unknown`, and the
+# receiver of `x.m()` is lent to a `&self` (src/infer.rs `erase_type_params`, `receiver_autoref`).
+fn infer_user_args(c: &mut IC, name: &String, params: &List[TParam], tps: &List[String], tys: &List[String], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     elsif ic_failed(c) == 1
         0
     else
-        pt = &params.get(i).ty
+        pt = ty_erase_params(&params.get(i).ty, tps)
         at = tys.get(i)
-        if ty_compat_or_any(c, &at, &pt) == 0
+        if ty_compat_or_any(c, &at, &pt) == 0 && infer_receiver_autoref(&params.get(i), &pt, &at, i) == 0
             ic_fail(c, &("argument type mismatch calling `" + name + "`: expected " + ty_msg(&pt) + ", found " + ty_msg(&at)))
-            infer_user_args(c, name, params, tys, i + 1, n)
-        else
-            infer_user_args(c, name, params, tys, i + 1, n)
+        infer_user_args(c, name, params, tps, tys, i + 1, n)
+
+fn ty_erase_params(t: &String, tps: &List[String]) -> String ! alloc
+    if tps.len() == 0
+        t.dup()
+    else
+        vals = List.new[String]()
+        ic_fill_text(&mut vals, tps.len(), &"Unknown")
+        tg_subst(t, tps, &vals)
+
+fn infer_receiver_autoref(p: &TParam, pt: &String, at: &String, i: Int) -> Int ! alloc
+    if i != 0 || p.name.eq("self") == 0 || tg_is_ref(pt) == 0
+        0
+    else
+        ty_compat(at, &ty_ref_inner(pt))
 
 # ---- method calls ----
 # A dotted call is `.m` (the receiver is the first argument), `q.m` with `q` a local (the receiver), a
@@ -777,11 +892,21 @@ fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &St
         _r = infer_record(c, id, &("s" + mangled))
         r
 
+# A mapping dot read as the receiver (`d.server.name.len()`) is checked in its own context,
+# path `V/` (`mapping_visit_args` lowers it); an ordinary field stays a field.
+fn infer_instance_recv(c: &mut IC, recv: &Expr, at: Int) -> String ! alloc
+    if c.rec == 2 && at > 0 && t_dot_read_candidate(recv) == 1
+        match recv
+            XField(base, f) => mapping_dot_value_at(c, recv, at, &"", &"V/")
+            _ => infer_expr(c, recv)
+    else
+        infer_expr(c, recv)
+
 # `recv.name(args)`: `args[0]` is the receiver, typed once and bound as `__recv` so a chain of calls
 # is inferred in linear time.
 fn infer_instance(c: &mut IC, fld: &String, args: &List[Expr], ta: &String, id: &String, kind: &String) -> String ! alloc
     at = c.xp.get(0)
-    rty = infer_expr(c, &args.get(0))
+    rty = infer_instance_recv(c, &args.get(0), at)
     # A nested receiver can itself contain a generic call. Its offset is
     # not the offset of this method specialization or argument context.
     c.xp.set(0, at)
@@ -1495,29 +1620,29 @@ fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
     else
         1
 
-# A move into an interior dictionary is only enabled for the same
-# scope-owned heap case as the bootstrap. Cross-arena export is separate.
-fn mapping_owned_store_scope(c: &IC) -> Int ! alloc
-    idx = ic_get(&c.sigs, &c.cur.get(0))
-    if idx <= 0
+# A nested path whose root is a shared `&Dict` cannot be mutated. Checked before the path read is
+# inferred, as src/mapping_access.rs does, so the read's own requirements (the `panic` effect) do
+# not hide the E_BORROW.
+fn mapping_nested_shared_root(c: &mut IC, e: &Expr) -> Int ! alloc
+    if mapping_direct_local(e) == 1
         return 0
-    f = c.fns.get(idx - 1)
-    if f.arena == 1
-        return 0
-    i = 0
-    while i < f.params.len()
-        if f.params.get(i).mode == 3
-            return 0
-        i = i + 1
-    1
+    root = mapping_nested_root_type(c, e)
+    if ty_base(&ty_deref(&root)).eq("Dict") == 1 && tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0
+        1
+    else
+        0
 
-fn mapping_owned_store_root(e: &Expr) -> Int ! alloc
+# The root of an owned nested store: a loan `&mut d` of an owned local, or a named exclusive
+# `&mut Dict` (src/mapping_access.rs `write`). Inside `@arena`/`keep` too: the runtime exports
+# the value into the leaf Dict's allocator (`sal_dict_put_owned_export`).
+fn mapping_owned_store_root(c: &mut IC, e: &Expr) -> Int ! alloc
     match e
         XUnary(op, inner) =>
-            if op.eq("refmut") == 1
-                mapping_direct_local(&inner)
+            if op.eq("refmut") == 1 && mapping_direct_local(&inner) == 1 && tg_is_ref(&infer_expr(c, &inner)) == 0
+                1
             else
                 0
+        XIdent(name) => ty_is_mut_ref(&infer_expr(c, e))
         _ => 0
 
 # Normalize receiver paths before ordinary index inference. The selected
@@ -1574,6 +1699,8 @@ fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: In
     mapping_index_assign_args_resolved(c, args, value, xp)
 
 fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+    if mapping_nested_shared_root(c, &args.get(0)) == 1
+        return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
     receiver = infer_expr(c, &args.get(0))
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -1604,8 +1731,8 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
     if nested && tg_is_ref(&mapping_index_result(&vt)) == 1
         root = mapping_nested_root_type(c, &args.get(0))
-        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
-            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
+        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || (tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0)
+            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and an owned or exclusive root")
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
     elsif nested && mapping_inert_read_key(value) == 0
         return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert scalar value")
@@ -1719,6 +1846,9 @@ fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String, xp: Int) -> In
         return 0
     fname = c.cur.get(0).dup()
     root = mapping_path_prepare(c, base, &fname, xp, 0)
+    if mapping_nested_shared_root(c, &root) == 1
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return 0
     target = ty_deref(&infer_expr(c, &root))
     bn = ty_base(&target)
     if tt_struct_find(&c.env.structs, &bn) >= 0
@@ -1760,6 +1890,9 @@ fn mapping_delete_operands(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) ->
     mapping_delete_operands_resolved(c, base, key_expr, xp)
 
 fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp: Int) -> String ! alloc
+    if mapping_nested_shared_root(c, base) == 1
+        ic_fail(c, &"E_BORROW: nested delete requires an exclusive root")
+        return "Unknown"
     receiver = infer_expr(c, base)
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -1860,6 +1993,9 @@ fn mapping_compound_operands(c: &mut IC, name: &String, operands: &List[Expr], r
     mapping_compound_operands_resolved(c, name, operands, rhs, xp)
 
 fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int) -> String ! alloc
+    if mapping_nested_shared_root(c, &operands.get(0)) == 1
+        ic_fail(c, &"E_BORROW: compound assignment requires an owned exclusive root")
+        return "Unknown"
     receiver = infer_expr(c, &operands.get(0))
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
@@ -2064,8 +2200,8 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
             ic_fail(c, &"E_TYPE: nested assignment requires matching value and alloc effect")
             return "Unknown"
         if owned == 1
-            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(&args.get(0)) == 0 || mapping_owned_store_scope(c) == 0
-                ic_fail(c, &"E_TYPE: unsupported nested owned store or arena/keep scope")
+            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(c, &args.get(0)) == 0
+                ic_fail(c, &"E_TYPE: unsupported nested owned store")
                 return "Unknown"
         elsif scalar == 0
             ic_fail(c, &"E_TYPE: nested scalar assignment requires scalar value")
@@ -2459,11 +2595,13 @@ fn infer_t_list_op(c: &mut IC, name: &String, tys: &List[String], xs: &String, e
         # Internal: the `for x in xs` that consumes `xs` (`for_resolve`).
         "Unit"
     elsif name.eq("list_push") == 1
+        # SPEC «Memoria»: the list is changed in place; the call has no value.
         _a = infer_t_elem_ok(c, tys, 1, elem)
-        xs.dup()
+        "Unit"
     elsif name.eq("list_set") == 1
+        # SPEC «Memoria»: the list is changed in place; the call has no value.
         _a = infer_t_elem_ok(c, tys, 2, elem)
-        xs.dup()
+        "Unit"
     elsif name.eq("list_option_get_ref") + name.eq("list_option_get_mut") > 0
         if ty_base(&elem).eq("Option") == 0 || ty_type_arg(&elem, 0).len() == 0
             ic_fail(c, &(name + " expects List[Option[T]]"))
@@ -2488,7 +2626,7 @@ fn infer_t_elem_ok(c: &mut IC, tys: &List[String], i: Int, elem: &String) -> Int
         0
     elsif i >= tys.len()
         0
-    elsif ty_compat(&tys.get(i), elem) == 0
+    elsif ty_compat_in(c, &tys.get(i), elem) == 0
         ic_fail(c, &("list element type mismatch: expected " + ty_msg(elem) + ", found " + ty_msg(&tys.get(i))))
     else
         0
@@ -2584,9 +2722,10 @@ fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k:
         _a = infer_t_key_ok(c, tys, k)
         infer_t_wrap(&"Option", v)
     elsif name.eq("dict_put") == 1
+        # The dict is changed in place; the call has no value (src/infer.rs `dict_put`).
         _a = infer_t_key_ok(c, tys, k)
         infer_t_dict_val_ok(c, tys, v)
-        d.dup()
+        "Unit"
     else
         _a = infer_t_key_ok(c, tys, k)
         "Bool"
@@ -2605,7 +2744,8 @@ fn infer_t_key_ok(c: &mut IC, tys: &List[String], k: &String) -> Int ! alloc
         0
     elsif tys.len() < 2
         0
-    elsif ty_compat(&tys.get(1), k) == 0
+    elsif ty_compat(&tys.get(1), k) == 0 && ty_compat(&ty_peel_ref(&tys.get(1)), k) == 0
+        # A dict stores the key pointer: `&String` and `String` are that same pointer (`dict_key_ok`).
         ic_fail(c, &"dict key type mismatch")
     else
         0
@@ -2688,8 +2828,8 @@ fn infer_user_call_with_dot_skip(c: &mut IC, name: &String, f: &TFn, args: &List
         "Unknown"
     else
         _a = infer_user_call_args(c, f, args, 0, tys, dot_at, dot_skip)
-        infer_user_args(c, name, &f.params, tys, 0, args.len())
         tps = tg_type_params(&f.tparams)
+        infer_user_args(c, name, &f.params, &tps, tys, 0, args.len())
         if f.ret.len() == 0
             "Unknown"
         elsif tps.len() > 0
@@ -3281,7 +3421,13 @@ fn infer_struct_fields(c: &mut IC, sd: &TStruct, tys: &List[String], i: Int, n: 
     else
         fld = (&sd.fields).get(i)
         at = tys.get(i)
-        if ty_compat(&at, &fld.ty) == 0
+        ft = ty_erase_params(&fld.ty, &tg_type_params(&sd.tparams))
+        if ty_base(&ft).eq("any") == 1
+            # A field `any[P]` takes an owned value of a type that claims `P`, in a box.
+            if ty_compat_or_any_owned(c, &at, &ft) == 0 && ic_failed(c) == 0
+                _f = ic_fail(c, &("struct `" + sd.name + "` field `" + fld.name + "`: expected " + ty_msg(&fld.ty) + ", found " + ty_msg(&at)))
+            infer_struct_fields(c, sd, tys, i + 1, n)
+        elsif ty_compat(&at, &ft) == 0
             _f = ic_fail(c, &("struct `" + sd.name + "` field `" + fld.name + "`: expected " + ty_msg(&fld.ty) + ", found " + ty_msg(&at)))
             0
         else
@@ -4129,26 +4275,29 @@ fn infer_unary(c: &mut IC, op: &String, inner: &Expr) -> String ! alloc
         "not" =>
             infer_check_not_tensor(c, &ut)
             ut
-        "ref" => "&" + ut
-        "refmut" => "&mut " + ut
+        "ref" => infer_ref_of(&ut, 0)
+        "refmut" => infer_ref_of(&ut, 1)
         "deref" => ty_peel_ref(&ut)
         _ => ut
+
+# `&r` of a reference reborrows its referent: there is no `&&T`. A `&mut` of a shared reference
+# stays shared, so the mismatch shows where `&mut` is expected (src/infer.rs `infer_ref_unary`).
+fn infer_ref_of(ut: &String, mutable: Int) -> String ! alloc
+    if tg_is_ref(ut) == 0
+        if mutable == 1
+            "&mut " + ut
+        else
+            "&" + ut
+    elsif mutable == 1
+        ts_trim(ut)
+    else
+        "&" + ty_ref_inner(&ts_trim(ut))
 
 # The type under one `&` or `&mut`. A value that is not a reference is unchanged.
 fn ty_peel_ref(t: &String) -> String ! alloc
     u = ts_trim(t)
-    if u.len() >= 5
-        if u.slice(0, 5).eq("&mut ") == 1
-            u.slice(5, u.len())
-        elsif u.slice(0, 1).eq("&") == 1
-            u.slice(1, u.len())
-        else
-            u
-    elsif u.len() >= 1
-        if u.slice(0, 1).eq("&") == 1
-            u.slice(1, u.len())
-        else
-            u
+    if tg_is_ref(&u) == 1
+        ty_ref_inner(&u)
     else
         u
 
@@ -4374,6 +4523,9 @@ fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) ->
     fname = c.cur.get(0).dup()
     xp = mapping_dot_stmt_offset(st.id)
     root = mapping_path_prepare(c, base, &fname, xp, 0)
+    if mapping_nested_shared_root(c, &root) == 1
+        ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
+        return 1
     receiver = infer_expr(c, &root)
     if receiver.len() == 0
         return 0
@@ -4408,7 +4560,8 @@ fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String
 fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
     if mapping_dot_tail_place(b) == 0
         return infer_mapping_expected(c, &b.tail, expected)
-    mapping_dot_value_checked(c, &b.tail, 0 - b.id, expected)
+    # Tails have their own path, `T/`: only a statement binds a borrowed read to a local.
+    mapping_dot_value_at(c, &b.tail, 0 - b.id, expected, &"T/")
 
 fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
     mapping_dot_value_at(c, e, id, expected, &"")
@@ -4462,7 +4615,14 @@ fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &Stri
         ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
         return "Unknown"
     operands = mapping_dot_operands(base, fld)
-    mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
+    result = mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
+    # A borrowed value (`&String`) is bound to a local first, `r = d.answer`, as in the bootstrap
+    # (tests/lang/mapping/index_borrowed_string.sal); in any other context (a tail, an argument,
+    # an operand, a condition) it stays gated. Inner `Dict`s go through the nested paths.
+    bound = record_fn.eq(&c.cur.get(0)) == 1
+    if tg_is_ref(&result) == 1 && !bound && ty_base(&ty_deref(&result)).eq("Dict") == 0 && mapping_direct_local(base) == 1
+        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    result
 
 # ---- statements ----
 # Returns 1 when the statement diverges.
@@ -4799,7 +4959,7 @@ fn infer_protocol_methods(c: &mut IC, p: &TProtocol, i: Int, n: Int) -> Result[I
             provided_params(&pm.params, 0, &mut params)
             tparams = p.tparams.clone()
             provided_type_params(&pm.tparams, 0, &mut tparams)
-            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name, p.tparams.clone()).block(&pm.body)
+            body = ProvidedCopy("", "any[" + p.name + "]", "__protocol_static_" + p.name, p.tparams.clone(), List.new[String](), List.new[String]()).block(&pm.body)
             f = TFn("__protocol_body", params, body, pm.ret.dup(), 0, 0, pm.fx.clone(), tparams, List.new[TGenericBound](), "", 0, "", "", "")
             r = infer_fn(c, &f)
             if result_is_err(&r) == 1

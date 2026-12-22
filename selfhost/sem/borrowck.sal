@@ -65,6 +65,9 @@ struct BKRefs
     rf_name: List[String]
     rf_arg: List[Int]
     rf_mut: List[Int]
+    # Each method `T__m` and how it takes `self`: 0 by value, 1 `&self`, 2 `&mut self`.
+    sm_name: List[String]
+    sm_mode: List[Int]
 
 struct BK
     env: TEnv
@@ -143,7 +146,9 @@ fn bk_refs_new() -> BKRefs ! alloc
     names = List.new[String]()
     args = List.new[Int]()
     mutable = List.new[Int]()
-    BKRefs(names, args, mutable)
+    methods = List.new[String]()
+    modes = List.new[Int]()
+    BKRefs(names, args, mutable, methods, modes)
 
 fn bk_new(tp: &TProgram) -> BK ! alloc
     cells = List.new[Int]()
@@ -152,6 +157,8 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     cells.push(0)
     cells.push(0)
     cells.push(0)
+    cells.push(0)
+    # 1 while the current fn returns a type that carries a reference (`ret_refs`).
     cells.push(0)
     env = tenv_new(tp)
     err = List.new[String]()
@@ -228,6 +235,16 @@ fn bk_ref_fns_go(c: &mut BK, fns: &List[TFn], i: Int) -> Int ! alloc
         0
     else
         f = fns.get(i)
+        if f.params.len() > 0 && f.params.get(0).name.eq("self") == 1 && bk_sm_find(c, &f.name) < 0
+            sty = ts_trim(&f.params.get(0).ty)
+            smode = if bk_mut_ref(&sty) == 1
+                2
+            elsif own_ty_is_ref(&sty) == 1
+                1
+            else
+                0
+            c.refs.sm_name.push(f.name.clone())
+            c.refs.sm_mode.push(smode)
         if own_ty_is_ref(&f.ret) == 1
             k = bk_ref_source(&f.params, &bk_life_of(&f.ret))
             if k >= 0 && bk_rf_find(c, &f.name) < 0
@@ -1102,7 +1119,7 @@ fn bk_dict_owned_root(c: &BK, e: &Expr) -> Int ! alloc
             _ => bk_dict_owned_place(c, e)
 
 fn bk_dict_method_slot(c: &BK, name: &String) -> Int ! alloc
-    dot = find_char(name, 46, 0, name.len())
+    dot = bk_find_char(name, 46, 0, name.len())
     if dot <= 0
         0
     else
@@ -1118,11 +1135,13 @@ fn bk_dict_method_slot(c: &BK, name: &String) -> Int ! alloc
 fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int, mode: Int) -> Int ! alloc
     method_slot = bk_dict_method_slot(c, name)
     direct = name.eq("dict_at") + name.eq("dict_at_mut") + method_slot
-    if direct > 0 && mode == 0 && slot_init == 0
+    # Only a read of the slot (visit mode 1, `Use::Read` in src/borrowck.rs) needs the binding;
+    # mode 0 is the scan pass and mode 2 a move, such as the tail of a branch.
+    if direct > 0 && mode == 1 && slot_init == 0
         return bk_fail(c, &"E_BORROW: bind the dictionary slot reference to a local before using it")
     if method_slot == 1
         if mode != 0
-            dot = find_char(name, 46, 0, name.len())
+            dot = bk_find_char(name, 46, 0, name.len())
             recv = name.slice(0, dot)
             receiver = XIdent(recv)
             if bk_dict_owned_place(c, &receiver) == 0
@@ -1156,6 +1175,7 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
     bk_protocol_recv(c, name, mode, bk_tick(c))
+    bk_method_recv(c, name, args, mode, bk_tick(c))
     bk_recv_loan(c, name, args, mode, bk_tick(c))
     if mode == 0
         0
@@ -1344,7 +1364,7 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         epos = bk_visit(c, &st.expr, bk_child(mode))
         _n = bk_bind_ref(c, st, &place, epos, mode)
         0
-    elsif cplace.len() > 0
+    elsif cplace.len() > 0 && bk_is_get_mut(&st.expr) + bk_is_get_copy(c, st) == 0
         # Argument loans end at the call boundary. The returned reference
         # starts there, not at the start of argument evaluation: preserve
         # conflicts between distinct arguments, without overlapping its
@@ -1401,7 +1421,10 @@ fn bk_stmt_field(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         bk_write(c, &bk_place(&st.target), bk_clock(c))
 
 fn bk_returned(c: &mut BK, e: &Expr) -> Int ! alloc
-    if bk_escapes(c, e) == 1
+    if c.cells.get(4) == 0
+        # Only a result that carries a reference can outlive a local (`returned` in Rust).
+        0
+    elsif bk_escapes(c, e) == 1
         bk_fail(c, &"E_BORROW: returning a reference to a local")
     else
         0
@@ -1488,6 +1511,8 @@ fn bk_escapes_elsifs(c: &BK, elsifs: &List[TElsif], i: Int, n: Int) -> Int ! all
             bk_escapes_elsifs(c, elsifs, i + 1, n)
 
 fn bk_fn(c: &mut BK, f: &TFn) -> Int ! alloc
+    seen = List.new[String]()
+    c.cells.set(4, bk_ref_carrying(c, &f.ret, &mut seen))
     _pm = bk_prepare_protocol_modes(c, &f.generic_bounds, 0)
     _p = bk_params(c, &f.params, 0, list_len(&f.params))
     _s = bk_block(c, &f.body, 1, 0)
@@ -1615,7 +1640,7 @@ fn bk_protocol_mode_find(c: &BK, key: &String, i: Int) -> Int ! alloc
 # method mode from the current generic bounds rather than treating it as a
 # read-only call with no receiver argument.
 fn bk_protocol_call_index(c: &BK, name: &String) -> Int ! alloc
-    dot = find_char(name, 46, 0, name.len())
+    dot = bk_find_char(name, 46, 0, name.len())
     if dot <= 0
         0 - 1
     else
@@ -1651,7 +1676,7 @@ fn bk_protocol_recv(c: &mut BK, name: &String, mode: Int, at: Int) -> Int ! allo
         if modes.len() == 0 || modes.slice(0, 1).eq("?") == 1
             0
         else
-            dot = find_char(name, 46, 0, name.len())
+            dot = bk_find_char(name, 46, 0, name.len())
             recv = name.slice(0, dot)
             self_mode = modes.slice(0, 1)
             if self_mode.eq("0") == 1
@@ -1662,6 +1687,39 @@ fn bk_protocol_recv(c: &mut BK, name: &String, mode: Int, at: Int) -> Int ! allo
                 bk_loan(c, &recv, 1, at, at + 1)
             else
                 0
+
+fn bk_sm_find(c: &BK, name: &String) -> Int ! alloc
+    i = 0
+    while i < c.refs.sm_name.len()
+        if c.refs.sm_name.get(i).eq(name) == 1
+            return i
+        i = i + 1
+    0 - 1
+
+# `T__m(recv, ..)`, a method call the methods pass lowered with its receiver passed bare:
+# `&self` lends `recv` shared at the call and `&mut self` exclusive, as a protocol receiver
+# does (`bk_protocol_recv`). A receiver written `&x`/`&mut x` is lent by the argument itself.
+fn bk_method_recv(c: &mut BK, name: &String, args: &List[Expr], mode: Int, at: Int) -> Int ! alloc
+    k = bk_sm_find(c, name)
+    if mode == 0 || k < 0 || args.len() == 0 || bk_is_ref_expr(&args.get(0)) == 1
+        0
+    else
+        place = bk_place(&args.get(0))
+        dot = bk_find_char(&place, 46, 0, place.len())
+        root = if dot < 0
+            place.clone()
+        else
+            place.slice(0, dot)
+        # As src/borrowck.rs today: a receiver reached through a reference (`self: &mut T`)
+        # takes no loan here, only an owned one does.
+        if place.len() == 0 || own_ty_is_ref(&tenv_type(&c.env, &root)) == 1
+            0
+        elsif c.refs.sm_mode.get(k) == 2
+            bk_loan(c, &place, 1, at, at + 1)
+        elsif c.refs.sm_mode.get(k) == 1
+            bk_loan(c, &place, 0, at, at + 1)
+        else
+            0
 
 fn bk_fns(c: &mut BK, fns: &List[TFn], i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
@@ -2006,6 +2064,56 @@ fn bk_is_get_ref(c: &BK, st: &TStmt) -> Int ! alloc
                     0
                 else
                     1
+        _ => 0
+
+# The type carries a reference (`ref_carrying` in src/borrowck.rs): a `&`, a `Thread`, a struct
+# with lifetimes, or a type argument or field that does.
+fn bk_ref_carrying(c: &BK, ty: &String, seen: &mut List[String]) -> Int ! alloc
+    if own_ty_is_ref(ty) == 1
+        return 1
+    base = ty_base(ty)
+    si = tt_struct_find(&c.env.structs, &base)
+    if base.eq("Thread") == 1 && si < 0
+        return 1
+    k = 0
+    arg = ty_type_arg(ty, k)
+    while arg.len() > 0
+        if bk_ref_carrying(c, &arg, seen) == 1
+            return 1
+        k = k + 1
+        arg = ty_type_arg(ty, k)
+    if si < 0 || bk_seen(seen, &base) == 1
+        return 0
+    st = (&c.env.structs).get(si)
+    if st.lifetimes.len() > 0
+        return 1
+    seen.push(base.clone())
+    j = 0
+    while j < st.fields.len()
+        if bk_ref_carrying(c, &st.fields.get(j).ty, seen) == 1
+            return 1
+        j = j + 1
+    0
+
+fn bk_seen(seen: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < seen.len()
+        if seen.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
+# `n = xs.get(i)` of a `Copy` element copies it out (Rust `let n = xs[i]`): `n` holds no loan.
+# The complement of `bk_is_get_ref`: an element of unknown type binds by value too. With
+# `xs.get_mut(i)` (`bk_is_get_mut`, an exclusive loan) it skips the origin-table branch of
+# `bk_stmt_bind`, which lends shared; `list_option_get_ref` and a non-`Copy` `get` keep it.
+fn bk_is_get_copy(c: &BK, st: &TStmt) -> Int ! alloc
+    match st.expr
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_get") == 0 || args.len() != 2 || bk_ref_mut(&args.get(0)) == 1
+                0
+            else
+                1 - bk_is_get_ref(c, st)
         _ => 0
 
 fn bk_is_get_mut(e: &Expr) -> Int ! alloc

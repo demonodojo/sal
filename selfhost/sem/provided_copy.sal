@@ -41,6 +41,10 @@ struct ProvidedCopy
     statics: String
     # Protocol type parameters used by abstract static dispatch stubs.
     tparams: List[String]
+    # The claim's protocol type parameters and their arguments (`T` → `Int` for `impl
+    # Collection[Int]`), replaced in the body's types as `subst_block` does in src/protocols.rs.
+    sub_from: List[String]
+    sub_to: List[String]
 
 method ProvidedCopy.block(&self, b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
@@ -57,13 +61,19 @@ method ProvidedCopy.stmts(&self, xs: &List[TStmt], i: Int, out: &mut List[TStmt]
 
 method ProvidedCopy.ty(&self, t: &String) -> String ! alloc
     if self.self_ty.len() == 0
-        t.dup()
+        self.sub(t)
     else
         tps = List.new[String]()
         tps.push("Self")
         vals = List.new[String]()
         vals.push(self.self_ty.dup())
-        tg_subst(t, &tps, &vals)
+        tg_subst(&self.sub(t), &tps, &vals)
+
+method ProvidedCopy.sub(&self, t: &String) -> String ! alloc
+    if self.sub_from.len() == 0
+        t.dup()
+    else
+        tg_subst(t, &self.sub_from, &self.sub_to)
 
 method ProvidedCopy.list(&self, xs: &List[Expr]) -> List[Expr] ! alloc
     out = List.new[Expr]()
@@ -84,9 +94,9 @@ method ProvidedCopy.targs(&self, targs: &String) -> String ! alloc
         else
             pc_replace_type_params(targs, &self.tparams, 0, "")
     elsif self.stamp.len() == 0 || stamped(targs, 0) == 0
-        targs.dup()
+        self.sub(targs)
     else
-        targs.dup() + "~" + self.stamp
+        self.sub(targs) + "~" + self.stamp
 
 # `Self.make` → `T.make`, or `<statics>__make`.
 method ProvidedCopy.call_targs(&self, name: &String, targs: &String) -> String ! alloc

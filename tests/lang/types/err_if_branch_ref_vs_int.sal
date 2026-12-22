@@ -1,0 +1,12 @@
+# error: E_TYPE
+# Both branches of an `if` that gives a value have one type: `&String` is not `Int`.
+fn pick(s: &String, b: Bool) -> Int
+    x = if b
+        s
+    else
+        1
+    0
+
+fn main() -> Int ! alloc
+    s = "a"
+    pick(&s, true)
