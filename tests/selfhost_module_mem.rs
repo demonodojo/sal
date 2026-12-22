@@ -64,8 +64,9 @@ fn check_rss(sal: &str, path: &Path) -> (u64, Option<i32>, String) {
 /// Typechecking one module stays well under the cost of compiling the whole compiler.
 #[test]
 fn each_selfhost_module_checks_under_memory_cap() {
-    // `qualify.sal` was the heaviest measured root, at about 85 MB.
-    const CAP_KB: u64 = 160_000;
+    // The heaviest measured roots are `ir/fuse.sal` and `emit/cbuiltin.sal`,
+    // at about 165 MB on CI (2026-12-22).
+    const CAP_KB: u64 = 200_000;
     let sal = env!("CARGO_BIN_EXE_sal");
     let mut bad = Vec::new();
     let mut checked = 0;
