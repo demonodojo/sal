@@ -216,11 +216,20 @@ fn mapping_index_place(e: &Expr) -> Int ! alloc
         _ => 0
 
 fn mapping_fresh_offset(counter: &mut List[Int]) -> Int ! alloc
+    mapping_fresh_offset_at(counter, 1048575)
+
+# A separate range, beyond realistic source offsets, for calls inserted by this pass: the
+# counter, shared throughout each function, in the high bits keeps them in creation order; the
+# low 20 bits carry the source offset the call stands for (1048575 when none), which the
+# specialization order reads as the bootstrap's span (`sp_rec_key` in selfhost/sem/specialize.sal).
+fn mapping_fresh_offset_at(counter: &mut List[Int], pos: Int) -> Int ! alloc
     n = counter.get(0) + 1
     counter.set(0, n)
-    # A separate range, beyond realistic source offsets, for calls inserted
-    # by this pass. The caller shares the counter throughout each function.
-    1099511627776 + n
+    low = if pos < 0 || pos > 1048574
+        1048575
+    else
+        pos
+    1099511627776 + n * 1048576 + low
 
 fn mapping_type_args(target: &String) -> String ! alloc
     args = tg_args(target)
@@ -256,7 +265,7 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
     base = ty_base(&target)
     builtin = base.eq("Dict") == 1
     type_args = mapping_type_args(&target)
-    at = mapping_fresh_offset(counter)
+    at = mapping_fresh_offset_at(counter, xp)
     local = "$map_" + at.to_str()
     constructor = if builtin
         "dict_new"
@@ -284,7 +293,7 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
         actual.push(XIdent(local.dup()))
         actual.push(key)
         actual.push(value)
-        insert_at = mapping_fresh_offset(counter)
+        insert_at = mapping_fresh_offset_at(counter, xp)
         if builtin
             out.push(TStmt(0, "", XCall("dict_put", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
         else
@@ -322,7 +331,7 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
             0
         i = i + 1
     tail = if mapping_dot_tail_place(b) == 1
-        mapping_lower_dot_value(&b.tail, 0 - b.id, fname, records, counter, errs)
+        mapping_lower_dot_at(&b.tail, 0 - b.id, fname, &"T/", records, counter, errs)
     else
         mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
     TBlock(out, tail, b.id)
@@ -332,13 +341,19 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
 fn mapping_dot_arg_path(i: Int) -> String ! alloc
     "C" + i.to_str() + "/"
 
-fn mapping_visit_args(xs: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
+# `.m(recv, args..)` carries its receiver as `xs[0]`: inference numbers the dot-read paths
+# over the explicit arguments only (`dot_skip` in infer.sal), so the lowering skips it too;
+# a dot read as the receiver has its own path, `V/`.
+fn mapping_visit_args(xs: &List[Expr], fname: &String, xp: Int, skip: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()
     i = 0
     while i < xs.len()
         arg = xs.get(i)
-        value = if xp > 0 && t_dot_read_candidate(&arg) == 1
-            mapping_lower_dot_at(&arg, xp, fname, &mapping_dot_arg_path(i), records, counter, errs)
+        value = if xp > 0 && i >= skip && t_dot_read_candidate(&arg) == 1
+            mapping_lower_dot_at(&arg, xp, fname, &mapping_dot_arg_path(i - skip), records, counter, errs)
+        elsif xp > 0 && i == 0 && skip == 1 && t_dot_read_candidate(&arg) == 1
+            # The receiver of `.m(..)` (`d.server.name.len()`), path `V/` (`infer_instance`).
+            mapping_lower_dot_at(&arg, xp, fname, &"V/", records, counter, errs)
         else
             mapping_visit(&arg, fname, records, counter, errs)
         out.push(value)
@@ -389,7 +404,11 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
             elsif name.eq("$mapping_delete") == 1
                 mapping_lower_delete(&args, fname, xp, records, counter, errs)
             else
-                XCall(name.dup(), mapping_visit_args(&args, fname, xp, records, counter, errs), targs.dup(), xp)
+                skip = if name.len() > 0 && name.char(0) == 46
+                    1
+                else
+                    0
+                XCall(name.dup(), mapping_visit_args(&args, fname, xp, skip, records, counter, errs), targs.dup(), xp)
         XBin(op, l, r) =>
             left = mapping_visit(&l, fname, records, counter, errs)
             right = mapping_visit(&r, fname, records, counter, errs)

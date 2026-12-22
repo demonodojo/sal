@@ -152,6 +152,9 @@ struct DC
     cst: NM
     # Active enum payload pattern binders, counted across nested match arms.
     borrowed: NM
+    # How many statements bind each name to a value (`binding_inits` in src/drops.rs): a pattern
+    # binder is not one, so it does not make a later local of its name `rebound`.
+    rbn: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -198,7 +201,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -2916,6 +2919,8 @@ fn dr_bound_struct(c: &DC, e: &Expr) -> String ! alloc
 
 # Folds the release kind of one more binding of `name` into `rbk`.
 fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
+    inits = nm_get(&c.rbn, name) + 1
+    nm_put(&mut c.rbn, name, inits)
     k = dr_rebind_kind(c, e)
     dr_mixed_note(c, name, e, k)
     old = nm_get(&c.rbk, name)
@@ -3014,11 +3019,11 @@ fn dr_plain_kind(k: Int) -> Int
         k
 
 # Bound more than once in the body, every time to a fresh value of one kind (`rebound_locals` in
-# src/drops.rs); a parameter is not a body binding.
+# src/drops.rs); a parameter or a pattern binder is not a body binding (`rbn`).
 fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
     if dr_mixed(c, name) != 0
         1
-    elsif nm_get(&c.defs, name) - param_named(&c.ps, name, 0, c.ps.len()) < 2
+    elsif nm_get(&c.rbn, name) < 2
         0
     else
         k = nm_get(&c.rbk, name)
@@ -5963,13 +5968,13 @@ fn dr_returns_fresh(name: &String) -> Int ! alloc
         0
 
 # A field typed Int, Float or Bool cannot alias heap memory.
+# Both ends: the parser writes `K ,V ` and a mapping literal `K, V` (`mapping_type_args`).
 fn trim_type_piece(t: &String) -> String ! alloc
-    n = str_len(t)
-    if n > 0
-        if str_char(t, n - 1) == 32
-            trim_type_piece(&str_slice(t, 0, n - 1))
-        else
-            t.dup()
+    n = t.len()
+    if n > 0 && t.char(n - 1) == 32
+        trim_type_piece(&t.slice(0, n - 1))
+    elsif n > 0 && t.char(0) == 32
+        trim_type_piece(&t.slice(1, n))
     else
         t.dup()
 

@@ -130,7 +130,8 @@ fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: 
 fn cell_scan_ref(env: &TEnv, params: &List[TParam], inner: &Expr, names: &mut List[String]) -> Int ! alloc
     match inner
         XIdent(name) =>
-            if cell_scan_param(params, &name, 0) == 0 && tt_is_cell(&env.structs, &ty_deref(&cell_scan_type(env, inner))) == 1
+            ty = cell_scan_type(env, inner)
+            if cell_scan_param(params, &name, 0) == 0 && ty_is_mut_ref(&ty) == 0 && tt_is_cell(&env.structs, &ty_deref(&ty)) == 1
                 cell_scan_add(names, &name)
             else
                 0

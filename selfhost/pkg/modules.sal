@@ -396,7 +396,9 @@ fn graph_protocol_append_impls(src: &List[TImpl], i: Int, out: &mut List[TImpl])
     else
         imp = src.get(i)
         if graph_impl_exists(out, &imp, 0) == 0
-            out.push(imp.clone())
+            copy = imp.clone()
+            copy.imported = 1
+            out.push(copy)
         graph_protocol_append_impls(src, i + 1, out)
 
 fn graph_impl_exists(xs: &List[TImpl], imp: &TImpl, i: Int) -> Int ! alloc

@@ -2746,33 +2746,32 @@ fn selfhost_deprecation_warnings_match_bootstrap() {
 #[test]
 fn selfhost_mapping_index_contextual_lowering_runtime() {
     let stage1 = compile_selfhost(false);
+    // A borrowed index read binds a `&String` from an owned local and from an owned field
+    // of one. Through a shared parameter it is still `E_BORROW` in both compilers.
     let source = r#"
-fn read(d: &Dict[Int, String]) -> &String ! panic
-    d[1]
-
 struct Store
     entries: Dict[Int, String]
-
-fn read_store(s: &Store) -> &String ! panic
-    s.entries[1]
 
 fn main() -> Int ! alloc, panic
     d = Dict.new[Int, String]()
     d.put(1, "one")
-    s = Store(d)
-    if read(&d) == "one" && read_store(&s) == "one"
-        42
-    else
-        0
+    e = Dict.new[Int, String]()
+    e.put(1, "three")
+    s = Store(e)
+    a = d[1]
+    b = s.entries[1]
+    a.len() * 10 + b.len() + 7
 "#;
     let path = write_temp_sal(source);
+    let bin = path.with_extension("bin");
     let mut cmd = Command::new(&stage1);
-    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-contextual")).current_dir(root());
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-index-contextual")).current_dir(root());
     let out = stage1_output(cmd);
     assert!(out.status.success(),
         "contextual mapping index failed: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42",
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42),
         "contextual mapping index returned the wrong value");
+    let _ = fs::remove_file(bin);
     let _ = fs::remove_file(path);
 }
 
@@ -3156,7 +3155,9 @@ fn selfhost_mapping_direct_dot_read_diagnostics() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    return d.port\n", "mapping dot read requires String keys"),
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    v = d.port\n    v\n", "mapping index requires panic effect"),
-        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = d.port\n    0\n", "mapping index requires contextual lowering"),
+        // A borrowed value bound to a local is valid (tests/lang/mapping/index_borrowed_string.sal);
+        // used as a method receiver it is still gated, as in the bootstrap.
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = d.port.len()\n    0\n", "mapping index requires contextual lowering"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3409,7 +3410,7 @@ fn selfhost_generic_protocol_bounds_static_dispatch() {
         "protocol Value\n    method value(&self) -> Int\nstruct Left impl Value\n    n: Int\nstruct Right impl Value\n    n: Int\nmethod Left.value(&self) -> Int\n    self.n\nmethod Right.value(&self) -> Int\n    self.n\nfn sum(a: &Value, b: &Value) -> Int\n    a.value() + b.value()\nfn main() -> Int\n    left = Left(20)\n    right = Right(22)\n    sum(&left, &right)\n",
         "protocol Getter[T]\n    method get(&self) -> T\nstruct Number impl Getter[Int]\n    n: Int\nmethod Number.get(&self) -> Int\n    self.n\nfn read(x: Getter[Int]) -> Int\n    x.get()\nfn main() -> Int\n    read(Number(42))\n",
         "protocol Comparable\n    method compare(&self, other: Self) -> Int\nstruct Number impl Comparable\n    n: Int\nmethod Number.compare(&self, other: Number) -> Int\n    self.n - other.n\nfn identity[T: Comparable](x: T) -> T\n    x\nfn main() -> Int\n    identity[Number](Number(42)).n\n",
-        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read_any(x: any[Value]) -> Int\n    x.value()\nfn main() -> Int\n    read_any(Number(42))\n",
+        "protocol Value\n    method value(&self) -> Int\nstruct Number impl Value\n    n: Int\nmethod Number.value(&self) -> Int\n    self.n\nfn read_any(x: any[Value]) -> Int\n    x.value()\nfn main() -> Int ! alloc\n    read_any(Number(42))\n",
         "protocol Value\n    method value(&self) -> Int ! io\nstruct Reader impl Value\n    n: Int\nmethod Reader.value(&self) -> Int ! io\n    self.n\nfn read(x: Value) -> Int ! io\n    x.value()\nfn main() -> Int ! io\n    read(Reader(42))\n",
     ] {
         let path = write_temp_sal(source);
@@ -3477,7 +3478,7 @@ fn selfhost_mapping_dot_method_arguments() {
     for source in [
         "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    w.add(d.port)\n",
         "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 22)\n    Worker(20).add(d.port)\n",
-        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(10)\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 12)\n    w.add(d.a + d.b)\n",
+        "struct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    d = Dict.new[String, Int]()\n    d.put(\"a\", 10)\n    d.put(\"b\", 12)\n    w.add(d.a + d.b)\n",
         "struct Slot\n    value: Int\nstruct Worker\n    base: Int\nmethod Worker.add(&self, value: Int) -> Int\n    self.base + value\nfn main() -> Int ! alloc, panic\n    w = Worker(20)\n    s = Slot(22)\n    w.add(s.value)\n",
     ] {
         let path = write_temp_sal(source);
@@ -3507,12 +3508,14 @@ fn selfhost_generic_mapping_builder_dispatch_and_ownership() {
     let _ = fs::remove_file(bin);
     let _ = fs::remove_file(path);
 
-    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box impl MappingBuilder[Int, Int]\n    value: Int\nmethod Box.build_insert(self, key: Int, value: Int) -> Box ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1)\n    next = add(b, 42, 42)\n    b.value\n";
+    let moved = "protocol MappingBuilder[K, V]\n    method build_insert(self, key: K, value: V) -> Self ! alloc\nstruct Box impl MappingBuilder[Int, Int]\n    value: Int\n    label: String\nmethod Box.build_insert(self, key: Int, value: Int) -> Box ! alloc\n    self.value = value\n    self\nfn add[T: MappingBuilder[Int, Int]](m: T, key: Int, value: Int) -> T ! alloc\n    m.build_insert(key, value)\nfn main() -> Int ! alloc\n    b = Box(1, d\"one\")\n    next = add(b, 42, 42)\n    b.value\n";
     let path = write_temp_sal(moved);
     let mut cmd = Command::new(&stage1);
     cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("generic-builder-move")).current_dir(root());
     let out = stage1_output(cmd);
-    assert!(!out.status.success(), "consuming protocol dispatch must move its receiver");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The selfhost spells E_MOVED as "use of moved value" (see use_after_move_matches_bootstrap_check).
+    assert!(!out.status.success() && stderr.contains("use of moved value `b"), "{stderr}");
     let _ = fs::remove_file(path);
 }
 

@@ -2,7 +2,7 @@
 # A generic protocol method returning a reference borrows from its implicit receiver.
 import "../../../std/collections/tree_map.sal"
 
-fn lookup[T: Mapping[Int, Int]](m: &T, key: &Int) -> &Int
+fn lookup['a, T: Mapping[Int, Int]](m: &'a T, key: &Int) -> &'a Int ! panic
     m.at(key)
 
 fn main() -> Int ! alloc, panic

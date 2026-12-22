@@ -676,7 +676,9 @@ fn lower_call(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> 
 fn lower_list_new(cx: &mut Cx, txt: &String, d: Int, owned: Int) -> Int ! alloc
     dsc = fresh(cx)
     elem = trim_type_piece(txt)
-    effective_owned = if enum_named_t(&cx.enums, &elem, 0, cx.enums.len()) == 1
+    # Enum elements, `Option`/`Result` included, are boxes the list owns
+    # (`enum_layout_name_in_map` in src/ir.rs).
+    effective_owned = if enum_named_t(&cx.enums, &elem, 0, cx.enums.len()) == 1 || desc_builtin_enum(&elem) == 1
         1
     else
         owned
@@ -720,7 +722,7 @@ fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &Str
         lower_chan_new(cx, targs)
     elsif name.eq("mutex_new") == 1 && args.len() == 1
         lower_mutex_new(cx, &args.get(0))
-    elsif list_slot_call(cx, name, args) == 1
+    elsif name.eq("list_get") == 1 && list_slot_call(cx, name, args) == 1
         lower_call_runtime_args(cx, &"list_slot", args, targs)
     else
         lower_call_runtime_args(cx, name, args, targs)
@@ -1082,6 +1084,9 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
         lower_dict_nested_op(cx, name, args, arg_names, d)
     elsif str_eq(name, "list_option_get_mut") == 1
         lower_list_option_get_mut(cx, args, arg_names, d)
+    elsif str_eq(name, "clone_copy") == 1 && args.len() == 1
+        # The copy of a `Copy` value is the value itself (src/ir.rs).
+        vec_get(arg_names, 0)
     elsif str_eq(name, "dict_new") == 1
         r = lower_container_new(cx, name, targs, d, 2)
         dict_set_drop_call(cx, targs, d)
@@ -1109,7 +1114,11 @@ fn lower_dict_nested_op(cx: &mut Cx, name: &String, args: &List[Expr], arg_names
     argv = vec_new()
     vec_push(argv, receiver)
     vec_push(argv, vec_get(arg_names, last))
-    callee = if store == 1
+    callee = if name.eq("$dict_nested_put_owned") == 1
+        # The leaf Dict takes the value into its own allocator, across arenas too
+        # (src/llvm.rs, `sal_dict_put_owned_export`).
+        "sal_dict_put_owned_export"
+    elsif store == 1
         "sal_dict_put"
     elsif name.eq("$dict_nested_has") == 1
         "sal_dict_has"
@@ -2280,7 +2289,17 @@ fn vs_value_struct(cx: &Cx, e: &Expr, vs: &VS) -> String ! alloc
         XIdent(src) => vs.get(&src)
         XField(base, field) => vs_field_struct(cx, &base, &field, vs)
         XIf(cond, then_b, else_b, has_else, elsifs) => vs_if_struct(cx, &then_b, &else_b, has_else, &elsifs, vs)
+        XUnary(op, inner) => vs_deref_struct(cx, &op, &inner)
         _ => ""
+
+# `c = *q` of a `Copy` struct in slots: a new value of its fields (`copy_struct_value`) that the
+# local owns, which the bootstrap reads from the inferred type (`struct_name_from_init`).
+fn vs_deref_struct(cx: &Cx, op: &String, inner: &Expr) -> String ! alloc
+    sn = vs_struct_of_type(cx, &ty_deref(&texpr_type(&cx.env, inner)))
+    if op.eq("deref") == 1 && sn.len() > 0 && copy_value_struct_t(&cx.env.structs, &sn) == 1
+        sn
+    else
+        d""
 
 # `p = if c { f() } else { g() }`: every branch ends in a struct value of the same type
 # (`value_struct` in src/ir.rs).
@@ -2313,11 +2332,10 @@ fn vs_call_struct(cx: &Cx, name: &String, args: &List[Expr], vs: &VS) -> String 
         elem = tt_arg(&lt, 0)
         vs_struct_of_type(cx, &elem)
     elsif name.eq("struct_clone") == 1 && args.len() == 1
-        sn = vs_unref_clone_struct(cx, &args.get(0), vs)
-        if sn.len() > 0 && struct_clone_glue_t(&cx.env.structs, &cx.enums, &sn) == 1
-            sn
-        else
-            ""
+        # `x.clone()` is a fresh value of the receiver's struct, glue or not: the bootstrap
+        # reads it from the inferred type first (`struct_name_from_init` in src/string_expr.rs),
+        # so a `Copy` struct's clone is a box the local owns too.
+        vs_unref_clone_struct(cx, &args.get(0), vs)
     else
         ""
 
@@ -3450,7 +3468,7 @@ fn transparent_cell_base(cx: &Cx, base: &Expr) -> Int ! alloc
     if i < 0
         0
     elsif cx.env.structs.get(i).fields.len() == 1
-        1
+        tt_is_cell(&cx.env.structs, &cx.env.structs.get(i).fields.get(0).ty)
     else
         0
 
@@ -3596,7 +3614,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                 ty = texpr_type(&cx.env, expr)
                 if ty_is_mut_ref(&ty) == 0
                     0
-                elsif name.eq("dict_at_mut") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
+                elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
                     value_ty = ty_deref(&ty)
                     base = ty_base(&value_ty)
                     if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
@@ -4004,6 +4022,11 @@ fn place_arg_ok_go(cx: &Cx, e: &Expr, cell: Int) -> Int ! alloc
     sis = List.new[Int]()
     idxs = List.new[Int]()
     if field_chain_depth(e) == 0
+        0
+    elsif cell == 1 && cell_reborrow_place(cx, e) == 1
+        # A projection through transparent one-field wrappers may already be the caller's
+        # cell (`&mut self.db` with `self: &mut App`, both transparent): another temporary
+        # cell would make the callee write the handle instead of the field (src/ir.rs).
         0
     elsif field_path_steps(cx, e, &mut sis, &mut idxs) == 0
         0
@@ -4643,7 +4666,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     h2112_3 = seen.clone()
     lower_fns(&mut tp.fns, &fm, &env_all, &sa_enums, denv, &h2112_3, &tp.protocols, 0, n_fns, &mut out)
     struct_glue_all(&tp.structs, &env_all.structs, &sa_enums, &mut out)
-    any_glue_all(tp, &env_all.structs, &sa_enums, &mut out)
+    any_glue_all(tp, &env_all.structs, &sa_enums, 1, &mut out)
     drop_env_free(denv)
     out
 
@@ -4653,7 +4676,9 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
 # path writes its own thunks (`emit_one_vtable`); these are the IR the bootstrap prints. The
 # vtables go in the order of the C path: the module's structs, its enums, then the `impl`s of
 # imported types (the bootstrap follows the item order, which mixes structs and enums).
-fn any_glue_all(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], out: &mut List[IrFn]) -> Int ! alloc
+# `own_only`: only the module's own impls (`collect_any_vtables` in src/ir.rs), as the IR prints
+# them; the C path also writes a static copy of each imported one, whose thunks it needs.
+fn any_glue_all(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], own_only: Int, out: &mut List[IrFn]) -> Int ! alloc
     made = List.new[String]()
     i = 0
     while i < tp.structs.len()
@@ -4670,7 +4695,7 @@ fn any_glue_all(tp: &TProgram, all: &List[TStruct], enums: &List[TEnum], out: &m
     i = 0
     while i < tp.impls.len()
         imp = tp.impls.get(i)
-        if tg_args(&imp.target).len() == 0 && tt_struct_find(&tp.structs, &imp.target) < 0 && enum_find(&tp.enums, &imp.target, 0, tp.enums.len()) < 0
+        if (own_only == 0 || imp.imported == 0) && tg_args(&imp.target).len() == 0 && tt_struct_find(&tp.structs, &imp.target) < 0 && enum_find(&tp.enums, &imp.target, 0, tp.enums.len()) < 0
             any_glue_claims(tp, all, enums, &imp.target, &imp.protocols, &mut made, out)
         i = i + 1
     0
@@ -4753,29 +4778,6 @@ fn any_release_fn(all: &List[TStruct], enums: &List[TEnum], tname: &String) -> S
     else
         ""
 
-# A struct passed in registers (`agg_struct` in src/scalarize.rs): no type parameters, not kept
-# as a heap block (`stays`), and two or more fields with neither a tensor nor a struct that stays
-# a block; a single field is looked through.
-fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
-    si = tt_struct_find(all, name)
-    if depth > 16 || si < 0
-        return 0
-    sd = all.get(si)
-    if sd.tparams.len() > 0 || sd.stays == 1 || sd.fields.len() == 0
-        0
-    elsif sd.fields.len() == 1
-        any_agg_struct(all, &ts_trim(&sd.fields.get(0).ty), depth + 1)
-    else
-        ok = 1
-        i = 0
-        while i < sd.fields.len()
-            fty = ts_trim(&sd.fields.get(i).ty)
-            fi = tt_struct_find(all, &fty)
-            if fty.contains("Tensor") || (fi >= 0 && all.get(fi).stays == 1)
-                ok = 0
-            i = i + 1
-        ok
-
 # A new value of `tname` with the fields of `src` (`copy_struct_fields` in src/ir.rs).
 fn copy_struct_value(cx: &mut Cx, src: Int, tname: &String) -> Int ! alloc
     fields = copy_struct_fields(cx, src, tname)
@@ -4794,43 +4796,6 @@ fn copy_struct_fields(cx: &mut Cx, src: Int, tname: &String) -> Int ! alloc
         vec_push(fields, f)
         k = k + 1
     fields
-
-# A `Copy` struct kept in slots (`copy_value_struct` in src/ir.rs): scalarised as itself (two or
-# more fields) and `Copy` (SPEC «Memoria»: no `Drop`, every field `Copy`).
-fn copy_value_struct_t(all: &List[TStruct], name: &String) -> Int ! alloc
-    si = tt_struct_find(all, name)
-    if si < 0
-        0
-    elsif all.get(si).fields.len() < 2 || any_agg_struct(all, name, 0) == 0
-        0
-    else
-        ty_is_copy_t(all, name, 0)
-
-# `ty` is `Copy` (`is_copy_type_ext` in src/ownership.rs): a scalar, a shared reference, or a
-# struct without `Drop` whose fields all are.
-fn ty_is_copy_t(all: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
-    t = ts_trim(ty)
-    if depth > 16 || t.len() == 0
-        0
-    elsif t.char(0) == 38
-        1 - ty_is_mut_ref(&t)
-    elsif t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("Unit") == 1 || t.eq("Symbol") == 1
-        1
-    else
-        si = tt_struct_find(all, &t)
-        if si < 0
-            0
-        else
-            sd = all.get(si)
-            if tt_struct_has_drop(&sd) == 1
-                0
-            else
-                ok = 1
-                k = 0
-                while k < sd.fields.len() && ok == 1
-                    ok = ty_is_copy_t(all, &sd.fields.get(k).ty, depth + 1)
-                    k = k + 1
-                ok
 
 # Per-type glue (`struct_glue_fns` in src/ir.rs): one `drop.<Struct>` per non-generic struct of
 # this module with a `String` or `List` field, after the user fns, in name order. It releases those fields
@@ -5078,7 +5043,9 @@ fn dict_set_struct_drop(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
     i = struct_index_named(structs, v, 0)
     if i < 0 || find_char(v, 91, 0, v.len()) >= 0
         0
-    elsif ty_holds_drop(structs, &cx.enums, v, 0) == 0
+    elsif ty_holds_drop(structs, &cx.enums, v, 0) == 0 && struct_frees_t(&structs.get(i), structs, &cx.enums) == 0
+        # A value the dict owns is released with it when it holds a `Drop` or has heap fields
+        # (`struct_holds_drop` in src/ir.rs).
         0
     else
         glue = if struct_is_boxed_t(&structs.get(i)) == 1
@@ -5089,6 +5056,14 @@ fn dict_set_struct_drop(cx: &mut Cx, v: &String, d: Int) -> Int ! alloc
         vec_push(args, d)
         vec_push(args, str_own(&glue))
         ir_push(cx, ir_call(0, "sal_dict_set_drop".to_int(), args, 0))
+        if struct_clone_glue_t(structs, &cx.enums, v) == 1
+            # `d.clone()` and `d.get(k)` copy each value with its clone glue.
+            args2 = vec_new()
+            vec_push(args2, d)
+            vec_push(args2, str_own(&("clone." + v)))
+            ir_push(cx, ir_call(0, "sal_dict_set_clone".to_int(), args2, 0))
+        else
+            0
 
 fn list_set_drop_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
     args = vec_new()
@@ -5814,8 +5789,9 @@ fn lower_fns(fns: &mut List[TFn], fm: &HT, env_tpl: &TEnv, em: &List[TEnum], den
         f = (&mut fns).get_mut(i)
         # An `extern fn` has no body to lower (SPEC «Enlace con Rust»).
         # Generic definitions remain templates for downstream specialization; only concrete
-        # monomorphized copies are emitted, matching src/ir.rs.
-        if f.extern_sym.len() == 0 && f.tparams.len() == 0
+        # monomorphized copies are emitted, matching src/ir.rs. Lifetime parameters (`['a]`)
+        # do not make a fn generic.
+        if f.extern_sym.len() == 0 && tg_type_params(&f.tparams).len() == 0
             # `elaborate_drops` builds the new body out of copies; the overwrite releases the old one.
             nb = elaborate_drops(&mut f, denv)
             f.body = nb

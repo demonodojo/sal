@@ -3763,14 +3763,9 @@ static int64_t *sal_list_option_payload(void *vp, int64_t i, const char *operati
 
 int64_t sal_list_option_get_ref(void *vp, int64_t i) {
     int64_t *payload = sal_list_option_payload(vp, i, "list_option_get_ref: out of bounds");
-    int64_t option = (int64_t)(intptr_t)(payload - 2);
-    int64_t *box = (int64_t *)(intptr_t)option;
-    int64_t kind = (int64_t)(((uint64_t)box[0] >> 8) & 3);
-    int64_t clone_meta = box[2 + 2 * box[1]];
-    if (kind != 0 || clone_meta < 0) {
-        return payload[0];
-    }
-    return (int64_t)(intptr_t)payload;
+    /* Shared references use the value word, even for transparent scalar
+     * wrappers. Only a mutable cell reference needs the address of the slot. */
+    return payload[0];
 }
 
 int64_t sal_list_option_get_mut(void *vp, int64_t i) {

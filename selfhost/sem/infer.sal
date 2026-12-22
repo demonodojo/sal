@@ -777,11 +777,21 @@ fn infer_static(c: &mut IC, q: &String, fld: &String, args: &List[Expr], ta: &St
         _r = infer_record(c, id, &("s" + mangled))
         r
 
+# A mapping dot read as the receiver (`d.server.name.len()`) is checked in its own context,
+# path `V/` (`mapping_visit_args` lowers it); an ordinary field stays a field.
+fn infer_instance_recv(c: &mut IC, recv: &Expr, at: Int) -> String ! alloc
+    if c.rec == 2 && at > 0 && t_dot_read_candidate(recv) == 1
+        match recv
+            XField(base, f) => mapping_dot_value_at(c, recv, at, &"", &"V/")
+            _ => infer_expr(c, recv)
+    else
+        infer_expr(c, recv)
+
 # `recv.name(args)`: `args[0]` is the receiver, typed once and bound as `__recv` so a chain of calls
 # is inferred in linear time.
 fn infer_instance(c: &mut IC, fld: &String, args: &List[Expr], ta: &String, id: &String, kind: &String) -> String ! alloc
     at = c.xp.get(0)
-    rty = infer_expr(c, &args.get(0))
+    rty = infer_instance_recv(c, &args.get(0), at)
     # A nested receiver can itself contain a generic call. Its offset is
     # not the offset of this method specialization or argument context.
     c.xp.set(0, at)
@@ -1495,29 +1505,17 @@ fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
     else
         1
 
-# A move into an interior dictionary is only enabled for the same
-# scope-owned heap case as the bootstrap. Cross-arena export is separate.
-fn mapping_owned_store_scope(c: &IC) -> Int ! alloc
-    idx = ic_get(&c.sigs, &c.cur.get(0))
-    if idx <= 0
-        return 0
-    f = c.fns.get(idx - 1)
-    if f.arena == 1
-        return 0
-    i = 0
-    while i < f.params.len()
-        if f.params.get(i).mode == 3
-            return 0
-        i = i + 1
-    1
-
-fn mapping_owned_store_root(e: &Expr) -> Int ! alloc
+# The root of an owned nested store: a loan `&mut d` of an owned local, or a named exclusive
+# `&mut Dict` (src/mapping_access.rs `write`). Inside `@arena`/`keep` too: the runtime exports
+# the value into the leaf Dict's allocator (`sal_dict_put_owned_export`).
+fn mapping_owned_store_root(c: &mut IC, e: &Expr) -> Int ! alloc
     match e
         XUnary(op, inner) =>
-            if op.eq("refmut") == 1
-                mapping_direct_local(&inner)
+            if op.eq("refmut") == 1 && mapping_direct_local(&inner) == 1 && tg_is_ref(&infer_expr(c, &inner)) == 0
+                1
             else
                 0
+        XIdent(name) => ty_is_mut_ref(&infer_expr(c, e))
         _ => 0
 
 # Normalize receiver paths before ordinary index inference. The selected
@@ -1604,8 +1602,8 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
     if nested && tg_is_ref(&mapping_index_result(&vt)) == 1
         root = mapping_nested_root_type(c, &args.get(0))
-        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || tg_is_ref(&root) == 1 || mapping_owned_store_scope(c) == 0
-            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and owned root outside arena/keep")
+        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || (tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0)
+            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and an owned or exclusive root")
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
     elsif nested && mapping_inert_read_key(value) == 0
         return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert scalar value")
@@ -2064,8 +2062,8 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
             ic_fail(c, &"E_TYPE: nested assignment requires matching value and alloc effect")
             return "Unknown"
         if owned == 1
-            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(&args.get(0)) == 0 || mapping_owned_store_scope(c) == 0
-                ic_fail(c, &"E_TYPE: unsupported nested owned store or arena/keep scope")
+            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(c, &args.get(0)) == 0
+                ic_fail(c, &"E_TYPE: unsupported nested owned store")
                 return "Unknown"
         elsif scalar == 0
             ic_fail(c, &"E_TYPE: nested scalar assignment requires scalar value")
@@ -4408,7 +4406,8 @@ fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String
 fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
     if mapping_dot_tail_place(b) == 0
         return infer_mapping_expected(c, &b.tail, expected)
-    mapping_dot_value_checked(c, &b.tail, 0 - b.id, expected)
+    # Tails have their own path, `T/`: only a statement binds a borrowed read to a local.
+    mapping_dot_value_at(c, &b.tail, 0 - b.id, expected, &"T/")
 
 fn mapping_dot_value_checked(c: &mut IC, e: &Expr, id: Int, expected: &String) -> String ! alloc
     mapping_dot_value_at(c, e, id, expected, &"")
@@ -4462,7 +4461,14 @@ fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &Stri
         ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
         return "Unknown"
     operands = mapping_dot_operands(base, fld)
-    mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
+    result = mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
+    # A borrowed value (`&String`) is bound to a local first, `r = d.answer`, as in the bootstrap
+    # (tests/lang/mapping/index_borrowed_string.sal); in any other context (a tail, an argument,
+    # an operand, a condition) it stays gated. Inner `Dict`s go through the nested paths.
+    bound = record_fn.eq(&c.cur.get(0)) == 1
+    if tg_is_ref(&result) == 1 && !bound && ty_base(&ty_deref(&result)).eq("Dict") == 0 && mapping_direct_local(base) == 1
+        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
+    result
 
 # ---- statements ----
 # Returns 1 when the statement diverges.
