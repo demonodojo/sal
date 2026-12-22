@@ -837,6 +837,12 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_contains_key(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_len(ptr)\n");
     s.push_str("declare i64 @sal_dict_remove(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_get_or(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_pop(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_pop_or(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_last_key(ptr)\n");
+    s.push_str("declare i64 @sal_dict_setdefault(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_update(ptr, ptr)\n");
     s.push_str("declare void @sal_dict_clear_entries(ptr)\n");
     s.push_str("declare i64 @sal_dict_borrow_raw(ptr, ptr)\n");
     s.push_str("declare i64 @sal_dict_nested_index(ptr, ptr, ptr)\n");
@@ -4936,6 +4942,22 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = call i64 @sal_dict_remove(ptr {a}, ptr {k})\n"));
             } else {
                 s.push_str(&format!("  call i64 @sal_dict_remove(ptr {a}, ptr {k})\n"));
+            }
+        }
+        // Subplan python-dictionaries P6: the dict (and the key, a String or a scalar word) as
+        // pointers, the default value as a word.
+        "sal_dict_get_or" | "sal_dict_pop" | "sal_dict_pop_or" | "sal_dict_last_key" | "sal_dict_setdefault"
+        | "sal_dict_update" => {
+            let mut ops = Vec::new();
+            for (i, x) in args.iter().enumerate() {
+                let word = i == 2;
+                ops.push(if word { format!("i64 {}", i64_operand(x, consts)) } else { format!("ptr {}", ptr_arg(x, s, tmp)) });
+            }
+            let ops = ops.join(", ");
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{func}({ops})\n"));
+            } else {
+                s.push_str(&format!("  call i64 @{func}({ops})\n"));
             }
         }
         "sal_dict_keys" => {

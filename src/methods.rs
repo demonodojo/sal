@@ -59,6 +59,10 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Dict", "clear") => "dict_clear",
         ("Dict", "keys") => "dict_keys",
         ("Dict", "values") => "dict_values",
+        ("Dict", "copy") => "dict_clone",
+        ("Dict", "pop") => "dict_pop",
+        ("Dict", "setdefault") => "dict_setdefault",
+        ("Dict", "update") => "dict_update",
         ("Bytes", "len") => "bytes_len",
         ("Bytes", "get_u8") => "bytes_get_u8",
         ("Bytes", "get_u16") => "bytes_get_u16",
@@ -100,6 +104,16 @@ pub fn builtin_method(ty: &str, method: &str) -> Option<&'static str> {
         ("Mutex", "leave") => "mutex_leave",
         _ => return None,
     })
+}
+
+/// `builtin_method` for a call with `nargs` arguments (receiver excluded): `d.get(k, v)` and
+/// `d.pop(k, v)` take a default (subplan python-dictionaries P6).
+pub fn builtin_method_n(ty: &str, method: &str, nargs: usize) -> Option<&'static str> {
+    match (ty, method, nargs) {
+        ("Dict", "get", 2) => Some("dict_get_or"),
+        ("Dict", "pop", 2) => Some("dict_pop_or"),
+        _ => builtin_method(ty, method),
+    }
 }
 
 /// Does the program contain a call of the form `expr.name(…)`? Those are the

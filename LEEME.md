@@ -243,7 +243,7 @@ total = fold(&xs, 0) (a, x) => a + x
 
 Un símbolo, `:ok` o `:"con espacios"`, es un nombre inmutable e internado, como los símbolos de Ruby. `Symbol` es `Copy`, no hay nada que liberar, y `==`/`!=` lo comparan en tiempo constante. Vale como clave de `Dict`, como patrón de `match` (`:ok => …`) y como constante. `s.to_str()` da su nombre sin reservar memoria. `Symbol.from(&s)` devuelve `Some` solo para un símbolo que el programa escribe: los símbolos nunca se crean en ejecución.
 
-`List[T]`, `Dict[K, V]` y `Bytes` son contenedores con dueño. `Dict.get` devuelve `Option[V]`, `List.get` presta el elemento y `pop` lo mueve al llamante. `Option` y `Result` viven en el preludio, que se importa explícitamente (`import "std/prelude.sal"`).
+`List[T]`, `Dict[K, V]` y `Bytes` son contenedores con dueño. `Dict.get` devuelve `Option[V]`, `List.get` presta el elemento y `pop` lo mueve al llamante. Un `Dict` tiene también, al estilo de Python, `d.get(k, defecto)`, `d.pop(k)`, `d.pop(k, defecto)`, `d.popitem()` (un `Entry` con `key` y `value`), `d.setdefault(k, v)` (presta el valor: `d.setdefault(k, List.new[Int]()).push(x)`), `d.update(otro)` (consume `otro`) y `d.copy()`. `Option` y `Result` viven en el preludio, que se importa explícitamente (`import "std/prelude.sal"`).
 
 ### Tensores y dispositivos en el tipo
 

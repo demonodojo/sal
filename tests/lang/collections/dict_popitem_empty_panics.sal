@@ -1,0 +1,7 @@
+# exit: 1
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[String, Int]()
+    e = d.popitem()
+    e.value

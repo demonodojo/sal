@@ -1,0 +1,23 @@
+# exit: 0
+# stdout: 2|1|ac|3|9|1|x
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    d = {a: 1, b: 2, c: 3}
+    print_str(d.pop("b").to_str() + "|")
+    print_str(d.pop("z", 1).to_str() + "|")
+    keys = ""
+    for k in d.keys()
+        keys = keys + k
+    print_str(keys + "|")
+    print_str(d.pop("c", 9).to_str() + "|")
+    print_str(d.pop("c", 9).to_str() + "|")
+    print_str(d.len().to_str() + "|")
+    words = {one: "x", two: "y"}
+    w = words.pop("one")
+    gone = words.pop("one", "fallback")
+    print_str(w)
+    if gone.len() == 8
+        0
+    else
+        1

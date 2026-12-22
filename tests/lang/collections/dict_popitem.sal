@@ -1,0 +1,13 @@
+# exit: 1
+# stdout: c=3 b=2 |a|
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    d = {a: 1, b: 2, c: 3}
+    e = d.popitem()
+    print_str(e.key + "=" + e.value.to_str() + " ")
+    f = d.popitem()
+    print_str(f.key + "=" + f.value.to_str() + " |")
+    for k in d.keys()
+        print_str(k + "|")
+    d.len()

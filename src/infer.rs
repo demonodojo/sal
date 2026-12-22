@@ -2408,7 +2408,7 @@ fn infer_method_call(
         }
     }
     if let Type::Named { name, .. } = &bty {
-        if let Some(builtin) = crate::methods::builtin_method(name, field) {
+        if let Some(builtin) = crate::methods::builtin_method_n(name, field, args.len()) {
             let recv = "__recv".to_string();
             let mut env2 = env.clone();
             env2.insert(recv.clone(), bty.clone());
@@ -3114,6 +3114,9 @@ fn infer_call(
         // SPEC «Memoria»: the container is mutated in place; the call has no value.
         "dict_put" => infer_dict_put(args, env, ctx, types, entries, span).map(|_| unit_type(span)),
         "dict_get" => infer_dict_get(args, env, ctx, types, entries, span),
+        "dict_get_or" | "dict_pop" | "dict_pop_or" | "dict_last_key" | "dict_setdefault" | "dict_update" => {
+            infer_dict_p6(name, args, env, ctx, types, entries, span)
+        }
         "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
@@ -5721,6 +5724,95 @@ fn infer_dict_get(
         }
     }
     Ok(option_type(vty, span))
+}
+
+/// The Python-style operations of subplan python-dictionaries P6:
+/// `dict_get_or(d, k, v) -> V` (a copy of the value, or `v`), `dict_pop(d, k) -> V` (taken out;
+/// a missing key panics), `dict_pop_or(d, k, v) -> V`, `dict_last_key(d) -> K` (a copy of the last
+/// key in insertion order, for the prelude's `d.popitem()`; an empty dict panics),
+/// `dict_setdefault(d, k, v) -> &mut V` and
+/// `dict_update(d, other: Dict[K, V])`, which consumes `other`. The default `v` is evaluated
+/// before the call and moves into it: unused, the runtime releases it.
+fn infer_dict_p6(
+    fname: &str,
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: String, at: Span| Err(vec![Diagnostic::new(ErrorCode::EType, message, at)]);
+    let method = match fname {
+        "dict_get_or" => "get",
+        "dict_pop" | "dict_pop_or" => "pop",
+        "dict_last_key" => "popitem",
+        "dict_setdefault" => "setdefault",
+        _ => "update",
+    };
+    let want = match fname {
+        "dict_last_key" => 1,
+        "dict_pop" | "dict_update" => 2,
+        _ => 3,
+    };
+    if args.len() != want {
+        return err(format!("`d.{method}` expects {} argument(s)", want - 1), span);
+    }
+    let dty = check_expr(&args[0], env, ctx, types, entries)?;
+    let Some((kty, vty)) = dict_kv(&dty) else {
+        // A protocol's provided body (the prelude's `popitem`) is checked with `self` an
+        // `any[P]`; its `Dict` instance is checked once instantiated.
+        if is_unknown_type(peel_refs(&dty)) || current_type_parameter(types, &dty)
+            || matches!(peel_refs(&dty), Type::Named { name, .. } if name == "Self" || name == "any")
+        {
+            return Ok(Type::Named { name: "Unknown".into(), args: vec![], span });
+        }
+        return err(format!("`{method}` with these arguments is a `Dict` method"), span);
+    };
+    // Inside a generic body (the prelude's `popitem`) `V` is checked once specialized.
+    let generic_value = is_unknown_type(&vty) || current_type_parameter(types, &vty);
+    if !generic_value && !dict_shared_lookup_supported(&vty) {
+        return err(
+            format!("`d.{method}` does not yet support values of type `{}`", crate::fmt::type_text(&vty)),
+            span,
+        );
+    }
+    if fname == "dict_setdefault" && !generic_value && !matches!(&vty, Type::Named { name, args, .. }
+        if (args.is_empty() && matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol"))
+            || name == "List" || name == "Dict")
+    {
+        return err(
+            "`d.setdefault` lends a scalar, `List` or `Dict` value; use `d.get(k, v)` or `d.put`".into(),
+            span,
+        );
+    }
+    if fname == "dict_update" {
+        let ot = check_expr(&args[1], env, ctx, types, entries)?;
+        if matches!(ot, Type::Ref { .. }) {
+            return err("`d.update(other)` consumes `other`: pass `other.clone()` to keep it".into(), args[1].span());
+        }
+        if !types_compatible(&ot, &peel_one_ref(&dty).clone()) {
+            return err("`d.update(other)` expects a `Dict` with the same key and value types".into(), args[1].span());
+        }
+        return Ok(unit_type(span));
+    }
+    if fname != "dict_last_key" {
+        let kt = check_expr(&args[1], env, ctx, types, entries)?;
+        if !dict_key_ok(&kt, &kty) || matches!(kt, Type::Ref { mutable: true, .. }) {
+            return err("dict key type mismatch".into(), args[1].span());
+        }
+    }
+    if want == 3 {
+        let vt = check_expr(&args[2], env, ctx, types, entries)?;
+        if !types_compatible(&vt, &vty) {
+            return err("dict default value type mismatch".into(), args[2].span());
+        }
+    }
+    match fname {
+        "dict_last_key" => Ok(kty),
+        "dict_setdefault" => Ok(Type::Ref { mutable: true, lifetime: None, inner: Box::new(vty), span }),
+        _ => Ok(vty),
+    }
 }
 
 fn infer_clone_method(

@@ -1,0 +1,6 @@
+# error: E_TYPE
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = {a: 1}
+    d.get("a", "cero")

@@ -1,0 +1,7 @@
+# error: E_TYPE
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = {a: "x"}
+    s = d.setdefault("b", "y")
+    s.len()

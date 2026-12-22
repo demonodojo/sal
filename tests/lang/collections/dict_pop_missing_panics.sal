@@ -1,0 +1,6 @@
+# exit: 1
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {a: 1}
+    d.pop("b")

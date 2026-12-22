@@ -1,0 +1,22 @@
+# exit: 2
+# stdout: uno|x7|dos|z|
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    n = 7
+    words = {"1": "uno", "2": "dos", "3": "tres", "4": "cuatro"}
+    print_str(words.get("1", "x" + n.to_str()) + "|")
+    print_str(words.get("9", "x" + n.to_str()) + "|")
+    words.pop("3")
+    print_str(words.pop("2", "y" + n.to_str()) + "|")
+    print_str(words.pop("2", "z") + "|")
+    last = words.popitem()
+    lists = Dict.new[String, List[Int]]()
+    xs = List.new[Int]()
+    xs.push(1)
+    lists.put("a", xs)
+    ys = List.new[Int]()
+    ys.push(2)
+    gone = lists.pop("b", ys)
+    lists.setdefault("a", gone).push(3)
+    lists.pop("a").len() + words.len() - last.value.len() + 5

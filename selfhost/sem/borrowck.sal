@@ -205,6 +205,9 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("dict_at_mut")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("dict_setdefault")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
     # List accessors return references into the list's backing storage. TreeMap's
     # arena and generic borrowed-field paths rely on these origins being preserved.
     c.refs.rf_name.push("list_get")
@@ -1234,6 +1237,10 @@ fn bk_mutates_container(name: &String) -> Int ! alloc
         "list_reverse" => 1
         "dict_put" => 1
         "dict_remove" => 1
+        "dict_pop" => 1
+        "dict_pop_or" => 1
+        "dict_setdefault" => 1
+        "dict_update" => 1
         "$dict_nested_put" => 1
         "$dict_nested_put_owned" => 1
         "$dict_nested_remove" => 1

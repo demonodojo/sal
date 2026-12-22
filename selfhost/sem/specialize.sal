@@ -1172,6 +1172,27 @@ fn sp_named_in(tp: &TProgram, out: &mut List[String]) -> Int ! alloc
     sp_named_structs(&tp.structs, 0, out)
     sp_named_enums(&tp.enums, 0, out)
     sp_named_consts(&tp.consts, 0, out)
+    sp_named_protocols(&tp.protocols, 0, out)
+
+# The protocol methods: their provided bodies become fns of an `impl List[T] P` or
+# `impl Dict[K, V] P` after this sweep (the prelude's `popitem` returns `Entry[K, V]`).
+fn sp_named_protocols(xs: &List[TProtocol], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        sp_named_protocol_methods(&xs.get(i).methods, 0, out)
+        sp_named_protocols(xs, i + 1, out)
+
+fn sp_named_protocol_methods(xs: &List[TProtocolMethod], i: Int, out: &mut List[String]) -> Int ! alloc
+    if i >= xs.len()
+        0
+    else
+        m = xs.get(i)
+        sp_named_params(&m.params, 0, out)
+        sp_idents(&m.ret, out)
+        if m.has_body == 1
+            sp_named_block(&m.body, out)
+        sp_named_protocol_methods(xs, i + 1, out)
 
 fn sp_named_fns(xs: &List[TFn], i: Int, out: &mut List[String]) -> Int ! alloc
     if i >= xs.len()

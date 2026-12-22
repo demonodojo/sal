@@ -1328,7 +1328,7 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "dict_setdefault" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
                     || strings.fn_cell_rets.contains(name)) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
@@ -4442,7 +4442,8 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if matches!(
         fname,
         "list_new" | "list_push" | "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "list_set" | "list_pop" | "list_pop_drop" | "list_reverse" | "dict_new"
-            | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
+            | "dict_put" | "dict_get" | "dict_has" | "dict_contains_key" | "dict_len" | "dict_remove" | "dict_keys" | "dict_values"
+            | "dict_get_or" | "dict_pop" | "dict_pop_or" | "dict_last_key" | "dict_setdefault" | "dict_update" | "list_free" | "dict_free" | "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free"
             | "str_from_int" | "str_as_int" | "str_into_raw" | "str_to_f64_bits" | "f64_bits_to_str" | "now_ns" | "str_bytes"
     ) {
         return format!("sal_{fname}");
@@ -4603,6 +4604,12 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
+            | "dict_get_or"
+            | "dict_pop"
+            | "dict_pop_or"
+            | "dict_last_key"
+            | "dict_setdefault"
+            | "dict_update"
             | "list_set"
             | "list_pop"
             | "list_pop_drop"

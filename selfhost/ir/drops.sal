@@ -111,8 +111,8 @@ struct DC
     # Struct values the fn owns (`owned_struct_locals`): name -> handle of the struct's name. A
     # field moved out of one is released by its new owner (`moved_field_kind`).
     pst: NM
-    # Locals bound to `dict_new[K, V]`: bit 1 when `K` is `String`, bit 2 when `V` is
-    # (`dr_keys_kind`).
+    # Locals bound to `dict_new[K, V]`: bit 1 when `K` is `String`, bit 2 when `V` is, bit 4 when
+    # `V` is a `List` and 8 when a `Dict` (`dr_keys_kind`, `dr_dict_value_kind`).
     sdicts: NM
     # Lists of a struct with `Drop` (`list_new[S]()`): name -> the glue kind of `S`, which a
     # `pop` of it hands out (subplan 20).
@@ -1041,6 +1041,10 @@ fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
         5
     elsif dr_returns_fresh(name) == 1
         1
+    elsif name.eq("dict_pop") + name.eq("dict_pop_or") + name.eq("dict_get_or") > 0
+        match e
+            XCall(n, args, ta, at) => dr_dict_value_kind(c, &args)
+            _ => 0
     elsif dr_owned_name(c.variants, name) == 1
         1
     elsif dr_variant_has_fields(c, name) == 1
@@ -1130,6 +1134,7 @@ fn dr_reads_container_arg(name: &String, i: Int) -> Int ! alloc
             "dict_has" => 1
             "dict_keys" => 1
             "dict_values" => 1
+            "dict_get_or" => 1
             "bytes_len" => 1
             "bytes_ptr" => 1
             "bytes_get_u8" => 1
@@ -4180,8 +4185,13 @@ fn dr_note_owned_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         XCall(callee, args, targs, xp) =>
             if callee.eq("dict_new") == 1
                 dr_dict_str_bits(&targs)
+            elsif callee.eq("dict_clone") == 1 && args.len() == 1
+                # `d.clone()` / `d.copy()` has the types of `d`.
+                nm_get(&c.sdicts, &dr_ref_root(args.get(0)))
             else
                 0
+        # `d = $map_N`: a dict literal is built in a hidden local first (mapping_literals.sal).
+        XIdent(src) => nm_get(&c.sdicts, &src)
         _ => 0
     if d > 0
         nm_put(&mut c.sdicts, name, d)
@@ -4273,11 +4283,34 @@ fn dr_dict_str_bits(targs: &String) -> Int ! alloc
             1
         else
             0
-        v = if dr_dict_val(targs).eq("String") == 1
+        val = trim_spaces(dr_dict_val(targs))
+        v = if val.eq("String") == 1
             2
+        elsif ty_base(&val).eq("List") == 1
+            4
+        elsif ty_base(&val).eq("Dict") == 1
+            8
         else
             0
         k + v
+
+# The release kind of a value `d.pop(k)`, `d.pop(k, v)` or `d.get(k, v)` hands out, by the value
+# type of `d` (`sdicts`): 1 a `String`, 2 a `List`, 4 a `Dict`; 0 for a Copy scalar.
+fn dr_dict_value_kind(c: &DC, args: &List[Expr]) -> Int ! alloc
+    if args.len() == 0
+        return 0
+    root = dr_ref_root(args.get(0))
+    bits = nm_get(&c.sdicts, &root)
+    if bits == 0
+        bits = dr_param_dict_bits(c, &root)
+    if (bits / 2) % 2 == 1
+        1
+    elsif (bits / 4) % 2 == 1
+        2
+    elsif (bits / 8) % 2 == 1
+        4
+    else
+        0
 
 # A struct moved by a branch is released by its per-type glue on the other paths.
 # Kinds above 10 are handles of the glue symbol; the existing numbered runtime kinds stay closed.
@@ -5843,6 +5876,8 @@ fn dr_borrows(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "dict_keys") + str_eq(name, "dict_values") + str_eq(name, "dict_len") + str_eq(name, "dict_remove") == 1
         1
+    elsif name.eq("dict_pop") + name.eq("dict_last_key") > 0
+        1
     elsif str_eq(name, "str_eq") == 1
         1
     elsif str_eq(name, "str_char") == 1
@@ -6022,6 +6057,10 @@ fn dr_reads_key_arg(name: &String, i: Int, n: Int) -> Int ! alloc
             "dict_at" => 1
             "dict_at_mut" => 1
             "dict_index" => 1
+            "dict_get_or" => 1
+            "dict_pop" => 1
+            "dict_pop_or" => 1
+            "dict_setdefault" => 1
             "$dict_scalar_index" => 1
             "$dict_scalar_slot" => 1
             _ => 0

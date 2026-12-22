@@ -1,0 +1,25 @@
+# exit: 0
+# stdout: 3|5|2|x:123 y:4 |
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    counts = {a: 1}
+    c = counts.setdefault("a", 7)
+    *c = *c + 2
+    print_str(counts["a"].to_str() + "|")
+    n = counts.setdefault("b", 5)
+    print_str((*n).to_str() + "|")
+    print_str(counts.len().to_str() + "|")
+    groups = Dict.new[String, List[Int]]()
+    groups.setdefault("x", List.new[Int]()).push(1)
+    groups.setdefault("x", List.new[Int]()).push(2)
+    groups.setdefault("y", List.new[Int]()).push(4)
+    groups.setdefault("x", List.new[Int]()).push(3)
+    for k in groups.keys()
+        xs = groups.at(&k)
+        print_str(k + ":")
+        for x in xs
+            print_str(x.to_str())
+        print_str(" ")
+    print_str("|")
+    0

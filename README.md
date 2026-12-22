@@ -243,7 +243,7 @@ total = fold(&xs, 0) (a, x) => a + x
 
 A symbol, `:ok` or `:"with spaces"`, is an immutable interned name, like a Ruby symbol. `Symbol` is `Copy`, has nothing to free, and `==`/`!=` compare it in constant time. It works as a `Dict` key, a `match` pattern (`:ok => …`) and a constant. `s.to_str()` gives its name without allocating. `Symbol.from(&s)` returns `Some` only for a symbol the program writes: symbols are never created at run time.
 
-`List[T]`, `Dict[K, V]`, and `Bytes` are owned containers. `Dict.get` returns `Option[V]`, `List.get` borrows the element, and `pop` moves it to the caller. `Option` and `Result` live in the prelude, which is imported explicitly (`import "std/prelude.sal"`).
+`List[T]`, `Dict[K, V]`, and `Bytes` are owned containers. `Dict.get` returns `Option[V]`, `List.get` borrows the element, and `pop` moves it to the caller. A `Dict` also has the Python-style `d.get(k, default)`, `d.pop(k)`, `d.pop(k, default)`, `d.popitem()` (an `Entry` with `key` and `value`), `d.setdefault(k, v)` (lends the value: `d.setdefault(k, List.new[Int]()).push(x)`), `d.update(other)` (consumes `other`) and `d.copy()`. `Option` and `Result` live in the prelude, which is imported explicitly (`import "std/prelude.sal"`).
 
 ### Tensors and devices in the type
 

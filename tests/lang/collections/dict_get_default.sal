@@ -1,0 +1,14 @@
+# exit: 0
+# stdout: 1|0|7|uno|nada|2
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 2}
+    print_str(d.get("a", 0).to_str() + "|")
+    print_str(d.get("z", 0).to_str() + "|")
+    print_str(d.get("z", 3 + 4).to_str() + "|")
+    names = {"1": "uno"}
+    print_str(names.get("1", "nada") + "|")
+    print_str(names.get("2", "nada") + "|")
+    print_str(d.len().to_str())
+    0
