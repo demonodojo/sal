@@ -18,6 +18,22 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [ ] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion.
 - [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
 
+## P1–P3 written into the SPEC (22 Dec)
+
+Until now the syntax of P0–P3 (literals, `d[k]` / `d.k`, `in` / `not in`, `delete`, compound
+assignment, nested paths, `at` / `at_mut` / `clear` and the three Mapping protocols) lived only in
+this subplan and in `tests/lang/mapping`; SPEC.md did not describe it, a SPEC/code divergence.
+SPEC.md now has the grammar (`map_lit`, `postfix "[" expr "]"`, `in`, `not in`, `delete`,
+`compound_op`) and a section «Diccionarios: literales, índices y operadores» that states the
+behavior as the compilers implement it today, including each provisional gate with its error code.
+Nothing in the compilers changed. Each rule was checked against the bootstrap with a probe program
+or an existing `tests/lang/mapping` fixture.
+
+The roadmap boxes of P0–P3 stay open: the gates listed in the SPEC («Límites actuales») are the
+remaining work, together with IR parity for `tests/lang/mapping` and the full validation gate.
+Found while checking: a non-scalar value can be used directly at the end of a nested path
+(`d.s.n.len()`) but not after a single index (`d.n.len()` is `E_BORROW`); the SPEC states both.
+
 ## P5: borrowed Dict iteration (22 Dec)
 
 `for k in d`, `for k in &d` and `for k, v in d.items()` lend the dictionary for the whole loop and walk the live entries in insertion order (P4); `d` stays usable afterwards. This differs on purpose from an owned `List`, which `for x in xs` consumes. Keys and values are lent, never cloned: scalars (`Int`, `Float`, `Bool`, `Symbol`) by value, anything else as `&K` / `&V`. Mutating or moving `d` in the body (`put`, `remove`, `clear`, `d[k] = v`, `delete`, a move) is `E_BORROW`. `keys()` / `values()` keep returning owned snapshots, so `for k in d.keys()` may change `d`. The pair header `for k, v in` only accepts `x.items()` of a `Dict` (`E_TYPE` otherwise). SPEC «Bloque» (`for`), «Memoria» and the `Dict` row state the rules.

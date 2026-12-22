@@ -133,7 +133,8 @@ line         → attr_list "let" IDENT (":" type | ε) "=" expr
              | "for" IDENT ("," IDENT | ε) "in" for_iter suite
              | "inline" "for" IDENT "in" IDENT "." "fields" suite
              | "parallel" suite
-             | expr ("=" expr | ε)
+             | expr ("=" expr | compound_op expr | ε)
+compound_op  → "+=" | "-=" | "*=" | "/=" | "%="
 for_iter     → expr ".." expr
              | expr
 ```
@@ -172,6 +173,8 @@ cmp          → cmp "==" bor
              | cmp "<=" bor
              | cmp ">"  bor
              | cmp ">=" bor
+             | cmp "in" bor
+             | cmp "not" "in" bor
              | bor
 bor          → bor "|" bxor
              | bxor
@@ -195,6 +198,7 @@ unary        → "-" unary
              | "&" "mut" unary
              | "&" unary
              | "*" unary
+             | "delete" postfix
              | postfix
 postfix      → postfix "(" arg_list ")"
              | postfix "(" arg_list ")" IDENT "=>" expr
@@ -206,6 +210,7 @@ postfix      → postfix "(" arg_list ")"
              | postfix "(" ident_list ")" "=>" expr
              | postfix "(" ident_list ")" "=>" suite
              | postfix "[" type_arg_list "]" "(" arg_list ")"
+             | postfix "[" expr "]"
              | postfix "." IDENT
              | postfix "." "[" IDENT "]"
              | primary
@@ -229,6 +234,7 @@ primary      → INT
              | "(" ")"
              | "(" expr ")"
              | tensor_lit
+             | map_lit
              | on_expr
              | match_expr
              | if_expr
@@ -240,6 +246,17 @@ row          → "[" elem_list "]"
 elem_list    → elem_list "," expr
              | expr
              | ε
+
+map_lit      → "{" map_entries "}"
+map_entries  → map_entry_list ("," | ε)
+             | ε
+map_entry_list → map_entry_list "," map_entry
+             | map_entry
+map_entry    → IDENT ":" expr
+             | STRING ":" expr
+             | SYMBOL ":" expr
+             | "[" expr "]" ":" expr
+             | IDENT
 
 on_expr      → "on" place kernel_head suite
 kernel_head  → ε | "kernel" kernel_spec | "kernel"
@@ -274,6 +291,8 @@ elsif_list   → elsif_list "elsif" expr suite
 La lambda acepta `x => expr` y `(x, y) => expr`; el bloque indentado tras `=>` también vale. Puede pasarse a un parámetro `fn(…)` o ligarse a un local como macro; no se guarda en un struct ni se devuelve. Un tipo `fn(…)` solo se admite como tipo de parámetro. La lambda final `xs.map x => x * 2` equivale a `xs.map(x => x * 2)`, y `xs.reduce(0) (a, x) => a + x` equivale a `xs.reduce(0, (a, x) => a + x)`. La lambda final también acepta el bloque indentado tras `=>`, y su valor es la última expresión del bloque. Como la lambda final es el último argumento, el bloque cierra la llamada. Un bloque dentro de paréntesis, como en `xs.map(x =>` seguido de líneas, es `E_PARSE`. No hay lambdas entre llaves. `a + b => c` es `E_PARSE`. Dentro de `match`, `=>` pertenece a `arm`, no a `lambda`: `Some(x) =>` no se parsea como lambda. Dentro de una lambda, `return` y `break` son `E_TYPE`.
 
 Un `match` sobre un escalar distinto de enum elige el **primer** brazo cuyo patrón coincide. `_` coincide siempre. Un `INT` exige escrutado `Int` y `==`. Un `STRING` en el patrón exige escrutado `String` e igualdad exacta (`str_eq`). Un `RSTRING` exige escrutado `String` y encaja si la expresión regular POSIX ERE (como `regexec`, sin anclar salvo `^`/`$` en el patrón) coincide en algún punto; no liga grupos. Mezclar patrones de enteros, cadenas o regex con patrones de variantes de enum en el mismo `match` es `E_TYPE`. Mezclar enteros con cadenas o regex es `E_TYPE`. Un `SYMBOL` exige escrutado `Symbol` y coincide por igualdad; mezclarlo con enteros, cadenas, regex o variantes es `E_TYPE`, y un `SYMBOL` con un escrutado que no es `Symbol` también. Un `IDENT` que no nombra variante del enum del escrutado liga el escrutado y coincide siempre. Los patrones se anidan: `Some(Line(n))` coincide si el escrutado es `Some` **y** su payload es `Line`, y entonces liga `n`. Un subpatrón que puede fallar (una variante, también una variante sin campos escrita como `IDENT`, un `INT`, un `STRING`, un `RSTRING` o un `SYMBOL`) se comprueba sobre su campo solo después de que la variante de fuera haya coincidido, en el orden de los campos; un `IDENT` que no es variante y `_` coinciden siempre. Si el patrón de dentro no coincide, el brazo no coincide y se prueba el siguiente: `Some(Line(n)) => n` seguido de `_ => 7` vale `7` con `Some(Box(2, 5))`. Si ningún brazo coincide, el valor es `0` (`Int`). Los literales y regex en el patrón no mueven el `String` del escrutado. Regex inválida: `E_TYPE`. En destino `soso`, un patrón `RSTRING` es `E_TARGET` (no hay `regcomp` en ese runtime).
+
+`map_lit`, `postfix "[" expr "]"`, `in`, `not in`, `delete` y `compound_op` son la sintaxis de diccionario: su significado y sus límites están en «Diccionarios: literales, índices y operadores». Un `[ … ]` tras un postfijo seguido de `(` es una lista de argumentos de tipo (`load[F32, 4, 4](…)`, `Dict.new[K, V]()`); sin `(` detrás es un índice. `delete` y `not` son contextuales: `delete` solo es operador delante de un postfijo que acaba en índice o en `.IDENT`, y `not` solo forma `not in`; los dos siguen valiendo como nombres (`fn delete(x: Int)`). Dentro de `{ … }` los saltos de línea y la sangría no cuentan, como entre paréntesis.
 
 `load[F32, 4, 4]("w.salt")` es un `postfix`: argumentos de tipo (`F32`, `4`, `4`) y luego la llamada. `4` y `?` son `type_arg`, no un tipo con el número por nombre.
 
@@ -367,7 +386,7 @@ Un tipo es de stack si es `Int`, `Float`, `Bool`, `Unit` o un `struct` sin argum
 | `Bool`, `String`, `Bytes`, `Unit` | |
 | `Symbol` | nombre internado (`:nombre`); `Copy`, un `i64`; ver abajo |
 | `List[T]` | heap, límites comprobados; `T` ∈ Int, Float, Bool, Symbol, String, struct, enum, `List`, `Dict` o `Bytes` (no `Tensor` ni funciones). La lista posee sus elementos: un elemento contenedor se libera y se clona con la glue de su tipo. `list_push(xs, v)` mueve `v`; `list_set(xs, i, v)` lo pone en la posición `i` (suelta el anterior si es `String`) y devuelve `Unit`; `list_pop(xs)` quita el último y lo mueve al llamador (pánico si está vacía); `list_get` presta el elemento (`String`, struct describible o enum: el mismo puntero). La copia profunda se inserta solo para una segunda dueña (`return` que vive más que la lista, el parámetro mismo guardado o devuelto, `list_push` / `list_set` / `dict_put`, payload de una variante). Recomponer un struct con campos prestados no copia: el resultado es un alias |
-| `Dict[K, V]` | heap; `K` ∈ Int, String, Symbol; `V` cualquier tipo salvo `Tensor` y funciones (`String`, struct, enum…). `dict_get` devuelve `Option[V]` (el `Option` del preludio: `None` y `Some`, en ese orden) con una copia del valor (un `String`, un enum, un struct con sus `String` o un contenedor copiado en profundo), de la que el `Some` es dueño; un valor contenedor es del `Dict`, que lo libera al sustituirlo o al soltarse, y `dict_values` copia igual cada valor en la lista nueva; `dict_put` presta la clave (con `&` o sin él: no se mueve) y mueve el valor; el `Dict` guarda su propia copia de una clave nueva (un literal se comparte) y la suelta en `dict_remove` o al soltarse; si la clave ya estaba, conserva la suya y suelta el valor anterior si era `String`; `dict_has(d, k)` es `Bool`; `dict_len(d)` es `Int`; `dict_remove(d, k)` borra la entrada (suelta el valor si es `String`) y devuelve `Bool` (`true` si estaba); `dict_keys(d)` y `dict_values(d)` devuelven una `List[K]` / `List[V]` nueva, con las mismas posiciones, y copian los `String`. El orden es el de inserción, en todos los destinos: `put` de una clave nueva la pone al final; `put` de una clave que ya estaba sustituye el valor y la deja en su sitio; `remove` la quita del orden, y volver a ponerla la pone al final; `clear` lo vacía. Crecer la tabla, `clone` y la copia de `@arena` conservan el orden. Un literal inserta sus entradas de izquierda a derecha, así que una clave repetida se queda en el sitio de su primera entrada con el valor de la última. `get`, `has`, `put` y `remove` siguen siendo O(1) de media. El orden es del `Dict`, no del protocolo `Mapping`: otra implementación (como `TreeMap`, ordenado por clave) fija el suyo. Las claves `Int` (también 0 y negativas) funcionan igual que las `String`. Una clave `Symbol` se guarda como su valor, sin copiarla ni soltarla. Un `Dict` se recorre en ese orden con `for k in d` o `for k, v in d.items()`, que lo prestan sin copiar claves ni valores (ver «Bloque», `for`), o sobre la instantánea propia de `d.keys()` / `d.values()` |
+| `Dict[K, V]` | heap; `K` ∈ Int, String, Symbol; `V` cualquier tipo salvo `Tensor` y funciones (`String`, struct, enum…). `dict_get` devuelve `Option[V]` (el `Option` del preludio: `None` y `Some`, en ese orden) con una copia del valor (un `String`, un enum, un struct con sus `String` o un contenedor copiado en profundo), de la que el `Some` es dueño; un valor contenedor es del `Dict`, que lo libera al sustituirlo o al soltarse, y `dict_values` copia igual cada valor en la lista nueva; `dict_put` presta la clave (con `&` o sin él: no se mueve) y mueve el valor; el `Dict` guarda su propia copia de una clave nueva (un literal se comparte) y la suelta en `dict_remove` o al soltarse; si la clave ya estaba, conserva la suya y suelta el valor anterior si era `String`; `dict_has(d, k)` es `Bool`; `dict_len(d)` es `Int`; `dict_remove(d, k)` borra la entrada (suelta el valor si es `String`) y devuelve `Bool` (`true` si estaba); `dict_keys(d)` y `dict_values(d)` devuelven una `List[K]` / `List[V]` nueva, con las mismas posiciones, y copian los `String`. El orden es el de inserción, en todos los destinos: `put` de una clave nueva la pone al final; `put` de una clave que ya estaba sustituye el valor y la deja en su sitio; `remove` la quita del orden, y volver a ponerla la pone al final; `clear` lo vacía. Crecer la tabla, `clone` y la copia de `@arena` conservan el orden. Un literal inserta sus entradas de izquierda a derecha, así que una clave repetida se queda en el sitio de su primera entrada con el valor de la última. `get`, `has`, `put` y `remove` siguen siendo O(1) de media. El orden es del `Dict`, no del protocolo `Mapping`: otra implementación (como `TreeMap`, ordenado por clave) fija el suyo. Las claves `Int` (también 0 y negativas) funcionan igual que las `String`. Una clave `Symbol` se guarda como su valor, sin copiarla ni soltarla. Un `Dict` se recorre en ese orden con `for k in d` o `for k, v in d.items()`, que lo prestan sin copiar claves ni valores (ver «Bloque», `for`), o sobre la instantánea propia de `d.keys()` / `d.values()`. Literales (`{a: 1}`), índices (`d[k]`, `d.k`), `in`, `delete` y asignación compuesta: «Diccionarios: literales, índices y operadores» |
 | `Tensor[Elem, dims…] on lugar` | `Elem` ∈ F32, F16, BF16, I8; `?` eje dinámico |
 | structs, enums | |
 | `any[P]` | heap; `P` es un protocolo; despacho dinámico solo a través de este tipo |
@@ -420,7 +439,7 @@ Los tipos básicos tienen métodos que son el builtin con el receptor como prime
 |------|-------------------|
 | `String` | `len` (`str_len`), `eq`, `contains`, `slice`, `char`, `hash`, `concat`, `skip`, `dup` (`strdup`), `to_int` (`str_as_int`), `into_raw` (`str_into_raw`), `index_of` (`str_index_of`), `index_from` (`str_index_from`) (`str_*`) |
 | `List[T]` | `len`, `push`, `get`, `set`, `pop` (`list_*`) |
-| `Dict[K, V]` | `get`, `put`, `has`, `len`, `remove`, `keys`, `values` (`dict_*`) |
+| `Dict[K, V]` | `get`, `put`, `has`, `len`, `remove`, `keys`, `values` (`dict_*`); `clear`, `at`, `at_mut` (ver «Diccionarios: literales, índices y operadores») |
 | `Bytes` | `len`, `get_u8`, `get_u16`, `get_u32`, `get_i64`, `set_u8`, `set_u16`, `set_u32`, `set_i64`, `fill`, `copy`, `ptr` (`bytes_ptr`), `leak` (`bytes_leak`), `to_str` (`bytes_to_str`), `write_str` (`str_bytes_copy`) (`bytes_*`) |
 | `Int` | `to_str` (`int_to_str`), `to_float` (`int_to_float`) |
 | `Float` | `to_int` (`float_to_int`), `to_str` (`f64_bits_to_str`), y las funciones matemáticas `sqrt`, `abs`, `floor`, `ceil`, `sin`, `cos`, `tan`, `exp`, `log`, `pow` (`float_*`) |
@@ -451,6 +470,42 @@ Un método que no está en la tabla es `E_TYPE` (`type String has no method nope
 Ningún método de `String` escribe en sus bytes («`String`» en «Memoria»). `concat` es `+` de dos hojas: presta los dos y da uno nuevo. `slice` copia el trozo: el resultado no presta de `s`, no lleva lifetime y sobrevive a `s`. `dup` y `clone` copian entero. No hay `append`: `s.append(t)` es `E_TYPE` (`type String has no method append`) y `str_append(s, t)` también (`unknown function`); se escribe `s = s + t`.
 
 Lugar: `cpu`, `gpu`, `tpu` o parámetro `p`.
+
+### Diccionarios: literales, índices y operadores
+
+La sintaxis de diccionario la elige el tipo nominal del receptor por los protocolos que reclama, no el nombre del tipo ni un método que se llame igual. Los protocolos están en `std/collections/mapping.sal`:
+
+- `Mapping[K, V]`: `len(&self) -> Int`, `has(&self, key: &K) -> Bool` y `at(&self, key: &K) -> &V ! panic`.
+- `MutableMapping[K, V]`: `put(&mut self, key: K, value: V) ! alloc`, `remove(&mut self, key: &K) -> Bool`, `at_mut(&mut self, key: &K) -> &mut V ! panic` y `clear(&mut self)`. Un tipo que lo reclama reclama también el `Mapping` con los mismos `K` y `V`.
+- `MappingBuilder[K, V]`: `static build_empty() -> Self ! alloc` y `build_insert(self, key: K, value: V) -> Self ! alloc`, que consume el mapa y lo devuelve. Es independiente de `MutableMapping`, así que un mapa inmutable también puede construirse con un literal.
+
+`Dict[K, V]` tiene `Mapping` y `MutableMapping` dados por el compilador (no `MappingBuilder`: un literal sin otro tipo construye un `Dict` directamente). Un `struct` los reclama con `impl` como cualquier protocolo («Protocolos»); `std/collections/tree_map.sal` define `TreeMap[K: Ord, V]` con los tres. Un tipo que no los reclama, aunque tenga métodos con esos nombres, no admite esta sintaxis (`E_TYPE`). Cada construcción se baja, antes de comprobar ownership y efectos, a llamadas corrientes a esos métodos (o a los builtins `dict_*` en un `Dict`), así que sus préstamos, movimientos y efectos son los de esas llamadas.
+
+`Dict` añade tres métodos a los de «Tipos». `d.clear()` vacía el diccionario y conserva su capacidad; toma `&mut self` (a través de `&Dict` es `E_BORROW`). `d.at(k)` presta el valor de `k` como `&V` y `d.at_mut(k)` como `&mut V`; los dos tienen efecto `panic` y una clave que falta es un pánico. El préstamo sale del `Dict`, no de la clave, y dura como cualquier otro: mientras vive, `put`, `remove`, `clear`, mover el `Dict` o soltarlo es `E_BORROW`. De momento: `at` admite valores escalares (`Int`, `Float`, `Bool`, `Symbol`), `String`, `Bytes`, `List` y `Dict`, y los presta sin copiarlos; `at_mut`, solo escalares (otro valor es `E_TYPE`); y los dos solo valen como valor inicial de un local (`r = d.at(1)`) con el receptor en un local con dueño o en un campo con dueño de un local. Con un parámetro (por valor o `&mut`), un temporal o directamente dentro de otra expresión (`*d.at(1)`), es `E_BORROW`.
+
+**Literales.** `{port: 8080}` y `{"port": 8080}` tienen la clave `String` `"port"`: un `IDENT` delante de `:` es texto, nunca lee una variable. `{:ok: 200}` y `{:"un nombre": 1}` tienen claves `Symbol`. `{[expr]: v}` evalúa `expr` una vez y la usa como clave con su tipo (`{[1]: "uno"}` tiene clave `Int`). Una clave numérica sin corchetes (`{1: 2}`) es `E_PARSE`: nunca se convierte a `String`. `{port}` abrevia `{port: port}`. Las entradas se evalúan una vez cada una, clave y luego valor, de izquierda a derecha, y se insertan en ese orden: con una clave repetida queda el valor de la última («Tipos», `Dict`). Un literal anidado vale como valor (`{a: {x: 1}}`). Se admiten la coma final y entradas en varias líneas. Construir tiene efecto `alloc`. El tipo sale del contexto si lo hay: un `let` anotado, una asignación a un local que ya tiene tipo, la cola o el `return` de la función, o el tipo del valor que se espera en un literal anidado. Si ese tipo es un `struct` con `MappingBuilder[K, V]`, el literal es `T.build_empty()` seguido de un `build_insert(clave, valor)` por entrada; si es un tipo sin `Mapping` y `MappingBuilder`, `E_TYPE`. Sin contexto, el literal es un `Dict[K, V]` con `K` y `V` de la primera entrada. Una clave o un valor de otro tipo es `E_TYPE`, y `{}` sin contexto también (`let d: Dict[String, Int] = {}`). Clave y valor pasan al mapa como en `put` (en un `Dict`, el valor se mueve y la clave se presta y el `Dict` guarda su copia) o en `build_insert`. `sal fmt` escribe el literal en una línea, con las claves de texto entre comillas (`{"port": 8080}`), las abreviadas expandidas y sin coma final.
+
+**Lectura.** `d[k]` lee el valor de la clave `k` y tiene efecto `panic`: si falta, es un pánico (para no fallar, `d.get(k)` o `k in d`). `d.nombre` es `d["nombre"]` y solo vale si las claves son `String` (con otras, `E_TYPE`: se usa `d[:ok]` o `d[1]`). Un campo físico del `struct` tiene prioridad sobre la clave del mismo nombre, y `d.len()` sigue siendo una llamada de método aunque exista la clave `"len"`; los corchetes eligen siempre la clave. La clave se presta, no se mueve, y se evalúa una vez; una clave de otro tipo que `K`, o una `&mut K`, es `E_TYPE`. Un valor escalar se lee por copia: cambiar después la entrada no cambia lo leído. Un `String`, `Bytes`, `List` o `Dict` se presta sin copiarlo (como `d.at(k)`): `s = d["a"]` liga `s` a una referencia al valor, que mantiene prestado el `Dict` mientras se use; para tener uno propio, `d.get(k)` o `.clone()` sobre el local. En un `struct` con `Mapping`, `m[k]` es `*m.at(&k)` y de momento solo con valores escalares.
+
+**Escritura.** `d[k] = v` y `d.nombre = v` insertan la entrada o sustituyen su valor (`put`): el valor anterior se suelta, la entrada conserva su sitio en el orden y una clave nueva va al final. Necesitan `MutableMapping`; con un `Mapping` solo, `E_TYPE`, y a través de `&Dict`, `E_BORROW`. `v` se mueve al mapa y tiene que ser de tipo `V` (si no, `E_TYPE`). Mientras se evalúan la clave y el valor, el mapa ya está prestado en exclusiva: un valor que lee el mismo mapa (`d.b = d.a + 1`) es `E_BORROW`; se lee antes a un local.
+
+**`in` y `not in`.** `k in m` es `m.has(&k)`: `Bool`, sin efectos y sin consumir ni la clave ni el mapa. `k not in m` es su negación. Están al nivel de las comparaciones (asocian por la izquierda) y la clave se evalúa antes que el mapa. Un mapa sin `Mapping` o una clave de otro tipo es `E_TYPE`. En un `struct` con `Mapping`, una clave calculada (que no es un literal ni un local) se liga antes a un local (`E_TYPE`).
+
+**`delete`.** `delete m[k]` y `delete m.nombre` quitan la entrada (`remove`) y valen `Bool`: `true` si estaba, `false` si no. Sueltan la clave y el valor guardados. Necesitan `MutableMapping` (`E_TYPE` si no) y un receptor exclusivo (`E_BORROW` a través de `&`). `delete` sobre un campo físico de un `struct` es `E_TYPE`.
+
+**Asignación compuesta.** `m[k] op= e` y `m.nombre op= e`, con `op=` uno de `+=`, `-=`, `*=`, `/=` y `%=`, aplican la operación al valor guardado. Tienen efecto `panic`: la entrada tiene que existir (si falta, pánico antes de evaluar `e`; no se inserta). El valor y `e` son los dos `Int` o los dos `Float`, y `%=` solo con `Int`; otro tipo, también `String`, es `E_TYPE`. La clave se evalúa una vez, y el valor se presta en exclusiva (`at_mut`) desde antes de evaluar `e` hasta la escritura, así que un `e` que lee o cambia el mismo mapa (`d.a += d.a`) es `E_BORROW`. Solo vale sobre una entrada de un mapa: `x += 1` sobre un local es `E_PARSE` y `p.x += 1` sobre un campo físico, `E_TYPE`. De momento el receptor tiene que ser un local con dueño o un campo con dueño de un local (a través de un parámetro `&mut Dict`, `E_TYPE`; a través de `&`, `E_BORROW`), y una clave calculada que es un valor con dueño se liga antes a un local (`E_TYPE`).
+
+**Rutas anidadas.** En un `Dict` de `Dict`, una ruta de cualquier profundidad con claves de cualquier tipo admitido (`d.server.port`, `d["s"][1][:ok]`) lee, escribe, comprueba con `in`, borra con `delete` y actualiza con `op=` la entrada final, con un solo préstamo de la raíz (compartido para leer, exclusivo para cambiar) y con las claves prestadas. Cada paso intermedio tiene que existir: si falta, es un pánico, también en `in` y `delete`, que por eso tienen efecto `panic` en una ruta. Una clave final que falta da `false` en `in` y `delete`, y un pánico al leer o en `op=`; la escritura la inserta. La entrada final puede ser un escalar o, al leerla, un `String`, `Bytes`, `List` o `Dict` prestado como en la lectura simple. A diferencia de la lectura simple, una entrada final no escalar se puede usar directamente (`d.s.n.len()`, `d.s.n + "x"`). Sustituir una entrada final de esos tipos (`d.server.name = nuevo`) mueve el nuevo valor y suelta el anterior; si la función es `@arena`, el valor pasa al asignador del mapa de destino, así que sobrevive a la arena.
+
+**Límites actuales.** Lo siguiente es `E_TYPE` o `E_BORROW` aunque sería seguro; se irá abriendo en las fases del subplan `docs/subplans/python-dictionaries.md`:
+
+- Un literal solo vale en las posiciones con contexto de arriba o como valor inicial de un local: como argumento (`count({a: 1})`), en una condición o en un `in` (`"a" in {a: 1}`), como clave o en el constructor de un `struct` (`Cfg({a: 1})`), `E_TYPE`. Se liga antes a un local.
+- Un valor no escalar leído con `d[k]` o `d.k` (un solo nivel) solo vale como valor inicial de un local (`s = d.a`). Usarlo directamente como operando, argumento o receptor de un método (`d.a + "x"`, `d.a.len()`, `d.a.push(1)`) es `E_BORROW`.
+- Con valores `struct` o `enum` (y en general con representaciones que `at` no presta), leer con `d[k]` es `E_TYPE`.
+- En una ruta anidada, las claves y el valor escrito tienen que ser literales o locales: una llamada (`d[key()][2]`, `d.server.port = make()`) es `E_TYPE`. Al sustituir un valor con dueño en una ruta, el nuevo valor tiene que ser un local con dueño (`d.server.name = d"x"` es `E_TYPE`; una referencia, también) y la raíz un local con dueño o un parámetro `&mut Dict` (por valor o a través de `&`, `E_BORROW`).
+- `len(d)` no existe: se escribe `d.len()`.
+
+Los dos compiladores aplican estas reglas y dan los mismos resultados en los tests de `tests/lang/mapping` (`selfhost_meets_language_conformance`); el IR que emiten todavía no es idéntico en todos esos programas.
 
 ### Reflexión
 
