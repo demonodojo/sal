@@ -1,0 +1,10 @@
+# error: E_TYPE
+# `for k in &mut d` is not a loop form: `for` only lends what it walks.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = {a: 1}
+    n = 0
+    for k in &mut d
+        n = n + 1
+    n

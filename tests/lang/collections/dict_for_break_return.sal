@@ -1,0 +1,22 @@
+# exit: 0
+# stdout: b|ab|none
+# `break` and `return` leave the loop early; the key the loop lends is copied out with `clone`
+# before `d` goes away.
+import "../../../std/prelude.sal"
+
+fn first_over(d: &Dict[String, Int], limit: Int) -> String ! alloc
+    for k, v in d.items()
+        if v > limit
+            return k.clone()
+    "none"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 5, c: 9}
+    print(first_over(&d, 2) + "|")
+    s = ""
+    for k, v in d.items()
+        if v > 6
+            break
+        s = s + k
+    print(s + "|" + first_over(&d, 10))
+    0

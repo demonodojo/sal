@@ -1,0 +1,10 @@
+# error: E_TYPE
+# Two loop variables need the entries of a dictionary: `for k, v in d.items()`, not `in d`.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = {a: 1}
+    n = 0
+    for k, v in d
+        n = n + v
+    n

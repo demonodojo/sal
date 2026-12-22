@@ -137,8 +137,8 @@ fn block(b: &mut Block, cx: &mut Cx) {
     for mut st in stmts {
         stmt(&mut st, cx);
         match st {
-            Stmt::For { var, var_span, iter, body, span } => {
-                if let Some(s) = rewrite(var, var_span, *iter, body, span, cx) {
+            Stmt::For { var, var_span, value, iter, body, span } => {
+                if let Some(s) = rewrite(var, var_span, value, *iter, body, span, cx) {
                     b.stmts.push(s);
                 }
             }
@@ -226,7 +226,40 @@ fn expr(e: &mut Expr, cx: &mut Cx) {
 }
 
 /// The `if true` that replaces one `for` (its body already rewritten), or `None` after an error.
-fn rewrite(var: String, var_span: Span, iter: ForIter, mut body: Block, span: Span, cx: &mut Cx) -> Option<Stmt> {
+fn rewrite(
+    var: String,
+    var_span: Span,
+    value: Option<(String, Span)>,
+    iter: ForIter,
+    mut body: Block,
+    span: Span,
+    cx: &mut Cx,
+) -> Option<Stmt> {
+    // `for k, v in d.items()` walks `d` by value (`resolve_by_value` lends it) and also binds
+    // the value of each entry.
+    let iter = match (&value, iter) {
+        (None, iter) => iter,
+        (Some(_), ForIter::Value(Expr::Call { func, args, .. }))
+            if args.is_empty() && matches!(func.as_ref(), Expr::Field { field, .. } if field == "items") =>
+        {
+            match *func {
+                Expr::Field { base, .. } => ForIter::Value(*base),
+                _ => unreachable!(),
+            }
+        }
+        (Some(_), iter) => {
+            let at = match &iter {
+                ForIter::Range { start, .. } => start.span(),
+                ForIter::Ref(e) | ForIter::Value(e) => e.span(),
+            };
+            cx.errs.push(Diagnostic::new(
+                ErrorCode::EType,
+                "`for k, v in` walks the entries of a `Dict`: write `for k, v in d.items()`",
+                at,
+            ));
+            return None;
+        }
+    };
     cx.next += 1;
     let n = format!("__for{}", cx.next);
     let mut pre = At::new(span.start + 1, span);
@@ -254,11 +287,11 @@ fn rewrite(var: String, var_span: Span, iter: ForIter, mut body: Block, span: Sp
             ));
             return None;
         }
-        // `for x in xs`: `__forN_v` until `resolve_by_value` knows whether `xs` is a `List` (it
-        // consumes it) or already a `&List[T]` (a parameter: it walks it as `&xs`).
+        // `for x in xs` and `for x in &xs`: `__forN_v` until `resolve_by_value` knows whether
+        // `xs` is a `List` (by value it consumes it), a `&List[T]` (walked as `&xs`) or a `Dict`
+        // or `&Dict` (lent, its keys walked in insertion order).
         ForIter::Ref(xs) | ForIter::Value(xs) => {
-            let by_value = !matches!(xs, Expr::Unary { op: UnOp::Ref, .. });
-            let xs_name = if by_value { format!("{n}_v") } else { format!("{n}_xs") };
+            let xs_name = format!("{n}_v");
             let xs_span = xs.span();
             out.push(let_(&xs_name, None, xs, span));
             out.push(let_(&n, None, Expr::Int { value: 0, span: pre.take() }, pre.take()));
@@ -275,6 +308,11 @@ fn rewrite(var: String, var_span: Span, iter: ForIter, mut body: Block, span: Sp
             (cond, let_(&var, None, get, var_span))
         }
     };
+    let entry_value = value.map(|(name, at)| {
+        let xs_name = format!("{n}_v");
+        let get = call(DICT_ITER_VALUE, vec![ident(&xs_name, body_at.take()), ident(&n, body_at.take())], body_at.take());
+        let_(&name, None, get, at)
+    });
     let step = Stmt::Assign {
         target: ident(&n, body_at.take()),
         value: Expr::Binary {
@@ -288,7 +326,7 @@ fn rewrite(var: String, var_span: Span, iter: ForIter, mut body: Block, span: Sp
     if let Some(t) = body.tail.take() {
         body.stmts.push(Stmt::Expr(*t));
     }
-    body.stmts.splice(0..0, [first, step]);
+    body.stmts.splice(0..0, std::iter::once(first).chain(entry_value).chain(std::iter::once(step)));
     let end = body.span.end.max(span.end);
     out.push(Stmt::While { cond, body, span: cond_at.take() });
     let whole = Span { start: span.start, end, line: span.line, col: span.col };
@@ -314,13 +352,116 @@ pub fn resolve_by_value(prog: &mut Program, env: &TypeEnv) {
     let seen = std::mem::take(&mut *env.for_iterables.borrow_mut());
     for item in &mut prog.items {
         if let Item::Fn(f) = item {
-            let owned: HashMap<String, bool> = seen
+            let owned: HashMap<String, Walk> = seen
                 .iter()
                 .filter(|((func, _), _)| *func == f.name)
-                .map(|((_, var), ty)| (var.clone(), matches!(ty, Type::Named { name, .. } if name == "List")))
+                .map(|((_, var), ty)| (var.clone(), Walk::of(ty)))
                 .collect();
             by_value_block(&mut f.body, &owned);
         }
+    }
+}
+
+/// How `resolve_by_value` rewrites one `for x in xs`, by the type of `xs`.
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    /// An owned `List`: consumed, each element moved out with `list_pop`.
+    OwnedList,
+    /// A `Dict` (`owned`) or a reference to one: lent for the loop, its entries read in
+    /// insertion order with the `$dict_iter_*` cursor.
+    Dict { owned: bool },
+    /// Anything else (a `&List[T]`): walked as `&xs` (or rejected by `infer`).
+    Lent,
+}
+
+impl Walk {
+    fn of(ty: &Type) -> Walk {
+        let is = |t: &Type, n: &str| matches!(t, Type::Named { name, .. } if name == n);
+        match ty {
+            t if is(t, "List") => Walk::OwnedList,
+            t if is(t, "Dict") => Walk::Dict { owned: true },
+            Type::Ref { inner, .. } if is(inner, "Dict") => Walk::Dict { owned: false },
+            _ => Walk::Lent,
+        }
+    }
+}
+
+/// The names of the `$dict_iter_*` cursor (`infer::infer_dict_iter`).
+const DICT_ITER_END: &str = "$dict_iter_end";
+const DICT_ITER_NEXT: &str = "$dict_iter_next";
+const DICT_ITER_KEY: &str = "$dict_iter_key";
+const DICT_ITER_VALUE: &str = "$dict_iter_value";
+
+/// `for k in d` over a `Dict`, once `__forN_v` is `__forN_xs` (`i` its `let`): lends an owned
+/// `d` (`&d`), starts `__forN` at the first live position and steps it to the next one.
+///
+/// ```text
+/// let __forN_xs = &d
+/// let __forN = $dict_iter_next(__forN_xs, 0)
+/// while __forN < $dict_iter_end(__forN_xs)
+///     let k = $dict_iter_key(__forN_xs, __forN)
+///     let v = $dict_iter_value(__forN_xs, __forN)      # `for k, v in d.items()`
+///     __forN = $dict_iter_next(__forN_xs, __forN + 1)
+///     body
+/// ```
+fn dict_cursor(b: &mut Block, i: usize, xs: &str, base: &str, owned: bool) {
+    // Spans: the header nodes start at the third offset of the `for` keyword (its first two
+    // start the `if true` and the hidden `let`s), the step at the second offset after the
+    // header (the body's start at the first); their ends stay short, inside the loop.
+    let Stmt::Let { init, span, .. } = &mut b.stmts[i] else { return };
+    let mut at = At::new(span.start + 2, *span);
+    if owned {
+        let inner = std::mem::replace(init, Expr::Unit { span: *span });
+        *init = Expr::Unary { op: UnOp::Ref, expr: Box::new(inner), span: at.take() };
+    }
+    let Some(Stmt::Let { name, init, span, .. }) = b.stmts.get_mut(i + 1) else { return };
+    if name != base {
+        return;
+    }
+    let zero = std::mem::replace(init, Expr::Unit { span: *span });
+    let xs_at = at.take();
+    *init = call(DICT_ITER_NEXT, vec![ident(xs, xs_at), zero], at.take());
+    // The loop follows (after the flag `desugar_break` sets up when its body breaks).
+    let Some(Stmt::While { body, .. }) = b.stmts[i + 2..].iter_mut().find(|st| matches!(st, Stmt::While { .. })) else {
+        return;
+    };
+    dict_step(body, xs, base);
+}
+
+/// Steps `__forN` to the next live position: `__forN = $dict_iter_next(xs, __forN + 1)`. The
+/// step is the first statement after the bindings, or inside the `if` that `desugar_break`
+/// wraps the body in when it holds a `break`. True once it is found.
+fn dict_step(b: &mut Block, xs: &str, base: &str) -> bool {
+    for st in &mut b.stmts {
+        match st {
+            Stmt::Assign { target: Expr::Ident { name, .. }, value, span } if name == base => {
+                let mut at = At::new(span.start + 1, *span);
+                let step = std::mem::replace(value, Expr::Unit { span: *span });
+                let xs_at = at.take();
+                *value = call(DICT_ITER_NEXT, vec![ident(xs, xs_at), step], at.take());
+                return true;
+            }
+            Stmt::Expr(e) => {
+                if dict_step_in(e, xs, base) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    b.tail.as_deref_mut().is_some_and(|t| dict_step_in(t, xs, base))
+}
+
+/// The blocks of an `if` (or a block) that may hold the step.
+fn dict_step_in(e: &mut Expr, xs: &str, base: &str) -> bool {
+    match e {
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            dict_step(then_block, xs, base)
+                || elsifs.iter_mut().any(|arm| dict_step(&mut arm.body, xs, base))
+                || else_block.as_mut().is_some_and(|b| dict_step(b, xs, base))
+        }
+        Expr::Block(inner) => dict_step(inner, xs, base),
+        _ => false,
     }
 }
 
@@ -345,16 +486,17 @@ fn has_by_value(prog: &Program) -> bool {
     })
 }
 
-/// `owned`: each `__forN_v` of the fn, and whether its iterable is an owned `List`. A name `infer`
-/// never reached (a fn it stopped before) stays `__forN_v`: the final inference stops there too.
-fn by_value_block(b: &mut Block, owned: &HashMap<String, bool>) {
+/// `owned`: each `__forN_v` of the fn, and how its iterable is walked. A name `infer` never
+/// reached (a fn it stopped before) stays `__forN_v`: the final inference stops there too.
+fn by_value_block(b: &mut Block, owned: &HashMap<String, Walk>) {
     let mut i = 0;
     while i < b.stmts.len() {
         if let Stmt::Let { name, span, .. } = &b.stmts[i] {
-            if let Some(&is_owned) = owned.get(name.as_str()) {
+            if let Some(&walk) = owned.get(name.as_str()) {
                 let var = name.clone();
                 let base = var.trim_end_matches("_v").to_string();
                 let span = *span;
+                let is_owned = walk == Walk::OwnedList;
                 let new_name = if is_owned { format!("{base}_own") } else { format!("{base}_xs") };
                 if let Stmt::Let { name, .. } = &mut b.stmts[i] {
                     *name = new_name.clone();
@@ -365,7 +507,11 @@ fn by_value_block(b: &mut Block, owned: &HashMap<String, bool>) {
                     let reverse = call("list_reverse", vec![ident(&new_name, at.take())], at.take());
                     b.stmts.insert(i + 1, Stmt::Expr(reverse));
                 }
-                let sub = Subst { var, base, to: new_name, owned: is_owned };
+                let dict = matches!(walk, Walk::Dict { .. });
+                if let Walk::Dict { owned } = walk {
+                    dict_cursor(b, i, &new_name, &base, owned);
+                }
+                let sub = Subst { var, base, to: new_name, owned: is_owned, dict };
                 for st in &mut b.stmts[i + 1..] {
                     stmt_exprs(st, &mut |e| sub.apply(e));
                 }
@@ -387,6 +533,9 @@ struct Subst {
     base: String,
     to: String,
     owned: bool,
+    /// A `Dict`: `list_len(v)` becomes `$dict_iter_end(xs)` and `list_get(v, __forN)`
+    /// `$dict_iter_key(xs, __forN)`.
+    dict: bool,
 }
 
 impl Subst {
@@ -419,6 +568,19 @@ impl Subst {
                         *name = "list_pop".into();
                     }
                     args.truncate(1);
+                }
+            }
+        }
+        if self.dict {
+            if let Expr::Call { func, args, .. } = e {
+                if args.first().is_some_and(|a| is(a, &self.var)) {
+                    if let Expr::Ident { name, .. } = func.as_mut() {
+                        match name.as_str() {
+                            "list_len" => *name = DICT_ITER_END.into(),
+                            "list_get" if args.len() == 2 && is(&args[1], &self.base) => *name = DICT_ITER_KEY.into(),
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -505,7 +667,7 @@ fn each_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// The blocks nested in `st` (and in its expressions), for `by_value_block`.
-fn stmt_blocks(st: &mut Stmt, owned: &HashMap<String, bool>) {
+fn stmt_blocks(st: &mut Stmt, owned: &HashMap<String, Walk>) {
     match st {
         Stmt::Let { init, .. } => expr_blocks(init, owned),
         Stmt::Expr(e) => expr_blocks(e, owned),
@@ -527,7 +689,7 @@ fn stmt_blocks(st: &mut Stmt, owned: &HashMap<String, bool>) {
     }
 }
 
-fn expr_blocks(e: &mut Expr, owned: &HashMap<String, bool>) {
+fn expr_blocks(e: &mut Expr, owned: &HashMap<String, Walk>) {
     match e {
         Expr::Unit { .. }
         | Expr::Int { .. }

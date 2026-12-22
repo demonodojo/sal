@@ -576,6 +576,21 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
             "&" + val
         else
             val
+    elsif name.eq("$dict_iter_end") + name.eq("$dict_iter_next") > 0
+        "Int"
+    elsif name.eq("$dict_iter_key") + name.eq("$dict_iter_value") > 0 && args.len() == 2
+        # The entry of a `for` over a `Dict`, lent: a scalar by value (`infer_t_dict_iter`).
+        d = ty_deref(&texpr_type(env, &args.get(0)))
+        val = if name.eq("$dict_iter_key") == 1
+            tt_arg(&d, 0)
+        else
+            tt_arg(&d, 1)
+        if val.len() == 0
+            ""
+        elsif val.eq("Int") + val.eq("Float") + val.eq("Bool") + val.eq("Symbol") > 0
+            val
+        else
+            "&" + val
     elsif name.eq("list_option_get_mut") + name.eq("list_option_get_ref") > 0 && args.len() == 2
         # The payload of the list's `Option[T]` element, lent (`T` of `List[Option[T]]`).
         val = ty_type_arg(&tt_list_elem(&ty_deref(&texpr_type(env, &args.get(0)))), 0)

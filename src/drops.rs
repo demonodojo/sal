@@ -331,6 +331,7 @@ fn reads_container_arg(name: &str, i: usize) -> bool {
         && matches!(
             name,
             "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
+                | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
                 | "bytes_get_i64" | "bytes_to_str" | "bytes_view"
         )
@@ -1254,6 +1255,10 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "$dict_nested_has"
             | "$dict_nested_remove"
             | "$dict_nested_slot"
+            | "$dict_iter_end"
+            | "$dict_iter_next"
+            | "$dict_iter_key"
+            | "$dict_iter_value"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"

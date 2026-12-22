@@ -1,0 +1,12 @@
+# exit: 0
+# stdout: aa ab ba bb |
+# Two loops over the same dictionary lend it twice; shared loans do not conflict.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 2}
+    for i in d
+        for j in d
+            print(i + j + " ")
+    print("|")
+    0

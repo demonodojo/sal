@@ -12,11 +12,23 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [ ] P2: subscript and String-key dot read/write; absent direct read panics, assignment inserts/replaces. Copy values read by value; non-Copy values are borrowed; explicit clone or pop for ownership. Mutable subscript place supports nested fields/dicts; enforce loans and drops. Keep get(k) returning owned Option[V].
 - [ ] P3: membership in/not in (non-consuming, comparison precedence), delete (return Bool like remove; absence is false), compound assignment (evaluate receiver/key once; no write on failure), len(d) where compatible with current builtins.
 - [x] P4: Dict insertion-order guarantee across runtime targets (not a Mapping requirement); replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
-- [ ] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
+- [x] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
 - [ ] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
 - [ ] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
 - [ ] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion.
 - [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
+
+## P5: borrowed Dict iteration (22 Dec)
+
+`for k in d`, `for k in &d` and `for k, v in d.items()` lend the dictionary for the whole loop and walk the live entries in insertion order (P4); `d` stays usable afterwards. This differs on purpose from an owned `List`, which `for x in xs` consumes. Keys and values are lent, never cloned: scalars (`Int`, `Float`, `Bool`, `Symbol`) by value, anything else as `&K` / `&V`. Mutating or moving `d` in the body (`put`, `remove`, `clear`, `d[k] = v`, `delete`, a move) is `E_BORROW`. `keys()` / `values()` keep returning owned snapshots, so `for k in d.keys()` may change `d`. The pair header `for k, v in` only accepts `x.items()` of a `Dict` (`E_TYPE` otherwise). SPEC «Bloque» (`for`), «Memoria» and the `Dict` row state the rules.
+
+The loop lowers to a position cursor over the insertion-order vector (`$dict_iter_end`, `$dict_iter_next`, `$dict_iter_key`, `$dict_iter_value` → `sal_dict_iter_*`): O(n) traversal, no ordinal lookup, no intermediate list. Positions are stable because the loan forbids insertion, removal and compaction while the loop runs. Design and files are in [18-for.md](18-for.md) «Fase 3». Both compilers implement it; the valid tests give the same IR in both chains and are ASan-clean.
+
+Limits and findings:
+
+- Struct and enum values are not lent by `d.items()` yet (`E_TYPE`, the same set `d[k]` lends): lending a struct value produced a double free. Walk `d.keys()` and read `d.get(k)` instead.
+- Bootstrap bug found and fixed while porting: with a `break` in the body, the step stayed `__forN + 1` (the step and the `while` are moved by `desugar_break`), so a removed entry after a `break`-able loop panicked. `dict_for_after_removals.sal` covers it.
+- Pre-existing selfhost gaps found (not P5 regressions, reproduced with HEAD's stage1), each with a `selfhost-xfail` test: a loop reference kept past its referent's scope is not rejected (also with `for x in &xs`; `dict_for_key_outlives_dict_rejected.sal`); `for k in d.keys()` with `d.put(k + "x", 0)` crashes stage1's program (`dict_keys_loop_put_concat.sal`); `w.to_str()` on a `Float` read with `d[k]` is typed against `f64_bits_to_str(bits: Int)` (`dict_index_float_to_str.sal`). Also without a test: the selfhost does not release an owned key passed to `d.remove(k)` (IR differs from the bootstrap's `sal_free`).
 
 ## Agreed literal grammar
 

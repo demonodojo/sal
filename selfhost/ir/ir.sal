@@ -687,6 +687,10 @@ fn runtime_name(cx: &Cx, fname: Int) -> Int ! alloc
         str_own(&"sal_dict_nested_index")
     elsif str_eq(fname, "dict_clear") == 1
         str_own(&"sal_dict_clear_entries")
+    elsif str_eq(fname, "$dict_iter_end") + str_eq(fname, "$dict_iter_next") + str_eq(fname, "$dict_iter_key") + str_eq(fname, "$dict_iter_value") > 0
+        # The cursor of a `for` over a `Dict`: `$dict_iter_x` is `sal_dict_iter_x`.
+        name = str_from_int(fname)
+        str_own(&("sal_" + name.slice(1, name.len())))
     elsif str_eq(fname, "$dict_membership") == 1
         str_own(&"sal_dict_contains_key")
     elsif str_eq(fname, "$dict_scalar_slot") + str_eq(fname, "dict_at_mut") > 0

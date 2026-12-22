@@ -1056,6 +1056,23 @@ fn for_parses_ranges_refs_and_values() {
 }
 
 #[test]
+fn for_parses_a_pair_header() {
+    let src = "fn main(d: &Dict[String, Int]) -> Int\n    for k, v in d.items()\n        v\n    for k in d\n        0\n    for = 1\n    for\n";
+    let p = parse(src).expect("parse");
+    let Item::Fn(f) = &p.items[0] else { panic!("expected fn") };
+    match &f.body.stmts[0] {
+        Stmt::For { var, value: Some((v, _)), iter, .. } => {
+            assert_eq!((var.as_str(), v.as_str()), ("k", "v"));
+            assert!(matches!(&**iter, sal_compiler::ast::ForIter::Value(Expr::Call { .. })));
+        }
+        other => panic!("expected `for k, v`, got {other:?}"),
+    }
+    assert!(matches!(&f.body.stmts[1], Stmt::For { value: None, .. }));
+    // Without `IDENT in` or `IDENT , IDENT in` after it, `for` is still a name.
+    assert!(matches!(&f.body.stmts[2], Stmt::Assign { target: Expr::Ident { name, .. }, .. } if name == "for"));
+}
+
+#[test]
 fn dotdot_ends_a_number() {
     let toks = sal_compiler::lexer::lex("0..n 1.5").expect("lex");
     let kinds: Vec<_> = toks.iter().map(|t| format!("{:?}", t.kind)).collect();

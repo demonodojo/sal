@@ -1,0 +1,34 @@
+# exit: 1
+# stdout: b:uno a:dos |1|375|oi7
+# The values of `d.items()` are lent, never copied: a `String`, a `List` and a nested `Dict` are
+# `&V`, a `Float` and a `Bool` are read by value. Nothing is cloned or released by the loop.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    s = {b: "uno", a: "dos"}
+    for k, v in s.items()
+        print(k + ":" + v + " ")
+    l = Dict.new[Int, List[Int]]()
+    xs = List.new[Int]()
+    xs.push(5)
+    l.put(1, xs)
+    l.put(2, List.new[Int]())
+    total = 0
+    for k2, v2 in l.items()
+        total = total + v2.len() * k2
+    print("|" + total.to_str())
+    f = {x: 1.5, y: 2.25}
+    acc = 0.0
+    for k3, v3 in f.items()
+        acc = acc + v3
+    print("|" + (acc * 100.0).to_int().to_str())
+    nd = {o: {i: 7}}
+    for k4, v4 in nd.items()
+        for k5, v5 in v4.items()
+            print("|" + k4 + k5 + v5.to_str())
+    bs = {t: true, u: false}
+    c = 0
+    for k6, v6 in bs.items()
+        if v6
+            c = c + 1
+    c

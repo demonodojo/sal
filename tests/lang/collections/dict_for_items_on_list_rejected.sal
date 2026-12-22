@@ -1,0 +1,11 @@
+# error: E_TYPE
+# `for k, v in x.items()` walks the entries of a `Dict`; a `List` has none.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    n = 0
+    for k, v in xs.items()
+        n = n + v
+    n

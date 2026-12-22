@@ -219,6 +219,14 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("list_option_get_mut")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
+    # The entry a `for` over a `Dict` lends (`$dict_iter_key`, `$dict_iter_value`) borrows the
+    # dictionary the loop lends.
+    c.refs.rf_name.push("$dict_iter_key")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("$dict_iter_value")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
     bk_ref_fns_go(c, fns, 0)
 
 # Imported methods can return a reference into their receiver. Their signatures

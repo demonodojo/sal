@@ -1,0 +1,14 @@
+# exit: 7
+# An empty dictionary, or one emptied by `clear`, runs the body no times.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    n = 7
+    for k in d
+        n = 0
+    d.put("a", 1)
+    d.clear()
+    for k2, v in d.items()
+        n = v
+    n

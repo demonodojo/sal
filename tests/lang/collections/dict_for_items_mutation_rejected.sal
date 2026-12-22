@@ -1,0 +1,9 @@
+# error: E_BORROW
+# `for k, v in d.items()` lends `d` too: writing an entry in the body conflicts with that loan.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {a: 1}
+    for k, v in d.items()
+        d["z"] = v + 1
+    0

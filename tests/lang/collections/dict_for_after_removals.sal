@@ -1,0 +1,22 @@
+# exit: 0
+# stdout: c e b |3|ceb
+# Removed entries are skipped and a reinserted key comes last: the loop walks the live entries
+# in insertion order, also when its body can `break`.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 2, c: 3, d: 4, e: 5}
+    d.remove("a")
+    d.remove("b")
+    d.remove("d")
+    d.put("b", 6)
+    for k in d
+        print(k + " ")
+    print("|" + d.len().to_str())
+    u = ""
+    for k2 in d
+        if d.len() > 99
+            break
+        u = u + k2
+    print("|" + u)
+    0

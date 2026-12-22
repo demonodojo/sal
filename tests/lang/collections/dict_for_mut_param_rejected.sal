@@ -1,0 +1,13 @@
+# error: E_TYPE
+# A `&mut Dict` is not walked by `for` (as a `&mut List` is not): walk a snapshot of its keys.
+import "../../../std/prelude.sal"
+
+fn count(d: &mut Dict[String, Int]) -> Int
+    n = 0
+    for k in d
+        n = n + 1
+    n
+
+fn main() -> Int ! alloc
+    d = {a: 1}
+    count(&mut d)

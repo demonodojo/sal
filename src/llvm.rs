@@ -842,6 +842,10 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_nested_index(ptr, ptr, ptr)\n");
     s.push_str("declare void @sal_dict_nested_put(ptr, ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_dict_borrow_slot(ptr, ptr)\n");
+    s.push_str("declare i64 @sal_dict_iter_end(ptr)\n");
+    s.push_str("declare i64 @sal_dict_iter_next(ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_iter_key(ptr, i64)\n");
+    s.push_str("declare i64 @sal_dict_iter_value(ptr, i64)\n");
     s.push_str("declare ptr @sal_dict_keys(ptr)\n");
     s.push_str("declare ptr @sal_dict_values(ptr)\n");
     s.push_str("declare ptr @sal_list_set(ptr, i64, i64)\n");
@@ -4867,6 +4871,17 @@ fn emit_runtime_or_user_call(
             let k = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @{func}(ptr {a}, ptr {k})\n"));
+            }
+        }
+        // The cursor of `for k in d`: the dict, then a position (`Int`).
+        "sal_dict_iter_end" | "sal_dict_iter_next" | "sal_dict_iter_key" | "sal_dict_iter_value" => {
+            let a = args.first().map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
+            let mut params = format!("ptr {a}");
+            if let Some(j) = args.get(1) {
+                params.push_str(&format!(", i64 {}", i64_operand(j, consts)));
+            }
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{func}({params})\n"));
             }
         }
         "sal_dict_len" => {

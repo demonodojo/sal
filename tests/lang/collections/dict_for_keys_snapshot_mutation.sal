@@ -1,0 +1,15 @@
+# exit: 0
+# stdout: 0|z9
+# `d.keys()` is an owned snapshot (a `List`): the loop consumes the list, not `d`, so the body
+# may change `d`. `for k in d` lends `d` instead.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 2}
+    for k in d.keys()
+        d.remove(k)
+    print(d.len().to_str() + "|")
+    d.put("z", 9)
+    for k2, v in d.items()
+        print(k2 + v.to_str())
+    0

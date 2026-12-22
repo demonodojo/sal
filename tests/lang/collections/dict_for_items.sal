@@ -1,0 +1,14 @@
+# exit: 0
+# stdout: b=2 a=1 c=3 |6
+# `for k, v in d.items()` lends `d` and binds each entry in insertion order: the key as `&String`,
+# an `Int` value by value.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {b: 2, a: 1, c: 3}
+    total = 0
+    for k, v in d.items()
+        print(k + "=" + v.to_str() + " ")
+        total = total + v
+    print("|" + total.to_str())
+    0

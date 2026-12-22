@@ -1,0 +1,18 @@
+# exit: 0
+# stdout: cab|cab|3
+# `for k in d` lends `d` (it is not consumed) and binds each key, as `&String`, in insertion order;
+# `d` is still usable after the loop.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {c: 1, a: 2, b: 3}
+    s = ""
+    for k in d
+        s = s + k
+    print(s + "|")
+    t = ""
+    for k2 in &d
+        t = t + k2
+    print(t + "|")
+    print(d.len().to_str())
+    0

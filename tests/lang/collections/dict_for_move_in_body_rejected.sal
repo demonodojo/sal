@@ -1,0 +1,9 @@
+# error: E_BORROW
+# `for k in d` lends `d` until the loop ends: `e = d` in the body conflicts with that loan.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {a: 1}
+    for k in d
+        e = d
+    0

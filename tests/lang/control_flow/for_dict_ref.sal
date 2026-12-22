@@ -1,0 +1,11 @@
+# exit: 22
+# `for v in &d` lends `d` and walks its keys in insertion order (an `Int` key is read by value).
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    d.put(2, 1)
+    d.put(0, 1)
+    d.put(1, 1)
+    t = 0
+    for v in &d
+        t = t * 3 + v
+    t + d.len()

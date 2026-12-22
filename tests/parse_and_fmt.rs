@@ -246,3 +246,13 @@ fn fmt_for_idempotent() {
     let f2 = format_program(&parse(&f1).expect("re-parse for"));
     assert_eq!(f1, f2);
 }
+
+#[test]
+fn fmt_for_pair_header_idempotent() {
+    let src = "fn main(d: &Dict[String, Int]) -> Int\n    t = 0\n    for k, v in d.items()\n        t = t + v\n    for k in d\n        t = t + 1\n    t\n";
+    let p = parse(src).expect("parse for k, v");
+    let f1 = format_program(&p);
+    assert_eq!(f1, src);
+    let f2 = format_program(&parse(&f1).expect("re-parse for k, v"));
+    assert_eq!(f1, f2);
+}

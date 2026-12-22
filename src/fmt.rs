@@ -615,14 +615,18 @@ fn format_stmt(st: &Stmt, indent: usize) -> String {
             }
             s
         }
-        Stmt::For { var, iter, body, .. } => {
+        Stmt::For { var, value, iter, body, .. } => {
             let it = match &**iter {
                 ForIter::Range { start, end } => {
                     format!("{}..{}", format_expr(start, indent), format_expr(end, indent))
                 }
                 ForIter::Ref(e) | ForIter::Value(e) => format_expr(e, indent),
             };
-            let mut s = format!("for {var} in {it}\n");
+            let vars = match value {
+                Some((v, _)) => format!("{var}, {v}"),
+                None => var.clone(),
+            };
+            let mut s = format!("for {vars} in {it}\n");
             s.push_str(&format_block(body, indent + 1));
             if s.ends_with('\n') {
                 s.pop();

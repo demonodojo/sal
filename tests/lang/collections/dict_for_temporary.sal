@@ -1,0 +1,17 @@
+# exit: 0
+# stdout: qp|8
+# A temporary dictionary (a call's result) is lent to the loop and lives until it ends.
+import "../../../std/prelude.sal"
+
+fn make() -> Dict[String, Int] ! alloc
+    {q: 3, p: 5}
+
+fn main() -> Int ! alloc, io
+    s = ""
+    for k in make()
+        s = s + k
+    t = 0
+    for k2, v in make().items()
+        t = t + v
+    print(s + "|" + t.to_str())
+    0

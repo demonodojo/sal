@@ -1,0 +1,22 @@
+# exit: 0
+# stdout: x1y2|2
+# A `&Dict` parameter is walked as it is (no second loan): `for k, v in d.items()` and
+# `for k in d` both read the caller's dictionary.
+import "../../../std/prelude.sal"
+
+fn show(d: &Dict[String, Int]) -> String ! alloc
+    out = ""
+    for k, v in d.items()
+        out = out + k + v.to_str()
+    out
+
+fn count(d: &Dict[String, Int]) -> Int
+    n = 0
+    for k in d
+        n = n + 1
+    n
+
+fn main() -> Int ! alloc, io
+    d = {x: 1, y: 2}
+    print(show(&d) + "|" + count(&d).to_str())
+    0

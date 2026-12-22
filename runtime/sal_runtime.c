@@ -4433,6 +4433,52 @@ int64_t sal_dict_borrow_raw(void *dp, const char *key) {
     return d->slots[at].val;
 }
 
+/* The cursor of `for k in d` (SPEC «Bloque», `for`): positions in the insertion order. The
+ * loop lends `d`, so nothing is put, removed or compacted while it walks: a position stays
+ * valid. `next` is the first live position at or after `j` (`end` when there is none). */
+int64_t sal_dict_iter_end(void *dp) {
+    SalDict *d = (SalDict *)dp;
+    return d ? (int64_t)d->order_len : 0;
+}
+
+int64_t sal_dict_iter_next(void *dp, int64_t j) {
+    SalDict *d = (SalDict *)dp;
+    if (!d || j < 0) {
+        return d ? (int64_t)d->order_len : 0;
+    }
+    size_t at = (size_t)j;
+    while (at < d->order_len && d->order_dead[at]) {
+        at++;
+    }
+    return (int64_t)at;
+}
+
+/* The slot of the live order entry `j`, which the cursor only hands out for a live one. */
+static size_t sal_dict_iter_slot(SalDict *d, int64_t j) {
+    if (!d || j < 0 || (size_t)j >= d->order_len || d->order_dead[j]) {
+        sal_panic("dict iteration: position out of range");
+        return 0;
+    }
+    int64_t key = d->order[j];
+    int found = 0;
+    size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+    if (!found) {
+        sal_panic("dict iteration: entry not found");
+    }
+    return i;
+}
+
+/* The key and the value of entry `j`, lent: the dict keeps them (no copy). */
+int64_t sal_dict_iter_key(void *dp, int64_t j) {
+    SalDict *d = (SalDict *)dp;
+    return d->slots[sal_dict_iter_slot(d, j)].key;
+}
+
+int64_t sal_dict_iter_value(void *dp, int64_t j) {
+    SalDict *d = (SalDict *)dp;
+    return d->slots[sal_dict_iter_slot(d, j)].val;
+}
+
 /* Compiler-internal operations: type checking proves the outer entry is
  * an owned Dict, and the caller holds its root loan throughout traversal.
  * No interior handle is returned. The scalar store uses ordinary put,

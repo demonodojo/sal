@@ -321,10 +321,13 @@ pub enum Stmt {
     },
     /// `for var in iter` newline indent body (SPEC «Bloque», `for`). `for_loops::desugar_for`
     /// rewrites it to a `while` before type checking, so later passes never see it. `span` goes
-    /// from `for` to the end of the iterable; `var_span` is the variable's.
+    /// from `for` to the end of the iterable; `var_span` is the variable's. `value` is the second
+    /// variable of `for k, v in d.items()` (its name and span), only with that iterable.
     For {
         var: String,
         var_span: Span,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<(String, Span)>,
         iter: Box<ForIter>,
         body: Block,
         span: Span,

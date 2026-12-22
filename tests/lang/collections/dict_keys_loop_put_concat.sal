@@ -1,0 +1,12 @@
+# exit: 0
+# stdout: 4
+# selfhost-xfail: stage1's program crashes (segfault) when the body puts `k + "x"` while walking `d.keys()`
+# `d.keys()` is a snapshot: each key is `k`'s own, and `k + "x"` is a new key `d` keeps its own copy of.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    d = {a: 1, b: 2}
+    for k in d.keys()
+        d.put(k + "x", 0)
+    print(d.len().to_str())
+    0

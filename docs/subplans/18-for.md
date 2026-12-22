@@ -148,10 +148,33 @@ Lexer (`..` y números), parser, `fmt`, `desugar_for`, la SPEC y los tests de ab
 - **`list_len` en un módulo sin preludio (arranque).** El preludio define envoltorios con nombre de builtin (`fn list_len(xs: &List[Int])`), y `qualify` rechazaba la llamada desde un módulo que no lo importa: cualquier `for` sobre una lista, también el de la fase 1, en un grafo de módulos. Un builtin del runtime es siempre visible (`check_call_visible`).
 - **Tests.** `collections/for_value_strings.sal`, `for_value_ints.sal`, `for_value_break.sal`, `for_value_keys.sal`, `for_value_param.sal`, `for_value_clone.sal`, `for_value_dict_param.sal`; `control_flow/err_for_value_moved.sal` y `err_for_value_push_inside.sal` (`E_MOVED`); `drops/drop_pop_moved_list.sal` y `drop_pop_dict_keys.sal`; `modules/for_value_module.sal`. Sale `control_flow/err_for_by_value.sal`. Todos limpios con ASan en los dos; los válidos de un fichero, en `PARITY_FILES`.
 
+### Fase 3: `Dict` prestado (hecha, 2026-12-22; P5 de [python-dictionaries.md](python-dictionaries.md))
+
+`for k in d`, `for k in &d` y `for k, v in d.items()` sobre un `Dict` (o un `&Dict`), en los dos compiladores. A diferencia de una `List` propia, el `Dict` no se consume: el bucle lo presta, como `for (k, v) in &map` en Rust, y recorre su orden de inserción (P4).
+
+- **Forma.** `for x in &xs` ya no se decide en `desugar_for`: como `for x in xs`, deja `__forN_v` y espera al tipo (`resolve_by_value` / `for_resolve`). Un `&List[T]` sigue siendo `__forN_xs` con `list_len`/`list_get`. Un `Dict` o `&Dict` (`Walk::Dict` en el arranque, banderas `"2"`/`"3"` en el selfhost) se reescribe con el cursor `$dict_iter_*`:
+
+  ```text
+  let __forN_xs = &d                                 # `d` propio; un `&Dict` se copia tal cual
+  let __forN = $dict_iter_next(__forN_xs, 0)
+  while __forN < $dict_iter_end(__forN_xs)
+      let k = $dict_iter_key(__forN_xs, __forN)
+      let v = $dict_iter_value(__forN_xs, __forN)    # solo con `for k, v in d.items()`
+      __forN = $dict_iter_next(__forN_xs, __forN + 1)
+      body
+  ```
+
+  El paso se busca también dentro del `if` en que `desugar_break` envuelve el cuerpo cuando tiene un `break`, y tras la bandera `__brkN` que pone delante del `while` (`dict_step` en `src/for_loops.rs`; en el selfhost, `fl_rename_block` lo encuentra al renombrar). Sin eso, un `break` dejaba el contador en `__forN + 1` y una entrada borrada daba panic.
+- **Cursor.** `sal_dict_iter_end`, `sal_dict_iter_next`, `sal_dict_iter_key` y `sal_dict_iter_value` (`runtime/sal_runtime.c`) leen el vector de orden de P4: `next` salta las entradas muertas, `key`/`value` devuelven lo que guarda la ranura, sin copia. El préstamo de `__forN_xs` vive en todo el cuerpo, así que nada inserta, borra ni compacta mientras se recorre y una posición no cambia. Son internos: `$` en el AST, fuera de la superficie (`lowering_only_runtime_fn`).
+- **Tipos.** `infer_dict_iter` (arranque) e `infer_t_dict_iter` (selfhost): una clave o un valor escalar (`Int`, `Float`, `Bool`, `Symbol`) por valor, otro como `&K`/`&V`; `&mut Dict` es `E_TYPE`, y `d.items()` solo presta los valores que presta `d[k]` (`dict_shared_lookup_supported`; un struct daba doble liberación, así que es `E_TYPE` hasta que `d[k]` lo preste). Antes de resolver, `list_get` de un `__forN_v` que es un `Dict` ya se tipa como la clave, para que la primera inferencia llegue a los bucles siguientes de la misma fn.
+- **Dos variables.** `for k, v in` (`Stmt::For.value` en el arranque; el campo `ty` de la sentencia de clase 7 en el selfhost) exige `x.items()` como iterable; el desugar se queda con `x` y añade el `let v`. Con otro iterable es `E_TYPE` en el desugar; con un `x` que no es `Dict`, en la inferencia (`$dict_iter_value`).
+- **Préstamos y memoria.** El borrow checker trata el cursor como `list_get`: prestan su primer argumento (`param_kind` en `src/borrowck.rs`, `rf_name` en `selfhost/sem/borrowck.sal`). `put`, `remove`, `clear`, `d[k] = v`, `delete` o mover `d` en el cuerpo son `E_BORROW`. Drops no suelta `k` ni `v`. Los válidos dan la misma IR en las dos cadenas y pasan limpios con ASan.
+- **Tests.** `collections/dict_for_*.sal` (claves, `&d`, `items`, valores prestados de varios tipos, claves `Int`/`Symbol`, parámetro `&Dict`, `break`/`return`, temporal, entradas borradas con y sin `break`, dos bucles anidados sobre el mismo `Dict`, vacío y `clear`, la instantánea `keys()` que deja mutar) y sus `E_BORROW`/`E_TYPE`; `control_flow/err_for_dict.sal` pasa a ser `for_dict_ref.sal` (válido). `dict_for_key_outlives_dict_rejected.sal` lleva `selfhost-xfail`: el selfhost tampoco ve, con `for x in &xs`, una referencia del bucle que sobrevive a su referente.
+
 ### Fuera de este subplan
 
 - `&mut xs`.
-- Iterar `Dict`, `String` o `Bytes` directamente.
+- Iterar `String` o `Bytes` directamente.
 - `..=`, paso, `rev`.
 - `continue`.
 - Rangos como valores (`r = 0..n`).
@@ -173,7 +196,8 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | Drops | `src/drops.rs` | fase 2: `note_owned_list`; `list_reverse` presta |
 | Préstamos | `src/borrowck.rs` | fase 0 |
 | IR / LLVM | `src/ir.rs`, `src/llvm.rs`, `src/ownership.rs` | `let` que oculta en un `while` (fase 1); fase 2: `list_reverse` como `sal_list_reverse` |
-| Runtime | `runtime/sal_runtime.c`, `runtime/sal_runtime.h` | fase 2: `sal_list_reverse` |
+| Runtime | `runtime/sal_runtime.c`, `runtime/sal_runtime.h` | fase 2: `sal_list_reverse`; fase 3: `sal_dict_iter_*` |
+| Fase 3 (`Dict`) | `src/ast.rs`, `src/parser.rs`, `src/fmt.rs`, `src/for_loops.rs`, `src/infer.rs`, `src/borrowck.rs`, `src/drops.rs`, `src/ownership.rs`, `src/ir.rs`, `src/llvm.rs` | `Stmt::For.value`; `Walk`, `dict_cursor`, `dict_step`; `infer_dict_iter`; el cursor en las listas de builtins que leen su contenedor; `sal_dict_iter_*` en LLVM |
 
 ## Archivos (selfhost)
 
@@ -188,6 +212,7 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | Préstamos | `selfhost/sem/borrowck.sal` | fase 0; préstamo ensanchado hasta `we + 1`; fase 2: solo si hay un uso dentro; `list_reverse` muta |
 | Drops | `selfhost/ir/drops.sal`, `selfhost/sem/ownership.sal`, `selfhost/ast/ttypes.sal` | fase 2: `dr_note_owned_list`, `sdicts`; `list_reverse` presta |
 | IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/emit/shadow.sal` (nuevo), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`) |
+| Fase 3 (`Dict`) | `selfhost/front/parser.sal`, `selfhost/front/for_loops.sal`, `selfhost/sem/infer.sal`, `selfhost/ast/ttypes.sal`, `selfhost/sem/borrowck.sal`, `selfhost/ir/drops.sal`, `selfhost/ir/ir.sal` | `for k, v in` en `ty`; `fl_items_base`, banderas `"2"`/`"3"`, `fl_sub_dict`, `fl_dict_next`; `infer_t_dict_iter`; el cursor como `list_get`; `runtime_name` `$dict_iter_x` → `sal_dict_iter_x` |
 
 ## Tests
 

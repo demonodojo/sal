@@ -3045,7 +3045,19 @@ fn infer_call(
         {
             infer_list_pop(&args[..1], env, ctx, types, entries, span)
         }
+        // The key of a `for k in d` not yet resolved: `resolve_by_value` lends `d` and reads
+        // each key with `$dict_iter_key`.
+        "list_get"
+            if matches!(args.first(), Some(Expr::Ident { name, .. })
+                if name.starts_with("__for") && name.ends_with("_v")
+                    && env.get(name).is_some_and(|t| dict_kv(t).is_some())) =>
+        {
+            infer_dict_iter("$dict_iter_key", args, env, ctx, types, entries, span)
+        }
         "list_get" => infer_list_get(args, env, ctx, types, entries, span, false),
+        "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value" => {
+            infer_dict_iter(name, args, env, ctx, types, entries, span)
+        }
         "list_get_mut" => infer_list_get(args, env, ctx, types, entries, span, true),
         "list_option_get_ref" => infer_list_option_get(args, env, ctx, types, entries, span, false),
         "list_option_get_mut" => infer_list_option_get(args, env, ctx, types, entries, span, true),
@@ -3095,7 +3107,7 @@ fn infer_call(
                                 .to_string(),
                         ),
                         t => Some(format!(
-                            "`for` walks a range (`a..b`) or a `&List[T]`; found `{}`",
+                            "`for` walks a range (`a..b`), a `List` or a `Dict`; found `{}`",
                             crate::fmt::type_text(t)
                         )),
                     };
@@ -3598,7 +3610,8 @@ pub(crate) fn is_runtime_builtin(name: &str) -> bool {
         set
     });
     // Language-level builtins that lower without a `sal_*` runtime symbol.
-    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")
+    (names.contains(name) && !lowering_only_runtime_fn(name)) || matches!(name, "index" | "__symbol" | "dict_index" | "dict_at" | "dict_at_mut" | "dict_clear" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot"
+        | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value")
 }
 
 /// Runtime symbols that only the lowering calls, never sal source (SPEC «Métodos»: there is no
@@ -3607,7 +3620,8 @@ fn lowering_only_runtime_fn(name: &str) -> bool {
     matches!(name, "str_append" | "str_append_n" | "str_concat_n"
         // Raw dict access exposes storage without a language-level loan.
         // Never allow these runtime names through the Unknown fallback.
-        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_at" | "dict_nested_index" | "dict_nested_put")
+        | "dict_borrow_raw" | "dict_borrow_slot" | "dict_clear_entries" | "dict_nested_at" | "dict_nested_index" | "dict_nested_put"
+        | "dict_iter_end" | "dict_iter_next" | "dict_iter_key" | "dict_iter_value")
 }
 
 /// Lambda `x => body` or `(x, y) => body`.
@@ -5669,6 +5683,70 @@ fn infer_dict_at(
         return Err(err("dictionary shared lookup does not yet support this value representation", span));
     }
     Ok(Type::Ref { mutable: fname == "dict_at_mut", lifetime: None, inner: Box::new(vty), span })
+}
+
+/// The cursor of a `for` over a `Dict` (`for_loops::resolve_by_value`): `$dict_iter_end(d)` and
+/// `$dict_iter_next(d, j)` are positions (`Int`) in its insertion order, `$dict_iter_key(d, j)`
+/// and `$dict_iter_value(d, j)` lend the entry at `j` (SPEC «Bloque», `for`): a `Copy` key or
+/// value is read by value, any other is `&K` / `&V`. `d` is the `&Dict[K, V]` the loop lends
+/// (or the `Dict` it will lend, before `resolve_by_value`); a `&mut Dict` is not walked.
+fn infer_dict_iter(
+    fname: &str,
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: String, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    let want = if fname == "$dict_iter_end" { 1 } else { 2 };
+    if args.len() != want {
+        return Err(err(format!("`{fname}` expects {want} arguments"), span));
+    }
+    let dty = check_expr(&args[0], env, ctx, types, entries)?;
+    for a in &args[1..] {
+        check_expr(a, env, ctx, types, entries)?;
+    }
+    let Some((kty, vty)) = dict_kv(&dty) else {
+        let msg = if fname == "$dict_iter_value" {
+            format!(
+                "`for k, v in x.items()` walks the entries of a `Dict`; found `{}`",
+                crate::fmt::type_text(&dty)
+            )
+        } else {
+            format!("`for` walks a range (`a..b`), a `List` or a `Dict`; found `{}`", crate::fmt::type_text(&dty))
+        };
+        return Err(err(msg, span));
+    };
+    if matches!(&dty, Type::Ref { mutable: true, .. }) {
+        return Err(err(
+            "`for` does not walk a `&mut Dict`: walk a snapshot with `for k in d.keys()`".to_string(),
+            span,
+        ));
+    }
+    let lent = |t: Type| {
+        if matches!(t, Type::Ref { .. }) || elem_is_copy(&t, types) {
+            t
+        } else {
+            Type::Ref { mutable: false, lifetime: None, inner: Box::new(t), span }
+        }
+    };
+    // The same values `d[k]` lends (`dict_at`): a struct or enum value is not lent yet.
+    if fname == "$dict_iter_value" && !dict_shared_lookup_supported(&vty) {
+        return Err(err(
+            format!(
+                "`for k, v in d.items()` does not lend a `{}` value yet: walk `d.keys()` and read `d.get(k)`",
+                crate::fmt::type_text(&vty)
+            ),
+            span,
+        ));
+    }
+    Ok(match fname {
+        "$dict_iter_key" => lent(kty),
+        "$dict_iter_value" => lent(vty),
+        _ => named0("Int", span),
+    })
 }
 
 fn infer_dict_get(

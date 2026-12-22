@@ -1,0 +1,15 @@
+# exit: 0
+# stdout: 30 -1 7 |ok no |
+# `Int` and `Symbol` keys are `Copy`: `for k in d` reads each one by value, in insertion order.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    n = {[30]: "a", [-1]: "b", [7]: "c"}
+    for k in n
+        print(k.to_str() + " ")
+    print("|")
+    sy = {:ok: 1, :no: 2}
+    for k2 in sy
+        print(k2.to_str() + " ")
+    print("|")
+    0

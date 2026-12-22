@@ -4405,6 +4405,9 @@ fn runtime_call_name(fname: &str, fn_names: &HashMap<String, ()>) -> String {
     if matches!(fname, "dict_at" | "dict_index") {
         return "sal_dict_borrow_raw".into();
     }
+    if matches!(fname, "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value") {
+        return format!("sal_{}", &fname[1..]);
+    }
     if fname == "dict_at_mut" {
         return "sal_dict_borrow_slot".into();
     }
@@ -4600,6 +4603,10 @@ fn is_runtime_builtin(name: &str) -> bool {
             | "$dict_nested_has"
             | "$dict_nested_remove"
             | "$dict_nested_slot"
+            | "$dict_iter_end"
+            | "$dict_iter_next"
+            | "$dict_iter_key"
+            | "$dict_iter_value"
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"

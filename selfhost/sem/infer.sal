@@ -2539,6 +2539,8 @@ fn infer_t_is_list(name: &String) -> Int ! alloc
 fn infer_t_is_dict(name: &String) -> Int ! alloc
     if name.eq("dict_get") + name.eq("dict_put") + name.eq("dict_has") + name.eq("dict_len") > 0
         1
+    elsif infer_is_dict_iter(name) == 1
+        1
     elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
         1
     elsif name.eq("dict_remove") + name.eq("dict_clear") + name.eq("dict_keys") + name.eq("dict_values") > 0
@@ -2645,7 +2647,13 @@ fn infer_t_wrong_kind(t: &String, prefix: &String) -> Int ! alloc
 
 fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
     d = ty_deref(&infer_t_arg(tys, 0))
-    if infer_t_wrong_kind(&d, &"Dict[") == 1
+    if infer_is_dict_iter(name) == 1 && ty_base(&d).eq("Dict") == 0
+        if name.eq("$dict_iter_value") == 1
+            ic_fail(c, &("E_TYPE: `for k, v in x.items()` walks the entries of a `Dict`; found `" + ty_msg(&infer_t_arg(tys, 0)) + "`"))
+        else
+            ic_fail(c, &("E_TYPE: `for` walks a range (`a..b`), a `List` or a `Dict`; found `" + ty_msg(&infer_t_arg(tys, 0)) + "`"))
+        "Unknown"
+    elsif infer_t_wrong_kind(&d, &"Dict[") == 1
         ic_fail(c, &(name + " expects a Dict"))
         "Unknown"
     else
@@ -2700,8 +2708,38 @@ fn infer_t_dict_reference(c: &mut IC, name: &String, tys: &List[String], k: &Str
         ic_fail(c, &"E_TYPE: unsupported shared dictionary value representation")
         "Unknown"
 
+# The cursor of a `for` over a `Dict` (`for_resolve`; `infer_dict_iter` in src/infer.rs).
+fn infer_is_dict_iter(name: &String) -> Int ! alloc
+    name.eq("$dict_iter_end") + name.eq("$dict_iter_next") + name.eq("$dict_iter_key") + name.eq("$dict_iter_value")
+
+# `$dict_iter_end(d)` and `$dict_iter_next(d, j)` are positions; `$dict_iter_key(d, j)` and
+# `$dict_iter_value(d, j)` lend the entry at `j`: a scalar by value, anything else as `&K` / `&V`.
+# A `&mut Dict` is not walked, and a value `d[k]` would not lend is not lent either.
+fn infer_t_dict_iter(c: &mut IC, name: &String, tys: &List[String], k: &String, v: &String) -> String ! alloc
+    if ty_is_mut_ref(&infer_t_arg(tys, 0)) == 1
+        ic_fail(c, &"E_TYPE: `for` does not walk a `&mut Dict`: walk a snapshot with `for k in d.keys()`")
+        "Unknown"
+    elsif name.eq("$dict_iter_key") == 1
+        infer_t_dict_lent(k)
+    elsif name.eq("$dict_iter_value") == 1
+        if dict_shared_value_supported(v) == 0
+            ic_fail(c, &("E_TYPE: `for k, v in d.items()` does not lend a `" + ty_msg(v) + "` value yet: walk `d.keys()` and read `d.get(k)`"))
+            "Unknown"
+        else
+            infer_t_dict_lent(v)
+    else
+        "Int"
+
+fn infer_t_dict_lent(t: &String) -> String ! alloc
+    if t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("Symbol") > 0
+        t.dup()
+    else
+        "&" + t
+
 fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k: &String, v: &String) -> String ! alloc
-    if name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
+    if infer_is_dict_iter(name) == 1
+        infer_t_dict_iter(c, name, tys, k, v)
+    elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
         infer_t_dict_reference(c, name, tys, k, v)
     elsif name.eq("dict_clear") == 1
         if tys.len() != 1
@@ -3111,6 +3149,13 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
         _i = infer_int_to_str_arg(c, tys)
     if name.eq("list_len") == 1
         _l = infer_for_iterable(c, args, tys)
+    # `for k in d` before `for_resolve`: `list_len` and `list_get` of a `__forN_v` that is a
+    # `Dict` are its cursor (`$dict_iter_end`, `$dict_iter_key`).
+    if name.eq("list_len") + name.eq("list_get") > 0 && infer_for_dict_var(args, tys) == 1
+        if name.eq("list_len") == 1
+            return "Int"
+        d = ty_deref(&infer_t_arg(tys, 0))
+        return infer_t_dict_iter(c, &"$dict_iter_key", tys, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
     if name.eq("print") == 1 && ty_is(&ty_deref(&infer_t_arg(tys, 0)), &"Symbol") == 1
         # A Symbol is not a String: its name comes from `.to_str()` (subplan 19).
         ic_fail(c, &"print takes a String or a number, not a Symbol; use `.to_str()`")
@@ -3136,6 +3181,23 @@ fn infer_len_arg_name(args: &List[Expr]) -> String ! alloc
     else
         ""
 
+# The name of the first argument when it is an identifier, else "".
+fn infer_first_arg_name(args: &List[Expr]) -> String ! alloc
+    if args.len() > 0
+        match args.get(0)
+            XIdent(n) => n.dup()
+            _ => ""
+    else
+        ""
+
+# Whether the first argument is a `__forN_v` whose type is a `Dict` or a reference to one.
+fn infer_for_dict_var(args: &List[Expr], tys: &List[String]) -> Int ! alloc
+    name = infer_first_arg_name(args)
+    if name.index_of("__for") == 0 && name.len() > 7 && name.slice(name.len() - 2, name.len()).eq("_v") == 1
+        ty_base(&ty_deref(&infer_t_arg(tys, 0))).eq("Dict")
+    else
+        0
+
 fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int ! alloc
     name = infer_len_arg_name(args)
     hidden = name.index_of("__for") == 0
@@ -3156,7 +3218,7 @@ fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int 
     elsif is_list
         0
     else
-        ic_fail(c, &("`for` walks a range (`a..b`) or a `&List[T]`; found `" + t + "`"))
+        ic_fail(c, &("`for` walks a range (`a..b`), a `List` or a `Dict`; found `" + t + "`"))
 
 # `t` without its spaces (`&List [Int ]` → `&List[Int]`; `&mut ` keeps its own).
 fn infer_no_spaces(t: &String) -> String ! alloc

@@ -1477,22 +1477,29 @@ fn parse_block_go(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
     else
         parse_block_expr(pr, stmts)
 
-# `for` is contextual: a loop only when a line of a block starts with `for IDENT in`.
+# `for` is contextual: a loop only when a line of a block starts with `for IDENT in` or
+# `for IDENT , IDENT in`.
 fn at_for(pr: &Parser) -> Int ! alloc
     t = p_peek(pr)
-    if tok_kind(pr, t) == TK_IDENT() && tok_kind(pr, t + 1) == TK_IDENT() && tok_kind(pr, t + 2) == TK_IN() && tok_text(pr, t).eq("for") == 1
+    pair = tok_kind(pr, t + 2) == TK_COMMA() && tok_kind(pr, t + 3) == TK_IDENT() && tok_kind(pr, t + 4) == TK_IN()
+    if tok_kind(pr, t) == TK_IDENT() && tok_kind(pr, t + 1) == TK_IDENT() && (tok_kind(pr, t + 2) == TK_IN() || pair) && tok_text(pr, t).eq("for") == 1
         1
     else
         0
 
-# `"for" IDENT "in" for_iter suite` (mirror of `parse_for` in src/parser.rs): statement kind 7,
-# with the variable in `name`, the body in an `XBlock` in `expr` and the iterable in `target`: a
-# range `a..b` is `XBin("..", a, b)`, anything else the expression itself. `for_loops.sal`
-# rewrites it.
+# `"for" IDENT ["," IDENT] "in" for_iter suite` (mirror of `parse_for` in src/parser.rs):
+# statement kind 7, with the variable in `name`, the second variable of `for k, v in d.items()` in
+# `ty` (else ""), the body in an `XBlock` in `expr` and the iterable in `target`: a range `a..b`
+# is `XBin("..", a, b)`, anything else the expression itself. `for_loops.sal` rewrites it.
 fn parse_for(pr: &mut Parser) -> TStmt ! alloc
     p_advance(pr)
     var = tok_own(pr, p_peek(pr))
     p_advance(pr)
+    value = ""
+    if tok_kind(pr, p_peek(pr)) == TK_COMMA()
+        p_advance(pr)
+        value = tok_own(pr, p_peek(pr))
+        p_advance(pr)
     p_advance(pr)
     first = parse_expr(pr)
     iter = if tok_kind(pr, p_peek(pr)) == TK_DOTDOT
@@ -1505,7 +1512,7 @@ fn parse_for(pr: &mut Parser) -> TStmt ! alloc
     else
         p_set_err(pr, "parse error: expected newline and an indented body after the `for` header")
         empty_block()
-    TStmt(7, var, XBlock(body), "", 0, iter, 0, 0, p_next_id(pr))
+    TStmt(7, var, XBlock(body), value, 0, iter, 0, 0, p_next_id(pr))
 
 # `inline` and `for` are contextual: `inline for` only starts a line of a block.
 fn at_inline_for(pr: &Parser) -> Int ! alloc

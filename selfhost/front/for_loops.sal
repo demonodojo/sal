@@ -127,10 +127,16 @@ fn fl_arms(xs: &List[TArm], cx: &mut List[Int], errs: &mut List[String]) -> List
 
 # ---- one `for` ----
 
-# Pushes the `if true` that replaces `st` (nothing after an error).
+# Pushes the `if true` that replaces `st` (nothing after an error). `for k, v in d.items()`
+# (`st.ty` the second variable) walks `d` by value and also binds the value of each entry.
 fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut List[TStmt]) -> Int ! alloc
     # The iterable and the body first: their loops take the lower numbers.
     iter = fl_expr(&st.target, cx, errs)
+    if st.ty.len() > 0
+        base = fl_items_base(&iter)
+        if fl_is_none(&base) == 1
+            return fl_fail(errs, cx, &"E_TYPE: `for k, v in` walks the entries of a `Dict`: write `for k, v in d.items()`")
+        iter = base
     body = fl_body(&st.expr, cx, errs)
     k = cx.get(0) + 1
     cx.set(0, k)
@@ -147,11 +153,9 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
     elsif fl_is_ref_mut(&iter) == 1
         return fl_fail(errs, cx, &"E_TYPE: `for x in &mut xs` is not supported: walk the indices with `for i in 0..xs.len()`")
     else
-        # `&xs` borrows; `xs` waits for its type (`for_resolve`).
-        xsn = if fl_is_ref(&iter) == 1
-            n + "_xs"
-        else
-            n + "_v"
+        # `xs` and `&xs` wait for their type (`for_resolve`): an owned `List` is consumed, a
+        # `&List` walked, a `Dict` or `&Dict` lent and its keys walked in insertion order.
+        xsn = n + "_v"
         pre.push(fl_stmt(1, &xsn, iter, &"", 1, fl_id(cx)))
         pre.push(fl_stmt(1, &n, XInt(0), &"", 1, fl_id(cx)))
         largs = List.new[Expr]()
@@ -164,6 +168,11 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
     step = fl_stmt(1, &n, XBin("add", XIdent(n.dup()), XInt(1)), &"", 0, fl_id(cx))
     stmts = List.new[TStmt]()
     stmts.push(first)
+    if st.ty.len() > 0
+        vargs = List.new[Expr]()
+        vargs.push(XIdent(n + "_v"))
+        vargs.push(XIdent(n.dup()))
+        stmts.push(fl_stmt(1, &st.ty, XCall(d"$dict_iter_value", vargs, d"", 0), &"", 1, fl_id(cx)))
     stmts.push(step)
     i = 0
     while i < body.stmts.len()
@@ -206,6 +215,19 @@ fn fl_range_part(e: &Expr, which: Int) -> Expr ! alloc
                 tc_expr(&r)
         _ => XNone
 
+# `d` of `d.items()` (a bare receiver is in the call's name, any other is its first argument), or
+# `XNone` for any other iterable.
+fn fl_items_base(e: &Expr) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq(".items") == 1 && args.len() == 1
+                tc_expr(&args.get(0))
+            elsif args.len() == 0 && name.len() > 6 && name.slice(name.len() - 6, name.len()).eq(".items") == 1 && name.slice(0, 1).eq(".") == 0
+                XIdent(name.slice(0, name.len() - 6))
+            else
+                XNone
+        _ => XNone
+
 fn fl_is_ref(e: &Expr) -> Int ! alloc
     match e
         XUnary(op, _) => op.eq("ref")
@@ -244,7 +266,8 @@ fn for_resolve_with(tp: TProgram, fors: &List[String]) -> TProgram ! alloc
         i = i + 1
     tp
 
-# The records of `fname`, as (local, "1" when its iterable is an owned `List`, else "0") pairs.
+# The records of `fname`, as (local, flag) pairs: "1" when its iterable is an owned `List`, "2"
+# an owned `Dict`, "3" a reference to one, else "0".
 fn fl_fn_fors(fors: &List[String], fname: &String) -> List[String] ! alloc
     out = List.new[String]()
     i = 0
@@ -257,6 +280,10 @@ fn fl_fn_fors(fors: &List[String], fname: &String) -> List[String] ! alloc
             out.push(r.slice(t1 + 1, t2))
             if ty.index_of("List[") == 0
                 out.push("1")
+            elsif ty.index_of("Dict[") == 0
+                out.push("2")
+            elsif ty.index_of("&Dict[") == 0 || ty.index_of("&mut Dict[") == 0
+                out.push("3")
             else
                 out.push("0")
         i = i + 1
@@ -338,13 +365,18 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
             fl_owned_flag(owned, &st.name)
         else
             ""
+        cursor = fl_sub_dict(&sub, &st.name)
         if flag.len() > 0
             base = st.name.slice(0, st.name.len() - 2)
             dest = if flag.eq("1") == 1
                 base + "_own"
             else
                 base + "_xs"
-            out.push(TStmt(st.kind, dest.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
+            init = fl_bv_expr(&st.expr, owned, &sub)
+            # An owned `Dict` is lent to the loop (`dict_cursor` in src/for_loops.rs).
+            if flag.eq("2") == 1
+                init = XUnary(d"ref", init)
+            out.push(TStmt(st.kind, dest.dup(), init, st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
             if flag.eq("1") == 1
                 rargs = List.new[Expr]()
                 rargs.push(XIdent(dest.dup()))
@@ -353,10 +385,31 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
             sub.push(base)
             sub.push(dest)
             sub.push(flag)
+        elsif cursor.len() > 0 && st.kind == 1 && st.is_let == 1
+            # `let __forN = 0` of a `Dict`: the first live position.
+            out.push(TStmt(st.kind, st.name.dup(), fl_dict_next(&cursor, fl_bv_expr(&st.expr, owned, &sub)), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
         else
             out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
         i = i + 1
     TBlock(out, fl_bv_expr(&b.tail, owned, &sub), b.id)
+
+# The cursor local (`__forN_xs`) when `base` is the counter of a `for` over a `Dict` in `sub`,
+# else "".
+fn fl_sub_dict(sub: &List[String], base: &String) -> String ! alloc
+    dest = ""
+    i = 0
+    while i + 3 < sub.len()
+        if sub.get(i + 1).eq(base) == 1 && (sub.get(i + 3).eq("2") == 1 || sub.get(i + 3).eq("3") == 1)
+            dest = sub.get(i + 2).dup()
+        i = i + 4
+    dest
+
+# `$dict_iter_next(xs, at)`: the first live position of `xs` at or after `at`.
+fn fl_dict_next(xs: &String, at: Expr) -> Expr ! alloc
+    nargs = List.new[Expr]()
+    nargs.push(XIdent(xs.dup()))
+    nargs.push(at)
+    XCall(d"$dict_iter_next", nargs, d"", 0)
 
 fn fl_bv_exprs(xs: &List[Expr], owned: &List[String], sub: &List[String]) -> List[Expr] ! alloc
     out = List.new[Expr]()
@@ -399,7 +452,15 @@ fn fl_rename_block(b: &TBlock, sub: &List[String]) -> TBlock ! alloc
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
-        out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, &List.new[String](), sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, &List.new[String](), sub), st.frozen, st.stack, st.id))
+        value = fl_bv_expr(&st.expr, &List.new[String](), sub)
+        # The step `__forN = __forN + 1` of a `Dict`: the next live position.
+        cursor = if st.kind == 1 && st.is_let == 0
+            fl_sub_dict(sub, &st.name)
+        else
+            ""
+        if cursor.len() > 0
+            value = fl_dict_next(&cursor, value)
+        out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, fl_bv_expr(&st.target, &List.new[String](), sub), st.frozen, st.stack, st.id))
         i = i + 1
     TBlock(out, fl_bv_expr(&b.tail, &List.new[String](), sub), b.id)
 
@@ -460,12 +521,33 @@ fn fl_bv_call(name: &String, args: &List[Expr], targs: &String, xp: Int, owned: 
         fl_sub_owned(sub, &fl_ident_name(&args.get(0)), &fl_ident_name(&args.get(1)))
     else
         0 - 1
-    if at >= 0
+    # A `Dict`: `list_len(v)` is `$dict_iter_end(xs)` and `list_get(v, __forN)` is
+    # `$dict_iter_key(xs, __forN)`.
+    dict_name = if (name.eq("list_len") + name.eq("list_get") > 0) && args.len() > 0 && fl_sub_is_dict_var(sub, &fl_ident_name(&args.get(0))) == 1
+        if name.eq("list_len") == 1
+            "$dict_iter_end"
+        else
+            "$dict_iter_key"
+    else
+        ""
+    if dict_name.len() > 0
+        XCall(dict_name, fl_bv_exprs(args, owned, sub), targs.dup(), xp)
+    elsif at >= 0
         pargs = List.new[Expr]()
         pargs.push(XIdent(sub.get(at + 2).dup()))
         XCall(d"list_pop", pargs, targs.dup(), xp)
     else
         XCall(name.dup(), fl_bv_exprs(args, owned, sub), targs.dup(), xp)
+
+# Whether `var` is the `__forN_v` of a `for` over a `Dict` in `sub`.
+fn fl_sub_is_dict_var(sub: &List[String], var: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i + 3 < sub.len()
+        if sub.get(i).eq(var) == 1 && (sub.get(i + 3).eq("2") == 1 || sub.get(i + 3).eq("3") == 1)
+            found = 1
+        i = i + 4
+    found
 
 fn fl_ident_name(e: &Expr) -> String ! alloc
     match e

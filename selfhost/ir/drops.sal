@@ -1130,6 +1130,10 @@ fn dr_reads_container_arg(name: &String, i: Int) -> Int ! alloc
             "dict_has" => 1
             "dict_keys" => 1
             "dict_values" => 1
+            "$dict_iter_end" => 1
+            "$dict_iter_next" => 1
+            "$dict_iter_key" => 1
+            "$dict_iter_value" => 1
             "bytes_len" => 1
             "bytes_ptr" => 1
             "bytes_get_u8" => 1
@@ -5842,6 +5846,9 @@ fn dr_borrows(name: &String) -> Int ! alloc
     elsif str_eq(name, "strdup") == 1
         1
     elsif str_eq(name, "dict_keys") + str_eq(name, "dict_values") + str_eq(name, "dict_len") + str_eq(name, "dict_remove") == 1
+        1
+    elsif str_eq(name, "$dict_iter_end") + str_eq(name, "$dict_iter_next") + str_eq(name, "$dict_iter_key") + str_eq(name, "$dict_iter_value") > 0
+        # The cursor of a `for` over a `Dict` only reads the dictionary it is lent.
         1
     elsif str_eq(name, "str_eq") == 1
         1

@@ -1,0 +1,11 @@
+# exit: 0
+# stdout: 1.5
+# selfhost-xfail: `w.to_str()` on a `Float` read from a `Dict` is typed against the prelude's `f64_bits_to_str(bits: Int)` (E_TYPE)
+# A `Float` value read from a dictionary (`d[k]` copies a scalar) has the methods of a `Float`.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    f = {x: 1.5}
+    w = f["x"]
+    print(w.to_str())
+    0
