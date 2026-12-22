@@ -1,0 +1,10 @@
+# error: E_TYPE
+# Generic arguments take part in the type: `List[Int]` is not `List[String]`.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    ys = List.new[String]()
+    zs = if true
+        xs
+    else
+        ys
+    0

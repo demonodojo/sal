@@ -780,7 +780,7 @@ fn check_graph_type_view(tp: &TProgram, progs: &List[TProgram]) -> TProgram ! al
         _s = union_structs(&mut structs, &dep.structs, 0, dep.structs.len())
         _e = union_enums(&mut enums, &dep.enums, 0, dep.enums.len())
         i = i + 1
-    TProgram(tp.fns.clone(), tp.imports.clone(), structs, tp.aliases.clone(), enums, tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+    TProgram(tp.fns.clone(), tp.imports.clone(), structs, tp.aliases.clone(), graph_view_enums(&enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
 
 fn check_all_effects(order: &Graph, i: Int, n: Int) -> Result[Int, String] ! alloc
     if i >= n
@@ -882,7 +882,7 @@ fn methods_resolve_one(order: &Graph, u: &TProgram, i: Int) -> Int ! io, alloc
         0
     else
         start = fns_before(&order.progs, i, 0, 0)
-        view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+        view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), graph_view_enums(&u.enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
         attach_local_impls(&mut view, 0)
         c = ic_build(&view, nd, 1)
         _r = infer_program_go(&mut c, start, start + list_len(&tp.fns))
@@ -901,7 +901,7 @@ fn for_resolve_graph(order: &mut Graph) -> Int ! io, alloc
         tp = order.progs.get(i)
         if fl_has_by_value(&tp) == 1
             start = fns_before(&order.progs, i, 0, 0)
-            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), graph_view_enums(&u.enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
             attach_local_impls(&mut view, 0)
             c = ic_build(&view, 0, 0)
             infer_program_go(&mut c, start, start + tp.fns.len())
@@ -947,6 +947,32 @@ fn union_structs(dst: &mut List[TStruct], src: &List[TStruct], i: Int, n: Int) -
     else
         _a = list_push(dst, list_get(src, i).clone())
         union_structs(dst, src, i + 1, n)
+
+# The enums a module is inferred against: the graph's, with the module's own last, so a bare
+# variant names the module's own enum when another module has a variant of that name (SPEC
+# «Módulos»: the variants of an aliased module are not in scope).
+fn graph_view_enums(all: &List[TEnum], own: &List[TEnum]) -> List[TEnum] ! alloc
+    out = List.new[TEnum]()
+    i = 0
+    while i < all.len()
+        e = all.get(i)
+        if graph_enum_named(own, &e.name) == 0
+            out.push(e.clone())
+        i = i + 1
+    j = 0
+    while j < own.len()
+        out.push(own.get(j).clone())
+        j = j + 1
+    out
+
+fn graph_enum_named(es: &List[TEnum], name: &String) -> Int ! alloc
+    i = 0
+    found = 0
+    while i < es.len() && found == 0
+        if es.get(i).name.eq(name) == 1
+            found = 1
+        i = i + 1
+    found
 
 fn union_enums(dst: &mut List[TEnum], src: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -1110,7 +1136,7 @@ fn mapping_prepare_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     while i < list_len(&order.progs) && errs.len() == 0
         tp = list_get(&order.progs, i)
         if mapping_has_literals(&tp.fns) == 1
-            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), u.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), graph_view_enums(&u.enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
             attach_local_impls(&mut view, 0)
             c = ic_build(&view, 0, 2)
             fns = tp.fns.clone()
