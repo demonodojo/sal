@@ -1,0 +1,16 @@
+# exit: 0
+# stdout: cab|312
+# `keys()` and `values()` follow insertion order, not key or hash order.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, Int]()
+    d.put("c", 3)
+    d.put("a", 1)
+    d.put("b", 2)
+    for k in d.keys()
+        print_str(k)
+    print_str("|")
+    for v in d.values()
+        print_str(v.to_str())
+    0

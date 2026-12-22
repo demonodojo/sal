@@ -11,7 +11,7 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [ ] P1: literal entries per grammar below, typed empty {}, multiline/trailing commas, homogeneous contextual inference, nesting and duplicate keys (last value wins; evaluate every expression once left to right). Default Dict accepts String/Int/Symbol keys as today; custom implementations may accept other computed key types through their protocol. Effects from construction.
 - [ ] P2: subscript and String-key dot read/write; absent direct read panics, assignment inserts/replaces. Copy values read by value; non-Copy values are borrowed; explicit clone or pop for ownership. Mutable subscript place supports nested fields/dicts; enforce loans and drops. Keep get(k) returning owned Option[V].
 - [ ] P3: membership in/not in (non-consuming, comparison precedence), delete (return Bool like remove; absence is false), compound assignment (evaluate receiver/key once; no write on failure), len(d) where compatible with current builtins.
-- [ ] P4: Dict insertion-order guarantee across runtime targets (not a Mapping requirement); replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
+- [x] P4: Dict insertion-order guarantee across runtime targets (not a Mapping requirement); replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
 - [ ] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
 - [ ] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
 - [ ] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
@@ -1498,4 +1498,50 @@ The new cap leaves about 35 MB of headroom over the heaviest module. Reducing th
 compiler memory of these modules is still worthwhile, but it no longer blocks acceptance.
 PR #39 was merged into `main` by the user's decision before its full CI gate passed. The
 complete 21-area gate on one exact HEAD of `main` is still required before release.
+
+
+## P4: Dict insertion order (22 Dec)
+
+SPEC «Tipos», row `Dict[K, V]`, now guarantees insertion order for `keys()`, `values()` and
+`clone()` on every target. It replaces the earlier «orden no especificado». A new key goes to
+the end. Replacing the value of an existing key keeps its position. `remove` takes the key out of
+the order, and putting it again appends it. `clear` empties the order. Growth, `clone` and the
+`@arena` export copy keep it. A literal inserts left to right, so a repeated key keeps the
+position of its first entry and the value of its last. The guarantee belongs to `Dict`, not to
+`Mapping`: `TreeMap` keeps its key order.
+
+Runtime (`runtime/sal_runtime.c`, shared by both compilers and by the soso SDK build):
+
+- The order vector (`b62e6dd`) already kept insertion order, but `remove` found the key by a
+  linear scan and closed the gap with `memmove`: O(n) per removal.
+- Each slot now stores its index in the order vector (`SalDictSlot.ord`). Removal marks that
+  entry dead (`order_dead`) in O(1). Once there are more dead entries than live ones (and at least
+  16), `sal_dict_order_compact` rewrites the vector and re-points each slot, so removal is
+  amortized O(1). `keys`, `values` and `clone` skip dead entries.
+- Measured locally: 200000 Int keys put and then removed in insertion order take 1.72 s with the
+  old runtime and 0.02 s with the new one. The cost is memory: a slot grows from 16 to 24 bytes
+  and each order entry gains a 1-byte flag (peak 18.3 MB → 24.9 MB for that program).
+
+Tests, written from the SPEC rule:
+
+- `tests/lang/collections/dict_order_*.sal`: insertion, Int and Symbol keys, replacement in
+  place, removal and reinsertion, `clear`, literal with a repeated key, `clone` after removals,
+  300 keys across resizes with 200 removals (compaction), and `@arena` puts. They run on both
+  compilers (language conformance) and under ASan/LSan/UBSan (`memory_asan`, `collections`).
+- `tests/support/sal_dict_order.c` with `soso_dict_order_asan_clean`
+  (`tests/runtime_str_threads.rs`): the same rules against the soso build of the runtime
+  (`SAL_SOSO`) on the host. A real soso run needs the SDK, which is rebuilt from this runtime by
+  the release workflow; it was not available locally.
+
+The order tests also pass with the old runtime, since it already kept the order; what is new is
+the guarantee and the O(1) removal, which the 300-key and 3000-key cases exercise through
+compaction.
+
+Found while running these tests under ASan, unrelated to the runtime change (it reproduces with
+the old runtime): two `for` loops in one function that bind the same name to the elements of an
+owned list (`for k in d.keys()` twice, or `for k in xs.clone()` twice) never release those
+elements. `Ctx::candidate` in `src/drops.rs` releases a local only if it is bound once
+(`binds_once`) or listed in `rebound`, and `rebound_locals` leaves out `list_pop` bindings. The
+order tests give each loop its own name; `tests/lang/drops/drop_for_pop_same_binder_twice.sal`
+reproduces the leak under `# asan-xfail:` until the drops pass (and its selfhost mirror) is fixed.
 

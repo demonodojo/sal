@@ -1,0 +1,14 @@
+# exit: 0
+# stdout: bac|324
+# A literal inserts its entries left to right: a repeated key keeps the position of its
+# first entry and the value of its last.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = {b: 1, a: 2, b: 3, c: 4}
+    for k in d.keys()
+        print_str(k)
+    print_str("|")
+    for v in d.values()
+        print_str(v.to_str())
+    0

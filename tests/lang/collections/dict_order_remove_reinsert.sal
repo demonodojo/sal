@@ -1,0 +1,24 @@
+# exit: 0
+# stdout: bca|bad|bad
+# A removed key that is put again goes to the end; a failed remove changes nothing.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, Int]()
+    d.put("a", 1)
+    d.put("b", 2)
+    d.put("c", 3)
+    d.remove("a")
+    d.put("a", 4)
+    for k in d.keys()
+        print_str(k)
+    print_str("|")
+    d.remove("c")
+    d.put("d", 5)
+    for k2 in d.keys()
+        print_str(k2)
+    print_str("|")
+    d.remove("zz")
+    for k3 in d.keys()
+        print_str(k3)
+    0

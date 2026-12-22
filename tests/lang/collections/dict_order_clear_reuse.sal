@@ -1,0 +1,15 @@
+# exit: 0
+# stdout: ba
+# After `clear`, the order starts again from the next insertion.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, Int]()
+    d.put("a", 1)
+    d.put("b", 2)
+    d.clear()
+    d.put("b", 3)
+    d.put("a", 4)
+    for k in d.keys()
+        print_str(k)
+    0

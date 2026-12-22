@@ -3781,6 +3781,8 @@ int64_t sal_list_option_get_mut(void *vp, int64_t i) {
 typedef struct {
     int64_t key;
     int64_t val;
+    /* Index of this entry in the dict's `order` vector. */
+    size_t ord;
 } SalDictSlot;
 
 typedef struct {
@@ -3790,12 +3792,16 @@ typedef struct {
     uint8_t *ctrl;
     size_t nslots;
     size_t fill;
-    /* Stable insertion order. Store key values rather than slot indices:
-     * resizing and backward-shift deletion may move slots, while owned String
-     * key pointers remain stable until that key is removed. */
+    /* Insertion order (SPEC «Tipos», `Dict`). Store key values rather than slot
+     * indices: resizing and backward-shift deletion may move slots, while owned
+     * String key pointers remain stable until that key is removed. Each slot keeps
+     * its index here (`ord`), so removal only marks the entry dead (`order_dead`)
+     * in O(1); the vector is compacted once dead entries outnumber live ones. */
     int64_t *order;
+    uint8_t *order_dead;
     size_t order_len;
     size_t order_cap;
+    size_t order_ndead;
     /* Value glue: set by sal_dict_set_drop for values whose struct has `Drop` or that are
      * containers. A glue returns int64_t, like the element glue of a list. */
     int64_t (*val_drop)(int64_t);
@@ -3915,6 +3921,7 @@ static void sal_dict_resize(SalDict *d, size_t nslots) {
     d->nslots = nslots;
 }
 
+/* One block holds the keys (`cap` words) followed by the dead flags (`cap` bytes). */
 static void sal_dict_order_reserve(SalDict *d, size_t need) {
     if (need <= d->order_cap) {
         return;
@@ -3923,34 +3930,60 @@ static void sal_dict_order_reserve(SalDict *d, size_t need) {
     while (cap < need) {
         cap *= 2;
     }
-    size_t bytes = cap * sizeof(int64_t);
+    size_t bytes = cap * (sizeof(int64_t) + 1);
     int64_t *next = (int64_t *)sal_arena_alloc_in_site(d, (int64_t)bytes, "dict_order");
     if (!next) {
         sal_panic("oom");
     }
+    uint8_t *dead = (uint8_t *)(next + cap);
     if (d->order_len) {
         memcpy(next, d->order, d->order_len * sizeof(int64_t));
+        memcpy(dead, d->order_dead, d->order_len);
     }
     sal_xfree(d->order);
     d->order = next;
+    d->order_dead = dead;
     d->order_cap = cap;
 }
 
-static void sal_dict_order_push(SalDict *d, int64_t key) {
+static void sal_dict_order_push(SalDict *d, size_t slot, int64_t key) {
     sal_dict_order_reserve(d, d->order_len + 1);
+    d->slots[slot].ord = d->order_len;
+    d->order_dead[d->order_len] = 0;
     d->order[d->order_len++] = key;
 }
 
-static void sal_dict_order_remove(SalDict *d, int64_t key) {
-    for (size_t i = 0; i < d->order_len; i++) {
-        if (d->order[i] == key) {
-            if (i + 1 < d->order_len) {
-                memmove(&d->order[i], &d->order[i + 1], (d->order_len - i - 1) * sizeof(int64_t));
-            }
-            d->order_len--;
-            return;
+/* Drops the dead entries, keeping the live ones in order and re-pointing their slots. */
+static void sal_dict_order_compact(SalDict *d) {
+    size_t w = 0;
+    for (size_t r = 0; r < d->order_len; r++) {
+        if (d->order_dead[r]) {
+            continue;
         }
+        int64_t key = d->order[r];
+        int found = 0;
+        size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
+        if (found) {
+            d->slots[i].ord = w;
+        }
+        d->order[w] = key;
+        d->order_dead[w] = 0;
+        w++;
     }
+    d->order_len = w;
+    d->order_ndead = 0;
+}
+
+/* Marks the order entry of `slot` dead. Call before the slot is cleared or moved. */
+static void sal_dict_order_remove(SalDict *d, size_t slot) {
+    d->order_dead[d->slots[slot].ord] = 1;
+    d->order_ndead++;
+}
+
+/* Key of the live order entry `j`, or 0 with `*live` = 0 for a dead one. */
+static inline int64_t sal_dict_order_at(const SalDict *d, size_t j, int *live) {
+    *live = !d->order_dead[j];
+    return d->order[j];
 }
 
 void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
@@ -3965,8 +3998,10 @@ void *sal_dict_new(int64_t key_kind, int64_t val_kind) {
     d->nslots = 0;
     d->fill = 0;
     d->order = NULL;
+    d->order_dead = NULL;
     d->order_len = 0;
     d->order_cap = 0;
+    d->order_ndead = 0;
     d->val_drop = NULL;
     d->val_clone = NULL;
     sal_dict_resize(d, 16);
@@ -4036,6 +4071,7 @@ void sal_dict_clear_entries(void *dp) {
     }
     d->fill = 0;
     d->order_len = 0;
+    d->order_ndead = 0;
 }
 
 /* Frees a dict with its String keys (its own copies) and owned values. */
@@ -4081,7 +4117,7 @@ void *sal_dict_put(void *dp, const char *key, int64_t val) {
     d->slots[i].key = k;
     d->slots[i].val = val;
     d->fill++;
-    sal_dict_order_push(d, k);
+    sal_dict_order_push(d, i, k);
     return d;
 }
 
@@ -4245,7 +4281,11 @@ static void *sal_dict_clone(SalDict *in) {
     out->val_drop = in->val_drop;
     out->val_clone = in->val_clone;
     for (size_t j = 0; j < in->order_len; j++) {
-        int64_t key = in->order[j];
+        int live = 0;
+        int64_t key = sal_dict_order_at(in, j, &live);
+        if (!live) {
+            continue;
+        }
         int found = 0;
         size_t i = sal_dict_find(in, key, sal_dict_hash_key(in, key), &found);
         if (!found) {
@@ -4474,7 +4514,7 @@ int64_t sal_dict_remove(void *dp, const char *key) {
         return 0;
     }
     size_t i = (size_t)at;
-    sal_dict_order_remove(d, d->slots[i].key);
+    sal_dict_order_remove(d, i);
     dict_val_release_in(d, d->slots[i].val);
     if (sal_dict_str_keys(d)) {
         sal_free((void *)(uintptr_t)d->slots[i].key);
@@ -4499,6 +4539,9 @@ int64_t sal_dict_remove(void *dp, const char *key) {
     d->slots[i].key = 0;
     d->slots[i].val = 0;
     d->fill--;
+    if (d->order_ndead >= 16 && d->order_ndead > d->fill) {
+        sal_dict_order_compact(d);
+    }
     return 1;
 }
 
@@ -4511,7 +4554,11 @@ void *sal_dict_keys(void *dp) {
     }
     int str = sal_dict_str_keys(d);
     for (size_t j = 0; j < d->order_len; j++) {
-        int64_t key = d->order[j];
+        int live = 0;
+        int64_t key = sal_dict_order_at(d, j, &live);
+        if (!live) {
+            continue;
+        }
         int found = 0;
         size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
         if (!found) {
@@ -4535,7 +4582,11 @@ void *sal_dict_values(void *dp) {
         return out;
     }
     for (size_t j = 0; j < d->order_len; j++) {
-        int64_t key = d->order[j];
+        int live = 0;
+        int64_t key = sal_dict_order_at(d, j, &live);
+        if (!live) {
+            continue;
+        }
         int found = 0;
         size_t i = sal_dict_find(d, key, sal_dict_hash_key(d, key), &found);
         if (found) {

@@ -110,6 +110,13 @@ fn soso_thread_arenas_asan_clean() {
     run_soso_harness("soso_thread_arenas", "address,undefined");
 }
 
+/// `Dict` keeps insertion order in the soso build of the runtime as on linux: replacement in
+/// place, removal and reinsertion at the end, `clone`, `clear`, resizes and order compaction.
+#[test]
+fn soso_dict_order_asan_clean() {
+    run_soso_harness("sal_dict_order", "address,undefined");
+}
+
 /// The thread primitives over the soso futex.
 #[test]
 fn soso_sync_threads_tsan_clean() {

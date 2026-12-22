@@ -1,0 +1,37 @@
+# exit: 42
+# 300 Int keys put from 299 down to 0 (several resizes), then every key that is not a
+# multiple of 3 removed (200 removals), then 1, 2 and 4 put again. The keys are the 100
+# multiples of 3 from 297 down to 0, in the order they were put, and then 1, 2, 4;
+# `values()` follows the same order.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = Dict.new[Int, Int]()
+    k = 299
+    while k >= 0
+        d.put(k, k * 2)
+        k = k - 1
+    k = 0
+    while k < 300
+        if k % 3 != 0
+            d.remove(k)
+        k = k + 1
+    d.put(1, 2)
+    d.put(2, 4)
+    d.put(4, 8)
+    if d.len() != 103
+        return 1
+    ks = d.keys()
+    vs = d.values()
+    i = 0
+    while i < 100
+        if *ks.get(i) != 297 - 3 * i
+            return 2
+        if *vs.get(i) != 2 * (297 - 3 * i)
+            return 3
+        i = i + 1
+    if *ks.get(100) != 1 || *ks.get(101) != 2 || *ks.get(102) != 4
+        return 4
+    if *vs.get(100) != 2 || *vs.get(101) != 4 || *vs.get(102) != 8
+        return 5
+    42

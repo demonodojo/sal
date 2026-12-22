@@ -1,0 +1,26 @@
+# exit: 0
+# stdout: cad|cad|cade|cad
+# `clone` copies the order, also after removals; changing the copy leaves the original alone.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, String]()
+    d.put("c", d"3")
+    d.put("b", d"2")
+    d.put("a", d"1")
+    d.put("d", d"4")
+    d.remove("b")
+    e = d.clone()
+    for k in d.keys()
+        print_str(k)
+    print_str("|")
+    for c in e.keys()
+        print_str(c)
+    print_str("|")
+    e.put("e", d"5")
+    for c2 in e.keys()
+        print_str(c2)
+    print_str("|")
+    for k2 in d.keys()
+        print_str(k2)
+    0

@@ -1,0 +1,17 @@
+# exit: 0
+# stdout: abc|923
+# Putting an existing key replaces its value and keeps the key where it was.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, Int]()
+    d.put("a", 1)
+    d.put("b", 2)
+    d.put("c", 3)
+    d.put("a", 9)
+    for k in d.keys()
+        print_str(k)
+    print_str("|")
+    for v in d.values()
+        print_str(v.to_str())
+    0

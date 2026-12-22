@@ -1,0 +1,19 @@
+# exit: 0
+# stdout: zab
+# Entries an `@arena` function puts into a `&mut Dict` parameter keep insertion order.
+import "../../../std/prelude.sal"
+
+@arena
+fn fill(d: &mut Dict[String, String]) -> Int ! alloc
+    n = 1
+    d.put("a", n.to_str())
+    d.put("b", (n + 1).to_str())
+    0
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[String, String]()
+    d.put("z", d"0")
+    fill(&mut d)
+    for k in d.keys()
+        print_str(k)
+    0

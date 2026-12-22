@@ -13,8 +13,9 @@ que tocar el compilador para la v1).
    - `dict_get` devuelve una **copia profunda** del valor (`sal_enum_copy` para un enum, con sus
      `String` y cajas). Navegar `a["x"]["y"]["z"]` copia el subárbol en cada paso: `Dict` convierte
      la navegación en cuadrática.
-   - `dict_keys` da **orden no especificado**; T85 exige orden estable para paridad byte a byte
-     con las capturas de OpenCode.
+   - `dict_keys` daba **orden no especificado** cuando se escribió esto; T85 exige orden estable
+     para paridad byte a byte con las capturas de OpenCode. Desde el 2026-12-22 la SPEC garantiza
+     el orden de inserción (`python-dictionaries.md`, P4), pero los otros dos motivos siguen.
    - Cada entrada guarda la clave y la caja del valor: muchas asignaciones por nodo.
    `Dict[String, Int|String]` sigue siendo correcto para **mapas planos de configuración**, no para
    un documento.

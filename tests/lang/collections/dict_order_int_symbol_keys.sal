@@ -1,0 +1,21 @@
+# exit: 0
+# stdout: 30 -1 0 7 |z a m 
+# Int and Symbol keys keep insertion order too.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! io, alloc
+    d = Dict.new[Int, Int]()
+    d.put(30, 1)
+    d.put(-1, 2)
+    d.put(0, 3)
+    d.put(7, 4)
+    for k in d.keys()
+        print_str(k.to_str() + " ")
+    print_str("|")
+    s = Dict.new[Symbol, Int]()
+    s.put(:z, 1)
+    s.put(:a, 2)
+    s.put(:m, 3)
+    for k in s.keys()
+        print_str(k.to_str() + " ")
+    0
