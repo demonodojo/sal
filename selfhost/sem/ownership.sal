@@ -218,6 +218,18 @@ fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &Strin
             1
         else
             0
+    elsif name.eq("dict_get_or") + name.eq("dict_pop_or") + name.eq("dict_setdefault") > 0
+        # The default moves into the call (stored, returned or released there).
+        if i == 2
+            1
+        else
+            0
+    elsif name.eq("dict_update") == 1
+        # `d.update(other)` consumes `other`.
+        if i == 1
+            1
+        else
+            0
     elsif name.eq("enum_set") == 1
         # `enum_set(e, i, v)` stores `v` in payload `i` of the box.
         if i == 2
@@ -426,6 +438,8 @@ fn ar_mut_builtin(name: &String) -> Int ! alloc
     elsif name.eq("list_reverse") == 1
         1
     elsif str_eq(name, "dict_put") == 1
+        1
+    elsif name.eq("dict_pop") + name.eq("dict_pop_or") + name.eq("dict_setdefault") + name.eq("dict_update") > 0
         1
     elsif str_eq(name, "dict_remove") + str_eq(name, "dict_clear") + str_eq(name, "dict_at_mut") + name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned") + name.eq("$dict_nested_remove") + name.eq("$dict_nested_slot") > 0
         1

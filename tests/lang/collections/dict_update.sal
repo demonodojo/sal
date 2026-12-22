@@ -1,0 +1,17 @@
+# exit: 0
+# stdout: a=1 b=20 c=3 d=4 |4|uno-UNO
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    d = {a: 1, b: 2, c: 3}
+    extra = {d: 4, b: 20}
+    d.update(extra)
+    for k in d.keys()
+        print_str(k + "=" + d[k].to_str() + " ")
+    print_str("|" + d.len().to_str() + "|")
+    names = {"1": "uno"}
+    more = {"1": "UNO", "2": "dos"}
+    keep = names.copy()
+    names.update(more)
+    print_str(keep.get("1", "?") + "-" + names.get("1", "?"))
+    0

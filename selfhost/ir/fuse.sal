@@ -3614,7 +3614,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                 ty = texpr_type(&cx.env, expr)
                 if ty_is_mut_ref(&ty) == 0
                     0
-                elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
+                elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("dict_setdefault") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
                     value_ty = ty_deref(&ty)
                     base = ty_base(&value_ty)
                     if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0

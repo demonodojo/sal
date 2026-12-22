@@ -1,0 +1,8 @@
+# error: E_MOVED
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    d = {a: 1}
+    other = {b: 2}
+    d.update(other)
+    other.len()

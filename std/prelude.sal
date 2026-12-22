@@ -17,6 +17,21 @@ enum Result[T, E]
     Ok(T)
     Err(E)
 
+# One entry of a `Dict`, moved out of it by `d.popitem()`.
+struct Entry[K, V]
+    key: K
+    value: V
+
+# Dict operations written in sal over the builtins (subplan python-dictionaries P6).
+protocol DictEntries[K, V]
+    # Removes the last entry in insertion order and hands it over; an empty dict panics.
+    method popitem(&mut self) -> Entry[K, V] ! alloc, panic
+        key = dict_last_key(self)
+        value = dict_pop(self, &key)
+        Entry(key, value)
+
+impl Dict[K, V] DictEntries[K, V]
+
 protocol Collection[T]
     method len(&self) -> Int
     method get(&self, i: Int) -> &T

@@ -1,0 +1,12 @@
+# error: E_TYPE
+import "../../../std/prelude.sal"
+
+struct P
+    x: Int
+    y: Int
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[String, P]()
+    d.put("a", P(1, 2))
+    p = d.pop("a")
+    p.x

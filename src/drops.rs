@@ -293,7 +293,7 @@ fn reads_key_arg(name: &str, i: usize, nargs: usize) -> bool {
     if name == "$dict_nested_put_owned" {
         return i > 0 && i < nargs.saturating_sub(1);
     }
-    (matches!(name, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") && i > 0) || (i == 0 && name == "dict_contains_key") || i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index")
+    (matches!(name, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot") && i > 0) || (i == 0 && name == "dict_contains_key") || i == 1 && matches!(name, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index" | "dict_get_or" | "dict_pop" | "dict_pop_or" | "dict_setdefault")
 }
 
 /// A fresh string that is not a literal: a temporary somebody must release.
@@ -332,6 +332,7 @@ fn reads_container_arg(name: &str, i: usize) -> bool {
             name,
             "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
                 | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value"
+                | "dict_get_or"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
                 | "bytes_get_i64" | "bytes_to_str" | "bytes_view"
         )
@@ -1262,6 +1263,8 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
+            | "dict_pop"
+            | "dict_last_key"
             | "enum_owns"
             | "enum_take"
             | "enum_box_id"

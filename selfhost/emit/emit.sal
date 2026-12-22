@@ -1209,7 +1209,7 @@ fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
                     1
                 else
                     0
-            elsif f.eq("list_option_get_mut") + f.eq("list_get") + f.eq("dict_at_mut") + f.eq("$dict_nested_slot") > 0
+            elsif f.eq("list_option_get_mut") + f.eq("list_get") + f.eq("dict_at_mut") + f.eq("dict_setdefault") + f.eq("$dict_nested_slot") > 0
                 ty = texpr_type(&tc.env, e)
                 if ty_is_mut_ref(&ty) == 0
                     0

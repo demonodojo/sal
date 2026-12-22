@@ -4553,15 +4553,14 @@ int64_t sal_dict_len(void *dp) {
 
 /* Removes `key` (releasing a String key and an owned value). Returns 1 if it was there,
  * else 0. Backward-shift deletion keeps the linear-probing chains intact. */
-int64_t sal_dict_remove(void *dp, const char *key) {
-    SalDict *d = (SalDict *)dp;
-    int64_t at = sal_dict_lookup(d, key);
-    if (at < 0) {
-        return 0;
-    }
-    size_t i = (size_t)at;
+/* Erases the entry in slot `i`. `release` 1 releases its value and a String key; 0 keeps the
+ * value (the caller has taken it) and releases the key. Backward-shift deletion keeps the
+ * linear-probing chains intact. */
+static void sal_dict_erase(SalDict *d, size_t i, int release) {
     sal_dict_order_remove(d, i);
-    dict_val_release_in(d, d->slots[i].val);
+    if (release) {
+        dict_val_release_in(d, d->slots[i].val);
+    }
     if (sal_dict_str_keys(d)) {
         sal_free((void *)(uintptr_t)d->slots[i].key);
     }
@@ -4588,7 +4587,135 @@ int64_t sal_dict_remove(void *dp, const char *key) {
     if (d->order_ndead >= 16 && d->order_ndead > d->fill) {
         sal_dict_order_compact(d);
     }
+}
+
+/* Removes `key` (releasing a String key and an owned value). Returns 1 if it was there,
+ * else 0. */
+int64_t sal_dict_remove(void *dp, const char *key) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        return 0;
+    }
+    sal_dict_erase(d, (size_t)at, 1);
     return 1;
+}
+
+/* `d.pop(k)`: removes `key` and hands its value to the caller (no copy); a missing key panics. */
+int64_t sal_dict_pop(void *dp, const char *key) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        sal_panic("dict pop: missing key");
+        return 0;
+    }
+    int64_t val = d->slots[at].val;
+    sal_dict_erase(d, (size_t)at, 0);
+    return val;
+}
+
+/* `d.pop(k, default)`: the value of `key`, taken out of `d`, or `def` when it is missing. The
+ * caller moved `def` in: an unused default is released here, with the dict's value glue. */
+int64_t sal_dict_pop_or(void *dp, const char *key, int64_t def) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        return def;
+    }
+    int64_t val = d->slots[at].val;
+    sal_dict_erase(d, (size_t)at, 0);
+    dict_val_release_in(d, def);
+    return val;
+}
+
+/* `d.get(k, default)`: a copy of the value of `key` (as `dict_get` copies it), or `def` when it
+ * is missing. An unused default is released here. */
+int64_t sal_dict_get_or(void *dp, const char *key, int64_t def) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        return def;
+    }
+    int64_t val = dict_val_copy_in(d, d->slots[at].val);
+    dict_val_release_in(d, def);
+    return val;
+}
+
+/* `d.update(other)`: puts every entry of `other`, in its insertion order (a key `d` has keeps
+ * its position and takes the new value, a new key goes last). `other` was moved in: its values
+ * move to `d` and the rest of it (keys, table) is released here. Returns 0 (the call is `Unit`). */
+int64_t sal_dict_update(void *dp, void *op) {
+    SalDict *d = (SalDict *)dp;
+    SalDict *o = (SalDict *)op;
+    if (!o) {
+        return 0;
+    }
+    if (d) {
+        for (size_t j = 0; j < o->order_len; j++) {
+            int live = 0;
+            int64_t key = sal_dict_order_at(o, j, &live);
+            if (!live) {
+                continue;
+            }
+            int found = 0;
+            size_t i = sal_dict_find(o, key, sal_dict_hash_key(o, key), &found);
+            if (!found) {
+                continue;
+            }
+            sal_dict_put(d, (const char *)(uintptr_t)o->slots[i].key, o->slots[i].val);
+            o->slots[i].val = 0;
+        }
+    }
+    /* The values went to `d` (or nowhere, without `d`): release only the keys and the table. */
+    o->val_drop = NULL;
+    o->val_kind = 0;
+    sal_dict_free(o);
+    return 0;
+}
+
+/* `dict_last_key(d)`, for the prelude's `d.popitem()`: the last key in insertion order (a String
+ * key is copied: the caller owns it). An empty dict panics. */
+int64_t sal_dict_last_key(void *dp) {
+    SalDict *d = (SalDict *)dp;
+    if (!d || d->fill == 0) {
+        sal_panic("dict popitem: empty dict");
+        return 0;
+    }
+    size_t j = d->order_len;
+    int live = 0;
+    int64_t key = 0;
+    while (j > 0 && !live) {
+        j--;
+        key = sal_dict_order_at(d, j, &live);
+    }
+    if (sal_dict_str_keys(d)) {
+        return (int64_t)(intptr_t)sal_strdup((const char *)(intptr_t)key);
+    }
+    return key;
+}
+
+/* `d.setdefault(k, default)`: puts `def` under `key` when it is missing (else releases it) and
+ * lends the value mutably: the address of the slot for a scalar value (as `dict_at_mut`), the
+ * container itself for a `List` or `Dict` value (its header never moves). */
+int64_t sal_dict_setdefault(void *dp, const char *key, int64_t def) {
+    SalDict *d = (SalDict *)dp;
+    int64_t at = sal_dict_lookup(d, key);
+    if (at < 0) {
+        sal_dict_put(d, key, def);
+        at = sal_dict_lookup(d, key);
+        if (at < 0) {
+            sal_panic("dict setdefault: put failed");
+            return 0;
+        }
+    } else {
+        dict_val_release_in(d, def);
+    }
+    if (d->val_kind == 0 || d->val_kind == 1 || d->val_kind == 2) {
+        if (!d->val_drop && !d->val_clone) {
+            return (int64_t)(uintptr_t)&d->slots[at].val;
+        }
+    }
+    return d->slots[at].val;
 }
 
 /* A fresh List of the keys in insertion order (String keys are copied). */

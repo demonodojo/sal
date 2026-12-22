@@ -13,8 +13,9 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [ ] P3: membership in/not in (non-consuming, comparison precedence), delete (return Bool like remove; absence is false), compound assignment (evaluate receiver/key once; no write on failure), len(d) where compatible with current builtins.
 - [x] P4: Dict insertion-order guarantee across runtime targets (not a Mapping requirement); replacement preserves position, removal/reinsertion appends, growth/clone preserves order. Keep average O(1) hash access where available.
 - [x] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
-- [ ] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
-- [ ] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
+- [x] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy (`fromkeys` moved to P7). Done 22 Dec, see «P6» below.
+  Original scope: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
+- [ ] P7: `Dict.fromkeys(keys, v)` (from P6: it needs `K` and `V` without type arguments, which the comprehension builder already infers), dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
 - [ ] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion.
 - [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
 
@@ -1573,3 +1574,43 @@ elements. `Ctx::candidate` in `src/drops.rs` releases a local only if it is boun
 order tests give each loop its own name; `tests/lang/drops/drop_for_pop_same_binder_twice.sal`
 reproduces the leak under `# asan-xfail:` until the drops pass (and its selfhost mirror) is fixed.
 
+
+## P6: Python-style operations (22 Dec)
+
+Decided with the user: `popitem` returns a prelude struct `Entry[K, V]` (fields `key`, `value`),
+since sal has no tuples; `setdefault` returns `&mut V`, so `d.setdefault(k, xs).push(x)` works.
+
+- Runtime (`runtime/sal_runtime.c`): `sal_dict_get_or`, `sal_dict_pop`, `sal_dict_pop_or`,
+  `sal_dict_setdefault`, `sal_dict_update` and `sal_dict_last_key`; `remove` and `pop` share
+  `sal_dict_erase`. A default that is not used is released by the runtime with the dict's value
+  glue; `update` moves the values of `other` and releases the rest of it.
+- Methods: `d.get(k, v)` / `d.pop(k, v)` pick `dict_get_or` / `dict_pop_or` by arity
+  (`builtin_method_n` in `src/methods.rs`, `mth_builtin_n` in `selfhost/sem/infer.sal`);
+  `copy` is `dict_clone`.
+- `popitem` is written in sal in the prelude: `protocol DictEntries[K, V]` with a provided
+  `popitem` over `dict_last_key` and `dict_pop`, and `impl Dict[K, V] DictEntries[K, V]`. A
+  builtin could not build `Entry[String, Int]`: generic structs are monomorphized from the types
+  the source names, and a provided method that names `Entry[K, V]` is specialized like any
+  generic fn.
+- `setdefault` lends the slot like `at_mut` (the slot address for a scalar, the container itself
+  for a `List` or `Dict`, whose header does not move). Handing that reference straight to the call
+  that mutates through it (`list_push`) is a temporary loan (`src/borrowck.rs`); bound to a local,
+  it lasts as `at_mut`'s and a `put` while it is live is `E_BORROW`.
+- Limits: values whose representation `d[k]` does not lend (struct, enum) are `E_TYPE` for every
+  new operation except `copy`.
+
+Selfhost gaps found and closed in the same change (they reproduce on `main`):
+
+- `impl Dict[K, V] P` was `unsupported impl target`; now it takes two parameters and the four
+  required methods the bootstrap accepts (`check_dict_builtin`).
+- The generic-struct sweep dropped a struct only named by a protocol method (`Entry`, or any
+  provided method returning a generic struct); `sp_named_protocols` keeps it.
+- `d.keys()` / `d.values()` had no type in `ttypes.sal`, so `ks.get(0) + "|"` lowered as an
+  `Int` add.
+- The String/List/Dict bits of a dict (`sdicts` in `selfhost/ir/drops.sal`) did not follow
+  `d = $map_N` (a literal) nor `e = d.clone()`, so the keys `for k in d.keys()` hands out were
+  never released for a literal or a clone.
+
+Found and left for a bugs pass: a struct returned by a call and discarded (`f()` as a statement,
+`d.popitem()` without binding it) is never released, in both compilers and on `main`; the tests
+bind the `Entry`.

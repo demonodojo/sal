@@ -287,6 +287,12 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     "syscall" => used.io = true,
                     "panic" | "dict_at" | "dict_at_mut" | "dict_index" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => used.panic = true,
                     "$dict_nested_put" | "$dict_nested_put_owned" => { used.panic = true; used.alloc = true; }
+                    // P6: `d.get(k, v)` copies the value; `d.setdefault`/`d.update` put entries;
+                    // `d.pop(k)` panics on a missing key, and `dict_last_key` (`d.popitem()`)
+                    // on an empty dict, copying the key.
+                    "dict_get_or" | "dict_setdefault" | "dict_update" => used.alloc = true,
+                    "dict_pop" => used.panic = true,
+                    "dict_last_key" => { used.panic = true; used.alloc = true; }
                     _ => {}
                 }
             }

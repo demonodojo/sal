@@ -1,0 +1,9 @@
+# error: E_BORROW
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {a: 1}
+    r = d.setdefault("a", 0)
+    d.put("b", 2)
+    *r = 5
+    d["a"]

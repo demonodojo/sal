@@ -1017,7 +1017,7 @@ fn infer_protocol_instance_method(methods: &List[TProtocolMethod], name: &String
         infer_protocol_instance_method(methods, name, i + 1)
 
 fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String, args: &List[Expr], id: &String, kind: &String) -> String ! alloc
-    bi = clone_builtin_for(c, base, fld, mth_builtin(base, fld))
+    bi = clone_builtin_for(c, base, fld, mth_builtin_n(base, fld, args.len()))
     mangled = base + "__" + fld
     si = ic_get(&c.sigs, &mangled)
     sdrop = tt_struct_find(&c.env.structs, base)
@@ -1195,6 +1195,16 @@ fn infer_dotted_targ_count(ta: &String) -> Int ! alloc
 
 # The builtin a method of a built-in type calls with the receiver first ("" when there is none).
 # Mirror of `builtin_method` in `src/methods.rs`.
+# `mth_builtin` for a call with `n` arguments, the receiver included: `d.get(k, v)` and
+# `d.pop(k, v)` take a default (subplan python-dictionaries P6).
+fn mth_builtin_n(base: &String, fld: &String, n: Int) -> String ! alloc
+    if n == 3 && base.eq("Dict") + fld.eq("get") == 2
+        "dict_get_or"
+    elsif n == 3 && base.eq("Dict") + fld.eq("pop") == 2
+        "dict_pop_or"
+    else
+        mth_builtin(base, fld)
+
 fn mth_builtin(base: &String, fld: &String) -> String ! alloc
     if base.eq("String") + fld.eq("len") == 2
         "str_len"
@@ -1272,6 +1282,14 @@ fn mth_builtin(base: &String, fld: &String) -> String ! alloc
         "dict_keys"
     elsif base.eq("Dict") + fld.eq("values") == 2
         "dict_values"
+    elsif base.eq("Dict") + fld.eq("copy") == 2
+        "dict_clone"
+    elsif base.eq("Dict") + fld.eq("pop") == 2
+        "dict_pop"
+    elsif base.eq("Dict") + fld.eq("setdefault") == 2
+        "dict_setdefault"
+    elsif base.eq("Dict") + fld.eq("update") == 2
+        "dict_update"
     elsif base.eq("Bytes") + fld.eq("len") == 2
         "bytes_len"
     elsif base.eq("Bytes") + fld.eq("get_u8") == 2
@@ -2545,6 +2563,15 @@ fn infer_t_is_dict(name: &String) -> Int ! alloc
         1
     elsif name.eq("dict_remove") + name.eq("dict_clear") + name.eq("dict_keys") + name.eq("dict_values") > 0
         1
+    elsif infer_t_is_dict_p6(name) == 1
+        1
+    else
+        0
+
+# The Python-style operations of subplan python-dictionaries P6 (`infer_dict_p6` in src/infer.rs).
+fn infer_t_is_dict_p6(name: &String) -> Int ! alloc
+    if name.eq("dict_get_or") + name.eq("dict_pop") + name.eq("dict_pop_or") + name.eq("dict_last_key") + name.eq("dict_setdefault") + name.eq("dict_update") > 0
+        1
     else
         0
 
@@ -2741,6 +2768,8 @@ fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k:
         infer_t_dict_iter(c, name, tys, k, v)
     elsif name.eq("dict_at") + name.eq("dict_at_mut") + name.eq("dict_index") > 0
         infer_t_dict_reference(c, name, tys, k, v)
+    elsif infer_t_is_dict_p6(name) == 1
+        infer_t_dict_p6(c, name, tys, d, k, v)
     elsif name.eq("dict_clear") == 1
         if tys.len() != 1
             ic_fail(c, &"dict_clear expects one argument")
@@ -2767,6 +2796,55 @@ fn infer_t_dict_op(c: &mut IC, name: &String, tys: &List[String], d: &String, k:
     else
         _a = infer_t_key_ok(c, tys, k)
         "Bool"
+
+# Whether `t` is a type parameter of the fn being inferred.
+fn infer_t_is_type_param(c: &IC, t: &String) -> Int ! alloc
+    if c.typevars.len() > 0
+        c.typevars.get(0).contains(&("|" + ts_trim(t) + "|"))
+    else
+        0
+
+# `dict_get_or(d, k, v) -> V`, `dict_pop(d, k) -> V`, `dict_pop_or(d, k, v) -> V`,
+# `dict_last_key(d) -> K` (for the prelude's `popitem`), `dict_setdefault(d, k, v) -> &mut V` and
+# `dict_update(d, other)`, which consumes `other`. Inside a generic body (`k`/`v` empty or a type
+# parameter) the value checks wait for the instance.
+fn infer_t_dict_p6(c: &mut IC, name: &String, tys: &List[String], d: &String, k: &String, v: &String) -> String ! alloc
+    want = if name.eq("dict_last_key") == 1
+        1
+    elsif name.eq("dict_pop") + name.eq("dict_update") > 0
+        2
+    else
+        3
+    generic = if v.len() == 0 || infer_t_is_type_param(c, v) == 1 || v.eq("Unknown") == 1
+        1
+    else
+        0
+    scalar = v.eq("Int") + v.eq("Float") + v.eq("Bool") + v.eq("Symbol")
+    if tys.len() != want
+        ic_fail(c, &("E_TYPE: `" + name + "` expects " + (want - 1).to_str() + " argument(s) after the dict"))
+        "Unknown"
+    elsif generic == 0 && dict_shared_value_supported(v) == 0
+        ic_fail(c, &("E_TYPE: `" + name + "` does not yet support values of type `" + v + "`"))
+        "Unknown"
+    elsif name.eq("dict_setdefault") == 1 && generic == 0 && scalar + ty_base(v).eq("List") + ty_base(v).eq("Dict") == 0
+        ic_fail(c, &"E_TYPE: `d.setdefault` lends a scalar, `List` or `Dict` value; use `d.get(k, v)` or `d.put`")
+        "Unknown"
+    elsif name.eq("dict_update") == 1
+        if tg_is_ref(&tys.get(1)) == 1
+            ic_fail(c, &"E_TYPE: `d.update(other)` consumes `other`: pass `other.clone()` to keep it")
+        elsif ty_compat(&tys.get(1), d) == 0
+            ic_fail(c, &"E_TYPE: `d.update(other)` expects a `Dict` with the same key and value types")
+        "Unit"
+    elsif name.eq("dict_last_key") == 1
+        k.dup()
+    else
+        infer_t_key_ok(c, tys, k)
+        if want == 3 && v.len() > 0 && ty_compat(&tys.get(2), v) == 0
+            ic_fail(c, &"E_TYPE: dict default value type mismatch")
+        if name.eq("dict_setdefault") == 1
+            "&mut " + v
+        else
+            v.dup()
 
 fn infer_t_wrap_list(elem: &String) -> String ! alloc
     infer_t_wrap(&"List", elem)

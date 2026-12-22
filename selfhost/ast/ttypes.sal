@@ -591,6 +591,19 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
             val
         else
             "&" + val
+    elsif name.eq("dict_get_or") + name.eq("dict_pop") + name.eq("dict_pop_or") + name.eq("dict_setdefault") + name.eq("dict_last_key") > 0 && args.len() > 0
+        # Subplan python-dictionaries P6: the value (lent mutably by `setdefault`), or the key.
+        d = ty_deref(&texpr_type(env, &args.get(0)))
+        at = 1 - name.eq("dict_last_key")
+        val = tt_arg(&d, at)
+        if val.len() == 0
+            ""
+        elsif name.eq("dict_setdefault") == 1
+            "&mut " + val
+        else
+            val
+    elsif name.eq("dict_update") == 1
+        "Unit"
     elsif name.eq("list_option_get_mut") + name.eq("list_option_get_ref") > 0 && args.len() == 2
         # The payload of the list's `Option[T]` element, lent (`T` of `List[Option[T]]`).
         val = ty_type_arg(&tt_list_elem(&ty_deref(&texpr_type(env, &args.get(0)))), 0)
@@ -642,6 +655,15 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
             "Dict[" + targs + "]"
     elsif name.eq("dict_get") == 1
         tt_dict_get(env, args)
+    elsif name.eq("dict_keys") + name.eq("dict_values") > 0 && args.len() == 1
+        # A fresh `List[K]` / `List[V]` (`infer_t_dict_op` in selfhost/sem/infer.sal).
+        d = ty_deref(&texpr_type(env, &args.get(0)))
+        at = name.eq("dict_values")
+        elem = tt_arg(&d, at)
+        if elem.len() == 0
+            ""
+        else
+            "List[" + elem + "]"
     elsif tt_sync_call(name) == 1
         tt_sync_type(env, name, args, targs)
     else

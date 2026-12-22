@@ -47,6 +47,12 @@ fn call_allocates_fresh_string(name: &String) -> Int ! alloc
         "bytes_to_str" => 1
         "argv" => 1
         "getenv" => 1
+        # A `String` value `d.get(k, v)` copies, or `d.pop(k)` / `d.pop(k, v)` takes out of the
+        # dict (or the default handed back): the caller's (`call_allocates_fresh_string` in
+        # src/string_expr.rs).
+        "dict_get_or" => 1
+        "dict_pop" => 1
+        "dict_pop_or" => 1
         _ => name.eq("read_file")
 
 # `i`-th top-level type argument of `Name[A, B]`, or 0. Nested brackets are kept whole.

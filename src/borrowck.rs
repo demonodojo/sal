@@ -696,15 +696,15 @@ impl Cx<'_> {
             return ParamKind::Mut;
         }
         // The key of a dict operation is lent: the dict keeps its own copy (SPEC «Memoria»).
-        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index") {
+        if i == 1 && matches!(n, "dict_put" | "dict_get" | "dict_has" | "dict_remove" | "dict_at" | "dict_at_mut" | "dict_index" | "dict_get_or" | "dict_pop" | "dict_pop_or" | "dict_setdefault") {
             return ParamKind::Shared;
         }
-        if i == 0 && matches!(n, "list_get" | "list_option_get_ref" | "dict_get" | "dict_at" | "dict_index" | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value") {
+        if i == 0 && matches!(n, "list_get" | "list_option_get_ref" | "dict_get" | "dict_at" | "dict_index" | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value" | "dict_get_or") {
             return ParamKind::Shared;
         }
         // SPEC «Hilos»: what `m.enter()` hands out is exclusive until its last use, so the
         // lock cannot be left (`m.leave()` lends `m`) while it is still reachable.
-        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut" | "list_option_get_mut") {
+        if i == 0 && matches!(n, "mutex_enter" | "dict_at_mut" | "dict_setdefault" | "list_option_get_mut") {
             return ParamKind::Mut;
         }
         ParamKind::Unknown
@@ -753,7 +753,7 @@ impl Cx<'_> {
                 };
                 // Dict slot references originate exclusively in the receiver.
                 // The key is read during lookup and never retained by the loan.
-                if matches!(fname, Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                if matches!(fname, Some("dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot")) {
                     let Some(receiver) = args.first() else { return Src::default() };
                     let mut out = self.sources(receiver);
                     let place = match receiver {
@@ -762,7 +762,7 @@ impl Cx<'_> {
                     };
                     if let Some(p) = place {
                         if self.root_binding(&p).is_some() {
-                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "$dict_nested_slot")), result_span));
+                            out.new.push((p, matches!(fname, Some("dict_at_mut" | "dict_setdefault" | "$dict_nested_slot")), result_span));
                         }
                     }
                     return out;
@@ -937,7 +937,7 @@ impl Cx<'_> {
             Expr::Field { base, .. } => is_ref_ty(self.ty_of(e)) || self.lent_by_call(base),
             Expr::Call { func, .. } => {
                 is_ref_ty(self.ty_of(e))
-                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))
+                    || matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_get_mut" | "list_option_get_ref" | "list_option_get_mut" | "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot"))
             }
             _ => false,
         }
@@ -1212,7 +1212,7 @@ impl Cx<'_> {
                     _ => None,
                 };
                 let dict_method = match func.as_ref() {
-                    Expr::Field { base, field, .. } if matches!(field.as_str(), "at" | "at_mut") => {
+                    Expr::Field { base, field, .. } if matches!(field.as_str(), "at" | "at_mut" | "setdefault") => {
                         let mut receiver_ty = self.ty_of(base);
                         while let Some(Type::Ref { inner, .. }) = receiver_ty.as_ref() {
                             receiver_ty = Some((**inner).clone());
@@ -1221,7 +1221,7 @@ impl Cx<'_> {
                     }
                     _ => false,
                 };
-                if (matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut")) || dict_method)
+                if (matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "dict_setdefault")) || dict_method)
                     && use_kind == Use::Read
                 {
                     self.diags.push(Diagnostic::new(
@@ -1233,7 +1233,7 @@ impl Cx<'_> {
                 // A named local and an owned field of it are stable places.
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
-                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot")) {
+                if matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot")) {
                     let nested = matches!(fname.as_deref(), Some("$dict_nested_at" | "$dict_nested_slot"));
                     let valid = args.first().is_some_and(|receiver| {
                         let place = match receiver {
@@ -1311,6 +1311,12 @@ impl Cx<'_> {
                         // A by-value parameter takes the value (SPEC «Memoria»), also of a fn of
                         // another module (`set_extern_sigs`): a non-`Copy` argument moves.
                         self.walk_expr(a, Use::Move, call_end);
+                    } else if kind == ParamKind::Mut && matches!(a, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "dict_setdefault")))
+                    {
+                        // `d.setdefault(k, v).push(x)`: the slot reference is handed to the call
+                        // that mutates through it, a temporary loan until that call ends.
+                        self.walk_expr(a, Use::Move, call_end);
                     } else if kind == ParamKind::Mut && place_of(a).is_some() && fname.as_deref() != Some("mutex_enter") {
                         // `m.enter()` mutates nothing in `m` (the lock is interior); its loan is
                         // the exclusive one `sources` gives the result.
@@ -1339,7 +1345,7 @@ impl Cx<'_> {
                 // could pass overlapping mutable references.
                 for arg in args {
                     if matches!(arg, Expr::Call { func, .. }
-                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "$dict_nested_at" | "$dict_nested_slot"))) {
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot"))) {
                         let src = self.sources(arg);
                         self.mint(src, call_end);
                     }

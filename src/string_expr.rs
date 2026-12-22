@@ -482,6 +482,11 @@ pub fn call_allocates_fresh_string(name: &str) -> bool {
             | "bytes_to_str"
             | "argv"
             | "getenv"
+            // A `String` value `d.get(k, v)` copies, or `d.pop(k)` / `d.pop(k, v)` takes out of
+            // the dict (or the default handed back): the caller's.
+            | "dict_get_or"
+            | "dict_pop"
+            | "dict_pop_or"
     )
 }
 

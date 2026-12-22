@@ -1,0 +1,11 @@
+# exit: 0
+# stdout: 1|2|1
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io, panic
+    d = {a: 1}
+    c = d.copy()
+    c.put("b", 2)
+    print_str(d.len().to_str() + "|" + c.len().to_str() + "|")
+    print_str(d["a"].to_str())
+    0

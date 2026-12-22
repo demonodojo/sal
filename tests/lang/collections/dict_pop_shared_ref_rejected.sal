@@ -1,0 +1,9 @@
+# error: E_BORROW
+import "../../../std/prelude.sal"
+
+fn take(d: &Dict[String, Int]) -> Int ! panic
+    d.pop("a")
+
+fn main() -> Int ! alloc, panic
+    d = {a: 1}
+    take(&d)

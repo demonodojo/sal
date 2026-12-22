@@ -126,6 +126,10 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
     match name {
         "list_push" => return i == 1,
         "list_set" | "dict_put" => return i == 2,
+        // The default of `d.get(k, v)`, `d.pop(k, v)` and `d.setdefault(k, v)` moves into the
+        // call (stored, returned or released there); `d.update(other)` consumes `other`.
+        "dict_get_or" | "dict_pop_or" | "dict_setdefault" => return i == 2,
+        "dict_update" => return i == 1,
         "$dict_nested_put_owned" => return nargs >= 4 && i == nargs - 1,
         // `enum_set(e, i, v)` stores `v` in payload `i` of the box (and releases the old one).
         "enum_set" => return i == 2,
@@ -504,6 +508,8 @@ fn is_borrow_fn(name: &str) -> bool {
             | "dict_at_mut"
             | "dict_keys"
             | "dict_values"
+            | "dict_pop"
+            | "dict_last_key"
             | "list_len"
             | "list_box_id"
     )
@@ -677,6 +683,11 @@ pub(crate) fn mutates_container(name: &str) -> bool {
             | "dict_put"
             | "dict_remove"
             | "dict_clear"
+            | "dict_pop"
+            | "dict_pop_or"
+            | "dict_last_key"
+            | "dict_setdefault"
+            | "dict_update"
             | "$dict_nested_put"
             | "$dict_nested_put_owned"
             | "$dict_nested_remove"
