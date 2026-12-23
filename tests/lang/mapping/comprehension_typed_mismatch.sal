@@ -1,0 +1,4 @@
+# error: E_TYPE
+fn main() -> Int ! alloc
+    let d: Dict[String, Int] = {[x]: x for x in 0..3}
+    0

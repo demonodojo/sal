@@ -15,7 +15,7 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [x] P5: non-consuming direct key iteration (explicitly document distinction from owned List iteration); items() borrowed pair iteration, no intermediate clones, mutation forbidden while loan active. Preserve current keys()/values() owned snapshots. Pair destructuring in for header.
 - [x] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy (`fromkeys` moved to P7). Done 22 Dec, see «P6» below.
   Original scope: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
-- [ ] P7: `Dict.fromkeys(keys, v)` (from P6: it needs `K` and `V` without type arguments, which the comprehension builder already infers), dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order.
+- [x] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order. Done 23 Dec, see «P7» below. `Dict.fromkeys(keys, v)` (moved here from P6) is dropped, by the user's decision: `{[k]: v.clone() for k in &keys}` says the same thing and states the clone.
 - [ ] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion.
 - [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
 
@@ -1614,3 +1614,61 @@ Selfhost gaps found and closed in the same change (they reproduce on `main`):
 Found and left for a bugs pass: a struct returned by a call and discarded (`f()` as a statement,
 `d.popitem()` without binding it) is never released, in both compilers and on `main`; the tests
 bind the `Entry`.
+
+## P7: dictionary comprehensions (23 Dec)
+
+Decided with the user: the entry keeps the literal key grammar, so a bare `IDENT` key is its text;
+when that `IDENT` is a `for` variable of the same comprehension it is `E_TYPE` with the hint
+`[name]` (the reading that silently builds one entry is never what was meant). The shorthand
+`{name for …}` is `E_PARSE`. `fromkeys` is not added (see the roadmap).
+
+Grammar (SPEC `map_lit`): after the first entry, `for` (the `for` statement's header, any
+iterable it takes) and then any mix of `for` and `if` clauses, nested left to right.
+
+Design, the same in both compilers:
+
+- Parser (`parse_mapping_comprehension` in `src/parser.rs` and `selfhost/front/parser.sal`): the
+  marker `$mapping_comprehension(key, value, { clauses })`, the clauses as nested `for` / `if`
+  statements around an empty innermost body.
+- Expansion (`src/comprehensions.rs`, `selfhost/front/comprehensions.sal`), first thing in the
+  `for` desugar: `let $comp = $comprehension_empty()` with the context type (an annotated `let`,
+  the fn result for `return` and the tail), then the clauses, whose innermost body evaluates key
+  and value and calls `$comprehension_put($comp, key, value)`. A value that is a literal or
+  another comprehension is built by statements, so the key is bound to a local first to keep the
+  order filter → key → value. Anywhere else (an argument, an operand) a comprehension is `E_TYPE`,
+  like a literal.
+- Typing (preliminary mapping inference): `$comprehension_empty` checks the context type (`Dict`
+  or a `MappingBuilder` + `Mapping` struct) or leaves a placeholder; the first
+  `$comprehension_put` fixes `Dict[K, V]` (bootstrap: `TypeEnv.comprehensions`; selfhost: a
+  `$comp-type:` record in the inference table) and the rest must match. A borrowed value is
+  `E_TYPE` (clone it). The lowering (`src/mapping_literals.rs`, `selfhost/sem/mapping_literals.sal`)
+  turns them into `dict_new` + `dict_put`, or `T__build_empty` + `m = T__build_insert(m, k, v)`.
+  Everything after that sees ordinary loops and calls, so loans, moves, drops and effects are those
+  of the written-out loop: mutating the iterated map from the value or a filter is `E_BORROW`.
+- Bootstrap spans: the borrow checker orders program points by byte offset, so the clauses (which
+  run first) are shifted down to start at the `{` and the entry up to end at the `}`; each clause
+  body spans to `}` + 1 so that a mutation event at the end of a call in the value still falls
+  inside the loan of the iterable. The selfhost AST has no spans (statement ids and call offsets),
+  so it needs no shift.
+
+Tests: `tests/lang/mapping/comprehension_*.sal` (16 valid, all in `PARITY_FILES`, and 8 rejected),
+`mapping_comprehension_format_tests` in `src/fmt.rs` (`sal fmt` round trip, parser errors) and
+`selfhost_mapping_comprehension_diagnostics` in `tests/selfhost_ir.rs`.
+
+Selfhost IR order fixed in the same change: the nominal mapping calls the lowering inserts
+(`T__at`, `T__has`, `T__remove`, `T__at_mut`, `T__put`, and the comprehension's `T__build_empty` /
+`T__build_insert`) took a synthetic offset with no source position, so their specializations were
+ordered after every source call (`m[2] + m.len()` emitted `len` before `at`, also with a plain
+literal on `main`). They now carry the offset of the operation (`mapping_fresh_offset_at`), as the
+literal lowering already did; the IR of two more `tests/lang/mapping` programs matches the
+bootstrap and none regresses. A local bound from a `match` has no type for stage1 (`local.dup()`
+became `sal_local.dup` and stage2 did not link): such values come from small typed fns.
+
+Limits (SPEC «Límites actuales»): the context type comes only from an annotated `let`, `return`
+and the tail; a comprehension assigned to an existing local, or nested in the value of another,
+is a `Dict`.
+
+Found and left for a bugs pass (it reproduces on `main` and with the November compiler): assigning
+a new `Dict` to a local that already holds one (`d = e`, or `d = {a: 1}` twice) leaks the old
+table; a `List` does not. `rebound_locals` in `src/drops.rs` gives up when the inits differ in
+`rebind_kind`, and `value_kind` of an `Ident` is `None`. The P7 tests avoid reassignment.

@@ -62,6 +62,9 @@ pub struct TypeEnv {
     /// The iterable of each `for x in xs` still unresolved (`__forN_v`): (fn, local) → its type.
     /// `for_loops::resolve_by_value` rewrites the loop by it.
     pub for_iterables: std::cell::RefCell<HashMap<(String, String), Type>>,
+    /// The map type of each dictionary comprehension (`$comp_*` local), fixed by its first
+    /// `$comprehension_put` when the context did not give one (`crate::comprehensions`).
+    pub comprehensions: std::cell::RefCell<HashMap<String, Type>>,
 }
 
 impl TypeEnv {
@@ -109,6 +112,7 @@ impl Default for TypeEnv {
             current_fn: Default::default(),
             generic_ctors: Default::default(),
             for_iterables: Default::default(),
+            comprehensions: Default::default(),
         }
     }
 }
@@ -993,6 +997,9 @@ fn check_expr_expected(
             entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
             return Ok(ty);
         }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::comprehensions::COMP_EMPTY) {
+            return infer_comprehension_empty(expected, types, *span);
+        }
     }
     check_expr(e, env, ctx, types, entries)
 }
@@ -1031,6 +1038,8 @@ Expr::Int { .. } => Type::Named {
             span: e.span(),
         },
         Expr::Ident { name, span } => match env.get(name) {
+            Some(t) if is_comprehension_placeholder(t) => types.comprehensions.borrow()
+                .get(name).cloned().unwrap_or_else(|| t.clone()),
             Some(t) => t.clone(),
             None if types.consts.contains_key(name) => types.consts[name].ty(*span),
             None => match find_enum_variant_call(name, types) {
@@ -2614,6 +2623,8 @@ fn infer_call(
     }
     match name {
         crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
+        crate::comprehensions::COMP_EMPTY => infer_comprehension_empty(None, types, span),
+        crate::comprehensions::COMP_PUT => infer_comprehension_put(args, env, ctx, types, entries, span),
         crate::parser::MAPPING_IN | crate::parser::MAPPING_NOT_IN | crate::parser::MAPPING_DELETE => {
             let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
             if !types.mapping_syntax {
@@ -5405,6 +5416,86 @@ fn infer_mapping_literal(
         return Err(err("Dict literal requires Int, String or Symbol keys and owned supported values", span));
     }
     Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
+}
+
+const COMPREHENSION_PLACEHOLDER: &str = "$Comprehension";
+
+fn is_comprehension_placeholder(t: &Type) -> bool {
+    matches!(t, Type::Named { name, .. } if name == COMPREHENSION_PLACEHOLDER)
+}
+
+/// The map of a dictionary comprehension before its first entry (`crate::comprehensions`):
+/// the type of the context, checked as a literal's, or a placeholder that the first
+/// `$comprehension_put` replaces.
+fn infer_comprehension_empty(expected: Option<&Type>, types: &TypeEnv, span: Span) -> DiagResult<Type> {
+    if !types.mapping_syntax {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "dictionary comprehension must be lowered before type checking", span)]);
+    }
+    match expected {
+        Some(target) => {
+            comprehension_kv(target, types, span)?;
+            Ok(target.clone())
+        }
+        None => Ok(Type::Named { name: COMPREHENSION_PLACEHOLDER.into(), args: Vec::new(), span }),
+    }
+}
+
+/// `(K, V)` of the map a comprehension builds into: a `Dict`, or a type with `MappingBuilder`.
+fn comprehension_kv(target: &Type, types: &TypeEnv, span: Span) -> DiagResult<(Type, Type)> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    match target {
+        Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => Ok((args[0].clone(), args[1].clone())),
+        Type::Named { .. } => crate::protocols::nominal_mapping_builder_args(types, target)?
+            .ok_or_else(|| err("dictionary comprehension target must implement MappingBuilder and Mapping")),
+        _ => Err(err("dictionary comprehension requires an owned concrete target type")),
+    }
+}
+
+/// One entry of a comprehension: `$comprehension_put(map, key, value)`. The first one fixes
+/// the map's type when the context did not; later ones (and those of a typed map) must match.
+fn infer_comprehension_put(
+    args: &[Expr],
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    let [map, key, value] = args else { return Err(err("invalid dictionary comprehension entry", span)) };
+    let Expr::Ident { name: map_name, .. } = map else { return Err(err("invalid dictionary comprehension entry", span)) };
+    let mt = check_expr(map, env, ctx, types, entries)?;
+    let known = if is_comprehension_placeholder(&mt) { None } else { Some(comprehension_kv(&mt, types, span)?) };
+    let kt = check_expr(key, env, ctx, types, entries)?;
+    let vt = check_expr_expected(value, known.as_ref().map(|(_, v)| v), env, ctx, types, entries)?;
+    let k = peel_one_ref(&kt).clone();
+    if matches!(vt, Type::Ref { .. }) {
+        return Err(err("a dictionary comprehension value must be owned: clone it (`.clone()`) or take it by value", value.span()));
+    }
+    if matches!(vt, Type::Tensor { .. } | Type::Fn { .. }) || is_unknown_type(&vt) || is_unknown_type(&k) {
+        return Err(err("dictionary comprehension requires concrete owned values", value.span()));
+    }
+    let ty = match known {
+        Some((kk, vv)) => {
+            if !types_compatible(&k, &kk) {
+                return Err(err("dictionary comprehension key type mismatch", key.span()));
+            }
+            if !types_compatible(&vt, &vv) {
+                return Err(err("dictionary comprehension value type mismatch", value.span()));
+            }
+            mt
+        }
+        None => {
+            if !is_dict_key_type(&k) {
+                return Err(err("Dict comprehension requires Int, String or Symbol keys", key.span()));
+            }
+            let ty = Type::Named { name: "Dict".into(), args: vec![k, vt], span };
+            types.comprehensions.borrow_mut().insert(map_name.clone(), ty.clone());
+            ty
+        }
+    };
+    let _ = ty;
+    Ok(Type::Named { name: "Unit".into(), args: Vec::new(), span })
 }
 
 fn infer_dict_new(type_args: &[TypeArg], types: &TypeEnv, span: Span) -> DiagResult<Type> {

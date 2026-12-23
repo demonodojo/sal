@@ -1,0 +1,12 @@
+# exit: 29
+# `return` and the tail take the result type of the fn: s[3] = 9, plus 10 per entry of t.
+fn squares(n: Int) -> Dict[Int, Int] ! alloc
+    return {[x]: x * x for x in 0..n}
+
+fn identity(n: Int) -> Dict[Int, Int] ! alloc
+    {[x]: x for x in 0..n}
+
+fn main() -> Int ! alloc, panic
+    s = squares(4)
+    t = identity(2)
+    s[3] + t.len() * 10

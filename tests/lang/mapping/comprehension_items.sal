@@ -1,0 +1,5 @@
+# exit: 20
+fn main() -> Int ! alloc, panic
+    src = {a: 1, b: 2}
+    d = {[k]: v * 10 for k, v in src.items()}
+    d.b

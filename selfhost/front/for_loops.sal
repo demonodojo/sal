@@ -36,8 +36,10 @@
 # `cx = [counter of the fn, failed, next statement id]`; `errs` takes the first message.
 import "../ast/tast.sal"
 import "../sem/infer.sal"
+import "comprehensions.sal"
 
 fn desugar_for(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
+    tp = expand_comprehensions(tp, errs)
     cx = List.new[Int]()
     cx.push(0)
     cx.push(0)

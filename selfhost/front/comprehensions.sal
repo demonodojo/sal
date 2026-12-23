@@ -1,0 +1,188 @@
+# Dictionary comprehensions (SPEC «Diccionarios: literales, índices y operadores»; subplan
+# python-dictionaries P7). Mirror of `src/comprehensions.rs`.
+#
+# The parser leaves `{key: value for x in it if c}` as `XCall("$mapping_comprehension", [key,
+# value, XBlock(clauses)], "", xp)`, the clauses nested `for` (kind 7) and `if` statements around
+# an empty innermost body. `expand_comprehensions` runs first in `desugar_for`:
+#
+#   d = {[k]: v for x in it if c}        let $comp_XP = $comprehension_empty()
+#                                 ==>    for x in it
+#                                            if c
+#                                                $comprehension_put($comp_XP, k, v)
+#                                        d = $comp_XP
+#
+# The `let` takes the declared type of a `let`, or the result of the fn for a `return` or the tail
+# of its body; otherwise the preliminary inference (`mapping_literals.sal`) types the map from
+# its first `$comprehension_put`. A comprehension anywhere else is an error, like a literal.
+import "../ast/tast.sal"
+
+fn cm_is(e: &Expr, marker: &String) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq(marker)
+        _ => 0
+
+fn cm_is_comprehension(e: &Expr) -> Int ! alloc
+    cm_is(e, &"$mapping_comprehension")
+
+# The block of an `XBlock` (an empty one otherwise). A typed fn: a local bound from a `match` has
+# no type for stage1.
+fn cm_block_of(e: &Expr) -> TBlock ! alloc
+    match e
+        XBlock(b) => tc_block(&b)
+        _ => TBlock(List.new[TStmt](), XNone, 0)
+
+fn cm_fail(errs: &mut List[String]) -> Int ! alloc
+    if errs.len() == 0
+        errs.push("E_TYPE: bind a dictionary comprehension to a local before using it in this expression")
+    0
+
+fn expand_comprehensions(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
+    i = 0
+    while i < tp.fns.len()
+        f = tp.fns.get_mut(i)
+        nb = cm_block(&f.body, &f.ret, errs)
+        f.body = nb
+        i = i + 1
+    k = 0
+    while k < tp.protocols.len()
+        p = tp.protocols.get_mut(k)
+        j = 0
+        while j < p.methods.len()
+            m = p.methods.get_mut(j)
+            if m.has_body == 1
+                mb = cm_block(&m.body, &m.ret, errs)
+                m.body = mb
+            j = j + 1
+        k = k + 1
+    tp
+
+# `ret` is the type the tail of `b` returns ("" for a block that is not a fn body).
+fn cm_block(b: &TBlock, ret: &String, errs: &mut List[String]) -> TBlock ! alloc
+    out = List.new[TStmt]()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 1 && cm_is_comprehension(&st.expr) == 1
+            local = cm_expand(&st.expr, &st.ty, &mut out, errs)
+            out.push(TStmt(st.kind, st.name.dup(), local, st.ty.dup(), st.is_let, cm_expr(&st.target, errs), st.frozen, st.stack, st.id))
+        elsif st.kind == 2 && cm_is_comprehension(&st.expr) == 1
+            local = cm_expand(&st.expr, ret, &mut out, errs)
+            out.push(TStmt(st.kind, st.name.dup(), local, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
+        else
+            out.push(cm_stmt(&st, errs))
+        i = i + 1
+    tail = if cm_is_comprehension(&b.tail) == 1
+        cm_expand(&b.tail, ret, &mut out, errs)
+    else
+        cm_expr(&b.tail, errs)
+    TBlock(out, tail, b.id)
+
+fn cm_stmt(st: &TStmt, errs: &mut List[String]) -> TStmt ! alloc
+    TStmt(st.kind, st.name.dup(), cm_expr(&st.expr, errs), st.ty.dup(), st.is_let, cm_expr(&st.target, errs), st.frozen, st.stack, st.id)
+
+fn cm_exprs(xs: &List[Expr], errs: &mut List[String]) -> List[Expr] ! alloc
+    out = List.new[Expr]()
+    i = 0
+    while i < xs.len()
+        out.push(cm_expr(&xs.get(i), errs))
+        i = i + 1
+    out
+
+fn cm_elsifs(xs: &List[TElsif], errs: &mut List[String]) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TElsif(cm_expr(&a.cond, errs), cm_block(&a.body, &"", errs)))
+        i = i + 1
+    out
+
+fn cm_arms(xs: &List[TArm], errs: &mut List[String]) -> List[TArm] ! alloc
+    out = List.new[TArm]()
+    i = 0
+    while i < xs.len()
+        a = xs.get(i)
+        out.push(TArm(a.pat.clone(), cm_expr(&a.body, errs), cm_block(&a.suite, &"", errs), a.has_suite))
+        i = i + 1
+    out
+
+# Reaches the blocks nested in `e`; a comprehension left in `e` itself is an error.
+fn cm_expr(e: &Expr, errs: &mut List[String]) -> Expr ! alloc
+    if cm_is_comprehension(e) == 1
+        cm_fail(errs)
+        return XNone
+    match e
+        XBin(op, l, r) => XBin(op.dup(), cm_expr(&l, errs), cm_expr(&r, errs))
+        XCall(name, args, targs, xp) => XCall(name.dup(), cm_exprs(&args, errs), targs.dup(), xp)
+        XTo(place, inner) => XTo(place.dup(), cm_expr(&inner, errs))
+        XOn(place, body, kern, idx) => XOn(place.dup(), cm_block(&body, &"", errs), kern, idx)
+        XBlock(body) => XBlock(cm_block(&body, &"", errs))
+        XIf(cond, then_b, else_b, has_else, elsifs) => XIf(cm_expr(&cond, errs), cm_block(&then_b, &"", errs), cm_block(&else_b, &"", errs), has_else, cm_elsifs(&elsifs, errs))
+        XWhile(cond, body) => XWhile(cm_expr(&cond, errs), cm_block(&body, &"", errs))
+        XField(base, field) => XField(cm_expr(&base, errs), field.dup())
+        XLambda(param, body) => XLambda(param.dup(), cm_expr(&body, errs))
+        XLambdaBlock(param, body) => XLambdaBlock(param.dup(), cm_block(&body, &"", errs))
+        XUnary(op, inner) => XUnary(op.dup(), cm_expr(&inner, errs))
+        XMatch(scrut, arms) => XMatch(cm_expr(&scrut, errs), cm_arms(&arms, errs))
+        XTry(inner) => XTry(cm_expr(&inner, errs))
+        _ => tc_expr(e)
+
+# Pushes the statements that build comprehension `e` into `out` and returns the local that holds
+# the map; `ty` is its type when the context fixes it ("" otherwise).
+fn cm_expand(e: &Expr, ty: &String, out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if args.len() != 3
+                cm_fail(errs)
+                return XNone
+            local = "$comp_" + xp.to_str()
+            out.push(TStmt(1, local.dup(), XCall("$comprehension_empty", List.new[Expr](), "", xp), ty.dup(), 1, XNone, 0, 0, 0))
+            # The innermost body: the key, then the value, then the insertion. A value that is a
+            # literal or a comprehension is built by statements, so the key is bound first.
+            body = List.new[TStmt]()
+            key = args.get(0).clone()
+            value = args.get(1).clone()
+            if cm_is_comprehension(&value) == 1 || cm_is(&value, &"$mapping_literal") == 1
+                key_name = local + "_key"
+                body.push(TStmt(1, key_name.dup(), cm_expr(&key, errs), "", 1, XNone, 0, 0, 0))
+                key = XIdent(key_name)
+                if cm_is_comprehension(&value) == 1
+                    value = cm_expand(&value, &"", &mut body, errs)
+                else
+                    value_name = local + "_value"
+                    body.push(TStmt(1, value_name.dup(), tc_expr(&value), "", 1, XNone, 0, 0, 0))
+                    value = XIdent(value_name)
+            else
+                key = cm_expr(&key, errs)
+                value = cm_expr(&value, errs)
+            put = List.new[Expr]()
+            put.push(XIdent(local.dup()))
+            put.push(key)
+            put.push(value)
+            body.push(TStmt(0, "", XCall("$comprehension_put", put, "", xp), "", 0, XNone, 0, 0, 0))
+            clauses = cm_block_of(&args.get(2))
+            filled = cm_fill(&clauses, &body, errs)
+            i = 0
+            while i < filled.stmts.len()
+                out.push(filled.stmts.get(i).clone())
+                i = i + 1
+            XIdent(local)
+        _ => XNone
+
+# The clause chain `b` with `body` as its innermost block; iterables and conditions are walked.
+fn cm_fill(b: &TBlock, body: &List[TStmt], errs: &mut List[String]) -> TBlock ! alloc
+    if b.stmts.len() == 0
+        return TBlock(body.clone(), XNone, b.id)
+    st = b.stmts.get(0)
+    stmts = List.new[TStmt]()
+    if st.kind == 7
+        inner = cm_block_of(&st.expr)
+        filled = cm_fill(&inner, body, errs)
+        stmts.push(TStmt(7, st.name.dup(), XBlock(filled), st.ty.dup(), st.is_let, cm_expr(&st.target, errs), st.frozen, st.stack, st.id))
+    else
+        match st.expr
+            XIf(cond, then_b, else_b, has_else, elsifs) =>
+                filled = cm_fill(&then_b, body, errs)
+                stmts.push(TStmt(0, "", XIf(cm_expr(&cond, errs), filled, tc_block(&else_b), has_else, List.new[TElsif]()), "", 0, XNone, 0, 0, st.id))
+            _ => stmts.push(tc_stmt(&st))
+    TBlock(stmts, XNone, b.id)

@@ -2343,11 +2343,79 @@ fn mapping_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp:
 fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String ! alloc
     match expr
         XCall(name, args, targs, xp) =>
-            if name.eq("$mapping_literal") == 1
-                mapping_literal_checked(c, &args, expected, xp)
-            else
-                infer_expr(c, expr)
+            match name
+                "$mapping_literal" => mapping_literal_checked(c, &args, expected, xp)
+                "$comprehension_empty" => comprehension_empty_type(c, expected)
+                _ => infer_expr(c, expr)
         _ => infer_expr(c, expr)
+
+# ---- dictionary comprehensions (mirror of `infer_comprehension_*` in src/infer.rs) ----
+
+# The map of a comprehension before its first entry: the type of the context, checked as a
+# literal's, or a placeholder that the first `$comprehension_put` replaces.
+fn comprehension_empty_type(c: &mut IC, expected: &String) -> String ! alloc
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: dictionary comprehension must be lowered before type checking")
+        return "Unknown"
+    target = trim_spaces(expected.dup())
+    if target.len() == 0
+        return "$Comprehension"
+    if comprehension_pair(c, &target).len() != 2
+        ic_fail(c, &"E_TYPE: dictionary comprehension target must implement MappingBuilder and Mapping")
+        return "Unknown"
+    target
+
+fn comprehension_pair(c: &mut IC, target: &String) -> List[String] ! alloc
+    if tg_is_ref(target) == 1 || tg_concrete(target) == 0
+        return List.new[String]()
+    if ty_base(target).eq("Dict") == 1
+        tg_args(target)
+    else
+        mapping_nominal_builder_pair(c, target)
+
+# `$comprehension_put(map, key, value)`: the first entry fixes the map type when the context
+# did not; later ones (and those of a typed map) must match. The type is left for the lowering.
+fn comprehension_put_type(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 3
+        ic_fail(c, &"E_TYPE: invalid dictionary comprehension entry")
+        return "Unknown"
+    local = comprehension_local(args)
+    mt = infer_expr(c, &args.get(0))
+    pair = if mt.eq("$Comprehension") == 1
+        List.new[String]()
+    else
+        comprehension_pair(c, &mt)
+    raw_key = infer_expr(c, &args.get(1))
+    key = ty_peel_ref(&raw_key)
+    want = if pair.len() == 2
+        pair.get(1).dup()
+    else
+        ""
+    value = infer_mapping_expected(c, &args.get(2), &want)
+    if ic_failed(c) == 1
+        return "Unknown"
+    if tg_is_ref(&value) == 1
+        ic_fail(c, &"E_TYPE: a dictionary comprehension value must be owned: clone it (`.clone()`) or take it by value")
+        return "Unknown"
+    if tg_concrete(&key) == 0 || tg_concrete(&value) == 0
+        ic_fail(c, &"E_TYPE: dictionary comprehension requires concrete owned values")
+        return "Unknown"
+    result = mt.dup()
+    if pair.len() == 2
+        if mapping_type_equal(&key, &pair.get(0)) == 0
+            ic_fail(c, &"E_TYPE: dictionary comprehension key type mismatch")
+            return "Unknown"
+        if mapping_type_equal(&value, &pair.get(1)) == 0
+            ic_fail(c, &"E_TYPE: dictionary comprehension value type mismatch")
+            return "Unknown"
+    else
+        k = trim_spaces(key.dup())
+        if k.eq("Int") + k.eq("String") + k.eq("Symbol") == 0
+            ic_fail(c, &"E_TYPE: Dict comprehension requires Int, String or Symbol keys")
+            return "Unknown"
+        result = "Dict[" + key + ", " + value + "]"
+    c.res.put(&comprehension_type_key(&c.cur.get(0), &local), &result)
+    "Unit"
 
 fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String) -> String ! alloc
     infer_call_go_skip(c, name, args, tys, targs, 0)
@@ -2359,6 +2427,10 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_dot_condition_checked(c, args, at)
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
+    elsif name.eq("$comprehension_empty") == 1
+        comprehension_empty_type(c, &"")
+    elsif name.eq("$comprehension_put") == 1
+        comprehension_put_type(c, args)
     elsif name.eq("$mapping_index") == 1
         if targs.len() > 0
             mapping_index_checked_record(c, args, at, targs)
@@ -4101,6 +4173,13 @@ fn infer_ident(c: &mut IC, name: &String) -> String ! alloc
         t = tenv_type(&c.env, name)
         if t.len() == 0
             "Unknown"
+        elsif t.eq("$Comprehension") == 1
+            # The map of a comprehension, typed by its first entry (`comprehension_put_type`).
+            known = c.res.get(&comprehension_type_key(&c.cur.get(0), name))
+            if known.len() > 0
+                known
+            else
+                t
         else
             t
     elsif ce_type_of(&c.cvals, name).len() > 0

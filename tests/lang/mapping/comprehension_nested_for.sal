@@ -1,0 +1,5 @@
+# exit: 33
+# The clauses nest left to right: (1, 0), (2, 0) and (2, 1); d[21] = 2 + 1.
+fn main() -> Int ! alloc, panic
+    d = {[a * 10 + b]: a + b for a in 0..3 for b in 0..a}
+    d.len() * 10 + d[21]

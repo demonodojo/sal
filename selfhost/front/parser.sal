@@ -1026,14 +1026,93 @@ fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
     args = List.new[Expr]()
     more = 1
     while more == 1 && p_has_err(pr) == 0 && tok_kind(pr, p_peek(pr)) != TK_RBRACE()
+        first = args.len() == 0
+        key_tok = p_peek(pr)
+        ident_key = if tok_kind(pr, key_tok) == TK_IDENT()
+            tok_own(pr, key_tok)
+        else
+            ""
         parse_mapping_entry(pr, &mut args)
         p_skip_group_nls(pr)
+        if first && p_has_err(pr) == 0 && at_for(pr) == 1
+            return parse_mapping_comprehension(pr, &args, &ident_key, xp)
         more = p_accept(pr, TK_COMMA())
         p_skip_group_nls(pr)
     if p_has_err(pr) == 0 && p_accept(pr, TK_RBRACE()) == 0
         let _parse_err5 = p_set_err(pr, "parse error: expected } after mapping entries")
     p_leave_group(pr)
     XCall("$mapping_literal", args, "", xp)
+
+# `{key: value for x in it if c …}` after its entry (mirror of `parse_mapping_comprehension` in
+# src/parser.rs): `XCall("$mapping_comprehension", [key, value, XBlock(clauses)], "", xp)`, the
+# clauses as nested `for` statements (kind 7) and `if` statements (kind 0) around an empty
+# innermost body, which `comprehensions.sal` fills.
+fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &String, xp: Int) -> Expr ! alloc
+    # Each clause: kind 7 (`for`, with its variables, iterable and statement id) or 0 (`if`).
+    kinds = List.new[Int]()
+    vars = List.new[String]()
+    values = List.new[String]()
+    iters = List.new[Expr]()
+    ids = List.new[Int]()
+    bound = 0
+    more = 1
+    while more == 1 && p_has_err(pr) == 0
+        p_skip_group_nls(pr)
+        if at_for(pr) == 1
+            p_advance(pr)
+            var = tok_own(pr, p_peek(pr))
+            p_advance(pr)
+            value = ""
+            if tok_kind(pr, p_peek(pr)) == TK_COMMA()
+                p_advance(pr)
+                value = tok_own(pr, p_peek(pr))
+                p_advance(pr)
+            p_advance(pr)
+            first = parse_expr(pr)
+            iter = if tok_kind(pr, p_peek(pr)) == TK_DOTDOT
+                p_advance(pr)
+                XBin("..", first, parse_expr(pr))
+            else
+                first
+            if ident_key.len() > 0 && (var.eq(ident_key) == 1 || value.eq(ident_key) == 1)
+                bound = 1
+            kinds.push(7)
+            vars.push(var)
+            values.push(value)
+            iters.push(iter)
+            ids.push(p_next_id(pr))
+        elsif tok_kind(pr, p_peek(pr)) == TK_IF()
+            p_advance(pr)
+            cond = parse_expr(pr)
+            kinds.push(0)
+            vars.push("")
+            values.push("")
+            iters.push(cond)
+            ids.push(p_next_id(pr))
+        else
+            more = 0
+    p_skip_group_nls(pr)
+    if p_has_err(pr) == 0 && p_accept(pr, TK_RBRACE()) == 0
+        p_set_err(pr, "parse error: expected } after the comprehension clauses")
+    p_leave_group(pr)
+    if bound == 1
+        p_set_err(pr, "E_TYPE: the key `" + ident_key + "` is the String \"" + ident_key + "\", not the loop variable: write `[" + ident_key + "]`")
+    inner = empty_block()
+    i = kinds.len() - 1
+    while i >= 0
+        st = if kinds.get(i) == 7
+            TStmt(7, vars.get(i).dup(), XBlock(inner), values.get(i).dup(), 0, iters.get(i).clone(), 0, 0, ids.get(i))
+        else
+            TStmt(0, "", XIf(iters.get(i).clone(), inner, empty_block(), 0, List.new[TElsif]()), "", 0, XNone, 0, 0, ids.get(i))
+        stmts = List.new[TStmt]()
+        stmts.push(st)
+        inner = TBlock(stmts, XNone, 0)
+        i = i - 1
+    args = List.new[Expr]()
+    args.push(entry.get(0).clone())
+    args.push(entry.get(1).clone())
+    args.push(XBlock(inner))
+    XCall("$mapping_comprehension", args, "", xp)
 
 fn parse_primary(pr: &mut Parser) -> Expr ! alloc
     _s = p_skip_group_nls(pr)

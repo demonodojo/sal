@@ -1,0 +1,9 @@
+# exit: 2
+# `for w in words` moves each String out of the list: the value takes it, the key a clone.
+fn main() -> Int ! alloc, panic
+    words = List.new[String]()
+    words.push("x")
+    words.push("yy")
+    d = {[w.clone()]: w for w in words}
+    t = d["yy"]
+    t.len()

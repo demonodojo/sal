@@ -1,0 +1,5 @@
+# error: E_BORROW
+fn main() -> Int ! alloc, panic
+    src = {a: 1}
+    d = {[k]: 1 for k in &src if src.pop(k) > 0}
+    0

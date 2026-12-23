@@ -1,0 +1,7 @@
+# exit: 34
+# The declared builder type takes the entries: m[2] comes from x = 3, and four entries.
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    let m: TreeMap[Int, Int] = {[5 - x]: x * 10 for x in 0..4}
+    m[2] + m.len()

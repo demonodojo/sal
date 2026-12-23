@@ -692,6 +692,44 @@ fn format_expr(e: &Expr, indent: usize) -> String {
             }).collect::<Vec<_>>();
             format!("{{{}}}", entries.join(", "))
         }
+        Expr::Call { func, args, .. }
+            if args.len() == 3 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_COMPREHENSION) => {
+            let key = match &args[0] {
+                Expr::String { value, parts, .. } if parts.is_empty() => format_string_literal(value, parts),
+                Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() =>
+                    format_symbol(symbol_literal(func, args).unwrap()),
+                other => format!("[{}]", format_expr(other, indent)),
+            };
+            let mut s = format!("{{{}: {}", key, format_expr(&args[1], indent));
+            let mut clauses = match &args[2] { Expr::Block(b) => b, _ => unreachable!() };
+            loop {
+                match clauses.stmts.first() {
+                    Some(Stmt::For { var, value, iter, body, .. }) => {
+                        s.push_str(" for ");
+                        s.push_str(var);
+                        if let Some((v, _)) = value {
+                            s.push_str(", ");
+                            s.push_str(v);
+                        }
+                        s.push_str(" in ");
+                        match iter.as_ref() {
+                            ForIter::Range { start, end } =>
+                                s.push_str(&format!("{}..{}", format_expr(start, indent), format_expr(end, indent))),
+                            ForIter::Ref(e) | ForIter::Value(e) => s.push_str(&format_expr(e, indent)),
+                        }
+                        clauses = body;
+                    }
+                    Some(Stmt::Expr(Expr::If { cond, then_block, .. })) => {
+                        s.push_str(" if ");
+                        s.push_str(&format_expr(cond, indent));
+                        clauses = then_block;
+                    }
+                    _ => break,
+                }
+            }
+            s.push('}');
+            s
+        }
         Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() => {
             format_symbol(symbol_literal(func, args).unwrap_or_default())
         }
@@ -1269,6 +1307,32 @@ mod mapping_literal_format_tests {
         assert!(!formatted.contains(crate::parser::MAPPING_LITERAL));
         let reparsed = crate::parser::parse(&formatted).unwrap();
         assert_eq!(format_program(&reparsed), formatted);
+    }
+}
+
+#[cfg(test)]
+mod mapping_comprehension_format_tests {
+    use super::*;
+
+    #[test]
+    fn comprehension_round_trips_with_clauses_in_order() {
+        let source = "fn main() -> Int\n    d = {[k]: v*2 for k, v in src.items() if v>1 for j in 0..k}\n    e = {tag: x for x in &xs}\n    0\n";
+        let program = crate::parser::parse(source).unwrap();
+        let formatted = format_program(&program);
+        assert!(formatted.contains("{[k]: v * 2 for k, v in src.items() if v > 1 for j in 0..k}"), "{formatted}");
+        assert!(formatted.contains(r#"{"tag": x for x in &xs}"#), "{formatted}");
+        assert!(!formatted.contains(crate::parser::MAPPING_COMPREHENSION));
+        let reparsed = crate::parser::parse(&formatted).unwrap();
+        assert_eq!(format_program(&reparsed), formatted);
+    }
+
+    #[test]
+    fn comprehension_rejects_loop_variable_key_and_shorthand() {
+        let key = crate::parser::parse("fn main() -> Int\n    d = {x: 1 for x in 0..3}\n    0\n").unwrap_err();
+        assert_eq!(key.code, crate::diag::ErrorCode::EType);
+        assert!(key.message.contains("`[x]`"), "{}", key.message);
+        let short = crate::parser::parse("fn main() -> Int\n    d = {x for x in 0..3}\n    0\n").unwrap_err();
+        assert_eq!(short.code, crate::diag::ErrorCode::EParse);
     }
 }
 

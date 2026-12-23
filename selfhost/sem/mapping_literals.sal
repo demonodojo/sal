@@ -9,6 +9,71 @@ import "../ast/thash.sal"
 fn mapping_record_key(fname: &String, xp: Int, slot_index: Int) -> String ! alloc
     "$mapping:" + fname + ":" + xp.to_str() + ":" + slot_index.to_str()
 
+# Where the preliminary inference leaves the map type of comprehension local `name` of fn `f`
+# (`comprehension_put_type` in infer.sal).
+fn comprehension_type_key(f: &String, name: &String) -> String ! alloc
+    "$comp-type:" + f + ":" + name
+
+# The comprehension local a `$comprehension_put` writes ("" otherwise). A typed fn: a local bound
+# from a `match` has no type for stage1.
+fn comprehension_local(args: &List[Expr]) -> String ! alloc
+    if args.len() > 0
+        match args.get(0)
+            XIdent(n) => n.dup()
+            _ => ""
+    else
+        ""
+
+fn comprehension_offset(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => xp
+        _ => 0 - 1
+
+fn comprehension_marker(e: &Expr, marker: &String) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq(marker)
+        _ => 0
+
+# `let $comp_N = $comprehension_empty()`: the constructor of the map's type.
+fn comprehension_lower_empty(st: &TStmt, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
+    target = if st.ty.len() > 0
+        st.ty.dup()
+    else
+        records.get(&comprehension_type_key(fname, &st.name))
+    if target.len() == 0
+        errs.push("E_TYPE: dictionary comprehension has no resolved type")
+        return tc_stmt(st)
+    base = ty_base(&target)
+    constructor = if base.eq("Dict") == 1
+        "dict_new"
+    else
+        base + "__build_empty"
+    # The source offset of the comprehension orders the specializations as the bootstrap's spans.
+    at = mapping_fresh_offset_at(counter, comprehension_offset(&st.expr))
+    mapping_bind(&st.name, &target, XCall(constructor, List.new[Expr](), mapping_type_args(&target), at))
+
+# `$comprehension_put(map, key, value)`: `dict_put`, or the consuming `build_insert` of a builder.
+fn comprehension_lower_put(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> TStmt ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            actual = List.new[Expr]()
+            i = 0
+            while i < args.len()
+                actual.push(mapping_visit(&args.get(i), fname, records, counter, errs))
+                i = i + 1
+            local = comprehension_local(&args)
+            target = records.get(&comprehension_type_key(fname, &local))
+            if target.len() == 0
+                errs.push("E_TYPE: dictionary comprehension has no resolved type")
+                return TStmt(0, "", XNone, "", 0, XNone, 0, 0, 0)
+            base = ty_base(&target)
+            at = mapping_fresh_offset_at(counter, xp)
+            if base.eq("Dict") == 1
+                TStmt(0, "", XCall("dict_put", actual, "", at), "", 0, XNone, 0, 0, 0)
+            else
+                TStmt(1, local.dup(), XCall(base + "__build_insert", actual, mapping_type_args(&target), at), "", 0, XNone, 0, 0, 0)
+        _ => TStmt(0, "", XNone, "", 0, XNone, 0, 0, 0)
+
 fn mapping_literal_marker(e: &Expr) -> Int ! alloc
     match e
         XCall(name, args, targs, xp) => name.eq("$mapping_literal")
@@ -310,7 +375,13 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
-        if st.kind == 0 && mapping_compound_marker(&st.expr) == 1
+        if st.kind == 1 && comprehension_marker(&st.expr, &"$comprehension_empty") == 1
+            out.push(comprehension_lower_empty(&st, fname, records, counter, errs))
+            0
+        elsif st.kind == 0 && comprehension_marker(&st.expr, &"$comprehension_put") == 1
+            out.push(comprehension_lower_put(&st.expr, fname, records, counter, errs))
+            0
+        elsif st.kind == 0 && mapping_compound_marker(&st.expr) == 1
             mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
             0
         elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
@@ -493,7 +564,8 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
-    at = mapping_fresh_offset(counter)
+    # The source offset of the read orders the specialization of `T.at` as the bootstrap's span.
+    at = mapping_fresh_offset_at(counter, xp)
     call = XCall(base + "__at", actual, mapping_type_args(&target), at)
     XUnary("deref", call)
 
@@ -569,7 +641,7 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     key = mapping_visit(&args.get(1), fname, records, counter, errs)
     actual.push(key)
     actual.push(mapping_visit(value, fname, records, counter, errs))
-    at = mapping_fresh_offset(counter)
+    at = mapping_fresh_offset_at(counter, xp)
     if base.eq("Dict") == 1
         XCall("dict_put", actual, "", at)
     else
@@ -611,7 +683,7 @@ fn mapping_lower_membership_resolved(name: &String, args: &List[Expr], fname: &S
         XUnary("ref", receiver)
     key = mapping_visit(&args.get(0), fname, records, counter, errs)
     actual = List.new[Expr]()
-    at = mapping_fresh_offset(counter)
+    at = mapping_fresh_offset_at(counter, xp)
     call = if base.eq("Dict") == 1
         actual.push(key)
         actual.push(loan)
@@ -691,7 +763,7 @@ fn mapping_lower_remove_resolved(args: &List[Expr], fname: &String, xp: Int, rec
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
-    at = mapping_fresh_offset(counter)
+    at = mapping_fresh_offset_at(counter, xp)
     if base.eq("Dict") == 1
         XCall("dict_remove", actual, "", at)
     else
@@ -771,7 +843,7 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
     else
         actual.push(XUnary("refmut", tc_expr(&operands.get(0))))
     key = mapping_visit(&operands.get(1), fname, records, counter, errs)
-    at = mapping_fresh_offset(counter)
+    at = mapping_fresh_offset_at(counter, xp)
     slot = "$map_slot_" + at.to_str()
     if !nested && mapping_inert_read_key(&operands.get(1)) == 0
         key_name = slot + "_key"

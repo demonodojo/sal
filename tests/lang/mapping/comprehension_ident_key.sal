@@ -1,0 +1,5 @@
+# exit: 2
+# A bare key that is not a loop variable is its String text, as in a literal.
+fn main() -> Int ! alloc, panic
+    d = {tag: x for x in 0..3}
+    d.tag

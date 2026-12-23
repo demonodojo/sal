@@ -1397,7 +1397,7 @@ fn mapping_has_required_markers(calls: &List[String]) -> Int ! alloc
     i = 0
     while i < calls.len()
         name = calls.get(i)
-        if name.eq("$mapping_literal") + name.eq("$mapping_index") + name.eq("$mapping_in") + name.eq("$mapping_not_in") + name.eq("$mapping_delete") > 0 || mapping_compound_op(&name).len() > 0
+        if name.eq("$mapping_literal") + name.eq("$comprehension_empty") + name.eq("$mapping_index") + name.eq("$mapping_in") + name.eq("$mapping_not_in") + name.eq("$mapping_delete") > 0 || mapping_compound_op(&name).len() > 0
             return 1
         i = i + 1
     0

@@ -61,6 +61,7 @@ use crate::infer::TypeEnv;
 use crate::span::Span;
 
 pub fn desugar_for(prog: &mut Program) -> DiagResult<()> {
+    crate::comprehensions::expand(prog)?;
     if !has_for(prog) {
         return Ok(());
     }

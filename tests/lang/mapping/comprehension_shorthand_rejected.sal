@@ -1,0 +1,4 @@
+# error: E_PARSE
+fn main() -> Int ! alloc
+    d = {x for x in 0..3}
+    0

@@ -1,0 +1,5 @@
+# exit: 2
+fn main() -> Int ! alloc, panic
+    d = {[x]: {v: x} for x in 0..3}
+    inner = d[2]
+    inner.v

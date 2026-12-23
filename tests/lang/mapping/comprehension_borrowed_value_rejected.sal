@@ -1,0 +1,6 @@
+# error: E_TYPE
+# The value lent by `items()` is not owned: it has to be cloned.
+fn main() -> Int ! alloc, panic
+    src = {a: "x"}
+    d = {[k]: v for k, v in src.items()}
+    0

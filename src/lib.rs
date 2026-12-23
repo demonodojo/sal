@@ -18,6 +18,7 @@ pub mod reflect;
 pub mod inline_for;
 pub mod loops;
 pub mod for_loops;
+pub mod comprehensions;
 pub mod threads;
 pub mod infer;
 pub mod methods;

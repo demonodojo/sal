@@ -14,12 +14,23 @@ fn is_literal(e: &Expr) -> bool {
         if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL))
 }
 
+fn is_marker(e: &Expr, marker: &str) -> bool {
+    matches!(e, Expr::Call { func, .. }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == marker))
+}
+
+thread_local! {
+    /// The map type of each comprehension local (`$comp_*`) of the program being lowered.
+    static COMPREHENSIONS: std::cell::RefCell<HashMap<String, Type>> = Default::default();
+}
+
 pub(crate) fn has_literals(program: &Program) -> bool {
     program.items.iter().any(|item| {
         let Item::Fn(f) = item else { return false };
         let mut b = f.body.clone();
         let mut found = false;
-        crate::specialize::walk_block(&mut b, &mut |e| found |= is_literal(e), &mut |_| {});
+        crate::specialize::walk_block(&mut b, &mut |e| found |= is_literal(e)
+            || is_marker(e, crate::comprehensions::COMP_EMPTY), &mut |_| {});
         found
     })
 }
@@ -29,6 +40,8 @@ pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
     let mut preliminary = env.clone();
     preliminary.mapping_syntax = true;
     let inferred = infer_program_with_env(program, &preliminary)?;
+    let comprehensions = preliminary.comprehensions.borrow().clone();
+    COMPREHENSIONS.with(|c| *c.borrow_mut() = comprehensions);
     let per_fn: HashMap<_, ExprTypes> = inferred.expr_types_by_fn.into_iter()
         .map(|(f, entries)| (f.name, entries.into_iter()
             .map(|e| ((e.span_start, e.span_end), e.ty)).collect()))
@@ -129,6 +142,44 @@ fn lower_block(block: &mut Block, types: &ExprTypes) -> DiagResult<()> {
     let mut out = Vec::new();
     for mut statement in std::mem::take(&mut block.stmts) {
         match &mut statement {
+            Stmt::Let { name, ty, init, .. } if is_marker(init, crate::comprehensions::COMP_EMPTY) => {
+                let span = init.span();
+                let t = match ty.clone() {
+                    Some(t) => t,
+                    None => COMPREHENSIONS.with(|c| c.borrow().get(name.as_str()).cloned()).ok_or_else(|| vec![
+                        Diagnostic::new(ErrorCode::EType, "dictionary comprehension has no resolved type", span)])?,
+                };
+                COMPREHENSIONS.with(|c| c.borrow_mut().insert(name.clone(), t.clone()));
+                let Type::Named { name: tn, args: parameters, .. } = &t else {
+                    return Err(vec![Diagnostic::new(ErrorCode::EType, "dictionary comprehension requires an owned named builder type", span)]);
+                };
+                let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
+                let empty = if tn == "Dict" { "dict_new".to_string() } else { format!("{tn}__build_empty") };
+                *init = call(&empty, generic_args, vec![], span);
+                *ty = Some(t);
+            }
+            Stmt::Expr(e) if is_marker(e, crate::comprehensions::COMP_PUT) => {
+                let Expr::Call { args, span, .. } = e else { unreachable!() };
+                let span = *span;
+                let mut args = std::mem::take(args);
+                for a in &mut args { visit_expr(a, types)?; }
+                let map = match &args[0] { Expr::Ident { name, .. } => name.clone(), _ => String::new() };
+                let t = COMPREHENSIONS.with(|c| c.borrow().get(&map).cloned()).ok_or_else(|| vec![
+                    Diagnostic::new(ErrorCode::EType, "dictionary comprehension has no resolved type", span)])?;
+                let Type::Named { name: tn, args: parameters, .. } = &t else { unreachable!() };
+                if tn == "Dict" {
+                    out.push(Stmt::Expr(call("dict_put", vec![], args, span)));
+                } else {
+                    let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
+                    let target = args[0].clone();
+                    out.push(Stmt::Assign {
+                        target,
+                        value: call(&format!("{tn}__build_insert"), generic_args, args, span),
+                        span,
+                    });
+                }
+                continue;
+            }
             Stmt::Let { init, .. } => materialize(init, &mut out, types)?,
             Stmt::Assign { target, value, .. } => {
                 visit_expr(target, types)?;

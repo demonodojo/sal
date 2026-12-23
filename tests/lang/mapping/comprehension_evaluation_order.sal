@@ -1,0 +1,14 @@
+# exit: 111
+# Per iteration: the filter, then the key, then the value (100, 0, 10, then 101, 1, 11);
+# the two entries add nothing: 111 + 2 - 2.
+fn trace(log: &mut List[Int], n: Int) -> Int ! alloc
+    log.push(n)
+    n
+
+fn main() -> Int ! alloc, panic
+    log = List.new[Int]()
+    d = {[trace(&mut log, x)]: trace(&mut log, x + 10) for x in 0..2 if trace(&mut log, 100 + x) > 0}
+    s = 0
+    for v in &log
+        s = s * 10 + v % 10
+    s + d.len() - 2

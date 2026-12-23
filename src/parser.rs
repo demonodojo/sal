@@ -6,6 +6,9 @@ use crate::span::Span;
 /// Internal AST marker: the spelling cannot be written as a SAL identifier.
 /// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
 pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+/// `{key: value for x in it if c …}`: args are the key, the value and a block holding the
+/// clauses as nested `for` / `if` with an empty innermost body (`comprehensions::expand`).
+pub(crate) const MAPPING_COMPREHENSION: &str = "$mapping_comprehension";
 pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
 pub(crate) const MAPPING_IN: &str = "$mapping_in";
 pub(crate) const MAPPING_NOT_IN: &str = "$mapping_not_in";
@@ -2180,9 +2183,12 @@ impl Parser {
         self.skip_group_newlines();
         let mut args = Vec::new();
         while !self.at(TokenKind::RBrace) {
+            let entry_start = self.peek().span;
+            let mut ident_key = None;
             let (key, shorthand) = match self.peek().kind.clone() {
                 TokenKind::Ident(name) => {
                     let sp = self.bump().span;
+                    ident_key = Some((name.clone(), sp));
                     self.skip_group_newlines();
                     // Shorthand contains a literal String and a value lookup
                     // at one token. Give the synthetic key a separate span
@@ -2218,6 +2224,10 @@ impl Parser {
                 return Err(Diagnostic::new(ErrorCode::EParse,
                     "expected : after mapping key", self.peek().span));
             };
+            self.skip_group_newlines();
+            if args.is_empty() && self.at_for() {
+                return self.parse_mapping_comprehension(start, entry_start, key, value, ident_key);
+            }
             args.push(key);
             args.push(value);
             self.skip_group_newlines();
@@ -2232,6 +2242,132 @@ impl Parser {
         Ok(Expr::Call {
             func: Box::new(Expr::Ident { name: MAPPING_LITERAL.into(), span: start }),
             args, type_args: Vec::new(), span,
+        })
+    }
+
+    /// The clauses of `{key: value for x in it if c …}` after its entry (SPEC «Diccionarios»,
+    /// comprensiones). The key and the value run inside the loops but come first in the text, and
+    /// later passes order program points by offset: the spans are swapped so that the clauses
+    /// start at the `{` and the entry ends at the `}` (at least two blank offsets apart), and
+    /// `line`/`col` keep pointing at the source.
+    fn parse_mapping_comprehension(
+        &mut self,
+        open: Span,
+        entry_start: Span,
+        mut key: Expr,
+        mut value: Expr,
+        ident_key: Option<(String, Span)>,
+    ) -> Result<Expr, Diagnostic> {
+        enum Clause {
+            For { var: String, var_span: Span, value: Option<(String, Span)>, iter: ForIter, span: Span },
+            If { cond: Expr, span: Span },
+        }
+        let entry_end = value.span().end;
+        let clause_start = self.peek().span.start;
+        let mut clauses = Vec::new();
+        loop {
+            self.skip_group_newlines();
+            if self.at_for() {
+                let kw = self.bump().span;
+                let var_span = self.peek().span;
+                let var = self.parse_ident()?;
+                let second = if self.at(TokenKind::Comma) {
+                    self.bump();
+                    let at = self.peek().span;
+                    Some((self.parse_ident()?, at))
+                } else {
+                    None
+                };
+                self.bump();
+                let first = self.parse_expr()?;
+                let iter = if self.at(TokenKind::DotDot) {
+                    self.bump();
+                    ForIter::Range { start: first, end: self.parse_expr()? }
+                } else if matches!(first, Expr::Unary { op: UnOp::Ref, .. }) {
+                    ForIter::Ref(first)
+                } else {
+                    ForIter::Value(first)
+                };
+                let end = match &iter {
+                    ForIter::Range { end, .. } => end.span().end,
+                    ForIter::Ref(e) | ForIter::Value(e) => e.span().end,
+                };
+                let span = Span { start: kw.start, end, line: kw.line, col: kw.col };
+                clauses.push(Clause::For { var, var_span, value: second, iter, span });
+            } else if self.at(TokenKind::If) {
+                let kw = self.bump().span;
+                let cond = self.parse_expr()?;
+                let span = Span { start: kw.start, end: cond.span().end, line: kw.line, col: kw.col };
+                clauses.push(Clause::If { cond, span });
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "expected } after the comprehension clauses")?.span;
+        self.leave_group();
+        if let Some((name, sp)) = ident_key {
+            let bound = clauses.iter().any(|c| matches!(c, Clause::For { var, value, .. }
+                if *var == name || value.as_ref().is_some_and(|(v, _)| *v == name)));
+            if bound {
+                return Err(Diagnostic::new(ErrorCode::EType, format!(
+                    "the key `{name}` is the String \"{name}\", not the loop variable: write `[{name}]`"), sp));
+            }
+        }
+        // Clauses move down to the `{`, the entry up to the `}`.
+        let down = clause_start as i64 - open.start as i64;
+        let up = close.start as i64 - entry_end as i64;
+        crate::comprehensions::shift_node(&mut key, up);
+        crate::comprehensions::shift_node(&mut value, up);
+        let _ = entry_start;
+        let shift = |sp: Span| Span { start: (sp.start as i64 - down) as u32, end: (sp.end as i64 - down) as u32, ..sp };
+        // Each clause's body runs from the end of its header past the end of the entry: the
+        // borrow checker places a call's effects at its end, which must stay inside the loop.
+        let body_span = |header: Span| Span { start: shift(header).end, end: close.start + 1, ..header };
+        let mut inner = Block { stmts: Vec::new(), tail: None, span: Span::default() };
+        for clause in clauses.into_iter().rev() {
+            let block_span = match &clause {
+                Clause::For { span, .. } | Clause::If { span, .. } => body_span(*span),
+            };
+            inner.span = block_span;
+            let stmt = match clause {
+                Clause::For { var, var_span, value, mut iter, span } => {
+                    match &mut iter {
+                        ForIter::Range { start, end } => {
+                            crate::comprehensions::shift_node(start, -down);
+                            crate::comprehensions::shift_node(end, -down);
+                        }
+                        ForIter::Ref(e) | ForIter::Value(e) => crate::comprehensions::shift_node(e, -down),
+                    }
+                    Stmt::For {
+                        var,
+                        var_span: shift(var_span),
+                        value: value.map(|(n, sp)| (n, shift(sp))),
+                        iter: Box::new(iter),
+                        body: inner,
+                        span: shift(span),
+                    }
+                }
+                Clause::If { mut cond, span } => {
+                    crate::comprehensions::shift_node(&mut cond, -down);
+                    Stmt::Expr(Expr::If {
+                        cond: Box::new(cond),
+                        then_block: inner,
+                        elsifs: Vec::new(),
+                        else_block: None,
+                        span: shift(span),
+                    })
+                }
+            };
+            inner = Block { stmts: vec![stmt], tail: None, span: block_span };
+        }
+        inner.span = Span { start: open.start, end: close.start + 1, ..open };
+        let mut span = Span::merge(open, close);
+        span.end = span.end.max(close.start + 1);
+        Ok(Expr::Call {
+            func: Box::new(Expr::Ident { name: MAPPING_COMPREHENSION.into(), span: open }),
+            args: vec![key, value, Expr::Block(inner)],
+            type_args: Vec::new(),
+            span,
         })
     }
 

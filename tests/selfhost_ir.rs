@@ -1775,6 +1775,22 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/mapping/tree_map_ordered_bounds.sal",
     "tests/lang/mapping/tree_map_protocols.sal",
     "tests/lang/mapping/tree_map_stress.sal",
+    "tests/lang/mapping/comprehension_borrowed_list.sal",
+    "tests/lang/mapping/comprehension_dict_keys.sal",
+    "tests/lang/mapping/comprehension_duplicate_keys.sal",
+    "tests/lang/mapping/comprehension_evaluation_order.sal",
+    "tests/lang/mapping/comprehension_filter.sal",
+    "tests/lang/mapping/comprehension_ident_key.sal",
+    "tests/lang/mapping/comprehension_inverted_index.sal",
+    "tests/lang/mapping/comprehension_items.sal",
+    "tests/lang/mapping/comprehension_literal_value.sal",
+    "tests/lang/mapping/comprehension_nested.sal",
+    "tests/lang/mapping/comprehension_nested_for.sal",
+    "tests/lang/mapping/comprehension_owned_list.sal",
+    "tests/lang/mapping/comprehension_range.sal",
+    "tests/lang/mapping/comprehension_return_context.sal",
+    "tests/lang/mapping/comprehension_tree_map.sal",
+    "tests/lang/mapping/comprehension_typed.sal",
     // Type arguments of `map[U]`/`reduce[U]` bound through a lambda (`x * 10` with `x: &Int`
     // is an `Int`; a local from a generic call has its substituted type).
     "tests/lang/collections/list_map.sal",
@@ -2836,6 +2852,29 @@ fn selfhost_mapping_literal_validates_entries_before_lowering() {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
         cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-literal-types")).current_dir(root());
+        let out = stage1_output(cmd);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "expected {diagnostic}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = fs::remove_file(path);
+    }
+}
+
+// The selfhost states each comprehension diagnostic as the bootstrap does (src/infer.rs,
+// src/parser.rs, src/comprehensions.rs).
+#[test]
+fn selfhost_mapping_comprehension_diagnostics() {
+    let stage1 = compile_selfhost(false);
+    for (source, diagnostic) in [
+        ("fn main() -> Int ! alloc\n    d = {x: 1 for x in 0..3}\n    0\n", "not the loop variable: write `[x]`"),
+        ("fn main() -> Int ! alloc\n    d = {[x]: true for x in 0..3}\n    let e: Dict[String, Int] = {[x]: x for x in 0..3}\n    0\n", "dictionary comprehension key type mismatch"),
+        ("fn main() -> Int ! alloc, panic\n    src = {a: \"x\"}\n    d = {[k]: v for k, v in src.items()}\n    0\n", "a dictionary comprehension value must be owned"),
+        ("fn n(d: Dict[Int, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    n({[x]: x for x in 0..3})\n", "bind a dictionary comprehension to a local"),
+        ("fn main() -> Int ! alloc\n    d = {[true]: 1 for x in 0..3}\n    0\n", "Dict comprehension requires Int, String or Symbol keys"),
+    ] {
+        let path = write_temp_sal(source);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-comprehension")).current_dir(root());
         let out = stage1_output(cmd);
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic),

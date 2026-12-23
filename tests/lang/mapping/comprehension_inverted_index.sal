@@ -1,0 +1,10 @@
+# exit: 21
+# A borrowed key is cloned into the inverted map: inv[1] = "c", and words is still there.
+fn main() -> Int ! alloc, panic
+    words = List.new[String]()
+    words.push("ab")
+    words.push("c")
+    lens = {[w]: w.len() for w in &words}
+    inv = {[n]: k.clone() for k, n in lens.items()}
+    s = inv[1]
+    s.len() + words.len() * 10

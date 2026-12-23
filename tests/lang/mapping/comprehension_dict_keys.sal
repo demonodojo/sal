@@ -1,0 +1,6 @@
+# exit: 2
+# Walking a Dict yields its keys in insertion order.
+fn main() -> Int ! alloc, panic
+    src = {a: 1, bb: 2}
+    d = {[k]: k.len() for k in src}
+    d.bb

@@ -1,0 +1,8 @@
+# exit: 52
+# `for w in &words` lends each String: the key is a clone, and words stays usable.
+fn main() -> Int ! alloc, panic
+    words = List.new[String]()
+    words.push("hola")
+    words.push("adios")
+    d = {[w]: w.len() for w in &words}
+    d["adios"] * 10 + words.len()

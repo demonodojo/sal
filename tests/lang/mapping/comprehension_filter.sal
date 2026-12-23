@@ -1,0 +1,5 @@
+# exit: 49
+# The multiples of 3 below 10 (0, 3, 6, 9): four entries, d[9] = 9.
+fn main() -> Int ! alloc, panic
+    d = {[x]: x for x in 0..10 if x % 3 == 0}
+    d.len() * 10 + d[9]

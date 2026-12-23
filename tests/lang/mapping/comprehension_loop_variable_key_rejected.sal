@@ -1,0 +1,5 @@
+# error: E_TYPE
+# `x` is the String "x", not the loop variable: the key must be written `[x]`.
+fn main() -> Int ! alloc
+    d = {x: 1 for x in 0..3}
+    0

@@ -1,0 +1,5 @@
+# exit: 59
+# Five entries 0→0 … 4→16: d[3] = 9, plus 10 per entry.
+fn main() -> Int ! alloc, panic
+    d = {[x]: x * x for x in 0..5}
+    d[3] + d.len() * 10

@@ -1,0 +1,6 @@
+# error: E_BORROW
+# The comprehension lends `src` for the whole walk: the value cannot remove from it.
+fn main() -> Int ! alloc, panic
+    src = {a: 1}
+    d = {[k]: src.pop(k) for k in &src}
+    d.len()
