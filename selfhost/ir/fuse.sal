@@ -740,7 +740,7 @@ fn lower_call_runtime_args(cx: &mut Cx, name: &String, args: &List[Expr], targs:
     else
         lower_call_runtime_go(cx, name, targs, args, arg_names)
 
-# ---- @arena: a value stored into a `keep` container leaves the arena (`export_keep_args` in src/ir.rs) ----
+# ---- @arena: a value stored into a container leaves the arena (`export_keep_args` in src/ir.rs) ----
 
 fn export_keep_args(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
     idx = if name.eq("list_push") == 1
@@ -752,8 +752,9 @@ fn export_keep_args(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: In
         0 - 1
     if idx < 0 || idx >= args.len() || idx >= vec_len(arg_names) || cx.fn_self.len() == 0
         return 0
-    root = export_root(&args.get(0))
-    if root.len() == 0 || keep_param(&cx.fn_self.get(0), &root) == 0
+    # Any container of an `@arena` fn, as the bootstrap's `ARENA_EXPORT` (a local one lives in
+    # the arena too: the copy lands in the same allocator, and a later move out exports it deep).
+    if cx.fn_self.get(0).arena == 0
         return 0
     t = ty_deref(&texpr_type(&cx.env, &args.get(idx)))
     tag = export_tag(cx, &t)
@@ -776,26 +777,6 @@ fn export_keep_args(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: In
     ir_push(cx, ir_call(d, "sal_arena_export".to_int(), argv, 1))
     vec_set(arg_names, idx, d)
     0
-
-fn export_root(e: &Expr) -> String ! alloc
-    match e
-        XIdent(r) => r.clone()
-        _ => ""
-
-# `name` is a `keep` parameter of the `@arena` fn `f`: declared, or a `&mut List` / `&mut Dict`.
-fn keep_param(f: &TFn, name: &String) -> Int ! alloc
-    if f.arena == 0
-        return 0
-    i = 0
-    found = 0
-    while i < f.params.len() && found == 0
-        pm = f.params.get(i)
-        if pm.name.eq(name) == 1
-            b = ty_base(&ty_deref(&pm.ty))
-            if pm.mode == 3 || (ty_is_mut_ref(&pm.ty) == 1 && b.eq("List") + b.eq("Dict") > 0)
-                found = 1
-        i = i + 1
-    found
 
 # The runtime kind of a value `sal_arena_export` copies out: String 1, List 2, Dict 3, Bytes 4,
 # an enum 5, a boxed struct 6; 0 for a value without a block of its own.
@@ -1096,42 +1077,28 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
     else
         lower_user_call(cx, name, args, arg_names, d, fname, vec_new())
 
-# Match the bootstrap LLVM path: walk the typed Dict chain with ordinary
-# two-argument runtime calls, never calling a fixed-arity nested symbol.
+# One runtime call with the root, every key and the stored value, as the bootstrap's IR has it
+# (`runtime_call_name` in src/ir.rs: `$dict_nested_put` -> `sal_dict_nested_put`). The LLVM
+# lowering walks the chain with `sal_dict_borrow_raw` (src/llvm.rs), and the C emitter does the
+# same from the AST (`emit_c_nested_op` in emit/cbuiltin.sal).
 fn lower_dict_nested_op(cx: &mut Cx, name: &String, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
-    receiver = vec_get(arg_names, 0)
-    store = name.eq("$dict_nested_put") + name.eq("$dict_nested_put_owned")
-    last = args.len() - store - 1
-    i = 1
-    while i < last
-        argv = vec_new()
-        vec_push(argv, receiver)
-        vec_push(argv, vec_get(arg_names, i))
-        step = fresh(cx)
-        ir_push(cx, ir_call(step, str_own(&"sal_dict_borrow_raw"), argv, 1))
-        receiver = step
-        i = i + 1
     argv = vec_new()
-    vec_push(argv, receiver)
-    vec_push(argv, vec_get(arg_names, last))
-    callee = if name.eq("$dict_nested_put_owned") == 1
-        # The leaf Dict takes the value into its own allocator, across arenas too
-        # (src/llvm.rs, `sal_dict_put_owned_export`).
-        "sal_dict_put_owned_export"
-    elsif store == 1
-        "sal_dict_put"
-    elsif name.eq("$dict_nested_has") == 1
-        "sal_dict_has"
-    elsif name.eq("$dict_nested_remove") == 1
-        "sal_dict_remove"
-    elsif name.eq("$dict_nested_slot") == 1
-        "sal_dict_borrow_slot"
-    else
-        "sal_dict_borrow_raw"
-    if store == 1
-        vec_push(argv, vec_get(arg_names, last + 1))
-    ir_push(cx, ir_call(dest, str_own(&callee), argv, 1))
+    i = 0
+    while i < args.len()
+        vec_push(argv, vec_get(arg_names, i))
+        i = i + 1
+    ir_push(cx, ir_call(dest, str_own(&dict_nested_runtime(name)), argv, 1))
     dest
+
+fn dict_nested_runtime(name: &String) -> String ! alloc
+    match name
+        "$dict_nested_at" => "sal_dict_nested_at"
+        "$dict_nested_index" => "sal_dict_nested_index"
+        "$dict_nested_put" => "sal_dict_nested_put"
+        "$dict_nested_put_owned" => "sal_dict_nested_put_owned"
+        "$dict_nested_has" => "sal_dict_nested_has"
+        "$dict_nested_remove" => "sal_dict_nested_remove"
+        _ => "sal_dict_nested_slot"
 
 fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, dest: Int) -> Int ! alloc
     if args.len() != 2

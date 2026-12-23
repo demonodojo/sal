@@ -280,9 +280,11 @@ fn tenv_fill(env: &mut TEnv, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
             _p = 0
         tenv_fill(env, fns, i + 1, n)
 
+# The return type's text without the spaces around it (`-> P ! alloc` keeps "P "): a lookup by
+# name (`field_struct_flat`, the copy of a `Copy` struct) needs the bare type.
 fn tenv_put_ret(env: &mut TEnv, name: &String, ret: &String) -> Int ! alloc
     env.fn_names.push(name.dup())
-    _b = env.fn_rets.push(ret.dup())
+    _b = env.fn_rets.push(trim_spaces(ret.dup()))
     0
 
 fn tenv_put_generic(env: &mut TEnv, name: &String, idx: Int) -> Int ! alloc
