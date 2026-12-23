@@ -207,6 +207,18 @@ fn local_reassigned_from_another_local_releases_its_old_value() {
 }
 
 #[test]
+fn discarded_struct_result_is_dropped_at_its_statement() {
+    // SPEC «Memoria», as in Rust: a struct a call hands over and nobody binds is a temporary,
+    // dropped at the end of its statement with the glue of its struct. Two calls, two drops;
+    // the bound `p` goes at scope end. Before, the discarded ones were never released.
+    let ir = ir_of(
+        "discarded_struct",
+        "struct P\n    name: String\n    n: Int\n\nfn make(n: Int) -> P ! alloc\n    P(\"a\" + n.to_str(), n)\n\nfn main() -> Int ! alloc\n    make(1)\n    make(2)\n    p = make(3)\n    p.n\n",
+    );
+    assert_eq!(releases_in(&ir, "main", "drop.P"), (3, 0), "{ir}");
+}
+
+#[test]
 fn reassigned_local_releases_the_old_value() {
     // SPEC «Memoria»: a reassignment computes the new value, releases the old one and rebinds
     // the name; the last value is released at scope end. Two Strings, two releases.

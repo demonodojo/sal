@@ -2773,6 +2773,9 @@ impl Ctx<'_> {
                 return Some("enum_free");
             }
         }
+        if let Some(k) = discarded_struct_kind(e) {
+            return Some(k);
+        }
         value_kind(e).map(|(k, _)| k)
     }
 }
@@ -3745,6 +3748,18 @@ pub fn set_drop_structs(names: HashSet<String>, holders: HashSet<String>) {
 /// Whether `ty` is a struct with `Drop` (subplan 20).
 pub fn is_drop_struct(ty: &Type) -> bool {
     matches!(ty, Type::Named { name, args, .. } if args.is_empty() && DROP_STRUCTS.with(|g| g.borrow().contains(name)))
+}
+
+/// The struct a user fn or a constructor hands over in an expression statement (`make(1)`):
+/// nobody binds it, so it is dropped at the end of the statement, as in Rust, with the glue of
+/// its struct. A builtin that returns a struct (`xs.get(i)`) lends it and is left alone.
+fn discarded_struct_kind(e: &Expr) -> Option<&'static str> {
+    let Expr::Call { func, .. } = e else { return None };
+    let Expr::Ident { name, .. } = func.as_ref() else { return None };
+    if !USER_FNS.with(|f| f.borrow().contains(name)) && !GLUE_STRUCTS.with(|g| g.borrow().contains(name)) {
+        return None;
+    }
+    struct_glue_release(&type_at(e)?)
 }
 
 /// `drop.<S>` for a struct with glue: a value moved on some paths only is released behind its

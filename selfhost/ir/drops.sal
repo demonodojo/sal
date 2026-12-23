@@ -4178,8 +4178,23 @@ fn dr_discard_kind(c: &DC, e: &Expr) -> Int ! alloc
         er
     elsif dx_struct_copy(c, e) != 0
         8
+    elsif dr_discarded_struct_kind(c, e) != 0
+        dr_discarded_struct_kind(c, e)
     else
         dr_fresh_kind(c, e)
+
+# The struct a user fn or a constructor hands over in an expression statement (`make(1)`):
+# nobody binds it, so the glue of its struct drops it at the end of the statement, as in Rust
+# (`discarded_struct_kind` in src/drops.rs). A builtin that returns a struct lends it.
+fn dr_discarded_struct_kind(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XCall(_, _, _, _) =>
+            k = dr_expr_glue_kind(c, e)
+            if k > 10
+                k
+            else
+                0
+        _ => 0
 
 fn dr_discard_free(name: &String, k: Int, sd: Int) -> TStmt ! alloc
     args = list_new[Expr]()

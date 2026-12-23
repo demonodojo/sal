@@ -1,0 +1,23 @@
+# exit: 3
+# A struct a fn hands over in an expression statement has no owner: it is dropped at the end of
+# the statement with the glue of its struct, its `String` and `List` fields included (SPEC
+# «Memoria», as Rust drops a temporary).
+struct In
+    tags: List[String]
+    s: String
+
+struct Out
+    name: String
+    inner: In
+    k: Int
+
+fn make(n: Int) -> Out ! alloc
+    tags = List.new[String]()
+    tags.push("t".dup())
+    Out("o".dup() + n.to_str(), In(tags, "i".dup()), n)
+
+fn main() -> Int ! alloc
+    make(1)
+    make(2)
+    o = make(3)
+    o.k

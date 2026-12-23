@@ -1,0 +1,29 @@
+# exit: 0
+# A constructor as a statement and the result of a generic struct are dropped where they are
+# discarded, like any other struct with glue; a struct of scalars has nothing to release.
+struct One
+    s: String
+
+struct Pt
+    x: Int
+    y: Int
+
+struct Box[T]
+    v: T
+    s: String
+
+fn one() -> One ! alloc
+    One("a".dup())
+
+fn pt() -> Pt
+    Pt(1, 2)
+
+fn boxed(n: Int) -> Box[Int] ! alloc
+    Box(n, "x".dup())
+
+fn main() -> Int ! alloc
+    one()
+    pt()
+    One("b".dup())
+    boxed(1)
+    0

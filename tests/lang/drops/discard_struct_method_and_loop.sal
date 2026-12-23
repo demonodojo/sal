@@ -1,0 +1,27 @@
+# exit: 1
+# The struct a `static` or a method hands over and nobody binds is dropped where it is
+# discarded: in a loop body each iteration releases its own, and an `if` statement drops the
+# tail of the branch it took.
+struct P
+    name: String
+    k: Int
+
+static P.make(n: Int) -> P ! alloc
+    P("p".dup() + n.to_str(), n)
+
+method P.next(&self) -> P ! alloc
+    P.make(self.k + 1)
+
+fn main() -> Int ! alloc
+    p = P.make(1)
+    P.make(2)
+    p.next()
+    i = 0
+    while i < 3
+        P.make(i)
+        i = i + 1
+    if p.k > 0
+        p.next()
+    else
+        P.make(8)
+    p.k

@@ -1,0 +1,20 @@
+# exit: 0
+# stdout: [1]a[2]b
+# A value with `Drop` that a call hands over and nobody binds runs `drop` at the end of its
+# statement, before the next one (SPEC «`Drop`»: Rust drops the temporary there).
+struct Tag impl Drop
+    n: Int
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.n.to_str() + "]")
+    ()
+
+fn mk(n: Int) -> Tag ! io, alloc
+    Tag(n)
+
+fn main() -> Int ! io, alloc
+    mk(1)
+    print("a")
+    mk(2)
+    print("b")
+    0
