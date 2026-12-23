@@ -1431,8 +1431,9 @@ fn selfhost_model_package_tests_exit_zero() {
     );
 
     // Compile models.sal with the bootstrap LLVM path and require real place launches.
-    // Drop incremental objs so a codegen-only compiler change cannot reuse a stale .o.
-    let _ = std::fs::remove_dir_all(root().join("target").join("incremental"));
+    // No stale .o to drop: the incremental key hashes `src/` and `runtime/` (`SAL_COMPILER_ID`
+    // in build.rs), so a codegen change gets a new entry. Wiping `target/incremental` here
+    // raced the bootstrap builds of the tests running alongside (a vanished `module.o` at link).
     let opts = CompileOptions {
         toolchain: Default::default(),
         output: None,
