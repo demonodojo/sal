@@ -1,0 +1,12 @@
+# error: E_BORROW
+# The element `x` of `for x in &xs` borrows `xs`: copied into an outer local and used after
+# `xs`'s scope, it is a dangling reference.
+fn main() -> Int ! alloc, io
+    last = &"none"
+    if true
+        xs = List.new[String]()
+        xs.push("a".dup())
+        for x in &xs
+            last = x
+    print(last)
+    0

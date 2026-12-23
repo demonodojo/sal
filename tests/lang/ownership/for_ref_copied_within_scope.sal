@@ -1,0 +1,30 @@
+# exit: 0
+# stdout: a|b|c
+# A loop reference copied into an outer local is fine while its referent lives: used inside
+# the referent's scope, or when the list outlives the use, or behind a `&List` parameter.
+fn pick(xs: &List[String]) -> Int ! alloc, io
+    last = &"none"
+    if true
+        for x in xs
+            last = x
+    print(last)
+    0
+
+fn main() -> Int ! alloc, io
+    last = &"none"
+    if true
+        xs = List.new[String]()
+        xs.push("a".dup())
+        for x in &xs
+            last = x
+        print(last + "|")
+    ys = List.new[String]()
+    ys.push("b".dup())
+    other = &"none"
+    if true
+        for y in &ys
+            other = y
+    print(other + "|")
+    zs = List.new[String]()
+    zs.push("c".dup())
+    pick(&zs)

@@ -425,13 +425,27 @@ fn bk_pop(c: &mut BK) -> Int ! alloc
 
 # The scope at `depth` ends at `end`: a reference into one of its locals that an outer local
 # holds must not be used after it (`referent_end` in src/borrowck.rs).
+# The entries are not ordered by depth (one of an outer scope can follow one of an inner scope):
+# every entry at `depth` or deeper is checked and taken out.
 fn bk_scope_ends(c: &mut BK, depth: Int, end: Int) -> Int ! alloc
-    while c.scopes.sc_depth.len() > 0 && c.scopes.sc_depth.get(c.scopes.sc_depth.len() - 1) >= depth
-        key = c.scopes.sc_key.pop()
-        place = c.scopes.sc_place.pop()
-        c.scopes.sc_depth.pop()
-        if bk_used_after(c, key, end) == 1
-            bk_fail(c, &("E_BORROW: `" + place + "` does not live long enough: a reference to it is used after its scope"))
+    keys = List.new[Int]()
+    places = List.new[String]()
+    depths = List.new[Int]()
+    i = 0
+    while i < c.scopes.sc_depth.len()
+        key = c.scopes.sc_key.get(i)
+        place = c.scopes.sc_place.get(i).clone()
+        if c.scopes.sc_depth.get(i) >= depth
+            if bk_used_after(c, key, end) == 1
+                bk_fail(c, &("E_BORROW: `" + place + "` does not live long enough: a reference to it is used after its scope"))
+        else
+            keys.push(key)
+            places.push(place)
+            depths.push(c.scopes.sc_depth.get(i))
+        i = i + 1
+    c.scopes.sc_key = keys
+    c.scopes.sc_place = places
+    c.scopes.sc_depth = depths
     0
 
 fn bk_used_after(c: &BK, key: Int, end: Int) -> Int ! alloc
@@ -443,17 +457,54 @@ fn bk_used_after(c: &BK, key: Int, end: Int) -> Int ! alloc
         i = i + 1
     found
 
-# `name = &place` writes a local of an outer scope with a loan of a local of this one.
+# `name = &place` writes a local of a scope outside the one that declares `place`'s root: the
+# reference must not be used after that scope ends (`referent_end` in src/borrowck.rs).
 fn bk_note_scoped_ref(c: &mut BK, st: &TStmt, place: &String) -> Int ! alloc
-    here = c.scopes.scope_o.get(c.scopes.scope_o.len() - 1)
     oi = bk_idx(c, &st.name)
     ri = bk_idx(c, &bk_root(place))
     key = bk_at(c, &st.name)
-    if st.is_let == 0 && oi >= 0 && oi < here && ri >= here && key >= 0
-        c.scopes.sc_key.push(key)
-        c.scopes.sc_place.push(place.clone())
-        c.scopes.sc_depth.push(c.scopes.scope_o.len())
+    depth = bk_owner_depth(c, ri)
+    if st.is_let == 0 && oi >= 0 && depth > 0 && key >= 0
+        if oi < c.scopes.scope_o.get(depth - 1)
+            c.scopes.sc_key.push(key)
+            c.scopes.sc_place.push(place.clone())
+            c.scopes.sc_depth.push(depth)
     0
+
+# The depth of the scope that declares owner `i` (the deepest scope opened at or before it), or 0.
+fn bk_owner_depth(c: &BK, i: Int) -> Int ! alloc
+    d = 0
+    if i >= 0
+        j = 0
+        while j < c.scopes.scope_o.len()
+            if c.scopes.scope_o.get(j) <= i
+                d = j + 1
+            j = j + 1
+    d
+
+# `name = r` with `r` a reference local copies its loan: the place it lends, followed through the
+# references it was taken from (`x` of `for x in &xs` lends `__forN_xs`, which lends `xs`), when
+# that ends at a local the fn owns. Empty for anything else (`sources` in src/borrowck.rs).
+fn bk_ref_copy_place(c: &BK, e: &Expr) -> String ! alloc
+    match e
+        XIdent(src) => bk_ref_origin(c, &src, 0)
+        _ => ""
+
+fn bk_ref_origin(c: &BK, name: &String, hops: Int) -> String ! alloc
+    i = bk_idx(c, &bk_root(name))
+    if i < 0 || hops > 16
+        ""
+    elsif c.owners.o_kind.get(i) == 0
+        # A local bound to a reference by value (`__forN_xs = xs` with `xs: &List[T]`) owns
+        # nothing: its referent is not a local of this scope.
+        if hops == 0 || tg_is_ref(&tenv_type(&c.env, &bk_root(name))) == 1
+            ""
+        else
+            name.clone()
+    elsif c.owners.o_kind.get(i) == 2 && c.owners.o_place.get(i).len() > 0
+        bk_ref_origin(c, &c.owners.o_place.get(i), hops + 1)
+    else
+        ""
 
 fn bk_find(c: &BK, name: &String, i: Int) -> Int ! alloc
     if i < 0
@@ -1411,6 +1462,10 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
             ty = bk_bound_ty(c, st)
             bk_bind(c, &st.name, &ty, 2, &mplace, epos)
     else
+        if mode != 0 && st.is_let == 0
+            origin = bk_ref_copy_place(c, &st.expr)
+            if origin.len() > 0
+                bk_note_scoped_ref(c, st, &origin)
         _v = bk_visit(c, &st.expr, bk_move_mode(mode))
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 0, &"", 0)

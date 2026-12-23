@@ -1,0 +1,12 @@
+# exit: 0
+# stdout: 2.5
+# `w.to_str()` on a `Float` is the builtin even when the prelude is imported and a dict literal
+# makes the program be typed again after its lowering: the prelude's `f64_bits_to_str` stub
+# takes the bits (`Int`) and is not the method's signature.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc, io
+    f = {x: 1.5}
+    w = 2.5
+    print(w.to_str())
+    f.len() - 1

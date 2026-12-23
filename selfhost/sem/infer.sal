@@ -2450,9 +2450,11 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         infer_dict_scalar_slot(c, args)
     elsif name.eq("$dict_membership") == 1
         infer_dict_membership(c, args)
-    elsif name.eq("list_new") + name.eq("dict_new") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
+    elsif name.eq("list_new") + name.eq("dict_new") + name.eq("f64_bits_to_str") > 0 || infer_t_is_list(name) + infer_t_is_dict(name) > 0
         # The container builtins keep their own typing over the prelude's stubs (`dict_get` there
-        # is declared over `Dict[String, Int]`).
+        # is declared over `Dict[String, Int]`), and so does `f64_bits_to_str`, which the stub
+        # declares over the bits (`Int`) while `x.to_str()` hands it a `Float` (the bootstrap
+        # checks the builtin first).
         infer_args(c, args, 0, args.len(), tys)
         c.xp.set(0, at)
         infer_builtin_call(c, name, args, tys, targs)

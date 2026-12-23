@@ -1,0 +1,20 @@
+# exit: 2
+# `d.remove(k)` reads `k` to find the entry and releases the key the dict held; an owned key
+# passed by value (a local, a parameter, a temporary) is released by its owner, in a loop too.
+fn drop_key(d: &mut Dict[String, Int], k: String) -> Int ! alloc
+    d.remove(k)
+    d.len()
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    d.put("a".dup(), 1)
+    d.put("b".dup(), 2)
+    d.put("c".dup(), 3)
+    n = drop_key(&mut d, "a".dup())
+    i = 0
+    while i < 2
+        k = "b".dup()
+        d.remove(k)
+        i = i + 1
+    d.remove("c".dup())
+    n + d.len()

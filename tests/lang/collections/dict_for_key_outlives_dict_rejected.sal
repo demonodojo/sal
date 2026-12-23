@@ -1,5 +1,4 @@
 # error: E_BORROW
-# selfhost-xfail: the selfhost borrow checker does not see a loop reference kept past its referent's scope (neither with `for x in &xs`)
 # The key `for k in d` lends borrows `d`: keeping it past `d`'s scope is a dangling reference.
 import "../../../std/prelude.sal"
 

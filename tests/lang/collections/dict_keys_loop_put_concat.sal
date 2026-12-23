@@ -1,6 +1,5 @@
 # exit: 0
 # stdout: 4
-# selfhost-xfail: stage1's program crashes (segfault) when the body puts `k + "x"` while walking `d.keys()`
 # `d.keys()` is a snapshot: each key is `k`'s own, and `k + "x"` is a new key `d` keeps its own copy of.
 import "../../../std/prelude.sal"
 
