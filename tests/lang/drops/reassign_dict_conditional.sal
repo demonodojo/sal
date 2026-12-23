@@ -1,0 +1,8 @@
+# exit: 2
+# Moved into `d` on one path only: `e`'s release follows its flag.
+fn main() -> Int ! alloc
+    d = {a: 1}
+    e = {b: 2, c: 3}
+    if e.len() > 1
+        d = e
+    d.len()

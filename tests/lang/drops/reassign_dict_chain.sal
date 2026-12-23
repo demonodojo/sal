@@ -1,0 +1,8 @@
+# exit: 21
+# `d` takes `e`'s Dict, then `e` is bound again to a new one: three tables, each released once.
+fn main() -> Int ! alloc
+    d = {a: 1}
+    e = {b: 2, c: 3}
+    d = e
+    e = {z: 9}
+    d.len() * 10 + e.len()

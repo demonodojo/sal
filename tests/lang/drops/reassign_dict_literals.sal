@@ -1,0 +1,6 @@
+# exit: 2
+# Each literal is a fresh Dict: the second binding releases the first.
+fn main() -> Int ! alloc
+    d = {a: 1}
+    d = {b: 2, c: 3}
+    d.len()

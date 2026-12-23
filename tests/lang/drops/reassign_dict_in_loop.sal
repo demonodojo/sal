@@ -1,0 +1,10 @@
+# exit: 1
+# Every turn moves a new Dict into `d` and releases the one it held.
+fn main() -> Int ! alloc
+    d = {a: 1}
+    i = 0
+    while i < 3
+        e = {b: i}
+        d = e
+        i = i + 1
+    d.len()

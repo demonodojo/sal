@@ -1,0 +1,10 @@
+# exit: 2
+# The List `xs` held (with its Strings) is released when `xs` takes `ys`'s.
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("a" + "b")
+    ys = List.new[String]()
+    ys.push("c" + "d")
+    ys.push("e" + "f")
+    xs = ys
+    xs.len()

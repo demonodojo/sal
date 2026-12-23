@@ -2598,16 +2598,26 @@ fn rebound_locals(body: &Block) -> HashSet<String> {
             if es.len() < 2 {
                 return false;
             }
-            let Some(k) = rebind_kind(es[0]) else { return false };
+            let Some(k) = es.iter().find_map(|e| rebind_kind(e).or_else(|| moved_local_kind(e))) else { return false };
             matches!(k, "free" | "list_free" | "dict_free" | "bytes_free" | "tensor_free" | "enum_free")
                 && es.iter().all(|e| {
                     struct_copy_kind(name, e).is_none()
                         && !matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"))
-                        && rebind_kind(e) == Some(k)
+                        && (rebind_kind(e) == Some(k) || moved_local_kind(e) == Some(k))
                 })
         })
         .map(|(n, _)| n)
         .collect()
+}
+
+/// `d = e` with `e` another local (not a variant): the value moves from `e`, and its release is
+/// the one of `e`'s type, as for a fresh value (SPEC «Memoria»: the old value of `d` is released
+/// and `d` owns what `e` owned).
+fn moved_local_kind(e: &Expr) -> Option<&'static str> {
+    match e {
+        Expr::Ident { name, .. } if !is_variant_ctor(name) => owned_value_kind(e, false).map(|(k, _)| k),
+        _ => None,
+    }
 }
 
 /// The release of a value a rebound local takes: a fresh one (`value_kind`), or a variant
@@ -2775,7 +2785,7 @@ impl Ctx<'_> {
         if let Expr::Ident { name: src, .. } = init {
             if let Some((_, k, _)) = self.live.iter().rev().find(|(l, _, _)| l == src) {
                 let ok = !self.params.contains(name)
-                    && self.facts.bindings.get(name) == Some(&1)
+                    && (self.facts.bindings.get(name) == Some(&1) || self.rebound.contains(name))
                     && (!self.facts.escaped.contains(name) || self.facts.box_shell.contains(name));
                 if !ok {
                     return None;

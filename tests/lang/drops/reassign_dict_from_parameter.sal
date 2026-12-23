@@ -1,0 +1,14 @@
+# exit: 31
+# A by-value parameter moved into a local that already owns a Dict, on one path only.
+fn keep(p: Dict[String, Int], flag: Bool) -> Dict[String, Int] ! alloc
+    d = {a: 1}
+    if flag
+        d = p
+    d
+
+fn main() -> Int ! alloc
+    q = {x: 1, y: 2, z: 3}
+    r = keep(q, true)
+    q2 = {x: 1}
+    s = keep(q2, false)
+    r.len() * 10 + s.len()

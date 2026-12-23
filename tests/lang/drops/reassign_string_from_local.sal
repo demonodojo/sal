@@ -1,0 +1,8 @@
+# exit: 2
+fn main() -> Int ! alloc
+    s = "ab" + "c"
+    t = "de" + "f"
+    s = t
+    u = "x" + "y"
+    s = u
+    s.len()

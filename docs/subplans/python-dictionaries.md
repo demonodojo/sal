@@ -1668,7 +1668,8 @@ Limits (SPEC «Límites actuales»): the context type comes only from an annotat
 and the tail; a comprehension assigned to an existing local, or nested in the value of another,
 is a `Dict`.
 
-Found and left for a bugs pass (it reproduces on `main` and with the November compiler): assigning
-a new `Dict` to a local that already holds one (`d = e`, or `d = {a: 1}` twice) leaks the old
-table; a `List` does not. `rebound_locals` in `src/drops.rs` gives up when the inits differ in
-`rebind_kind`, and `value_kind` of an `Ident` is `None`. The P7 tests avoid reassignment.
+Found here and closed right after (23 Dec, both compilers): assigning a new value to a local that
+already owns one from another local (`d = e`, or `d = {a: 1}` twice, whose literals are locals)
+lost the old value, for `Dict` and `List` (LSan only saw the `Dict`; the `List` showed in the IR).
+`rebound_locals` now takes a move from a local of the same kind (`moved_local_kind`); details in
+the sal-memoria skill and `tests/lang/drops/reassign_*.sal`.

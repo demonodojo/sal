@@ -1,0 +1,10 @@
+# exit: 2
+# `d = e` releases the Dict `d` held and moves `e`'s into it (SPEC «Memoria», as in Rust).
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    d.put("a", 1)
+    e = Dict.new[String, Int]()
+    e.put("b", 2)
+    e.put("c", 3)
+    d = e
+    d.len()

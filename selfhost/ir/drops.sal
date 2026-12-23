@@ -2930,8 +2930,12 @@ fn dr_bound_struct(c: &DC, e: &Expr) -> String ! alloc
 fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
     inits = nm_get(&c.rbn, name) + 1
     nm_put(&mut c.rbn, name, inits)
-    k = dr_rebind_kind(c, e)
-    dr_mixed_note(c, name, e, k)
+    k0 = dr_rebind_kind(c, e)
+    dr_mixed_note(c, name, e, k0)
+    k = if k0 == 0
+        dr_moved_local_kind(c, e)
+    else
+        k0
     old = nm_get(&c.rbk, name)
     if k == 0
         nm_put(&mut c.rbk, name, 99)
@@ -2941,6 +2945,36 @@ fn dr_rebind_note(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         nm_put(&mut c.rbk, name, 99)
     else
         0
+
+# `d = e` with `e` another local or a by-value parameter (not a variant): the value moves from
+# `e`, and its release is the one of `e`'s type (`moved_local_kind` in src/drops.rs). A local's type
+# comes from its earlier bindings (`rbk`), a parameter's from its declaration.
+fn dr_moved_local_kind(c: &DC, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(src) =>
+            if dr_unit_variant(c, e) == 1
+                0
+            else
+                pk = dr_moved_param_kind(c, &src)
+                if pk >= 0
+                    pk
+                else
+                    k = nm_get(&c.rbk, &src)
+                    if k == 99
+                        0
+                    else
+                        k
+        _ => 0
+
+# The release of by-value parameter `name`, or -1 when no parameter has that name.
+fn dr_moved_param_kind(c: &DC, name: &String) -> Int ! alloc
+    i = 0
+    while i < c.ps.len()
+        p = c.ps.get(i)
+        if p.name.eq(name) == 1
+            return dr_plain_kind(dr_param_kind(c, &p.ty))
+        i = i + 1
+    0 - 1
 
 # The release of a value a rebound local takes: a fresh one (`dr_fresh_kind`), or a variant without
 # payload (`x = Null`), a tag `sal_enum_free` ignores (`rebind_kind` in src/drops.rs).
@@ -3233,7 +3267,7 @@ fn dr_live_source(c: &DC, init: &Expr) -> String ! alloc
 fn dr_candidate_move(c: &mut DC, name: &String, src: &String) -> Int ! alloc
     if nm_get(&c.params, name) != 0
         0
-    elsif nm_get(&c.defs, name) != 1
+    elsif nm_get(&c.defs, name) != 1 && dr_rebound(c, name) == 0
         0
     elsif nm_get(&c.esc, name) != 0 && nm_get(&c.box_shell, name) == 0
         0
@@ -4398,7 +4432,9 @@ fn dr_rebind(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
         str_from_int(nm_get(&c.anyl, &st.name)).dup()
     else
         ""
-    _l = out.push(TStmt(1, tmp.dup(), init, ty, 1, XNone, 0, 0, 0))
+    # The statement's id: a move of a local here (`d = e`) clears `e`'s flag at this binding
+    # (`dr_clear_at_moves_block`), as the bootstrap keys it by the span.
+    _l = out.push(TStmt(1, tmp.dup(), init, ty, 1, XNone, 0, 0, st.id))
     _m = dr_clear_moved(c, st.id, out)
     if nm_get(&c.esc, &st.name) == 0 && dr_borrowed_has(c, &st.name) == 0
         _r = out.push(dr_release_stmt(c, &st.name))

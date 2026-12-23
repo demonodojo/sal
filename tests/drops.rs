@@ -189,6 +189,24 @@ fn local_moved_into_another_local_is_released_once() {
 }
 
 #[test]
+fn local_reassigned_from_another_local_releases_its_old_value() {
+    // SPEC «Memoria», as in Rust: `xs = ys` releases the List `xs` held and moves `ys`'s into
+    // it. Unguarded: the old `xs` at the reassignment and `xs` at scope end; `ys`'s release is
+    // behind its flag, cleared by the move. Before, the old List was never released.
+    let ir = ir_of(
+        "reassigned_from_local",
+        "fn main() -> Int ! alloc\n    xs = List.new[String]()\n    xs.push(\"a\" + \"b\")\n    ys = List.new[String]()\n    xs = ys\n    xs.len()\n",
+    );
+    assert_eq!(releases_in(&ir, "main", "sal_list_free"), (2, 1), "{ir}");
+    // The same with two Dict literals, each lowered to its own local and moved into `d`.
+    let ir = ir_of(
+        "reassigned_dict_literals",
+        "fn main() -> Int ! alloc\n    d = {a: 1}\n    d = {b: 2, c: 3}\n    d.len()\n",
+    );
+    assert_eq!(releases_in(&ir, "main", "sal_dict_free").0, 2, "{ir}");
+}
+
+#[test]
 fn reassigned_local_releases_the_old_value() {
     // SPEC «Memoria»: a reassignment computes the new value, releases the old one and rebinds
     // the name; the last value is released at scope end. Two Strings, two releases.
