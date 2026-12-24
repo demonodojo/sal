@@ -498,6 +498,13 @@ fn t_dot_read_candidate(e: &Expr) -> Int
                 0
         _ => 0
 
+# `a | b` at the top of a statement value or a tail: a map union once typed (SPEC
+# «Diccionarios», unión), identified by that statement or tail, as a dot read is.
+fn t_union_candidate(e: &Expr) -> Int ! alloc
+    match e
+        XBin(op, l, r) => op.eq("bor")
+        _ => 0
+
 # Direct argument candidates use their enclosing call's source offset,
 # rather than a statement identity. Nested calls are scanned independently.
 fn t_dot_call_candidate(args: &List[Expr]) -> Int ! alloc

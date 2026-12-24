@@ -672,6 +672,10 @@ fn format_expr(e: &Expr, indent: usize) -> String {
             format!("{} {} {}", format_operand(&args[0], 3, indent), op, format_operand(&args[1], 4, indent))
         }
         Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_UNION_ASSIGN) => {
+            format!("{} |= {}", format_expr(&args[0], indent), format_expr(&args[1], indent))
+        }
+        Expr::Call { func, args, .. }
             if args.len() == 1 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_DELETE) => {
             format!("delete {}", format_expr(&args[0], indent))
         }
@@ -682,6 +686,10 @@ fn format_expr(e: &Expr, indent: usize) -> String {
         Expr::Call { func, args, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) => {
             let entries = args.chunks_exact(2).map(|pair| {
+                if matches!(&pair[0], Expr::Call { func, .. }
+                    if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_SPREAD)) {
+                    return format!("...{}", format_expr(&pair[1], indent));
+                }
                 let key = match &pair[0] {
                     Expr::String { value, parts, .. } if parts.is_empty() => format_string_literal(value, parts),
                     Expr::Call { func, args, .. } if symbol_literal(func, args).is_some() =>
@@ -1333,6 +1341,32 @@ mod mapping_comprehension_format_tests {
         assert!(key.message.contains("`[x]`"), "{}", key.message);
         let short = crate::parser::parse("fn main() -> Int\n    d = {x for x in 0..3}\n    0\n").unwrap_err();
         assert_eq!(short.code, crate::diag::ErrorCode::EParse);
+    }
+}
+
+#[cfg(test)]
+mod mapping_union_format_tests {
+    use super::*;
+
+    #[test]
+    fn spread_and_union_round_trip() {
+        let source = "fn main() -> Int\n    d = {...a, port: 1, ...b}\n    e = d|f\n    e |= {x: 2}\n    0\n";
+        let program = crate::parser::parse(source).unwrap();
+        let formatted = format_program(&program);
+        assert!(formatted.contains(r#"{...a, "port": 1, ...b}"#), "{formatted}");
+        assert!(formatted.contains("e = d | f"), "{formatted}");
+        assert!(formatted.contains(r#"e |= {"x": 2}"#), "{formatted}");
+        assert!(!formatted.contains('$'), "{formatted}");
+        let reparsed = crate::parser::parse(&formatted).unwrap();
+        assert_eq!(format_program(&reparsed), formatted);
+    }
+
+    #[test]
+    fn union_assign_needs_a_place_and_spread_no_comprehension() {
+        let call = crate::parser::parse("fn main() -> Int\n    f() |= d\n    0\n").unwrap_err();
+        assert_eq!(call.code, crate::diag::ErrorCode::EParse);
+        let comp = crate::parser::parse("fn main() -> Int\n    d = {...a for x in 0..3}\n    0\n").unwrap_err();
+        assert_eq!(comp.code, crate::diag::ErrorCode::EParse);
     }
 }
 

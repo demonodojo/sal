@@ -790,7 +790,8 @@ fn sp_called_fns(fns: &List[TFn], i: Int, out: &mut List[String]) -> Int ! alloc
         sp_called_fns(fns, i + 1, out)
 
 fn sp_called_block(b: &TBlock, out: &mut List[String]) -> Int ! alloc
-    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) == 1
+    # A tail `a | b` is a map union candidate too: it becomes one if the inference selects it.
+    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) + mapping_union_tail_place(b) > 0
         if sp_has(out, &"$mapping_dot_candidate") == 0
             out.push("$mapping_dot_candidate")
     sp_called_stmts(&b.stmts, 0, out)
@@ -803,7 +804,7 @@ fn sp_called_stmts(xs: &List[TStmt], i: Int, out: &mut List[String]) -> Int ! al
         st = xs.get(i)
         # Only the mapping discovery pass opts into collecting field
         # assignment candidates. Ordinary call-graph scans stay unchanged.
-        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) > 0)
+        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) + mapping_union_place(&st) > 0)
             if sp_has(out, &"$mapping_dot_candidate") == 0
                 out.push("$mapping_dot_candidate")
         sp_called_expr(&st.expr, out)
@@ -1397,7 +1398,7 @@ fn mapping_has_required_markers(calls: &List[String]) -> Int ! alloc
     i = 0
     while i < calls.len()
         name = calls.get(i)
-        if name.eq("$mapping_literal") + name.eq("$comprehension_empty") + name.eq("$mapping_index") + name.eq("$mapping_in") + name.eq("$mapping_not_in") + name.eq("$mapping_delete") > 0 || mapping_compound_op(&name).len() > 0
+        if name.eq("$mapping_literal") + name.eq("$comprehension_empty") + name.eq("$mapping_index") + name.eq("$mapping_in") + name.eq("$mapping_not_in") + name.eq("$mapping_delete") + name.eq("$mapping_union_assign") > 0 || mapping_compound_op(&name).len() > 0
             return 1
         i = i + 1
     0

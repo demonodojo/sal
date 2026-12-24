@@ -1,0 +1,10 @@
+# exit: 103
+# A Dict spread into a literal of a MappingBuilder type: a first spread starts from an empty map,
+# and entries and spreads apply left to right, the last value of each key winning.
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {[1]: 10, [2]: 20}
+    e = {[2]: 99, [3]: 30}
+    let t: TreeMap[Int, Int] = {...d, [2]: 25, [5]: 50, ...e}
+    t[2] + t.len()

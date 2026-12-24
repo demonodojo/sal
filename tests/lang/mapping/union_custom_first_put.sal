@@ -1,0 +1,9 @@
+# exit: 4
+# A union into a TreeMap whose `put` nothing else calls: the right Dict's entries go in with it.
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[Int, Int] = {[1]: 1}
+    e = {[2]: 2}
+    u = t | e
+    u[2] + u.len()

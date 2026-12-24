@@ -218,9 +218,21 @@ fn fx_scan_elsifs(arms: &List[TElsif], i: Int, n: Int, used: &mut Fx, env: &mut 
         fx_scan_elsifs(arms, i + 1, n, used, env)
 
 fn fx_scan_call(name: &String, args: &List[Expr], targs: &String, used: &mut Fx, env: &mut TEnv) -> Int ! alloc
-    _a = fx_call(name, used)
+    # A drain (`mapping_drain` in mapping_literals.sal) pops keys from the Dict's own snapshot:
+    # they are always there, so that `dict_pop` cannot panic.
+    _a = if name.eq("dict_pop") == 1 && fx_drain_source(args) == 1
+        0
+    else
+        fx_call(name, used)
     fx_held_drop(&tt_call_type(env, name, args, targs), used, env)
     fx_scan_args(args, 0, list_len(args), used, env)
+
+fn fx_drain_source(args: &List[Expr]) -> Int ! alloc
+    if args.len() == 0
+        return 0
+    match args.get(0)
+        XIdent(n) => n.index_of("$drain_") == 0
+        _ => 0
 
 # A fn that holds a value with `Drop` (built, returned by a call, or a parameter) needs the effects
 # of its `drop` (SPEC «`Drop`»). A reference holds nothing.

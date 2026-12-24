@@ -16,7 +16,7 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
 - [x] P6: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy (`fromkeys` moved to P7). Done 22 Dec, see «P6» below.
   Original scope: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
 - [x] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order. Done 23 Dec, see «P7» below. `Dict.fromkeys(keys, v)` (moved here from P6) is dropped, by the user's decision: `{[k]: v.clone() for k in &keys}` says the same thing and states the clone.
-- [ ] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion.
+- [x] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion. Done 23–24 Dec (P8a `Dict` targets, P8b custom targets), see «P8» below.
 - [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
 
 ## P1–P3 written into the SPEC (22 Dec)
@@ -1675,3 +1675,67 @@ already owns one from another local (`d = e`, or `d = {a: 1}` twice, whose liter
 lost the old value, for `Dict` and `List` (LSan only saw the `Dict`; the `List` showed in the IR).
 `rebound_locals` now takes a move from a local of the same kind (`moved_local_kind`); details in
 the sal-memoria skill and `tests/lang/drops/reassign_*.sal`.
+
+## P8: map union and spread (23 Dec)
+
+Decided with the user: `a | b` consumes both operands, like `update` (`a.copy() | b` keeps the
+left one; `&a | b` is `E_TYPE`); `...m` in a literal moves `m` (`...&m` is `E_TYPE`), and several
+spreads mix with entries, applied left to right, last value wins; the target may be any map, not
+only `Dict`. The Mapping protocols have no iteration, so the side that is walked is a `Dict`: the
+right operand of `|` / `|=` and every spread that is not the first entry (SPEC «Límites actuales»).
+
+P8a, a `Dict` target, the same in both compilers:
+
+- Lexer: `...` (`Ellipsis` / `TK_ELLIPSIS`) and `|=` (`PipeEq` / `TK_PIPE_EQ`).
+- Parser: a spread entry is the key `$mapping_spread()` followed by its value; a spread before
+  `for` is `E_PARSE`. `t |= v` is the statement `$mapping_union_assign(t, v)`; the target must be
+  a place.
+- Typing (preliminary mapping inference): a `|` whose left operand is a map
+  (`is_map_operand` / `infer_map_operand`) is a union with the left type; it is accepted only as
+  the value of a local, an assignment to a local, the tail or a `return` (the selfhost records the
+  statement or tail it is typing, `$union-at:`, and the union type under `$union:<fn>:<id>`; the
+  parser gives a tail `a | b` a negative id like a dot read). `union_source` checks the right
+  operand: owned `Dict` with the same `K` and `V`. `$mapping_union_assign` checks the target (a
+  local or a physical field of a struct local) and the source. A spread value is an owned `Dict`,
+  or, as the first entry, the literal's own type.
+- Lowering (`src/mapping_literals.rs`, `selfhost/sem/mapping_literals.sal`): `x = a | b` becomes
+  `let $union: T = a; dict_update($union, b); x = $union`, chains nesting to the left (a union as
+  the right operand is `E_TYPE`, bind it first); `t |= v` becomes `dict_update(t, v)`; a first
+  spread binds the literal's local to the spread map instead of `dict_new` / `build_empty`, and a
+  later one is `dict_update($map, m)`. After that, moves, drops and effects are those of
+  `dict_update`.
+- Bootstrap span: the generated `dict_update` call spans from the left operand to the start of the
+  right one (`a |`): with the union's span, the span→type table typed the `Unit` call as the map
+  and the drops pass released its result.
+
+Tests: `tests/lang/mapping/union_*.sal` and `spread_*.sal` (8 valid, in `PARITY_FILES` and clean
+under `--sanitize`; 14 rejected), `mapping_union_format_tests` in `src/fmt.rs`.
+
+P8b, a custom target (24 Dec): `t |= d` / `t | d` with `t` a `MutableMapping` struct (`TreeMap`),
+and a `Dict` spread into a `MappingBuilder` literal (first or later). The lowering drains the
+`Dict` (`drain` / `mapping_drain`): `let $drain_N = d`, a `dict_keys` snapshot reversed with
+`list_reverse`, then `while list_len(keys) > 0` pops a key (`list_pop`), moves its value out
+(`dict_pop`) and calls `T__put(&mut t, k, v)` or `m = T__build_insert(m, k, v)`. Decided with the
+user: no `panic` effect, since the key always exists (an internal operation, not the user's
+`pop`). Instead of a second builtin with the same runtime call, the effects pass skips a
+`dict_pop` whose `Dict` is a `$drain_` local (no program can name one); every other pass sees an
+ordinary `dict_pop`. The prelim inference records what the
+lowering needs (bootstrap: the span table; selfhost: `$union-src:`, `$union-assign:` /
+`$union-assign-src:` and the spread's type under its entry's literal record).
+
+Bootstrap spans of the drain: all end at the drained operand's end (the borrow checker's program
+point) and start below it, skipping the starts of the typed expressions that end there, so each
+has its own key in the span→type tables. A start past the end (`start > end`) made the drops pass
+miss the move of the builder local inside the loop and drop it after every `build_insert`. The
+`put` / `build_insert` call takes the first of those spans, the closest to the operand, so that
+its specialization is ordered right after the source calls before it. The selfhost gives it the
+offset of the literal or of the `|=`, and for `t | d` (an `XBin`, with no offset) the last source
+offset its lowering visited in the fn (`mapping_note_offset`, from the signature's `tyat` on).
+
+Found here and fixed in the same change (bootstrap): `max_span_end` counted the spans of copies
+already shifted past 2^31, so a later monomorphization round got a stride of 2^31 and
+`span_base` shifted copies by 0 or 2^31 alternately. Two copies of one method then shared spans:
+with `TreeMap[String, String]` and `TreeMap[String, Int]` in one program,
+`TreeMap__String_Int__at_mut` (and `has`, `clear`, `first_key`, `tree_free_node__String_Int`…)
+were lowered with the `String_String` types. The selfhost was right. `max_span_end` now ignores
+spans at or past 2^31; `tests/lang/mapping/tree_map_two_value_types.sal` (in `PARITY_FILES`).

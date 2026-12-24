@@ -3,6 +3,7 @@
 import "../ast/tast.sal"
 import "../ast/tygeneric.sal"
 import "../ast/thash.sal"
+import "../ast/tytext.sal"
 
 # The records share the inference table with dotted method resolutions;
 # namespaced keys keep literals separate, including nested expressions.
@@ -264,6 +265,167 @@ fn mapping_dot_tail_place(b: &TBlock) -> Int
         return 0
     t_dot_read_candidate(&b.tail)
 
+# Where the preliminary inference leaves the map type of the union `a | b` at the top of the
+# statement or tail `id` of fn `f` (`infer_map_union` in infer.sal), and where it says which
+# statement it is typing.
+fn mapping_union_key(f: &String, id: Int) -> String ! alloc
+    "$union:" + f + ":" + id.to_str()
+
+fn mapping_union_at_key(f: &String) -> String ! alloc
+    "$union-at:" + f
+
+# A binding or `return` whose value is `a | b` (`t_union_candidate`), with its statement ID.
+fn mapping_union_place(st: &TStmt) -> Int ! alloc
+    if st.id <= 0 || (st.kind != 1 && st.kind != 2)
+        return 0
+    t_union_candidate(&st.expr)
+
+# A tail `a | b`: the parser gives it a negative identity, as a dot read's.
+fn mapping_union_tail_place(b: &TBlock) -> Int ! alloc
+    if b.id >= 0
+        return 0
+    t_union_candidate(&b.tail)
+
+fn mapping_union_assign_key(f: &String, xp: Int) -> String ! alloc
+    "$union-assign:" + f + ":" + xp.to_str()
+
+fn mapping_union_assign_src_key(f: &String, xp: Int) -> String ! alloc
+    "$union-assign-src:" + f + ":" + xp.to_str()
+
+fn mapping_is_dict(t: &String) -> Int ! alloc
+    ty_base(&ty_deref(t)).eq("Dict")
+
+# P8b (`drain` in src/mapping_literals.rs): the entries of the `Dict` `source` go, in its order,
+# into a map of another type `target`. The Mapping protocols have no iteration, so this walks the
+# `Dict`: a snapshot of its keys (`dict_keys`, reversed, so that `list_pop` hands them over first
+# to last), and for each, `dict_pop` moves the value out and `put` (through `receiver`) or the
+# builder local `build` (`m = T.build_insert(m, k, v)`) moves key and value in. The key always
+# exists, so this `dict_pop` on a `$drain_` local has no `panic` effect (effects.sal).
+fn mapping_drain(source: Expr, source_ty: &String, target: &String, receiver: Expr, build: &String, xp: Int, counter: &mut List[Int], out: &mut List[TStmt]) -> Unit ! alloc
+    t = ty_deref(target)
+    base = ty_base(&t)
+    type_args = mapping_type_args(&t)
+    at = mapping_fresh_offset_at(counter, xp)
+    src = "$drain_" + at.to_str()
+    keys = src + "_keys"
+    key = src + "_k"
+    value = src + "_v"
+    out.push(mapping_bind(&src, source_ty, source))
+    out.push(mapping_bind(&keys, &"", XCall("dict_keys", mapping_one(XIdent(src.dup())), "", mapping_fresh_offset_at(counter, xp))))
+    out.push(TStmt(0, "", XCall("list_reverse", mapping_one(XIdent(keys.dup())), "", mapping_fresh_offset_at(counter, xp)), "", 0, XNone, 0, 0, 0))
+    cond = XBin("gt", XCall("list_len", mapping_one(XIdent(keys.dup())), "", mapping_fresh_offset_at(counter, xp)), XInt(0))
+    body = List.new[TStmt]()
+    body.push(mapping_bind(&key, &"", XCall("list_pop", mapping_one(XIdent(keys.dup())), "", mapping_fresh_offset_at(counter, xp))))
+    pop_args = mapping_one(XIdent(src.dup()))
+    pop_args.push(XIdent(key.dup()))
+    body.push(mapping_bind(&value, &"", XCall("dict_pop", pop_args, "", mapping_fresh_offset_at(counter, xp))))
+    args = List.new[Expr]()
+    if build.len() == 0
+        args.push(receiver)
+        args.push(XIdent(key.dup()))
+        args.push(XIdent(value.dup()))
+        body.push(TStmt(0, "", XCall(base + "__put", args, type_args.dup(), mapping_fresh_offset_at(counter, xp)), "", 0, XNone, 0, 0, 0))
+    else
+        args.push(XIdent(build.dup()))
+        args.push(XIdent(key.dup()))
+        args.push(XIdent(value.dup()))
+        body.push(TStmt(1, build.dup(), XCall(base + "__build_insert", args, type_args.dup(), mapping_fresh_offset_at(counter, xp)), "", 0, XNone, 0, 0, 0))
+    out.push(TStmt(0, "", XWhile(cond, TBlock(body, XNone, 0)), "", 0, XNone, 0, 0, 0))
+
+# The lowering visits the calls of a fn in source order: the last offset seen places a call made
+# for an expression with no offset of its own (a union `t | d`) where the bootstrap's span does,
+# right after the source calls before it.
+fn mapping_note_offset(counter: &mut List[Int], xp: Int) -> Unit ! alloc
+    if xp > counter.get(1) && xp < 1048575
+        counter.set(1, xp)
+
+# The largest offset in a fn's `tyat` (comma-separated offsets of its signature's types).
+fn mapping_last_offset(tyat: &String) -> Int ! alloc
+    best = 0
+    cur = 0
+    i = 0
+    while i < tyat.len()
+        ch = tyat.char(i)
+        if ch >= 48 && ch <= 57
+            cur = cur * 10 + ch - 48
+        else
+            cur = 0
+        if cur > best
+            best = cur
+        i = i + 1
+    best
+
+fn mapping_one(e: Expr) -> List[Expr] ! alloc
+    xs = List.new[Expr]()
+    xs.push(e)
+    xs
+
+fn mapping_spread_key(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("$mapping_spread")
+        _ => 0
+
+# `a | b` (`materialize_union` in src/mapping_literals.rs): `$union = a` moves the left map (its
+# storage is the result), then `dict_update($union, b)` moves the right one in. A chain
+# `a | b | c` nests to the left; a union as the right operand has to be bound first.
+fn mapping_materialize_union(e: &Expr, ty: &String, source_ty: &String, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XBin(op, l, r) =>
+            left = if t_union_candidate(&l) == 1
+                mapping_materialize_union(&l, ty, source_ty, fname, records, counter, out, errs)
+            else
+                mapping_materialize(&l, fname, records, counter, out, errs)
+            if t_union_candidate(&r) == 1
+                errs.push("E_TYPE: bind the right operand of a map union `|` to a local first")
+                return XNone
+            right = mapping_materialize(&r, fname, records, counter, out, errs)
+            at = mapping_fresh_offset(counter)
+            local = "$union_" + at.to_str()
+            out.push(mapping_bind(&local, ty, left))
+            if mapping_is_dict(ty) == 1
+                actual = List.new[Expr]()
+                actual.push(XIdent(local.dup()))
+                actual.push(right)
+                out.push(TStmt(0, "", XCall("dict_update", actual, "", mapping_fresh_offset(counter)), "", 0, XNone, 0, 0, 0))
+            else
+                mapping_drain(right, source_ty, ty, XUnary("refmut", XIdent(local.dup())), &"", counter.get(1), counter, out)
+            XIdent(local)
+        _ => mapping_visit(e, fname, records, counter, errs)
+
+# The value of a binding, `return` or tail: a union (typed by the inference) or anything else.
+fn mapping_materialize_value(e: &Expr, id: Int, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    ty = if t_union_candidate(e) == 1
+        records.get(&mapping_union_key(fname, id))
+    else
+        ""
+    if ty.len() > 0
+        source_ty = records.get(&("$union-src:" + fname + ":" + id.to_str()))
+        mapping_materialize_union(e, &ty, &source_ty, fname, records, counter, out, errs)
+    else
+        mapping_materialize(e, fname, records, counter, out, errs)
+
+# `t |= v` (SPEC «Diccionarios», unión): `dict_update(t, v)`, which moves `v` in.
+fn mapping_lower_union_assign(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            target = mapping_visit(&args.get(0), fname, records, counter, errs)
+            value = mapping_materialize(&args.get(1), fname, records, counter, out, errs)
+            target_ty = records.get(&mapping_union_assign_key(fname, xp))
+            if mapping_is_dict(&target_ty) == 1
+                actual = List.new[Expr]()
+                actual.push(target)
+                actual.push(value)
+                out.push(TStmt(0, "", XCall("dict_update", actual, "", mapping_fresh_offset_at(counter, xp)), "", 0, XNone, 0, 0, 0))
+            else
+                # Through a `&mut T` the receiver is the reference itself; otherwise a loan.
+                receiver = if ty_is_mut_ref(&target_ty) == 1
+                    target
+                else
+                    XUnary("refmut", target)
+                mapping_drain(value, &records.get(&mapping_union_assign_src_key(fname, xp)), &target_ty, receiver, &"", xp, counter, out)
+            0
+        _ => 0
+
 # Each expression leaf has a distinct structural path relative to its
 # source statement/tail. No counter shared by inference and lowering, and
 # no hashes or integer overflow for deeply nested binary expressions.
@@ -323,6 +485,7 @@ fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut Lis
         _ => mapping_visit(e, fname, records, counter, errs)
 
 fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    mapping_note_offset(counter, xp)
     target = records.get(&mapping_record_key(fname, xp, 0 - 1))
     if target.len() == 0 || args.len() % 2 != 0
         errs.push("E_TYPE: mapping literal has no resolved construction type")
@@ -336,36 +499,54 @@ fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, recor
         "dict_new"
     else
         base + "__build_empty"
-    out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
+    # A first spread entry (`{...d, k: v}`) is the start of the map: `d` moves in whole; a first
+    # spread of a `Dict` into another map type is drained into an empty one.
+    first_spread = args.len() > 0 && mapping_spread_key(&args.get(0)) == 1 && (builtin || mapping_is_dict(&records.get(&mapping_record_key(fname, xp, 0))) == 0)
+    if !first_spread
+        out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
     i = 0
     while i < args.len() && errs.len() == 0
-        key = mapping_visit(&args.get(i), fname, records, counter, errs)
-        raw_ty = records.get(&mapping_record_key(fname, xp, i))
-        if raw_ty.len() == 0
-            errs.push("E_TYPE: mapping literal has no resolved key type")
-            return XNone
-        nested = mapping_literal_marker(&args.get(i + 1))
-        if !builtin || nested == 1
-            key_name = local + "_key_" + i.to_str()
-            # Builder insertion owns the key; bind it once before the value
-            # is materialized so source evaluation order remains unchanged.
-            out.push(mapping_bind(&key_name, &"", key))
-            key = XIdent(key_name)
-        value = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
-        if errs.len() > 0
-            return XNone
-        actual = List.new[Expr]()
-        actual.push(XIdent(local.dup()))
-        actual.push(key)
-        actual.push(value)
-        insert_at = mapping_fresh_offset_at(counter, xp)
-        if builtin
-            out.push(TStmt(0, "", XCall("dict_put", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        if mapping_spread_key(&args.get(i)) == 1
+            spread = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
+            if i == 0 && first_spread
+                out.push(mapping_bind(&local, &target, spread))
+            elsif !builtin
+                # A `Dict` spread into another map type: its entries go in with `build_insert`.
+                mapping_drain(spread, &records.get(&mapping_record_key(fname, xp, i)), &target, XNone, &local, xp, counter, out)
+            else
+                # A later spread puts the entries of a `Dict` in order (`update`).
+                actual = List.new[Expr]()
+                actual.push(XIdent(local.dup()))
+                actual.push(spread)
+                out.push(TStmt(0, "", XCall("dict_update", actual, "", mapping_fresh_offset_at(counter, xp)), "", 0, XNone, 0, 0, 0))
         else
-            # Consuming builder: assign the returned Self back into the
-            # generated local. No implicit clone or MutableMapping required.
-            insert = base + "__build_insert"
-            out.push(TStmt(1, local.dup(), XCall(insert, actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
+            key = mapping_visit(&args.get(i), fname, records, counter, errs)
+            raw_ty = records.get(&mapping_record_key(fname, xp, i))
+            if raw_ty.len() == 0
+                errs.push("E_TYPE: mapping literal has no resolved key type")
+                return XNone
+            nested = mapping_literal_marker(&args.get(i + 1))
+            if !builtin || nested == 1
+                key_name = local + "_key_" + i.to_str()
+                # Builder insertion owns the key; bind it once before the value
+                # is materialized so source evaluation order remains unchanged.
+                out.push(mapping_bind(&key_name, &"", key))
+                key = XIdent(key_name)
+            value = mapping_materialize(&args.get(i + 1), fname, records, counter, out, errs)
+            if errs.len() > 0
+                return XNone
+            actual = List.new[Expr]()
+            actual.push(XIdent(local.dup()))
+            actual.push(key)
+            actual.push(value)
+            insert_at = mapping_fresh_offset_at(counter, xp)
+            if builtin
+                out.push(TStmt(0, "", XCall("dict_put", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+            else
+                # Consuming builder: assign the returned Self back into the
+                # generated local. No implicit clone or MutableMapping required.
+                insert = base + "__build_insert"
+                out.push(TStmt(1, local.dup(), XCall(insert, actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
         i = i + 2
     XIdent(local)
 
@@ -384,6 +565,9 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         elsif st.kind == 0 && mapping_compound_marker(&st.expr) == 1
             mapping_lower_compound(&st.expr, fname, records, counter, &mut out, errs)
             0
+        elsif st.kind == 0 && comprehension_marker(&st.expr, &"$mapping_union_assign") == 1
+            mapping_lower_union_assign(&st.expr, fname, records, counter, &mut out, errs)
+            0
         elsif mapping_dot_write_place(&st) == 1 && records.get(&mapping_record_key(fname, mapping_dot_stmt_offset(st.id), 0 - 1)).eq("Unit") == 1
             out.push(mapping_lower_write(&st, fname, records, counter, errs))
             0
@@ -394,7 +578,7 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
             value = if mapping_dot_read_place(&st) == 1
                 mapping_lower_dot_read(&st, fname, records, counter, errs)
             elsif st.kind == 1 || st.kind == 2
-                mapping_materialize(&st.expr, fname, records, counter, &mut out, errs)
+                mapping_materialize_value(&st.expr, st.id, fname, records, counter, &mut out, errs)
             else
                 mapping_visit(&st.expr, fname, records, counter, errs)
             target = mapping_visit(&st.target, fname, records, counter, errs)
@@ -403,6 +587,8 @@ fn mapping_lower_block(b: &TBlock, fname: &String, records: &HT, counter: &mut L
         i = i + 1
     tail = if mapping_dot_tail_place(b) == 1
         mapping_lower_dot_at(&b.tail, 0 - b.id, fname, &"T/", records, counter, errs)
+    elsif mapping_union_tail_place(b) == 1
+        mapping_materialize_value(&b.tail, 0 - b.id, fname, records, counter, &mut out, errs)
     else
         mapping_materialize(&b.tail, fname, records, counter, &mut out, errs)
     TBlock(out, tail, b.id)
@@ -459,6 +645,7 @@ fn mapping_visit_arms(xs: &List[TArm], fname: &String, records: &HT, counter: &m
 fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, targs, xp) =>
+            mapping_note_offset(counter, xp)
             if name.eq("$mapping_dot_condition") == 1
                 if args.len() != 1
                     errs.push("E_TYPE: invalid internal mapping condition")
@@ -503,8 +690,11 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
         _ => tc_expr(e)
 
 fn mapping_lower_fn(f: &TFn, records: &HT, errs: &mut List[String]) -> TFn ! alloc
+    # [0]: the fresh calls made so far; [1]: the last source offset seen, from the signature's
+    # types on (`mapping_note_offset`).
     counter = List.new[Int]()
     counter.push(0)
+    counter.push(mapping_last_offset(&f.tyat))
     body = mapping_lower_block(&f.body, &f.name, records, &mut counter, errs)
     TFn(f.name.dup(), f.params.clone(), body, f.ret.dup(), f.no_heap, f.arena, f.fx.clone(), f.tparams.clone(), f.generic_bounds.clone(), f.recv.dup(), f.mkind, f.deprecated.dup(), f.tyat.dup(), f.extern_sym.dup())
 

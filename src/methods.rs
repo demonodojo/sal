@@ -343,7 +343,8 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
     crate::protocols::lower_implicit_protocol_parameters(prog, &protocols)?;
     crate::protocols::reject_unenabled_implicit_bounds(prog)?;
     if !has_methods(prog) && !has_field_calls(prog) && !crate::protocols::has_protocols(prog)
-        && !crate::mapping_literals::has_literals(prog) && !crate::mapping_access::has_candidates(prog) {
+        && !crate::mapping_literals::has_literals(prog) && !crate::mapping_literals::has_unions(prog)
+        && !crate::mapping_access::has_candidates(prog) {
         crate::specialize::monomorphize_program_preserving(prog)?;
         crate::specialize::specialize_lambdas_program(prog, &|p: &Program| {
             let mut env = type_env_of_program(p);
@@ -366,7 +367,7 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         let types = type_env_of_program(prog);
         crate::protocols::check_program_protocols(prog, &types)?;
     }
-    if crate::mapping_literals::has_literals(prog) {
+    if crate::mapping_literals::has_literals(prog) || crate::mapping_literals::has_unions(prog) {
         let mut env = type_env_of_program(prog);
         env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
         crate::mapping_literals::lower(prog, &env)?;

@@ -1,0 +1,6 @@
+# error: E_TYPE
+# The target of `|=` is a local or a struct field, not a mapping entry.
+fn main() -> Int ! alloc
+    d = {s: {x: 1}}
+    d.s |= {y: 2}
+    d.len()

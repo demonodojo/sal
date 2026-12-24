@@ -13,6 +13,11 @@ pub(crate) const MAPPING_INDEX: &str = "$mapping_index";
 pub(crate) const MAPPING_IN: &str = "$mapping_in";
 pub(crate) const MAPPING_NOT_IN: &str = "$mapping_not_in";
 pub(crate) const MAPPING_DELETE: &str = "$mapping_delete";
+/// The key of a spread entry `...value` in a mapping literal: `$mapping_spread()` at the `...`,
+/// paired with the spread map as its value (SPEC «Diccionarios», expansión).
+pub(crate) const MAPPING_SPREAD: &str = "$mapping_spread";
+/// `target |= value` (SPEC «Diccionarios», unión): `$mapping_union_assign(target, value)`.
+pub(crate) const MAPPING_UNION_ASSIGN: &str = "$mapping_union_assign";
 pub(crate) fn compound_op(name: &str) -> Option<(BinOp, &'static str)> {
     Some(match name {
         "$mapping_add_assign" => (BinOp::Add, "+="),
@@ -1417,6 +1422,22 @@ impl Parser {
                 TokenKind::PercentEq => Some("$mapping_mod_assign"),
                 _ => None,
             };
+            if self.at(TokenKind::PipeEq) {
+                if !is_lvalue(&expr) {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "`|=` requires a local or a field holding a map", expr.span()));
+                }
+                if let Some(e) = pending_expr.take() { stmts.push(Stmt::Expr(e)); }
+                let op = self.bump().span;
+                let rhs = self.parse_expr()?;
+                let span = Span::merge(expr.span(), rhs.span());
+                stmts.push(Stmt::Expr(Expr::Call {
+                    func: Box::new(Expr::Ident { name: MAPPING_UNION_ASSIGN.into(), span: op }),
+                    type_args: vec![], args: vec![expr, rhs], span,
+                }));
+                self.skip_newlines();
+                continue;
+            }
             if let Some(name) = compound {
                 if !matches!(&expr, Expr::Field { .. })
                     && !matches!(&expr, Expr::Call { func, args, .. }
@@ -2184,6 +2205,24 @@ impl Parser {
         let mut args = Vec::new();
         while !self.at(TokenKind::RBrace) {
             let entry_start = self.peek().span;
+            if self.at(TokenKind::Ellipsis) {
+                let dots = self.bump().span;
+                let value = self.parse_expr()?;
+                args.push(Expr::Call {
+                    func: Box::new(Expr::Ident { name: MAPPING_SPREAD.into(), span: dots }),
+                    type_args: Vec::new(), args: Vec::new(), span: dots,
+                });
+                args.push(value);
+                self.skip_group_newlines();
+                if self.at_for() {
+                    return Err(Diagnostic::new(ErrorCode::EParse,
+                        "a dictionary comprehension entry cannot be a spread", self.peek().span));
+                }
+                if !self.at(TokenKind::Comma) { break; }
+                self.bump();
+                self.skip_group_newlines();
+                continue;
+            }
             let mut ident_key = None;
             let (key, shorthand) = match self.peek().kind.clone() {
                 TokenKind::Ident(name) => {
@@ -2883,7 +2922,9 @@ fn token_eq(a: &TokenKind, b: &TokenKind) -> bool {
         | (Gt, Gt)
         | (Ge, Ge)
         | (FatArrow, FatArrow)
-        | (DotDot, DotDot) => true,
+        | (DotDot, DotDot)
+        | (Ellipsis, Ellipsis)
+        | (PipeEq, PipeEq) => true,
         _ => false,
     }
 }

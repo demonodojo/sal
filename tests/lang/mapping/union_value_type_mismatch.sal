@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: "2".dup()}
+    c = a | b
+    c.len()

@@ -1,0 +1,6 @@
+# error: E_TYPE
+# `|=` is the union of maps only.
+fn main() -> Int
+    x = 1
+    x |= 2
+    x

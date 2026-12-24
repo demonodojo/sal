@@ -1,0 +1,7 @@
+# error: E_TYPE
+# A map union inside a literal entry is not a statement's value: bind it first.
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: 2}
+    m = {inner: a | b}
+    m.len()

@@ -1,0 +1,8 @@
+# error: E_MOVED
+# A Dict spread into another map type moves too.
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    d = {[1]: 10}
+    let t: TreeMap[Int, Int] = {[0]: 1, ...d}
+    t.len() + d.len()

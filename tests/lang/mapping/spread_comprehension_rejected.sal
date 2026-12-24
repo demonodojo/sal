@@ -1,0 +1,5 @@
+# error: E_PARSE
+fn main() -> Int ! alloc
+    a = {x: 1}
+    m = {...a for x in 0..3}
+    m.len()

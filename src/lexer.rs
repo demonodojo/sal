@@ -83,6 +83,10 @@ pub enum TokenKind {
     FatArrow, // =>
     /// `..` of a range; only the header of a `for` takes it (`for i in a..b`).
     DotDot,
+    /// `...` of a spread entry in a mapping literal (`{...d, k: v}`); nowhere else.
+    Ellipsis,
+    /// `|=`: the union of a map with another, in place (`a |= b`).
+    PipeEq,
     Newline,
     Indent,
     Dedent,
@@ -267,6 +271,16 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
         let start_line = line;
         let start_col = col;
 
+        if bytes[i..].starts_with(b"...") {
+            tokens.push(Token {
+                kind: TokenKind::Ellipsis,
+                span: Span { start: start as u32, end: (start + 3) as u32, line: start_line, col: start_col },
+            });
+            i += 3;
+            col += 3;
+            continue;
+        }
+
         // Two-char ops
         if i + 1 < bytes.len() {
             let two = &bytes[i..i + 2];
@@ -285,6 +299,7 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 b"<<" => Some(TokenKind::Shl),
                 b"&&" => Some(TokenKind::AmpAmp),
                 b"||" => Some(TokenKind::PipePipe),
+                b"|=" => Some(TokenKind::PipeEq),
                 b">>" => Some(TokenKind::Shr),
                 b".." => Some(TokenKind::DotDot),
                 _ => None,

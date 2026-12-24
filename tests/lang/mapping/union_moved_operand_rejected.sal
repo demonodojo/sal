@@ -1,0 +1,7 @@
+# error: E_MOVED
+# The left map moved into the union.
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: 2}
+    c = a | b
+    a.len() + c.len()

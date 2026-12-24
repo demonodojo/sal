@@ -1,0 +1,9 @@
+# error: E_TYPE
+# The Dict on the right of `|=` has the target map's key and value types.
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1}
+    e = {a: "x"}
+    t |= e
+    t.len()

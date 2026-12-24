@@ -1,0 +1,33 @@
+# exit: 26
+# stdout: a=1 c=3 d=4 b=x2
+# A union into a map with MutableMapping (TreeMap, ordered by key) puts the entries of the Dict
+# with `put`, the right value winning; a replaced String value is released. `|=` through a
+# `&mut` parameter and a union as a function's tail have only the effects of `put` (no panic).
+import "../../../std/collections/tree_map.sal"
+
+fn add(t: &mut TreeMap[String, Int], d: Dict[String, Int]) -> Unit ! alloc
+    t |= d
+
+fn merge(t: TreeMap[String, Int], d: Dict[String, Int]) -> TreeMap[String, Int] ! alloc
+    t | d
+
+fn names() -> String ! alloc, panic
+    let s: TreeMap[String, String] = {b: "1".dup()}
+    e = {b: "x".dup(), c: "y".dup()}
+    s |= e
+    f = {b: "x2".dup()}
+    s |= f
+    k = "b".dup()
+    s.at(&k).clone()
+
+fn main() -> Int ! alloc, panic, io
+    let t: TreeMap[String, Int] = {b: 2, a: 1}
+    e = {b: 22}
+    t |= e
+    f = {d: 4}
+    add(&mut t, f)
+    g = {c: 3}
+    u = merge(t, g)
+    print_str("a=" + u["a"].to_str() + " c=" + u["c"].to_str() + " d=" + u["d"].to_str() + " b=")
+    print_str(names())
+    u["b"] + u.len()

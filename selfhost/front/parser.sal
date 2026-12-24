@@ -987,7 +987,12 @@ fn or_place(place: &String, fallback: &String) -> String ! alloc
 # entries. The contextual pass, not the parser, selects MappingBuilder.
 fn parse_mapping_entry(pr: &mut Parser, args: &mut List[Expr]) -> Int ! alloc
     k = tok_kind(pr, p_peek(pr))
-    if k == TK_IDENT()
+    if k == TK_ELLIPSIS
+        # `...value` (`MAPPING_SPREAD` in src/parser.rs): the key `$mapping_spread()`.
+        xp = pr.offs.get(p_advance(pr))
+        args.push(XCall("$mapping_spread", List.new[Expr](), "", xp))
+        args.push(parse_expr(pr))
+    elsif k == TK_IDENT()
         name = tok_own(pr, p_advance(pr))
         args.push(XStr(name.dup()))
         p_skip_group_nls(pr)
@@ -1032,9 +1037,12 @@ fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
             tok_own(pr, key_tok)
         else
             ""
+        spread = tok_kind(pr, key_tok) == TK_ELLIPSIS
         parse_mapping_entry(pr, &mut args)
         p_skip_group_nls(pr)
-        if first && p_has_err(pr) == 0 && at_for(pr) == 1
+        if spread && p_has_err(pr) == 0 && at_for(pr) == 1
+            let _parse_err6 = p_set_err(pr, "parse error: a dictionary comprehension entry cannot be a spread")
+        elsif first && p_has_err(pr) == 0 && at_for(pr) == 1
             return parse_mapping_comprehension(pr, &args, &ident_key, xp)
         more = p_accept(pr, TK_COMMA())
         p_skip_group_nls(pr)
@@ -1688,7 +1696,9 @@ fn parse_let(pr: &mut Parser, stmts: List[TStmt], flags: Int) -> TBlock ! alloc
 fn parse_block_expr(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
     ex = parse_expr(pr)
     op = parse_compound_name(tok_kind(pr, p_peek(pr)))
-    if op.len() > 0
+    if tok_kind(pr, p_peek(pr)) == TK_PIPE_EQ
+        parse_union_assign_stmt(pr, stmts, ex)
+    elsif op.len() > 0
         parse_compound_stmt(pr, stmts, ex, &op)
     elsif p_accept(pr, TK_EQ()) == 1
         parse_assign_stmt(pr, stmts, ex)
@@ -1731,6 +1741,27 @@ fn parse_compound_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr, op: &S
     p_skip_nls(pr)
     parse_block_go(pr, stmts)
 
+# `target |= value` (`MAPPING_UNION_ASSIGN` in src/parser.rs): one statement
+# `$mapping_union_assign(target, value)`; the target is an lvalue, as for `=`.
+fn parse_union_assign_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr) -> TBlock ! alloc
+    index = match target.clone()
+        XCall(name, args, targs, at) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2
+                1
+            else
+                0
+        _ => 0
+    if assign_kind(&target) == 0 && index == 0
+        p_set_err(pr, "parse error: `|=` requires a local or a field holding a map")
+    xp = pr.offs.get(p_advance(pr))
+    rhs = parse_expr(pr)
+    args = List.new[Expr]()
+    args.push(target)
+    args.push(rhs)
+    stmts.push(mk_stmt(pr, 0, "", XCall("$mapping_union_assign", args, "", xp)))
+    p_skip_nls(pr)
+    parse_block_go(pr, stmts)
+
 # `lvalue = expr`: the lvalue is an identifier, a chain of fields or `*p`.
 fn parse_assign_stmt(pr: &mut Parser, stmts: List[TStmt], target: Expr) -> TBlock ! alloc
     value = parse_expr(pr)
@@ -1753,7 +1784,7 @@ fn parse_block_expr_tail(pr: &mut Parser, stmts: List[TStmt], ex: Expr) -> TBloc
         _c = p_accept(pr, TK_DEDENT())
         # A negative parser identity is reserved for contextual tail
         # resolution. tree_ids replaces it with a fresh positive move ID.
-        id = if t_dot_read_candidate(&ex) == 1
+        id = if t_dot_read_candidate(&ex) + t_union_candidate(&ex) > 0
             0 - p_next_id(pr)
         else
             0

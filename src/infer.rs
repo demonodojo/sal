@@ -1083,6 +1083,9 @@ Expr::Int { .. } => Type::Named {
             if tensor_dims(&lt).is_some() || tensor_dims(&rt).is_some() {
                 return infer_tensor_binary(*op, &lt, &rt, *span);
             }
+            if *op == BinOp::Bor && is_map_operand(types, &lt) {
+                map_union_type(types, &lt, &rt, *span)?
+            } else {
             match op {
                 // `&&` and `||` take truth values, as `if` and `while` conditions do (`Bool`, or
                 // `Int` where nonzero is true); the result is `Bool`. A scalar comparison is
@@ -1173,6 +1176,7 @@ Expr::Int { .. } => Type::Named {
                     }
                     peel_refs(&lt).clone()
                 }
+            }
             }
         }
         Expr::Unary { op, expr, span } => {
@@ -2644,6 +2648,21 @@ fn infer_call(
                 .ok_or_else(|| err("operator requires a mapping protocol"))?;
             check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             Ok(named0("Bool", span))
+        }
+        crate::parser::MAPPING_UNION_ASSIGN => {
+            let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+            if !types.mapping_syntax || args.len() != 2 {
+                return Err(err("`|=` must be lowered before type checking"));
+            }
+            if !union_target_place(&args[0], env, types) {
+                return Err(err("`|=` requires a local or a struct field holding the map"));
+            }
+            let bt = check_expr(&args[0], env, ctx, types, entries)?;
+            let selection = crate::mapping_access::select_operation(types, &bt, None, "put", span)?
+                .ok_or_else(|| err("`|=` requires a map with MutableMapping"))?;
+            let rt = check_expr(&args[1], env, ctx, types, entries)?;
+            union_source(types, &selection, &rt, args[1].span())?;
+            Ok(unit_type(span))
         }
         name if crate::parser::compound_op(name).is_some() => {
             let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
@@ -5392,7 +5411,30 @@ fn infer_mapping_literal(
     } else {
         None
     };
-    for pair in args.chunks_exact(2) {
+    for (i, pair) in args.chunks_exact(2).enumerate() {
+        if is_spread_key(&pair[0]) {
+            // `...m` (SPEC «Diccionarios», expansión): `m` moves into the literal. As the first
+            // entry it may be the literal's own type (its storage is reused); anywhere else it
+            // is a `Dict` whose entries are put in order.
+            let st = check_expr(&pair[1], env, ctx, types, entries)?;
+            if matches!(st, Type::Ref { .. }) {
+                return Err(err("a spread moves its map: spread a copy (`...m.copy()`) to keep it", pair[1].span()));
+            }
+            let own_type = i == 0 && expected.is_some_and(|t| crate::protocols::types_equal_modulo_span(t, &st));
+            let pair_kv = match &st {
+                Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => (args[0].clone(), args[1].clone()),
+                _ if own_type => kv.clone().expect("typed literal"),
+                _ => return Err(err("a spread entry needs a Dict[K, V] (or, as the first entry, a map of the literal's type)", pair[1].span())),
+            };
+            if let Some((k, v)) = &kv {
+                if !types_compatible(&pair_kv.0, k) || !types_compatible(&pair_kv.1, v) {
+                    return Err(err("spread map key or value type mismatch", pair[1].span()));
+                }
+            } else {
+                kv = Some(pair_kv);
+            }
+            continue;
+        }
         let kt = check_expr(&pair[0], env, ctx, types, entries)?;
         let vt = check_expr_expected(&pair[1], kv.as_ref().map(|(_, v)| v), env, ctx, types, entries)?;
         let key = peel_one_ref(&kt).clone();
@@ -5416,6 +5458,80 @@ fn infer_mapping_literal(
         return Err(err("Dict literal requires Int, String or Symbol keys and owned supported values", span));
     }
     Ok(expected.cloned().unwrap_or(Type::Named { name: "Dict".into(), args: vec![key, value], span }))
+}
+
+fn is_spread_key(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, .. }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_SPREAD))
+}
+
+/// A map on the left of `|`: a `Dict` or a type with `MutableMapping`, owned or behind a reference.
+fn is_map_operand(types: &TypeEnv, t: &Type) -> bool {
+    let mut ty = t;
+    while let Type::Ref { inner, .. } = ty { ty = inner; }
+    match ty {
+        Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => true,
+        Type::Named { .. } => crate::protocols::nominal_mapping_args(types, ty, true).ok().flatten().is_some(),
+        _ => false,
+    }
+}
+
+/// `a | b` of maps (SPEC «Diccionarios», unión): both operands move; the result is `a` with the
+/// entries of the `Dict` `b` put in order.
+fn map_union_type(types: &TypeEnv, lt: &Type, rt: &Type, span: Span) -> DiagResult<Type> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    if !types.mapping_syntax {
+        return Err(err("a map union `a | b` is only allowed as the value of a local, an assignment to a local, the tail or a `return`: bind it to a local first"));
+    }
+    if matches!(lt, Type::Ref { .. }) {
+        return Err(err("`|` moves both maps: use a copy (`a.copy() | b`) to keep the left one"));
+    }
+    let selection = crate::mapping_access::select_operation(types, lt, None, "put", span)?
+        .ok_or_else(|| err("the left operand of `|` must be a map with MutableMapping"))?;
+    union_source(types, &selection, rt, span)?;
+    Ok(lt.clone())
+}
+
+/// The right operand of `|` / `|=`: an owned `Dict` with the target's key and value types.
+fn union_source(_types: &TypeEnv, target: &crate::mapping_access::Selection, rt: &Type, span: Span) -> DiagResult<()> {
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    if matches!(rt, Type::Ref { .. }) {
+        return Err(err("a map union moves its right operand: use a copy (`b.copy()`) to keep it"));
+    }
+    let Type::Named { name, args, .. } = rt else {
+        return Err(err("the right operand of a map union must be a Dict[K, V]"));
+    };
+    if name != "Dict" || args.len() != 2 {
+        return Err(err("the right operand of a map union must be a Dict[K, V]"));
+    }
+    if !types_compatible(&args[0], &target.key) || !types_compatible(&args[1], &target.value) {
+        return Err(err("map union key or value type mismatch"));
+    }
+    Ok(())
+}
+
+/// The target of `|=`: a local, or a physical field of a struct (not a mapping entry).
+fn union_target_place(e: &Expr, env: &HashMap<String, Type>, types: &TypeEnv) -> bool {
+    match e {
+        Expr::Ident { .. } => true,
+        Expr::Field { base, field, .. } => {
+            let Some(bt) = field_base_type(base, env) else { return false };
+            let mut ty = &bt;
+            while let Type::Ref { inner, .. } = ty { ty = inner; }
+            matches!(ty, Type::Named { name, .. }
+                if types.structs.get(name).is_some_and(|s| s.fields.iter().any(|f| &f.name == field)))
+                && union_target_place(base, env, types)
+        }
+        _ => false,
+    }
+}
+
+/// The type of a local or of a chain of physical fields from one, without checking it.
+fn field_base_type(e: &Expr, env: &HashMap<String, Type>) -> Option<Type> {
+    match e {
+        Expr::Ident { name, .. } => env.get(name).cloned(),
+        _ => None,
+    }
 }
 
 const COMPREHENSION_PLACEHOLDER: &str = "$Comprehension";

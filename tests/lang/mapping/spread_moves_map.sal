@@ -1,0 +1,5 @@
+# error: E_MOVED
+fn main() -> Int ! alloc
+    a = {x: 1}
+    m = {...a, y: 2}
+    a.len() + m.len()

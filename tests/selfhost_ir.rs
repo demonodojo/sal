@@ -2218,6 +2218,17 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/mapping/raw_metadata_map_release.sal",
     "tests/lang/mapping/tree_map_slot_reborrow.sal",
     "tests/lang/mapping/tree_map_string_stress.sal",
+    // P8: map union `|` / `|=` and literal spread `...m`.
+    "tests/lang/mapping/spread_custom_first_entry.sal",
+    "tests/lang/mapping/spread_first_and_later.sal",
+    "tests/lang/mapping/union_assign_update_order.sal",
+    "tests/lang/mapping/union_moves_both_right_wins.sal",
+    "tests/lang/mapping/union_string_values_chain.sal",
+    "tests/lang/mapping/union_custom_tree_map.sal",
+    "tests/lang/mapping/spread_dict_into_tree_map.sal",
+    "tests/lang/mapping/union_custom_first_put.sal",
+    // Two TreeMap copies of one method used to share spans (`max_span_end` and shifted copies).
+    "tests/lang/mapping/tree_map_two_value_types.sal",
 ];
 
 #[test]

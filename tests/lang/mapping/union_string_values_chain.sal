@@ -1,0 +1,17 @@
+# exit: 4
+# stdout: a:1 b:22 c:3 d:4 |
+# A chain `a | b | c` groups to the left; owned `String` values move with their entries and the
+# replaced one is released. The union is also a function's tail, and a literal is an operand.
+fn merge(a: Dict[String, String], b: Dict[String, String]) -> Dict[String, String] ! alloc
+    a | b
+
+fn main() -> Int ! alloc, io
+    a = {a: "1".dup(), b: "2".dup()}
+    b = {b: "22".dup(), c: "3".dup()}
+    c = {d: "4".dup()}
+    m = merge(a, b) | c
+    n = {a: "x".dup()} | m
+    for k, v in n.items()
+        print_str(k + ":" + v + " ")
+    print_str("|")
+    n.len()

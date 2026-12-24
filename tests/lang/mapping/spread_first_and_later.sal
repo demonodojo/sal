@@ -1,0 +1,15 @@
+# exit: 5
+# stdout: a=1 port=7 b=2 c=30 d=4 
+# `...m` in a literal moves `m` in. A first spread is the start of the map; later entries and
+# spreads go in order, a repeated key keeping its first place and taking the last value. A copy
+# (`...m.copy()`) keeps `m`, and a temporary can be spread.
+fn make() -> Dict[String, Int] ! alloc
+    {c: 30, d: 4}
+
+fn main() -> Int ! alloc, io
+    base = {a: 1, port: 80}
+    extra = {b: 2, c: 3}
+    let m: Dict[String, Int] = {...base, port: 7, ...extra.copy(), ...make()}
+    for k, v in m.items()
+        print_str(k + "=" + v.to_str() + " ")
+    m.len() + extra.len() - 2

@@ -1,0 +1,11 @@
+# exit: 3
+# stdout: x=1 y=20 z=3 
+# `a | b` moves both maps: the result keeps the left map's order, a key the right map repeats
+# keeps its place and takes the right value, and the new keys go to the end.
+fn main() -> Int ! alloc, io
+    a = {x: 1, y: 2}
+    b = {y: 20, z: 3}
+    c = a | b
+    for k, v in c.items()
+        print_str(k + "=" + v.to_str() + " ")
+    c.len()

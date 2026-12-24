@@ -24,6 +24,31 @@ thread_local! {
     static COMPREHENSIONS: std::cell::RefCell<HashMap<String, Type>> = Default::default();
 }
 
+fn is_spread(e: &Expr) -> bool { is_marker(e, crate::parser::MAPPING_SPREAD) }
+
+/// A `|` (a map union once typed) or a `|=` anywhere in the program: the preliminary inference
+/// tells which `|` are unions (SPEC «Diccionarios», unión).
+pub(crate) fn has_unions(program: &Program) -> bool {
+    program.items.iter().any(|item| {
+        let Item::Fn(f) = item else { return false };
+        let mut b = f.body.clone();
+        let mut found = false;
+        crate::specialize::walk_block(&mut b, &mut |e| found |= is_marker(e, crate::parser::MAPPING_UNION_ASSIGN)
+            || matches!(e, Expr::Binary { op: BinOp::Bor, .. }), &mut |_| {});
+        found
+    })
+}
+
+fn has_union_assign(program: &Program) -> bool {
+    program.items.iter().any(|item| {
+        let Item::Fn(f) = item else { return false };
+        let mut b = f.body.clone();
+        let mut found = false;
+        crate::specialize::walk_block(&mut b, &mut |e| found |= is_marker(e, crate::parser::MAPPING_UNION_ASSIGN), &mut |_| {});
+        found
+    })
+}
+
 pub(crate) fn has_literals(program: &Program) -> bool {
     program.items.iter().any(|item| {
         let Item::Fn(f) = item else { return false };
@@ -36,7 +61,7 @@ pub(crate) fn has_literals(program: &Program) -> bool {
 }
 
 pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
-    if !has_literals(program) { return Ok(()); }
+    if !has_literals(program) && !has_unions(program) { return Ok(()); }
     let mut preliminary = env.clone();
     preliminary.mapping_syntax = true;
     let inferred = infer_program_with_env(program, &preliminary)?;
@@ -56,7 +81,160 @@ pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
         return Err(vec![Diagnostic::new(ErrorCode::EType,
             "mapping literal remains in an unsupported expression context", Span::default())]);
     }
+    if has_union_assign(program) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "`|=` remains in an unsupported context", Span::default())]);
+    }
     Ok(())
+}
+
+/// The map type of `e` when it is a map union `a | b` (its preliminary type is a map).
+fn union_type<'a>(e: &Expr, types: &'a ExprTypes) -> Option<&'a Type> {
+    let Expr::Binary { op: BinOp::Bor, span, .. } = e else { return None };
+    types.get(&(span.start, span.end)).filter(|t| matches!(t, Type::Named { name, args, .. }
+        if !(args.is_empty() && name == "Int")))
+}
+
+/// `a | b` (SPEC «Diccionarios», unión) as statements in the containing scope: `$union = a`
+/// moves the left map (its storage is the result), then `dict_update($union, b)` moves the right
+/// one in, its entries in order, the right value winning. A chain `a | b | c` nests to the left.
+fn materialize_union(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
+    let ty = union_type(e, types).cloned().expect("checked union");
+    let Expr::Binary { left, right, span, .. } = e else { unreachable!() };
+    let span = *span;
+    if union_type(left, types).is_some() {
+        materialize_union(left, prefix, types)?;
+    } else {
+        materialize(left, prefix, types)?;
+    }
+    if union_type(right, types).is_some() {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "bind the right operand of a map union `|` to a local first", right.span())]);
+    }
+    materialize(right, prefix, types)?;
+    let map = format!("$union_{}_{}", span.start, span.end);
+    let left = std::mem::replace(left.as_mut(), Expr::Unit { span });
+    let right = std::mem::replace(right.as_mut(), Expr::Unit { span });
+    let right_span = right.span();
+    prefix.push(binding(map.clone(), Some(ty.clone()), left, point(span, span.start)));
+    let receiver = ident(&map, point(right_span, right_span.end));
+    // The call gets a span of its own, from the left operand to the start of the right one
+    // (`a |`, which no source expression covers): the span→type table would otherwise type the
+    // `Unit` call as the map and drop its result.
+    let call_span = Span { start: span.start, end: right_span.start, ..span };
+    if is_dict(&ty) {
+        prefix.push(Stmt::Expr(call("dict_update", vec![], vec![receiver, right], call_span)));
+    } else {
+        let source = types.get(&(right_span.start, right_span.end)).cloned().ok_or_else(|| vec![
+            Diagnostic::new(ErrorCode::EType, "map union has no resolved right operand type", right_span)])?;
+        let mut spans = SyntheticSpans::at(right_span, types);
+        let target = Expr::Unary { op: UnOp::RefMut, expr: Box::new(receiver), span: spans.next() };
+        drain(right, source, &ty, Sink::Put(target), &mut spans, prefix)?;
+    }
+    *e = ident(&map, span);
+    Ok(())
+}
+
+fn is_dict(t: &Type) -> bool {
+    matches!(t, Type::Named { name, args, .. } if name == "Dict" && args.len() == 2)
+}
+
+/// Spans for the statements a drain generates: all end at the drained operand's end, the program
+/// point of the bootstrap's borrow checker (`span.end`), and each has its own key in the
+/// span→type tables. Their starts go down from that end, skipping the start of every typed
+/// expression that ends there too (the operand and its rightmost parts), so none takes a source
+/// expression's key. A start past the end (start > end) is no good: the drops pass would no
+/// longer see the moves inside the generated loop.
+struct SyntheticSpans {
+    like: Span,
+    next_start: u32,
+    taken: std::collections::HashSet<u32>,
+    /// The first span, for the `put` / `build_insert` call: the closest start to the operand, so
+    /// that its specialization is ordered after the source calls before it, as in the selfhost.
+    sink: Span,
+}
+
+impl SyntheticSpans {
+    fn at(source: Span, types: &ExprTypes) -> Self {
+        let taken = types.keys().filter(|(_, end)| *end == source.end).map(|(start, _)| *start).collect();
+        let mut spans = SyntheticSpans { like: source, next_start: source.end, taken, sink: source };
+        spans.sink = spans.next();
+        spans
+    }
+
+    fn next(&mut self) -> Span {
+        loop {
+            self.next_start = self.next_start.saturating_sub(1);
+            if !self.taken.contains(&self.next_start) || self.next_start == 0 {
+                break;
+            }
+        }
+        self.taken.insert(self.next_start);
+        Span { start: self.next_start, end: self.like.end, ..self.like }
+    }
+}
+
+/// Where a drained `Dict` puts its entries: `T.put` through `&mut` receiver, or the builder local
+/// of a literal (`m = T.build_insert(m, k, v)`).
+enum Sink {
+    Put(Expr),
+    Build(String),
+}
+
+/// P8b (SPEC «Diccionarios», unión y expansión): the entries of the `Dict` `source` go, in its
+/// order, into a map of another type `target`. The Mapping protocols have no iteration, so this
+/// walks the `Dict` itself: a snapshot of its keys (`dict_keys`, reversed, so that `list_pop`
+/// hands them over first to last), and for each, `dict_pop` moves the value out and `put` /
+/// `build_insert` moves key and value in. The key always exists, so this `dict_pop` (on a
+/// `$drain_` local, a name no program can write) has no `panic` effect (`crate::effects`).
+/// The emptied `Dict` and the snapshot are released at the end of the scope, as any local.
+fn drain(source: Expr, source_ty: Type, target: &Type, sink: Sink, spans: &mut SyntheticSpans, prefix: &mut Vec<Stmt>) -> DiagResult<()> {
+    let at = spans.like;
+    let Type::Named { name: tn, args: parameters, .. } = peel(target) else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "map union requires a named map type", at)]);
+    };
+    let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
+    let src = format!("{DRAIN_PREFIX}{}_{}", at.start, at.end);
+    let keys = format!("{src}_keys");
+    let key = format!("{src}_k");
+    let value = format!("{src}_v");
+    prefix.push(binding(src.clone(), Some(source_ty), source, spans.next()));
+    let snapshot = call("dict_keys", vec![], vec![ident(&src, spans.next())], spans.next());
+    prefix.push(binding(keys.clone(), None, snapshot, spans.next()));
+    prefix.push(Stmt::Expr(call("list_reverse", vec![], vec![ident(&keys, spans.next())], spans.next())));
+    let len = call("list_len", vec![], vec![ident(&keys, spans.next())], spans.next());
+    let cond = Expr::Binary { op: BinOp::Gt, left: Box::new(len), right: Box::new(Expr::Int { value: 0, span: spans.next() }), span: spans.next() };
+    let mut body = Vec::new();
+    let pop_key = call("list_pop", vec![], vec![ident(&keys, spans.next())], spans.next());
+    body.push(binding(key.clone(), None, pop_key, spans.next()));
+    let pop_value = call("dict_pop", vec![], vec![ident(&src, spans.next()), ident(&key, spans.next())], spans.next());
+    body.push(binding(value.clone(), None, pop_value, spans.next()));
+    let entry = vec![ident(&key, spans.next()), ident(&value, spans.next())];
+    match sink {
+        Sink::Put(receiver) => {
+            let mut args = vec![receiver];
+            args.extend(entry);
+            body.push(Stmt::Expr(call(&format!("{tn}__put"), generic_args, args, spans.sink)));
+        }
+        Sink::Build(map) => {
+            let mut args = vec![ident(&map, spans.next())];
+            args.extend(entry);
+            let insert = call(&format!("{tn}__build_insert"), generic_args, args, spans.sink);
+            body.push(Stmt::Assign { target: ident(&map, spans.next()), value: insert, span: spans.next() });
+        }
+    }
+    let span = spans.next();
+    prefix.push(Stmt::While { cond, body: Block { stmts: body, tail: None, span }, span });
+    Ok(())
+}
+
+/// The local a drain moves its `Dict` into: a `dict_pop` on it cannot miss.
+pub(crate) const DRAIN_PREFIX: &str = "$drain_";
+
+fn peel(t: &Type) -> &Type {
+    let mut t = t;
+    while let Type::Ref { inner, .. } = t { t = inner; }
+    t
 }
 
 fn ident(name: &str, span: Span) -> Expr {
@@ -79,6 +257,13 @@ fn point(span: Span, at: u32) -> Span {
 /// scope, not an opaque expression block (which would obscure moves/drops).
 /// Argument/condition literals are deliberately gated until expression
 /// temporaries can be hoisted without changing evaluation order.
+/// The value of a binding, an assignment to a local, a `return` or a tail: the only places a map
+/// union is lowered (the selfhost identifies it by that statement), or anything `materialize` takes.
+fn materialize_value(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
+    if union_type(e, types).is_some() { return materialize_union(e, prefix, types); }
+    materialize(e, prefix, types)
+}
+
 fn materialize(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
     if !is_literal(e) { return visit_expr(e, types); }
     let Expr::Call { args, span, .. } = e else { unreachable!() };
@@ -97,9 +282,36 @@ fn materialize(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagR
     let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
     let open = point(span, span.start);
     let empty = if builtin { "dict_new".into() } else { format!("{name}__build_empty") };
-    prefix.push(binding(map.clone(), Some(ty.clone()), call(&empty, generic_args.clone(), vec![], open), open));
+    let entries = std::mem::take(args);
+    // A first spread entry (`{...d, k: v}`) is the start of the map: `d` moves in whole.
+    // A first spread of a `Dict` into another map type is drained into an empty one.
+    let first_spread = entries.first().is_some_and(is_spread)
+        && (builtin || !entries.get(1).and_then(|v| types.get(&(v.span().start, v.span().end))).is_some_and(is_dict));
+    if !first_spread {
+        prefix.push(binding(map.clone(), Some(ty.clone()), call(&empty, generic_args.clone(), vec![], open), open));
+    }
 
-    for (i, pair) in std::mem::take(args).chunks_exact(2).enumerate() {
+    for (i, pair) in entries.chunks_exact(2).enumerate() {
+        if is_spread(&pair[0]) {
+            let mut value = pair[1].clone();
+            materialize(&mut value, prefix, types)?;
+            let value_span = value.span();
+            if i == 0 && first_spread {
+                prefix.push(binding(map.clone(), Some(ty.clone()), value, open));
+            } else if !builtin {
+                // A `Dict` spread into another map type: its entries go in with `build_insert`.
+                let source = types.get(&(value_span.start, value_span.end)).cloned().ok_or_else(|| vec![
+                    Diagnostic::new(ErrorCode::EType, "spread has no resolved map type", value_span)])?;
+                let mut spans = SyntheticSpans::at(value_span, types);
+                drain(value, source, &ty, Sink::Build(map.clone()), &mut spans, prefix)?;
+            } else {
+                // A later spread puts the entries of a `Dict` in order (`update`): a key that is
+                // already there keeps its place and takes the new value.
+                let receiver = ident(&map, point(value_span, value_span.end));
+                prefix.push(Stmt::Expr(call("dict_update", vec![], vec![receiver, value], Span::merge(pair[0].span(), value_span))));
+            }
+            continue;
+        }
         let mut key = pair[0].clone();
         let mut value = pair[1].clone();
         visit_expr(&mut key, types)?;
@@ -180,18 +392,47 @@ fn lower_block(block: &mut Block, types: &ExprTypes) -> DiagResult<()> {
                 }
                 continue;
             }
-            Stmt::Let { init, .. } => materialize(init, &mut out, types)?,
+            Stmt::Expr(e) if is_marker(e, crate::parser::MAPPING_UNION_ASSIGN) => {
+                // `t |= v` (SPEC «Diccionarios», unión): `update`, which moves `v` in.
+                let Expr::Call { args, span, .. } = e else { unreachable!() };
+                let span = *span;
+                let mut args = std::mem::take(args);
+                let target_span = args[0].span();
+                let target_ty = types.get(&(target_span.start, target_span.end)).cloned().ok_or_else(|| vec![
+                    Diagnostic::new(ErrorCode::EType, "`|=` has no resolved target type", target_span)])?;
+                visit_expr(&mut args[0], types)?;
+                materialize(&mut args[1], &mut out, types)?;
+                if is_dict(peel(&target_ty)) {
+                    out.push(Stmt::Expr(call("dict_update", vec![], args, span)));
+                } else {
+                    let right_span = args[1].span();
+                    let source = types.get(&(right_span.start, right_span.end)).cloned().ok_or_else(|| vec![
+                        Diagnostic::new(ErrorCode::EType, "`|=` has no resolved right operand type", right_span)])?;
+                    let right = args.pop().expect("two operands");
+                    let place = args.pop().expect("two operands");
+                    let mut spans = SyntheticSpans::at(right_span, types);
+                    // Through a `&mut T` the receiver is the reference itself; otherwise a loan.
+                    let receiver = if matches!(target_ty, Type::Ref { mutable: true, .. }) {
+                        place
+                    } else {
+                        Expr::Unary { op: UnOp::RefMut, expr: Box::new(place), span: spans.next() }
+                    };
+                    drain(right, source, &target_ty, Sink::Put(receiver), &mut spans, &mut out)?;
+                }
+                continue;
+            }
+            Stmt::Let { init, .. } => materialize_value(init, &mut out, types)?,
             Stmt::Assign { target, value, .. } => {
                 visit_expr(target, types)?;
                 // Restrict expansion to local assignments: arbitrary places
                 // require preserving evaluation order of receiver/index.
                 if matches!(target, Expr::Ident { .. }) {
-                    materialize(value, &mut out, types)?;
+                    materialize_value(value, &mut out, types)?;
                 } else {
                     visit_expr(value, types)?;
                 }
             }
-            Stmt::Return { value: Some(value), .. } => materialize(value, &mut out, types)?,
+            Stmt::Return { value: Some(value), .. } => materialize_value(value, &mut out, types)?,
             Stmt::Expr(e) => visit_expr(e, types)?,
             Stmt::While { cond, body, .. } => {
                 visit_expr(cond, types)?;
@@ -202,7 +443,7 @@ fn lower_block(block: &mut Block, types: &ExprTypes) -> DiagResult<()> {
         out.push(statement);
     }
     if let Some(tail) = &mut block.tail {
-        materialize(tail, &mut out, types)?;
+        materialize_value(tail, &mut out, types)?;
     }
     block.stmts = out;
     Ok(())

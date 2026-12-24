@@ -1,0 +1,22 @@
+# exit: 4
+# stdout: x=10 y=2 z=3 w=9 
+# `d |= e` puts the entries of `e` into `d` in order and moves `e`: through a local, a
+# `&mut Dict` parameter and a struct field; the right operand can be a literal.
+struct Cfg
+    m: Dict[String, Int]
+    n: Int
+
+fn add(d: &mut Dict[String, Int], e: Dict[String, Int]) -> Unit ! alloc
+    d |= e
+
+fn main() -> Int ! alloc, io
+    d = {x: 1, y: 2}
+    e = {x: 10, z: 3}
+    d |= e
+    w = {w: 9}
+    add(&mut d, w)
+    cfg = Cfg(d, 0)
+    cfg.m |= {y: 2}
+    for k, v in cfg.m.items()
+        print_str(k + "=" + v.to_str() + " ")
+    cfg.m.len()

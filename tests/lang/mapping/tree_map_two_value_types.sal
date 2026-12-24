@@ -1,0 +1,19 @@
+# exit: 24
+# stdout: x2
+# Two TreeMap instances with the same key type: each copy of a method gets spans of its own, so
+# `TreeMap__String_Int__at_mut` is lowered with its own types, not those of the `String` copy.
+import "../../../std/collections/tree_map.sal"
+
+fn names() -> String ! alloc, panic
+    let s: TreeMap[String, String] = {b: "1".dup()}
+    k1 = "b".dup()
+    s.put(k1, "x2".dup())
+    k = "b".dup()
+    s.at(&k).clone()
+
+fn main() -> Int ! alloc, panic, io
+    let t: TreeMap[String, Int] = {b: 2, a: 1}
+    k = "b".dup()
+    t.put(k, 22)
+    print_str(names())
+    t["b"] + t.len()

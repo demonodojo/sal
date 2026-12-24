@@ -291,7 +291,9 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     // `d.pop(k)` panics on a missing key, and `dict_last_key` (`d.popitem()`)
                     // on an empty dict, copying the key.
                     "dict_get_or" | "dict_setdefault" | "dict_update" => used.alloc = true,
-                    "dict_pop" => used.panic = true,
+                    // A drain (`crate::mapping_literals::drain`) pops keys from the `Dict`'s own
+                    // snapshot: they are always there.
+                    "dict_pop" if !matches!(args.first(), Some(Expr::Ident { name, .. }) if name.starts_with(crate::mapping_literals::DRAIN_PREFIX)) => used.panic = true,
                     "dict_last_key" => { used.panic = true; used.alloc = true; }
                     _ => {}
                 }

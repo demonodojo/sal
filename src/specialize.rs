@@ -1110,7 +1110,11 @@ pub(crate) fn max_span_end(p: &Program) -> u32 {
         match v {
             serde_json::Value::Object(o) => {
                 if is_span(o) {
-                    if let Some(e) = o.get("end").and_then(|x| x.as_u64()) {
+                    // A span at or past 2^31 belongs to a copy `shift_spans` already moved: it is
+                    // not source. Counting it gave a stride of 2^31, and `span_base` then shifted
+                    // every other copy by 0 or 2^31, so two copies of one method (`T__S_Int__at_mut`
+                    // and `T__S_String__at_mut`) shared spans and the span→type tables mixed them.
+                    if let Some(e) = o.get("end").and_then(|x| x.as_u64()).filter(|e| *e < 1u64 << 31) {
                         *m = (*m).max(e);
                     }
                 }
