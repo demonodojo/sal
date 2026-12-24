@@ -1,0 +1,38 @@
+# exit: 0
+# stdout: 3 2 1 3 6 4 2 9
+# A comprehension inside an expression is built just before the statement, as a literal: an
+# argument, a borrowed argument, the right side of `in`, a literal's value, a constructor, the
+# iterable of a `for`, an operand of `|` and a call in the value of another comprehension.
+struct Cfg
+    squares: Dict[Int, Int]
+
+fn count(d: Dict[Int, Int]) -> Int
+    d.len()
+
+fn peek(d: &Dict[Int, Int]) -> Int
+    d.len()
+
+fn keys_of(d: Dict[Int, Int]) -> List[Int] ! alloc
+    d.keys()
+
+fn main() -> Int ! alloc, io, panic
+    a = count({[x]: x for x in 0..3})
+    b = peek(&{[x]: x for x in 0..5 if x % 2 == 1})
+    has = if 2 in {[x]: x for x in 0..3}
+        1
+    else
+        0
+    m = {inner: {[x]: x for x in 0..3}}
+    cfg = Cfg({[x]: x * x for x in 0..6})
+    sum = 0
+    for k in keys_of({[x + 1]: 0 for x in 0..2})
+        sum = sum + k
+    sum = sum + 1
+    u = {[x]: x for x in 0..2} | {[x]: 9 for x in 1..2}
+    n = {[y]: count({[x]: x for x in 0..y}) for y in 0..4}
+    inner = m["inner"].len()
+    squares = cfg.squares.len()
+    size = u.len()
+    last = u[1]
+    print(a.to_str() + " " + b.to_str() + " " + has.to_str() + " " + inner.to_str() + " " + squares.to_str() + " " + sum.to_str() + " " + size.to_str() + " " + last.to_str())
+    n[3] - 3

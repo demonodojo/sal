@@ -1,0 +1,51 @@
+# exit: 60
+# stdout: 1 a 1 b 1 c 1 d 1 e f 1 1 g 1 n h .
+fn say(s: &String) -> String ! alloc, io
+    print_str(s + " ")
+    s.clone()
+
+fn num() -> Int ! io
+    print_str("1 ")
+    1
+
+fn no() -> Bool ! io
+    print_str("n ")
+    false
+
+struct Pair
+    a: Int
+    b: Int
+
+fn two(n: Int, s: &String) -> Int
+    n + s.len()
+
+fn grow(xs: &mut List[Int]) -> String ! alloc
+    xs.push(1)
+    "abc" + xs.len().to_str()
+
+fn bump(n: &mut Int) -> String ! alloc
+    *n = *n + 10
+    "ab" + n.to_str()
+
+fn keep(p: Pair, s: &String) -> Int
+    p.a * 2 + p.b + s.len()
+
+# Operands run left to right, also when one of them needs a temporary.
+fn main() -> Int ! alloc, io, panic
+    x = num() + say(&"a").len()
+    x = x + two(num(), &say(&"b"))
+    p = Pair(num() * 3, say(&"c").len())
+    let e: Dict[String, Int] = {d: 1}
+    w = num() - 2 * e[say(&"d")]
+    t = num().to_str() + say(&"e") + "-" + say(&"f") + num().to_str()
+    m = keep(Pair(num(), 2), &say(&"g"))
+    xs = List.new[Int]()
+    y = xs.len() * 100 + grow(&mut xs).len()
+    n = 1
+    z = n + bump(&mut n).len()
+    ok = num() == 1 && (no() || say(&"h").len() == 1)
+    print(".")
+    if ok
+        x + p.a + p.b + w + t.len() + m + y + z + 34
+    else
+        0

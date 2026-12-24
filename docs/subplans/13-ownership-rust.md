@@ -282,6 +282,16 @@ Medida: la IR de stage1 sobre los 1167 `.sal` de fuera de `selfhost/` es idénti
 - `tests/semantics.rs`, `tests/drops.rs`: el diagnóstico o la IR que la SPEC fija, escritos a mano.
 - Selfhost: `cargo test --test selfhost_ir -- --test-threads=1`.
 
+## Structs y cajas `any` que nadie soltaba (2026-12-24)
+
+Cerrado en los dos compiladores, con la IR idéntica:
+
+- El fallo de `try` suelta también los structs locales, de todos los ámbitos abiertos, como un `return` en ese punto (`return_struct_drops` / `leave_struct_drops`; `drops/try_failure_releases_structs`). El octavo paso solo cubría los locales que libera `elaborate_drops`.
+- Un parámetro `any[P]` por valor es de la función que lo recibe (`owned_param_release` / `dr_param_generic_kind`; `drops/any_param_released`).
+- El struct temporal de `mk(3).n`, con `n` escalar, y los de una condición `elsif` o el lado derecho de `&&`/`||` se ligan y se sueltan (`drops/temp_struct_scalar_field_operand`, `drops/temp_struct_in_condition`).
+
+Queda: en el fallo de un `try` o un `return` en una rama, un struct local que otro punto del ámbito mueve no se suelta.
+
 ## Verificación
 
 | Se tocó | Comando |

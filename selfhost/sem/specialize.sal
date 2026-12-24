@@ -790,8 +790,7 @@ fn sp_called_fns(fns: &List[TFn], i: Int, out: &mut List[String]) -> Int ! alloc
         sp_called_fns(fns, i + 1, out)
 
 fn sp_called_block(b: &TBlock, out: &mut List[String]) -> Int ! alloc
-    # A tail `a | b` is a map union candidate too: it becomes one if the inference selects it.
-    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) + mapping_union_tail_place(b) > 0
+    if sp_has(out, &"$scan_mapping_dots") == 1 && mapping_dot_tail_place(b) == 1
         if sp_has(out, &"$mapping_dot_candidate") == 0
             out.push("$mapping_dot_candidate")
     sp_called_stmts(&b.stmts, 0, out)
@@ -804,7 +803,7 @@ fn sp_called_stmts(xs: &List[TStmt], i: Int, out: &mut List[String]) -> Int ! al
         st = xs.get(i)
         # Only the mapping discovery pass opts into collecting field
         # assignment candidates. Ordinary call-graph scans stay unchanged.
-        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) + mapping_union_place(&st) > 0)
+        if sp_has(out, &"$scan_mapping_dots") == 1 && (mapping_dot_write_place(&st) + mapping_dot_read_place(&st) > 0)
             if sp_has(out, &"$mapping_dot_candidate") == 0
                 out.push("$mapping_dot_candidate")
         sp_called_expr(&st.expr, out)
@@ -821,7 +820,12 @@ fn sp_called_exprs(xs: &List[Expr], i: Int, out: &mut List[String]) -> Int ! all
 fn sp_called_expr(e: &Expr, out: &mut List[String]) -> Int ! alloc
     match e
         XCall(name, args, _, _) => sp_called_call(&name, &args, out)
-        XBin(_, l, r) => sp_called_pair(&l, &r, out)
+        XBin(op, l, r) =>
+            # `a | b` becomes a map union if the inference selects it; the lowering always runs,
+            # to take the offset out of the operation (`t_op_union`).
+            if t_op_union(&op) == 1 && sp_has(out, &"$mapping_dot_condition") == 0
+                out.push("$mapping_dot_condition")
+            sp_called_pair(&l, &r, out)
         XTo(_, inner) => sp_called_expr(&inner, out)
         XOn(_, body, _, _) => sp_called_block(&body, out)
         XBlock(body) => sp_called_block(&body, out)

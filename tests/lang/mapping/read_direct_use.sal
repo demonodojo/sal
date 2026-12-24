@@ -1,0 +1,23 @@
+# exit: 29
+# stdout: helloxhihello
+# A non-scalar value read with `d[k]` or `d.k` is lent as `&V`, and can be used directly as an
+# operand, an argument or the receiver of a method that does not mutate it: the loan of `d`
+# ends with the expression. One kept through a call (`keep(d.a)`) lasts as long as its result.
+fn size(s: &String) -> Int
+    s.len()
+
+fn keep(s: &String) -> &String
+    s
+
+fn main() -> Int ! alloc, panic, io
+    d = {a: d"hello", b: d"hi"}
+    x = d.a + "x"
+    print(x)
+    print(d["b"] + d.a)
+    r = keep(d.a)
+    n = r.len()
+    l = List.new[Int]()
+    l.push(4)
+    l.push(5)
+    ls = {xs: l}
+    d.a.len() + d["b"].len() + size(d.a) + x.len() + n + ls.xs.len() + ls["xs"].get(0)

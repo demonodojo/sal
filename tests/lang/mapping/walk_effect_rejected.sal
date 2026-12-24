@@ -1,0 +1,13 @@
+# error: E_EFFECT
+import "../../../std/collections/tree_map.sal"
+
+# A loop has the effects of the methods it calls: `key_at` declares `panic`.
+fn count(m: &TreeMap[String, Int]) -> Int
+    n = 0
+    for k in m
+        n = n + 1
+    n
+
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1}
+    count(&t)

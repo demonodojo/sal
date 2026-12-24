@@ -1,0 +1,49 @@
+# exit: 38
+protocol Value
+    method value(&self) -> Int
+
+struct Name impl Value
+    text: String
+    n: Int
+
+struct Holder
+    v: any[Value]
+    n: Int
+
+method Name.value(&self) -> Int
+    self.n + self.text.len()
+
+fn mk(n: Int) -> Name ! alloc
+    Name("ab".dup(), n)
+
+fn read(x: any[Value]) -> Int
+    x.value()
+
+fn unused(x: any[Value]) -> Int
+    1
+
+fn pass(x: any[Value]) -> Int
+    read(x)
+
+fn back(x: any[Value]) -> any[Value]
+    x
+
+fn some(x: any[Value], keep: Bool) -> Int
+    if keep
+        return read(x)
+    0
+
+fn hold(x: any[Value]) -> Holder ! alloc
+    Holder(x, 1)
+
+# A by-value `any[P]` parameter owns its box: the fn releases it, unless it moves it on.
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        b = back(mk(1))
+        let local: any[Value] = mk(2)
+        h = hold(mk(3))
+        n = read(mk(4)) + unused(mk(5)) + pass(mk(6)) + some(mk(7), true) + some(mk(8), false) + b.value() + read(local) + h.v.value() + h.n - 1
+        i = i + 1
+    n + 2

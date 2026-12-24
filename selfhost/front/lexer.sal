@@ -202,6 +202,10 @@ TK_ELLIPSIS = 72
 # `|=`: the union of a map with another, in place (`a |= b`).
 TK_PIPE_EQ = 73
 
+# A lexical error (an unexpected character, an unclosed string): its text is the message, and
+# `parse_program` reports the first one as E_PARSE, as the bootstrap's lexer does.
+TK_LEX_ERROR = 74
+
 # Mapping literal delimiters participate in soft layout like brackets.
 fn TK_LBRACE() -> Int
     65
@@ -814,6 +818,9 @@ fn lex_quoted(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int], 
     raw = ""
     raw2 = read_string_chars(src, i + 1, n, raw)
     end = string_end(src, i + 1, n)
+    # Without its closing quote on the same line, the string is unclosed (src/lexer.rs).
+    if end >= n || src.slice(i + 1, end).contains("\n") == 1
+        _e = tok_push(out, TK_LEX_ERROR, &"unclosed string", 0)
     nraw = raw2.len()
     empty = ""
     if kind == TK_FSTRING()
@@ -910,6 +917,9 @@ fn lex_tok_rest5(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int
             _p = tok_push(out, kind, &text, 0)
             lex_go(src, end, n, out, st, 0)
     else
+        # A printable ASCII character no token starts with (`$`, a backquote…).
+        if c > 32 && c < 127
+            _e = tok_push(out, TK_LEX_ERROR, &("unexpected character '" + c.to_str() + "'"), 0)
         lex_go(src, i + 1, n, out, st, 0)
 
 fn lex(src: &String) -> Toks ! alloc

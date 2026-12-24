@@ -1,0 +1,36 @@
+# exit: 26
+# stdout: a b a 1 b a b a b n a b .
+# Computed `String` keys in nested paths: reads, `op=`, `in` and `delete`. They run from the root to
+# the leaf, once each, and are released after the walk; the right side of `&&` may not run them.
+fn say(s: &String) -> String ! alloc, io
+    print_str(s + " ")
+    s.clone()
+
+fn num() -> Int ! io
+    print_str("1 ")
+    1
+
+struct Conf
+    name: String
+
+fn no() -> Bool ! io
+    print_str("n ")
+    false
+
+fn main() -> Int ! alloc, io, panic
+    let e: Dict[String, Dict[String, Int]] = {a: {b: 3}}
+    let f: Dict[String, Dict[Int, Dict[String, String]]] = {a: {[1]: {b: "xyzw".dup()}}}
+    x = e[say(&"a")][say(&"b")]
+    n = f[say(&"a")][num()][say(&"b")].len()
+    e[say(&"a")][say(&"b")] += 10
+    has = say(&"b") in e[say(&"a")]
+    lazy = no() && e["zz".dup()].b == 0
+    gone = delete e[say(&"a")][say(&"b")]
+    print(".")
+    c = Conf("a".dup())
+    y = f[c.name][1].b.len()
+    r = f[c.name + ""][1][c.name.slice(0, 0) + "b"]
+    if has && gone && !lazy
+        x + n + y + r.len() + e.a.len() + c.name.len() + 10
+    else
+        0

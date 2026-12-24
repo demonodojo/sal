@@ -17,13 +17,14 @@
 //! or the tail of its body); otherwise the preliminary inference of `mapping_literals::lower`
 //! takes `K` and `V` from the first `$comprehension_put`, as a literal takes them from its first
 //! entry, and lowers both markers to `dict_new` / `dict_put` or the `MappingBuilder` calls.
-//! A comprehension anywhere else is `E_TYPE`, like a literal.
+//! Inside an expression the map is built just before the statement (`Hoist`), as a literal, when
+//! that is the order the program says; otherwise it is `E_TYPE`.
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::ast::*;
 use crate::diag::{DiagResult, Diagnostic, ErrorCode};
-use crate::parser::{MAPPING_COMPREHENSION, MAPPING_LITERAL};
+use crate::parser::{MAPPING_COMPREHENSION, MAPPING_LITERAL, MAPPING_SPREAD};
 use crate::span::Span;
 
 pub(crate) const COMP_EMPTY: &str = "$comprehension_empty";
@@ -116,9 +117,140 @@ pub fn expand(prog: &mut Program) -> DiagResult<()> {
     }
     if errs.is_empty() && has_comprehensions(prog) {
         errs.push(Diagnostic::new(ErrorCode::EType,
-            "bind a dictionary comprehension to a local before using it in this expression", Span::default()));
+            BIND_FIRST, Span::default()));
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+const BIND_FIRST: &str = "bind a dictionary comprehension to a local before using it in this expression";
+
+/// Where a map built by statements (a literal, a union, a comprehension) inside an expression may
+/// go: just before the statement, while nothing evaluated earlier in it has an effect (`ok`) or
+/// reads a name the map could change (`reads`, SPEC «Literales»).
+struct Hoist<'a> {
+    out: &'a mut Vec<Stmt>,
+    ok: bool,
+    reads: Vec<String>,
+}
+
+/// Calls `f` on the direct parts of `e`, and on those of the statements of its blocks; the flag
+/// says that the part is the iterable of a `for`.
+fn each_part(e: &Expr, f: &mut dyn FnMut(&Expr, bool)) {
+    fn in_block(b: &Block, f: &mut dyn FnMut(&Expr, bool)) {
+        for st in &b.stmts {
+            match st {
+                Stmt::Let { init, .. } => f(init, false),
+                Stmt::Expr(e) => f(e, false),
+                Stmt::Assign { target, value, .. } => {
+                    f(target, false);
+                    f(value, false);
+                }
+                Stmt::Return { value: Some(v), .. } => f(v, false),
+                Stmt::While { cond, body, .. } => {
+                    f(cond, false);
+                    in_block(body, f);
+                }
+                Stmt::For { iter, body, .. } => {
+                    match &**iter {
+                        ForIter::Range { start, end } => {
+                            f(start, true);
+                            f(end, true);
+                        }
+                        ForIter::Ref(e) | ForIter::Value(e) => f(e, true),
+                    }
+                    in_block(body, f);
+                }
+                Stmt::InlineFor { body, .. } | Stmt::Parallel { body, .. } => in_block(body, f),
+                _ => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            f(t, false);
+        }
+    }
+    match e {
+        Expr::Call { func, args, .. } => {
+            // The name of the function called is not a read.
+            if !matches!(func.as_ref(), Expr::Ident { .. }) {
+                f(func, false);
+            }
+            args.iter().for_each(|a| f(a, false));
+        }
+        Expr::Field { base, .. } => f(base, false),
+        Expr::Binary { left, right, .. } => {
+            f(left, false);
+            f(right, false);
+        }
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => f(expr, false),
+        Expr::Lambda { body, .. } => f(body, false),
+        Expr::Block(b) | Expr::On { body: b, .. } => in_block(b, f),
+        Expr::TensorLit { rows, .. } => rows.iter().flatten().for_each(|c| f(c, false)),
+        Expr::Match { scrutinee, arms, .. } => {
+            f(scrutinee, false);
+            arms.iter().for_each(|a| f(&a.body, false));
+        }
+        Expr::If { cond, then_block, elsifs, else_block, .. } => {
+            f(cond, false);
+            in_block(then_block, f);
+            for a in elsifs {
+                f(&a.cond, false);
+                in_block(&a.body, f);
+            }
+            if let Some(b) = else_block {
+                in_block(b, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The names `e` reads, added to `out`.
+pub(crate) fn names_read(e: &Expr, out: &mut Vec<String>) {
+    if let Expr::Ident { name, .. } = e {
+        out.push(name.clone());
+    }
+    each_part(e, &mut |x, _| names_read(x, out));
+}
+
+/// True when `e` hands one of `reads` to a call, a `&`/`&mut` or a loop. Built ahead of the
+/// statement, `e` could change it before it is read, or read it after it moved:
+/// `f(n, {a: bump(&mut n)})` reads `n` first. Another plain read (`{a: n}`) changes nothing.
+pub(crate) fn touches(e: &Expr, reads: &[String]) -> bool {
+    fn mentions(e: &Expr, reads: &[String]) -> bool {
+        let mut names = Vec::new();
+        names_read(e, &mut names);
+        names.iter().any(|n| reads.contains(n))
+    }
+    if reads.is_empty() {
+        return false;
+    }
+    let hands_over = match e {
+        Expr::Call { func, .. } => !matches!(func.as_ref(), Expr::Ident { name, .. } if name.starts_with('$')),
+        Expr::Unary { op, .. } => matches!(op, UnOp::Ref | UnOp::RefMut),
+        _ => false,
+    };
+    if hands_over {
+        return mentions(e, reads);
+    }
+    let mut found = false;
+    each_part(e, &mut |x, iterable| found |= if iterable { mentions(x, reads) } else { touches(x, reads) });
+    found
+}
+
+/// Evaluates nothing with an effect. A `|` may be a map union, which is lowered later and may
+/// call `put`; a literal of such entries only builds a `Dict`.
+fn is_inert(e: &Expr) -> bool {
+    match e {
+        Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. }
+        | Expr::String { .. } | Expr::Ident { .. } => true,
+        Expr::Field { base, .. } => is_inert(base),
+        Expr::Unary { expr, .. } => is_inert(expr),
+        Expr::Binary { op: BinOp::Bor, .. } => false,
+        Expr::Binary { left, right, .. } => is_inert(left) && is_inert(right),
+        Expr::Call { func, args, .. } => matches!(func.as_ref(), Expr::Ident { name, .. }
+            if name == MAPPING_LITERAL || name == MAPPING_SPREAD) && args.iter().all(is_inert),
+        _ => false,
+    }
 }
 
 /// `ret` is the type the tail of `b` returns (the function's, for its body).
@@ -127,52 +259,70 @@ fn block(b: &mut Block, ret: Option<&Type>, errs: &mut Vec<Diagnostic>) {
     for mut st in std::mem::take(&mut b.stmts) {
         match &mut st {
             Stmt::Let { ty, init, .. } if is_comprehension(init) => {
-                let e = expand_one(std::mem::replace(init, Expr::Unit { span: Span::default() }), ty.clone(), &mut out, errs);
+                let e = expand_one(take(init), ty.clone(), &mut out, errs);
                 *init = e;
             }
             Stmt::Assign { target: Expr::Ident { .. }, value, .. } if is_comprehension(value) => {
-                let e = expand_one(std::mem::replace(value, Expr::Unit { span: Span::default() }), None, &mut out, errs);
+                let e = expand_one(take(value), None, &mut out, errs);
                 *value = e;
             }
             Stmt::Return { value: Some(v), .. } if is_comprehension(v) => {
-                let e = expand_one(std::mem::replace(v, Expr::Unit { span: Span::default() }), ret.cloned(), &mut out, errs);
+                let e = expand_one(take(v), ret.cloned(), &mut out, errs);
                 *v = e;
             }
-            _ => stmt(&mut st, ret, errs),
+            _ => stmt(&mut st, &mut out, errs),
         }
         out.push(st);
     }
     if let Some(t) = &mut b.tail {
         if is_comprehension(t) {
-            let e = expand_one(std::mem::replace(&mut **t, Expr::Unit { span: Span::default() }), ret.cloned(), &mut out, errs);
+            let e = expand_one(take(t), ret.cloned(), &mut out, errs);
             **t = e;
         } else {
-            expr(t, ret, errs);
+            first(t, &mut out, errs);
         }
     }
     b.stmts = out;
 }
 
-fn stmt(st: &mut Stmt, ret: Option<&Type>, errs: &mut Vec<Diagnostic>) {
+fn take(e: &mut Expr) -> Expr {
+    std::mem::replace(e, Expr::Unit { span: Span::default() })
+}
+
+/// An expression a statement evaluates first: its comprehensions may be built before it.
+fn first(e: &mut Expr, out: &mut Vec<Stmt>, errs: &mut Vec<Diagnostic>) {
+    expr(e, &mut Hoist { out, ok: true, reads: Vec::new() }, errs);
+}
+
+/// An expression no comprehension can leave.
+fn fixed(e: &mut Expr, errs: &mut Vec<Diagnostic>) {
+    expr(e, &mut Hoist { out: &mut Vec::new(), ok: false, reads: Vec::new() }, errs);
+}
+
+fn stmt(st: &mut Stmt, out: &mut Vec<Stmt>, errs: &mut Vec<Diagnostic>) {
     match st {
-        Stmt::Let { init, .. } => expr(init, ret, errs),
-        Stmt::Expr(e) => expr(e, ret, errs),
+        Stmt::Let { init: e, .. } | Stmt::Expr(e) | Stmt::Return { value: Some(e), .. } => first(e, out, errs),
         Stmt::Assign { target, value, .. } => {
-            expr(target, ret, errs);
-            expr(value, ret, errs);
+            fixed(target, errs);
+            // As a literal: a map stored into a place is bound to a local first.
+            if matches!(target, Expr::Ident { .. }) {
+                first(value, out, errs);
+            } else {
+                fixed(value, errs);
+            }
         }
-        Stmt::Return { value: Some(v), .. } => expr(v, ret, errs),
         Stmt::While { cond, body, .. } => {
-            expr(cond, ret, errs);
+            fixed(cond, errs);
             block(body, None, errs);
         }
         Stmt::For { iter, body, .. } => {
             match &mut **iter {
                 ForIter::Range { start, end } => {
-                    expr(start, ret, errs);
-                    expr(end, ret, errs);
+                    let mut h = Hoist { out, ok: true, reads: Vec::new() };
+                    expr(start, &mut h, errs);
+                    expr(end, &mut h, errs);
                 }
-                ForIter::Ref(e) | ForIter::Value(e) => expr(e, ret, errs),
+                ForIter::Ref(e) | ForIter::Value(e) => first(e, out, errs),
             }
             block(body, None, errs);
         }
@@ -181,44 +331,73 @@ fn stmt(st: &mut Stmt, ret: Option<&Type>, errs: &mut Vec<Diagnostic>) {
     }
 }
 
-/// Reaches the blocks nested in `e` (an `if` or `match` value, a lambda…); a comprehension
-/// left in `e` itself stays for the error of `expand`.
-fn expr(e: &mut Expr, ret: Option<&Type>, errs: &mut Vec<Diagnostic>) {
+/// Builds the comprehensions of `e` before its statement (`Hoist`), and reaches the blocks nested
+/// in it (an `if` or `match` value, a lambda…).
+fn expr(e: &mut Expr, h: &mut Hoist<'_>, errs: &mut Vec<Diagnostic>) {
     if is_comprehension(e) {
-        errs.push(Diagnostic::new(ErrorCode::EType,
-            "bind a dictionary comprehension to a local before using it in this expression", e.span()));
+        if !h.ok || touches(e, &h.reads) {
+            errs.push(Diagnostic::new(ErrorCode::EType, BIND_FIRST, e.span()));
+            return;
+        }
+        *e = expand_one(take(e), None, h.out, errs);
         return;
     }
     match e {
+        Expr::Ident { name, .. } => h.reads.push(name.clone()),
         Expr::Call { func, args, .. } => {
-            expr(func, ret, errs);
-            args.iter_mut().for_each(|a| expr(a, ret, errs));
+            let inert = matches!(func.as_ref(), Expr::Ident { name, .. }
+                if name == MAPPING_LITERAL || name == MAPPING_SPREAD);
+            if !matches!(func.as_ref(), Expr::Ident { .. }) {
+                expr(func, h, errs);
+            }
+            args.iter_mut().for_each(|a| expr(a, h, errs));
+            h.ok &= inert;
         }
-        Expr::Field { base, .. } => expr(base, ret, errs),
-        Expr::Binary { left, right, .. } => {
-            expr(left, ret, errs);
-            expr(right, ret, errs);
+        Expr::Field { base, .. } => expr(base, h, errs),
+        Expr::Binary { op, left, right, .. } => {
+            let op = *op;
+            expr(left, h, errs);
+            let after_left = h.ok;
+            if matches!(op, BinOp::And | BinOp::Or) {
+                h.ok = false;
+            }
+            expr(right, h, errs);
+            h.ok = match op {
+                BinOp::And | BinOp::Or => after_left && is_inert(right),
+                BinOp::Bor => false,
+                _ => h.ok,
+            };
         }
-        Expr::Unary { expr: x, .. } | Expr::To { expr: x, .. } | Expr::Try { expr: x, .. } => expr(x, ret, errs),
-        Expr::Lambda { body, .. } => expr(body, None, errs),
-        Expr::Block(b) | Expr::On { body: b, .. } => block(b, None, errs),
+        Expr::Unary { expr: x, .. } => expr(x, h, errs),
+        Expr::To { expr: x, .. } | Expr::Try { expr: x, .. } => {
+            expr(x, h, errs);
+            h.ok = false;
+        }
+        Expr::Lambda { body, .. } => fixed(body, errs),
+        Expr::Block(b) | Expr::On { body: b, .. } => {
+            block(b, None, errs);
+            h.ok = false;
+        }
         Expr::Match { scrutinee, arms, .. } => {
-            expr(scrutinee, ret, errs);
+            expr(scrutinee, h, errs);
+            h.ok = false;
             for a in arms {
-                expr(&mut a.body, None, errs);
+                fixed(&mut a.body, errs);
             }
         }
         Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            expr(cond, ret, errs);
+            expr(cond, h, errs);
+            h.ok = false;
             block(then_block, None, errs);
             for a in elsifs {
-                expr(&mut a.cond, ret, errs);
+                fixed(&mut a.cond, errs);
                 block(&mut a.body, None, errs);
             }
             if let Some(b) = else_block {
                 block(b, None, errs);
             }
         }
+        Expr::TensorLit { rows, .. } => rows.iter_mut().flatten().for_each(|c| expr(c, h, errs)),
         _ => {}
     }
 }
@@ -235,26 +414,29 @@ fn expand_one(e: Expr, ty: Option<Type>, out: &mut Vec<Stmt>, errs: &mut Vec<Dia
     out.push(Stmt::Let { name: map.clone(), ty, init: call(COMP_EMPTY, Vec::new(), open), frozen: false, stack: false, span: open });
 
     // The body of the innermost clause: the key, then the value, then the insertion. A value that
-    // is itself a literal or a comprehension is built by statements, so the key is bound first to
-    // keep the order of evaluation.
+    // is a literal or a comprehension, or holds a comprehension, is built by statements, so the
+    // key is bound first to keep the order of evaluation.
     let mut body = Vec::new();
     let key_span = key.span();
     let value_span = value.span();
     let mut value = value;
-    if is_comprehension(&value) || is_literal(&value) {
+    let mut built = Vec::new();
+    fixed(&mut key, errs);
+    if is_comprehension(&value) {
+        value = expand_one(value, None, &mut built, errs);
+    } else {
+        first(&mut value, &mut built, errs);
+        if is_literal(&value) {
+            let value_name = format!("{map}_value");
+            built.push(Stmt::Let { name: value_name.clone(), ty: None, init: value, frozen: false, stack: false, span: value_span });
+            value = ident(&value_name, point(value_span, value_span.end));
+        }
+    }
+    if !built.is_empty() {
         let key_name = format!("{map}_key");
         body.push(Stmt::Let { name: key_name.clone(), ty: None, init: key, frozen: false, stack: false, span: key_span });
         key = ident(&key_name, point(key_span, key_span.end));
-        if is_comprehension(&value) {
-            value = expand_one(value, None, &mut body, errs);
-        } else {
-            let value_name = format!("{map}_value");
-            body.push(Stmt::Let { name: value_name.clone(), ty: None, init: value, frozen: false, stack: false, span: value_span });
-            value = ident(&value_name, point(value_span, value_span.end));
-        }
-    } else {
-        expr(&mut key, None, errs);
-        expr(&mut value, None, errs);
+        body.append(&mut built);
     }
     let entry = Span::merge(key_span, value_span);
     body.push(Stmt::Expr(call(COMP_PUT, vec![ident(&map, point(value_span, value_span.end)), key, value], entry)));
@@ -271,15 +453,15 @@ fn clauses_exprs(b: &mut Block, errs: &mut Vec<Diagnostic>) {
         Some(Stmt::For { iter, body, .. }) => {
             match &mut **iter {
                 ForIter::Range { start, end } => {
-                    expr(start, None, errs);
-                    expr(end, None, errs);
+                    fixed(start, errs);
+                    fixed(end, errs);
                 }
-                ForIter::Ref(e) | ForIter::Value(e) => expr(e, None, errs),
+                ForIter::Ref(e) | ForIter::Value(e) => fixed(e, errs),
             }
             clauses_exprs(body, errs);
         }
         Some(Stmt::Expr(Expr::If { cond, then_block, .. })) => {
-            expr(cond, None, errs);
+            fixed(cond, errs);
             clauses_exprs(then_block, errs);
         }
         _ => {}

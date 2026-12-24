@@ -1,0 +1,25 @@
+# exit: 0
+# stdout: 1 2 3 2 4 6
+# Unions, literals and comprehensions in the value of a comprehension are built in each iteration;
+# `|=` and a call take a union too.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn ints(d: Dict[Int, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc, io, panic
+    a = {x: 1}
+    m = {[k]: count({b: k}) for k in 0..3}
+    u = {[k]: a.copy() | {y: k} for k in 0..3}
+    v = {[k]: count(a.copy() | {y: k, z: 1}) for k in 0..3}
+    w = {[k]: {z: ints({[j]: j for j in 0..k})} for k in 0..3}
+    t = {x: 1}
+    t |= {y: 2} | {z: 3, w: 4}
+    e = ints({[k]: k for k in 0..3} | {[k + 3]: k for k in 0..3})
+    m1 = m[1]
+    u1 = u[1].len()
+    v2 = v[2]
+    w2 = w[2]["z"]
+    print(m1.to_str() + " " + u1.to_str() + " " + v2.to_str() + " " + w2.to_str() + " " + t.len().to_str() + " " + e.to_str())
+    0

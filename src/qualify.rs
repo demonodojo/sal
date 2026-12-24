@@ -606,10 +606,10 @@ fn link_name(modid: &str, name: &str, clashing: bool) -> String {
 
 // The standard mapping contracts need stable module identities. Dict has
 // compiler-provided evidence only for Mapping and MutableMapping; MappingBuilder
-// remains an opt-in contract for custom literal builders.
+// (literals) and IterableMapping (`for`, `|`, `...m`) remain opt-in contracts.
 fn is_std_mapping_protocol(modid: &str, name: &str) -> bool {
     (modid == "std__collections__mapping" || modid.ends_with("__std__collections__mapping"))
-        && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder")
+        && matches!(name, "Mapping" | "MutableMapping" | "MappingBuilder" | "IterableMapping")
 }
 
 fn protocol_link_name(modid: &str, name: &str, clashing: bool) -> String {
@@ -1658,6 +1658,10 @@ mod builtin_mapping_link_tests {
         assert_eq!(
             protocol_link_name("std__collections__mapping", "MappingBuilder", false),
             "std__collections__mapping__MappingBuilder",
+        );
+        assert_eq!(
+            protocol_link_name("std__collections__mapping", "IterableMapping", false),
+            "std__collections__mapping__IterableMapping",
         );
         assert_eq!(protocol_link_name("foreign__mapping", "Mapping", false), "Mapping");
     }

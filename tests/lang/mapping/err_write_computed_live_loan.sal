@@ -1,0 +1,10 @@
+# error: E_BORROW
+# Evaluating the value first does not end a loan that is still used after the write.
+fn make() -> Int
+    42
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 10}}
+    r = d.server
+    d.server.port = make()
+    r.len()

@@ -1,8 +1,0 @@
-# error: E_TYPE
-# A chain groups to the left; a union as the right operand is bound to a local first.
-fn main() -> Int ! alloc
-    a = {x: 1}
-    b = {y: 2}
-    d = {z: 3}
-    c = a | (b | d)
-    c.len()

@@ -1,0 +1,22 @@
+# exit: 9
+# The struct temporaries of an `elsif` condition and of the right side of `&&` / `||` are released
+# there, each time it runs.
+struct Sq
+    n: Int
+    name: String
+
+fn mk(n: Int) -> Sq ! alloc
+    Sq(n, "sq".dup())
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        if i > 5
+            s = 100
+        elsif mk(i).name.len() == 2 && mk(i).n == 1
+            s = s + 4
+        elsif mk(i).name.len() == 3 || mk(i + 1).name.len() == 2
+            s = s + mk(1).n
+        i = i + 1
+    s + mk(3).n

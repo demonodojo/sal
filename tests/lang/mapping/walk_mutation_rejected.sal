@@ -1,0 +1,9 @@
+# error: E_BORROW
+import "../../../std/collections/tree_map.sal"
+
+# The loop lends the map: it cannot change while it is walked.
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1}
+    for k in t
+        t.put("b".dup(), 2)
+    t.len()

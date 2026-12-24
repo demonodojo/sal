@@ -1,0 +1,85 @@
+# exit: 22
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+enum Option[T]
+    None
+    Some(T)
+
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn f(n: Int) -> Result[Int, Int]
+    if n > 0
+        Ok(n)
+    else
+        Err(7)
+
+fn half(n: Int) -> Option[Int]
+    if n % 2 == 0
+        Some(n / 2)
+    else
+        None
+
+fn size(p: &P) -> Result[Int, Int]
+    f(p.a.len() - 2)
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+# Each `try` that fails releases the struct locals bound so far: in the body, in a branch and in a
+# loop, and also when it reads one of them.
+fn body(n: Int) -> Result[Int, Int] ! alloc
+    p = mk()
+    v = try f(n)
+    q = mk()
+    w = try f(n - 1)
+    Ok(v + w + p.a.len() + q.b.len())
+
+fn branch(n: Int) -> Result[Int, Int] ! alloc
+    p = mk()
+    if n > 0
+        q = mk()
+        x = try f(n - 1)
+        return Ok(x + q.a.len())
+    z = try size(&p)
+    Ok(p.b.len() + z)
+
+fn looped(n: Int) -> Option[Int] ! alloc
+    p = mk()
+    i = 0
+    s = 0
+    while i < n
+        q = mk()
+        h = try half(i)
+        s = s + h + q.b.len()
+        i = i + 1
+    Some(s + p.a.len())
+
+fn handed(n: Int) -> Result[Int, Int] ! alloc
+    p = mk()
+    k = eat(p)
+    v = try f(n)
+    Ok(k + v)
+
+fn or(r: Result[Int, Int], d: Int) -> Int
+    match r
+        Ok(v) => v
+        Err(e) => d
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = or(body(0), 1) + or(body(1), 1) + or(body(2), 1) + or(branch(0), 1) + or(branch(1), 1) + or(branch(2), 1) + or(handed(0), 1) + or(handed(2), 1)
+        m = match looped(3)
+            Some(v) => v
+            None => 4
+        n = n + m
+        i = i + 1
+    n

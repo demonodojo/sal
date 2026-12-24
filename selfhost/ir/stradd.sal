@@ -53,7 +53,11 @@ fn sa_stmts(env: &mut TEnv, ens: &List[TEnum], xs: &List[TStmt], i: Int, n: Int)
         sa_expr(env, ens, &st.target)
         sa_expr(env, ens, &st.expr)
         if st.kind == 1
-            ty = sa_value_type(env, &st.expr)
+            ct = sa_ctor_type(env, ens, &st.expr)
+            ty = if ct.len() == 0
+                sa_value_type(env, &st.expr)
+            else
+                ct
             tenv_bind(env, &st.name, &ty)
         sa_stmts(env, ens, xs, i + 1, n)
 
@@ -64,6 +68,42 @@ fn sa_value_type(env: &TEnv, e: &Expr) -> String ! alloc
     match e
         XCall(name, args, targs, xp) => sa_call_type(&name, &t)
         _ => t
+
+# `Some(v)` of a generic enum: the enum with the types its payloads give to its parameters
+# (`Option[Rec]`, `Result[, String]`: an argument it does not know is empty), or "" for any other value.
+fn sa_ctor_type(env: &TEnv, ens: &List[TEnum], e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) => sa_ctor_type_of(env, ens, &name, &args)
+        _ => ""
+
+fn sa_ctor_type_of(env: &TEnv, ens: &List[TEnum], vname: &String, args: &List[Expr]) -> String ! alloc
+    k = tt_enum_of(ens, &"", vname, 0, ens.len(), 0 - 1)
+    if k < 0
+        return ""
+    en = ens.get(k)
+    if en.tparams.len() == 0
+        return ""
+    out = en.name + "["
+    for j in 0..en.tparams.len()
+        arg = ""
+        for i in 0..args.len()
+            if sa_payload_type(ens, vname, i).eq(&en.tparams.get(j)) == 1
+                t = sa_value_type(env, &args.get(i))
+                if t.len() > 0
+                    arg = t
+        if j > 0
+            out = out + ", "
+        out = out + arg
+    out + "]"
+
+# The declared type of field `i` of the variant `vname`.
+fn sa_payload_type(ens: &List[TEnum], vname: &String, i: Int) -> String ! alloc
+    en = ens.get(tt_enum_of(ens, &"", vname, 0, ens.len(), 0 - 1))
+    fields = en.variants.get(tt_variant_at(&en.variants, vname, 0, en.variants.len())).fields.clone()
+    if i >= fields.len()
+        ""
+    else
+        trim_spaces(fields.get(i).dup())
 
 fn sa_call_type(name: &String, t: &String) -> String ! alloc
     lends = name.eq("list_get") + name.eq("list_get_mut")
@@ -199,7 +239,7 @@ fn sa_variant_args(env: &mut TEnv, ens: &List[TEnum], byref: Int, sty: &String, 
         0
     else
         a = xs.get(i)
-        ft = sa_variant_field_type(ens, sty, vname, i)
+        ft = tt_variant_field_type(ens, sty, vname, i)
         match a.kind
             1 => tenv_bind(env, &a.name, &sa_binder_type(byref, &ft))
             3 => sa_arm_pattern(env, ens, byref, &ft, &a)
@@ -213,55 +253,6 @@ fn sa_binder_type(byref: Int, ft: &String) -> String ! alloc
         "&" + ft
     else
         ft.dup()
-
-# The type of field `i` of the variant `vname` matched against a value of type `sty` ("" when
-# unknown). The enum named by `sty` wins over another one with a variant of the same name.
-fn sa_variant_field_type(ens: &List[TEnum], sty: &String, vname: &String, i: Int) -> String ! alloc
-    k = sa_enum_of(ens, &ty_base(sty), vname, 0, ens.len(), 0 - 1)
-    if k < 0
-        ""
-    else
-        en = ens.get(k)
-        fields = en.variants.get(sa_variant_index(&en.variants, vname, 0, en.variants.len())).fields.clone()
-        if i >= fields.len()
-            ""
-        else
-            ft = trim_spaces(fields.get(i).dup())
-            j = sa_tparam_index(&en.tparams, &ft, 0, en.tparams.len())
-            if j < 0
-                ft
-            else
-                ty_type_arg(sty, j)
-
-# The enum with the variant `vname`: the one named `base` if it has it, else the first that does.
-fn sa_enum_of(ens: &List[TEnum], base: &String, vname: &String, i: Int, n: Int, first: Int) -> Int ! alloc
-    if i >= n
-        first
-    else
-        en = ens.get(i)
-        has = sa_variant_index(&en.variants, vname, 0, en.variants.len()) >= 0
-        if has && en.name.eq(base) == 1
-            i
-        elsif has && first < 0
-            sa_enum_of(ens, base, vname, i + 1, n, i)
-        else
-            sa_enum_of(ens, base, vname, i + 1, n, first)
-
-fn sa_tparam_index(ps: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0 - 1
-    elsif ps.get(i).eq(name) == 1
-        i
-    else
-        sa_tparam_index(ps, name, i + 1, n)
-
-fn sa_variant_index(vs: &List[TVariant], name: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0 - 1
-    elsif vs.get(i).name.eq(name) == 1
-        i
-    else
-        sa_variant_index(vs, name, i + 1, n)
 
 # The names a pattern binds shadow the outer ones, untyped.
 fn sa_pattern(env: &mut TEnv, ens: &List[TEnum], p: &TPat) -> Int ! alloc

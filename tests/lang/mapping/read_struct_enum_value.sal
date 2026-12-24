@@ -1,0 +1,30 @@
+# exit: 46
+# stdout: q
+# A struct or enum value read with `d[k]` or `d.k` is lent as `&V`, as `xs.get(i)` lends a
+# list's: its fields are read in place (`d.a.x`), it is passed to a `&P` parameter, matched, or
+# bound to a local that does not own it (the `Dict` still releases it, once).
+struct P
+    x: Int
+    s: String
+
+enum Shape
+    Dot
+    Circle(Int)
+    Named(String)
+
+fn width(p: &P) -> Int
+    p.x + p.s.len()
+
+fn area(s: &Shape) -> Int
+    match s
+        Dot => 1
+        Circle(r) => r * r
+        Named(n) => n.len()
+
+fn main() -> Int ! alloc, panic, io
+    d = {a: P(3, d"q"), b: P(10, d"hello")}
+    p = d["a"]
+    print(p.s)
+    e = {c: Circle(4), n: Named(d"abc"), z: Dot}
+    t = e.c
+    d.a.x + width(d.b) + p.x + area(t) + area(e.n) + area(e["z"]) + d.b.s.len()

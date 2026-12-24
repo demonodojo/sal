@@ -1421,28 +1421,6 @@ fn infer_call_ta_skip(c: &mut IC, name: &String, args: &List[Expr], targs: &Stri
     list_free(tys)
     r
 
-# Mapping entries need structural type equality, not the permissive
-# compatibility used by some legacy erased generic operations.
-fn mapping_type_equal(a: &String, b: &String) -> Int ! alloc
-    x = trim_spaces(a.dup())
-    y = trim_spaces(b.dup())
-    if x.eq(&y) == 1
-        return 1
-    if tg_is_ref(&x) == 1 || tg_is_ref(&y) == 1
-        return 0
-    if ty_base(&x).eq(&ty_base(&y)) == 0
-        return 0
-    xa = tg_args(&x)
-    ya = tg_args(&y)
-    if xa.len() != ya.len() || xa.len() == 0
-        return 0
-    i = 0
-    while i < xa.len()
-        if mapping_type_equal(&xa.get(i), &ya.get(i)) == 0
-            return 0
-        i = i + 1
-    1
-
 # Empty means no usable claim. Reject repeated claims rather than silently
 # selecting one. Generic receiver substitutions retain the nominal identity.
 fn mapping_claim_pair(c: &mut IC, claims: &List[String], proto: &String, tps: &List[String], actual: &List[String]) -> List[String] ! alloc
@@ -1577,6 +1555,124 @@ fn mapping_write_pair(c: &mut IC, target: &String) -> List[String] ! alloc
             return mapping_claim_pair(c, &en.protocols, &"MutableMapping", &tps, &actual)
     List.new[String]()
 
+# `(K, V)` of a map a `for`, a union or a spread walks (`mapping_access::iterable` in
+# src/mapping_access.rs): a type, also behind a reference, that claims IterableMapping and whose
+# five operations have the contract's signatures. Empty for any other type, a `Dict` included.
+fn mapping_iterable_pair(c: &mut IC, t: &String) -> List[String] ! alloc
+    none = List.new[String]()
+    target = ty_deref(t)
+    base = ty_base(&target)
+    if base.eq("Dict") == 1 || proto_find(&c.protocols, &"IterableMapping", 0, c.protocols.len()) < 0
+        return none
+    actual = tg_args(&target)
+    tps = List.new[String]()
+    claims = List.new[String]()
+    si = tt_struct_find(&c.env.structs, &base)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if si >= 0
+        tps = tg_type_params(&c.env.structs.get(si).tparams)
+        claims = c.env.structs.get(si).protocols.clone()
+    elsif ei >= 0
+        tps = tg_type_params(&c.enums.get(ei).tparams)
+        claims = c.enums.get(ei).protocols.clone()
+    if claims.len() == 0 || tps.len() != actual.len()
+        return none
+    walk = mapping_claim_pair(c, &claims, &"IterableMapping", &tps, &actual)
+    if walk.len() != 2
+        return none
+    read = mapping_claim_pair(c, &claims, &"Mapping", &tps, &actual)
+    if read.len() != 2
+        ic_fail(c, &"E_TYPE: IterableMapping requires a matching Mapping claim")
+        return none
+    if mapping_type_equal(&read.get(0), &walk.get(0)) == 0 || mapping_type_equal(&read.get(1), &walk.get(1)) == 0
+        ic_fail(c, &"E_TYPE: IterableMapping key/value arguments must match Mapping")
+        return none
+    if mapping_walk_contract(c, &target, &read) == 0
+        ic_fail(c, &"E_TYPE: mapping operation does not match the indexing contract")
+        return none
+    read
+
+# A same-named method is not enough: the five operations of `IterableMapping` for this pair.
+fn mapping_walk_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
+    key = "&" + pair.get(0)
+    value = "&" + pair.get(1)
+    first = mapping_walk_operation(c, target, &"first_position", 1, &"Int")
+    next = mapping_walk_operation(c, target, &"next_position", 2, &"Int")
+    at_key = mapping_walk_operation(c, target, &"key_at", 2, &key)
+    at_value = mapping_walk_operation(c, target, &"value_at", 2, &value)
+    entries = mapping_walk_operation(c, target, &"into_entries", 1, &(pair.get(0) + ", " + pair.get(1)))
+    first * next * at_key * at_value * entries
+
+# One operation: its receiver (`self` by value only in `into_entries`), a position when it has two
+# parameters, its result and its declared effects (`fx`: io, alloc, panic, …).
+fn mapping_walk_operation(c: &mut IC, target: &String, op: &String, arity: Int, want: &String) -> Int ! alloc
+    idx = ic_get(&c.sigs, &(ty_base(target) + "__" + op))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != arity || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    ret = trim_spaces(tg_subst(&f.ret, &tps, &actual))
+    if arity == 2 && trim_spaces(f.params.get(1).ty.dup()).eq("Int") == 0
+        return 0
+    if op.eq("into_entries") == 1
+        item = tt_arg(&ret, 0)
+        named = ty_base(&item)
+        pair = tg_args(&item)
+        is_entry = named.eq("MapEntry") + name_ends(&named, &"__MapEntry")
+        if mapping_type_equal(&self_ty, target) == 0 || ty_base(&ret).eq("List") == 0 || is_entry == 0 || pair.len() != 2
+            return 0
+        both = pair.get(0) + ", " + pair.get(1)
+        if infer_no_spaces(&both).eq(&infer_no_spaces(want)) == 0
+            return 0
+        return mapping_only_effect(&f.fx, 1)
+    if mapping_shared_type_matches(&self_ty, target) == 0
+        return 0
+    if ty_peel_ref(want).eq(want) == 1
+        if ret.eq(want) == 0
+            return 0
+        return mapping_only_effect(&f.fx, 0 - 1)
+    if mapping_shared_type_matches(&ret, &ty_peel_ref(want)) == 0
+        return 0
+    mapping_only_effect(&f.fx, 2)
+
+# Whether the declared effects `fx` are just the one at `at` (none for a negative `at`).
+fn mapping_only_effect(fx: &List[Int], at: Int) -> Int ! alloc
+    if fx.len() != 5
+        return 0
+    i = 0
+    while i < fx.len()
+        want = if i == at
+            1
+        else
+            0
+        if fx.get(i) != want
+            return 0
+        i = i + 1
+    1
+
+# `[K, V]` of an owned map whose entries a union or a spread can take: a `Dict`, or a type with
+# `IterableMapping` (`map_source` in src/infer.rs).
+fn mapping_source_pair(c: &mut IC, t: &String) -> List[String] ! alloc
+    if ty_base(t).eq("Dict") == 1 && tg_args(t).len() == 2
+        tg_args(t)
+    else
+        mapping_iterable_pair(c, t)
+
+# A key or value a `for` over a map with `IterableMapping` reads by value: a `Copy` type. One of a
+# type parameter is lent, whatever the instance is (`map_walk_copies` in src/infer.rs).
+fn infer_map_walk_copies(c: &IC, t: &String) -> Int ! alloc
+    tt = trim_spaces(t.dup())
+    if tt.eq("Int") + tt.eq("Float") + tt.eq("Bool") + tt.eq("Symbol") > 0
+        1
+    elsif tt_struct_find(&c.env.structs, &tt) >= 0
+        infer_is_copy(c, &tt, 0)
+    else
+        0
+
 fn mapping_write_contract(c: &mut IC, target: &String, pair: &List[String]) -> Int ! alloc
     base = ty_base(target)
     if base.eq("Dict") == 1
@@ -1608,26 +1704,44 @@ fn mapping_write_contract(c: &mut IC, target: &String, pair: &List[String]) -> I
         i = i + 1
     1
 
-fn mapping_index_assign(c: &mut IC, place: &Expr, value: &Expr) -> Int ! alloc
+fn mapping_index_assign(c: &mut IC, place: &Expr, value: &Expr, sid: Int) -> Int ! alloc
     match place
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_index") == 1 && args.len() == 2 && c.rec == 2
-                mapping_index_assign_args(c, &args, value, xp)
+                mapping_write_path_enter(c)
+                r = mapping_index_assign_args(c, &args, value, xp, sid)
+                mapping_write_path_leave(c)
+                r
             else
                 ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping lowering")
         _ => ic_fail(c, &"E_TYPE: nested mapping index assignment requires contextual lowering")
 
 # Resolve the physical root separately from the shared result type of an
-# intermediate index. Only direct named roots are accepted for mutation.
+# intermediate index: a local, or a physical field of one (the dots that are keys are already
+# `$mapping_index`). A field reached through a `&T` is shared, as in Rust.
 fn mapping_nested_root_type(c: &mut IC, e: &Expr) -> String ! alloc
     match e
         XCall(name, args, _, _) =>
-            if name.eq("$mapping_index") == 1 && args.len() == 2 && mapping_inert_read_key(&args.get(1)) == 1
+            if name.eq("$mapping_index") == 1 && args.len() == 2
                 mapping_nested_root_type(c, &args.get(0))
             else
                 ""
         XIdent(name) => infer_expr(c, e)
+        XField(base, fld) =>
+            t = infer_expr(c, e)
+            if tg_is_ref(&t) == 0 && mapping_behind_shared(c, &base)
+                "&" + t
+            else
+                t
         _ => ""
+
+fn mapping_behind_shared(c: &mut IC, e: &Expr) -> Bool ! alloc
+    t = infer_expr(c, e)
+    if tg_is_ref(&t) == 1 && ty_is_mut_ref(&t) == 0
+        return true
+    match e
+        XField(base, fld) => mapping_behind_shared(c, &base)
+        _ => false
 
 fn mapping_nested_root_ok(c: &mut IC, e: &Expr, mutating: Int) -> Int ! alloc
     root = mapping_nested_root_type(c, e)
@@ -1650,19 +1764,6 @@ fn mapping_nested_shared_root(c: &mut IC, e: &Expr) -> Int ! alloc
     else
         0
 
-# The root of an owned nested store: a loan `&mut d` of an owned local, or a named exclusive
-# `&mut Dict` (src/mapping_access.rs `write`). Inside `@arena`/`keep` too: the runtime exports
-# the value into the leaf Dict's allocator (`sal_dict_put_owned_export`).
-fn mapping_owned_store_root(c: &mut IC, e: &Expr) -> Int ! alloc
-    match e
-        XUnary(op, inner) =>
-            if op.eq("refmut") == 1 && mapping_direct_local(&inner) == 1 && tg_is_ref(&infer_expr(c, &inner)) == 0
-                1
-            else
-                0
-        XIdent(name) => ty_is_mut_ref(&infer_expr(c, e))
-        _ => 0
-
 # Normalize receiver paths before ordinary index inference. The selected
 # dot is represented only in this temporary tree; source fields remain
 # unchanged until the lowering pass replays its typed records.
@@ -1670,7 +1771,7 @@ fn mapping_path_prepare(c: &mut IC, e: &Expr, fname: &String, xp: Int, depth: In
     match e
         XField(base, fld) =>
             child = mapping_path_prepare(c, &base, fname, xp, depth + 1)
-            receiver = infer_expr(c, &child)
+            receiver = mapping_infer_receiver(c, &child)
             target = ty_deref(&receiver)
             bn = ty_base(&target)
             if tt_struct_find(&c.env.structs, &bn) >= 0
@@ -1709,14 +1810,59 @@ fn mapping_path_prepare_args(c: &mut IC, args: &List[Expr], root: Int, fname: &S
         i = i + 1
     actual
 
-fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+# The path mode while the receiver of a mapping operation is inferred: "" outside a path, "r"
+# inside the path of a read, `in`, `delete` or `op=`, and "w" inside the place of a write. A
+# computed key of a path is accepted in "r" when the walk can borrow it (`mapping_path_key_ok`),
+# and always in "w", where the lowering binds it to a local after the value and before the map is
+# lent (`hoist_path_keys` in src/mapping_access.rs). Keys and values are inferred with mode "".
+fn mapping_path_mode(c: &IC) -> String ! alloc
+    c.res.get(&"$mapping-path-mode")
+
+fn mapping_path_set(c: &mut IC, mode: &String) -> Int ! alloc
+    c.res.put(&"$mapping-path-mode", mode)
+
+fn mapping_write_path_enter(c: &mut IC) -> Int ! alloc
+    mapping_path_set(c, &"w")
+
+fn mapping_write_path_leave(c: &mut IC) -> Int ! alloc
+    mapping_path_set(c, &"")
+
+fn mapping_in_write_path(c: &IC) -> Int ! alloc
+    mapping_path_mode(c).eq("w")
+
+# The receiver of a mapping operation. A nested one (a chain of reads) is inferred in path mode.
+fn mapping_infer_receiver(c: &mut IC, e: &Expr) -> String ! alloc
+    saved = mapping_path_mode(c)
+    mode = if mapping_direct_local(e) == 1
+        ""
+    elsif saved.eq("w") == 1
+        "w"
+    else
+        "r"
+    mapping_path_set(c, &mode)
+    t = infer_expr(c, e)
+    mapping_path_set(c, &saved)
+    t
+
+# A computed key of a nested path is evaluated in place, before the runtime walk that borrows it; a
+# `String` a call returns is released after the walk (`path_key` in src/mapping_access.rs).
+fn mapping_path_key_ok(key: &String) -> Int ! alloc
+    k = trim_spaces(key.dup())
+    if k.eq("Int") + k.eq("Symbol") + k.eq("String") + k.eq("&String") > 0
+        1
+    else
+        0
+
+fn mapping_index_assign_args(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int, sid: Int) -> Int ! alloc
     if args.len() == 2 && mapping_path_has_dot(&args.get(0)) == 1
         fname = c.cur.get(0).dup()
         actual = mapping_path_prepare_args(c, args, 0, &fname, xp)
-        return mapping_index_assign_args_resolved(c, &actual, value, xp)
-    mapping_index_assign_args_resolved(c, args, value, xp)
+        return mapping_index_assign_args_resolved(c, &actual, value, xp, sid)
+    mapping_index_assign_args_resolved(c, args, value, xp, sid)
 
-fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int) -> Int ! alloc
+# `place = value` on a map. The value is inferred with its own dot-read paths (`W/`, under the
+# statement), because the lowering binds it to a local before the statement (SPEC «Escritura»).
+fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int, sid: Int) -> Int ! alloc
     if mapping_nested_shared_root(c, &args.get(0)) == 1
         return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
     receiver = infer_expr(c, &args.get(0))
@@ -1729,7 +1875,7 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
     nested = mapping_direct_local(&args.get(0)) == 0
     if nested
-        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(0)) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_write_receiver(&args.get(0)) == 0
             return ic_fail(c, &"E_TYPE: nested assignment requires a Dict path")
         if mapping_nested_root_ok(c, &args.get(0), 1) == 0
             return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
@@ -1737,21 +1883,25 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
     if mapping_write_contract(c, &target, &write) == 0
         return ic_fail(c, &"E_TYPE: mapping put operation does not match the indexing contract")
+    root = if nested
+        mapping_nested_root_type(c, &args.get(0))
+    else
+        ""
+    mapping_write_path_leave(c)
     key = infer_expr(c, &args.get(1))
-    vt = infer_expr(c, value)
+    vt = mapping_dot_value_at(c, value, sid, &"", &"W/")
+    if ic_failed(c) == 1
+        return 0
     if mapping_type_equal(&key, &write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping index key type mismatch")
     if mapping_type_equal(&vt, &write.get(1)) == 0
         return ic_fail(c, &"E_TYPE: mapping index value type mismatch")
-    if nested && mapping_inert_read_key(&args.get(1)) == 0
-        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert keys")
     if nested && tg_is_ref(&mapping_index_result(&vt)) == 1
-        root = mapping_nested_root_type(c, &args.get(0))
-        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || mapping_direct_local(value) == 0 || root.len() == 0 || (tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0)
-            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned local and an owned or exclusive root")
+        if tg_is_ref(&vt) == 1 || dict_shared_value_supported(&vt) == 0 || root.len() == 0 || (tg_is_ref(&root) == 1 && ty_is_mut_ref(&root) == 0)
+            return ic_fail(c, &"E_TYPE: nested owned assignment requires a supported owned value and an owned or exclusive root")
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 2), &"owned")
-    elsif nested && mapping_inert_read_key(value) == 0
-        return ic_fail(c, &"E_TYPE: nested mapping assignment requires inert scalar value")
+    # The type of the value's local, when the lowering binds it before the statement.
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 3), &write.get(1))
     if tg_concrete(&target) == 0 || tg_concrete(&vt) == 0 || tg_concrete(&write.get(0)) == 0
         return ic_fail(c, &"E_TYPE: mapping assignment requires concrete types")
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
@@ -1775,7 +1925,7 @@ fn mapping_membership_checked_resolved(c: &mut IC, args: &List[Expr], xp: Int) -
         ic_fail(c, &"E_TYPE: invalid mapping membership")
         return "Unknown"
     key = infer_expr(c, &args.get(0))
-    receiver = infer_expr(c, &args.get(1))
+    receiver = mapping_infer_receiver(c, &args.get(1))
     target = ty_deref(&receiver)
     pair = mapping_read_pair(c, &target)
     if pair.len() != 2
@@ -1793,11 +1943,17 @@ fn mapping_membership_checked_resolved(c: &mut IC, args: &List[Expr], xp: Int) -
     if tg_concrete(&target) == 0 || tg_concrete(&pair.get(0)) == 0 || tg_concrete(&pair.get(1)) == 0
         ic_fail(c, &"E_TYPE: membership requires concrete mapping types")
         return "Unknown"
-    if mapping_inert_read_key(&args.get(0)) == 0 && (ty_base(&target).eq("Dict") == 0 || mapping_direct_local(&args.get(1)) == 0)
+    # A literal or union receiver (`"a" in {a: 1}`, `"a" in (b | c)`) is built into a local before
+    # the statement.
+    direct = mapping_direct_local(&args.get(1)) + mapping_literal_marker(&args.get(1)) + t_is_union(&args.get(1)) > 0
+    if mapping_inert_read_key(&args.get(0)) == 0 && ty_base(&target).eq("Dict") == 0
         ic_fail(c, &"E_TYPE: nested or nominal membership requires an inert key")
         return "Unknown"
-    if mapping_direct_local(&args.get(1)) == 0
-        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&args.get(1)) == 0 || mapping_nested_root_ok(c, &args.get(1), 0) == 0
+    if mapping_inert_read_key(&args.get(0)) == 0 && !direct && mapping_path_key_ok(&key) == 0
+        ic_fail(c, &"E_TYPE: bind an owned computed key of a nested path to a local first")
+        return "Unknown"
+    if !direct
+        if ty_base(&target).eq("Dict") == 0 || mapping_write_receiver(&args.get(1)) == 0 || mapping_nested_root_ok(c, &args.get(1), 0) == 0
             ic_fail(c, &"E_TYPE: nested membership requires a stable Dict path")
             return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
@@ -1865,7 +2021,7 @@ fn mapping_dot_mutation_ok(c: &mut IC, base: &Expr, fld: &String, xp: Int) -> In
     if mapping_nested_shared_root(c, &root) == 1
         ic_fail(c, &"E_BORROW: cannot mutate a shared mapping")
         return 0
-    target = ty_deref(&infer_expr(c, &root))
+    target = ty_deref(&mapping_infer_receiver(c, &root))
     bn = ty_base(&target)
     if tt_struct_find(&c.env.structs, &bn) >= 0
         if tt_field_type(&c.env.structs, &bn, fld).len() > 0
@@ -1909,7 +2065,7 @@ fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp
     if mapping_nested_shared_root(c, base) == 1
         ic_fail(c, &"E_BORROW: nested delete requires an exclusive root")
         return "Unknown"
-    receiver = infer_expr(c, base)
+    receiver = mapping_infer_receiver(c, base)
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
     write = mapping_write_pair(c, &target)
@@ -1920,7 +2076,7 @@ fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp
         ic_fail(c, &"E_TYPE: MutableMapping key/value arguments must match Mapping")
         return "Unknown"
     if mapping_direct_local(base) == 0
-        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(base) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_write_receiver(base) == 0
             ic_fail(c, &"E_TYPE: nested delete requires a Dict path")
             return "Unknown"
         if mapping_nested_root_ok(c, base, 1) == 0
@@ -1942,8 +2098,8 @@ fn mapping_delete_operands_resolved(c: &mut IC, base: &Expr, key_expr: &Expr, xp
     if tg_concrete(&target) == 0 || tg_concrete(&write.get(0)) == 0 || tg_concrete(&write.get(1)) == 0
         ic_fail(c, &"E_TYPE: delete requires concrete mapping types")
         return "Unknown"
-    if mapping_direct_local(base) == 0 && mapping_inert_read_key(key_expr) == 0
-        ic_fail(c, &"E_TYPE: nested delete requires an inert key")
+    if mapping_direct_local(base) == 0 && mapping_inert_read_key(key_expr) == 0 && mapping_path_key_ok(&key) == 0
+        ic_fail(c, &"E_TYPE: bind an owned computed key of a nested path to a local first")
         return "Unknown"
     # The runtime removes the entry with its original value drop glue.
     # Do not expose a raw owned handle or bypass nominal method checks.
@@ -2012,7 +2168,7 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
     if mapping_nested_shared_root(c, &operands.get(0)) == 1
         ic_fail(c, &"E_BORROW: compound assignment requires an owned exclusive root")
         return "Unknown"
-    receiver = infer_expr(c, &operands.get(0))
+    receiver = mapping_infer_receiver(c, &operands.get(0))
     target = ty_deref(&receiver)
     read = mapping_read_pair(c, &target)
     write = mapping_write_pair(c, &target)
@@ -2024,7 +2180,7 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
         return "Unknown"
     nested = mapping_direct_local(&operands.get(0)) == 0
     if nested
-        if ty_base(&target).eq("Dict") == 0 || mapping_read_receiver(&operands.get(0)) == 0
+        if ty_base(&target).eq("Dict") == 0 || mapping_write_receiver(&operands.get(0)) == 0
             ic_fail(c, &"E_TYPE: compound assignment requires a Dict path")
             return "Unknown"
         root = mapping_nested_root_type(c, &operands.get(0))
@@ -2065,8 +2221,11 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
     # The slot is lent before RHS evaluation. The persistent exclusive
     # loan rejects conflicting access by that RHS; computed direct keys
     # are evaluated once, as arguments of the slot lookup.
-    if (!nested && tg_is_ref(&receiver) == 1) || (nested && mapping_inert_read_key(&operands.get(1)) == 0)
-        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root with inert path keys")
+    if nested && mapping_inert_read_key(&operands.get(1)) == 0 && mapping_path_key_ok(&key) == 0
+        ic_fail(c, &"E_TYPE: bind an owned computed key of a nested path to a local first")
+        return "Unknown"
+    if !nested && tg_is_ref(&receiver) == 1
+        ic_fail(c, &"E_TYPE: compound assignment requires an owned local or nested exclusive root")
         return "Unknown"
     if ty_base(&target).eq("Dict") == 1 && mapping_dict_key_supported(&key) == 0
         ic_fail(c, &"E_TYPE: Dict compound assignment requires an owned Int, String or Symbol key")
@@ -2119,7 +2278,10 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid mapping index")
         return "Unknown"
-    receiver = infer_expr(c, &args.get(0))
+    # "r" or "w" when this read is a level of the path of another operation.
+    intermediate = mapping_path_mode(c)
+    receiver = mapping_infer_receiver(c, &args.get(0))
+    mapping_path_set(c, &"")
     target = ty_deref(&receiver)
     pair = mapping_read_pair(c, &target)
     if pair.len() != 2
@@ -2132,10 +2294,13 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
         ic_fail(c, &"E_TYPE: mapping operation does not match the indexing contract")
         return "Unknown"
     key = infer_expr(c, &args.get(1))
+    mapping_path_set(c, &intermediate)
     if ty_is_mut_ref(&key) == 1 || mapping_type_equal(&ty_peel_ref(&key), &pair.get(0)) == 0
         ic_fail(c, &"E_TYPE: mapping index key type mismatch")
         return "Unknown"
     result = mapping_index_result(&pair.get(1))
+    computed = mapping_inert_read_key(&args.get(1)) == 0
+    in_path = intermediate.len() > 0 || mapping_is_index(&args.get(0)) == 1
     if c.rec == 2
         c.res.put(&mapping_record_key(record_fn, xp, 0), &receiver)
         c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
@@ -2144,11 +2309,15 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     # receiver-origin loans and borrowed keys still require their own ABI.
     if c.rec != 2
         ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
-    elsif tg_is_ref(&result) == 1 && (ty_base(&target).eq("Dict") == 0 || dict_shared_value_supported(&pair.get(1)) == 0)
+    elsif tg_is_ref(&result) == 1 && (ty_base(&target).eq("Dict") == 0 || dict_lent_value_supported(&pair.get(1)) == 0)
         ic_fail(c, &"E_TYPE: unsupported borrowed mapping value representation")
     elsif ty_base(&target).eq("Dict") == 1 && (mapping_dict_key_supported(&key) == 0)
         ic_fail(c, &"E_TYPE: Dict scalar indexing requires an owned Int, String or Symbol key")
-    elsif mapping_read_receiver(&args.get(0)) == 0 || (mapping_inert_read_key(&args.get(1)) == 0 && (tg_is_ref(&result) == 1 || mapping_direct_local(&args.get(0)) == 0))
+    elsif mapping_write_receiver(&args.get(0)) == 0
+        ic_fail(c, &"E_TYPE: mapping index requires a stable receiver")
+    elsif computed && in_path && intermediate.eq("w") == 0 && mapping_path_key_ok(&key) == 0
+        ic_fail(c, &"E_TYPE: bind an owned computed key of a nested path to a local first")
+    elsif computed && !in_path && tg_is_ref(&result) == 1
         ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert nested or borrowed key")
     result
 
@@ -2207,7 +2376,7 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
             ic_fail(c, &"E_TYPE: nested assignment requires a matching value")
             return "Unknown"
         if owned == 1
-            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0 || mapping_owned_store_root(c, &args.get(0)) == 0
+            if scalar > 0 || tg_is_ref(&vt) == 1 || dict_shared_value_supported(&current) == 0 || mapping_direct_local(&args.get(limit)) == 0
                 ic_fail(c, &"E_TYPE: unsupported nested owned store")
                 return "Unknown"
         elsif scalar == 0
@@ -2220,7 +2389,7 @@ fn infer_dict_nested_read(c: &mut IC, name: &String, args: &List[Expr]) -> Strin
         "Bool"
     elsif slot == 1 && current.eq("Int") + current.eq("Float") > 0
         "&mut " + current
-    elsif shared == 1 && scalar == 0 && dict_shared_value_supported(&current) == 1
+    elsif shared == 1 && scalar == 0 && dict_lent_value_supported(&current) == 1
         "&" + current
     elsif name.eq("$dict_nested_index") == 1 && scalar > 0
         current
@@ -2291,7 +2460,8 @@ fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String, xp: In
     mapping_literal_finish(c, &pair, &target, builtin, xp)
 
 # `...m` (`infer_mapping_literal` in src/infer.rs): `m` moves into the literal. As the first entry
-# it may be the literal's own type; anywhere else it is a `Dict` whose entries are put in order.
+# it may be the literal's own type; anywhere else it is a `Dict`, or a map with `IterableMapping`,
+# whose entries are put in order.
 fn mapping_literal_spread(c: &mut IC, value: &Expr, i: Int, xp: Int, target: &String, pair: &mut List[String]) -> Int ! alloc
     st = infer_expr(c, value)
     # The lowering drains a `Dict` spread into another map type: it needs the spread's type.
@@ -2301,13 +2471,12 @@ fn mapping_literal_spread(c: &mut IC, value: &Expr, i: Int, xp: Int, target: &St
         ic_fail(c, &"E_TYPE: a spread moves its map: spread a copy (`...m.copy()`) to keep it")
         return 0
     own = i == 0 && target.len() > 0 && mapping_type_equal(target, &st) == 1
-    spair = List.new[String]()
-    if ty_base(&st).eq("Dict") == 1 && tg_args(&st).len() == 2
-        spair = tg_args(&st)
-    elsif own
-        spair = pair.clone()
+    spair = if own
+        pair.clone()
     else
-        ic_fail(c, &"E_TYPE: a spread entry needs a Dict[K, V] (or, as the first entry, a map of the literal's type)")
+        mapping_source_pair(c, &st)
+    if spair.len() != 2
+        ic_fail(c, &"E_TYPE: a spread entry needs a Dict[K, V] or a map with IterableMapping (or, as the first entry, a map of the literal's type)")
         return 0
     if pair.len() == 0
         pair.push(spair.get(0).dup())
@@ -2506,10 +2675,24 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         ic_fail(c, &("E_TYPE: `Self` names no static `" + name + "` of the protocol"))
         "Unknown"
     else
-        infer_args(c, args, 0, args.len(), tys)
+        infer_builtin_args(c, args, at, dot_skip, tys)
         # The arguments may hold calls of their own: the offset of this one comes back.
         c.xp.set(0, at)
         infer_builtin_call(c, name, args, tys, targs)
+
+# The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
+# `mapping_visit_args` lowers it under, as in a user call.
+fn infer_builtin_args(c: &mut IC, args: &List[Expr], at: Int, dot_skip: Int, tys: &mut List[String]) -> Int ! alloc
+    i = 0
+    while i < args.len()
+        arg = args.get(i)
+        ty = if at > 0 && i >= dot_skip && t_dot_read_candidate(&arg) == 1
+            mapping_dot_value_at(c, &arg, at, &"", &mapping_dot_arg_path(i - dot_skip))
+        else
+            infer_expr(c, &arg)
+        tys.push(ty.dup())
+        i = i + 1
+    0
 
 # Function-typed parameters are callable values. Their textual type is kept in the same canonical
 # form as other selfhost types (`fn (Int , Float ) -> Bool `).
@@ -2777,7 +2960,13 @@ fn infer_t_wrong_kind(t: &String, prefix: &String) -> Int ! alloc
 
 fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
     d = ty_deref(&infer_t_arg(tys, 0))
-    if infer_is_dict_iter(name) == 1 && ty_base(&d).eq("Dict") == 0
+    walked = if infer_is_dict_iter(name) == 1 && ty_base(&d).eq("Dict") == 0
+        infer_t_map_iter(c, name, &infer_t_arg(tys, 0))
+    else
+        ""
+    if walked.len() > 0
+        walked
+    elsif infer_is_dict_iter(name) == 1 && ty_base(&d).eq("Dict") == 0
         if name.eq("$dict_iter_value") == 1
             ic_fail(c, &("E_TYPE: `for k, v in x.items()` walks the entries of a `Dict`; found `" + ty_msg(&infer_t_arg(tys, 0)) + "`"))
         else
@@ -2790,6 +2979,26 @@ fn infer_t_dict(c: &mut IC, name: &String, tys: &List[String]) -> String ! alloc
         infer_t_dict_op(c, name, tys, &d, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
 
 # Match the bootstrap's supported shared dictionary value representations.
+# A value a read lends from a `Dict` (`d[k]`, `d.k`, `d.at(k)`, `for k, v in d.items()`): those of
+# `dict_shared_value_supported`, and a struct or enum, whose box the `Dict` owns and the read hands
+# out as `&V` (`dict_lent_value_supported` in src/infer.rs).
+fn dict_lent_value_supported(value: &String) -> Int ! alloc
+    base = ty_base(value)
+    args = tg_args(value)
+    if base.eq("Int") + base.eq("Float") + base.eq("Bool") + base.eq("Symbol") + base.eq("String") + base.eq("Bytes") > 0
+        if args.len() == 0
+            1
+        else
+            0
+    elsif base.eq("List") == 1 && args.len() == 1
+        dict_lent_value_supported(&args.get(0))
+    elsif base.eq("Dict") == 1 && args.len() == 2
+        mapping_dict_key_supported(&args.get(0)) * dict_lent_value_supported(&args.get(1))
+    elsif base.len() == 0 || base.eq("Tensor") + base.eq("Unit") + base.eq("Unknown") + base.eq("Self") + base.eq("any") + base.eq("fn") > 0 || base.char(0) == 38
+        0
+    else
+        1
+
 fn dict_shared_value_supported(value: &String) -> Int ! alloc
     base = ty_base(value)
     args = tg_args(value)
@@ -2832,7 +3041,7 @@ fn infer_t_dict_reference(c: &mut IC, name: &String, tys: &List[String], k: &Str
             "Unknown"
         else
             v.dup()
-    elsif dict_shared_value_supported(v) == 1
+    elsif dict_lent_value_supported(v) == 1
         "&" + v
     else
         ic_fail(c, &"E_TYPE: unsupported shared dictionary value representation")
@@ -2852,13 +3061,33 @@ fn infer_t_dict_iter(c: &mut IC, name: &String, tys: &List[String], k: &String, 
     elsif name.eq("$dict_iter_key") == 1
         infer_t_dict_lent(k)
     elsif name.eq("$dict_iter_value") == 1
-        if dict_shared_value_supported(v) == 0
+        if dict_lent_value_supported(v) == 0
             ic_fail(c, &("E_TYPE: `for k, v in d.items()` does not lend a `" + ty_msg(v) + "` value yet: walk `d.keys()` and read `d.get(k)`"))
             "Unknown"
         else
             infer_t_dict_lent(v)
     else
         "Int"
+
+# The cursor of a `for` over a map with `IterableMapping`, until `for_resolve_maps` writes its
+# calls: the loop lends the key and the value of each entry. "" when `t` is not such a map.
+fn infer_t_map_iter(c: &mut IC, name: &String, t: &String) -> String ! alloc
+    pair = mapping_iterable_pair(c, t)
+    if pair.len() != 2
+        return ""
+    if ty_is_mut_ref(t) == 1
+        ic_fail(c, &"E_TYPE: `for` does not walk a map behind a `&mut`: lend it with `&`")
+        return "Unknown"
+    if name.eq("$dict_iter_key") + name.eq("$dict_iter_value") == 0
+        return "Int"
+    entry = if name.eq("$dict_iter_key") == 1
+        pair.get(0).dup()
+    else
+        pair.get(1).dup()
+    if infer_map_walk_copies(c, &entry) == 1
+        entry
+    else
+        "&" + entry
 
 fn infer_t_dict_lent(t: &String) -> String ! alloc
     if t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("Symbol") > 0
@@ -3063,7 +3292,7 @@ fn infer_user_call_args(c: &mut IC, f: &TFn, args: &List[Expr], i: Int, tys: &mu
         tps = tg_type_params(&f.tparams)
         vals = List.new[String]()
         ic_fill_empty(&mut vals, tps.len())
-        ic_bind_params(&f.params, tys, 0, i, &tps, &mut vals)
+        ic_bind_params(c, &f.params, tys, 0, i, &tps, &mut vals)
         expected = tg_subst(&f.params.get(i).ty, &tps, &vals)
         arg = args.get(i)
         ty = if infer_is_fn_type(&expected) == 1
@@ -3127,7 +3356,7 @@ fn infer_lambda_block_expected(c: &mut IC, text: &String, body: &TBlock, types: 
 fn ic_record_generic(c: &mut IC, f: &TFn, tps: &List[String], tys: &List[String], at: Int) -> String ! alloc
     vals = List.new[String]()
     ic_fill_empty(&mut vals, tps.len())
-    ic_bind_params(&f.params, tys, 0, f.params.len(), tps, &mut vals)
+    ic_bind_params(c, &f.params, tys, 0, f.params.len(), tps, &mut vals)
     _v = infer_validate_bound_values(c, tps, &f.generic_bounds, &vals, &f.name)
     if ic_failed(c) == 1
         return "Unknown"
@@ -3307,12 +3536,12 @@ fn ic_fill_empty(xs: &mut List[String], n: Int) -> Int ! alloc
         xs.push("")
         ic_fill_empty(xs, n - 1)
 
-fn ic_bind_params(ps: &List[TParam], tys: &List[String], i: Int, n: Int, tps: &List[String], vals: &mut List[String]) -> Int ! alloc
+fn ic_bind_params(c: &IC, ps: &List[TParam], tys: &List[String], i: Int, n: Int, tps: &List[String], vals: &mut List[String]) -> Int ! alloc
     if i >= n || i >= tys.len()
         0
     else
-        tg_bind(&ps.get(i).ty, &tys.get(i), tps, vals)
-        ic_bind_params(ps, tys, i + 1, n, tps, vals)
+        infer_bind(c, &ps.get(i).ty, &tys.get(i), tps, vals)
+        ic_bind_params(c, ps, tys, i + 1, n, tps, vals)
 
 fn ic_join_concrete(vals: &List[String], i: Int, acc: String) -> String ! alloc
     if i >= vals.len()
@@ -3337,6 +3566,15 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
             return "Int"
         d = ty_deref(&infer_t_arg(tys, 0))
         return infer_t_dict_iter(c, &"$dict_iter_key", tys, &tt_arg(&ts_trim(&d), 0), &tt_arg(&ts_trim(&d), 1))
+    # The same over a map with `IterableMapping` (`for_resolve_maps`).
+    if name.eq("list_len") + name.eq("list_get") > 0 && infer_for_hidden(args) == 1
+        cursor = if name.eq("list_len") == 1
+            "$dict_iter_end"
+        else
+            "$dict_iter_key"
+        walked = infer_t_map_iter(c, &cursor, &infer_t_arg(tys, 0))
+        if walked.len() > 0
+            return walked
     if name.eq("print") == 1 && ty_is(&ty_deref(&infer_t_arg(tys, 0)), &"Symbol") == 1
         # A Symbol is not a String: its name comes from `.to_str()` (subplan 19).
         ic_fail(c, &"print takes a String or a number, not a Symbol; use `.to_str()`")
@@ -3371,10 +3609,17 @@ fn infer_first_arg_name(args: &List[Expr]) -> String ! alloc
     else
         ""
 
-# Whether the first argument is a `__forN_v` whose type is a `Dict` or a reference to one.
-fn infer_for_dict_var(args: &List[Expr], tys: &List[String]) -> Int ! alloc
+# Whether the first argument is a `__forN_v`.
+fn infer_for_hidden(args: &List[Expr]) -> Int ! alloc
     name = infer_first_arg_name(args)
     if name.index_of("__for") == 0 && name.len() > 7 && name.slice(name.len() - 2, name.len()).eq("_v") == 1
+        1
+    else
+        0
+
+# Whether the first argument is a `__forN_v` whose type is a `Dict` or a reference to one.
+fn infer_for_dict_var(args: &List[Expr], tys: &List[String]) -> Int ! alloc
+    if infer_for_hidden(args) == 1
         ty_base(&ty_deref(&infer_t_arg(tys, 0))).eq("Dict")
     else
         0
@@ -3429,10 +3674,10 @@ fn infer_stored_get_go(c: &mut IC, gname: &String, elem: &String) -> Int ! alloc
     else
         0
 
-# `Int`, `Float`, `Bool`, `Unit`, an unknown type, or a struct whose fields all are.
+# `Int`, `Float`, `Bool`, `Symbol`, `Unit`, an unknown type, or a struct whose fields all are.
 fn infer_is_copy(c: &IC, t: &String, depth: Int) -> Int ! alloc
     tt = ts_trim(t)
-    if tt.len() == 0 || tt.eq("Int") + tt.eq("Float") + tt.eq("Bool") + tt.eq("Unit") + tt.eq("Unknown") > 0
+    if tt.len() == 0 || tt.eq("Int") + tt.eq("Float") + tt.eq("Bool") + tt.eq("Unit") + tt.eq("Symbol") + tt.eq("Unknown") > 0
         1
     elsif depth > 8
         0
@@ -4149,6 +4394,10 @@ fn infer_binary(c: &mut IC, op: &String, l: &Expr, r: &Expr) -> String ! alloc
     infer_binary_types(c, op, &lt, &rt)
 
 fn infer_binary_types(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
+    if t_op_union(op) == 1
+        if infer_map_operand(c, lt) == 1
+            return infer_map_union(c, lt, rt, t_op_offset(op))
+        return infer_binary_types(c, &"bor", lt, rt)
     if ty_is_tensor(lt) + ty_is_tensor(rt) > 0
         infer_scalar_left(c, op, lt, rt)
         infer_tensor_binary(c, op, lt, rt)
@@ -4157,7 +4406,8 @@ fn infer_binary_types(c: &mut IC, op: &String, lt: &String, rt: &String) -> Stri
     elsif op.eq("add") == 1
         infer_add(c, lt, rt)
     elsif op.eq("bor") == 1 && infer_map_operand(c, lt) == 1
-        infer_map_union(c, lt, rt)
+        ic_fail(c, &"E_TYPE: bind a map union `a | b` to a local before using it in this expression")
+        "Unknown"
     elsif infer_is_bitop(op) == 1
         infer_bitop(c, lt, rt)
     elsif ty_is(&ty_deref(lt), &"Symbol") + ty_is(&ty_deref(rt), &"Symbol") > 0
@@ -4832,6 +5082,12 @@ fn mapping_dot_write_checked(c: &mut IC, st: &TStmt) -> Int ! alloc
         _ => 0
 
 fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) -> Int ! alloc
+    mapping_write_path_enter(c)
+    r = mapping_dot_write_field_go(c, st, base, fld)
+    mapping_write_path_leave(c)
+    r
+
+fn mapping_dot_write_field_go(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) -> Int ! alloc
     fname = c.cur.get(0).dup()
     xp = mapping_dot_stmt_offset(st.id)
     root = mapping_path_prepare(c, base, &fname, xp, 0)
@@ -4859,55 +5115,23 @@ fn mapping_dot_write_field(c: &mut IC, st: &TStmt, base: &Expr, fld: &String) ->
         ic_fail(c, &"E_TYPE: mapping dot mutation requires String keys")
         return 1
     operands = mapping_dot_operands(base, fld)
-    mapping_index_assign_args(c, &operands, &st.expr, mapping_dot_stmt_offset(st.id))
+    mapping_index_assign_args(c, &operands, &st.expr, mapping_dot_stmt_offset(st.id), st.id)
     1
 
 # Source statement and tail identities share the parser counter.
 # Other fields retain normal inference; no global name-based resolution.
 fn mapping_dot_read_checked(c: &mut IC, st: &TStmt, expected: &String) -> String ! alloc
-    at = if mapping_union_place(st) == 1
-        st.id
-    else
-        0
-    saved = union_at_enter(c, at)
-    ty = mapping_dot_read_checked_go(c, st, expected)
-    union_at_leave(c, &saved)
-    ty
-
-fn mapping_dot_read_checked_go(c: &mut IC, st: &TStmt, expected: &String) -> String ! alloc
     if mapping_dot_read_place(st) == 0
         return infer_mapping_expected(c, &st.expr, expected)
     mapping_dot_value_checked(c, &st.expr, st.id, expected)
 
 fn mapping_dot_tail_checked(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
-    at = if mapping_union_tail_place(b) == 1
-        0 - b.id
-    else
-        0
-    saved = union_at_enter(c, at)
-    ty = mapping_dot_tail_checked_go(c, b, expected)
-    union_at_leave(c, &saved)
-    ty
-
-fn mapping_dot_tail_checked_go(c: &mut IC, b: &TBlock, expected: &String) -> String ! alloc
     if mapping_dot_tail_place(b) == 0
         return infer_mapping_expected(c, &b.tail, expected)
     # Tails have their own path, `T/`: only a statement binds a borrowed read to a local.
     mapping_dot_value_at(c, &b.tail, 0 - b.id, expected, &"T/")
 
 # ---- map unions (mirror of `map_union_type` / `union_source` in src/infer.rs) ----
-# The statement or tail whose value is being typed, when it is `a | b` (0 otherwise): a map union
-# is lowered only there, and its type is recorded under that identity (`mapping_union_key`).
-fn union_at_enter(c: &mut IC, at: Int) -> String ! alloc
-    key = mapping_union_at_key(&c.cur.get(0))
-    saved = c.res.get(&key)
-    c.res.put(&key, &at.to_str())
-    saved
-
-fn union_at_leave(c: &mut IC, saved: &String) -> Int ! alloc
-    c.res.put(&mapping_union_at_key(&c.cur.get(0)), saved)
-    0
-
 # A map on the left of `|`: a `Dict` or a type with `MutableMapping`, owned or behind a reference.
 fn infer_map_operand(c: &mut IC, t: &String) -> Int ! alloc
     target = ty_deref(t)
@@ -4918,12 +5142,11 @@ fn infer_map_operand(c: &mut IC, t: &String) -> Int ! alloc
     else
         0
 
-fn infer_map_union(c: &mut IC, lt: &String, rt: &String) -> String ! alloc
+# `a | b` of maps, its operator at offset `at`: the type is recorded for the lowering.
+fn infer_map_union(c: &mut IC, lt: &String, rt: &String, at: Int) -> String ! alloc
     fname = c.cur.get(0).dup()
-    at = c.res.get(&mapping_union_at_key(&fname))
-    if c.rec != 2 || at.len() == 0 || at.eq("0") == 1
-        ic_fail(c, &"E_TYPE: a map union `a | b` is only allowed as the value of a local, an assignment to a local, the tail or a `return`: bind it to a local first")
-        return "Unknown"
+    if c.rec == 2
+        c.res.put(&mapping_dot_selected_key(&fname), &"1")
     if tg_is_ref(lt) == 1
         ic_fail(c, &"E_TYPE: `|` moves both maps: use a copy (`a.copy() | b`) to keep the left one")
         return "Unknown"
@@ -4933,20 +5156,21 @@ fn infer_map_union(c: &mut IC, lt: &String, rt: &String) -> String ! alloc
         return "Unknown"
     if union_source_checked(c, lt, &pair, rt) == 0
         return "Unknown"
-    c.res.put(&("$union:" + fname + ":" + at), lt)
-    # The Dict a union into another map type drains (the same for every link of a chain).
-    c.res.put(&("$union-src:" + fname + ":" + at), rt)
-    c.res.put(&mapping_dot_selected_key(&fname), &"1")
+    if c.rec == 2
+        c.res.put(&mapping_union_key(&fname, at), lt)
+        # The Dict a union into another map type drains.
+        c.res.put(&mapping_union_src_key(&fname, at), rt)
     lt.dup()
 
-# The right operand of `|` / `|=`: an owned `Dict` with the target's key and value types.
+# The right operand of `|` / `|=`: an owned `Dict`, or a map with `IterableMapping`, with the
+# target's key and value types.
 fn union_source_checked(c: &mut IC, target: &String, pair: &List[String], rt: &String) -> Int ! alloc
     if tg_is_ref(rt) == 1
         ic_fail(c, &"E_TYPE: a map union moves its right operand: use a copy (`b.copy()`) to keep it")
         return 0
-    args = tg_args(rt)
-    if ty_base(rt).eq("Dict") == 0 || args.len() != 2
-        ic_fail(c, &"E_TYPE: the right operand of a map union must be a Dict[K, V]")
+    args = mapping_source_pair(c, rt)
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: the right operand of a map union must be a Dict[K, V] or a map with IterableMapping")
         return 0
     if mapping_type_equal(&args.get(0), &pair.get(0)) == 0 || mapping_type_equal(&args.get(1), &pair.get(1)) == 0
         ic_fail(c, &"E_TYPE: map union key or value type mismatch")
@@ -5017,21 +5241,26 @@ fn mapping_dot_value_at(c: &mut IC, e: &Expr, id: Int, expected: &String, path: 
         XField(base, fld) =>
             if t_dot_path_candidate(&base) == 1
                 record_fn = mapping_dot_record_fn(&c.cur.get(0), path)
-                mapping_dot_read_field(c, e, id, &base, &fld, expected, &record_fn)
+                mapping_dot_read_field(c, e, id, &base, &fld, expected, &record_fn, path)
             else
                 infer_mapping_expected(c, e, expected)
         _ => infer_mapping_expected(c, e, expected)
 
-fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String, record_fn: &String) -> String ! alloc
+fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &String, expected: &String, record_fn: &String, path: &String) -> String ! alloc
     xp = mapping_dot_stmt_offset(id)
     root = mapping_path_prepare(c, base, record_fn, xp, 0)
-    receiver = infer_expr(c, &root)
+    receiver = mapping_infer_receiver(c, &root)
     if receiver.len() == 0
         return infer_mapping_expected(c, e, expected)
     target = ty_deref(&receiver)
     bn = ty_base(&target)
     if tt_struct_find(&c.env.structs, &bn) >= 0
         if tt_field_type(&c.env.structs, &bn, fld).len() > 0
+            # A field of a struct a read lends (`d.a.x`): the read `d.a` is lowered under the
+            # path `F`, and `mapping_lower_dot_at` keeps the field on top of it.
+            if t_dot_read_candidate(base) == 1
+                mapping_dot_value_at(c, base, id, &"", &(path + "F"))
+                c.res.put(&("$mapping-dot-field:" + mapping_dot_record_fn(&c.cur.get(0), path) + ":" + xp.to_str()), &"1")
             return infer_mapping_expected(c, e, expected)
     pair = mapping_read_pair(c, &target)
     if pair.len() != 2
@@ -5044,14 +5273,9 @@ fn mapping_dot_read_field(c: &mut IC, e: &Expr, id: Int, base: &Expr, fld: &Stri
         ic_fail(c, &"E_TYPE: mapping dot read requires String keys")
         return "Unknown"
     operands = mapping_dot_operands(base, fld)
-    result = mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
-    # A borrowed value (`&String`) is bound to a local first, `r = d.answer`, as in the bootstrap
-    # (tests/lang/mapping/index_borrowed_string.sal); in any other context (a tail, an argument,
-    # an operand, a condition) it stays gated. Inner `Dict`s go through the nested paths.
-    bound = record_fn.eq(&c.cur.get(0)) == 1
-    if tg_is_ref(&result) == 1 && !bound && ty_base(&ty_deref(&result)).eq("Dict") == 0 && mapping_direct_local(base) == 1
-        ic_fail(c, &"E_TYPE: mapping index requires contextual lowering")
-    result
+    # A borrowed value (`&String`) can also be used directly (an operand, an argument, a
+    # receiver): a temporary loan of the map, which `check_borrows` follows.
+    mapping_index_checked_record(c, &operands, mapping_dot_stmt_offset(id), record_fn)
 
 # ---- statements ----
 # Returns 1 when the statement diverges.
@@ -5065,7 +5289,7 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
         if mapping_dot_write_checked(c, st) == 1
             return 0
         if mapping_index_place(&st.target) == 1
-            return mapping_index_assign(c, &st.target, &st.expr)
+            return mapping_index_assign(c, &st.target, &st.expr, st.id)
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
         tt = infer_expr(c, &st.target)
@@ -5178,6 +5402,9 @@ fn infer_declared(c: &mut IC, ty: &String, decl: &String) -> Int ! alloc
         ic_fail(c, &"function types are only allowed as parameter types")
     elsif ty_compat_or_any_owned(c, ty, decl) == 0
         ic_fail(c, &"let binding type mismatch")
+    elsif tg_is_ref(ty) == 1 && tg_is_ref(decl) == 0 && infer_is_copy(c, &ty_deref(ty), 0) == 0 && infer_is_copy(c, decl, 0) == 0 && ty_any_protocol(decl).len() == 0
+        # `ty_compat` lets a reference pass for its value; a `let` keeps it, so it would be freed twice.
+        ic_fail(c, &("expected " + ty_msg(decl) + ", found " + ty_msg(ty)))
     else
         0
 

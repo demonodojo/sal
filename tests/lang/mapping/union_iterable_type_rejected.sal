@@ -1,0 +1,8 @@
+# error: E_TYPE
+import "../../../std/collections/tree_map.sal"
+
+fn main() -> Int ! alloc, panic
+    let d: Dict[String, Int] = {a: 1}
+    let t: TreeMap[String, String] = {b: "x"}
+    all = d | t
+    all.len()

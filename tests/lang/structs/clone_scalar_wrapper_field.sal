@@ -1,0 +1,33 @@
+# exit: 26
+enum Option[T]
+    None
+    Some(T)
+
+struct Key
+    value: Int
+
+struct Entry
+    key: Key
+    count: Int
+
+struct Named
+    key: Key
+    label: String
+
+fn key_of(e: &Named) -> &Key
+    &e.key
+
+# A field that is a struct of one scalar field is that scalar: it is copied as it is, in the copy
+# of the struct, of an enum payload and of a list element.
+fn main() -> Int ! alloc
+    a = Entry(Key(3), 4)
+    b = a.clone()
+    xs = List.new[Named]()
+    xs.push(Named(Key(5), "ab".dup()))
+    ys = xs.clone()
+    o = Some(Entry(Key(6), 1))
+    p = o.clone()
+    n = match p
+        Some(e) => e.key.value + e.count
+        None => 0
+    a.key.value + b.count + b.key.value + key_of(&ys.get(0)).value + ys.get(0).label.len() * 2 + n

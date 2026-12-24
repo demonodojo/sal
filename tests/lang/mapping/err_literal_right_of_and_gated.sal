@@ -1,0 +1,16 @@
+# error: E_TYPE
+# A literal that something with an effect evaluates before, or in a part that may not run or
+# runs many times, cannot be built ahead of its statement: it is bound to a local first.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io
+    n
+
+fn key() -> String ! alloc
+    "k"
+
+fn main() -> Int ! alloc, io
+    if 1 > 2 && count({a: 1}) > 0
+        return 1
+    0

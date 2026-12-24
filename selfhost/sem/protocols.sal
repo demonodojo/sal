@@ -15,6 +15,10 @@ fn proto_name_eq(a: &String, b: &String) -> Int ! alloc
         1
     elsif a.eq("MappingBuilder") == 1 && b.eq(&(prefix + "MappingBuilder")) == 1
         1
+    elsif a.eq("IterableMapping") == 1 && b.eq(&(prefix + "IterableMapping")) == 1
+        1
+    elsif b.eq("IterableMapping") == 1 && a.eq(&(prefix + "IterableMapping")) == 1
+        1
     elsif b.eq("Mapping") == 1 && a.eq(&(prefix + "Mapping")) == 1
         1
     elsif b.eq("MutableMapping") == 1 && a.eq(&(prefix + "MutableMapping")) == 1
@@ -23,6 +27,13 @@ fn proto_name_eq(a: &String, b: &String) -> Int ! alloc
         1
     else
         0
+
+fn name_ends(s: &String, suffix: &String) -> Int ! alloc
+    n = s.len()
+    if n < suffix.len()
+        0
+    else
+        s.slice(n - suffix.len(), n).eq(suffix)
 
 fn proto_find(ps: &List[TProtocol], name: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n

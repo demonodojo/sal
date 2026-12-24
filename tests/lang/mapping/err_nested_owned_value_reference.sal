@@ -1,0 +1,10 @@
+# error: E_TYPE
+# The replacement in a nested path is moved in: a reference is not an owned value.
+fn pick(s: &String) -> &String
+    s
+
+fn main() -> Int ! alloc, panic
+    other = d"second"
+    d = {server: {name: d"first"}}
+    d.server.name = pick(&other)
+    0

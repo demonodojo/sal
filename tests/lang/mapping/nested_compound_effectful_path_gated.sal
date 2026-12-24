@@ -1,8 +1,0 @@
-# error: E_TYPE
-fn key() -> Int
-    7
-
-fn main() -> Int ! alloc, panic
-    d = {[7]: {port: 40}}
-    d[key()].port += 2
-    0

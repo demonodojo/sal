@@ -1,0 +1,22 @@
+# exit: 23
+import "../../../std/collections/tree_map.sal"
+
+# In a generic fn the key and the value are lent, whatever the instance is.
+fn count[K: Ord, V](m: &TreeMap[K, V]) -> Int ! panic
+    n = 0
+    for k in m
+        n = n + 1
+    n
+
+fn last[K: Ord, V](m: &TreeMap[K, V], first: &K) -> Int ! panic
+    above = 0
+    for k, v in m.items()
+        if k.compare(first) > 0
+            above = above + 1
+    above
+
+fn main() -> Int ! alloc, panic
+    let names: TreeMap[String, Int] = {b: 2, a: 1, c: 3}
+    let ids: TreeMap[Int, String] = {[20]: "y", [10]: "x"}
+    low = 10
+    count(&names) * 5 + count(&ids) * 3 + last(&names, &"a") + last(&ids, &low) - 1

@@ -1,0 +1,66 @@
+# exit: 24
+# A field moved out of a struct payload (`Some(w) => w.k`) is a partial move, as in Rust: the
+# struct leaves its enum box, the field goes to its new owner and the rest is released there. The
+# enum is a parameter, a local, a call and a popped element; the use is a tail, an argument, a
+# binding and a `return`.
+enum Option[T]
+    None
+    Some(T)
+
+struct Pair
+    k: String
+    j: String
+
+struct One
+    k: String
+
+fn pair(s: &String) -> Pair ! alloc
+    Pair(s.dup(), "rest".dup())
+
+fn opt(s: &String) -> Option[Pair] ! alloc
+    Some(pair(s))
+
+fn from_param(o: Option[Pair]) -> String ! alloc
+    match o
+        Some(w) => w.k
+        None => "z".dup()
+
+fn from_param_one(o: Option[One]) -> String ! alloc
+    match o
+        Some(w) => w.k
+        None => "z".dup()
+
+fn by_return(o: Option[Pair]) -> String ! alloc
+    match o
+        Some(w) =>
+            return w.k
+        None => ()
+    "none".dup()
+
+fn main() -> Int ! alloc
+    ys = List.new[String]()
+    for i in 0..3
+        ys.push(from_param(opt(&"a")))
+        ys.push(from_param_one(Some(One("b".dup()))))
+        ys.push(by_return(opt(&"c")))
+        match opt(&"d")
+            Some(w) => ys.push(w.k)
+            None => ()
+        match opt(&"e")
+            Some(w) =>
+                s = w.k
+                ys.push(s)
+            None => ()
+    os = List.new[Option[One]]()
+    os.push(Some(One("f".dup())))
+    os.push(None)
+    os.push(Some(One("g".dup())))
+    while os.len() > 0
+        x = os.pop()
+        match x
+            Some(e) => ys.push(e.k)
+            None => ()
+    n = 0
+    for y in &ys
+        n = n + y.len()
+    n + ys.len() - 10

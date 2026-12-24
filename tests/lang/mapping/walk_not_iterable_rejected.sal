@@ -1,0 +1,25 @@
+# error: E_TYPE
+protocol Mapping[K, V]
+    method len(&self) -> Int
+    method has(&self, key: &K) -> Bool
+    method at(&self, key: &K) -> &V ! panic
+
+struct One impl Mapping[String, Int]
+    value: Int
+
+method One.len(&self) -> Int
+    1
+
+method One.has(&self, key: &String) -> Bool
+    true
+
+method One.at(&self, key: &String) -> &Int ! panic
+    &self.value
+
+# `Mapping` alone does not say how to walk the map.
+fn main() -> Int ! panic
+    one = One(1)
+    n = 0
+    for k in one
+        n = n + 1
+    n

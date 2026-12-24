@@ -176,6 +176,21 @@ Una fn genérica en el lugar (`on p`) se emite una vez y lee al entrar el lugar 
 
 Abierto: en el que llama, un tensor con eje `?` (un `load[...?...]`, `to cpu f(..)`) baja a IR con longitud 1 y el lugar del tipo de retorno de `f` (`p`), así que `-y` o `y + 1.0` sobre él leen un elemento. `c = on cpu` seguido de un bloque no registra `c` como tensor en la bajada: `c - k` sale como escalar menos tensor. `softmax` y `reshape` devuelven el mismo búfer que leen. LSan no ve fugas de tensor: `g_place_heaps` mantiene el bloque alcanzable; se miden con `--instrument` y `SAL_INSTRUMENT_STRICT=1` (`tests/instrument_sal.rs`). Un bloque vigilado y no reservado por la instrumentación vuelve a malloc al soltarse: al reutilizarse, `purge_reused_locked` borra su entrada de cuarentena (si no, falso `USE_AFTER_FREE`).
 
+Cerrado el 2026-12-24 (tests en `tests/lang/{drops,ownership,structs}`):
+- El campo de un payload struct que mueve un brazo (`payload_from_moved_field`, `match_payload_field_moved`), la caja de enum que entrega `pop` (`pop_enum_box_released`), el struct local de un brazo (`match_arm_struct_local_released`) y los movimientos parciales anidados (`nested_struct_field_moved_twice`, `return_field_beside_release`) sueltan cada valor una vez en los dos compiladores.
+- `value_struct` (`src/ir.rs`) no trata como dueña una ligadura cuyo valor es una referencia: `r = &t; q = r` soltaba el struct dos veces (`copied_struct_reference_once_freed`). El selfhost ya lo hacía bien.
+- `clone.<S>` copia tal cual un campo que es un struct de un solo campo escalar: no tiene glue, y llamar a su `clone.<T>` no enlazaba (`struct_clone_fn` / `clone_owns_nothing`; `clone_scalar_wrapper_field`).
+
+- El camino de fallo de `try f()` suelta los structs locales de todos los ámbitos abiertos, como un `return` (`return_struct_drops(true, …)` / `leave_struct_drops`; `try_failure_releases_structs`).
+- Un parámetro `any[P]` por valor es del que lo recibe (`owned_param_release` / `dr_param_generic_kind`; `any_param_released`).
+- `mk(3).n` con `n` escalar, como operando, argumento, condición o bajo `-`/`!`, liga el struct temporal y lo suelta (`Hoist::field_of_temp` / `dr_operand`; `temp_struct_scalar_field_operand`).
+- Los structs temporales de una condición `elsif` y del lado derecho de `&&`/`||` se sueltan al acabar esa condición o rama (`temp_struct_in_condition`). LSan solo lo ve dentro de un bucle: fuera, el puntero sigue en la pila; mira la IR.
+- Orden: ligar un temporal delante de la sentencia no puede adelantar su efecto a un operando anterior. `Hoist::keep_order` (`src/eval_order.rs`) / `dr_keep_order` (`selfhost/ir/eval_seen.sal`) ligan también ese operando; un ligado nuevo del `Hoist` tiene que pasar por ahí.
+
+Fugas abiertas:
+- en el fallo de un `try` o un `return` en una rama, un struct local que otro punto del ámbito mueve se deja sin soltar (nunca un doble free);
+- dos `for` que ligan el mismo nombre a los elementos de una lista propia no los sueltan (`drops/drop_for_pop_same_binder_twice.sal`, `asan-xfail`).
+
 ## Verificar
 
 | Se tocó | Comando |

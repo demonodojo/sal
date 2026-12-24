@@ -337,6 +337,17 @@ pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<Inf
     })
 }
 
+/// Infers every fn of `prog` for what `types` records, each on its own: one with an error does not
+/// hide the others, and the final inference reports it.
+pub(crate) fn infer_each_fn(prog: &Program, types: &TypeEnv) {
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            *types.current_fn.borrow_mut() = f.name.clone();
+            let _ = infer_fn(f, types);
+        }
+    }
+}
+
 /// Whether ty is the current function's bare type parameter. Generic clone calls are
 /// deliberately left dotted until specialization can choose the concrete builtin.
 fn current_type_parameter(types: &TypeEnv, ty: &Type) -> bool {
@@ -3080,7 +3091,8 @@ fn infer_call(
         "list_get"
             if matches!(args.first(), Some(Expr::Ident { name, .. })
                 if name.starts_with("__for") && name.ends_with("_v")
-                    && env.get(name).is_some_and(|t| dict_kv(t).is_some())) =>
+                    && env.get(name).is_some_and(|t| dict_kv(t).is_some()
+                        || crate::protocols::nominal_iterable_mapping_args(types, t).ok().flatten().is_some())) =>
         {
             infer_dict_iter("$dict_iter_key", args, env, ctx, types, entries, span)
         }
@@ -4726,6 +4738,12 @@ fn types_compatible(a: &Type, b: &Type) -> bool {
         let (ca, cb) = (crate::specialize::canonical_instance(a), crate::specialize::canonical_instance(b));
         (ca.is_some() || cb.is_some())
             && types_compatible_core(ca.as_ref().unwrap_or(a), cb.as_ref().unwrap_or(b))
+    } || {
+        // `Box[Unknown]` (a generic method whose arguments are not bound yet) has no instance:
+        // compare it with what `Box__String` was made from.
+        let (oa, ob) = (crate::specialize::instance_origin(a), crate::specialize::instance_origin(b));
+        oa.is_some() != ob.is_some()
+            && types_compatible_core(oa.as_ref().unwrap_or(a), ob.as_ref().unwrap_or(b))
     }
 }
 
@@ -5125,6 +5143,18 @@ pub fn type_holds_any(ty: &Type, types: &TypeEnv) -> bool {
 }
 
 /// Whether a list element of this type is copied out by `get` (it owns no heap).
+/// A key or value a `for` over a map with `IterableMapping` reads by value: a `Copy` type. One
+/// of a type parameter is lent, `&K`, whatever the instance is.
+pub(crate) fn map_walk_copies(ty: &Type, types: &TypeEnv) -> bool {
+    let known = match ty {
+        Type::Named { name, args, .. } if args.is_empty() => {
+            matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol") || types.structs.contains_key(name)
+        }
+        _ => false,
+    };
+    known && elem_is_copy(ty, types)
+}
+
 fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
     fn rec(ty: &Type, types: &TypeEnv, depth: u32) -> bool {
         match ty {
@@ -5421,10 +5451,13 @@ fn infer_mapping_literal(
                 return Err(err("a spread moves its map: spread a copy (`...m.copy()`) to keep it", pair[1].span()));
             }
             let own_type = i == 0 && expected.is_some_and(|t| crate::protocols::types_equal_modulo_span(t, &st));
-            let pair_kv = match &st {
-                Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => (args[0].clone(), args[1].clone()),
-                _ if own_type => kv.clone().expect("typed literal"),
-                _ => return Err(err("a spread entry needs a Dict[K, V] (or, as the first entry, a map of the literal's type)", pair[1].span())),
+            let pair_kv = if own_type {
+                kv.clone().expect("typed literal")
+            } else {
+                map_source(types, &st, pair[1].span())?.ok_or_else(|| err(
+                    "a spread entry needs a Dict[K, V] or a map with IterableMapping (or, as the first entry, a map of the literal's type)",
+                    pair[1].span(),
+                ))?
             };
             if let Some((k, v)) = &kv {
                 if !types_compatible(&pair_kv.0, k) || !types_compatible(&pair_kv.1, v) {
@@ -5481,7 +5514,7 @@ fn is_map_operand(types: &TypeEnv, t: &Type) -> bool {
 fn map_union_type(types: &TypeEnv, lt: &Type, rt: &Type, span: Span) -> DiagResult<Type> {
     let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
     if !types.mapping_syntax {
-        return Err(err("a map union `a | b` is only allowed as the value of a local, an assignment to a local, the tail or a `return`: bind it to a local first"));
+        return Err(err("bind a map union `a | b` to a local before using it in this expression"));
     }
     if matches!(lt, Type::Ref { .. }) {
         return Err(err("`|` moves both maps: use a copy (`a.copy() | b`) to keep the left one"));
@@ -5493,21 +5526,28 @@ fn map_union_type(types: &TypeEnv, lt: &Type, rt: &Type, span: Span) -> DiagResu
 }
 
 /// The right operand of `|` / `|=`: an owned `Dict` with the target's key and value types.
-fn union_source(_types: &TypeEnv, target: &crate::mapping_access::Selection, rt: &Type, span: Span) -> DiagResult<()> {
+/// Or a map with `IterableMapping` over the same key and value.
+fn union_source(types: &TypeEnv, target: &crate::mapping_access::Selection, rt: &Type, span: Span) -> DiagResult<()> {
     let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
     if matches!(rt, Type::Ref { .. }) {
         return Err(err("a map union moves its right operand: use a copy (`b.copy()`) to keep it"));
     }
-    let Type::Named { name, args, .. } = rt else {
-        return Err(err("the right operand of a map union must be a Dict[K, V]"));
-    };
-    if name != "Dict" || args.len() != 2 {
-        return Err(err("the right operand of a map union must be a Dict[K, V]"));
-    }
-    if !types_compatible(&args[0], &target.key) || !types_compatible(&args[1], &target.value) {
+    let pair = map_source(types, rt, span)?
+        .ok_or_else(|| err("the right operand of a map union must be a Dict[K, V] or a map with IterableMapping"))?;
+    if !types_compatible(&pair.0, &target.key) || !types_compatible(&pair.1, &target.value) {
         return Err(err("map union key or value type mismatch"));
     }
     Ok(())
+}
+
+/// `(K, V)` of an owned map whose entries a union or a spread can take: a `Dict`, or a type with
+/// `IterableMapping`.
+fn map_source(types: &TypeEnv, t: &Type, span: Span) -> DiagResult<Option<(Type, Type)>> {
+    match t {
+        Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => Ok(Some((args[0].clone(), args[1].clone()))),
+        Type::Named { .. } => Ok(crate::mapping_access::iterable(types, t, span)?.map(|s| (s.key, s.value))),
+        _ => Ok(None),
+    }
 }
 
 /// The target of `|=`: a local, or a physical field of a struct (not a mapping entry).
@@ -5738,6 +5778,23 @@ fn dict_shared_lookup_supported(ty: &Type) -> bool {
     }
 }
 
+/// A value a read lends from a `Dict` (`d[k]`, `d.k`, `d.at(k)`, `for k, v in d.items()`):
+/// those of `dict_shared_lookup_supported`, and a struct or enum (any other named type a `Dict`
+/// holds), whose box the `Dict` owns and the read hands out as `&V`, as `xs.get(i)` does.
+pub(crate) fn dict_lent_value_supported(ty: &Type) -> bool {
+    match ty {
+        Type::Named { name, args, .. } => match name.as_str() {
+            "Int" | "Float" | "Bool" | "Symbol" | "String" | "Bytes" => args.is_empty(),
+            "List" => args.len() == 1 && dict_lent_value_supported(&args[0]),
+            "Dict" => args.len() == 2 && is_dict_key_type(&args[0])
+                && dict_lent_value_supported(&args[1]),
+            "Tensor" | "Unit" | "Unknown" | "Self" | "any" => false,
+            _ => true,
+        },
+        _ => false,
+    }
+}
+
 // A nested assignment must not first infer its intermediate map entry
 // as an immutable borrow. Only the preliminary syntax pass may do this.
 fn check_mapping_mut_receiver(
@@ -5804,7 +5861,7 @@ fn infer_nested_dict(
             return Err(err("nested owned store requires a supported owned local value"));
         }
     } else if shared {
-        if !crate::mapping_access::owned_nested_value(&current) {
+        if !crate::mapping_access::owned_nested_value(&current) && !dict_lent_value_supported(&current) {
             return Err(err("nested shared lookup requires a supported owned value"));
         }
     } else if !crate::mapping_access::scalar(&current) {
@@ -5853,7 +5910,7 @@ fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeE
     if crate::mapping_access::scalar(&selection.value) {
         return Ok(selection.value.clone());
     }
-    if selection.builtin() && dict_shared_lookup_supported(&selection.value) {
+    if selection.builtin() && dict_lent_value_supported(&selection.value) {
         return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
     }
     Err(err("borrowed indexing of this mapping value representation is not yet enabled"))
@@ -5889,7 +5946,7 @@ fn infer_dict_at(
     if fname == "dict_at_mut" && !scalar {
         return Err(err("mutable dictionary slot lookup currently supports primitive scalar values only", span));
     }
-    if fname == "dict_at" && !dict_shared_lookup_supported(&vty) {
+    if fname == "dict_at" && !dict_lent_value_supported(&vty) {
         return Err(err("dictionary shared lookup does not yet support this value representation", span));
     }
     Ok(Type::Ref { mutable: fname == "dict_at_mut", lifetime: None, inner: Box::new(vty), span })
@@ -5918,6 +5975,23 @@ fn infer_dict_iter(
     for a in &args[1..] {
         check_expr(a, env, ctx, types, entries)?;
     }
+    // A map with `IterableMapping`, until `for_loops::lower_map_walks` writes its calls: the
+    // loop lends the key and the value of each entry, as over a `Dict`.
+    if let Some(map) = crate::mapping_access::iterable(types, &dty, span)? {
+        if matches!(&dty, Type::Ref { mutable: true, .. }) {
+            return Err(err("`for` does not walk a map behind a `&mut`: lend it with `&`".to_string(), span));
+        }
+        let t = match fname {
+            "$dict_iter_key" => map.key,
+            "$dict_iter_value" => map.value,
+            _ => return Ok(named0("Int", span)),
+        };
+        return Ok(if map_walk_copies(&t, types) {
+            t
+        } else {
+            Type::Ref { mutable: false, lifetime: None, inner: Box::new(t), span }
+        });
+    }
     let Some((kty, vty)) = dict_kv(&dty) else {
         let msg = if fname == "$dict_iter_value" {
             format!(
@@ -5942,8 +6016,8 @@ fn infer_dict_iter(
             Type::Ref { mutable: false, lifetime: None, inner: Box::new(t), span }
         }
     };
-    // The same values `d[k]` lends (`dict_at`): a struct or enum value is not lent yet.
-    if fname == "$dict_iter_value" && !dict_shared_lookup_supported(&vty) {
+    // The same values `d[k]` lends (`dict_at`).
+    if fname == "$dict_iter_value" && !dict_lent_value_supported(&vty) {
         return Err(err(
             format!(
                 "`for k, v in d.items()` does not lend a `{}` value yet: walk `d.keys()` and read `d.get(k)`",

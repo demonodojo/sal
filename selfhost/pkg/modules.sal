@@ -909,6 +909,28 @@ fn for_resolve_graph(order: &mut Graph) -> Int ! io, alloc
         i = i + 1
     0
 
+# `for k in m` over a map with `IterableMapping` in every module (`for_resolve_maps`;
+# `lower_graph_map_walks` in src/modules.rs), when some module has the protocol.
+fn for_resolve_maps_graph(order: &mut Graph) -> Int ! io, alloc
+    walks = 0
+    for tp in &order.progs
+        walks = walks + fl_has_map_walks(&tp)
+    if walks == 0
+        return 0
+    u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
+    _u = union_progs(&order.progs, 0, order.progs.len(), &mut u)
+    i = 0
+    while i < order.progs.len()
+        tp = order.progs.get(i)
+        if fl_has_by_value(&tp) == 1
+            start = fns_before(&order.progs, i, 0, 0)
+            view = TProgram(u.fns.clone(), u.imports.clone(), u.structs.clone(), tp.aliases.clone(), graph_view_enums(&u.enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
+            attach_local_impls(&mut view, 0)
+            c = ic_build(&view, 0, 2)
+            order.progs.set(i, for_resolve_maps_with(tp.clone(), &mut c, start))
+        i = i + 1
+    0
+
 # Number of functions of the modules before `i` (their order in the union).
 fn fns_before(progs: &List[TProgram], i: Int, k: Int, acc: Int) -> Int ! alloc
     if k >= i

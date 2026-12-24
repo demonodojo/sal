@@ -161,6 +161,7 @@ pub fn resolve_module_graph(root: &Path, project_root: &Path) -> Result<ModuleGr
             crate::mapping_access::lower(&mut graph.order[i].program, &env)?;
         }
     }
+    lower_graph_map_walks(&mut graph)?;
     resolve_graph_methods(&mut graph)?;
     monomorphize_graph(&mut graph)?;
     resolve_graph_for(&mut graph)?;
@@ -358,6 +359,21 @@ fn monomorphize_graph_structs(
             type_env_for_module(&m, g).ok()
         })?;
         existing.extend(made);
+        graph.order[i].program = prog;
+    }
+    Ok(())
+}
+
+/// `for k in m` over a map with `IterableMapping` (`for_loops::lower_map_walks`), when some module
+/// has the protocol.
+fn lower_graph_map_walks(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnostic>> {
+    if !graph.order.iter().any(|m| crate::for_loops::has_map_walks(&m.program)) {
+        return Ok(());
+    }
+    for i in 0..graph.order.len() {
+        let env = type_env_for_module(&graph.order[i], graph)?;
+        let mut prog = graph.order[i].program.clone();
+        crate::for_loops::lower_map_walks(&mut prog, &env);
         graph.order[i].program = prog;
     }
     Ok(())

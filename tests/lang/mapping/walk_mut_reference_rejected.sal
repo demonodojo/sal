@@ -1,0 +1,12 @@
+# error: E_TYPE
+import "../../../std/collections/tree_map.sal"
+
+fn count(m: &mut TreeMap[String, Int]) -> Int ! panic
+    n = 0
+    for k in m
+        n = n + 1
+    n
+
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1}
+    count(&mut t)

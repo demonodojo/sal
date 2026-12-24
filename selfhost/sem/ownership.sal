@@ -814,12 +814,16 @@ fn ar_param_err(f: &TFn, table: &HT, flags: &String, i: Int, n: Int) -> String !
     else
         pm = list_get(&f.params, i)
         mode = ar_mode_at(table, &f.name, i)
+        shared = pm.ty.index_of("&") == 0 && pm.ty.index_of("&mut") != 0
         if pm.mode == 3 || mode == 3
             ar_param_err(f, table, flags, i + 1, n)
+        elsif shared && mode != 2
+            # Mutating through a `&T` is E_BORROW, which `check_borrows` reports (as in src/).
+            ar_param_err(f, table, flags, i + 1, n)
         elsif ar_bit(flags, i) == 1
-            "@arena parameter `" + pm.name + "` is read-only"
+            "E_TYPE: @arena parameter `" + pm.name + "` is read-only"
         elsif mode == 2
-            "@arena parameter `" + pm.name + "` is read-only"
+            "E_TYPE: @arena parameter `" + pm.name + "` is read-only"
         else
             ar_param_err(f, table, flags, i + 1, n)
 

@@ -1,0 +1,6 @@
+# exit: 42
+# `d.at(k)` used directly inside an expression lends the value until the expression ends.
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    d.put(1, 42)
+    *d.at(1)

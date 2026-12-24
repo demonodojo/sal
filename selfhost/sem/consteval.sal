@@ -177,7 +177,7 @@ fn ce_expr(e: &Expr, work: &List[CVal]) -> Ev ! alloc
         XStr(s) => ce_ok(CVal("", 3, 0, s.dup()))
         XIdent(s) => ce_ident(&s, work)
         XUnary(op, inner) => ce_unary(&op, &inner, work)
-        XBin(op, l, r) => ce_bin(&op, &l, &r, work)
+        XBin(op, l, r) => ce_bin(&t_op_plain(&op), &l, &r, work)
         XCall(name, args, targs, xp) => ce_symbol(&name, &args)
         _ => ce_bad("not a constant expression")
 

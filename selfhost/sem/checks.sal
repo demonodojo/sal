@@ -23,7 +23,7 @@ fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String
         err = ce_eval_all(progs, &mut vals)
         if str_len(err) > 0
             _f = list_free(vals)
-            result_err_int(&err)
+            result_err_int(&diag_coded(&err, &"E_TYPE"))
         elsif tp.impls.len() > 0
             view = check_impl_view(tp, progs)
             check_after_infer(tp, progs, infer_with_vals(&view, vals))
@@ -66,14 +66,14 @@ fn check_impl_find_type(view: &mut TProgram, progs: &List[TProgram], name: &Stri
 
 fn check_after_infer(tp: &TProgram, progs: &List[TProgram], ty: Result[Int, String]) -> Result[Int, String] ! alloc
     if result_is_err(&ty) == 1
-        ty
+        result_coded(ty, &"E_TYPE")
     else
         check_typed(tp, progs)
 
 fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
     at = check_attrs(tp)
     if result_is_err(&at) == 1
-        at
+        result_coded(at, &"E_TYPE")
     else
         fx = check_effects_with(tp, progs)
         if result_is_err(&fx) == 1
@@ -81,6 +81,6 @@ fn check_typed(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! a
         else
             br = check_borrows(tp, progs)
             if result_is_err(&br) == 1
-                br
+                result_coded(br, &"E_BORROW")
             else
                 check_devices(tp)

@@ -1,0 +1,32 @@
+# exit: 0
+# stdout: z0a1c9d4 | a5c9d4 | a1b7c9
+import "../../../std/collections/tree_map.sal"
+
+fn tree() -> TreeMap[String, Int] ! alloc
+    let t: TreeMap[String, Int] = {d: 4, c: 9, a: 1}
+    t
+
+fn text(m: &Dict[String, Int]) -> String ! alloc, panic
+    out = ""
+    for k, v in m.items()
+        out = out + k + v.to_str()
+    out
+
+fn sorted(m: &TreeMap[String, Int]) -> String ! alloc, panic
+    out = ""
+    for k, v in m.items()
+        out = out + k + v.to_str()
+    out
+
+# The right operand of `|` and `|=` may be any map with `IterableMapping`: its entries move, in its
+# order, and the right value wins.
+fn main() -> Int ! alloc, io, panic
+    let d: Dict[String, Int] = {z: 0, a: 8}
+    all = d | tree()
+    let five: TreeMap[String, Int] = {a: 5}
+    merged = tree() | five
+    let e: Dict[String, Int] = {}
+    let small: TreeMap[String, Int] = {b: 7, c: 9, a: 1}
+    e |= small
+    print(text(&all) + " | " + sorted(&merged) + " | " + text(&e))
+    0

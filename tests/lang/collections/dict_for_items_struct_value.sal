@@ -1,0 +1,14 @@
+# exit: 3
+# `d.items()` lends a struct value as `&V`, as `d[k]` does: the `Dict` keeps owning it.
+import "../../../std/prelude.sal"
+
+struct P
+    x: Int
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, P]()
+    d.put("a", P(3))
+    t = 0
+    for k, v in d.items()
+        t = t + v.x
+    t

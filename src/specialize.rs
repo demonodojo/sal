@@ -778,7 +778,7 @@ fn run(
     let ext_end = ctx.externals.values().map(max_span_end_fn).max().unwrap_or(0);
     let stride = max_span_end(p).max(ext_end) as u64 + 1;
     let mut copy_count: u64 = 0;
-    for _round in 0..256 {
+    for _ in 0..256 {
         let Some(mut env) = make_env(p) else { return Ok(Outcome::Abort) };
         env.defer_generic_dict_keys = true;
         env.generic_calls.borrow_mut().clear();
@@ -790,21 +790,15 @@ fn run(
         // before renaming generic targets: rename_call_block expects an Ident.
         let resolved = std::mem::take(&mut *env.method_calls.borrow_mut());
         let mut methods_lowered = false;
-        let mut lowered_in = Vec::new();
         for item in &mut p.items {
             if let Item::Fn(f) = item {
                 if type_params_of(f).is_empty() && crate::methods::lower_recorded_calls(f, &resolved) {
                     methods_lowered = true;
-                    lowered_in.push(f.name.clone());
                 }
             }
         }
         let calls = std::mem::take(&mut *env.generic_calls.borrow_mut());
         let mut keys: Vec<_> = calls.into_iter().collect();
-        if methods_lowered || !keys.is_empty() {
-            eprintln!("specialize round {}: lowered methods in {:?}; generic callees {:?}",
-                _round, lowered_in, keys.iter().map(|(_, (callee, _))| callee.clone()).collect::<Vec<_>>());
-        }
         keys.sort_by(|a, b| a.0.cmp(&b.0));
         let mut renames: HashMap<String, Vec<(u32, u32, String, String)>> = HashMap::new();
         let mut new_fns: Vec<(String, FnDef)> = Vec::new();
@@ -1224,6 +1218,16 @@ pub fn canonical_instance(t: &Type) -> Option<Type> {
     INSTANCES
         .with(|m| m.borrow().get(&key).cloned())
         .map(|n| Type::Named { name: n, args: vec![], span: *span })
+}
+
+/// The application an instance was made from (`Box__String` → `Box[String]`).
+pub fn instance_origin(t: &Type) -> Option<Type> {
+    let Type::Named { name, args, span } = t else { return None };
+    if !args.is_empty() {
+        return None;
+    }
+    let (origin, args) = INSTANCE_ORIGINS.with(|m| m.borrow().get(name).cloned())?;
+    Some(Type::Named { name: origin, args, span: *span })
 }
 
 /// What one module's struct monomorphization sees of the rest of the graph (`MonoCtx` for structs).

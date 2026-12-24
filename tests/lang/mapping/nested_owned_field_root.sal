@@ -1,0 +1,39 @@
+# exit: 22
+# An owned leaf of a nested path is replaced under any exclusive root: a field of a local, a field
+# behind `&mut self` or `&mut Outer`, and a by-value parameter.
+struct Conf
+    d: Dict[String, Dict[String, String]]
+    n: Int
+
+struct Outer
+    c: Conf
+    m: Int
+
+fn label(n: Int) -> String ! alloc
+    if n > 0
+        "x" + label(n - 1)
+    else
+        "".dup()
+
+method Conf.rename(&mut self, n: Int) -> Unit ! alloc, panic
+    self.d.server.name = label(n)
+
+fn param(d: Dict[String, Dict[String, String]]) -> Int ! alloc, panic
+    d.server.name = label(2)
+    e = d
+    e.server.name.len()
+
+fn through(o: &mut Outer) -> Unit ! alloc, panic
+    o.c.d.server.other = label(1)
+
+fn main() -> Int ! alloc, panic
+    c = Conf({server: {name: label(9)}}, 1)
+    c.d.server.name = label(3)
+    a = c.d.server.name.len()
+    c.rename(5)
+    b = c.d.server.name.len()
+    o = Outer(c, 1)
+    o.c.d.server.name = label(4)
+    through(&mut o)
+    let own: Dict[String, Dict[String, String]] = {server: {name: label(1)}}
+    a + b * 2 + o.c.d.server.name.len() + param(own) * 2 + o.c.d.server.other.len()

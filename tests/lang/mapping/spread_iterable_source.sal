@@ -1,0 +1,21 @@
+# exit: 0
+# stdout: x1a5b2 | a1b2y3 | a1b2
+import "../../../std/collections/tree_map.sal"
+
+fn tree() -> TreeMap[String, Int] ! alloc
+    let t: TreeMap[String, Int] = {b: 2, a: 1}
+    t
+
+fn text(m: &Dict[String, Int]) -> String ! alloc, panic
+    out = ""
+    for k, v in m.items()
+        out = out + k + v.to_str()
+    out
+
+# `...m` with a `m` of another map type: its entries move in, in its order.
+fn main() -> Int ! alloc, io, panic
+    let first: Dict[String, Int] = {x: 1, ...tree(), a: 5}
+    let start: Dict[String, Int] = {...tree(), y: 3}
+    guessed = {...tree()}
+    print(text(&first) + " | " + text(&start) + " | " + text(&guessed))
+    0

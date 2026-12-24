@@ -1,0 +1,26 @@
+# exit: 33
+# A struct at the end of a nested path is lent too (`e.g.p.x`), and `for k, v in d.items()`
+# lends each struct or enum value as `&V`, without copying it.
+struct P
+    x: Int
+    s: String
+
+enum Shape
+    Dot
+    Circle(Int)
+    Named(String)
+
+fn main() -> Int ! alloc, panic
+    e = {g: {p: P(7, d"ab")}}
+    q = e.g.p
+    d = {a: P(3, d"q"), b: P(4, d"xyz")}
+    n = 0
+    for k, v in d.items()
+        n = n + v.x + v.s.len()
+    shapes = {n: Named(d"abc"), c: Circle(2), z: Dot}
+    for k, v in shapes.items()
+        n = n + match v
+            Named(s) => s.len()
+            Circle(r) => r
+            Dot => 1
+    e.g.p.x + e.g.p.s.len() + q.x + n

@@ -1,0 +1,7 @@
+# error: E_BORROW
+# A read lends the value as `&V`: mutating it through the read is E_BORROW.
+fn main() -> Int ! alloc, panic
+    l = List.new[Int]()
+    d = {xs: l}
+    d.xs.push(3)
+    0

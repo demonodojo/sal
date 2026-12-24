@@ -1,0 +1,19 @@
+# exit: 0
+# stdout: b2c9d4 a2c18d8 c9
+import "../../../std/collections/tree_map.sal"
+
+fn text(m: &Dict[String, Int]) -> String ! alloc, panic
+    out = ""
+    for k, v in m.items()
+        out = out + k + v.to_str()
+    out
+
+fn main() -> Int ! alloc, io, panic
+    let t: TreeMap[String, Int] = {d: 4, c: 9, b: 2}
+    d = {[k.dup()]: v for k, v in t.items()}
+    let u: TreeMap[String, Int] = {d: 4, c: 9, a: 1}
+    let twice: TreeMap[String, Int] = {[k.dup()]: v * 2 for k, v in u.items()}
+    copied = {[k.dup()]: v for k, v in twice.items()}
+    big = {[k.dup()]: v for k, v in t.items() if v > 4}
+    print(text(&d) + " " + text(&copied) + " " + text(&big))
+    0

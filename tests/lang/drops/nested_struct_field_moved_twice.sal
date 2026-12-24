@@ -1,0 +1,33 @@
+# exit: 7
+# `a = self.arena` moves the nested struct, so `a` owns it and `xs = a.xs` moves a field out of
+# it in turn: each list has one owner, which releases it.
+struct Arena
+    xs: List[Int]
+    ys: List[Int]
+    name: String
+
+struct Tree
+    arena: Arena
+    n: Int
+
+method Tree.sizes(self) -> Int
+    a = self.arena
+    xs = a.xs
+    ys = a.ys
+    xs.len() * 2 + ys.len()
+
+fn sizes_of(a: Arena) -> Int
+    xs = a.xs
+    xs.len()
+
+fn arena(n: Int) -> Arena ! alloc
+    xs = List.new[Int]()
+    for i in 0..n
+        xs.push(i)
+    ys = List.new[Int]()
+    ys.push(9)
+    Arena(xs, ys, "arena".dup())
+
+fn main() -> Int ! alloc
+    t = Tree(arena(2), 1)
+    t.sizes() + sizes_of(arena(2))

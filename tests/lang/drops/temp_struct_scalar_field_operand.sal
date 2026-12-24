@@ -1,0 +1,26 @@
+# exit: 7
+# `mk(i).n` as an operand, a condition or under `-` / `!`: the field is copied, and the struct the fn
+# hands over is released.
+struct Sq
+    n: Int
+    name: String
+    ok: Bool
+
+fn mk(n: Int) -> Sq ! alloc
+    if n > 2
+        Sq(n, "sq".dup(), true)
+    else
+        Sq(n, "sq".dup(), false)
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        if mk(i).ok
+            s = 100
+        elsif !mk(i + 3).ok || mk(1).ok
+            s = 200
+        elsif mk(3).ok && i > 0 && mk(4).n == 4
+            s = s - -mk(2).n
+        i = i + 1
+    s + mk(3).n

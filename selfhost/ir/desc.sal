@@ -96,12 +96,12 @@ fn desc_base_text(structs: &List[TStruct], enums: &List[TEnum], txt: &String, ow
 # Option and Result are compiler-provided generic enum boxes and need the same
 # owned-list descriptor as user-defined enum instances.
 fn desc_builtin_enum(t: &String) -> Int ! alloc
-    if t.len() >= 7 && t.slice(0, 7).eq("Option[") == 1
-        1
-    elsif t.len() >= 7 && t.slice(0, 7).eq("Result[") == 1
-        1
-    else
+    # A nested type argument arrives with blanks before its brackets (`Option [Rec ]`).
+    base = ty_base(t)
+    if base.len() == t.len()
         0
+    else
+        base.eq("Option") + base.eq("Result")
 
 # The struct descriptor of `t`, or "i" for anything else (a borrowed value).
 fn desc_struct_or_i(structs: &List[TStruct], enums: &List[TEnum], t: &String) -> String ! alloc

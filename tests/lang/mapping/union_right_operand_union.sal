@@ -1,0 +1,8 @@
+# exit: 3
+# A chain groups to the left; parentheses make a union the right operand, built after `a` moves.
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: 2}
+    d = {z: 3}
+    c = a | (b | d)
+    c.len()

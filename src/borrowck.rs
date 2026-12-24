@@ -1211,25 +1211,8 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.clone()),
                     _ => None,
                 };
-                let dict_method = match func.as_ref() {
-                    Expr::Field { base, field, .. } if matches!(field.as_str(), "at" | "at_mut" | "setdefault") => {
-                        let mut receiver_ty = self.ty_of(base);
-                        while let Some(Type::Ref { inner, .. }) = receiver_ty.as_ref() {
-                            receiver_ty = Some((**inner).clone());
-                        }
-                        matches!(receiver_ty, Some(Type::Named { name, .. }) if name == "Dict")
-                    }
-                    _ => false,
-                };
-                if (matches!(fname.as_deref(), Some("dict_at" | "dict_at_mut" | "dict_setdefault")) || dict_method)
-                    && use_kind == Use::Read
-                {
-                    self.diags.push(Diagnostic::new(
-                        ErrorCode::EBorrow,
-                        "bind the dictionary slot reference to a local before using it",
-                        *span,
-                    ));
-                }
+                // A slot reference used directly (`d.a.len()`, `d.a + "x"`, `f(d.at(k))`) is a
+                // temporary loan of the `Dict` that ends with the expression, as in Rust.
                 // A named local and an owned field of it are stable places.
                 // Keep reference paths, temporary maps and parameters gated
                 // until the reborrow/escape rules are fully audited.
@@ -1260,21 +1243,6 @@ impl Cx<'_> {
                     }
                 }
                 if fname.as_deref() == Some("$dict_nested_put_owned") {
-                    let valid_root = match args.first() {
-                        Some(Expr::Unary { op: UnOp::RefMut, expr, .. }) =>
-                            matches!(expr.as_ref(), Expr::Ident { name, .. }
-                                if self.lookup_depth(name).is_some_and(|depth| depth > 0)
-                                    && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty))),
-                        Some(Expr::Ident { name, .. }) =>
-                            self.lookup_depth(name).is_some()
-                                && self.lookup(name).is_some_and(|b|
-                                    matches!(b.ty, Type::Ref { mutable: true, .. })),
-                        _ => false,
-                    };
-                    if !valid_root {
-                        self.diags.push(Diagnostic::new(ErrorCode::EBorrow,
-                            "nested owned assignment requires a local owned map or an exclusive mutable reference", *span));
-                    }
                     let valid_value = matches!(args.last(), Some(Expr::Ident { name, .. })
                         if self.lookup_depth(name).is_some()
                             && self.lookup(name).is_some_and(|b| !b.param_ref && !is_ref(&b.ty)));
@@ -1311,6 +1279,17 @@ impl Cx<'_> {
                         // A by-value parameter takes the value (SPEC «Memoria»), also of a fn of
                         // another module (`set_extern_sigs`): a non-`Copy` argument moves.
                         self.walk_expr(a, Use::Move, call_end);
+                    } else if kind == ParamKind::Mut && matches!(a, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "$dict_nested_at")))
+                    {
+                        // `d.xs.push(1)`, `d.a.b.push(1)`: a read lends the value as `&V` (SPEC
+                        // «Lectura»), which cannot be mutated through.
+                        self.diags.push(Diagnostic::new(
+                            ErrorCode::EBorrow,
+                            "cannot mutate a dictionary value through the `&` reference of a read: it must be `&mut`",
+                            a.span(),
+                        ));
+                        self.walk_expr(a, Use::Read, call_end);
                     } else if kind == ParamKind::Mut && matches!(a, Expr::Call { func, .. }
                         if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at_mut" | "dict_setdefault")))
                     {

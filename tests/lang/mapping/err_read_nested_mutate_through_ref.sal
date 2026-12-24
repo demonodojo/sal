@@ -1,0 +1,7 @@
+# error: E_BORROW
+# The end of a nested path read is lent as `&V` too: `e.s.xs.push(3)` mutates through it.
+fn main() -> Int ! alloc, panic
+    l = List.new[Int]()
+    e = {s: {xs: l}}
+    e.s.xs.push(3)
+    0

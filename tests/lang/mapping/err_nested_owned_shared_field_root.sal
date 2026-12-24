@@ -1,0 +1,13 @@
+# error: E_BORROW
+# A field reached through `&Conf` is shared.
+struct Conf
+    d: Dict[String, Dict[String, String]]
+    n: Int
+
+fn change(c: &Conf) -> Unit ! alloc, panic
+    c.d.server.name = d"answer"
+
+fn main() -> Int ! alloc, panic
+    c = Conf({server: {name: d"old"}}, 1)
+    change(&c)
+    0

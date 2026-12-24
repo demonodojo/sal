@@ -1,0 +1,17 @@
+# exit: 5
+struct Box[T]
+    v: T
+    n: Int
+
+method Box.size(&self) -> Int
+    self.n
+
+method Box.into_size(self) -> Int
+    self.size() + 1
+
+method Box.other(&self) -> Int
+    2
+
+fn main() -> Int ! alloc
+    b = Box("a".dup(), 3)
+    b.size() + b.other()

@@ -498,11 +498,40 @@ fn t_dot_read_candidate(e: &Expr) -> Int
                 0
         _ => 0
 
-# `a | b` at the top of a statement value or a tail: a map union once typed (SPEC
-# «Diccionarios», unión), identified by that statement or tail, as a dot read is.
-fn t_union_candidate(e: &Expr) -> Int ! alloc
+# `a | b` may be a map union once typed (SPEC «Diccionarios», unión). `XBin` has no source offset,
+# so the parser leaves the operator's in the name of the operation (`bor@120`), which identifies
+# the union for the inference and the mapping lowering. The lowering writes back `bor`
+# (`t_op_plain`); no later pass sees the offset.
+fn t_op_union(op: &String) -> Int ! alloc
+    if op.len() > 4 && op.char(3) == 64
+        1
+    else
+        0
+
+fn t_op_plain(op: &String) -> String ! alloc
+    if t_op_union(op) == 1
+        "bor"
+    else
+        op.dup()
+
+# An expression `a | b` that may be a union; it is one when its type is a map.
+fn t_is_union(e: &Expr) -> Int ! alloc
     match e
-        XBin(op, l, r) => op.eq("bor")
+        XBin(op, l, r) => t_op_union(&op)
+        _ => 0
+
+# The operator's offset in `bor@120`.
+fn t_op_offset(op: &String) -> Int ! alloc
+    n = 0
+    i = 4
+    while i < op.len()
+        n = n * 10 + op.char(i) - 48
+        i = i + 1
+    n
+
+fn t_is_int_literal(e: &Expr) -> Int ! alloc
+    match e
+        XInt(v) => 1
         _ => 0
 
 # Direct argument candidates use their enclosing call's source offset,

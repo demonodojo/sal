@@ -1,0 +1,12 @@
+# error: E_TYPE
+# `n` is read before the literal, which would change it if it were built ahead: bind it first.
+fn bump(n: &mut Int) -> Int
+    *n = *n + 1
+    *n
+
+fn show(n: Int, d: Dict[String, Int]) -> Int ! panic
+    n * 10 + d["a"]
+
+fn main() -> Int ! alloc, panic
+    n = 1
+    show(n, {a: bump(&mut n)})

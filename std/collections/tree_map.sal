@@ -25,7 +25,7 @@ struct TreeArena[K, V]
     free_node_head: Int
     free_entry_head: Int
 
-struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuilder[K, V]
+struct TreeMap[K: Ord, V] impl Mapping[K, V], MutableMapping[K, V], MappingBuilder[K, V], IterableMapping[K, V]
     arena: TreeArena[K, V]
     root: Int
     size: Int
@@ -419,6 +419,56 @@ method TreeMap.clear(&mut self) -> Unit
     self.root = -1
     self.size = 0
     tree_arena_clear[K, V](&mut self.arena)
+
+# The positions of a walk are the indices of the nodes, in ascending key order.
+method TreeMap.first_position(&self) -> Int
+    tree_min[K, V](&self.arena, self.root)
+
+method TreeMap.next_position(&self, position: Int) -> Int
+    slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(position).entry)
+    tree_upper_bound[K, V](&self.arena, self.root, &slot.key)
+
+method TreeMap.key_at(&self, position: Int) -> &K ! panic
+    slot = list_option_get_ref(&self.arena.keys, self.arena.nodes.get(position).entry)
+    &slot.key
+
+method TreeMap.value_at(&self, position: Int) -> &V ! panic
+    slot = list_option_get_ref(&self.arena.values, self.arena.nodes.get(position).entry)
+    &slot.value
+
+# The slots of the arena are popped, last first, and each entry goes to its place in key order:
+# keys and values move, nothing is cloned.
+method TreeMap.into_entries(self) -> List[MapEntry[K, V]] ! alloc
+    ranks = List.new[Int]()
+    sorted = List.new[Option[MapEntry[K, V]]]()
+    for entry in 0..self.arena.keys.len()
+        ranks.push(-1)
+    position = self.first_position()
+    while position >= 0
+        ranks.set(self.arena.nodes.get(position).entry, sorted.len())
+        sorted.push(None)
+        position = self.next_position(position)
+    arena = self.arena
+    keys = arena.keys
+    values = arena.values
+    while keys.len() > 0
+        key = keys.pop()
+        value = values.pop()
+        rank = ranks.pop()
+        match key
+            Some(k) =>
+                match value
+                    Some(v) =>
+                        sorted.set(rank, Some(MapEntry(k.key, v.value)))
+                    None => ()
+            None => ()
+    list_reverse(&mut sorted)
+    entries = List.new[MapEntry[K, V]]()
+    while sorted.len() > 0
+        match sorted.pop()
+            Some(e) => entries.push(e)
+            None => ()
+    entries
 
 static TreeMap.build_empty() -> TreeMap[K, V] ! alloc
     arena = TreeArena(List.new[TreeNode](), List.new[Option[TreeKey[K]]](), List.new[Option[TreeValue[V]]](), List.new[Int](), -1, -1)

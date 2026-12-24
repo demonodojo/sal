@@ -1,0 +1,20 @@
+# exit: 12
+import "../../../std/collections/tree_map.sal"
+
+struct Item
+    label: String
+    count: Int
+
+fn stock(label: String, count: Int) -> TreeMap[String, Item] ! alloc
+    let m: TreeMap[String, Item] = {[label.dup()]: Item(label, count)}
+    m
+
+# Keys and values move out of the source: each one is released once, by the result.
+fn main() -> Int ! alloc, panic
+    all = stock("nut".dup(), 5) | stock("bolt".dup(), 4) | stock("nut".dup(), 8)
+    let d: Dict[String, Item] = {}
+    d |= all
+    total = 0
+    for k, item in d.items()
+        total = total + item.count
+    total

@@ -377,6 +377,9 @@ pub fn prepare_program(prog: &mut Program) -> DiagResult<()> {
         env.consts = crate::consteval::eval_consts(prog, &HashMap::new()).unwrap_or_default();
         crate::mapping_access::lower(prog, &env)?;
     }
+    if crate::for_loops::has_map_walks(prog) {
+        crate::for_loops::lower_map_walks(prog, &type_env_of_program(prog));
+    }
     if has_methods(prog) || has_field_calls(prog) {
         resolve_methods(prog, &type_env_of_program(prog));
     }

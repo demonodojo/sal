@@ -553,6 +553,10 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
                     d
                 }
             }
+            // A struct that owns nothing and has no block (one scalar field) is copied as it is.
+            Some(FieldDrop::Struct(inner))
+                if !struct_glue_has(&inner.name, strings)
+                    && struct_desc(&inner.name, &strings.structs, &strings.enums).is_none() => raw,
             Some(FieldDrop::Struct(inner)) => {
                 counter += 1;
                 let d = format!("t{counter}");
@@ -1843,9 +1847,14 @@ fn lower_fn(
         // A local moved whole on some path is not released by the tail: its fields need no flag.
         let whole: HashSet<&str> = moves.iter().filter(|m| !m.place.contains('.')).map(|m| m.place.as_str()).collect();
         // Only a field moved inside a branch or a loop body is moved on some paths only.
+        // With a `return` in a branch, any field move is: that `return` may come before it.
         let nested = nested_field_spans(&f.body);
-        let flagged: HashSet<&str> =
-            moves.iter().filter(|m| nested.contains(&(m.start, m.end))).map(|m| m.place.as_str()).collect();
+        let early = has_nested_return(&f.body);
+        let flagged: HashSet<&str> = moves
+            .iter()
+            .filter(|m| early || nested.contains(&(m.start, m.end)))
+            .map(|m| m.place.as_str())
+            .collect();
         for mv in &moves {
             let Some((root, _)) = mv.place.split_once('.') else { continue };
             if !locals.contains_key(root) || whole.contains(root) || !flagged.contains(mv.place.as_str()) {
@@ -2167,7 +2176,8 @@ fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
         let Expr::Call { func, .. } = init else {
             return;
         };
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")) {
+        // `p = d.a` lends the struct the `Dict` owns, as `xs.get(i)` does the list's.
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_at" | "$dict_nested_at" | "$dict_iter_value")) {
             out.insert(name.to_string());
         }
     }
@@ -2292,14 +2302,19 @@ fn value_struct(value: &Expr, strings: &StringEnv, out: &HashMap<String, String>
             return None;
         }
     }
+    // `q = r` with `r: &P` copies the reference: `q` lends what `r` lends.
+    if matches!(strings.expr_type(value), Some(crate::ast::Type::Ref { .. })) {
+        return None;
+    }
     if let Some(sn) = crate::string_expr::struct_name_from_init(value, strings) {
         return Some(sn);
     }
     match value {
         Expr::Ident { name: src, .. } => out.get(src).cloned(),
-        // `xs.pop()` hands the element over: the local owns it (SPEC «Memoria»). Its type is the
-        // one the call was given, as `struct_clone` below reads its receiver's.
-        Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop") => strings
+        // `xs.pop()` hands the element over, and `enum_take(t, i)` the payload: the local owns it
+        // (SPEC «Memoria»). Its type is the one the call was given, as `struct_clone` below reads
+        // its receiver's.
+        Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop" || name == "enum_take") => strings
             .expr_type(value)
             .and_then(|ty| struct_of_type(&ty, strings))
             .filter(|sn| strings.structs.contains_key(sn)),
@@ -2353,8 +2368,10 @@ fn struct_of_type(t: &Type, strings: &StringEnv) -> Option<String> {
 }
 /// A `return` inside an `if` branch leaves every open scope: the struct locals of the open
 /// branches (innermost first) and of the fn body are released before the value goes out. The return itself is part
-/// of each scope, so a local it moves is not released.
+/// of each scope, so a local it moves is not released. `anywhere`: also outside every branch (the
+/// failing path of a `try`, which is not the end of the fn).
 fn return_struct_drops(
+    anywhere: bool,
     ret: &Stmt,
     instructions: &mut Vec<IrInst>,
     env: &HashMap<String, String>,
@@ -2376,7 +2393,7 @@ fn return_struct_drops(
             });
             // A `return` outside every branch is the last statement of the fn body: the glue
             // at the end of the fn (before that return) releases the fn's locals.
-            if out.is_empty() {
+            if out.is_empty() && !anywhere {
                 return Vec::new();
             }
             out.push((ctx.f.body.clone(), HashSet::new()));
@@ -3027,6 +3044,14 @@ fn field_flag_locals(f: &FnDef, strings: &StringEnv) -> HashMap<String, String> 
         }
     }
     out
+}
+
+/// A `return` inside a branch, an arm or a loop body of `b`.
+fn has_nested_return(b: &Block) -> bool {
+    let mut all = 0;
+    let mut body = b.clone();
+    crate::specialize::walk_block(&mut body, &mut |_| {}, &mut |st| all += usize::from(matches!(st, Stmt::Return { .. })));
+    all > b.stmts.iter().filter(|st| matches!(st, Stmt::Return { .. })).count()
 }
 
 /// The spans of the field uses inside a branch (`if`, `match` arm) or a loop body of `b`.
@@ -3791,7 +3816,7 @@ fn lower_stmt(
                 });
                 z
             };
-            return_struct_drops(st, instructions, env, counter, strings);
+            return_struct_drops(false, st, instructions, env, counter, strings);
             instructions.push(IrInst::Return { value: val });
             return true;
         }
@@ -4837,22 +4862,30 @@ fn lower_expr_inner(
             };
             // The result is a truth value: an `Int` right operand becomes `right != 0`
             // (a `Bool` is already 0 or 1, so the comparison leaves it unchanged).
-            let truth = Expr::Binary {
+            let truth = |e: &Expr| Expr::Binary {
                 op: BinOp::Ne,
-                left: right.clone(),
+                left: Box::new(e.clone()),
                 right: Box::new(Expr::Int { value: 0, span: *span }),
                 span: *span,
             };
-            let (then_e, else_e) = if *op == BinOp::And {
-                (truth, lit(false))
+            // The temporaries of the operand (`crate::drops::desugar_moves` puts them in a block)
+            // are locals of the branch, which releases its structs when it ends.
+            let truth = match right.as_ref() {
+                Expr::Block(Block { stmts, tail: Some(t), span }) => {
+                    Block { stmts: stmts.clone(), tail: Some(Box::new(truth(t))), span: *span }
+                }
+                e => tail(truth(e)),
+            };
+            let (then_block, else_block) = if *op == BinOp::And {
+                (truth, tail(lit(false)))
             } else {
-                (lit(true), truth)
+                (tail(lit(true)), truth)
             };
             let short = Expr::If {
                 cond: left.clone(),
-                then_block: tail(then_e),
+                then_block,
                 elsifs: Vec::new(),
-                else_block: Some(tail(else_e)),
+                else_block: Some(else_block),
                 span: *span,
             };
             lower_expr(
@@ -6252,7 +6285,12 @@ fn lower_expr_inner(
             ..
         } => {
             let else_block = else_block_for_elsifs(else_block.clone(), elsifs);
-            let c = lower_expr_simple(cond, instructions, env, counter, tensors, fn_names, host_literals, strings);
+            let c = if matches!(cond.as_ref(), Expr::Block(_)) {
+                // The temporaries of an `elsif` condition: a scope of their own.
+                lower_arm_body(cond, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings)
+            } else {
+                lower_expr_simple(cond, instructions, env, counter, tensors, fn_names, host_literals, strings)
+            };
             let mut then_body = Vec::new();
             let mut else_body = Vec::new();
             let mut then_env = env.clone();
@@ -6416,6 +6454,8 @@ fn lower_expr_inner(
             for st in on_err {
                 lower_stmt(st, &mut then_body, &mut err_env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
             }
+            let ret = Stmt::Return { value: None, span: inner.span() };
+            return_struct_drops(true, &ret, &mut then_body, &err_env, counter, strings);
             then_body.push(IrInst::Return { value: v.clone() });
             *counter += 1;
             let join = format!("t{counter}");
@@ -6569,7 +6609,8 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
     if !generic {
         return Some(declared.clone());
     }
-    // The payload's own type fills `T`: a local (`Some(p)`), a struct constructor (`Err(P(1, 2))`,
+    // The payload's own type fills `T`: a local (`Some(p)`), an owned field moved out of its
+    // struct (`Some(w.k)`), a struct constructor (`Err(P(1, 2))`,
     // a new box the enum owns), a payload taken out of another enum (`Err(e) => Err(e)`, whose
     // box moves to the new one), or a value of a struct that holds a `Drop`, whose box must run
     // it (subplan 20), or a `Copy` struct in slots (`Some(f())`, `Ok(*q)`), which reaches the
@@ -6582,6 +6623,7 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
                 || struct_holds_drop(name, strings)
                 || is_struct_ctor(a, strings)
                 || is_enum_take(a)
+                || is_owned_field(a, t)
                 || copy_value_struct(t, strings).is_some() =>
         {
             Some(t.clone())
@@ -6593,6 +6635,12 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
 /// `enum_take(t, i)`: the payload a `match` arm took out of `t` (`take_moved_binder`).
 fn is_enum_take(a: &Expr) -> bool {
     matches!(a, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "enum_take"))
+}
+
+/// `Some(w.k)`: a `String` or container field moves out of its struct into the payload.
+fn is_owned_field(a: &Expr, t: &Type) -> bool {
+    matches!(a, Expr::Field { .. })
+        && matches!(t, Type::Named { name, .. } if matches!(name.as_str(), "String" | "List" | "Dict" | "Bytes"))
 }
 
 /// `P(..)` of a non-generic struct: the payload is a new box of that struct.
@@ -6624,7 +6672,7 @@ fn enum_owned_mask(
             3
         } else if crate::drops::is_fresh_value(a) {
             1
-        } else if is_string_field && matches!(a, Expr::Ident { .. }) {
+        } else if is_string_field && matches!(a, Expr::Ident { .. } | Expr::Field { .. }) {
             1
         } else if matches!(field_ty, Some(crate::ast::Type::Named { name, .. }) if strings.enums.contains_key(name)) {
             2
@@ -7126,6 +7174,35 @@ fn match_should_use_switch(
     match_scrut_uses_enum_switch(scrut_ty, strings)
 }
 
+/// The body of a `match` arm. A block is a scope: the struct locals it binds are released when it
+/// ends, as those of an `if` branch (SPEC «Memoria»).
+#[allow(clippy::too_many_arguments)]
+fn lower_arm_body(
+    body: &Expr,
+    instructions: &mut Vec<IrInst>,
+    env: &mut HashMap<String, String>,
+    counter: &mut u32,
+    regions: &mut Vec<FusedRegion>,
+    tensors: &mut HashMap<String, TensorInfo>,
+    dim_params: &mut Vec<String>,
+    fn_names: &HashMap<String, ()>,
+    host_literals: &mut Vec<IrHostLiteral>,
+    strings: &mut StringEnv,
+) -> String {
+    let Expr::Block(b) = body else {
+        return lower_expr(body, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    };
+    let outer: HashSet<String> = env.keys().cloned().collect();
+    OPEN_BRANCHES.with(|o| o.borrow_mut().push((b.clone(), outer.clone())));
+    let value = lower_expr(body, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+    OPEN_BRANCHES.with(|o| o.borrow_mut().pop());
+    // A `return` released them before the value went out.
+    if !matches!(b.stmts.last(), Some(Stmt::Return { .. })) {
+        block_struct_drops(b, instructions, env, counter, strings, &outer);
+    }
+    value
+}
+
 fn lower_match_chain(
     scrut: String,
     scrut_ty: Option<Type>,
@@ -7182,7 +7259,7 @@ fn lower_match_chain(
     for (k, v) in env.iter() {
         arm_env.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    let then_val = lower_expr(
+    let then_val = lower_arm_body(
         &arm.body,
         &mut then_body,
         &mut arm_env,
@@ -7323,7 +7400,7 @@ fn lower_match_switch(
         match &arm.pattern {
             Pattern::Wild(_) => {
                 let mut arm_env = env.clone();
-                default_val = lower_expr(
+                default_val = lower_arm_body(
                     &arm.body,
                     &mut default_body,
                     &mut arm_env,
@@ -7341,7 +7418,7 @@ fn lower_match_switch(
                 let tag = enum_variant_tag(edef, vdef);
                 let mut arm_env = env.clone();
                 let mut body = Vec::new();
-                let value = lower_expr(
+                let value = lower_arm_body(
                     &arm.body,
                     &mut body,
                     &mut arm_env,
@@ -7358,7 +7435,7 @@ fn lower_match_switch(
             Pattern::Ident(_, _) => {
                 let mut arm_env = env.clone();
                 let mut body = Vec::new();
-                let value = lower_expr(
+                let value = lower_arm_body(
                     &arm.body,
                     &mut body,
                     &mut arm_env,
@@ -7385,7 +7462,7 @@ fn lower_match_switch(
                 let mut arm_env = env.clone();
                 let ref_cells = note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
                 bind_variant_pattern_args(&scrut, args, &mut body, &mut arm_env, counter);
-                let value = lower_expr(
+                let value = lower_arm_body(
                     &arm.body,
                     &mut body,
                     &mut arm_env,

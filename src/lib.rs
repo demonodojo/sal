@@ -10,6 +10,7 @@ pub mod device;
 pub mod diag;
 pub mod drops;
 pub mod effects;
+pub mod eval_order;
 pub mod fmt;
 pub mod fuse;
 pub mod incremental;

@@ -1,0 +1,12 @@
+# error: E_BORROW
+# A computed value does not make a shared `&Dict` root writable.
+fn make() -> Int
+    42
+
+fn set(d: &Dict[String, Dict[String, Int]]) -> Unit ! alloc, panic
+    d.server.port = make()
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 10}}
+    set(&d)
+    0

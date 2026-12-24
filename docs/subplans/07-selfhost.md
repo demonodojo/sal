@@ -86,6 +86,52 @@ copiada después de inferir los constructores) recibe tipos ya reescritos a inst
 los parámetros a través de la instancia, ligando los campos del genérico contra los suyos, como
 `bind` en `src/specialize.rs` con su registro (`generic_static_nested_instance_uncalled.sal`).
 
+Códigos de error (2026-12-24): cada pase da a sus errores el código que le corresponde, salvo que
+ya lleven uno (`diag_coded` / `result_coded` en `pkg/result.sal`), como el `Diagnostic` del
+arranque:
+
+- `errs_take`: E_PARSE en un error de sintaxis y E_TYPE en las demás comprobaciones del frente;
+- inferencia, atributos, `ce_eval` y resolución de módulos: E_TYPE;
+- `check_borrows`: E_BORROW;
+- `move_flow`: E_MOVED.
+
+El lexer emite `TK_LEX_ERROR` con un carácter inesperado o un texto sin cerrar, y el parser
+informa de un `fn` sin cuerpo sangrado y de una línea sangrada sin bloque.
+`selfhost_meets_language_conformance` exige ahora el código de la cabecera.
+
+Pendiente: una llamada a una función que no existe llega al enlazador. El selfhost no tiene una
+tabla de builtins con la que distinguir un nombre desconocido de una llamada al runtime; son tres
+tests con `selfhost-xfail`.
+
+Rutas de diccionario (2026-12-24): una escritura `lugar = valor` en un mapa sigue el orden de
+Rust, como en el arranque. El valor y las claves calculadas del lugar se ligan antes a locales
+(`mapping_lower_put_resolved`), y el valor se infiere con sus propias lecturas con punto (`W/`).
+El receptor de una operación se infiere en un modo de ruta (`mapping_infer_receiver`), en el que
+las lecturas de los niveles admiten claves calculadas `Int` o `Symbol`. Se cerraron dos
+divergencias: `d["b"] = d.len() + 40` se aceptaba aquí y era E_BORROW en el arranque, y una
+lectura con punto sobre un corchete dentro de una expresión (`1 + d[1].p`) no se bajaba
+(`mapping_path_record_owner`). Detalle en `python-dictionaries.md`.
+
+Uniones y comprensiones dentro de una expresión (2026-12-24): el parser deja el offset de un `|` en
+la operación (`bor@120`, `t_op_union` en `ast/tast.sal`), que identifica la unión en la inferencia y
+en `mapping_literals.sal`; ese pase escribe siempre `bor`, y ninguno posterior ve el offset.
+`ast/map_hoist.sal` tiene lo que comparten `cm_expr` y `mapping_hoist`. Detalle en
+`python-dictionaries.md`.
+
+Recorrido de un mapa con `IterableMapping` (2026-12-24): `for_resolve_maps`
+(`front/for_loops.sal`) baja `for k in m` y `for k, v in m.items()` a las llamadas del protocolo una
+vez monomorfizado el programa, y `for_resolve_maps_graph` lo hace en un grafo de módulos. Los
+offsets del `for` y del fin de la cabecera viajan en `TStmt.stack` para que los spans, y con ellos
+el orden de la IR, sean los del arranque. La unión y la expansión consumen el mapa con
+`mapping_drain_map`. `infer_declared` rechaza ahora una referencia a un valor con dueño donde la
+anotación pide el valor (`let own: String = k` con `k: &String`), que `ty_compat` dejaba pasar.
+Detalle en `python-dictionaries.md`.
+
+Orden de evaluación junto a un temporal (2026-12-24): `dr_hoist_args` y `dr_hoist_bin` ligan también
+el operando anterior cuando se notaría que corre después (`dr_keep_order`, `ir/eval_seen.sal`, espejo
+de `src/eval_order.rs`). Los hechos de cada fn (`obs:`, `pmut:`, `ufn:`) los pone `eo_fn_facts`. Una
+escritura anidada admite como raíz un campo físico (`mapping_nested_root_type`).
+
 Funciones de `any[P]` en la IR (2026-12-09): `lower_program_typed` añade al final, como
 `any_glue_fns` de `src/ir.rs`, `sal_any_drop_<T>` (suelta el payload con `drop.<T>`,
 `sal_struct_free_box` o `sal_enum_free`) y, para un struct que viaja en registros, los thunks
@@ -143,6 +189,9 @@ tiene imports. El arranque hace lo mismo (medido: un movimiento en un módulo im
    suelta tras el `match` (`dr_is_any_enum_call`). `fuse.sal` mete cada argumento de un constructor
    en su caja nada más bajarlo. Sin fugas (valgrind) en los programas de `protocols/any_*` y
    `reflect/through_any`, que antes perdían memoria.
+   Desde el 2026-12-24 también suelta los parámetros `any[P]` por valor, y cada argumento o payload
+   entra en su caja antes de evaluar el siguiente (`lower_boxed_user_args`, `lower_payloads`;
+   `protocols/any_args_boxed_in_order`), como en el arranque.
 7. Flags de drop de structs: `drops.sal` limpia el flag de un local con flag que se mueve dentro
    de un constructor cuando el mismo nombre se ligó antes en un bucle; el arranque no (un
    almacenamiento muerto, sin efecto en la ejecución). `mut_ref_struct_in_branch.sal` ya está en

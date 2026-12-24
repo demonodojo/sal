@@ -2155,6 +2155,36 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/drop_moved_in_loop_return.sal",
     "tests/lang/drops/drop_unit_arm_beside_moving_arm.sal",
     "tests/lang/drops/moved_on_every_path_is_not_released.sal",
+    // Fields moved out of a pattern binder or by a `return`, popped enum boxes, arm scopes.
+    "tests/lang/drops/match_payload_field_moved.sal",
+    "tests/lang/drops/pop_enum_box_released.sal",
+    "tests/lang/drops/nested_struct_field_moved_twice.sal",
+    "tests/lang/drops/match_arm_struct_local_released.sal",
+    "tests/lang/drops/match_local_ctor_binder_concat.sal",
+    "tests/lang/drops/return_field_beside_release.sal",
+    "tests/lang/drops/payload_from_moved_field.sal",
+    "tests/lang/mapping/spread_iterable_source.sal",
+    "tests/lang/mapping/union_iterable_source.sal",
+    "tests/lang/mapping/union_iterable_struct_value.sal",
+    "tests/lang/mapping/walk_break_return.sal",
+    "tests/lang/mapping/walk_comprehension.sal",
+    "tests/lang/mapping/walk_custom_map.sal",
+    "tests/lang/mapping/walk_generic.sal",
+    "tests/lang/mapping/walk_struct_value.sal",
+    "tests/lang/mapping/walk_tree_map.sal",
+    "tests/lang/structs/clone_scalar_wrapper_field.sal",
+    "tests/lang/drops/any_param_released.sal",
+    "tests/lang/protocols/any_args_boxed_in_order.sal",
+    "tests/lang/drops/try_failure_releases_structs.sal",
+    "tests/lang/mapping/nested_owned_parameter_root.sal",
+    "tests/lang/mapping/nested_computed_string_keys.sal",
+    "tests/lang/mapping/nested_owned_field_root.sal",
+    "tests/lang/functions/operand_order_beside_temporaries.sal",
+    "tests/lang/protocols/any_operand_order.sal",
+    "tests/lang/drops/temp_struct_scalar_field_operand.sal",
+    "tests/lang/drops/temp_struct_in_condition.sal",
+    "tests/lang/generics/method_self_call_consuming.sal",
+    "tests/lang/ownership/copied_struct_reference_once_freed.sal",
     "tests/lang/ownership/borrow_field_of_get_ok.sal",
     "tests/lang/tensors/tensor_literal_returned.sal",
     // A `Symbol` field keeps the struct descriptor; a `Copy` struct from another module passed
@@ -2235,6 +2265,35 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/mapping/tree_map_param_only.sal",
     // Writing to an existing Dict has no `alloc` (the selfhost demanded it, with E_TYPE).
     "tests/lang/mapping/write_existing_needs_no_alloc.sal",
+    "tests/lang/mapping/literal_argument.sal",
+    "tests/lang/mapping/literal_in_expression.sal",
+    "tests/lang/mapping/union_in_expression.sal",
+    "tests/lang/mapping/union_operand_order.sal",
+    "tests/lang/mapping/union_expression_string_values.sal",
+    "tests/lang/mapping/union_expression_tree_map.sal",
+    "tests/lang/mapping/union_in_comprehension_value.sal",
+    "tests/lang/mapping/union_field_left.sal",
+    "tests/lang/mapping/int_or_beside_maps.sal",
+    "tests/lang/mapping/union_argument.sal",
+    "tests/lang/mapping/union_inside_literal.sal",
+    "tests/lang/mapping/union_right_operand_union.sal",
+    "tests/lang/mapping/comprehension_in_expression.sal",
+    "tests/lang/mapping/comprehension_argument.sal",
+    "tests/lang/mapping/dict_at_direct_use.sal",
+    "tests/lang/mapping/read_direct_use.sal",
+    "tests/lang/mapping/read_struct_enum_value.sal",
+    "tests/lang/mapping/read_struct_nested_and_items.sal",
+    "tests/lang/mapping/nested_effectful_rhs.sal",
+    "tests/lang/mapping/nested_owned_value_computed.sal",
+    "tests/lang/mapping/write_value_reads_map.sal",
+    "tests/lang/mapping/nested_write_computed.sal",
+    "tests/lang/mapping/write_evaluation_order.sal",
+    "tests/lang/mapping/nested_bracket_dot_read_expr.sal",
+    "tests/lang/mapping/nested_effectful_key.sal",
+    "tests/lang/mapping/nested_compound_effectful_path.sal",
+    "tests/lang/mapping/nested_computed_keys.sal",
+    "tests/lang/mapping/nested_write_string_key_computed.sal",
+    "tests/lang/collections/dict_for_items_struct_value.sal",
 ];
 
 #[test]
@@ -2716,10 +2775,17 @@ fn selfhost_meets_language_conformance() {
             cmd.current_dir(root());
             stage1_output(cmd)
         };
-        if field("error:").is_some() {
+        if let Some(code) = field("error:") {
             if built.status.success() && out.is_file() {
                 failures.push(format!(
                     "{name}: selfhost compiled a program that must be rejected"
+                ));
+            } else if !String::from_utf8_lossy(&built.stderr).contains(code.as_str()) {
+                // Rejected, but for another reason or without the closed code (AGENTS.md):
+                // the header names the code, as in tests/lang.rs.
+                failures.push(format!(
+                    "{name}: expected {code}, selfhost said:\n{}",
+                    String::from_utf8_lossy(&built.stderr)
                 ));
             }
             let _ = std::fs::remove_file(&out);
@@ -3004,7 +3070,7 @@ fn selfhost_mapping_comprehension_diagnostics() {
         ("fn main() -> Int ! alloc\n    d = {x: 1 for x in 0..3}\n    0\n", "not the loop variable: write `[x]`"),
         ("fn main() -> Int ! alloc\n    d = {[x]: true for x in 0..3}\n    let e: Dict[String, Int] = {[x]: x for x in 0..3}\n    0\n", "dictionary comprehension key type mismatch"),
         ("fn main() -> Int ! alloc, panic\n    src = {a: \"x\"}\n    d = {[k]: v for k, v in src.items()}\n    0\n", "a dictionary comprehension value must be owned"),
-        ("fn n(d: Dict[Int, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    n({[x]: x for x in 0..3})\n", "bind a dictionary comprehension to a local"),
+        ("fn n(d: Dict[Int, Int]) -> Int\n    d.len()\nfn one() -> Int ! io\n    1\nfn main() -> Int ! alloc, io\n    one() + n({[x]: x for x in 0..3})\n", "bind a dictionary comprehension to a local"),
         ("fn main() -> Int ! alloc\n    d = {[true]: 1 for x in 0..3}\n    0\n", "Dict comprehension requires Int, String or Symbol keys"),
     ] {
         let path = write_temp_sal(source);
@@ -3025,7 +3091,13 @@ fn selfhost_mapping_literal_return_and_argument_boundary() {
     let ir = run_emit_ir(&stage1, &path);
     assert!(!ir.contains("$mapping_literal"));
     let _ = fs::remove_file(path);
+    // An argument literal is built before its statement (SPEC «Literales»), unless a call with an
+    // effect comes before it in the statement.
     let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    size({port: 42})\n");
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_literal"));
+    let _ = fs::remove_file(path);
+    let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn one() -> Int ! io\n    1\nfn main() -> Int ! alloc, io\n    one() + size({port: 42})\n");
     let mut cmd = Command::new(&stage1);
     cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-argument-boundary")).current_dir(root());
     let out = stage1_output(cmd);
@@ -3345,6 +3417,9 @@ fn selfhost_mapping_direct_dot_read_runtime() {
         "struct Slot\n    port: Int\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 40)\n    v = d.port\n    if v == 40\n        let d = Slot(2)\n        n = d.port\n        return v + n\n    0\n",
         "struct Slot\n    port: Int\nfn main() -> Int\n    s = Slot(42)\n    return s.port\n",
         "fn read(d: &Dict[String, Int]) -> Int ! panic\n    return d.port\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"port\", 42)\n    read(&d)\n",
+        // A borrowed value used directly, as a method receiver, is a temporary loan of `d`
+        // (SPEC «Lectura»; tests/lang/mapping/read_direct_use.sal).
+        "fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.put(\"port\", \"hello\")\n    v = d.port.len()\n    v + 37\n",
     ] {
         let path = write_temp_sal(source);
         let bin = path.with_extension("bin");
@@ -3364,9 +3439,6 @@ fn selfhost_mapping_direct_dot_read_diagnostics() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    return d.port\n", "mapping dot read requires String keys"),
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    v = d.port\n    v\n", "uses effect `panic`"),
-        // A borrowed value bound to a local is valid (tests/lang/mapping/index_borrowed_string.sal);
-        // used as a method receiver it is still gated, as in the bootstrap.
-        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = d.port.len()\n    0\n", "mapping index requires contextual lowering"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3407,7 +3479,7 @@ fn selfhost_mapping_dot_tail_diagnostics() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.port\n", "mapping dot read requires String keys"),
-        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if true\n        d.port\n    else\n        0\n", "mapping index requires contextual lowering"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if true\n        d.port\n    else\n        0\n", "E_TYPE: expected &String, found Int"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3448,7 +3520,7 @@ fn selfhost_mapping_dot_binary_diagnostics() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    1 + d.port\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    1 + d.port\n", "mapping dot read requires String keys"),
-        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.port + 1\n", "mapping index requires contextual lowering"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.port + 1\n", "E_TYPE: expected Int, found String"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3489,7 +3561,7 @@ fn selfhost_mapping_dot_call_argument_diagnostics() {
     for (source, diagnostic) in [
         ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    identity(d.port)\n", "uses effect `panic`"),
         ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    identity(d.port)\n", "mapping dot read requires String keys"),
-        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    identity(d.port)\n", "mapping index requires contextual lowering"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    identity(d.port)\n", "E_TYPE: argument type mismatch calling `identity`: expected Int, found &String"),
         ("fn identity(x: String) -> String\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    identity(d.port)\n    0\n", "argument type mismatch"),
     ] {
         let path = write_temp_sal(source);
@@ -3532,7 +3604,7 @@ fn selfhost_mapping_dot_condition_diagnostics() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    if d.port == 42\n        return 42\n    1\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    while d.port < 42\n        return 42\n    1\n", "mapping dot read requires String keys"),
-        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires contextual lowering"),
+        ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if d.port == 42\n        return 42\n    1\n", "E_TYPE: condition must be Bool or Int, found String"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3554,6 +3626,8 @@ fn selfhost_mapping_dot_generic_call_arguments() {
         "fn id[T](x: T) -> T\n    x\nfn twice[T](x: T) -> T\n    id(id(x))\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"n\", 21)\n    twice(d.n * 2)\n",
         "fn id[T](x: T) -> T\n    x\nstruct Slot\n    value: Int\nfn main() -> Int ! alloc, panic\n    s = Slot(20)\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 22)\n    id(s.value) + id(d.value)\n",
         "fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d.put(\"value\", 42)\n    a = id(d.value)\n    b = id(true)\n    if b\n        a\n    else\n        0\n",
+        // A non-scalar read as a generic argument: `T` is `&String`, a loan of `d`.
+        "fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.put(\"port\", \"hello\")\n    v = id(d.port)\n    v.len() + 37\n",
     ] {
         let path = write_temp_sal(source);
         let bin = path.with_extension("bin");
@@ -3573,7 +3647,6 @@ fn selfhost_mapping_dot_generic_call_diagnostics() {
     for (source, diagnostic) in [
         ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    id(d.port)\n", "uses effect `panic`"),
         ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    id(d.port)\n", "mapping dot read requires String keys"),
-        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = id(d.port)\n    0\n", "mapping index requires contextual lowering"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);

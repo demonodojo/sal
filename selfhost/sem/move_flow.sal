@@ -214,7 +214,7 @@ method MoveFlow.live(&self) -> Int ! alloc
 method MoveFlow.use_place(&mut self, place: &String) -> Int ! alloc
     if self.live() == 1 && self.dead == 0 && self.fbase == 0 && place.len() > 0
         if mf_overlaps_any(&self.moved, place) == 1
-            self.err.push("use of moved value `" + place.dup() + "`")
+            self.err.push("E_MOVED: use of moved value `" + place.dup() + "`")
         d = 1
         while d <= self.depth
             if mf_fresh_covers(&self.fresh, d, place) == 0
@@ -347,7 +347,7 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
                 if mf_starts(&x, &pre) == 1
                     p = x.slice(pre.len(), x.len())
                     if mf_overlaps_any(&back, &p) == 1
-                        self.err.push("use of moved value `" + p + "`")
+                        self.err.push("E_MOVED: use of moved value `" + p + "`")
                 i = i + 1
         self.restore(after_cond)
         if alive == 1

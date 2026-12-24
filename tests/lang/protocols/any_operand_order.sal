@@ -1,0 +1,24 @@
+# exit: 3
+# stdout: o e g o .
+# A method of `any[P]` beside temporaries: operands run left to right, and the arguments of a call
+# before the call.
+protocol Shape
+    method area(&self, s: &String) -> Int ! io
+
+struct Sq impl Shape
+    n: Int
+    name: String
+
+method Sq.area(&self, s: &String) -> Int ! io
+    print_str("o ")
+    self.n + s.len()
+
+fn say(s: &String) -> String ! alloc, io
+    print_str(s + " ")
+    s.clone()
+
+fn main() -> Int ! alloc, io, panic
+    let q: any[Shape] = Sq(0, "k".dup())
+    m = q.area(&"") + say(&"e").len() + q.area(&say(&"g"))
+    print(".")
+    m + 1

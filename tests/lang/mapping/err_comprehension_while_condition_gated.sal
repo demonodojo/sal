@@ -1,0 +1,10 @@
+# error: E_TYPE
+# A `while` condition runs many times: its comprehension cannot be built once before the loop.
+fn count(d: Dict[Int, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc
+    n = 0
+    while n < count({[x]: x for x in 0..3})
+        n = n + 1
+    n

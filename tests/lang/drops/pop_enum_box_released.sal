@@ -1,0 +1,31 @@
+# exit: 5
+# `xs.pop()` of a `List[Option[P]]` hands the box over: whoever takes it releases it, matched
+# directly or through a local, emptied by the pattern or not.
+enum Option[T]
+    None
+    Some(T)
+
+struct Rec
+    k: String
+
+fn main() -> Int ! alloc
+    xs = List.new[Option[Rec]]()
+    for i in 0..3
+        xs.push(Some(Rec("a".dup())))
+    xs.push(None)
+    ys = List.new[Rec]()
+    match xs.pop()
+        Some(e) => ys.push(e)
+        None => ()
+    match xs.pop()
+        Some(e) => ys.push(e)
+        None => ()
+    n = 0
+    while xs.len() > 0
+        x = xs.pop()
+        match &x
+            Some(e) =>
+                n = n + e.k.len()
+            None => ()
+        n = n + 1
+    n + ys.len()

@@ -1,0 +1,26 @@
+# exit: 0
+# stdout: aanabluz 2 3
+# Owned values: the union in an argument moves both maps, and its result is released once.
+fn join(d: Dict[String, String]) -> String ! alloc
+    s = ""
+    for k, v in d.items()
+        s = s + k + v
+    s
+
+fn size(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc, io, panic
+    a = {a: "ana".dup()}
+    b = {b: "luz".dup()}
+    s = join(a | b)
+    c = {a: "x".dup()}
+    d = {b: "y".dup()}
+    n = size(&(c | d))
+    names = List.new[String]()
+    names.push("u".dup())
+    names.push("v".dup())
+    names.push("w".dup())
+    k = size(&{[x.dup()]: x.dup() for x in &names})
+    print(s + " " + n.to_str() + " " + k.to_str())
+    0

@@ -622,6 +622,9 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
     elsif name.eq("enum_take") == 1 && targs.eq("1") == 1
         # A `String` payload moved out of a box (its release kind travels in `targs`).
         "String"
+    elsif name.eq("enum_take") == 1 && targs.index_of("|") > 0
+        # A struct payload: the drops pass writes `8:<desc>|<S>`, or `0|<S>` without a descriptor.
+        targs.slice(targs.index_of("|") + 1, targs.len())
     elsif name.eq("int_to_float") + tt_is_float_math(name) == 1
         "Float"
     elsif name.eq("bytes_new") + name.eq("bytes_view") + name.eq("bytes_view_mem") > 0
@@ -849,3 +852,52 @@ fn tchain_lit(e: &Expr) -> String ! alloc
         XStr(s) => s.dup()
         _ => ""
 
+# ---- the payload types of a variant ----
+# The type of field `i` of the variant `vname` matched against a value of type `sty` ("" when
+# unknown). The enum named by `sty` wins over another one with a variant of the same name.
+fn tt_variant_field_type(ens: &List[TEnum], sty: &String, vname: &String, i: Int) -> String ! alloc
+    k = tt_enum_of(ens, &ty_base(sty), vname, 0, ens.len(), 0 - 1)
+    if k < 0
+        ""
+    else
+        en = ens.get(k)
+        fields = en.variants.get(tt_variant_at(&en.variants, vname, 0, en.variants.len())).fields.clone()
+        if i >= fields.len()
+            ""
+        else
+            ft = trim_spaces(fields.get(i).dup())
+            j = tt_enum_tparam(&en.tparams, &ft, 0, en.tparams.len())
+            if j < 0
+                ft
+            else
+                ty_type_arg(sty, j)
+
+# The enum with the variant `vname`: the one named `base` if it has it, else the first that does.
+fn tt_enum_of(ens: &List[TEnum], base: &String, vname: &String, i: Int, n: Int, first: Int) -> Int ! alloc
+    if i >= n
+        first
+    else
+        en = ens.get(i)
+        has = tt_variant_at(&en.variants, vname, 0, en.variants.len()) >= 0
+        if has && en.name.eq(base) == 1
+            i
+        elsif has && first < 0
+            tt_enum_of(ens, base, vname, i + 1, n, i)
+        else
+            tt_enum_of(ens, base, vname, i + 1, n, first)
+
+fn tt_enum_tparam(ps: &List[String], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0 - 1
+    elsif ps.get(i).eq(name) == 1
+        i
+    else
+        tt_enum_tparam(ps, name, i + 1, n)
+
+fn tt_variant_at(vs: &List[TVariant], name: &String, i: Int, n: Int) -> Int ! alloc
+    if i >= n
+        0 - 1
+    elsif vs.get(i).name.eq(name) == 1
+        i
+    else
+        tt_variant_at(vs, name, i + 1, n)

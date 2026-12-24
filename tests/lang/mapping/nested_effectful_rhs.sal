@@ -1,0 +1,10 @@
+# exit: 42
+# The value of a nested write may be any expression: it is evaluated before the path is
+# walked and the map is lent (SPEC «Escritura»).
+fn make() -> Int
+    42
+
+fn main() -> Int ! alloc, panic
+    d = {server: {port: 10}}
+    d.server.port = make()
+    d.server.port

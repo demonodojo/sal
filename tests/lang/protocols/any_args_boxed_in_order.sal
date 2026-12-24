@@ -1,0 +1,39 @@
+# exit: 24
+protocol Value
+    method value(&self) -> Int
+
+struct Number impl Value
+    n: Int
+
+struct Name impl Value
+    text: String
+    n: Int
+
+enum Item
+    Pair(any[Value], Int, any[Value])
+    Empty
+
+method Number.value(&self) -> Int
+    self.n
+
+method Name.value(&self) -> Int
+    self.n + self.text.len()
+
+fn both(a: &any[Value], k: Int, b: any[Value]) -> Int
+    a.value() + k + b.value()
+
+fn total(it: &Item) -> Int
+    match it
+        Pair(a, k, b) => a.value() + k + b.value()
+        Empty => 0
+
+# Each argument or payload goes into its box before the next one is evaluated.
+fn main() -> Int ! alloc
+    x = Name("ab".dup(), 1)
+    it = Pair(Number(4), 2, Name("cde".dup(), 3))
+    n = 0
+    i = 0
+    while i < 3
+        n = both(&x, 5, Number(4)) + total(&it)
+        i = i + 1
+    n

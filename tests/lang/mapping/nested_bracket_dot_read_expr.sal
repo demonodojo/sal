@@ -1,0 +1,15 @@
+# exit: 21
+# A dot read on top of a bracket (`d[1].p`) inside an expression: an operand, an argument, a
+# condition and the tail.
+fn id(x: Int) -> Int
+    x
+
+fn main() -> Int ! alloc, panic
+    let d: Dict[Int, Dict[String, Int]] = {[1]: {p: 5}}
+    a = 1 + d[1].p
+    b = id(d[1].p)
+    c = if d[1].p == 5
+        10
+    else
+        0
+    a + b + c - d[1].p + d[1].p

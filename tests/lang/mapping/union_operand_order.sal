@@ -1,0 +1,17 @@
+# exit: 0
+# stdout: left right 12 7
+# The left operand of `|` is evaluated before anything the right one builds.
+fn say(d: Dict[String, Int], s: &String) -> Dict[String, Int] ! io
+    print_str(s)
+    d
+
+fn num(s: &String, v: Int) -> Int ! io
+    print_str(s)
+    v
+
+fn main() -> Int ! alloc, io, panic
+    c = say({x: 5}, &"left ") | {x: num(&"right ", 12), y: 7}
+    x = c.x
+    y = c.y
+    print(x.to_str() + " " + y.to_str())
+    0

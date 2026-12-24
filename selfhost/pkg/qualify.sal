@@ -289,7 +289,7 @@ fn is_std_mapping_protocol(modid: &String, name: &String) -> Int ! alloc
         if n >= suffix.len()
             stable = modid.slice(n - suffix.len(), n).eq(&suffix) == 1
     if stable == 1
-        name.eq("Mapping") + name.eq("MutableMapping") + name.eq("MappingBuilder") > 0
+        name.eq("Mapping") + name.eq("MutableMapping") + name.eq("MappingBuilder") + name.eq("IterableMapping") > 0
     else
         0
 

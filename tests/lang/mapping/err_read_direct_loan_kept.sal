@@ -1,0 +1,11 @@
+# error: E_BORROW
+# A value read through a call that keeps the reference (`keep(d.a)`) keeps `d` lent: writing
+# to `d` while the result lives is E_BORROW.
+fn keep(s: &String) -> &String
+    s
+
+fn main() -> Int ! alloc, panic
+    d = {a: d"hello"}
+    r = keep(d.a)
+    d.a = d"zz"
+    r.len()

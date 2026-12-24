@@ -1,0 +1,11 @@
+# exit: 42
+# In the place of a write `=`, a computed `String` key is bound to a local after the value and
+# before the map is lent, so it may be owned: the local is released at the end of the block.
+fn name() -> String ! alloc
+    "a"
+
+fn main() -> Int ! alloc, panic
+    let e: Dict[String, Dict[String, Int]] = {a: {b: 3}}
+    e[name()].b = 40
+    e.a[name()] = 2
+    e.a.b + e.a.a

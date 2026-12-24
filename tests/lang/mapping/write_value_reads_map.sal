@@ -1,0 +1,13 @@
+# exit: 17
+# `d[k] = v` evaluates `v` and then `k`, and only then lends the map for the write, as in Rust:
+# the value and the key may read the same map (SPEC «Escritura»).
+fn size(d: &Dict[String, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc, panic
+    d = {a: 10}
+    d.b = d.a + 1
+    d["c"] = d["a"] + d["b"]
+    d.e = size(&d)
+    d[d.len().to_str()] = d.c - d.e
+    d.a + d.b + d.c + d.e - d["4"] - d.len() * 2

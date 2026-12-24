@@ -1,0 +1,44 @@
+# exit: 11
+# `Some(w.k)` moves the field into the payload: the enum owns it and the scope releases only the
+# rest of `w`, for a `String`, a list and a payload of declared type.
+enum Option[T]
+    None
+    Some(T)
+
+enum Word
+    Text(String)
+    Blank
+
+struct Pair
+    k: String
+    j: String
+    xs: List[Int]
+
+fn pair() -> Pair ! alloc
+    xs = List.new[Int]()
+    xs.push(4)
+    Pair("ab".dup(), "rest".dup(), xs)
+
+fn name(w: Pair) -> Option[String] ! alloc
+    Some(w.k)
+
+fn items() -> Option[List[Int]] ! alloc
+    w = pair()
+    Some(w.xs)
+
+fn word(w: Pair) -> Word ! alloc
+    Text(w.j)
+
+fn len(o: Option[String]) -> Int
+    match o
+        Some(s) => s.len()
+        None => 0
+
+fn main() -> Int ! alloc
+    n = match word(pair())
+        Text(s) => s.len()
+        Blank => 0
+    m = match items()
+        Some(xs) => xs.len() + xs.get(0)
+        None => 0
+    len(name(pair())) + n + m

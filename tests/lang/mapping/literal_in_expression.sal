@@ -1,0 +1,30 @@
+# exit: 24
+# stdout: 12
+# A literal inside an expression (an argument, a loan, the right side of `in`, a struct
+# constructor, the value of another entry) is built before its statement, in the order of the
+# source: `{n: tick(1)}` runs before `tick(2)`, which comes after it.
+struct Cfg
+    m: Dict[String, Int]
+
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn peek(d: &Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io, alloc
+    print(n.to_str())
+    n
+
+fn main() -> Int ! alloc, panic, io
+    a = count({a: 1, b: 2})
+    b = peek(&{a: 1})
+    c = if "a" in {a: 1}
+        10
+    else
+        0
+    cfg = Cfg({x: 1, y: 2, z: 3})
+    e = count({n: tick(1)}) + tick(2)
+    k = "w"
+    outer = {[k]: count({p: 1, q: 2})}
+    a + b + c + cfg.m.len() + e + outer["w"] + 3

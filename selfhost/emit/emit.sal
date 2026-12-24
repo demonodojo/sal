@@ -33,7 +33,12 @@ import "../ir/extern_fns.sal"
 import "../ir/scalarize.sal"
 import "../pkg/rust_link.sal"
 
+# Its errors are E_TYPE (an import not found, a name in two modules…), as in src/modules.rs; a
+# module that does not parse keeps the E_PARSE of `errs_take`.
 fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &mut Graph) -> Result[Int, String] ! io, alloc
+    result_coded(resolve_module_graph_qualified_go(source_path, proot, order), &"E_TYPE")
+
+fn resolve_module_graph_qualified_go(source_path: &String, proot: &String, order: &mut Graph) -> Result[Int, String] ! io, alloc
     g = resolve_module_graph(source_path, proot, order)
     if result_is_err(&g) == 1
         g
@@ -53,6 +58,7 @@ fn resolve_module_graph_qualified(source_path: &String, proot: &String, order: &
                     resolve_lowered_graph(order)
 
 fn resolve_lowered_graph(order: &mut Graph) -> Result[Int, String] ! io, alloc
+    for_resolve_maps_graph(order)
     _m = methods_resolve_graph(order)
     l = lambda_specialize_graph(order)
     if result_is_err(&l) == 1

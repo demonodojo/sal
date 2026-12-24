@@ -131,6 +131,12 @@ fn is_enum_type(name: &str) -> bool {
     ENUM_TYPES.with(|f| f.borrow().contains(name))
 }
 
+/// `xs.pop()` that hands over an enum box: the element left the list with its owner.
+fn popped_enum(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"))
+        && matches!(type_at(e), Some(Type::Named { name, .. }) if is_ownable_enum(&name))
+}
+
 /// `list_new[E]()` of a user enum: the list owns the boxes stored in it.
 fn list_enum_arg(type_args: &[TypeArg]) -> bool {
     matches!(type_args, [TypeArg::Type(Type::Named { name, args, .. })] if args.is_empty() && is_enum_type(name))
@@ -518,28 +524,17 @@ impl Hoist {
                 };
                 let reads = reads_string_arg(&callee);
                 let nargs = args.len();
-                let args = args
+                // Where the temporaries of the arguments after each one start in `out`.
+                let mut ends = Vec::with_capacity(nargs);
+                let first = out.len();
+                let mut args: Vec<Expr> = args
                     .into_iter()
                     .enumerate()
                     .map(|(i, a)| {
+                        ends.push(out.len());
                         let a = self.expr(a, out);
-                        // `enc(..).ciphertext.len()`: a field of a struct with glue a fn hands
-                        // over, read by a builtin that only reads it; the struct is a temporary
-                        // dropped after the statement (the field is not moved out).
                         let reader = reads || reads_key_arg(&callee, i, nargs) || reads_container_arg(&callee, i);
-                        let a = match a {
-                            Expr::Field { base, field, span: fsp } if reader && user_struct_temp(&base).is_some() => {
-                                let sn = user_struct_temp(&base).expect("struct");
-                                self.n += 1;
-                                let name = format!("__tmp_{}_{}", self.fn_name, self.n);
-                                let bsp = base.span();
-                                TMP_STRUCTS.with(|t| t.borrow_mut().insert(name.clone(), sn));
-                                let fake = Span { start: u32::MAX - self.n, end: u32::MAX - self.n, line: 0, col: 0 };
-                                out.push(Stmt::Let { name: name.clone(), ty: None, init: *base, frozen: false, stack: false, span: fake });
-                                Expr::Field { base: Box::new(Expr::Ident { name, span: bsp }), field, span: fsp }
-                            }
-                            a => a,
-                        };
+                        let a = self.field_of_temp(a, reader, out);
                         // `x.fields().len()`, `g().len()`: a container a call hands over and a
                         // reader builtin only reads (an `any` method or a user fn).
                         let any_temp = reads_container_arg(&callee, i)
@@ -586,16 +581,32 @@ impl Hoist {
                         }
                     })
                     .collect();
+                if out.len() > first {
+                    for i in (0..nargs.saturating_sub(1)).rev() {
+                        // The receiver of a builtin is lent when the call runs, after its arguments.
+                        let receiver = i == 0 && is_place(&args[0]) && !USER_FNS.with(|f| f.borrow().contains(&callee));
+                        if !receiver {
+                            self.keep_order(&mut args[i], ends[i + 1], out);
+                        }
+                    }
+                }
                 Expr::Call { func, type_args, args, span }
             }
             Expr::Binary { op, left, right, span } => {
                 let left = self.expr(*left, out);
+                let left = self.field_of_temp(left, false, out);
+                // `f() + "x"`: the `String` a user fn (or an `any` method) hands over is an
+                // operand the concatenation copies from; bound to a local, the scope end
+                // releases it (Rust: the temporary is dropped after the statement).
+                let mut left = if op == BinOp::Add { self.owned_operand(left, out) } else { left };
+                let end = out.len();
                 // The right operand of `&&` / `||` runs only when the left one lets it (`i < n &&
                 // f(&xs.get(i))`): its temporaries are bound inside it, in a block that ends with
                 // the operand, so they run (and are released) only when the operand does.
                 let right = if matches!(op, BinOp::And | BinOp::Or) {
                     let mut inner = Vec::new();
                     let r = self.expr(*right, &mut inner);
+                    let r = self.field_of_temp(r, false, &mut inner);
                     if inner.is_empty() {
                         r
                     } else {
@@ -603,16 +614,11 @@ impl Hoist {
                         Expr::Block(Block { stmts: inner, tail: Some(Box::new(r)), span: rsp })
                     }
                 } else {
-                    self.expr(*right, out)
+                    let r = self.expr(*right, out);
+                    self.field_of_temp(r, false, out)
                 };
-                // `f() + "x"`: the `String` a user fn (or an `any` method) hands over is an
-                // operand the concatenation copies from; bound to a local, the scope end
-                // releases it (Rust: the temporary is dropped after the statement).
-                let (left, right) = if op == BinOp::Add {
-                    (self.owned_operand(left, out), self.owned_operand(right, out))
-                } else {
-                    (left, right)
-                };
+                let right = if op == BinOp::Add { self.owned_operand(right, out) } else { right };
+                self.keep_order(&mut left, end, out);
                 Expr::Binary { op, left: Box::new(left), right: Box::new(right), span }
             }
             // `&g()` / `&mut g()`: the rvalue is not a place, so bind it (Rust temporary). A
@@ -620,6 +626,7 @@ impl Hoist {
             // referent, as `&xs[i].f` in Rust: no temporary.
             Expr::Unary { op, expr, span } => {
                 let expr = self.expr(*expr, out);
+                let expr = if matches!(op, UnOp::Neg | UnOp::Not) { self.field_of_temp(expr, false, out) } else { expr };
                 let expr = if matches!(op, UnOp::Ref | UnOp::RefMut) && !is_place(&expr) && !is_lent_place(&expr) {
                     self.n += 1;
                     let name = format!("__tmp{}", self.n);
@@ -698,13 +705,17 @@ impl Hoist {
             // condition (as the right operand of `&&`). `while` conditions re-run, so they are left
             // alone.
             Expr::If { cond, then_block, elsifs, else_block, span } => Expr::If {
-                cond: Box::new(self.expr(*cond, out)),
+                cond: {
+                    let c = self.expr(*cond, out);
+                    Box::new(self.field_of_temp(c, false, out))
+                },
                 then_block: self.block(then_block),
                 elsifs: elsifs
                     .into_iter()
                     .map(|a| {
                         let mut inner = Vec::new();
                         let c = self.expr(a.cond, &mut inner);
+                        let c = self.field_of_temp(c, false, &mut inner);
                         let cond = if inner.is_empty() {
                             c
                         } else {
@@ -718,6 +729,57 @@ impl Hoist {
                 span,
             },
             other => other,
+        }
+    }
+
+    /// `enc(..).ciphertext.len()`, `make(3).n + 1`: a field of a struct with glue a fn hands over,
+    /// read by a builtin that only reads it (`reader`) or copied (a scalar). The struct is a
+    /// temporary dropped after the statement: the field is not moved out of it.
+    fn field_of_temp(&mut self, e: Expr, reader: bool, out: &mut Vec<Stmt>) -> Expr {
+        let copied = reader || expr_is_copy_scalar(&e);
+        match e {
+            Expr::Field { base, field, span } if copied && user_struct_temp(&base).is_some() => {
+                let sn = user_struct_temp(&base).expect("struct");
+                self.n += 1;
+                let name = format!("__tmp_{}_{}", self.fn_name, self.n);
+                let bsp = base.span();
+                TMP_STRUCTS.with(|t| t.borrow_mut().insert(name.clone(), sn));
+                let fake = Span { start: u32::MAX - self.n, end: u32::MAX - self.n, line: 0, col: 0 };
+                out.push(Stmt::Let { name: name.clone(), ty: None, init: *base, frozen: false, stack: false, span: fake });
+                Expr::Field { base: Box::new(Expr::Ident { name, span: bsp }), field, span }
+            }
+            e => e,
+        }
+    }
+
+    /// Binds to locals, at `out[at]`, the parts of the operand `e` that must run before the
+    /// temporaries of the operands after it (`out[at..]`), so the order is the written one
+    /// (`crate::eval_order`).
+    fn keep_order(&mut self, e: &mut Expr, at: usize, out: &mut Vec<Stmt>) {
+        if out.len() == at {
+            return;
+        }
+        let mut seen = crate::eval_order::Seen::default();
+        seen.expr(e);
+        let mut later = crate::eval_order::Seen::default();
+        later.stmts(&out[at..]);
+        if !seen.must_precede(&later) {
+            return;
+        }
+        match e {
+            // Each side on its own, so a chain of `+` stays one concatenation.
+            Expr::Binary { op, left, right, .. } if !matches!(op, BinOp::And | BinOp::Or) => {
+                self.keep_order(right, at, out);
+                self.keep_order(left, at, out);
+            }
+            e => {
+                self.n += 1;
+                let name = format!("__tmp{}", self.n);
+                let fake = Span { start: u32::MAX - self.n, end: u32::MAX - self.n, line: 0, col: 0 };
+                let bound = Expr::Ident { name: name.clone(), span: e.span() };
+                let init = std::mem::replace(e, bound);
+                out.insert(at, Stmt::Let { name, ty: None, init, frozen: false, stack: false, span: fake });
+            }
         }
     }
 
@@ -923,6 +985,12 @@ fn prepare_env(
         .chain(callees.iter().map(|f| f.name.clone()))
         .collect();
     USER_FNS.with(|f| *f.borrow_mut() = user_fns);
+    crate::eval_order::set_fns(
+        prog.items
+            .iter()
+            .filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None })
+            .chain(callees.iter().copied()),
+    );
     REF_PARAMS.with(|r| {
         *r.borrow_mut() = prog
             .items
@@ -2400,42 +2468,51 @@ struct Ctx<'a> {
     any_locals: HashSet<String>,
     /// Locals bound to fresh values and to references (`mixed_locals`), with their release.
     mixed: HashMap<String, &'static str>,
-    /// Struct values the fn owns (a by-value parameter, a local bound once to a constructor or
-    /// to a user fn's result): `n = p.name` moves the field out, the struct tail of the lowering
+    /// Struct values the fn owns (a by-value parameter, a local bound once to a constructor, to a
+    /// user fn's result or to a struct field of another of them): `n = p.name` moves the field out, the struct tail of the lowering
     /// skips it (`FieldReads`), and `n` releases it (SPEC «Memoria»: partial move).
     owned_structs: HashSet<String>,
 }
 
+/// A struct by value, also one with type arguments or of another module.
+fn is_struct_type(t: &Type) -> bool {
+    STRUCT_NAMES.with(|s| {
+        let names = s.borrow();
+        let (base, args) = match t {
+            Type::Named { name, args, .. } => (name.clone(), args),
+            Type::Qualified { qual, name, args, .. } => (format!("{qual}_{name}"), args),
+            _ => return false,
+        };
+        if args.is_empty() {
+            names.contains(&base)
+        } else {
+            names.contains(&crate::specialize::mangled_name(&base, args))
+        }
+    })
+}
+
 /// The struct values `f` owns whose fields can be moved out (`Ctx::owned_structs`).
 fn owned_struct_locals(f: &FnDef) -> HashSet<String> {
-    let is_struct = |t: &Type| {
-        STRUCT_NAMES.with(|s| {
-            let names = s.borrow();
-            match t {
-                Type::Named { name, args, .. } => {
-                    if args.is_empty() {
-                        names.contains(name)
-                    } else {
-                        names.contains(&crate::specialize::mangled_name(name, args))
-                    }
-                }
-                Type::Qualified { qual, name, args, .. } => {
-                    let base = format!("{qual}_{name}");
-                    if args.is_empty() {
-                        names.contains(&base)
-                    } else {
-                        names.contains(&crate::specialize::mangled_name(&base, args))
-                    }
-                }
-                _ => false,
-            }
-        })
-    };
+    let is_struct = is_struct_type;
     let mut out: HashSet<String> = f.params.iter().filter(|p| is_struct(&p.ty)).map(|p| p.name.clone()).collect();
     let mut inits = HashMap::new();
     binding_inits(&f.body, &mut inits);
+    // `a = p.inner` moves the nested struct out of `p`: `a` owns it, and so on down the chain.
+    let mut from_field: Vec<(String, String)> = Vec::new();
     for (name, es) in inits {
         let [init] = es.as_slice() else { continue };
+        if matches!(init, Expr::Field { .. }) {
+            let mut root: &Expr = init;
+            while let Expr::Field { base, .. } = root {
+                root = base;
+            }
+            if let Expr::Ident { name: r, .. } = root {
+                if type_at(init).is_some_and(|t| is_struct(&t)) && !f.params.iter().any(|p| p.name == name) {
+                    from_field.push((name.clone(), r.clone()));
+                }
+            }
+            continue;
+        }
         let Expr::Call { func, .. } = init else { continue };
         let Expr::Ident { name: callee, .. } = func.as_ref() else { continue };
         let maker = STRUCT_NAMES.with(|s| s.borrow().contains(callee)) || USER_FNS.with(|u| u.borrow().contains(callee));
@@ -2443,7 +2520,17 @@ fn owned_struct_locals(f: &FnDef) -> HashSet<String> {
             out.insert(name);
         }
     }
-    out
+    loop {
+        let before = out.len();
+        for (name, root) in &from_field {
+            if out.contains(root) {
+                out.insert(name.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// Names bound first to references and then exactly once to an owned value, every binding a
@@ -2841,6 +2928,9 @@ impl Ctx<'_> {
                     Some(xs) if is_field_chain(xs) && is_plain_string(&type_at(init)) => Some("free"),
                     _ => None,
                 }
+                // A list owns its enum boxes, whatever its element's type arguments are
+                // (`List[Option[P]]`) and however the fn reached it.
+                .or_else(|| popped_enum(init).then_some("enum_free"))
             }
             _ => None,
         };
@@ -3783,6 +3873,8 @@ fn owned_param_release(ty: &Type) -> Option<&'static str> {
         // A generic enum (`Option[String]`, `Tree[T]` instantiated) has one representation for
         // every type argument: its box is released alike.
         Type::Named { name, .. } if is_ownable_enum(name) => Some("enum_free"),
+        // The box of an `any[P]` and the value in it (SPEC «Protocolos»).
+        Type::Named { name, args, .. } if name == "any" && args.len() == 1 => Some("any_free"),
         // A tensor is an owned buffer: given by value, the callee releases it (SPEC «Memoria»).
         Type::Tensor { .. } => Some("tensor_free"),
         _ => None,
@@ -4455,6 +4547,8 @@ fn owned_enum_locals(f: &FnDef, variants: &Variants) -> HashMap<String, bool> {
             let Expr::Ident { name: callee, .. } = func.as_ref() else { return None };
             if variants.get(callee.as_str()).is_some_and(|v| !v.is_empty()) {
                 Some(false)
+            } else if popped_enum(e) {
+                Some(true)
             } else if is_fresh_option(e) {
                 // The runtime returns an owned Option with a typed payload.
                 Some(true)
@@ -4583,13 +4677,19 @@ fn take_moved_binder(a: &mut MatchArm, t: &str, tsp: Span, variants: &Variants, 
             continue;
         }
         let generic = matches!(fields.get(i), Some(Type::Named { name, args, .. }) if args.is_empty() && tparams.contains(name));
-        if generic && !known {
+        let body = arm_block(&a.body);
+        let mut scan = BinderScan { name: s, moved: None, part: None, rebound: false };
+        scan.block(&body, true);
+        if scan.rebound {
             continue;
         }
-        let body = arm_block(&a.body);
-        let mut scan = BinderScan { name: s, moved: None, rebound: false };
-        scan.block(&body, true);
-        let Some(occ) = scan.moved.filter(|_| !scan.rebound) else { continue };
+        // `w.k` moved out of a struct payload: the struct leaves the box whole, and the arm owns
+        // it as any struct local, so what it does not move is released with it.
+        if let Some(occ) = scan.part.filter(|e| type_at(e).is_some_and(|t| is_struct_type(&t))) {
+            found = Some((i, s.clone(), *psp, occ.span()));
+            break;
+        }
+        let Some(occ) = scan.moved.filter(|_| !generic || known) else { continue };
         // A struct goes out of the box where it moves (`take_moved_structs`): taken here, a call
         // that takes it would get the box while this binder still answers for it. Only one bound
         // to another local (`u = e`) is taken here.
@@ -4642,7 +4742,7 @@ fn take_moved_structs(a: &mut MatchArm, t: &str, tsp: Span, variants: &Variants,
             continue;
         }
         let body = arm_block(&a.body);
-        let mut scan = BinderScan { name: s, moved: None, rebound: false };
+        let mut scan = BinderScan { name: s, moved: None, part: None, rebound: false };
         scan.block(&body, true);
         if scan.rebound || block_rebinds_to(&body, s) {
             continue;
@@ -4765,12 +4865,26 @@ impl TakeStruct<'_> {
     }
 }
 
+/// A field of this type moves out of its struct (a scalar or a reference is copied).
+fn owned_part(t: &Type) -> bool {
+    match t {
+        Type::Named { name, args, .. } => {
+            matches!(name.as_str(), "String" | "List" | "Dict" | "Bytes") || is_ownable_enum(name) || !args.is_empty() || is_struct_type(t)
+        }
+        Type::Qualified { .. } => is_struct_type(t),
+        _ => false,
+    }
+}
+
 /// Where an arm moves the name `name` (`take_moved_binder`): the first `u = name` or call argument
 /// outside `borrows_args` at any depth, or `name` as the tail of the arm's block. `rebound` is set when the arm binds `name` again (a
 /// `name = …`, or a pattern of a nested `match`).
 struct BinderScan<'a> {
     name: &'a str,
     moved: Option<Expr>,
+    /// The name inside the first `name.f` (`name.a.b`) of an owned type moved the same way: a
+    /// partial move of the struct the name holds.
+    part: Option<Expr>,
     rebound: bool,
 }
 
@@ -4782,6 +4896,20 @@ impl BinderScan<'_> {
     fn mv(&mut self, e: &Expr) {
         if self.moved.is_none() && self.is_name(e) {
             self.moved = Some(e.clone());
+        }
+        self.mv_part(e);
+    }
+
+    /// `name.f` handed over as a value (also by a nested block's tail or a `return`).
+    fn mv_part(&mut self, e: &Expr) {
+        if self.part.is_none() && matches!(e, Expr::Field { .. }) && type_at(e).is_some_and(|t| owned_part(&t)) {
+            let mut root = e;
+            while let Expr::Field { base, .. } = root {
+                root = base;
+            }
+            if self.is_name(root) {
+                self.part = Some(root.clone());
+            }
         }
     }
 
@@ -4802,7 +4930,11 @@ impl BinderScan<'_> {
                         self.rebound = true;
                     }
                 }
-                Stmt::Expr(e) | Stmt::Return { value: Some(e), .. } => self.expr(e),
+                Stmt::Return { value: Some(e), .. } => {
+                    self.mv_part(e);
+                    self.expr(e);
+                }
+                Stmt::Expr(e) => self.expr(e),
                 Stmt::While { cond, body, .. } => {
                     self.expr(cond);
                     self.block(body, false);
@@ -4814,6 +4946,7 @@ impl BinderScan<'_> {
             if arm {
                 self.mv(t);
             }
+            self.mv_part(t);
             self.expr(t);
         }
     }

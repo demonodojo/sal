@@ -36,6 +36,20 @@ fn result_err_text[T](r: &Result[T, String]) -> String ! alloc
         Ok(_) => ""
         Err(e) => e.dup()
 
+# `msg` with the closed code of the pass that found it (AGENTS.md), unless it already starts with
+# one: each pass returns its errors through this, as the bootstrap's `Diagnostic` carries its code.
+fn diag_coded(msg: &String, code: &String) -> String ! alloc
+    if msg.index_of("E_") == 0 || msg.len() == 0
+        msg.dup()
+    else
+        code + ": " + msg
+
+# `r` with `diag_coded` on its error.
+fn result_coded(r: Result[Int, String], code: &String) -> Result[Int, String] ! alloc
+    match r
+        Ok(v) => Ok(v)
+        Err(e) => Err(diag_coded(&e, code))
+
 fn result_format_err[T](r: &Result[T, String]) -> String ! alloc
     "Err(" + result_err_text(r) + ")\n"
 

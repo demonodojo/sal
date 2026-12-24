@@ -1,0 +1,12 @@
+# error: E_TYPE
+# `n` is read before the comprehension, which would change it if it were built ahead.
+fn bump(n: &mut Int) -> Int
+    *n = *n + 1
+    *n
+
+fn show(n: Int, d: Dict[Int, Int]) -> Int
+    n * 10 + d.len()
+
+fn main() -> Int ! alloc
+    n = 1
+    show(n, {[x]: bump(&mut n) for x in 0..2})

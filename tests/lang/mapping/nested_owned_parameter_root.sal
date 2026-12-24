@@ -1,0 +1,12 @@
+# exit: 9
+# A by-value parameter owns its map: an owned leaf of a nested path can be replaced under it.
+fn change(d: Dict[String, Dict[String, String]]) -> Dict[String, Dict[String, String]] ! alloc, panic
+    replacement = d"answer"
+    d.server.name = replacement
+    d
+
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"old"}}
+    before = d.server.name.len()
+    e = change(d)
+    before + e.server.name.len()

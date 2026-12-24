@@ -1,0 +1,21 @@
+# exit: 0
+# stdout: 2 1 5 3 4
+# The order of a write is the value, then the keys of the place from the root to the leaf
+# (Rust's order for `place = value`).
+fn note(log: &mut List[Int], n: Int) -> Int ! alloc
+    log.push(n)
+    n
+
+fn main() -> Int ! alloc, panic, io
+    log = List.new[Int]()
+    d = Dict.new[Int, Int]()
+    d[note(&mut log, 1)] = note(&mut log, 2)
+    let e: Dict[Int, Dict[Int, Int]] = {[3]: {[4]: 0}}
+    e[note(&mut log, 3)][note(&mut log, 4)] = note(&mut log, 5)
+    out = ""
+    for n in &log
+        if out.len() > 0
+            out = out + " "
+        out = out + n.to_str()
+    print(out)
+    d[1] - 2 + e[3][4] - 5

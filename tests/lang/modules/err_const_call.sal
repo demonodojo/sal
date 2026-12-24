@@ -1,4 +1,5 @@
 # error: E_TYPE
+# selfhost-xfail: the selfhost has no builtin table, so it cannot tell an unknown fn from a builtin: the call reaches the linker (undefined reference), not E_TYPE
 MAX = 1
 
 fn main() -> Int

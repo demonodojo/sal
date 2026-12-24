@@ -1,0 +1,25 @@
+# exit: 12
+# `return w.k` moves the field out and the scope releases the rest of `w`, also when another
+# local or parameter is released on the way out.
+struct Pair
+    k: String
+    j: String
+
+fn early(c: Int, o: String) -> String ! alloc
+    if c > 0
+        w = Pair("abc".dup(), "rest".dup())
+        return w.k
+    "none".dup()
+
+fn body(o: String) -> String ! alloc
+    w = Pair("ab".dup(), "rest".dup())
+    x = o + "!"
+    if x.len() > 1
+        return w.j
+    w.k
+
+fn main() -> Int ! alloc
+    a = early(1, "x".dup())
+    b = early(0, "x".dup())
+    c = body("x".dup())
+    a.len() + b.len() + c.len() + 1

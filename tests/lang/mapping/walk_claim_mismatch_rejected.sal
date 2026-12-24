@@ -1,0 +1,71 @@
+# error: E_TYPE
+# `IterableMapping` must have the key and value of `Mapping`.
+struct MapEntry[K, V]
+    key: K
+    value: V
+
+protocol Mapping[K, V]
+    method at(&self, key: &K) -> &V ! panic
+    method has(&self, key: &K) -> Bool
+    method len(&self) -> Int
+
+protocol IterableMapping[K, V]
+    method first_position(&self) -> Int
+    method next_position(&self, position: Int) -> Int
+    method key_at(&self, position: Int) -> &K ! panic
+    method value_at(&self, position: Int) -> &V ! panic
+    method into_entries(self) -> List[MapEntry[K, V]] ! alloc
+
+struct Num
+    n: Int
+
+struct Pairs impl Mapping[Int, Int], IterableMapping[Int, String]
+    ks: List[Num]
+    vs: List[Num]
+
+method Pairs.at(&self, key: &Int) -> &Int ! panic
+    &self.vs.get(0).n
+
+method Pairs.has(&self, key: &Int) -> Bool
+    true
+
+method Pairs.len(&self) -> Int
+    self.ks.len()
+
+method Pairs.first_position(&self) -> Int
+    self.next_position(0 - 1)
+
+method Pairs.next_position(&self, position: Int) -> Int
+    if position + 1 < self.ks.len()
+        position + 1
+    else
+        0 - 1
+
+method Pairs.key_at(&self, position: Int) -> &Int ! panic
+    &self.ks.get(position).n
+
+method Pairs.value_at(&self, position: Int) -> &Int ! panic
+    &self.vs.get(position).n
+
+method Pairs.into_entries(self) -> List[MapEntry[Int, Int]] ! alloc
+    out = List.new[MapEntry[Int, Int]]()
+    i = 0
+    while i < self.ks.len()
+        out.push(MapEntry(self.ks.get(i).n, self.vs.get(i).n))
+        i = i + 1
+    out
+
+fn main() -> Int ! alloc, panic
+    ks = List.new[Num]()
+    ks.push(Num(1))
+    ks.push(Num(2))
+    vs = List.new[Num]()
+    vs.push(Num(3))
+    vs.push(Num(4))
+    p = Pairs(ks, vs)
+    s = 0
+    for k, v in p.items()
+        s = s + k + v
+    for k in &p
+        s = s + k * 2
+    s

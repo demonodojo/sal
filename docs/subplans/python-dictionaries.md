@@ -17,7 +17,7 @@ Goal: JavaScript-style construction and access with Python-style iteration and c
   Original scope: get(k, default), pop(k), pop(k, default), popitem(), setdefault, update, clear, copy, fromkeys. Missing required pop/popitem panics; pop transfers value. Defaults eagerly evaluated, unused owned arguments dropped. Explicit clone requirements for non-consuming merge/copy.
 - [x] P7: dictionary comprehensions, optional filters, nesting; typed inference, ownership of yielded values, deterministic evaluation order. Done 23 Dec, see «P7» below. `Dict.fromkeys(keys, v)` (moved here from P6) is dropped, by the user's decision: `{[k]: v.clone() for k in &keys}` says the same thing and states the clone.
 - [x] P8: union | and |=, literal ... spread; right wins, preserve order, explicit clone restrictions for non-Copy values. Consider Hash protocol separately after core completion. Done 23–24 Dec (P8a `Dict` targets, P8b custom targets), see «P8» below.
-- [ ] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
+- [x] P9: audit docs, editor tooling, formatter, standard linter, bootstrap/selfhost parity, Linux/Soso runtime, diagnostics, memory and effects; full release gate only when requested.
 
 ## P1–P3 written into the SPEC (22 Dec)
 
@@ -34,6 +34,178 @@ The roadmap boxes of P0–P3 stay open: the gates listed in the SPEC («Límites
 remaining work, together with IR parity for `tests/lang/mapping` and the full validation gate.
 Found while checking: a non-scalar value can be used directly at the end of a nested path
 (`d.s.n.len()`) but not after a single index (`d.n.len()` is `E_BORROW`); the SPEC states both.
+
+## P1–P3 limits opened (24 Dec)
+
+Four of the gates in SPEC «Límites actuales» are open, in both compilers, with the same IR
+(`PARITY_FILES`):
+
+- **A literal inside an expression** (`count({a: 1})`, `peek(&{a: 1})`, `"a" in {a: 1}`,
+  `Cfg({a: 1})`, `{[k]: count({b: 1})}`) is built just before its statement, into a `$map_`
+  local the expression reads or moves:
+  - in the bootstrap, `hoist_expr` in `src/mapping_literals.rs`;
+  - in the selfhost, `mapping_hoist` in `selfhost/sem/mapping_literals.sal`, a pre-pass that
+    only replaces the literals and leaves the rest to `mapping_visit`.
+
+  That is the order the program says only when nothing with an effect is evaluated before it in
+  the statement (`is_inert` / `mapping_inert`). A literal in a part that may not run, or runs many
+  times, stays E_TYPE: the right side of `&&`/`||`, an `elsif`, an arm, a `while` condition, a
+  lambda, the value stored into a place, or a value after a computed key. An argument gives no
+  context, so the literal is a `Dict`. The selfhost's inference treated a literal on the right of
+  `in` as an unstable path; it is now a local.
+  - Valid tests: `literal_argument` (was `literal_argument_context_gated`) and
+    `literal_in_expression`.
+  - Rejected tests: the four `err_literal_*_gated`.
+  - Comprehensions and unions followed in the next round (below).
+- **A non-scalar read used directly** (`d.a + "x"`, `d.a.len()`, `size(d.a)`, `*d.at(1)`) is a
+  temporary loan of the `Dict`, as in Rust. The borrowck gate «bind the dictionary slot
+  reference» is gone from both compilers (`src/borrowck.rs`, `selfhost/sem/borrowck.sal`), and so
+  is the selfhost's «contextual lowering» check in `mapping_dot_read_field`. Two things were
+  needed with it:
+  - A read lends `&V`, so mutating through it (`d.xs.push(1)`) is E_BORROW. The nested path
+    (`e.s.xs.push(1)`) already compiled before this, against SPEC «Lectura»; it is now E_BORROW
+    too (`bk_read_slot`).
+  - The selfhost follows the origin of a reference through a call (`keep(d.a)` keeps `d` lent,
+    `bk_call_ref_place_arg`), and types the arguments of a builtin with the dot paths the
+    lowering uses (`infer_builtin_args`; `print(d.b + "x")` failed).
+
+  Tests: `read_direct_use`, `dict_at_direct_use` (was `dict_at_direct_nested_gated`),
+  `err_read_mutate_through_ref`, `err_read_nested_mutate_through_ref` and
+  `err_read_direct_loan_kept`.
+- **Struct and enum values** read with `d[k]`, `d.k`, `d.at(k)`, at the end of a nested path, or
+  from `for k, v in d.items()` are lent as `&V`. The bootstrap and selfhost use
+  `dict_lent_value_supported`. The type rule was not the whole fix. With the bare type rule
+  opened, `p = d.a` freed the box the `Dict` owns (a use-after-free under ASan), because the
+  IR's struct tail took `p` for an owner. `list_alias_locals` in `src/ir.rs` now counts
+  `dict_at`, `$dict_nested_at` and `$dict_iter_value` as aliases, as `list_get`. The selfhost
+  emits the same IR. The selfhost also lowered `d.a.x` as a map path `d → a → x`: a struct
+  field on top of a read now lowers its base under the path `F`. Tests: `read_struct_enum_value`,
+  `read_struct_nested_and_items`, `collections/dict_for_items_struct_value` (was
+  `…_rejected`).
+
+- **Computed keys and values in nested paths, and Rust's order for a write (limit 4).** The
+  user decided (24 Dec) that `place = value` follows Rust: the value first, then the keys of the
+  place from the root to the leaf, and only then is the map lent. So a value or key that reads
+  the same map is valid (`d.b = d.a + 1`, `d.s.p = total(&d)`). The SPEC «Escritura» had made
+  `d.b = d.a + 1` E_BORROW, and the SPEC changed with the code. The SPEC also gives «Rutas
+  anidadas» the key rule.
+  - **Writes.** A value that is not inert (a local, a literal, `-x`/`!x`, an operator between
+    them) is bound to a local before the statement. So are the computed keys of the place,
+    after the value and from the root to the leaf. A field key stays where it is. The bootstrap
+    does this in `write` / `hoist_path_keys` (`src/mapping_access.rs`), and the selfhost in
+    `mapping_lower_put_resolved` / `mapping_write_key` (`selfhost/sem/mapping_literals.sal`),
+    with the same `write_inert` predicate. The bootstrap's borrow checker orders by source
+    position, so the write call and its `&mut` root get spans past the end of the statement.
+    The temporaries' identifiers get `SyntheticSpans` (the span of a binary operation is its
+    operator, and it collided). The selfhost infers the value with its own dot-read paths (`W/`,
+    under the statement), because it had no dot read in a write's value. An owned replacement in
+    a nested path can be any owned value (`d.server.name = label(5)`); a reference stays E_TYPE.
+  - **Keys in place.** Reads, `in`, `delete` and `op=` keep their keys where they are, as
+    arguments of the one runtime walk, evaluated from the root to the leaf before it. Nothing is
+    hoisted, so the order of the rest of the expression does not change. A computed key must be
+    a key type (`path_key`, `mapping_path_key_ok`). A computed `String` was E_TYPE at first; it is
+    valid since the round «The last two path limits» below. In the selfhost, the receiver of an operation is
+    inferred in a path mode (`mapping_infer_receiver`: "r" for a read path, "w" for a write
+    place), where the reads of the levels accept those keys.
+  - Two selfhost gaps found and closed on the way. `d["b"] = d.len() + 40` was accepted by the
+    selfhost and E_BORROW in the bootstrap; it is now valid in both. A dot read on top of a
+    bracket inside an expression (`1 + d[1].p`, `id(d[1].p)`, a tail) failed to lower,
+    because the bracket was looked up under the dot read's path records
+    (`mapping_path_record_owner`).
+  - Valid tests: `write_value_reads_map`, `write_evaluation_order`, `nested_write_computed`,
+    `nested_write_string_key_computed`, `nested_computed_keys`, `nested_bracket_dot_read_expr`,
+    and the migrated `nested_effectful_rhs`, `nested_owned_value_computed`, `nested_effectful_key`
+    and `nested_compound_effectful_path` (all four were `…_gated`). Rejected:
+    `err_write_computed_live_loan`, `err_write_computed_shared_root`,
+    `err_nested_owned_value_reference`.
+  - Six `tests/selfhost_ir.rs` diagnostics tests pinned «mapping index requires contextual
+    lowering» for a non-scalar dot read used directly (limit 2, opened above). Two of the cases
+    are valid now and moved to the runtime tests; the other four are type errors, and pin those.
+
+- **Comprehensions and unions inside an expression (second round, 24 Dec).** `count(a | b)`,
+  `peek(&(a | b | c))`, `k in (a | b)`, `{m: a | b}`, `a | (b | c)`, `count({[x]: x for …})`,
+  `for k in f({… for …})` and both in a comprehension's value are built just before the
+  statement, with the rule of a literal:
+  - Bootstrap: `hoist_expr` (`src/mapping_literals.rs`) treats a union as a literal, and
+    `src/comprehensions.rs` has the same walk (`Hoist`) for comprehensions, which expand before
+    types are known. The local of a hoisted union and the `&` over it get spans after the right
+    operand: the span of `a | b` is its operator, so the loan started before the `dict_update`.
+  - Selfhost: the parser leaves the offset of a `|` in the operation (`bor@120`, `t_op_union` in
+    `selfhost/ast/tast.sal`; not when an operand is an `Int` literal), and the type of a union is
+    recorded under it instead of under its statement. The mapping lowering always writes back
+    `bor`. `selfhost/ast/map_hoist.sal` has the part shared by the two walks.
+  - Two order bugs found and fixed in both compilers. `f() | {k: g()}` ran `g` before `f`, and
+    `a | {n: a.len()}` compiled after `a` had moved (in `main` since P8): the left operand is now
+    bound first. `show(n, {a: bump(&mut n)})` read the changed `n` (since the first round above):
+    a map that hands a name already read to a call, a `&`/`&mut` or a `for` is now E_TYPE
+    (`touches`, `map_hoist_touches`).
+  - Valid tests: `union_in_expression`, `union_operand_order`, `union_expression_string_values`,
+    `union_expression_tree_map`, `union_in_comprehension_value`, `union_field_left`, `int_or_beside_maps`,
+    `comprehension_in_expression`, and the migrated `union_argument`, `union_inside_literal`,
+    `union_right_operand_union` and `comprehension_argument`. Rejected:
+    `err_union_literal_reads_moved_left`, `err_literal_after_read_changed`,
+    `err_literal_after_receiver_moved`,
+    `err_comprehension_after_read_changed` and the five `err_{union,comprehension}_*_gated`.
+
+Still gated, in the SPEC list:
+
+- a literal, union or comprehension that cannot be built before its statement.
+
+The P0–P3 boxes stay open for this one.
+
+### Traversal of the Mapping family (24 Dec)
+
+The user decided that the family gets a way to be walked: `IterableMapping[K, V]`
+(`std/collections/mapping.sal`), an optional nominal claim next to the matching `Mapping`. A
+position is an `Int` the map chooses, so a tree or a hash map needs no ordinal lookup, and the
+walk is O(n) steps with no list of keys. `into_entries` is the consuming walk (`|`, `|=`, `...m`):
+it moves keys and values, so no copy is needed. `Dict` keeps the compiler's cursor and does not
+claim the protocol. `TreeMap` claims it: its positions are arena node indices in key order, each
+step an O(log n) `upper_bound`.
+
+- Bootstrap: `lower_map_walks` in `src/for_loops.rs` (`Walk::Map`) turns `for k in m` /
+  `for k, v in m.items()` into the calls, after monomorphization, with the types of
+  `infer_each_fn` (`src/infer.rs`). `drain_map` / `sink_entry` in `src/mapping_literals.rs` do the
+  consuming walk. Modules: `lower_graph_map_walks` (`src/modules.rs`).
+- Selfhost: `for_resolve_maps` / `for_resolve_maps_graph` (`front/for_loops.sal`,
+  `pkg/modules.sal`), `mapping_walk_contract` / `infer_t_map_iter` (`sem/infer.sal`) and
+  `mapping_drain_map` / `mapping_sink_entry` (`sem/mapping_literals.sal`). Same IR.
+- Valid tests (`tests/lang/mapping`): `walk_tree_map`, `walk_generic`, `walk_break_return`,
+  `walk_struct_value`, `walk_comprehension`, `walk_custom_map`, `union_iterable_source`,
+  `spread_iterable_source` and `union_iterable_struct_value`. Rejected: `walk_not_iterable`,
+  `walk_mut_reference`, `walk_mutation`, `walk_key_move`, `walk_effect`, `walk_claim_mismatch` and
+  `union_iterable_type` (`…_rejected`).
+- Bugs it uncovered, all older than it, fixed with a test each:
+  - bootstrap: a method of a generic struct could not call another through `self` if it takes
+    `self` by value (`generics/method_self_call_consuming`); the selfhost had the same one;
+  - bootstrap: a copy of a reference to a struct (`r = &t; q = r`) freed the struct twice
+    (`ownership/copied_struct_reference_once_freed`);
+  - both: the copy glue of a struct called a `clone.<T>` that does not exist when a field is a
+    struct of one scalar field (`structs/clone_scalar_wrapper_field`, a link failure);
+  - selfhost: `let own: String = k` with `k: &String` was accepted (`walk_key_move_rejected`).
+
+### The last two path limits, and evaluation order (24 Dec)
+
+- **A computed `String` key in a nested path** (`d[name()].b`, `name() in d.a`). The walk only
+  reads its keys, and the hoisting of the drops pass already releases such a temporary
+  (`reads_key_arg` / `dr_reads_key_arg`), so opening the type rule was enough for memory. Tests:
+  `nested_computed_string_keys`.
+- **An owned replacement under any exclusive root**: a by-value parameter, a field of a local, a
+  field behind `&mut self`. The rule is now the one of the scalar write: the borrow checker decides.
+  The selfhost did not accept a field root in any nested write (`self.s.server.port = 7`);
+  `mapping_nested_root_type` now follows physical fields. Tests: `nested_owned_field_root`,
+  `nested_owned_parameter_root` (was `…_rejected`), `err_nested_owned_shared_field_root` and
+  `err_nested_owned_root_lent`.
+- **Evaluation order, an older bug of both compilers that the first point made visible.** The
+  hoisting (`Hoist` in `src/drops.rs`, `dr_hoist_*` in `selfhost/ir/drops.sal`) binds a temporary
+  ahead of its statement, so `num() + say("a").len()` ran `say` before `num`, and
+  `n + bump(&mut n).len()` read the changed `n`. An operand written before a temporary is now bound
+  to a local too, in its place, when the order can be told apart: both have an effect other than
+  `alloc` (declared, or a `&mut` parameter), or the later one changes a name the earlier one reads
+  (`src/eval_order.rs`, `selfhost/ir/eval_seen.sal`). Otherwise nothing is bound and the IR is the
+  same: of some 1,480 programs in the tree, one valid one changed. A panic that no signature
+  declares (`xs.get(9)`, a division by zero) does not count as an effect here. SPEC «Expresiones»
+  states the order. Test: `functions/operand_order_beside_temporaries`.
 
 ## P5: borrowed Dict iteration (22 Dec)
 
@@ -1740,12 +1912,12 @@ with `TreeMap[String, String]` and `TreeMap[String, Int]` in one program,
 were lowered with the `String_String` types. The selfhost was right. `max_span_end` now ignores
 spans at or past 2^31; `tests/lang/mapping/tree_map_two_value_types.sal` (in `PARITY_FILES`).
 
-## P9: audit (24 Dec, in progress)
+## P9: audit (24 Dec, closed)
 
 Checked, with no change needed:
 
-- Memory: the 133 valid `tests/lang/mapping` programs give zero reports under `sal --sanitize`.
-  `tests/memory_asan.rs` does not list `tests/lang/mapping`, so this sweep is manual for now.
+- Memory: the 133 valid `tests/lang/mapping` programs give zero reports under `sal --sanitize`
+  (`tests/memory_asan.rs` already lists `mapping`).
 - `sal fmt` round trip on all 245 mapping programs. The valid ones give the same IR after
   formatting, the rejected ones the same code, and a second `fmt` changes nothing.
 - Diagnostics: the 112 rejected mapping programs give their exact code under
@@ -1795,13 +1967,32 @@ Found and fixed:
   them operators, as well as `:symbols`, the `panic` effect and the `Symbol` type, with a test in
   `editors/vscode/src/test/sal.test.ts`. README/LEEME describe `|`, `|=` and `...`.
 
-Open:
+- Selfhost codes, everywhere: many diagnostics had no `E_*` code (225 of the 507 rejected
+  `tests/lang` programs, e.g. parse errors and `use of moved value`). Each pass now gives its
+  errors the code it owns, unless they already carry one (`diag_coded` and `result_coded` in
+  `selfhost/pkg/result.sal`), as the bootstrap's `Diagnostic` does:
+  - `errs_take`: a syntax error is E_PARSE, and the other front-end checks are E_TYPE;
+  - infer, attrs, `ce_eval` and module resolution: E_TYPE;
+  - `check_borrows`: E_BORROW;
+  - `move_flow`: E_MOVED.
+- Selfhost lexer and parser: an unexpected character, an unclosed string (end of line or of
+  file), a `fn` with no indented body and a line indented with nothing that opens a block all
+  went unreported, and came out as «function must return a value». The lexer now emits a
+  `TK_LEX_ERROR` token, which `parse_program_raw` reports first. `p_expect_body` and
+  `parse_block_go` report the other two. Tests: the four `tests/lang/syntax/err_parse_*`.
+- Selfhost `@arena`: a mutated `&T` parameter was E_TYPE («is read-only») before the borrow
+  checker could say E_BORROW. Now it is left to the borrow checker, as in `src/ownership.rs`
+  (`err_arena_mutate_param`).
+- `selfhost_meets_language_conformance` now requires the expected code in stderr, not just a
+  failed build. The TreeMap bug above hid behind the old check: the effect tests "passed" with an
+  unrelated error.
 
+Open, and marked:
+
+- An undefined function (`nope(1)`, `MAX()`, a fn of a module that is not imported) is E_TYPE
+  in the bootstrap. In the selfhost it reaches the linker, because the selfhost has no table of
+  builtins to tell an unknown name from a runtime call. Failing every name that matches nothing
+  would also reject the runtime calls that the selfhost and the preludes make (`str_to_f64_bits`,
+  `dict_pop`, `str_as_int`…). These are three tests, marked `selfhost-xfail`.
 - Soso: not built here, because there is no SDK (`/lib/sal`). The dictionary runtime is the same C
   as on Linux, with no `SAL_SOSO` branch.
-- Many selfhost diagnostics carry no `E_*` code at all (parse errors, `use of moved value`,
-  generic type errors). In mapping and generics that is 15 rejected tests: the class is right but
-  the code is missing.
-- `selfhost_meets_language_conformance` only requires that a rejected program fails to build,
-  not with its `E_*` code. The TreeMap bug above hid behind that: the effect tests "passed" with an
-  unrelated error.

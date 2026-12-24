@@ -1,0 +1,35 @@
+# exit: 0
+# stdout: zzb;aab;zq;
+# A binder over a local bound to a constructor (`z = Some(Rec(..))`) has the type of its payload:
+# `w.k + "b"` concatenates, as over a parameter whose type is written.
+enum Option[T]
+    None
+    Some(T)
+
+struct Rec
+    k: String
+
+fn from_local() -> String ! alloc
+    z = Some(Rec("zz".dup()))
+    match z
+        Some(w) => w.k + "b"
+        None => "".dup()
+
+fn from_param(o: Option[Rec]) -> String ! alloc
+    match o
+        Some(w) => w.k + "b"
+        None => "".dup()
+
+fn both() -> String ! alloc
+    x = Some(Rec("q".dup()))
+    z = Some(Rec("z".dup()))
+    match x
+        Some(e) =>
+            match z
+                Some(w) => w.k + e.k
+                None => "".dup()
+        None => "".dup()
+
+fn main() -> Int ! alloc, io
+    print(from_local() + ";" + from_param(Some(Rec("aa".dup()))) + ";" + both() + ";")
+    0

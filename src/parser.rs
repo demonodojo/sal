@@ -2940,10 +2940,11 @@ mod mapping_contract_parser_tests {
             Item::Protocol(p) => Some(p),
             _ => None,
         }).collect();
-        assert_eq!(protocols.len(), 3);
+        assert_eq!(protocols.len(), 4);
         assert_eq!(protocols[0].name, "Mapping");
         assert_eq!(protocols[1].name, "MutableMapping");
         assert_eq!(protocols[2].name, "MappingBuilder");
+        assert_eq!(protocols[3].name, "IterableMapping");
         assert!(protocols.iter().all(|p| p.type_params == vec!["K".to_string(), "V".to_string()]));
         assert!(protocols[2].methods.iter().any(|m| m.is_static && m.name == "build_empty"));
     }

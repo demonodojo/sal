@@ -1,0 +1,38 @@
+# exit: 0
+# stdout: 2 3 3 2 4 1 6
+# A union inside an expression is built just before the statement, as a literal: an argument, a
+# borrowed argument, the right side of `in`, a literal's value, a constructor, a chain and a union
+# as the right operand of another.
+struct Cfg
+    ports: Dict[String, Int]
+
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn peek(d: &Dict[String, Int]) -> Int
+    d.len()
+
+fn one(k: String, v: Int) -> Dict[String, Int] ! alloc
+    {[k]: v}
+
+fn main() -> Int ! alloc, io, panic
+    a = count(one("x", 1) | one("y", 2))
+    b = peek(&(one("x", 1) | one("y", 2) | one("z", 3)))
+    p = one("x", 1)
+    q = one("y", 2)
+    r = one("z", 3)
+    c = p | (q | r)
+    m = {inner: one("x", 1) | one("y", 2)}
+    n = m["inner"].len()
+    cfg = Cfg({k: 1, l: 2} | {l: 3, m: 4, n: 5})
+    has = if "y" in (one("x", 1) | one("y", 2))
+        1
+    else
+        0
+    s = 0
+    if count(one("x", 1) | one("y", 2)) == 2
+        s = 6
+    c_len = c.len()
+    ports = cfg.ports.len()
+    print(a.to_str() + " " + b.to_str() + " " + c_len.to_str() + " " + n.to_str() + " " + ports.to_str() + " " + has.to_str() + " " + s.to_str())
+    0

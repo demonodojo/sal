@@ -1,0 +1,28 @@
+# exit: 9
+# stdout: ana-3 eva-6
+import "../../../std/collections/tree_map.sal"
+
+struct User
+    name: String
+    age: Int
+
+fn users() -> TreeMap[Int, User] ! alloc
+    let m: TreeMap[Int, User] = {[2]: User("eva".dup(), 6), [1]: User("ana".dup(), 3)}
+    m
+
+# A struct value is lent as `&User`; the map may be the result of a call, or a field.
+struct Team
+    members: TreeMap[Int, User]
+
+fn main() -> Int ! alloc, io, panic
+    out = ""
+    for id, u in users().items()
+        if id > 1
+            out = out + " "
+        out = out + u.name + "-" + u.age.to_str()
+    print(out)
+    team = Team(users())
+    years = 0
+    for id, u in team.members.items()
+        years = years + u.age
+    years

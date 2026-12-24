@@ -1,0 +1,7 @@
+# exit: 1
+# A map union as the value of a literal entry is built before the entry goes in.
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: 2}
+    m = {inner: a | b}
+    m.len()

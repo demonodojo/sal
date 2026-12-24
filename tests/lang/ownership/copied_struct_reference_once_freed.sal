@@ -1,0 +1,25 @@
+# exit: 9
+struct P
+    a: List[Int]
+    b: Int
+
+fn mk() -> P ! alloc
+    P(List.new[Int](), 3)
+
+fn through(r: &P) -> Int
+    s = 0
+    if true
+        let q = r
+        s = q.b
+    s
+
+# A copy of a reference to a struct is another reference: the struct has one owner, which frees it.
+fn main() -> Int ! alloc
+    t = mk()
+    r = &t
+    q = r
+    xs = List.new[P]()
+    xs.push(mk())
+    e = xs.get(0)
+    f = e
+    q.b + through(&t) + f.b

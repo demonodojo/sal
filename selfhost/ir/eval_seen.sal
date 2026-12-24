@@ -1,0 +1,191 @@
+# Evaluation order of the operands beside a hoisted temporary, the mirror of src/eval_order.rs
+# (SPEC «Expresiones»: left to right). The hoisting of `drops.sal` binds a temporary ahead of its
+# statement; an operand written before it would then run after it. When that can be told apart,
+# the earlier operand is bound to a local too, in its place (`dr_keep_order`).
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "../ast/ttypes.sal"
+import "../sem/infer.sal"
+import "../sem/effects.sal"
+import "../sem/ownership.sal"
+
+# What running an expression can show or change: 1 in `observable[0]` when it has an effect other
+# than `alloc`; the names it reads or lends, and the ones something it calls may change. `vm` has
+# the facts of the fns (`eo_fn_facts`).
+struct EvalSeen
+    vm: Int
+    observable: List[Int]
+    names: List[String]
+    mutated: List[String]
+
+static EvalSeen.new(vm: Int) -> EvalSeen ! alloc
+    observable = List.new[Int]()
+    observable.push(0)
+    EvalSeen(vm, observable, List.new[String](), List.new[String]())
+
+method EvalSeen.mark(&mut self) -> Unit
+    self.observable.set(0, 1)
+
+method EvalSeen.mutate(&mut self, e: &Expr) -> Unit ! alloc
+    name = eo_root(e)
+    if name.len() > 0
+        self.mutated.push(name)
+
+method EvalSeen.stmts(&mut self, xs: &List[TStmt], from: Int) -> Unit ! alloc
+    i = from
+    while i < xs.len()
+        s = xs.get(i)
+        self.expr(&s.expr)
+        if s.kind == 2
+            self.mark()
+        elsif s.kind == 3
+            self.expr(&s.target)
+            self.mutate(&s.target)
+        elsif s.kind == 1 && s.is_let == 0
+            self.names.push(s.name.dup())
+            self.mutated.push(s.name.dup())
+        i = i + 1
+
+method EvalSeen.block(&mut self, b: &TBlock) -> Unit ! alloc
+    self.stmts(&b.stmts, 0)
+    self.expr(&b.tail)
+
+method EvalSeen.call(&mut self, name: &String, args: &List[Expr]) -> Unit ! alloc
+    dot = name.index_of(".")
+    if dot > 0
+        # A method of `any[P]`: which one runs is not known here.
+        self.mark()
+        self.names.push(name.slice(0, dot))
+        self.mutated.push(name.slice(0, dot))
+    if eo_observable_builtin(name) == 1 || map_get_str(self.vm, &("obs:" + name)) == 1
+        self.mark()
+    if eo_mutates_first(name) == 1 && args.len() > 0
+        self.mutate(&args.get(0))
+    muts = map_get_str(self.vm, &("pmut:" + name))
+    i = 0
+    while i < args.len()
+        if muts % 2 == 1
+            self.mutate(&args.get(i))
+        muts = muts / 2
+        self.expr(&args.get(i))
+        i = i + 1
+
+method EvalSeen.expr(&mut self, e: &Expr) -> Unit ! alloc
+    match e
+        XIdent(name) => self.names.push(name.dup())
+        XCall(name, args, targs, xp) => self.call(&name, &args)
+        XBin(op, l, r) =>
+            self.expr(&l)
+            self.expr(&r)
+        XUnary(op, x) =>
+            if op.eq("refmut") == 1
+                self.mutate(&x)
+            self.expr(&x)
+        XField(base, fld) => self.expr(&base)
+        XTo(place, x) => self.expr(&x)
+        XTry(x) =>
+            # It may leave the fn.
+            self.mark()
+            self.expr(&x)
+        XBlock(b) => self.block(&b)
+        XOn(place, b, kern, idx) => self.block(&b)
+        XWhile(cond, b) =>
+            self.expr(&cond)
+            self.block(&b)
+        XMatch(scrut, arms) =>
+            self.expr(&scrut)
+            i = 0
+            while i < arms.len()
+                a = arms.get(i)
+                if a.has_suite == 1
+                    self.block(&a.suite)
+                else
+                    self.expr(&a.body)
+                i = i + 1
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            self.expr(&cond)
+            self.block(&then_b)
+            i = 0
+            while i < elsifs.len()
+                self.expr(&elsifs.get(i).cond)
+                self.block(&elsifs.get(i).body)
+                i = i + 1
+            if has_else == 1
+                self.block(&else_b)
+        _ => ()
+
+# Whether running `self` after `later`, instead of before it, can be told apart.
+method EvalSeen.must_precede(&self, later: &EvalSeen) -> Int ! alloc
+    if self.observable.get(0) == 1 && later.observable.get(0) == 1
+        return 1
+    i = 0
+    while i < self.names.len()
+        if tt_index_of(&later.mutated, &self.names.get(i), 0, later.mutated.len()) >= 0
+            return 1
+        i = i + 1
+    0
+
+fn eo_root(e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => name.dup()
+        XField(base, fld) => eo_root(&base)
+        XUnary(op, x) =>
+            if op.eq("ref") + op.eq("refmut") + op.eq("deref") > 0
+                eo_root(&x)
+            else
+                "".dup()
+        _ => "".dup()
+
+# The facts of the fns a module may call: `obs:<fn>` for one that declares an effect other than
+# `alloc`, or takes a `&mut` or a function; `pmut:<fn>`, bit `i` for a `&mut` parameter; and
+# `ufn:<fn>` for every one.
+fn eo_fn_facts(m: Int, f: &TFn) -> Unit ! alloc
+    muts = 0
+    bit = 1
+    fns = 0
+    i = 0
+    while i < f.params.len()
+        ty = &f.params.get(i).ty
+        if ty_is_mut_ref(ty) == 1 && i <= 60
+            muts = muts + bit
+        fns = fns + ty_is_fn_text(ty)
+        bit = bit * 2
+        i = i + 1
+    map_put(m, str_own(&("ufn:" + f.name)), 1)
+    if muts != 0
+        map_put(m, str_own(&("pmut:" + f.name)), muts)
+    if f.fx.get(0) + f.fx.get(2) + f.fx.get(3) + f.fx.get(4) + muts + fns > 0
+        map_put(m, str_own(&("obs:" + f.name)), 1)
+
+# Builtins with an effect other than `alloc` (`fx_call` in sem/effects.sal), and the ones other
+# threads see.
+fn eo_observable_builtin(name: &String) -> Int ! alloc
+    match name
+        "load" => 1
+        "read_file" => 1
+        "path_readable" => 1
+        "syscall" => 1
+        "panic" => 1
+        "dict_at" => 1
+        "dict_at_mut" => 1
+        "dict_index" => 1
+        "dict_pop" => 1
+        "dict_last_key" => 1
+        _ =>
+            if fx_call_is_io(name) == 1
+                1
+            else
+                eo_starts(name, &"$dict_nested_") + eo_starts(name, &"thread_") + eo_starts(name, &"chan_") + eo_starts(name, &"mutex_") + eo_starts(name, &"sem_") > 0
+
+# A builtin that changes its first argument.
+fn eo_mutates_first(name: &String) -> Int ! alloc
+    if ar_mut_builtin(name) + name.eq("dict_last_key") > 0
+        1
+    else
+        0
+
+fn eo_starts(name: &String, prefix: &String) -> Int ! alloc
+    if name.len() >= prefix.len() && name.slice(0, prefix.len()).eq(prefix) == 1
+        1
+    else
+        0

@@ -1192,6 +1192,22 @@ pub(crate) fn nominal_mapping_builder_args(
     Ok(Some((key, value)))
 }
 
+/// `(K, V)` of a map that can be walked: its IterableMapping claim must agree with Mapping.
+pub(crate) fn nominal_iterable_mapping_args(types: &TypeEnv, receiver: &Type) -> DiagResult<Option<(Type, Type)>> {
+    let Some(walk) = nominal_protocol_args(types, receiver, "IterableMapping")? else {
+        return Ok(None);
+    };
+    let Some((key, value)) = nominal_mapping_args(types, receiver, false)? else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "IterableMapping requires a matching Mapping claim", receiver.span())]);
+    };
+    if walk.len() != 2 || !types_equal_modulo_span(&key, &walk[0]) || !types_equal_modulo_span(&value, &walk[1]) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "IterableMapping key/value arguments must match Mapping", receiver.span())]);
+    }
+    Ok(Some((key, value)))
+}
+
 pub fn protocol_def<'a>(types: &'a TypeEnv, name: &str) -> Option<&'a ProtocolDef> {
     types.protocols.get(name)
 }

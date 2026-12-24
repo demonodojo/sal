@@ -1,0 +1,23 @@
+# exit: 35
+import "../../../std/collections/tree_map.sal"
+
+fn find(m: &TreeMap[String, Int], wanted: Int) -> String ! alloc, panic
+    for k, v in m.items()
+        if v == wanted
+            return k.clone()
+    "none"
+
+# Leaving the loop early releases nothing twice and leaks nothing; loops nest over one map.
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1, bb: 20, ccc: 300}
+    small = 0
+    for k, v in t.items()
+        if v > 100
+            break
+        small = small + v
+    pairs = 0
+    for a in t
+        for b in t
+            if a.eq(b)
+                pairs = pairs + 1
+    small + pairs + find(&t, 300).len() + find(&t, 7).len() * 2

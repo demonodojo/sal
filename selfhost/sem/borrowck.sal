@@ -342,7 +342,9 @@ fn bk_call_ref_place_arg(c: &BK, args: &List[Expr], index: Int) -> String ! allo
         else
             origin = bk_place(&a)
             if origin.len() == 0
-                ""
+                # A reference handed on from another call (`keep(d.a)` is `keep(dict_at(&d, k))`)
+                # comes from that call's origin.
+                bk_call_ref_place(c, &a)
             else
                 match a
                     XIdent(n) =>
@@ -1085,12 +1087,13 @@ fn bk_visit_match(c: &mut BK, scrut: &Expr, arms: &List[TArm], mode: Int) -> Int
     _a = bk_visit(c, scrut, bk_child(mode))
     place = bk_place(scrut)
     sty = bk_scrut_ty(c, scrut, arms)
+    bty = sty.dup()
     if place.len() == 0 || sty.len() == 0 || own_ty_is_ref(&sty) == 1 || bk_copy(c, &sty) == 1
         sty = ""
     before = c.fl.snap()
     acc = List.new[String]()
     acc.push("dead")
-    bk_arms(c, arms, 0, list_len(arms), mode, bk_group(c), &place, &sty, &before, &mut acc)
+    bk_arms(c, arms, 0, list_len(arms), mode, bk_group(c), &place, &sty, &bty, &before, &mut acc)
     c.fl.restore(&acc)
     0
 
@@ -1115,7 +1118,7 @@ fn bk_local_ty(c: &BK, e: &Expr) -> String ! alloc
         XIdent(name) => tenv_type(&c.env, &name)
         _ => ""
 
-fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, place: &String, sty: &String, before: &List[String], acc: &mut List[String]) -> Int ! alloc
+fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, place: &String, sty: &String, bty: &String, before: &List[String], acc: &mut List[String]) -> Int ! alloc
     if i >= n
         0
     else
@@ -1123,13 +1126,38 @@ fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, p
         c.fl.restore(before)
         c.fl.init_pattern(&arm.pat)
         s = bk_clock(c)
+        mark = tenv_len(&c.env)
+        if c.cells.get(3) == 1
+            bk_type_binders(c, &arm.pat, bty)
         _a = bk_arm(c, &arm, mode)
+        tenv_truncate(&mut c.env, mark)
         bk_branch(c, mode, gid, s)
         c.fl.exit_pattern(&arm.pat)
         if c.fl.pat_moves(&arm.pat, sty) == 1
             c.fl.move_place_pat(place)
         c.fl.join_into(acc)
-        bk_arms(c, arms, i + 1, n, mode, gid, place, sty, before, acc)
+        bk_arms(c, arms, i + 1, n, mode, gid, place, sty, bty, before, acc)
+
+# The binders of an arm over a value of type `ty` get the types of their fields, so a use of a
+# `Copy` one, or of one lent by a reference, publishes no move.
+fn bk_type_binders(c: &mut BK, p: &TPat, ty: &String) -> Int ! alloc
+    if p.kind != 3
+        return 0
+    lent = own_ty_is_ref(ty)
+    sty = ty_deref(ty)
+    for i in 0..p.args.len()
+        a = p.args.get(i)
+        ft = tt_variant_field_type(&c.fl.enums, &sty, &own_last_seg(&p.name), i)
+        if ft.len() > 0
+            bt = if lent == 1
+                "&" + ft
+            else
+                ft
+            if a.kind == 1
+                tenv_bind(&mut c.env, &a.name, &bt)
+            elsif a.kind == 3
+                bk_type_binders(c, &a, &bt)
+    0
 
 fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc
     if arm.has_suite == 1
@@ -1196,11 +1224,8 @@ fn bk_dict_method_slot(c: &BK, name: &String) -> Int ! alloc
 
 fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: Int, mode: Int) -> Int ! alloc
     method_slot = bk_dict_method_slot(c, name)
-    direct = name.eq("dict_at") + name.eq("dict_at_mut") + method_slot
-    # Only a read of the slot (visit mode 1, `Use::Read` in src/borrowck.rs) needs the binding;
-    # mode 0 is the scan pass and mode 2 a move, such as the tail of a branch.
-    if direct > 0 && mode == 1 && slot_init == 0
-        return bk_fail(c, &"E_BORROW: bind the dictionary slot reference to a local before using it")
+    # A slot reference used directly (`d.a.len()`, `f(d.at(k))`) is a temporary loan of the
+    # `Dict` that ends with the expression, as in Rust (src/borrowck.rs).
     if method_slot == 1
         if mode != 0
             dot = bk_find_char(name, 46, 0, name.len())
@@ -1217,9 +1242,6 @@ fn bk_check_dict_slot(c: &mut BK, name: &String, args: &List[Expr], slot_init: I
             bk_dict_owned_place(c, &args.get(0))
         if valid == 0
             return bk_fail(c, &"E_BORROW: dictionary slot lookup requires an owned local receiver or an exclusive mutable reference")
-    elsif name.eq("$dict_nested_put_owned") == 1 && args.len() > 0
-        if bk_dict_owned_root(c, &args.get(0)) == 0
-            return bk_fail(c, &"E_BORROW: nested owned assignment requires a local owned map or an exclusive mutable reference")
     0
 
 fn bk_visit_ref_initializer(c: &mut BK, e: &Expr, mode: Int) -> Int ! alloc
@@ -1277,7 +1299,10 @@ fn bk_recv_loan(c: &mut BK, name: &String, args: &List[Expr], mode: Int, at: Int
         0
     else
         place = bk_place(&args.get(0))
-        if place.len() == 0
+        if bk_mutates_container(name) == 1 && bk_read_slot(&args.get(0)) == 1
+            # `d.xs.push(1)`, `d.a.b.push(1)`: a read lends the value as `&V` (SPEC «Lectura»).
+            bk_fail(c, &"E_BORROW: cannot mutate a dictionary value through the `&` reference of a read: it must be `&mut`")
+        elsif place.len() == 0
             0
         elsif bk_mutates_container(name) == 1
             if bk_behind_shared(c, &args.get(0)) == 1
@@ -1287,6 +1312,12 @@ fn bk_recv_loan(c: &mut BK, name: &String, args: &List[Expr], mode: Int, at: Int
             bk_loan(c, &place, 0, at, at + 1)
         else
             0
+
+# A call that lends a value of a `Dict` as `&V`: a read `d[k]` / `d.k`, single or nested.
+fn bk_read_slot(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("dict_at") + name.eq("$dict_nested_at")
+        _ => 0
 
 fn bk_mutates_container(name: &String) -> Int ! alloc
     match name
@@ -1986,6 +2017,11 @@ fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
         if tt_struct_find(&c.env.structs, &sd.name) < 0
             c.env.structs.push(sd.clone())
         i = i + 1
+    # And their enums, `Option` and `Result` included: a pattern types its binders by them.
+    for ei in 0..enums.len()
+        en = enums.get(ei)
+        if own_enum_at(&c.fl.enums, &en.name, 0) < 0
+            c.fl.enums.push(en.clone())
     # And the return types of the fns of the other modules: `p = pt_make(3)` with `Pt` from
     # another file is a `Copy` struct, so passing it on publishes no move. The module's own
     # fns come first and win (`tt_index_of`).

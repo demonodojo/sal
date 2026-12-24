@@ -1,6 +1,7 @@
 #include "sal_runtime.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,10 +18,28 @@ typedef struct Block {
     int place;
     char site[64];
     struct Block *next;
+    struct Block *prev;
+    struct Block *chain;      /* the next block of its bucket, newest first */
+    struct Block *loose_next; /* quarantined blocks without `raw` (purge_reused_locked) */
+    struct Block *loose_prev;
 } Block;
 
-static Block *live = NULL;
-static Block *quarantine = NULL;
+/* The live and quarantined blocks, newest first, each with an index by address: a compiler run
+ * makes millions of blocks, and a walk of the list per malloc and free was quadratic. */
+#ifdef SAL_SOSO
+enum { SAL_BLOCK_BUCKETS = 1 << 10 };
+#else
+enum { SAL_BLOCK_BUCKETS = 1 << 18 };
+#endif
+
+typedef struct BlockSet {
+    Block *head;
+    Block *buckets[SAL_BLOCK_BUCKETS];
+} BlockSet;
+
+static BlockSet live;
+static BlockSet quarantine;
+static Block *loose = NULL;
 static int enabled = 0;
 
 /* One lock for the live and quarantine lists: sal threads share them. */
@@ -58,8 +77,14 @@ static Block *find_covering(Block *list, const void *p, int64_t nbytes) {
     return NULL;
 }
 
-static Block *find_by_user(Block *list, const void *p) {
-    for (Block *b = list; b; b = b->next) {
+static size_t bucket_of(const void *p) {
+    uint64_t h = (uint64_t)(uintptr_t)p >> 4;
+    h *= UINT64_C(0x9E3779B97F4A7C15);
+    return (size_t)(h >> 32) & (SAL_BLOCK_BUCKETS - 1);
+}
+
+static Block *find_by_user(const BlockSet *set, const void *p) {
+    for (Block *b = set->buckets[bucket_of(p)]; b; b = b->chain) {
         if (b->user == p) {
             return b;
         }
@@ -67,17 +92,33 @@ static Block *find_by_user(Block *list, const void *p) {
     return NULL;
 }
 
-static int remove_block(Block **list, Block *target) {
-    Block **cur = list;
-    while (*cur) {
-        if (*cur == target) {
-            *cur = target->next;
-            target->next = NULL;
-            return 1;
-        }
-        cur = &(*cur)->next;
+static void add_block(BlockSet *set, Block *b) {
+    Block **bucket = &set->buckets[bucket_of(b->user)];
+    b->chain = *bucket;
+    *bucket = b;
+    b->prev = NULL;
+    b->next = set->head;
+    if (set->head) {
+        set->head->prev = b;
     }
-    return 0;
+    set->head = b;
+}
+
+static void remove_block(BlockSet *set, Block *b) {
+    Block **cur = &set->buckets[bucket_of(b->user)];
+    while (*cur != b) {
+        cur = &(*cur)->chain;
+    }
+    *cur = b->chain;
+    if (b->prev) {
+        b->prev->next = b->next;
+    } else {
+        set->head = b->next;
+    }
+    if (b->next) {
+        b->next->prev = b->prev;
+    }
+    b->next = b->prev = b->chain = NULL;
 }
 
 static void poison(void *p, int64_t n) {
@@ -96,17 +137,24 @@ void sal_instrument_init(void) {
 static void purge_reused_locked(const void *lo, int64_t n) {
     const unsigned char *a = (const unsigned char *)lo;
     const unsigned char *z = a + (n > 0 ? n : 1);
-    Block **cur = &quarantine;
-    while (*cur) {
-        Block *b = *cur;
+    Block *b = loose;
+    while (b) {
+        Block *next = b->loose_next;
         const unsigned char *base = (const unsigned char *)b->user;
         const unsigned char *end = base + (b->size > 0 ? b->size : 1);
-        if (!b->raw && base < z && a < end) {
-            *cur = b->next;
+        if (base < z && a < end) {
+            if (b->loose_prev) {
+                b->loose_prev->loose_next = next;
+            } else {
+                loose = next;
+            }
+            if (next) {
+                next->loose_prev = b->loose_prev;
+            }
+            remove_block(&quarantine, b);
             free(b);
-        } else {
-            cur = &b->next;
         }
+        b = next;
     }
 }
 
@@ -120,8 +168,8 @@ static Block *track_locked(void *p, int64_t size, int place, const char *site) {
     b->size = size;
     b->place = place;
     copy_site(b->site, sizeof(b->site), site);
-    b->next = live;
-    live = b;
+    b->loose_next = b->loose_prev = NULL;
+    add_block(&live, b);
     return b;
 }
 
@@ -167,11 +215,11 @@ void sal_instrument_free(void *p) {
         return;
     }
     INST_LOCK();
-    Block *already = find_by_user(quarantine, p);
+    Block *already = find_by_user(&quarantine, p);
     if (already) {
         emit_and_die("DOUBLE_FREE", already->site);
     }
-    Block *b = find_by_user(live, p);
+    Block *b = find_by_user(&live, p);
     if (!b) {
         emit_and_die("DOUBLE_FREE", "?");
     }
@@ -181,8 +229,15 @@ void sal_instrument_free(void *p) {
         poison((unsigned char *)b->raw, SAL_REDZONE);
         poison((unsigned char *)b->raw + SAL_REDZONE + b->size, SAL_REDZONE);
     }
-    b->next = quarantine;
-    quarantine = b;
+    add_block(&quarantine, b);
+    if (!b->raw) {
+        b->loose_next = loose;
+        b->loose_prev = NULL;
+        if (loose) {
+            loose->loose_prev = b;
+        }
+        loose = b;
+    }
     INST_UNLOCK();
 }
 
@@ -194,11 +249,11 @@ int sal_instrument_free_owned(void *p) {
         return 0;
     }
     INST_LOCK();
-    Block *gone = find_by_user(quarantine, p);
+    Block *gone = find_by_user(&quarantine, p);
     if (gone && gone->raw) {
         emit_and_die("DOUBLE_FREE", gone->site);
     }
-    Block *b = find_by_user(live, p);
+    Block *b = find_by_user(&live, p);
     int own = b && b->raw;
     INST_UNLOCK();
     if (b) {
@@ -213,7 +268,7 @@ int sal_instrument_block_info(const void *p, int64_t *size, int *place) {
         return 0;
     }
     INST_LOCK();
-    Block *b = find_by_user(live, p);
+    Block *b = find_by_user(&live, p);
     if (b) {
         *size = b->size;
         *place = b->place;
@@ -240,17 +295,17 @@ void sal_instrument_check_ptr(const void *p, int64_t nbytes, int place, const ch
     }
 
     INST_LOCK();
-    Block *q = find_covering(quarantine, p, nbytes);
+    Block *q = find_covering(quarantine.head, p, nbytes);
     if (!q) {
-        q = find_by_user(quarantine, p);
+        q = find_by_user(&quarantine, p);
     }
     if (q) {
         emit_and_die("USE_AFTER_FREE", site);
     }
 
-    Block *b = find_covering(live, p, nbytes);
+    Block *b = find_covering(live.head, p, nbytes);
     if (!b) {
-        b = find_by_user(live, p);
+        b = find_by_user(&live, p);
     }
     if (!b) {
         /* Pointer not in a live block: treat as red-zone / OOB. */
@@ -299,7 +354,7 @@ void sal_instrument_shutdown(void) {
         long counts[MAXSITES];
         long bytes[MAXSITES];
         int n = 0;
-        for (Block *b = live; b; b = b->next) {
+        for (Block *b = live.head; b; b = b->next) {
             int i = 0;
             while (i < n && strcmp(names[i], b->site) != 0) {
                 i++;
@@ -333,8 +388,8 @@ void sal_instrument_shutdown(void) {
             fprintf(stderr, "HIST %-12s %8ld blocks %10ld bytes\n", names[k], counts[k], bytes[k]);
         }
     }
-    while (live) {
-        const char *s = live->site;
+    while (live.head) {
+        const char *s = live.head->site;
         int ephemeral = !strict && s && (
             strcmp(s, "concat") == 0 || strcmp(s, "strdup") == 0 ||
             strcmp(s, "str_slice") == 0 || strcmp(s, "read_file") == 0 ||
@@ -347,15 +402,15 @@ void sal_instrument_shutdown(void) {
         if (!ephemeral) {
             break;
         }
-        Block *b = live;
-        live = b->next;
+        Block *b = live.head;
+        remove_block(&live, b);
         if (b->raw) {
             free(b->raw);
         }
         free(b);
     }
-    if (live) {
-        emit_and_die("LEAK", live->site);
+    if (live.head) {
+        emit_and_die("LEAK", live.head->site);
     }
 }
 

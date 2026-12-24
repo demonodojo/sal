@@ -1,0 +1,45 @@
+# exit: 15
+# The block of a `match` arm is a scope: a struct it binds is released when the arm ends, unless
+# the arm hands it on. The copy of a `Copy` struct is a value of the arm too.
+enum Shape
+    Named(String)
+    At(Pt)
+    Empty
+
+struct Rec
+    k: String
+    j: String
+
+struct Pt
+    x: Int
+    y: Int
+
+fn mk(s: &String) -> Rec ! alloc
+    Rec(s.dup(), "j".dup())
+
+fn size(s: &Shape) -> Int ! alloc
+    match s
+        Named(n) =>
+            r = mk(&n)
+            r.k.len() + r.j.len()
+        At(p) =>
+            c = p.clone()
+            c.x + c.y
+        Empty =>
+            r = mk(&"")
+            q = r
+            q.j.len()
+
+fn copied(s: &Shape) -> Shape ! alloc
+    match s
+        Named(n) => Named(n.dup())
+        At(p) =>
+            c = p.clone()
+            At(c)
+        Empty => Empty
+
+fn main() -> Int ! alloc
+    a = Named("abc".dup())
+    b = At(Pt(2, 3))
+    c = copied(&b)
+    size(&a) + size(&b) + size(&c) + size(&Empty)

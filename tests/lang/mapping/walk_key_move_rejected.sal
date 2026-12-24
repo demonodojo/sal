@@ -1,0 +1,11 @@
+# error: E_TYPE
+import "../../../std/collections/tree_map.sal"
+
+# The key is lent, `&String`: a list of owned `String` needs a copy.
+fn main() -> Int ! alloc, panic
+    let t: TreeMap[String, Int] = {a: 1}
+    names = List.new[String]()
+    for k in t
+        let own: String = k
+        names.push(own)
+    names.len()

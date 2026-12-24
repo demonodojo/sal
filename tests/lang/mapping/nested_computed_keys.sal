@@ -1,0 +1,25 @@
+# exit: 42
+# Computed `Int` and `Symbol` keys in nested paths: reads, `op=`, `in` and `delete`. A key may
+# read the same map.
+fn key() -> Int
+    1
+
+fn two(d: &Dict[Int, Dict[Int, Int]]) -> Int
+    d.len() + 1
+
+fn sym() -> Symbol
+    :b
+
+fn main() -> Int ! alloc, panic
+    let d: Dict[Int, Dict[Int, Int]] = {[1]: {[2]: 40}}
+    a = d[key()][2]
+    b = d[1][two(&d)] + d[key()][key() + 1]
+    d[key()][2] += 1
+    has = key() + 1 in d[1]
+    gone = delete d[key()][2]
+    let e: Dict[String, Dict[Symbol, Int]] = {a: {:b: 3}}
+    c = e.a[sym()]
+    if has && gone
+        a + b - 80 + c - 3 + d[1].len() + 2
+    else
+        0

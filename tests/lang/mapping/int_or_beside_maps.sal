@@ -1,0 +1,36 @@
+# exit: 0
+# stdout: 7 3 3 6 5 1 7
+# `|` between Ints (fields, map reads, calls, conditions) stays the integer operator.
+A = 1
+B = 2
+C = 3
+
+struct P
+    x: Int
+    y: Int
+
+method P.both(&self) -> Int
+    self.x | self.y
+
+fn or2(a: Int, b: Int) -> Int
+    a | b
+
+fn id[T](x: T) -> T
+    x
+
+fn main() -> Int ! alloc, io, panic
+    p = P(1, 6)
+    d = {a: 1, b: 2}
+    r1 = p.x | p.y
+    r2 = d.a | d.b
+    r3 = or2(p.x | B, d["b"] | A)
+    r4 = id(p.y | B)
+    n = 0
+    while (n | B) < 7 && n < 5
+        n = n + 1
+    ok = if (p.x | A) == 1
+        1
+    else
+        0
+    print(r1.to_str() + " " + r2.to_str() + " " + r3.to_str() + " " + r4.to_str() + " " + n.to_str() + " " + ok.to_str() + " " + p.both().to_str())
+    C - 3

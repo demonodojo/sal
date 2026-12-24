@@ -1,0 +1,6 @@
+# exit: 3
+fn count(d: Dict[Int, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc
+    count({[x]: x for x in 0..3})

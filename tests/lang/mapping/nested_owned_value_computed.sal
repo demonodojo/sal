@@ -1,0 +1,11 @@
+# exit: 11
+# An owned replacement in a nested path may be computed: the new value is evaluated first and
+# moved in, and the old one is released.
+fn label(n: Int) -> String ! alloc
+    "second" + n.to_str()
+
+fn main() -> Int ! alloc, panic
+    d = {server: {name: d"first"}}
+    d.server.name = d"second"
+    d.server.name = label(5)
+    d.server.name.len() + d.server.name.len() - 3

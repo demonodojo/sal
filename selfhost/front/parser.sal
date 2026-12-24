@@ -52,6 +52,18 @@ fn p_set_err(pr: &mut Parser, msg: String) -> Int ! alloc
     _b = list_set(pr.msg, 0, msg)
     0
 
+# `p_set_err` unless an earlier error is already there: the first one is the one reported.
+fn p_first_err(pr: &mut Parser, msg: String) -> Int ! alloc
+    if p_has_err(pr) == 0
+        p_set_err(pr, msg)
+    0
+
+# The body of a `fn` or a method: an indented block, or E_PARSE (src/parser.rs).
+fn p_expect_body(pr: &mut Parser) -> Int ! alloc
+    if p_accept(pr, TK_INDENT()) == 0
+        p_first_err(pr, "parse error: expected indented body")
+    0
+
 fn p_has_err(pr: &Parser) -> Int ! alloc
     list_get(&pr.st, 1)
 
@@ -894,9 +906,13 @@ fn parse_binary_loop(pr: &mut Parser, min_prec: Int, left: Expr) -> Expr ! alloc
             "$mapping_in"
         parse_binary_loop(pr, min_prec, XCall(name, args, "", xp))
     else
-        _a = p_advance(pr)
-        op = binop_name(k)
+        xp = pr.offs.get(p_advance(pr))
         right = parse_binary(pr, prec + 1)
+        # A `|` that may join two maps keeps its offset (`t_op_union`).
+        op = if k == TK_PIPE() && t_is_int_literal(&left) + t_is_int_literal(&right) == 0
+            "bor@" + xp.to_str()
+        else
+            binop_name(k)
         nleft = XBin(op, left, right)
         parse_binary_loop(pr, min_prec, nleft)
 
@@ -1052,8 +1068,8 @@ fn parse_mapping_literal(pr: &mut Parser) -> Expr ! alloc
     XCall("$mapping_literal", args, "", xp)
 
 # `{key: value for x in it if c …}` after its entry (mirror of `parse_mapping_comprehension` in
-# src/parser.rs): `XCall("$mapping_comprehension", [key, value, XBlock(clauses)], "", xp)`, the
-# clauses as nested `for` statements (kind 7) and `if` statements (kind 0) around an empty
+# src/parser.rs): `XCall("$mapping_comprehension", [key, value, XBlock(clauses)], close, xp)`, `close` the offset of
+# the `}`, the clauses as nested `for` statements (kind 7) and `if` statements (kind 0) around an empty
 # innermost body, which `comprehensions.sal` fills.
 fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &String, xp: Int) -> Expr ! alloc
     # Each clause: kind 7 (`for`, with its variables, iterable and statement id) or 0 (`if`).
@@ -1062,10 +1078,14 @@ fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &
     values = List.new[String]()
     iters = List.new[Expr]()
     ids = List.new[Int]()
+    # The place of each clause (`p_for_place`), from the `{` on: the clauses run before the entry.
+    ats = List.new[Int]()
+    clauses_at = pr.offs.get(p_peek(pr)) - xp
     bound = 0
     more = 1
     while more == 1 && p_has_err(pr) == 0
         p_skip_group_nls(pr)
+        clause_at = pr.offs.get(p_peek(pr)) - clauses_at
         if at_for(pr) == 1
             p_advance(pr)
             var = tok_own(pr, p_peek(pr))
@@ -1089,6 +1109,7 @@ fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &
             values.push(value)
             iters.push(iter)
             ids.push(p_next_id(pr))
+            ats.push(p_for_place(clause_at, pr.offs.get(p_peek(pr)) - clauses_at))
         elsif tok_kind(pr, p_peek(pr)) == TK_IF()
             p_advance(pr)
             cond = parse_expr(pr)
@@ -1097,11 +1118,14 @@ fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &
             values.push("")
             iters.push(cond)
             ids.push(p_next_id(pr))
+            ats.push(0)
         else
             more = 0
     p_skip_group_nls(pr)
     if p_has_err(pr) == 0 && p_accept(pr, TK_RBRACE()) == 0
         p_set_err(pr, "parse error: expected } after the comprehension clauses")
+    # The insertion runs after the clauses: it sorts with the `}`.
+    close = pr.offs.get(p_peek(pr) - 1)
     p_leave_group(pr)
     if bound == 1
         p_set_err(pr, "E_TYPE: the key `" + ident_key + "` is the String \"" + ident_key + "\", not the loop variable: write `[" + ident_key + "]`")
@@ -1109,7 +1133,7 @@ fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &
     i = kinds.len() - 1
     while i >= 0
         st = if kinds.get(i) == 7
-            TStmt(7, vars.get(i).dup(), XBlock(inner), values.get(i).dup(), 0, iters.get(i).clone(), 0, 0, ids.get(i))
+            TStmt(7, vars.get(i).dup(), XBlock(inner), values.get(i).dup(), 0, iters.get(i).clone(), 0, ats.get(i), ids.get(i))
         else
             TStmt(0, "", XIf(iters.get(i).clone(), inner, empty_block(), 0, List.new[TElsif]()), "", 0, XNone, 0, 0, ids.get(i))
         stmts = List.new[TStmt]()
@@ -1120,7 +1144,7 @@ fn parse_mapping_comprehension(pr: &mut Parser, entry: &List[Expr], ident_key: &
     args.push(entry.get(0).clone())
     args.push(entry.get(1).clone())
     args.push(XBlock(inner))
-    XCall("$mapping_comprehension", args, "", xp)
+    XCall("$mapping_comprehension", args, close.to_str(), xp)
 
 fn parse_primary(pr: &mut Parser) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
@@ -1523,6 +1547,10 @@ fn mk_stmt(pr: &mut Parser, kind: Int, name: String, expr: Expr) -> TStmt ! allo
 
 fn parse_block_go(pr: &mut Parser, stmts: List[TStmt]) -> TBlock ! alloc
     _a = p_skip_nls(pr)
+    # A line indented deeper than its block with nothing that opens one (src/parser.rs).
+    if tok_kind(pr, p_peek(pr)) == TK_INDENT()
+        p_first_err(pr, "parse error: expected expression")
+        p_advance(pr)
     if at_block_end(pr) == 1
         _b = p_accept(pr, TK_DEDENT())
         TBlock(stmts, XNone, 0)
@@ -1574,12 +1602,21 @@ fn at_for(pr: &Parser) -> Int ! alloc
     else
         0
 
+# The place of a `for`: the offsets of the keyword and of the end of its header, in 20 bits each,
+# plus one (0 when unknown). `fl_map_call` orders the calls it writes by them.
+fn p_for_place(at: Int, last: Int) -> Int
+    if at < 0 || last < at || last > 1048574
+        0
+    else
+        last * 1048576 + at + 1
+
 # `"for" IDENT ["," IDENT] "in" for_iter suite` (mirror of `parse_for` in src/parser.rs):
 # statement kind 7, with the variable in `name`, the second variable of `for k, v in d.items()` in
 # `ty` (else ""), the body in an `XBlock` in `expr` and the iterable in `target`: a range `a..b`
-# is `XBin("..", a, b)`, anything else the expression itself. `for_loops.sal` rewrites it.
+# is `XBin("..", a, b)`, anything else the expression itself. `stack` is its place in
+# the source (`p_for_place`). `for_loops.sal` rewrites it.
 fn parse_for(pr: &mut Parser) -> TStmt ! alloc
-    p_advance(pr)
+    at = pr.offs.get(p_advance(pr))
     var = tok_own(pr, p_peek(pr))
     p_advance(pr)
     value = ""
@@ -1594,12 +1631,13 @@ fn parse_for(pr: &mut Parser) -> TStmt ! alloc
         XBin("..", first, parse_expr(pr))
     else
         first
+    place = p_for_place(at, pr.offs.get(p_peek(pr)))
     body = if p_accept(pr, TK_NL()) == 1 && p_accept(pr, TK_INDENT()) == 1
         parse_block_after_indent(pr)
     else
         p_set_err(pr, "parse error: expected newline and an indented body after the `for` header")
         empty_block()
-    TStmt(7, var, XBlock(body), value, 0, iter, 0, 0, p_next_id(pr))
+    TStmt(7, var, XBlock(body), value, 0, iter, 0, place, p_next_id(pr))
 
 # `inline` and `for` are contextual: `inline for` only starts a line of a block.
 fn at_inline_for(pr: &Parser) -> Int ! alloc
@@ -1784,7 +1822,7 @@ fn parse_block_expr_tail(pr: &mut Parser, stmts: List[TStmt], ex: Expr) -> TBloc
         _c = p_accept(pr, TK_DEDENT())
         # A negative parser identity is reserved for contextual tail
         # resolution. tree_ids replaces it with a fresh positive move ID.
-        id = if t_dot_read_candidate(&ex) + t_union_candidate(&ex) > 0
+        id = if t_dot_read_candidate(&ex) == 1
             0 - p_next_id(pr)
         else
             0
@@ -2404,7 +2442,7 @@ fn parse_fn(pr: &mut Parser, no_heap: Int) -> TFn ! alloc
         fx = fx_list_new()
         _e = parse_effects(pr, &mut fx)
         _f = p_skip_nls(pr)
-        _g = p_accept(pr, TK_INDENT())
+        p_expect_body(pr)
         body = parse_block_after_indent(pr)
         TFn(name, params, body, ret, no_heap, 0, fx, tparams, generic_bounds, "", 0, "", tyat_since(pr, start), "")
     else
@@ -2518,7 +2556,7 @@ fn parse_method_sig(pr: &mut Parser, mk: Int, recv: &String, name: &String, tpar
     fx = fx_list_new()
     _e = parse_effects(pr, &mut fx)
     _f = p_skip_nls(pr)
-    _g = p_accept(pr, TK_INDENT())
+    p_expect_body(pr)
     body = parse_block_after_indent(pr)
     TFn(recv + "__" + name, params, body, ret, 0, 0, fx, tparams, List.new[TGenericBound](), recv.dup(), mk, "", tyat_since(pr, start), "")
 
@@ -2825,11 +2863,17 @@ fn toks_has_code(pr: &Parser, i: Int, n: Int) -> Int ! alloc
             1
 
 # The message in `errs` ("" when empty). The caller's list is dropped with its scope.
+# The first error, with its code: a syntax error is E_PARSE; what the front end checks besides
+# (`break` outside a loop, unreachable code, a method defined twice…) is E_TYPE, as in the bootstrap.
 fn errs_take(errs: &List[String]) -> String ! alloc
     if list_len(errs) == 0
         ""
     else
-        strdup(list_get(errs, 0))
+        first = list_get(errs, 0)
+        if first.index_of("parse error") == 0
+            diag_coded(&first, &"E_PARSE")
+        else
+            diag_coded(&first, &"E_TYPE")
 
 # The parsed program. A parse error leaves its message in `errs` (empty otherwise) and the
 # program is then whatever was read before it. `break` is rewritten away (see `loops.sal`) and
@@ -2983,11 +3027,20 @@ fn parse_program_resolve_lowered(tp: TProgram, errs: &mut List[String], ndots: I
     if list_len(errs) > 0
         tp
     elsif ndots > 0
-        prepared = prepare_methods(tp, ndots, errs)
+        prepared = prepare_methods(for_resolve_maps(tp), ndots, errs)
         specialized = monomorphize_all(specialize_lambdas(&prepared, errs), errs)
         for_resolve(methods_resolve_fresh(specialized))
     else
-        for_resolve(monomorphize_all(specialize_lambdas(&tp, errs), errs))
+        for_resolve(monomorphize_all(specialize_lambdas(&for_resolve_maps(tp), errs), errs))
+
+# The message of the first lexical error of `toks`, or "".
+fn lex_error(toks: &Toks) -> String ! alloc
+    i = 0
+    while i < toks.kinds.len()
+        if toks.kinds.get(i) == TK_LEX_ERROR
+            return toks.texts.get(i).dup()
+        i = i + 1
+    ""
 
 fn parse_program_raw(src: &String, errs: &mut List[String], flags: &mut List[Int]) -> TProgram ! alloc
     # Bind the lexer result: `parser_new(&lex(src))` would leak the temporary `Toks`
@@ -2997,7 +3050,11 @@ fn parse_program_raw(src: &String, errs: &mut List[String], flags: &mut List[Int
     it = Items(list_new[TFn](), list_new[TStruct](), list_new[TEnum](), list_new[TProtocol](), list_new[String](), list_new[String](), list_new[TConst](), list_new[TImpl]())
     _a = p_skip_nls(&mut pr)
     _b = parse_program_go(&mut pr, &mut it)
-    msg0 = parse_program_error(&pr, it.fns.len(), it.structs.len(), it.enums.len(), it.consts.len(), it.protocols.len(), it.impls.len(), src)
+    lexed = lex_error(&toks)
+    msg0 = if lexed.len() > 0
+        "parse error: " + lexed
+    else
+        parse_program_error(&pr, it.fns.len(), it.structs.len(), it.enums.len(), it.consts.len(), it.protocols.len(), it.impls.len(), src)
     # A `struct impl Reflect` that `with_reflect` cannot write: the bootstrap reports it before
     # parsing (src/reflect.rs), so it comes first.
     rmsg = reflect_error(src)

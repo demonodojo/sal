@@ -1,5 +1,0 @@
-# error: E_TYPE
-fn main() -> Int ! alloc, panic
-    d = {server: {name: d"first"}}
-    d.server.name = d"second"
-    0

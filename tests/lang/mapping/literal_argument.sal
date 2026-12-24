@@ -1,0 +1,8 @@
+# exit: 1
+# A literal as an argument is built just before its statement and moved into the call. An
+# argument gives no context, so the literal is a `Dict` with the types of its first entry.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn main() -> Int ! alloc
+    count({answer: 42})

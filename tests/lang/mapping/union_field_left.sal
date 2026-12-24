@@ -1,0 +1,18 @@
+# exit: 5
+# The left operand of a union can be the field of a struct, which moves out of it.
+struct S
+    m: Dict[String, Int]
+
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tail(s: S) -> Dict[String, Int] ! alloc
+    s.m | {t: 1}
+
+fn main() -> Int ! alloc
+    s = S({a: 1})
+    c = s.m | {b: 2}
+    u = S({a: 1})
+    n = count(u.m | {a: 2})
+    k = tail(S({x: 1})).len()
+    c.len() + n + k

@@ -87,6 +87,20 @@ pub(crate) fn select_operation(
     Ok(Some(selection))
 }
 
+/// The map a `for`, a union or a spread walks (SPEC «Protocolos Mapping»): a type, also behind a
+/// reference, that claims IterableMapping. `None` for any other type, a `Dict` included.
+pub(crate) fn iterable(types: &TypeEnv, receiver: &Type, span: Span) -> DiagResult<Option<Selection>> {
+    let mut ty = receiver;
+    while let Type::Ref { inner, .. } = ty { ty = inner; }
+    let Type::Named { name, args, .. } = ty else { return Ok(None) };
+    let Some((key, value)) = crate::protocols::nominal_iterable_mapping_args(types, ty)? else { return Ok(None) };
+    let selection = Selection { name: name.clone(), args: args.clone(), key, value };
+    for operation in ["first_position", "next_position", "key_at", "value_at", "into_entries"] {
+        check_custom_operation(types, ty, &selection, operation, span)?;
+    }
+    Ok(Some(selection))
+}
+
 /// A same-named local protocol is not enough to authorize an unsafe
 /// lowering. Verify the concrete operation signature as well as the
 /// nominal claim. The ordinary protocol pass still checks conformance.
@@ -105,8 +119,14 @@ fn check_custom_operation(
     let reference = |inner: Type, mutable| Type::Ref {
         mutable, lifetime: None, inner: Box::new(inner), span,
     };
-    let key_arg = if operation == "put" { s.key.clone() } else { reference(s.key.clone(), false) };
-    let mut want = vec![reference(receiver.clone(), mutable), key_arg];
+    let int = Type::Named { name: "Int".into(), args: vec![], span };
+    let mut want = match operation {
+        "first_position" => vec![reference(receiver.clone(), false)],
+        "next_position" | "key_at" | "value_at" => vec![reference(receiver.clone(), false), int.clone()],
+        "into_entries" => vec![receiver.clone()],
+        "put" => vec![reference(receiver.clone(), true), s.key.clone()],
+        _ => vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)],
+    };
     let (ret, effects) = match operation {
         "put" => {
             want.push(s.value.clone());
@@ -114,6 +134,20 @@ fn check_custom_operation(
         }
         "has" | "remove" => (Type::Named { name: "Bool".into(), args: vec![], span }, vec![]),
         "at_mut" => (reference(s.value.clone(), true), vec![Effect::Panic]),
+        "first_position" | "next_position" => (int, vec![]),
+        "key_at" => (reference(s.key.clone(), false), vec![Effect::Panic]),
+        "into_entries" => {
+            // `List[MapEntry[K, V]]`, whatever name the entry struct has in this module.
+            let entry = match &f.ret {
+                Type::Named { name, args, .. } if name == "List" && args.len() == 1 => match &args[0] {
+                    Type::Named { name, .. } if name == "MapEntry" || name.ends_with("__MapEntry") => name.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let entry = Type::Named { name: entry, args: vec![s.key.clone(), s.value.clone()], span };
+            (Type::Named { name: "List".into(), args: vec![entry], span }, vec![Effect::Alloc])
+        }
         _ => (reference(s.value.clone(), false), vec![Effect::Panic]),
     };
     if f.params.len() != want.len()
@@ -244,9 +278,8 @@ fn custom_operands(
     Ok(vec![borrowed_receiver(base, receiver_ty, mutable), if owned_key || key_was_ref { key } else { borrowed(key, false) }])
 }
 
-/// A nested operation never publishes a pointer to the interior map.
-/// Restrict intermediate keys to inert literals or ordinary identifiers;
-/// otherwise the source would require a lookup between key evaluations.
+/// A nested operation never publishes a pointer to the interior map. Its keys are arguments of
+/// one runtime walk: evaluated from the root to the leaf, before the walk (`path_key`).
 fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: bool)
     -> DiagResult<Option<Vec<Expr>>> {
     let mut cursor = receiver;
@@ -262,10 +295,7 @@ fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: b
             return Err(error("nested traversal currently requires builtin Dict-valued entries", cursor.span()));
         }
         let (_, key) = operands(cursor);
-        if !nested_key(&key, types) {
-            return Err(error("nested traversal requires inert keys", key.span()));
-        }
-        keys.push(key);
+        keys.push(path_key(key, types, env)?);
         cursor = base;
     }
     if keys.is_empty() { return Ok(None); }
@@ -289,22 +319,46 @@ fn nested_operands(receiver: &Expr, types: &ExprTypes, env: &TypeEnv, mutable: b
     Ok(Some(args))
 }
 
+/// `String`, or a shared reference to one.
+fn is_string(t: &Type) -> bool {
+    match t {
+        Type::Ref { mutable: false, inner, .. } => is_string(inner),
+        Type::Named { name, args, .. } => name == "String" && args.is_empty(),
+        _ => false,
+    }
+}
+
 fn nested_key(key: &Expr, types: &ExprTypes) -> bool {
     // No field chains: an apparent field may itself be mapping sugar.
     if matches!(key, Expr::Field { .. }) { return false; }
     inert_key(key) && !matches!(ty_at(key, types), Some(Type::Ref { mutable: true, .. }))
 }
 
+/// A key of a nested path. A literal or a local is used as it is. A computed key (a call, a field,
+/// a read of another map) is lowered and evaluated in place, with the other keys, from the root to
+/// the leaf and before the walk (SPEC «Lectura»). The walk borrows its keys: a `String` a call
+/// returns is released after it, like the key of `dict_get` (`reads_key_arg` in src/drops.rs).
+/// `mapping_path_key_ok` in selfhost/sem/infer.sal.
+fn path_key(mut key: Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr> {
+    if nested_key(&key, types) { return Ok(key); }
+    if !ty_at(&key, types).is_some_and(|t| scalar(t) || is_string(t)) {
+        return Err(error("the key of a nested path must be an Int, a String or a Symbol", key.span()));
+    }
+    visit(&mut key, types, env)?;
+    Ok(key)
+}
+
 fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     let span = e.span();
     let (mut base, mut key) = operands(e);
     if let Some(mut path) = nested_operands(&base, types, env, false)? {
-        if !selection.builtin() || !nested_key(&key, types) {
-            return Err(error("nested indexing currently requires builtin Dict and inert keys", span));
+        if !selection.builtin() {
+            return Err(error("nested indexing currently requires builtin Dict", span));
         }
+        key = path_key(key, types, env)?;
         let marker = if scalar(&selection.value) {
             "$dict_nested_index"
-        } else if owned_nested_value(&selection.value) {
+        } else if owned_nested_value(&selection.value) || crate::infer::dict_lent_value_supported(&selection.value) {
             let Expr::Unary { op: UnOp::Ref, expr, .. } = path.remove(0) else {
                 return Err(error("nested shared lookup requires a stable root", span));
             };
@@ -374,37 +428,119 @@ pub(crate) fn owned_nested_value(ty: &Type) -> bool {
     }
 }
 
-fn write(target: &Expr, mut value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
+/// A write operand that evaluates nothing with an effect and reads no map, so it may stay where
+/// it is: a local, a literal, `-x`/`!x` of one, or an operator between them. A field is not one
+/// (`d.a` may be a read of the map). `write_inert` in selfhost/sem/mapping_literals.sal.
+fn write_inert(e: &Expr) -> bool {
+    match e {
+        Expr::Ident { .. } | Expr::Int { .. } | Expr::Bool { .. } | Expr::Float { .. } | Expr::Unit { .. } => true,
+        Expr::String { parts, .. } => parts.is_empty(),
+        Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => write_inert(expr),
+        Expr::Binary { op, left, right, .. } => *op != BinOp::Bor && write_inert(left) && write_inert(right),
+        Expr::Call { .. } => inert_key(e),
+        _ => false,
+    }
+}
+
+/// Binds a write operand to a local before the statement, as Rust evaluates the value of
+/// `place = value` before the place (SPEC «Escritura»). The local is read where the operand was.
+fn hoist_operand(e: Expr, ty: Option<Type>, tag: &str, prefix: &mut Vec<Stmt>, types: &ExprTypes, env: &TypeEnv)
+    -> DiagResult<Expr> {
+    let s = e.span();
+    let name = format!("$map_{tag}_{}_{}", s.start, s.end);
+    let mut init = e;
+    visit(&mut init, types, env)?;
+    prefix.push(Stmt::Let { name: name.clone(), ty, init, frozen: false, stack: false,
+        span: Span { end: s.start, ..s } });
+    // A span no source expression has: the span of a binary operand is its operator, and the
+    // borrow checker would take the local for the expression.
+    let span = crate::mapping_literals::SyntheticSpans::at(s, types).next();
+    Ok(Expr::Ident { name, span })
+}
+
+/// The computed keys of a write's path, from the root to the leaf, bound to locals after the
+/// value. A field key (`d[s.k]`) stays: it is a physical place, or mapping sugar of its own.
+fn hoist_path_keys(e: &Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr> {
+    let Some((base, key, field)) = parts(e) else { return Ok(e.clone()) };
+    let Some(base_ty) = ty_at(base, types) else { return Ok(e.clone()) };
+    if select_operation(env, base_ty, field, "at", e.span())?.is_none() { return Ok(e.clone()); }
+    let new_base = hoist_path_keys(base, prefix, types, env)?;
+    let mut out = e.clone();
+    match &mut out {
+        Expr::Call { args, .. } => {
+            args[0] = new_base;
+            let k = key.expect("index key").clone();
+            if !write_inert(&k) && !matches!(k, Expr::Field { .. }) {
+                args[1] = hoist_operand(k, None, "key", prefix, types, env)?;
+            }
+        }
+        Expr::Field { base, .. } => **base = new_base,
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// `place = value` on a map: the value first, then the computed keys of the place, and only then
+/// is the map lent for the write (SPEC «Escritura»), so a value or key may read the same map.
+fn write(target: &Expr, value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Vec<Stmt>> {
+    let mut prefix = Vec::new();
+    let value_ty = ty_at(&value, types).cloned();
+    let value = if write_inert(&value) { value } else {
+        hoist_operand(value, Some(selection.value.clone()), "val", &mut prefix, types, env)?
+    };
+    let end = extent_end(target).max(prefix.iter().map(|st| match st {
+        Stmt::Let { init, .. } => extent_end(init),
+        _ => 0,
+    }).max().unwrap_or(0));
+    let target = hoist_path_keys(target, &mut prefix, types, env)?;
+    let mut store = write_place(&target, value, value_ty, selection, types, env)?;
+    if !prefix.is_empty() {
+        // The borrow checker orders by source position: the map is lent where the write happens,
+        // after the value and the keys, so the write gets spans past the end of the statement.
+        if let Stmt::Expr(Expr::Call { func, args, span, .. }) = &mut store {
+            *span = Span { start: end, end: end.saturating_add(2), ..*span };
+            if let Expr::Ident { span: fs, .. } = func.as_mut() { *fs = *span; }
+            if let Some(Expr::Unary { op: UnOp::RefMut, span: rs, .. }) = args.first_mut() {
+                *rs = Span { start: end, end: end.saturating_add(1), ..*rs };
+            }
+        }
+    }
+    prefix.push(store);
+    Ok(prefix)
+}
+
+/// Where an expression ends in the source. The span of a binary operation is its operator.
+fn extent_end(e: &Expr) -> u32 {
+    let own = e.span().end;
+    match e {
+        Expr::Call { func, args, .. } => args.iter().map(extent_end).fold(own.max(extent_end(func)), u32::max),
+        Expr::Binary { left, right, .. } => own.max(extent_end(left)).max(extent_end(right)),
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => own.max(extent_end(expr)),
+        Expr::Field { base, .. } => own.max(extent_end(base)),
+        _ => own,
+    }
+}
+
+fn write_place(target: &Expr, mut value: Expr, value_ty: Option<Type>, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
     let span = Span::merge(target.span(), value.span());
     let (mut base, mut key) = operands(target);
     if let Some(mut path) = nested_operands(&base, types, env, true)? {
-        if !selection.builtin() || !nested_key(&key, types) {
-            return Err(error("nested assignment requires builtin Dict and inert path keys", span));
+        if !selection.builtin() {
+            return Err(error("nested assignment requires builtin Dict", span));
         }
+        key = path_key(key, types, env)?;
         let name = if scalar(&selection.value) {
             if !nested_key(&value, types) {
                 return Err(error("nested scalar assignment requires an inert value", span));
             }
             "$dict_nested_put"
         } else {
-            // Keep the first owned-value path deliberately narrow: a move
-            // from a named owned local into a map owned by this scope.
-            // No temporary, borrowed handle, field move or implicit clone.
+            // The replacement is moved in from a local (the value bound before the statement, or a
+            // local of the program): never a borrowed handle or an implicit clone.
             if !owned_nested_value(&selection.value)
                 || !matches!(&value, Expr::Ident { .. })
-                || matches!(ty_at(&value, types), None | Some(Type::Ref { .. })) {
-                return Err(error("bind the replacement to an owned local of a supported builtin type first", value.span()));
-            }
-            let root_ok = match &path[0] {
-                Expr::Unary { op: UnOp::RefMut, expr, .. } =>
-                    matches!(expr.as_ref(), Expr::Ident { .. })
-                        && !matches!(ty_at(expr, types), None | Some(Type::Ref { .. })),
-                Expr::Ident { .. } =>
-                    matches!(ty_at(&path[0], types), Some(Type::Ref { mutable: true, .. })),
-                _ => false,
-            };
-            if !root_ok {
-                return Err(error("nested owned assignment requires an owned root or an exclusive mutable reference", span));
+                || matches!(value_ty, None | Some(Type::Ref { .. })) {
+                return Err(error("the replacement must be an owned value of a supported builtin type", value.span()));
             }
             "$dict_nested_put_owned"
         };
@@ -457,8 +593,10 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     if nested.is_none() {
         visit(&mut base, types, env)?;
         visit(&mut key, types, env)?;
-    } else if !selection.builtin() || !nested_key(&key, types) {
-        return Err(error("nested compound updates require a builtin Dict and inert path keys", *span));
+    } else if !selection.builtin() {
+        return Err(error("nested compound updates require a builtin Dict", *span));
+    } else {
+        key = path_key(key, types, env)?;
     }
     visit(&mut rhs, types, env)?;
     let mut out = vec![];
@@ -524,8 +662,7 @@ fn lower_block(block: &mut Block, types: &ExprTypes, env: &TypeEnv) -> DiagResul
         let st = &mut statement;
         if let Stmt::Assign { target, value, .. } = st {
             if let Some(selection) = selected(target, true, types, env)? {
-                *st = write(target, value.clone(), selection, types, env)?;
-                out.push(statement);
+                out.extend(write(target, value.clone(), selection, types, env)?);
                 continue;
             }
         }
@@ -574,9 +711,10 @@ fn lower_operator(e: &mut Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<
     let selection = select_operation(env, receiver, field, operation, span)?
         .ok_or_else(|| error("operator requires a mapping protocol", span))?;
     if let Some(mut path) = nested_operands(&base, types, env, deletion)? {
-        if !selection.builtin() || !nested_key(&key, types) {
-            return Err(error("nested membership/deletion requires builtin Dict and inert keys", span));
+        if !selection.builtin() {
+            return Err(error("nested membership/deletion requires builtin Dict", span));
         }
+        key = path_key(key, types, env)?;
         path.push(key);
         let name = if deletion { "$dict_nested_remove" } else { "$dict_nested_has" };
         let inner_span = if negated { Span { start: span.start.saturating_add(1), ..span } } else { span };

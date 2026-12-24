@@ -1,0 +1,30 @@
+# exit: 0
+# stdout: 3 2 ana,eva, 4
+# A union with a TreeMap on the left inside an expression: the entries of the Dict go in with
+# `put` before the statement, in an argument, a loan, a constructor and a chain.
+import "../../../std/collections/tree_map.sal"
+
+struct Index
+    names: TreeMap[String, Int]
+
+fn size(t: TreeMap[String, Int]) -> Int
+    t.len()
+
+fn peek(t: &TreeMap[String, Int]) -> Int
+    t.len()
+
+fn main() -> Int ! alloc, io
+    let a: TreeMap[String, Int] = {}
+    let b: TreeMap[String, Int] = {}
+    let c: TreeMap[String, Int] = {}
+    let e: TreeMap[String, Int] = {}
+    n = size(a | {x: 1} | {y: 2, z: 3})
+    m = peek(&(b | {x: 1, y: 2}))
+    ix = Index(c | {eva: 2, ana: 1})
+    names = if ix.names.has(&"eva") && ix.names.has(&"ana")
+        "ana,eva,"
+    else
+        "?"
+    k = size(e | {[i.to_str()]: i for i in 0..4})
+    print(n.to_str() + " " + m.to_str() + " " + names + " " + k.to_str())
+    0

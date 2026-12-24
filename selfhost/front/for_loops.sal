@@ -36,6 +36,11 @@
 # `cx = [counter of the fn, failed, next statement id]`; `errs` takes the first message.
 import "../ast/tast.sal"
 import "../sem/infer.sal"
+import "../sem/protocols.sal"
+import "../sem/mapping_literals.sal"
+import "../ast/tygeneric.sal"
+import "../ast/tytext.sal"
+import "../ast/ttypes.sal"
 import "comprehensions.sal"
 
 fn desugar_for(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
@@ -162,7 +167,12 @@ fn fl_rewrite(st: &TStmt, cx: &mut List[Int], errs: &mut List[String], out: &mut
         pre.push(fl_stmt(1, &n, XInt(0), &"", 1, fl_id(cx)))
         largs = List.new[Expr]()
         largs.push(XIdent(xsn.dup()))
-        cond = XBin("lt", XIdent(n.dup()), XCall(d"list_len", largs, d"", 0))
+        # Its offset is the place of the `for` (`fl_for_place`).
+        at = if st.stack > 0
+            st.stack - 1
+        else
+            0
+        cond = XBin("lt", XIdent(n.dup()), XCall(d"list_len", largs, d"", at))
         gargs = List.new[Expr]()
         gargs.push(XIdent(xsn.dup()))
         gargs.push(XIdent(n.dup()))
@@ -268,6 +278,111 @@ fn for_resolve_with(tp: TProgram, fors: &List[String]) -> TProgram ! alloc
         i = i + 1
     tp
 
+# Whether the program declares the protocol a map needs to be walked (`has_map_walks`).
+fn fl_has_map_walks(tp: &TProgram) -> Int ! alloc
+    found = 0
+    for p in &tp.protocols
+        found = found + name_ends(&p.name, &"IterableMapping")
+    found
+
+# Rewrites each `for` over a map with `IterableMapping` (`lower_map_walks` in src/for_loops.rs),
+# while methods and generics are still to be resolved, so that the calls written here make their
+# instances:
+#
+#   let __forN_xs = &m
+#   let __forN = m.first_position()
+#   while __forN >= 0
+#       let k = __forN_xs.key_at(__forN)
+#       let v = __forN_xs.value_at(__forN)               # `for k, v in m.items()`
+#       __forN = __forN_xs.next_position(__forN)
+#       body
+fn for_resolve_maps(tp: TProgram) -> TProgram ! alloc
+    if fl_has_map_walks(&tp) == 0 || fl_has_by_value(&tp) == 0
+        tp
+    else
+        c = ic_build(&tp, 0, 2)
+        for_resolve_maps_with(tp, &mut c, 0)
+
+# The same with the inference context given; the fns of `tp` start at `start` in it. Each fn is
+# inferred on its own: the errors are those of the program, and the final inference reports them.
+fn for_resolve_maps_with(tp: TProgram, c: &mut IC, start: Int) -> TProgram ! alloc
+    i = 0
+    while i < tp.fns.len()
+        f = tp.fns.get_mut(i)
+        if fl_block_has_v(&f.body) > 0
+            c.fors = List.new[String]()
+            infer_fn(c, &(&c.fns).get(start + i))
+            maps = fl_fn_maps(c)
+            if maps.len() > 0
+                nb = fl_by_value_block(&f.body, &maps)
+                f.body = nb
+        i = i + 1
+    tp
+
+# The recorded loops over a map, as (local, flag) pairs: "M", whether the map is owned, whether
+# its key and its value are read by value, a tab, the type's name, a tab and its arguments.
+fn fl_fn_maps(c: &mut IC) -> List[String] ! alloc
+    out = List.new[String]()
+    fors = c.fors.clone()
+    for r in &fors
+        t1 = r.index_of("\t")
+        t2 = r.index_from("\t", t1 + 1)
+        if t1 > 0 && t2 > t1
+            ty = r.slice(t2 + 1, r.len())
+            pair = mapping_iterable_pair(c, &ty)
+            if pair.len() == 2
+                target = ty_deref(&ty)
+                owned = 1 - tg_is_ref(&ty)
+                copies = infer_map_walk_copies(c, &pair.get(0)).to_str() + infer_map_walk_copies(c, &pair.get(1)).to_str()
+                out.push(r.slice(t1 + 1, t2))
+                out.push("M" + owned.to_str() + copies + "\t" + ty_base(&target) + "\t" + mapping_type_args(&target))
+    out
+
+fn fl_is_map(flag: &String) -> Int ! alloc
+    if flag.index_of("M") == 0
+        1
+    else
+        0
+
+# `T.method(args)` of the map of `flag`, the loop's `__forN` in `base` and its `place`: each call
+# gets an offset of its own, past those of `mapping_fresh_offset_at`. The step sorts after the
+# header of the loop, the others with its `for`, as the bootstrap's spans do.
+fn fl_map_call(flag: &String, method: &String, args: List[Expr], base: &String, place: Int) -> Expr ! alloc
+    t1 = flag.index_of("\t")
+    t2 = flag.index_from("\t", t1 + 1)
+    which = match method
+        "first_position" => 0
+        "key_at" => 1
+        "value_at" => 2
+        _ => 3
+    at = if which == 3
+        place / 1048576
+    else
+        place % 1048576
+    n = 4194304 + cm_atoi(base, 5, 0) * 4 + which
+    XCall(flag.slice(t1 + 1, t2) + "__" + method, args, flag.slice(t2 + 1, flag.len()), 1099511627776 + n * 1048576 + at)
+
+# The place of the `for` whose local is `var` (`p_for_place`): the offset of its `list_len(var)`.
+fn fl_for_place(b: &TBlock, var: &String) -> Int ! alloc
+    at = 0
+    for st in &b.stmts
+        at = at + fl_len_offset(&st.expr, var)
+    at + fl_len_offset(&b.tail, var)
+
+fn fl_len_offset(e: &Expr, var: &String) -> Int ! alloc
+    match e
+        # A `break` moves the condition into an `if` at the start of the body (`loops.sal`).
+        XWhile(cond, body) => fl_len_offset(&cond, var) + fl_for_place(&body, var)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fl_len_offset(&cond, var)
+        XBin(op, l, r) => fl_len_offset(&l, var) + fl_len_offset(&r, var)
+        XUnary(op, inner) => fl_len_offset(&inner, var)
+        XCall(name, args, targs, xp) =>
+            if fl_len_arg(e).eq(var) == 1
+                xp
+            else
+                0
+        _ => 0
+
 # The records of `fname`, as (local, flag) pairs: "1" when its iterable is an owned `List`, "2"
 # an owned `Dict`, "3" a reference to one, else "0".
 fn fl_fn_fors(fors: &List[String], fname: &String) -> List[String] ! alloc
@@ -358,7 +473,8 @@ fn fl_owned_flag(owned: &List[String], name: &String) -> String ! alloc
 
 fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
     out = List.new[TStmt]()
-    # The renaming in force in the rest of this block: [var, base, new name, owned flag].
+    # The renaming in force in the rest of this block: [var, base, new name, owned flag]. The flag
+    # of a map also ends with the place of its `for`.
     sub = List.new[String]()
     i = 0
     while i < b.stmts.len()
@@ -368,6 +484,8 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
         else
             ""
         cursor = fl_sub_dict(&sub, &st.name)
+        if fl_is_map(&flag) == 1
+            flag = flag + "\t" + fl_for_place(b, &st.name).to_str()
         if flag.len() > 0
             base = st.name.slice(0, st.name.len() - 2)
             dest = if flag.eq("1") == 1
@@ -376,7 +494,7 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
                 base + "_xs"
             init = fl_bv_expr(&st.expr, owned, &sub)
             # An owned `Dict` is lent to the loop (`dict_cursor` in src/for_loops.rs).
-            if flag.eq("2") == 1
+            if flag.eq("2") == 1 || flag.index_of("M1") == 0
                 init = XUnary(d"ref", init)
             out.push(TStmt(st.kind, dest.dup(), init, st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
             if flag.eq("1") == 1
@@ -387,24 +505,47 @@ fn fl_by_value_block(b: &TBlock, owned: &List[String]) -> TBlock ! alloc
             sub.push(base)
             sub.push(dest)
             sub.push(flag)
-        elsif cursor.len() > 0 && st.kind == 1 && st.is_let == 1
+        elsif cursor >= 0 && st.kind == 1 && st.is_let == 1
             # `let __forN = 0` of a `Dict`: the first live position.
-            out.push(TStmt(st.kind, st.name.dup(), fl_dict_next(&cursor, fl_bv_expr(&st.expr, owned, &sub)), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
+            out.push(TStmt(st.kind, st.name.dup(), fl_dict_start(&sub, cursor, fl_bv_expr(&st.expr, owned, &sub)), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
         else
             out.push(TStmt(st.kind, st.name.dup(), fl_bv_expr(&st.expr, owned, &sub), st.ty.dup(), st.is_let, fl_bv_expr(&st.target, owned, &sub), st.frozen, st.stack, st.id))
         i = i + 1
     TBlock(out, fl_bv_expr(&b.tail, owned, &sub), b.id)
 
-# The cursor local (`__forN_xs`) when `base` is the counter of a `for` over a `Dict` in `sub`,
-# else "".
-fn fl_sub_dict(sub: &List[String], base: &String) -> String ! alloc
-    dest = ""
+# The entry of `sub` when `base` is the counter of a `for` over a `Dict` or a map, else -1.
+fn fl_sub_dict(sub: &List[String], base: &String) -> Int ! alloc
+    at = 0 - 1
     i = 0
     while i + 3 < sub.len()
-        if sub.get(i + 1).eq(base) == 1 && (sub.get(i + 3).eq("2") == 1 || sub.get(i + 3).eq("3") == 1)
-            dest = sub.get(i + 2).dup()
+        if sub.get(i + 1).eq(base) == 1 && (sub.get(i + 3).eq("2") == 1 || sub.get(i + 3).eq("3") == 1 || fl_is_map(&sub.get(i + 3)) == 1)
+            at = i
         i = i + 4
-    dest
+    at
+
+# The first position of the loop of the entry `k` of `sub`, whose counter started at `zero`.
+fn fl_dict_start(sub: &List[String], k: Int, zero: Expr) -> Expr ! alloc
+    if fl_is_map(&sub.get(k + 3)) == 1
+        fl_sub_call(sub, k, &"first_position", mapping_one(XIdent(sub.get(k + 2).dup())))
+    else
+        fl_dict_next(&sub.get(k + 2), zero)
+
+# The next position of the loop of the entry `k` of `sub`; `step` is `__forN + 1`.
+fn fl_dict_step(sub: &List[String], k: Int, step: Expr) -> Expr ! alloc
+    if fl_is_map(&sub.get(k + 3)) == 1
+        args = mapping_one(XIdent(sub.get(k + 2).dup()))
+        args.push(XIdent(sub.get(k + 1).dup()))
+        fl_sub_call(sub, k, &"next_position", args)
+    else
+        fl_dict_next(&sub.get(k + 2), step)
+
+# `T.method(args)` of the map of the entry `k` of `sub`.
+fn fl_sub_call(sub: &List[String], k: Int, method: &String, args: List[Expr]) -> Expr ! alloc
+    flag = sub.get(k + 3).dup()
+    t1 = flag.index_of("\t")
+    t2 = flag.index_from("\t", t1 + 1)
+    t3 = flag.index_from("\t", t2 + 1)
+    fl_map_call(&flag.slice(0, t3), method, args, &sub.get(k + 1), cm_atoi(&flag, t3 + 1, 0))
 
 # `$dict_iter_next(xs, at)`: the first live position of `xs` at or after `at`.
 fn fl_dict_next(xs: &String, at: Expr) -> Expr ! alloc
@@ -459,9 +600,9 @@ fn fl_rename_block(b: &TBlock, sub: &List[String]) -> TBlock ! alloc
         cursor = if st.kind == 1 && st.is_let == 0
             fl_sub_dict(sub, &st.name)
         else
-            ""
-        if cursor.len() > 0
-            value = fl_dict_next(&cursor, value)
+            0 - 1
+        if cursor >= 0
+            value = fl_dict_step(sub, cursor, value)
         out.push(TStmt(st.kind, st.name.dup(), value, st.ty.dup(), st.is_let, fl_bv_expr(&st.target, &List.new[String](), sub), st.frozen, st.stack, st.id))
         i = i + 1
     TBlock(out, fl_bv_expr(&b.tail, &List.new[String](), sub), b.id)
@@ -511,7 +652,14 @@ fn fl_bv_bin(op: &String, l: &Expr, r: &Expr, owned: &List[String], sub: &List[S
         fl_sub_owned(sub, &rcall, &lname)
     else
         0 - 1
-    if at >= 0
+    walk = if op.eq("lt") == 1 && lname.len() > 0 && rcall.len() > 0
+        fl_sub_map(sub, &rcall, &lname)
+    else
+        0 - 1
+    if walk >= 0
+        # A map: the position is negative past the last entry.
+        XBin(d"ge", XIdent(lname), XInt(0))
+    elsif at >= 0
         largs = List.new[Expr]()
         largs.push(XIdent(sub.get(at + 2).dup()))
         XBin(d"gt", XCall(d"list_len", largs, d"", 0), XInt(0))
@@ -523,6 +671,14 @@ fn fl_bv_call(name: &String, args: &List[Expr], targs: &String, xp: Int, owned: 
         fl_sub_owned(sub, &fl_ident_name(&args.get(0)), &fl_ident_name(&args.get(1)))
     else
         0 - 1
+    # A map: `list_get(v, __forN)` is `T.key_at(xs, __forN)` and `$dict_iter_value(v, __forN)` is
+    # `T.value_at(xs, __forN)`, read out of the reference when it is `Copy`.
+    walk = if name.eq("list_get") + name.eq("$dict_iter_value") > 0 && args.len() == 2
+        fl_sub_map(sub, &fl_ident_name(&args.get(0)), &fl_ident_name(&args.get(1)))
+    else
+        0 - 1
+    if walk >= 0
+        return fl_map_read(sub, walk, name.eq("list_get"), fl_bv_exprs(args, owned, sub))
     # A `Dict`: `list_len(v)` is `$dict_iter_end(xs)` and `list_get(v, __forN)` is
     # `$dict_iter_key(xs, __forN)`.
     dict_name = if (name.eq("list_len") + name.eq("list_get") > 0) && args.len() > 0 && fl_sub_is_dict_var(sub, &fl_ident_name(&args.get(0))) == 1
@@ -540,6 +696,28 @@ fn fl_bv_call(name: &String, args: &List[Expr], targs: &String, xp: Int, owned: 
         XCall(d"list_pop", pargs, targs.dup(), xp)
     else
         XCall(name.dup(), fl_bv_exprs(args, owned, sub), targs.dup(), xp)
+
+# The entry of `sub` for the map walked by `var` with the counter `base`: its index, or -1.
+fn fl_sub_map(sub: &List[String], var: &String, base: &String) -> Int ! alloc
+    at = 0 - 1
+    i = 0
+    while i + 3 < sub.len()
+        if fl_is_map(&sub.get(i + 3)) == 1 && sub.get(i).eq(var) == 1 && sub.get(i + 1).eq(base) == 1
+            at = i
+        i = i + 4
+    at
+
+fn fl_map_read(sub: &List[String], k: Int, is_key: Int, args: List[Expr]) -> Expr ! alloc
+    method = if is_key == 1
+        "key_at"
+    else
+        "value_at"
+    entry = fl_sub_call(sub, k, &method, args)
+    # `M<owned><key copies><value copies>`.
+    if sub.get(k + 3).char(3 - is_key) == 49
+        XUnary(d"deref", entry)
+    else
+        entry
 
 # Whether `var` is the `__forN_v` of a `for` over a `Dict` in `sub`.
 fn fl_sub_is_dict_var(sub: &List[String], var: &String) -> Int ! alloc

@@ -364,13 +364,15 @@ pub fn resolve_by_value(prog: &mut Program, env: &TypeEnv) {
 }
 
 /// How `resolve_by_value` rewrites one `for x in xs`, by the type of `xs`.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone)]
 enum Walk {
     /// An owned `List`: consumed, each element moved out with `list_pop`.
     OwnedList,
     /// A `Dict` (`owned`) or a reference to one: lent for the loop, its entries read in
     /// insertion order with the `$dict_iter_*` cursor.
     Dict { owned: bool },
+    /// A map with `IterableMapping`, or a reference to one (`lower_map_walks`).
+    Map(std::rc::Rc<MapWalk>),
     /// Anything else (a `&List[T]`): walked as `&xs` (or rejected by `infer`).
     Lent,
 }
@@ -383,6 +385,74 @@ impl Walk {
             t if is(t, "Dict") => Walk::Dict { owned: true },
             Type::Ref { inner, .. } if is(inner, "Dict") => Walk::Dict { owned: false },
             _ => Walk::Lent,
+        }
+    }
+}
+
+/// The calls that walk a map with `IterableMapping`.
+struct MapWalk {
+    owned: bool,
+    /// The type's name and arguments, for `T.key_at`…
+    name: String,
+    args: Vec<Type>,
+    /// A `Copy` key or value is read out of the reference the method gives.
+    copy_key: bool,
+    copy_value: bool,
+}
+
+impl MapWalk {
+    fn call(&self, method: &str, args: Vec<Expr>, span: Span) -> Expr {
+        Expr::Call {
+            func: Box::new(ident(&format!("{}__{method}", self.name), span)),
+            type_args: self.args.iter().cloned().map(TypeArg::Type).collect(),
+            args,
+            span,
+        }
+    }
+}
+
+/// Whether `prog` declares the protocol a map needs to be walked.
+pub fn has_map_walks(prog: &Program) -> bool {
+    prog.items.iter().any(|i| matches!(i, Item::Protocol(p) if p.name.ends_with("IterableMapping")))
+}
+
+/// Rewrites each `for` over a map with `IterableMapping` (SPEC «Bloque», `for`), while methods and
+/// generics are still to be resolved, so that the calls written here make their instances:
+///
+/// ```text
+/// let __forN_xs = &m
+/// let __forN = m.first_position()
+/// while __forN >= 0
+///     let k = __forN_xs.key_at(__forN)
+///     let v = __forN_xs.value_at(__forN)               # `for k, v in m.items()`
+///     __forN = __forN_xs.next_position(__forN)
+///     body
+/// ```
+pub fn lower_map_walks(prog: &mut Program, env: &TypeEnv) {
+    if !has_by_value(prog) {
+        return;
+    }
+    env.for_iterables.borrow_mut().clear();
+    crate::infer::infer_each_fn(prog, env);
+    let seen = std::mem::take(&mut *env.for_iterables.borrow_mut());
+    for item in &mut prog.items {
+        let Item::Fn(f) = item else { continue };
+        let maps: HashMap<String, Walk> = seen
+            .iter()
+            .filter(|((func, _), _)| *func == f.name)
+            .filter_map(|((_, var), ty)| {
+                let map = crate::mapping_access::iterable(env, ty, f.span).ok().flatten()?;
+                Some((var.clone(), Walk::Map(std::rc::Rc::new(MapWalk {
+                    owned: !matches!(ty, Type::Ref { .. }),
+                    copy_key: crate::infer::map_walk_copies(&map.key, env),
+                    copy_value: crate::infer::map_walk_copies(&map.value, env),
+                    name: map.name,
+                    args: map.args,
+                }))))
+            })
+            .collect();
+        if !maps.is_empty() {
+            by_value_block(&mut f.body, &maps);
         }
     }
 }
@@ -405,7 +475,9 @@ const DICT_ITER_VALUE: &str = "$dict_iter_value";
 ///     __forN = $dict_iter_next(__forN_xs, __forN + 1)
 ///     body
 /// ```
-fn dict_cursor(b: &mut Block, i: usize, xs: &str, base: &str, owned: bool) {
+///
+/// A map with `IterableMapping` (`map`) has the same shape, with its own methods.
+fn dict_cursor(b: &mut Block, i: usize, xs: &str, base: &str, owned: bool, map: Option<&MapWalk>) {
     // Spans: the header nodes start at the third offset of the `for` keyword (its first two
     // start the `if true` and the hidden `let`s), the step at the second offset after the
     // header (the body's start at the first); their ends stay short, inside the loop.
@@ -421,47 +493,56 @@ fn dict_cursor(b: &mut Block, i: usize, xs: &str, base: &str, owned: bool) {
     }
     let zero = std::mem::replace(init, Expr::Unit { span: *span });
     let xs_at = at.take();
-    *init = call(DICT_ITER_NEXT, vec![ident(xs, xs_at), zero], at.take());
+    *init = match map {
+        Some(m) => m.call("first_position", vec![ident(xs, xs_at)], at.take()),
+        None => call(DICT_ITER_NEXT, vec![ident(xs, xs_at), zero], at.take()),
+    };
     // The loop follows (after the flag `desugar_break` sets up when its body breaks).
     let Some(Stmt::While { body, .. }) = b.stmts[i + 2..].iter_mut().find(|st| matches!(st, Stmt::While { .. })) else {
         return;
     };
-    dict_step(body, xs, base);
+    dict_step(body, xs, base, map);
 }
 
 /// Steps `__forN` to the next live position: `__forN = $dict_iter_next(xs, __forN + 1)`. The
 /// step is the first statement after the bindings, or inside the `if` that `desugar_break`
 /// wraps the body in when it holds a `break`. True once it is found.
-fn dict_step(b: &mut Block, xs: &str, base: &str) -> bool {
+fn dict_step(b: &mut Block, xs: &str, base: &str, map: Option<&MapWalk>) -> bool {
     for st in &mut b.stmts {
         match st {
             Stmt::Assign { target: Expr::Ident { name, .. }, value, span } if name == base => {
                 let mut at = At::new(span.start + 1, *span);
                 let step = std::mem::replace(value, Expr::Unit { span: *span });
                 let xs_at = at.take();
-                *value = call(DICT_ITER_NEXT, vec![ident(xs, xs_at), step], at.take());
+                *value = match map {
+                    Some(m) => {
+                        let here = ident(base, at.take());
+                        m.call("next_position", vec![ident(xs, xs_at), here], at.take())
+                    }
+                    None => call(DICT_ITER_NEXT, vec![ident(xs, xs_at), step], at.take()),
+                };
                 return true;
             }
             Stmt::Expr(e) => {
-                if dict_step_in(e, xs, base) {
+                if dict_step_in(e, xs, base, map) {
                     return true;
                 }
             }
             _ => {}
         }
     }
-    b.tail.as_deref_mut().is_some_and(|t| dict_step_in(t, xs, base))
+    b.tail.as_deref_mut().is_some_and(|t| dict_step_in(t, xs, base, map))
 }
 
 /// The blocks of an `if` (or a block) that may hold the step.
-fn dict_step_in(e: &mut Expr, xs: &str, base: &str) -> bool {
+fn dict_step_in(e: &mut Expr, xs: &str, base: &str, map: Option<&MapWalk>) -> bool {
     match e {
         Expr::If { then_block, elsifs, else_block, .. } => {
-            dict_step(then_block, xs, base)
-                || elsifs.iter_mut().any(|arm| dict_step(&mut arm.body, xs, base))
-                || else_block.as_mut().is_some_and(|b| dict_step(b, xs, base))
+            dict_step(then_block, xs, base, map)
+                || elsifs.iter_mut().any(|arm| dict_step(&mut arm.body, xs, base, map))
+                || else_block.as_mut().is_some_and(|b| dict_step(b, xs, base, map))
         }
-        Expr::Block(inner) => dict_step(inner, xs, base),
+        Expr::Block(inner) => dict_step(inner, xs, base, map),
         _ => false,
     }
 }
@@ -493,11 +574,11 @@ fn by_value_block(b: &mut Block, owned: &HashMap<String, Walk>) {
     let mut i = 0;
     while i < b.stmts.len() {
         if let Stmt::Let { name, span, .. } = &b.stmts[i] {
-            if let Some(&walk) = owned.get(name.as_str()) {
+            if let Some(walk) = owned.get(name.as_str()).cloned() {
                 let var = name.clone();
                 let base = var.trim_end_matches("_v").to_string();
                 let span = *span;
-                let is_owned = walk == Walk::OwnedList;
+                let is_owned = matches!(walk, Walk::OwnedList);
                 let new_name = if is_owned { format!("{base}_own") } else { format!("{base}_xs") };
                 if let Stmt::Let { name, .. } = &mut b.stmts[i] {
                     *name = new_name.clone();
@@ -509,10 +590,16 @@ fn by_value_block(b: &mut Block, owned: &HashMap<String, Walk>) {
                     b.stmts.insert(i + 1, Stmt::Expr(reverse));
                 }
                 let dict = matches!(walk, Walk::Dict { .. });
-                if let Walk::Dict { owned } = walk {
-                    dict_cursor(b, i, &new_name, &base, owned);
+                let map = match &walk {
+                    Walk::Map(m) => Some(m.clone()),
+                    _ => None,
+                };
+                match &walk {
+                    Walk::Dict { owned } => dict_cursor(b, i, &new_name, &base, *owned, None),
+                    Walk::Map(m) => dict_cursor(b, i, &new_name, &base, m.owned, Some(m)),
+                    _ => {}
                 }
-                let sub = Subst { var, base, to: new_name, owned: is_owned, dict };
+                let sub = Subst { var, base, to: new_name, owned: is_owned, dict, map };
                 for st in &mut b.stmts[i + 1..] {
                     stmt_exprs(st, &mut |e| sub.apply(e));
                 }
@@ -537,6 +624,9 @@ struct Subst {
     /// A `Dict`: `list_len(v)` becomes `$dict_iter_end(xs)` and `list_get(v, __forN)`
     /// `$dict_iter_key(xs, __forN)`.
     dict: bool,
+    /// A map with `IterableMapping`: `__forN < list_len(v)` becomes `__forN >= 0`, and the reads
+    /// of the entry, its `key_at` and `value_at`.
+    map: Option<std::rc::Rc<MapWalk>>,
 }
 
 impl Subst {
@@ -569,6 +659,33 @@ impl Subst {
                         *name = "list_pop".into();
                     }
                     args.truncate(1);
+                }
+            }
+        }
+        if let Some(map) = &self.map {
+            if let Expr::Binary { op: op @ BinOp::Lt, left, right, .. } = e {
+                if is(left, &self.base) && callee(right).as_deref() == Some("list_len") {
+                    *op = BinOp::Ge;
+                    let at = right.span();
+                    **right = Expr::Int { value: 0, span: at };
+                }
+            }
+            let read = match callee(e).as_deref() {
+                Some("list_get") => Some(("key_at", map.copy_key)),
+                Some(DICT_ITER_VALUE) => Some(("value_at", map.copy_value)),
+                _ => None,
+            };
+            if let (Some((method, copy)), Expr::Call { args, span, .. }) = (read, &mut *e) {
+                if args.len() == 2 && is(&args[0], &self.var) && is(&args[1], &self.base) {
+                    let at = *span;
+                    let entry = map.call(method, std::mem::take(args), at);
+                    *e = if copy {
+                        // The read gets a span of its own: the call keeps the one it had.
+                        let end = Span { end: at.end + 8, ..at };
+                        Expr::Unary { op: UnOp::Deref, expr: Box::new(entry), span: end }
+                    } else {
+                        entry
+                    };
                 }
             }
         }

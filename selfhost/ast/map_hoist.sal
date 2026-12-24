@@ -1,0 +1,118 @@
+# A map built by statements (a literal, a union, a comprehension) inside an expression goes just
+# before the statement when that is the order the program says (SPEC «Diccionarios», «Literales»).
+# Mirror of `names_read` and `touches` in src/comprehensions.rs, for `cm_expr`
+# (front/comprehensions.sal) and `mapping_hoist` (sem/mapping_literals.sal).
+import tast
+
+# The names `e` reads, added to `out`. The name of a function called is not a read.
+fn map_hoist_names(e: &Expr, out: &mut List[String]) -> Int ! alloc
+    match e
+        XIdent(name) =>
+            out.push(name.dup())
+            0
+        XBin(op, l, r) => map_hoist_names(&l, out) + map_hoist_names(&r, out)
+        XCall(name, args, targs, xp) =>
+            # `s.len()` on a local is the call `s.len`: the receiver is in the name.
+            dot = name.index_of(".")
+            if dot > 0
+                out.push(name.slice(0, dot))
+            map_hoist_names_all(&args, out)
+        XTo(place, inner) => map_hoist_names(&inner, out)
+        XOn(place, body, kern, idx) => map_hoist_names_block(&body, out)
+        XBlock(body) => map_hoist_names_block(&body, out)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            map_hoist_names(&cond, out)
+            map_hoist_names_block(&then_b, out)
+            for a in &elsifs
+                map_hoist_names(&a.cond, out)
+                map_hoist_names_block(&a.body, out)
+            map_hoist_names_block(&else_b, out)
+        XWhile(cond, body) => map_hoist_names(&cond, out) + map_hoist_names_block(&body, out)
+        XField(base, fld) => map_hoist_names(&base, out)
+        XLambda(param, body) => map_hoist_names(&body, out)
+        XLambdaBlock(param, body) => map_hoist_names_block(&body, out)
+        XUnary(op, inner) => map_hoist_names(&inner, out)
+        XMatch(scrut, arms) =>
+            map_hoist_names(&scrut, out)
+            for a in &arms
+                map_hoist_names(&a.body, out)
+                map_hoist_names_block(&a.suite, out)
+            0
+        XTry(inner) => map_hoist_names(&inner, out)
+        _ => 0
+
+fn map_hoist_names_all(xs: &List[Expr], out: &mut List[String]) -> Int ! alloc
+    for x in xs
+        map_hoist_names(&x, out)
+    0
+
+fn map_hoist_names_block(b: &TBlock, out: &mut List[String]) -> Int ! alloc
+    for st in &b.stmts
+        map_hoist_names(&st.target, out)
+        map_hoist_names(&st.expr, out)
+    map_hoist_names(&b.tail, out)
+
+fn map_hoist_mentions(e: &Expr, reads: &List[String]) -> Int ! alloc
+    names = List.new[String]()
+    map_hoist_names(e, &mut names)
+    for n in &names
+        for r in reads
+            if r.eq(&n) == 1
+                return 1
+    0
+
+# 1 when `e` hands one of `reads` to a call, a `&`/`&mut` or a loop. Built ahead of the statement,
+# `e` could change it before it is read, or read it after it moved: `f(n, {a: bump(&mut n)})`
+# reads `n` first. Another plain read (`{a: n}`) changes nothing.
+fn map_hoist_touches(e: &Expr, reads: &List[String]) -> Int ! alloc
+    if reads.len() == 0
+        return 0
+    match e
+        XBin(op, l, r) => map_hoist_touches(&l, reads) + map_hoist_touches(&r, reads)
+        XCall(name, args, targs, xp) =>
+            # The markers of the mapping syntax (`$mapping_literal`) are not calls.
+            if name.len() > 0 && name.char(0) == 36
+                map_hoist_touches_all(&args, reads)
+            else
+                map_hoist_mentions(e, reads)
+        XTo(place, inner) => map_hoist_touches(&inner, reads)
+        XOn(place, body, kern, idx) => map_hoist_touches_block(&body, reads)
+        XBlock(body) => map_hoist_touches_block(&body, reads)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            found = map_hoist_touches(&cond, reads) + map_hoist_touches_block(&then_b, reads) + map_hoist_touches_block(&else_b, reads)
+            for a in &elsifs
+                found = found + map_hoist_touches(&a.cond, reads) + map_hoist_touches_block(&a.body, reads)
+            found
+        XWhile(cond, body) => map_hoist_touches(&cond, reads) + map_hoist_touches_block(&body, reads)
+        XField(base, fld) => map_hoist_touches(&base, reads)
+        XLambda(param, body) => map_hoist_touches(&body, reads)
+        XLambdaBlock(param, body) => map_hoist_touches_block(&body, reads)
+        XUnary(op, inner) =>
+            if op.eq("ref") + op.eq("refmut") > 0
+                map_hoist_mentions(&inner, reads)
+            else
+                map_hoist_touches(&inner, reads)
+        XMatch(scrut, arms) =>
+            found = map_hoist_touches(&scrut, reads)
+            for a in &arms
+                found = found + map_hoist_touches(&a.body, reads) + map_hoist_touches_block(&a.suite, reads)
+            found
+        XTry(inner) => map_hoist_touches(&inner, reads)
+        _ => 0
+
+fn map_hoist_touches_all(xs: &List[Expr], reads: &List[String]) -> Int ! alloc
+    found = 0
+    for x in xs
+        found = found + map_hoist_touches(&x, reads)
+    found
+
+fn map_hoist_touches_block(b: &TBlock, reads: &List[String]) -> Int ! alloc
+    found = map_hoist_touches(&b.tail, reads)
+    for st in &b.stmts
+        # The iterable of a `for` (`target`) is lent or moved by the loop.
+        found = found + map_hoist_touches(&st.expr, reads)
+        if st.kind == 7
+            found = found + map_hoist_mentions(&st.target, reads)
+        else
+            found = found + map_hoist_touches(&st.target, reads)
+    found

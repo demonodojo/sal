@@ -414,7 +414,7 @@ fn check_fn_effects(f: &TFn, env: &mut TEnv, used: &mut Fx) -> Result[Int, Strin
         fx_first_missing(used, &f.fx, 0)
     stack_bad = fx_used(used, 5)
     if stack_bad == 1
-        result_err_int(&"@stack let cannot hold a heap value")
+        result_err_int(&"E_TYPE: @stack let cannot hold a heap value")
     elsif miss < 0
         result_ok(0)
     else

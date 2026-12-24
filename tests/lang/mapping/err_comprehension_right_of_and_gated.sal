@@ -1,0 +1,11 @@
+# error: E_TYPE
+# The right side of `&&` may not run, so its comprehension cannot be built before the statement.
+fn full(d: Dict[Int, Int]) -> Bool
+    d.len() == 2
+
+fn main() -> Int ! alloc
+    n = 1
+    if n == 1 && full({[x]: x for x in 0..2})
+        1
+    else
+        0
