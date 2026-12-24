@@ -94,8 +94,10 @@ En x86_64:
 ```bash
 cp target/release/sal "/tmp/sal-X.Y.Z-linux-x86_64"
 cp target/release/standard "/tmp/standard-X.Y.Z-linux-x86_64"
+scripts/paquete-linux.sh target/release "/tmp/sal-X.Y.Z-linux-x86_64.tar.gz"
 gh release create "vX.Y.Z" --repo demonodojo/sal --title "sal X.Y.Z" --generate-notes \
-  "/tmp/sal-X.Y.Z-linux-x86_64" "/tmp/standard-X.Y.Z-linux-x86_64"
+  "/tmp/sal-X.Y.Z-linux-x86_64" "/tmp/standard-X.Y.Z-linux-x86_64" \
+  "/tmp/sal-X.Y.Z-linux-x86_64.tar.gz"
 ```
 
 En otra arquitectura, crea la release sin binarios y dilo.
@@ -106,7 +108,7 @@ Comprueba:
 gh release view "vX.Y.Z" --repo demonodojo/sal
 ```
 
-Tienen que estar el tag, el título `sal X.Y.Z` y, en x86_64, los dos binarios.
+Tienen que estar el tag, el título `sal X.Y.Z` y, en x86_64, los dos binarios y el `.tar.gz` (con `runtime/`, `std/` y `standard/`; es el que instala mise y el único que compila fuera del árbol de sal).
 
 ### 7. Paquete para soso
 

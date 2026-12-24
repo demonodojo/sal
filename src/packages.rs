@@ -418,14 +418,14 @@ pub fn fetch_packages(project_root: &Path, update: bool) -> Result<(), String> {
     write_lock(project_root, &LockFile { package: packages })
 }
 
-/// Compiler `std/` directory (`SAL_STD` overrides the build-time location).
+/// Compiler `std/` directory (`SAL_STD` overrides the toolchain's own).
 pub fn std_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SAL_STD") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("std")
+    crate::install::toolchain_root().join("std")
 }
 
 #[cfg(unix)]

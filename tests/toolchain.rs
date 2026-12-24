@@ -867,3 +867,56 @@ fn release_build_links_runtime_by_lto() {
     assert_eq!(native.len(), 1, "the debug build keeps a native object");
     assert!(fs::read(&native[0]).expect("read module.o").starts_with(b"\x7fELF"));
 }
+
+/// The release package (`scripts/paquete-linux.sh`) uses its own `runtime/`, `std/` and
+/// `standard/`, not those of the tree it was built in. The packaged files are broken on purpose:
+/// a fallback to the source tree would succeed and fail this test.
+#[test]
+fn linux_package_uses_its_own_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let tar = tmp.path().join("sal-pkg.tar.gz");
+    let ok = Command::new(root().join("scripts/paquete-linux.sh"))
+        .arg(sal_bin().parent().unwrap())
+        .arg(&tar)
+        .status()
+        .expect("package script");
+    assert!(ok.success());
+    let ok = Command::new("tar").arg("xzf").arg(&tar).arg("-C").arg(tmp.path()).status().expect("tar");
+    assert!(ok.success());
+    let pkg = tmp.path().join("sal-pkg").canonicalize().expect("package root");
+
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::copy(root().join("examples/hello.sal"), project.join("hello.sal")).unwrap();
+    fs::write(
+        project.join("Sal.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\n\n[dependencies]\nio = { std = \"io\" }\n",
+    )
+    .unwrap();
+    let run = |bin: &str, args: &[&str]| {
+        Command::new(pkg.join("bin").join(bin))
+            .args(args)
+            .current_dir(&project)
+            .env_remove("SAL_STD")
+            .env_remove("SAL_HOME")
+            .output()
+            .expect("run packaged binary")
+    };
+
+    let out = run("sal", &["run", "hello.sal"]);
+    assert_eq!(out.status.code(), Some(42), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let out = run("sal", &["install"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_link(project.join("sal_modules/io")).unwrap(), pkg.join("std/io"));
+
+    fs::write(pkg.join("runtime/sal_runtime.c"), "#error packaged runtime\n").unwrap();
+    let out = run("sal", &["build", "hello.sal"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("packaged runtime"));
+
+    fs::write(pkg.join("standard/main.sal"), "fn main( -> Int\n    0\n").unwrap();
+    let out = run("standard", &["check", "hello.sal"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_PARSE"));
+}

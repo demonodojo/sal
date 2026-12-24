@@ -180,6 +180,7 @@ jobs:
           cp LICENSE.txt NOTICE /tmp/sal-release/
           cp target/release/sal "/tmp/sal-release/sal-$VERSION-linux-x86_64"
           cp target/release/standard "/tmp/sal-release/standard-$VERSION-linux-x86_64"
+          scripts/paquete-linux.sh target/release "/tmp/sal-release/sal-$VERSION-linux-x86_64.tar.gz"
       - uses: actions/checkout@v4
         with:
           path: release-tools

@@ -657,7 +657,7 @@ fn runtime_dir(root: &Path) -> PathBuf {
     if candidate.join("sal_runtime.c").exists() {
         candidate
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime")
+        crate::install::toolchain_root().join("runtime")
     }
 }
 

@@ -331,6 +331,20 @@ With `--instrument`, the binary includes probes for `LEAK`, `OOB`, `USE_AFTER_FR
 
 ## Installation
 
+### With mise (linux x86_64)
+
+[mise](https://mise.jdx.dev) installs `sal` and `standard` and pins the version per project. Clang is still required.
+
+```toml
+# mise.toml
+[tools]
+"github:demonodojo/sal" = { version = "X.Y.Z", asset_pattern = "sal-*-linux-x86_64.tar.gz" }
+```
+
+Replace `X.Y.Z` with a version later than 0.9.1: earlier releases do not include the `.tar.gz` package. Then run `mise install`. In older mise versions the `github:` backend is experimental (`mise settings experimental=true`). After changing version, run `sal install` again if the project has `std` dependencies: their links in `sal_modules/` point to the installed version.
+
+### From source
+
 Requirements: Rust (2021 edition) and Clang.
 
 ```bash

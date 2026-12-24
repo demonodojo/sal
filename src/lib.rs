@@ -13,6 +13,7 @@ pub mod effects;
 pub mod fmt;
 pub mod fuse;
 pub mod incremental;
+pub mod install;
 pub mod interp;
 pub mod reflect;
 pub mod inline_for;
