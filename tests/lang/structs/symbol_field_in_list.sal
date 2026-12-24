@@ -1,0 +1,25 @@
+# exit: 7
+# A struct with a `Symbol` field has a descriptor (`S(si)`): it goes into a list, comes back by
+# reference and is cloned, and each copy is released once. 3 (the active one at index 1) + 4
+# (the length of "beta").
+struct Job
+    name: String
+    state: Symbol
+
+fn active_index(jobs: &List[Job]) -> Int
+    i = 0
+    found = 0 - 1
+    while i < jobs.len()
+        if jobs.get(i).state == :active
+            found = i
+        i = i + 1
+    found
+
+fn main() -> Int ! alloc
+    jobs = List.new[Job]()
+    jobs.push(Job("alpha".clone(), :idle))
+    jobs.push(Job("beta".clone(), :active))
+    jobs.push(Job("gamma".clone(), :idle))
+    i = active_index(&jobs)
+    c = jobs.get(i).clone()
+    i + 2 + c.name.len()

@@ -81,13 +81,92 @@ fn cell_scan_direct(e: &Expr) -> Int ! alloc
 
 # A callee returning a mutable cell reference may lend its argument
 # beyond the call. Its owned local cannot use the temporary-call cell ABI.
+# Such a callee (`fn_cell_rets` in src/string_expr.rs) declares `-> &mut T` of a cell type, or
+# its tail is a slot: `xs.get_mut(i)`, a field of one, or a call to another such callee. Each
+# fn is walked once per question (`seen`; `yes` keeps those found), as the bootstrap's fixpoint.
 fn cell_scan_returned_ref(env: &TEnv, fns: &List[TFn], name: &String, i: Int) -> Int ! alloc
-    if i >= fns.len()
-        0
-    elsif fns.get(i).name.eq(name) == 1
-        tt_is_cell_param(&env.structs, &fns.get(i).ret)
-    else
-        cell_scan_returned_ref(env, fns, name, i + 1)
+    seen = List.new[String]()
+    yes = List.new[String]()
+    cell_ret_fn(env, fns, name, &mut seen, &mut yes)
+
+fn cell_ret_fn(env: &TEnv, fns: &List[TFn], name: &String, seen: &mut List[String], yes: &mut List[String]) -> Int ! alloc
+    if cell_ret_has(yes, name) == 1
+        return 1
+    if cell_ret_has(seen, name) == 1
+        return 0
+    seen.push(name.dup())
+    i = 0
+    while i < fns.len()
+        f = fns.get(i)
+        if f.name.eq(name) == 1
+            r = if tt_is_cell_param(&env.structs, &f.ret) == 1
+                1
+            else
+                cell_ret_tail(env, fns, &f.body.tail, seen, yes)
+            if r == 1
+                yes.push(name.dup())
+            return r
+        i = i + 1
+    0
+
+fn cell_ret_has(xs: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < xs.len()
+        if xs.get(i).eq(name) == 1
+            return 1
+        i = i + 1
+    0
+
+# `expr_returns_cell_handle` in src/string_expr.rs.
+fn cell_ret_tail(env: &TEnv, fns: &List[TFn], e: &Expr, seen: &mut List[String], yes: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => cell_ret_slot(env, fns, e, seen, yes)
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 0
+                0
+            else
+                match inner
+                    XField(base, field) => cell_ret_slot(env, fns, &base, seen, yes)
+                    _ => cell_ret_slot(env, fns, &inner, seen, yes)
+        XBlock(body) => cell_ret_tail(env, fns, &body.tail, seen, yes)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            if has_else == 0 || cell_ret_tail(env, fns, &then_b.tail, seen, yes) == 0 || cell_ret_tail(env, fns, &else_b.tail, seen, yes) == 0
+                0
+            else
+                k = 0
+                ok = 1
+                while k < elsifs.len() && ok == 1
+                    ok = cell_ret_tail(env, fns, &elsifs.get(k).body.tail, seen, yes)
+                    k = k + 1
+                ok
+        XMatch(scrut, arms) =>
+            k = 0
+            ok = if arms.len() == 0
+                0
+            else
+                1
+            while k < arms.len() && ok == 1
+                ok = cell_ret_tail(env, fns, &arms.get(k).body, seen, yes)
+                k = k + 1
+            ok
+        XTry(inner) => cell_ret_tail(env, fns, &inner, seen, yes)
+        _ => 0
+
+fn cell_ret_slot(env: &TEnv, fns: &List[TFn], e: &Expr, seen: &mut List[String], yes: &mut List[String]) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_get") == 1
+                if args.len() == 0
+                    0
+                else
+                    match args.get(0)
+                        XUnary(op, inner) => op.eq("refmut")
+                        _ => 0
+            elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("$dict_nested_slot") + name.eq("mutex_enter") > 0
+                1
+            else
+                cell_ret_fn(env, fns, &name, seen, yes)
+        _ => 0
 
 fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut List[String]) -> Int ! alloc
     match e
@@ -106,7 +185,7 @@ fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut
 
 fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: &String, args: &List[Expr], names: &mut List[String]) -> Int ! alloc
     flags = cell_scan_flags(env, fns, name, 0)
-    returns_cell = if flags.len() > 0
+    returns_cell = if flags.contains("1") == 1
         cell_scan_returned_ref(env, fns, name, 0)
     else
         0

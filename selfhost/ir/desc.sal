@@ -137,6 +137,8 @@ fn desc_struct_text(structs: &List[TStruct], enums: &List[TEnum], name: &String,
             ""
         elsif (&sd.fields).len() < 2
             ""
+        elsif tt_struct_has_drop(&sd) == 1
+            ""
         else
             body = desc_fields_text(structs, enums, &sd.fields, 0, (&sd.fields).len(), depth + 1, "")
             if body.contains("?") == 1
@@ -162,6 +164,8 @@ fn desc_field_text(structs: &List[TStruct], enums: &List[TEnum], ty: &String, de
         "i"
     elsif t.eq("Bool") == 1
         "i"
+    elsif t.eq("Symbol") == 1
+        "i"
     elsif enum_named_t(enums, &t, 0, enums.len()) == 1
         "E"
     else
@@ -182,6 +186,8 @@ fn field_class_text(enums: &List[TEnum], ty: &String) -> Int ! alloc
     elsif t.eq("Float") == 1
         0
     elsif t.eq("Bool") == 1
+        0
+    elsif t.eq("Symbol") == 1
         0
     elsif enum_named_t(enums, &t, 0, enums.len()) == 1
         2

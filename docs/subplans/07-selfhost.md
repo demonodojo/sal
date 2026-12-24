@@ -70,6 +70,16 @@ Paridad medida por `tests/selfhost_ir.rs::selfhost_ir_matches_bootstrap_on_parit
 el IR del selfhost coincide con el del arranque en los `.sal` de esa lista (incluido el propio
 `selfhost/`).
 
+Todos los programas válidos de `tests/lang` dan la misma IR en los dos (2026-12-23, 912 de 912).
+Las tres últimas diferencias: un campo `Symbol` no tenía descriptor en `desc_field_text` (`c =
+s.clone()` iba por `clone.<S>` en vez de `sal_desc_copy`; ahora también un struct con `Drop` se
+queda sin descriptor, como `struct_desc_at`); `bk_publish` no conocía el tipo de retorno de las
+fns de otros módulos, así que pasar por valor un struct `Copy` ligado desde una de ellas publicaba
+un movimiento y la cola no soltaba su caja (`module_struct_value.sal`); y una fn cuya cola es una
+ranura (`c.xs.get_mut(i)`, o una llamada a otra así) cuenta como `fn_cell_rets`, de modo que su
+argumento `&mut` de un struct de celda vive en una celda local y no en una temporal por llamada
+(`cell_ret_fn` en `local_cells.sal`, `field_assign_through_mut_call.sal`).
+
 Funciones de `any[P]` en la IR (2026-12-09): `lower_program_typed` añade al final, como
 `any_glue_fns` de `src/ir.rs`, `sal_any_drop_<T>` (suelta el payload con `drop.<T>`,
 `sal_struct_free_box` o `sal_enum_free`) y, para un struct que viaja en registros, los thunks

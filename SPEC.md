@@ -513,7 +513,7 @@ La sintaxis de diccionario la elige el tipo nominal del receptor por los protoco
 - En una ruta anidada, las claves y el valor escrito tienen que ser literales o locales: una llamada (`d[key()][2]`, `d.server.port = make()`) es `E_TYPE`. Al sustituir un valor con dueño en una ruta, el nuevo valor tiene que ser un local con dueño (`d.server.name = d"x"` es `E_TYPE`; una referencia, también) y la raíz un local con dueño o un parámetro `&mut Dict` (por valor o a través de `&`, `E_BORROW`).
 - `len(d)` no existe: se escribe `d.len()`.
 
-Los dos compiladores aplican estas reglas y dan los mismos resultados en los tests de `tests/lang/mapping` (`selfhost_meets_language_conformance`); el IR que emiten todavía no es idéntico en todos esos programas.
+Los dos compiladores aplican estas reglas y dan los mismos resultados en los tests de `tests/lang/mapping` (`selfhost_meets_language_conformance`), con el mismo IR en todos los programas válidos de ese directorio (`PARITY_FILES` en `tests/selfhost_ir.rs`).
 
 ### Reflexión
 

@@ -1986,6 +1986,10 @@ fn bk_publish(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], seen:
         if tt_struct_find(&c.env.structs, &sd.name) < 0
             c.env.structs.push(sd.clone())
         i = i + 1
+    # And the return types of the fns of the other modules: `p = pt_make(3)` with `Pt` from
+    # another file is a `Copy` struct, so passing it on publishes no move. The module's own
+    # fns come first and win (`tt_index_of`).
+    tenv_fill(&mut c.env, seen, 0, seen.len())
     bk_ref_fns(&mut c, &tp.fns)
     own_ctor_structs(&mut c.types.ctors, structs, 0, structs.len())
     own_ctor_enums(&mut c.types.ctors, enums, 0, enums.len())
