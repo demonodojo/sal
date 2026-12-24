@@ -1,5 +1,5 @@
-# error: E_TYPE
-# A `while` condition runs many times: its comprehension cannot be built once before the loop.
+# exit: 3
+# A `while` condition builds its comprehension on every round.
 fn count(d: Dict[Int, Int]) -> Int
     d.len()
 

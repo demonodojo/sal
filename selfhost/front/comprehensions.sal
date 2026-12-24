@@ -14,7 +14,8 @@
 # The `let` takes the declared type of a `let`, or the result of the fn for a `return` or the tail
 # of its body; otherwise the preliminary inference (`mapping_literals.sal`) types the map from
 # its first `$comprehension_put`. Inside an expression the map is built just before the statement
-# when that is the order the program says (`cm_expr`), as a literal; otherwise it is an error.
+# when that is the order the program says (`cm_expr`), as a literal; otherwise in a block where it
+# stands.
 import "../ast/tast.sal"
 import "../ast/map_hoist.sal"
 
@@ -99,7 +100,7 @@ fn cm_first(e: &Expr, out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! 
     reads = List.new[String]()
     cm_expr(e, &mut state, &mut reads, out, errs)
 
-# An expression no comprehension can leave.
+# An expression no comprehension can leave: they are built in it.
 fn cm_fixed(e: &Expr, errs: &mut List[String]) -> Expr ! alloc
     state = List.new[Int]()
     state.push(0)
@@ -166,12 +167,14 @@ fn cm_inert(e: &Expr) -> Int ! alloc
 # Builds the comprehensions of `e` into `out`, before its statement, and reaches the blocks nested
 # in it. `state[0]` is 1 while nothing with an effect has been evaluated before in the statement,
 # and `reads` has the names read (`map_hoist_touches`): a comprehension that would run out of
-# order, or that may not run or runs many times, is an error.
+# order, or that may not run or runs many times, is built where it stands instead.
 fn cm_expr(e: &Expr, state: &mut List[Int], reads: &mut List[String], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     if cm_is_comprehension(e) == 1
         if state.get(0) == 0 || map_hoist_touches(e, reads) > 0
-            cm_fail(errs)
-            return XNone
+            # Built where it stands, in a block whose value is the map.
+            stmts = List.new[TStmt]()
+            built = cm_expand(e, &"", &mut stmts, errs)
+            return XBlock(TBlock(stmts, built, 0))
         return cm_expand(e, &"", out, errs)
     match e
         XIdent(name) =>

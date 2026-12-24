@@ -1918,6 +1918,7 @@ fn lower_fn(
         param_modes,
         &HashSet::new(),
         &HashSet::new(),
+        None,
     );
     if let Some(r) = ret {
         instructions.push(r);
@@ -2368,7 +2369,8 @@ fn struct_of_type(t: &Type, strings: &StringEnv) -> Option<String> {
 }
 /// A `return` inside an `if` branch leaves every open scope: the struct locals of the open
 /// branches (innermost first) and of the fn body are released before the value goes out. The return itself is part
-/// of each scope, so a local it moves is not released. `anywhere`: also outside every branch (the
+/// of each scope, so a local it moves is not released. The parameters taken by value go with the
+/// body. `anywhere`: also outside every branch (the
 /// failing path of a `try`, which is not the end of the fn).
 fn return_struct_drops(
     anywhere: bool,
@@ -2397,11 +2399,16 @@ fn return_struct_drops(
                 return Vec::new();
             }
             out.push((ctx.f.body.clone(), HashSet::new()));
+            let body = out.len() - 1;
             out.into_iter()
-                .map(|(mut block, outer)| {
+                .enumerate()
+                .map(|(i, (mut block, outer))| {
                     block.stmts.push(ret.clone());
                     let mut synth = ctx.f.signature();
-                    synth.params = Vec::new();
+                    // The fn owns the structs it takes by value: they go with its body.
+                    if i != body {
+                        synth.params = Vec::new();
+                    }
                     synth.body = block;
                     (synth, outer, ctx.param_modes.clone())
                 })
@@ -2412,7 +2419,7 @@ fn return_struct_drops(
     // rara, en vez de liberar dos veces (SPEC «Memoria»).
     let mut released: HashSet<String> = HashSet::new();
     for (synth, outer, param_modes) in scopes {
-        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &outer, &released);
+        emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, &outer, &released, Some(ret));
         for name in fn_struct_bindings(&synth, strings).into_keys() {
             released.insert(name);
         }
@@ -2451,7 +2458,7 @@ fn reassign_struct_drop(
         return;
     };
     let env: HashMap<String, String> = [(name.to_string(), old.to_string())].into_iter().collect();
-    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &HashSet::new(), &HashSet::new());
+    emit_struct_string_drops(&synth, instructions, &env, counter, strings, &param_modes, &HashSet::new(), &HashSet::new(), None);
 }
 
 /// `name = value` over a struct local that is moved somewhere in the fn (so
@@ -2576,7 +2583,7 @@ fn block_struct_drops(
     let Some((synth, param_modes)) = scoped else {
         return;
     };
-    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, outer, &HashSet::new());
+    emit_struct_string_drops(&synth, instructions, env, counter, strings, &param_modes, outer, &HashSet::new(), None);
 }
 
 /// `outer`: names bound before the scope `f.body` (empty for a fn body). A struct local of the
@@ -2591,8 +2598,12 @@ fn emit_struct_string_drops(
     param_modes: &HashMap<String, Vec<ParamMode>>,
     outer: &HashSet<String>,
     released: &HashSet<String>,
+    exit: Option<&Stmt>,
 ) {
-    let moved = moved_in_scope(f);
+    let moved = match exit {
+        Some(ret) => moved_at_exit(f, ret),
+        None => moved_in_scope(f),
+    };
     let alias = list_alias_locals(f, strings);
     let reads = field_reads(f, strings);
     FIELD_FLAGS_AT.with(|fl| {
@@ -3228,6 +3239,23 @@ fn moved_in_scope(f: &FnDef) -> HashSet<String> {
         .collect();
     moved.extend(crate::drops::released_locals(&f.name));
     moved.extend(scope_value_locals(&f.body));
+    moved
+}
+
+/// Those of the scope `f.body` where the `return` `ret` leaves it (a failing `try` counts as one
+/// with no value): a local that no path to it has moved is still owned there, whatever moves it or
+/// hands it out elsewhere (`published_owned_at`).
+fn moved_at_exit(f: &FnDef, ret: &Stmt) -> HashSet<String> {
+    let mut moved = moved_in_scope(f);
+    let Stmt::Return { value, span } = ret else { return moved };
+    if let Some(owned) = crate::borrowck::published_owned_at(&f.name, *span) {
+        let released = crate::drops::released_locals(&f.name);
+        let handed = match value {
+            Some(Expr::Ident { name, .. }) => Some(name),
+            _ => None,
+        };
+        moved.retain(|n| !owned.contains(n) || released.contains(n) || Some(n) == handed);
+    }
     moved
 }
 
@@ -6426,7 +6454,7 @@ fn lower_expr_inner(
             });
             dest
         }
-        Expr::Try { expr: inner, on_err, .. } => {
+        Expr::Try { expr: inner, on_err, span } => {
             let v = lower_expr_simple(inner, instructions, env, counter, tensors, fn_names, host_literals, strings);
             // Failing variant (`Err` / `None`) of the operand's enum.
             let fail_tag = match strings.expr_type(inner) {
@@ -6454,7 +6482,7 @@ fn lower_expr_inner(
             for st in on_err {
                 lower_stmt(st, &mut then_body, &mut err_env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
             }
-            let ret = Stmt::Return { value: None, span: inner.span() };
+            let ret = Stmt::Return { value: None, span: *span };
             return_struct_drops(true, &ret, &mut then_body, &err_env, counter, strings);
             then_body.push(IrInst::Return { value: v.clone() });
             *counter += 1;
@@ -6471,8 +6499,17 @@ fn lower_expr_inner(
             *counter += 1;
             let payload = format!("t{counter}");
             instructions.push(IrInst::EnumField { dest: payload.clone(), value: v.clone(), index: 0 });
-            // A call's box is a temporary: the payload moves out and the shell is released.
-            if matches!(inner.as_ref(), Expr::Call { .. }) {
+            // A call's box is a temporary: the payload moves out and the shell is released. So is
+            // that of a local the `try` moves.
+            let moved_local = |name: &str, at: Span| {
+                SCOPE_CTX.with(|c| c.borrow().as_ref().is_some_and(|ctx| {
+                    crate::borrowck::published_moves(&ctx.f.name).iter()
+                        .any(|m| m.place == name && (m.start, m.end) == (at.start, at.end))
+                }))
+            };
+            if matches!(inner.as_ref(), Expr::Call { .. })
+                || matches!(inner.as_ref(), Expr::Ident { name, span } if moved_local(name, *span))
+            {
                 instructions.push(IrInst::Call {
                     dest: None,
                     func: "sal_enum_free_shell".into(),

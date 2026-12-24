@@ -1,0 +1,40 @@
+# exit: 8
+# A `try` in the middle of an expression releases only what is still owned there.
+struct P
+    a: String
+    b: String
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn f(n: Int) -> Result[Int, Int]
+    if n > 0
+        Ok(n)
+    else
+        Err(7)
+
+fn h(n: Int) -> Result[Int, Int] ! alloc
+    p = mk()
+    q = mk()
+    v = (try f(n)) + eat(p) + (try f(1)) + eat(q)
+    Ok(v - 5)
+
+fn g(n: Int) -> Int ! alloc
+    match h(n)
+        Ok(v) => v
+        Err(e) => e
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

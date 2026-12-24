@@ -1,0 +1,40 @@
+# exit: 6
+# Maps in a lambda, in a scrutinee and in an arm.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+# A map in a `match` arm, in the scrutinee and in a lambda.
+fn twice(f: fn(Int) -> Int, n: Int) -> Int
+    f(n) + f(1)
+
+fn go(i: Int) -> Int ! alloc, io
+    xs = List.new[Int]()
+    xs.push(1)
+    xs.push(2)
+    a = twice((x) => size({a: x.to_str(), b: "c".dup()}), xs.len())
+    k = match size({a: "1".dup()})
+        1 => size({a: "x".dup(), b: "y".dup()})
+        _ => 9
+    k + a
+
+fn main() -> Int ! alloc, io
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

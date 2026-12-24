@@ -137,6 +137,19 @@ fn popped_enum(e: &Expr) -> bool {
         && matches!(type_at(e), Some(Type::Named { name, .. }) if is_ownable_enum(&name))
 }
 
+/// The same for an element that is a container (`xs.pop()` of a `List[List[T]]`): its release.
+fn popped_container(e: &Expr) -> Option<&'static str> {
+    if !matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop")) {
+        return None;
+    }
+    match type_at(e)? {
+        Type::Named { name, args, .. } if name == "List" && args.len() == 1 => Some("list_free"),
+        Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => Some("dict_free"),
+        Type::Named { name, args, .. } if name == "Bytes" && args.is_empty() => Some("bytes_free"),
+        _ => None,
+    }
+}
+
 /// `list_new[E]()` of a user enum: the list owns the boxes stored in it.
 fn list_enum_arg(type_args: &[TypeArg]) -> bool {
     matches!(type_args, [TypeArg::Type(Type::Named { name, args, .. })] if args.is_empty() && is_enum_type(name))
@@ -330,13 +343,19 @@ fn user_container_call(e: &Expr) -> bool {
             if matches!(user_call_kind(name, e), Some("list_free" | "dict_free" | "bytes_free"))))
 }
 
+/// `xs.clone()`, `d.clone()`, `d.keys()`: a new container that only the caller owns.
+fn is_new_container(e: &Expr) -> bool {
+    matches!(e, Expr::Call { func, .. }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_clone" | "dict_clone" | "dict_keys" | "dict_values")))
+}
+
 /// The first argument of a builtin that only reads a container (`xs.len()`, `d.get(k)`): a
 /// temporary passed there is still the caller's to release.
 fn reads_container_arg(name: &str, i: usize) -> bool {
     (i == 0 && matches!(name, "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot")) || (i == 1 && name == "dict_contains_key") || i == 0
         && matches!(
             name,
-            "list_len" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
+            "list_len" | "list_clone" | "dict_clone" | "list_get" | "list_option_get_ref" | "list_option_get_mut" | "dict_len" | "dict_get" | "dict_has" | "dict_at" | "dict_index" | "dict_at_mut" | "dict_keys" | "dict_values"
                 | "$dict_iter_end" | "$dict_iter_next" | "$dict_iter_key" | "$dict_iter_value"
                 | "dict_get_or"
                 | "bytes_len" | "bytes_ptr" | "bytes_get_u8" | "bytes_get_u16" | "bytes_get_u32"
@@ -538,7 +557,7 @@ impl Hoist {
                         // `x.fields().len()`, `g().len()`: a container a call hands over and a
                         // reader builtin only reads (an `any` method or a user fn).
                         let any_temp = reads_container_arg(&callee, i)
-                            && (any_call_kind(&a).is_some() || user_container_call(&a) || is_fresh_bytes(&a));
+                            && (any_call_kind(&a).is_some() || user_container_call(&a) || is_new_container(&a) || is_fresh_bytes(&a));
                         // `Opt.of(3).get()`: a value a user fn hands over, lent to another
                         // user fn's `&self` / `&T` parameter, is dropped after the statement.
                         let lent = lends_to_user_fn(&callee, i) && user_owned_temp(&a);
@@ -584,9 +603,13 @@ impl Hoist {
                 if out.len() > first {
                     for i in (0..nargs.saturating_sub(1)).rev() {
                         // The receiver of a builtin is lent when the call runs, after its arguments.
-                        let receiver = i == 0 && is_place(&args[0]) && !USER_FNS.with(|f| f.borrow().contains(&callee));
+                        let receiver = i == 0 && is_place(&args[0]) && !takes_its_args(&callee);
                         if !receiver {
-                            self.keep_order(&mut args[i], ends[i + 1], out);
+                            if takes_its_args(&callee) && read_by_map(&args[i], &out[ends[i + 1]..]) {
+                                self.keep_bound(&mut args[i], ends[i + 1], out);
+                            } else {
+                                self.keep_order(&mut args[i], ends[i + 1], out);
+                            }
                         }
                     }
                 }
@@ -704,6 +727,17 @@ impl Hoist {
             // before it fail: its temporaries are bound inside it, in a block that ends with the
             // condition (as the right operand of `&&`). `while` conditions re-run, so they are left
             // alone.
+            // The block a map is built in where its expression stands (`build_in_place` in
+            // src/mapping_literals.rs): its statements go ahead of this one, as any temporary, and
+            // `keep_order` binds what ran before.
+            Expr::Block(b) if is_built_map(&b) => {
+                let b = self.block(b);
+                out.extend(b.stmts);
+                *b.tail.expect("the map")
+            }
+            Expr::To { place, expr, span } if holds_block(&expr) => Expr::To { place, expr: Box::new(self.expr(*expr, out)), span },
+            Expr::Try { expr, on_err, span } if holds_block(&expr) => Expr::Try { expr: Box::new(self.expr(*expr, out)), on_err, span },
+            Expr::Lambda { params, body, span } if holds_block(&body) => Expr::Lambda { params, body: Box::new(self.arm_body(*body)), span },
             Expr::If { cond, then_block, elsifs, else_block, span } => Expr::If {
                 cond: {
                     let c = self.expr(*cond, out);
@@ -772,15 +806,17 @@ impl Hoist {
                 self.keep_order(right, at, out);
                 self.keep_order(left, at, out);
             }
-            e => {
-                self.n += 1;
-                let name = format!("__tmp{}", self.n);
-                let fake = Span { start: u32::MAX - self.n, end: u32::MAX - self.n, line: 0, col: 0 };
-                let bound = Expr::Ident { name: name.clone(), span: e.span() };
-                let init = std::mem::replace(e, bound);
-                out.insert(at, Stmt::Let { name, ty: None, init, frozen: false, stack: false, span: fake });
-            }
+            e => self.keep_bound(e, at, out),
         }
+    }
+
+    fn keep_bound(&mut self, e: &mut Expr, at: usize, out: &mut Vec<Stmt>) {
+        self.n += 1;
+        let name = format!("__tmp{}", self.n);
+        let fake = Span { start: u32::MAX - self.n, end: u32::MAX - self.n, line: 0, col: 0 };
+        let bound = Expr::Ident { name: name.clone(), span: e.span() };
+        let init = std::mem::replace(e, bound);
+        out.insert(at, Stmt::Let { name, ty: None, init, frozen: false, stack: false, span: fake });
     }
 
     /// The body of a `match` arm: its temporaries are bound inside the arm, where the pattern
@@ -838,6 +874,7 @@ impl Hoist {
                     stmts.push(Stmt::Expr(e));
                 }
                 Stmt::While { cond, body, span } => {
+                    let cond = if holds_block(&cond) { self.arm_body(cond) } else { cond };
                     let body = self.block(body);
                     stmts.push(Stmt::While { cond, body, span });
                 }
@@ -849,6 +886,45 @@ impl Hoist {
         }
         let tail = b.tail.map(|t| Box::new(self.expr(*t, &mut stmts)));
         Block { stmts, tail, span: b.span }
+    }
+}
+
+/// A user fn or a constructor: an argument that is a local moves into it.
+fn takes_its_args(callee: &str) -> bool {
+    USER_FNS.with(|f| f.borrow().contains(callee))
+        || callee.rsplit("__").next().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// Whether the argument `e` is a local (or a field of one) that a map built after it reads
+/// (`two(s, {a: s.len()})`): it moves first, so the read is `E_MOVED`, as in Rust.
+fn read_by_map(e: &Expr, later: &[Stmt]) -> bool {
+    let mut root = e;
+    while let Expr::Field { base, .. } = root {
+        root = base;
+    }
+    let Expr::Ident { name, .. } = root else { return false };
+    if !later.iter().any(|st| matches!(st, Stmt::Let { name, .. } if name.starts_with('$'))) {
+        return false;
+    }
+    let mut seen = crate::eval_order::Seen::default();
+    seen.stmts(later);
+    seen.reads(name)
+}
+
+/// The block of a map built where it stands: its value is the local the map is built in.
+fn is_built_map(b: &Block) -> bool {
+    matches!(b.tail.as_deref(), Some(Expr::Ident { name, .. }) if name.starts_with('$'))
+}
+
+/// Whether a map built where it stands (a block, `build_in_place` in src/mapping_literals.rs) is
+/// an operand of `e`. Mirror: `dr_holds_block` in selfhost/ir/drops.sal.
+fn holds_block(e: &Expr) -> bool {
+    match e {
+        Expr::Block(_) => true,
+        Expr::Call { args, .. } => args.iter().any(holds_block),
+        Expr::Binary { left, right, .. } => holds_block(left) || holds_block(right),
+        Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } | Expr::Field { base: expr, .. } => holds_block(expr),
+        _ => false,
     }
 }
 
@@ -2676,10 +2752,10 @@ fn any_locals(body: &Block) -> HashSet<String> {
     out
 }
 
-fn rebound_locals(body: &Block) -> HashSet<String> {
+fn rebound_locals(f: &FnDef) -> HashSet<String> {
     let mut inits = HashMap::new();
-    binding_inits(body, &mut inits);
-    inits
+    binding_inits(&f.body, &mut inits);
+    let mut out: HashSet<String> = inits
         .into_iter()
         .filter(|(name, es)| {
             if es.len() < 2 {
@@ -2694,7 +2770,103 @@ fn rebound_locals(body: &Block) -> HashSet<String> {
                 })
         })
         .map(|(n, _)| n)
-        .collect()
+        .collect();
+    out.extend(loop_elem_locals(f));
+    out
+}
+
+/// Names bound more than once, always by a `let` to an element popped from a list and never inside
+/// the scope of another of them: the variable of several `for` loops, one after the other. Each
+/// is a local of its own loop body, released there, with nothing to replace.
+fn loop_elem_locals(f: &FnDef) -> HashSet<String> {
+    #[derive(Default)]
+    struct Seen {
+        count: HashMap<String, usize>,
+        other: HashSet<String>,
+    }
+    fn block(b: &Block, scope: &[String], seen: &mut Seen) {
+        let mut scope = scope.to_vec();
+        for st in &b.stmts {
+            match st {
+                Stmt::Let { name, init, .. } => {
+                    expr(init, &scope, seen);
+                    let pop = matches!(init, Expr::Call { func, .. }
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "list_pop"));
+                    if pop && !scope.contains(name) {
+                        *seen.count.entry(name.clone()).or_default() += 1;
+                    } else {
+                        seen.other.insert(name.clone());
+                    }
+                    scope.push(name.clone());
+                }
+                Stmt::Assign { target, value, .. } => {
+                    if let Expr::Ident { name, .. } = target {
+                        seen.other.insert(name.clone());
+                    }
+                    expr(value, &scope, seen);
+                }
+                Stmt::Expr(e) | Stmt::Return { value: Some(e), .. } => expr(e, &scope, seen),
+                Stmt::While { cond, body, .. } => {
+                    expr(cond, &scope, seen);
+                    block(body, &scope, seen);
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            expr(t, &scope, seen);
+        }
+    }
+    fn expr(e: &Expr, scope: &[String], seen: &mut Seen) {
+        match e {
+            Expr::Block(b) | Expr::On { body: b, .. } => block(b, scope, seen),
+            // The operands that run on some paths only have a block of their own when a map is
+            // built in them (`Hoist`).
+            Expr::Binary { left, right, .. } => {
+                expr(left, scope, seen);
+                expr(right, scope, seen);
+            }
+            Expr::Call { args, .. } => args.iter().for_each(|a| expr(a, scope, seen)),
+            Expr::Unary { expr: x, .. } | Expr::To { expr: x, .. } | Expr::Try { expr: x, .. } | Expr::Field { base: x, .. } => {
+                expr(x, scope, seen)
+            }
+            Expr::Lambda { body, .. } => expr(body, scope, seen),
+            Expr::If { cond, then_block, elsifs, else_block, .. } => {
+                expr(cond, scope, seen);
+                block(then_block, scope, seen);
+                elsifs.iter().for_each(|a| {
+                    expr(&a.cond, scope, seen);
+                    block(&a.body, scope, seen);
+                });
+                if let Some(b) = else_block {
+                    block(b, scope, seen);
+                }
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                expr(scrutinee, scope, seen);
+                arms.iter().for_each(|a| {
+                    pattern_binders(&a.pattern, &mut seen.other);
+                    expr(&a.body, scope, seen);
+                });
+            }
+            _ => {}
+        }
+    }
+    let mut seen = Seen::default();
+    seen.other.extend(f.params.iter().map(|p| p.name.clone()));
+    block(&f.body, &[], &mut seen);
+    let Seen { count, other } = seen;
+    count.into_iter().filter(|(n, c)| *c >= 2 && !other.contains(n)).map(|(n, _)| n).collect()
+}
+
+fn pattern_binders(p: &Pattern, out: &mut HashSet<String>) {
+    match p {
+        Pattern::Ident(n, _) => {
+            out.insert(n.clone());
+        }
+        Pattern::Variant { args, .. } => args.iter().for_each(|a| pattern_binders(a, out)),
+        _ => {}
+    }
 }
 
 /// `d = e` with `e` another local (not a variant): the value moves from `e`, and its release is
@@ -2797,7 +2969,7 @@ fn own_enum_list(name: &str, released: bool, init: &mut Expr, owned: &mut HashMa
 /// A list that arrives owned keeps handing out owned elements (`list_pop`, SPEC «Memoria»): one
 /// moved from a local whose elements the pass already tracks (`v = ks`, and the hidden local of
 /// `for x in xs`), the `List[String]` that `d.keys()` / `d.values()` build (the runtime copies
-/// each `String`; other values stay the dict's), and `xs.clone()`, which copies every element:
+/// each `String`; other values stay the dict's), the one a user fn returns, the one popped from a list of them, and `xs.clone()`, which copies every element:
 /// with the kind its source tracks, or `free` for a `List[String]`.
 fn note_owned_list(name: &str, init: &Expr, owned: &mut HashMap<String, &'static str>) {
     let string_list = |span: &Span| {
@@ -2810,7 +2982,13 @@ fn note_owned_list(name: &str, init: &Expr, owned: &mut HashMap<String, &'static
     let kind = match init {
         Expr::Ident { name: src, .. } => owned.get(src).copied(),
         Expr::Call { func, span, .. }
-            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "dict_keys" || name == "dict_values") =>
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_keys" | "dict_values" | "list_pop")) =>
+        {
+            string_list(span)
+        }
+        // What a user fn returns by value is the caller's, elements included.
+        Expr::Call { func, span, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if USER_FNS.with(|f| f.borrow().contains(name))) =>
         {
             string_list(span)
         }
@@ -2931,6 +3109,7 @@ impl Ctx<'_> {
                 // A list owns its enum boxes, whatever its element's type arguments are
                 // (`List[Option[P]]`) and however the fn reached it.
                 .or_else(|| popped_enum(init).then_some("enum_free"))
+                .or_else(|| popped_container(init))
             }
             _ => None,
         };
@@ -3630,7 +3809,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         owned_elems: HashMap::new(),
         popped: HashSet::new(),
         shell_freed: HashSet::new(),
-        rebound: rebound_locals(&f.body),
+        rebound: rebound_locals(f),
         any_locals: any_locals(&f.body),
         mixed: HashMap::new(),
         owned_structs: owned_struct_locals(f),
@@ -4270,6 +4449,12 @@ fn xform_logic(e: Expr, cx: &mut Ctx) -> Expr {
                 span,
             }
         }
+        // A map built where it stands.
+        Expr::Block(b) => Expr::Block(xform_block(b, cx)),
+        Expr::Field { base, field, span } if holds_block(&base) => Expr::Field { base: Box::new(xform_logic(*base, cx)), field, span },
+        Expr::To { place, expr, span } if holds_block(&expr) => Expr::To { place, expr: Box::new(xform_logic(*expr, cx)), span },
+        Expr::Lambda { params, body, span } if holds_block(&body) => Expr::Lambda { params, body: Box::new(xform_logic(*body, cx)), span },
+        Expr::Try { expr, on_err, span } if holds_block(&expr) => Expr::Try { expr: Box::new(xform_logic(*expr, cx)), on_err, span },
         other => other,
     }
 }
@@ -4406,6 +4591,7 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                 drop_escaped_from_live(cx);
             }
             Stmt::While { cond, body, span } => {
+                let cond = if holds_block(&cond) { xform_logic(cond, cx) } else { cond };
                 let body = xform_block(body, cx);
                 stmts.push(Stmt::While { cond, body, span });
             }

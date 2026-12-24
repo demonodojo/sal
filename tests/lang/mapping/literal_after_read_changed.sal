@@ -1,5 +1,5 @@
-# error: E_TYPE
-# `n` is read before the literal, which would change it if it were built ahead: bind it first.
+# exit: 12
+# `n` is read before the literal changes it.
 fn bump(n: &mut Int) -> Int
     *n = *n + 1
     *n

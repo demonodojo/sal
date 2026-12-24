@@ -1,0 +1,28 @@
+# exit: 3
+# A nested `return` releases both structs, one renamed later.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn g(n: Int) -> Int ! alloc
+    p = mk()
+    q = mk()
+    if n == 0
+        if q.a.len() == 2
+            return 1
+    r = p
+    eat(r) + eat(q) - 2
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

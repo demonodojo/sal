@@ -290,7 +290,11 @@ Cerrado en los dos compiladores, con la IR idéntica:
 - Un parámetro `any[P]` por valor es de la función que lo recibe (`owned_param_release` / `dr_param_generic_kind`; `drops/any_param_released`).
 - El struct temporal de `mk(3).n`, con `n` escalar, y los de una condición `elsif` o el lado derecho de `&&`/`||` se ligan y se sueltan (`drops/temp_struct_scalar_field_operand`, `drops/temp_struct_in_condition`).
 
-Queda: en el fallo de un `try` o un `return` en una rama, un struct local que otro punto del ámbito mueve no se suelta.
+- En el fallo de un `try` o un `return` en una rama, un struct local (o un parámetro por valor) que otro punto del ámbito mueve se suelta si ahí todavía tiene dueño: `move_flow` publica qué locales están movidos en cada salida (`owned_at`) y la cola de structs lo consulta (`moved_at_exit`; `drops/exit_*`, `drop_impl/exit_order_of_drops`).
+- Dos `for` que ligan el mismo nombre sueltan cada uno sus elementos (`loop_elem_locals` / `dr_loop_elems`), y el contenedor o el `String` que sale de una lista es del local que lo toma, también si la lista la devuelve una función (`popped_container`, `note_owned_list`; `drops/popped_*`, `drops/loop*`).
+- `xs.clone().len()`, `d.copy().keys()`: el contenedor nuevo es un temporal de la sentencia (`is_new_container`; `drops/temporary_copies_read`).
+
+Queda: sobrescribir en un bucle un struct que solo algunos caminos mueven no suelta el valor anterior, y un `for k` dentro de otro `for k` no suelta los elementos.
 
 ## Verificación
 

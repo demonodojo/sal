@@ -1,0 +1,12 @@
+# exit: 2
+# stdout: tick
+# `tick(1)` runs before the literal is built.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io
+    print("tick")
+    n
+
+fn main() -> Int ! alloc, io
+    tick(1) + count({a: 1})

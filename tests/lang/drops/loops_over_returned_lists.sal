@@ -1,0 +1,33 @@
+# exit: 4
+# Nested loops over the lists a fn returns, and a copy of a returned `Dict`.
+fn rows() -> List[List[String]] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup())
+    ls = List.new[List[String]]()
+    ls.push(xs.clone())
+    ls.push(xs)
+    ls
+
+fn by_key() -> Dict[String, List[Int]] ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    d = Dict.new[String, List[Int]]()
+    d.put("a", xs.clone())
+    d.put("b", xs)
+    d
+
+fn go() -> Int ! alloc
+    s = 0
+    for r in rows()
+        for c in r
+            s = s + c.len()
+    d = by_key().clone()
+    d.len() + s
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        s = go()
+        i = i + 1
+    s

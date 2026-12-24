@@ -1,0 +1,50 @@
+# exit: 29
+# A container popped from a list belongs to the local that takes it.
+fn g(n: Int) -> Int ! alloc
+    s = 0
+    for l in lists()
+        s = s + l.len()
+    for l in lists()
+        s = s + take(l)
+    for l in lists()
+        for x in l
+            s = s + x.len()
+    for d in dicts()
+        s = s + d.len()
+    out = List.new[List[String]]()
+    for l in lists()
+        if l.len() == n
+            out.push(l)
+    ls = lists()
+    last = ls.pop()
+    ls.pop()
+    s + out.len() + last.len() + first(lists())
+
+fn first(ls: List[List[String]]) -> Int ! alloc
+    l = ls.pop()
+    l.len()
+
+fn take(l: List[String]) -> Int
+    l.len()
+
+fn lists() -> List[List[String]] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup())
+    ls = List.new[List[String]]()
+    ls.push(xs.clone())
+    xs.push("b".dup())
+    ls.push(xs)
+    ls
+
+fn dicts() -> List[Dict[String, String]] ! alloc
+    ds = List.new[Dict[String, String]]()
+    let d: Dict[String, String] = {k: "v".dup()}
+    ds.push(d)
+    ds
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

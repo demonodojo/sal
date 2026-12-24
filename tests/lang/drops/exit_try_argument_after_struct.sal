@@ -1,0 +1,39 @@
+# exit: 10
+# A `try` in an argument releases the struct of the argument before it: the call does not run.
+struct P
+    a: String
+    b: String
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn f(n: Int) -> Result[Int, Int]
+    if n > 0
+        Ok(n)
+    else
+        Err(7)
+
+fn two(p: P, n: Int) -> Int
+    p.a.len() + n
+
+fn h(n: Int) -> Result[Int, Int] ! alloc
+    p = mk()
+    v = two(p, try f(n))
+    Ok(v)
+
+fn g(n: Int) -> Int ! alloc
+    match h(n)
+        Ok(v) => v
+        Err(e) => e
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

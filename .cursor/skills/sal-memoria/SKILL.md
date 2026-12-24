@@ -188,8 +188,8 @@ Cerrado el 2026-12-24 (tests en `tests/lang/{drops,ownership,structs}`):
 - Orden: ligar un temporal delante de la sentencia no puede adelantar su efecto a un operando anterior. `Hoist::keep_order` (`src/eval_order.rs`) / `dr_keep_order` (`selfhost/ir/eval_seen.sal`) ligan también ese operando; un ligado nuevo del `Hoist` tiene que pasar por ahí.
 
 Fugas abiertas:
-- en el fallo de un `try` o un `return` en una rama, un struct local que otro punto del ámbito mueve se deja sin soltar (nunca un doble free);
-- dos `for` que ligan el mismo nombre a los elementos de una lista propia no los sueltan (`drops/drop_for_pop_same_binder_twice.sal`, `asan-xfail`).
+- sobrescribir en un bucle un struct que solo algunos caminos mueven (`q = mk(); … q = mk(); eat(q)`) no suelta el valor anterior;
+- un `for k` dentro de otro `for k` (mismo nombre, anidados) no suelta los elementos.
 
 ## Verificar
 

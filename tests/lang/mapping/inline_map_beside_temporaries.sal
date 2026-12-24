@@ -1,0 +1,31 @@
+# exit: 5
+# stdout: abcdabcdabcd
+# A map between calls that hand over a `String`: everything runs left to right and is released.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+# Temporaries around the map keep their order.
+fn go(i: Int) -> Int ! alloc, io
+    say(&"a").len() + size({k: say(&"b"), [say(&"c")]: "v".dup()}) + say(&"d").len() + 1
+
+fn main() -> Int ! alloc, io
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

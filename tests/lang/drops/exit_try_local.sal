@@ -1,0 +1,42 @@
+# exit: 3
+# `try` on a local, whose box is released with it.
+struct P
+    a: String
+    b: String
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn f(n: Int) -> Result[Int, Int]
+    if n > 0
+        Ok(n)
+    else
+        Err(7)
+
+fn g(n: Int) -> Int ! alloc
+    r = f(n)
+    p = mk()
+    match h(r, p)
+        Ok(v) => v + 1
+        Err(e) => 1
+
+fn h(r: Result[Int, Int], p: P) -> Result[Int, Int] ! alloc
+    q = mk()
+    v = try r
+    eat(q)
+    Ok(v + eat(p) - 2)
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

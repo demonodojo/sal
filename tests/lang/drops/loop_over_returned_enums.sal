@@ -1,0 +1,27 @@
+# exit: 7
+# The enums of a list a fn returns, taken by the loop and by a `match`.
+enum Kind
+    Text(String)
+    Num(Int)
+
+fn kinds() -> List[Kind] ! alloc
+    ks = List.new[Kind]()
+    ks.push(Text("abc".dup()))
+    ks.push(Num(4))
+    ks
+
+fn go() -> Int ! alloc
+    s = 0
+    for k in kinds()
+        s = s + match k
+            Text(t) => t.len()
+            Num(n) => n
+    s
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        s = go()
+        i = i + 1
+    s

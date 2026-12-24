@@ -1,0 +1,15 @@
+# exit: 3
+# stdout: 0123
+# A `while` condition builds its literal on every round, with what it reads then.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+fn main() -> Int ! alloc, io
+    n = 0
+    while count({a: tick(n), b: 2, c: 3}) > n
+        n = n + 1
+    n

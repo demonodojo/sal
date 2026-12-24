@@ -299,8 +299,6 @@ fn point(span: Span, at: u32) -> Span {
 
 /// Expand direct literal values to ordinary statements in the containing
 /// scope, not an opaque expression block (which would obscure moves/drops).
-/// Argument/condition literals are deliberately gated until expression
-/// temporaries can be hoisted without changing evaluation order.
 /// A value evaluated first where it stands (of a binding, an assignment to a local, a `return`, a
 /// tail, the right operand of a union): a map union, or anything `materialize` takes.
 fn materialize_value(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
@@ -503,7 +501,7 @@ fn lower_block(block: &mut Block, types: &ExprTypes) -> DiagResult<()> {
             Stmt::Return { value: Some(value), .. } => materialize_value(value, &mut out, types)?,
             Stmt::Expr(e) => hoist_expr(e, &mut Hoist::new(&mut out, true), types)?,
             Stmt::While { cond, body, .. } => {
-                visit_expr(cond, types)?;
+                hoist_expr(cond, &mut Hoist::new(&mut out, false), types)?;
                 lower_block(body, types)?;
             }
             _ => {}
@@ -558,15 +556,24 @@ fn last_offset(e: &mut Expr) -> u32 {
     end
 }
 
+/// Builds the map where it stands, in a block whose value is the map: something with an effect
+/// is evaluated before it in the statement, or its part may not run or runs many times.
+fn build_in_place(e: &mut Expr, types: &ExprTypes) -> DiagResult<()> {
+    let span = e.span();
+    let end = last_offset(e);
+    let mut stmts = Vec::new();
+    materialize_value(e, &mut stmts, types)?;
+    let mut tail = std::mem::replace(e, Expr::Unit { span });
+    if let Expr::Ident { span, .. } = &mut tail { *span = point(*span, end + 1); }
+    *e = Expr::Block(Block { stmts, tail: Some(Box::new(tail)), span: Span { end, ..span } });
+    Ok(())
+}
+
 fn hoist_expr(e: &mut Expr, h: &mut Hoist<'_>, types: &ExprTypes) -> DiagResult<()> {
     let union = union_type(e, types).is_some();
     if union || is_literal(e) {
         if !h.ok || touches(e, &h.reads) {
-            return Err(vec![Diagnostic::new(ErrorCode::EType, if union {
-                "bind a map union `a | b` to a local before using it in this expression"
-            } else {
-                "bind a mapping literal to a local before using it in this expression"
-            }, e.span())]);
+            return build_in_place(e, types);
         }
         // The span of `a | b` is its operator. The local the expression reads instead goes after
         // the right operand, where the borrow checker sees the union already built (one past the end, the
@@ -641,10 +648,7 @@ fn hoist_expr(e: &mut Expr, h: &mut Hoist<'_>, types: &ExprTypes) -> DiagResult<
 }
 
 fn visit_expr(e: &mut Expr, types: &ExprTypes) -> DiagResult<()> {
-    if is_literal(e) {
-        return Err(vec![Diagnostic::new(ErrorCode::EType,
-            "bind a mapping literal to a local before using it in this expression", e.span())]);
-    }
+    if is_literal(e) || union_type(e, types).is_some() { return build_in_place(e, types); }
     match e {
         Expr::Call { func, args, .. } => {
             visit_expr(func, types)?;

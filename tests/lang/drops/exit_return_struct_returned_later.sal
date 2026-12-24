@@ -1,0 +1,26 @@
+# exit: 3
+# A `return` of another value releases the struct the tail returns.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn pick(n: Int) -> P ! alloc
+    p = mk()
+    if n == 0
+        return P("x".dup(), "y".dup())
+    p
+
+fn g(n: Int) -> Int ! alloc
+    q = pick(n)
+    q.a.len() + n * 1 - n * 1 + 0
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

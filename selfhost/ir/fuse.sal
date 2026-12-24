@@ -8,6 +8,7 @@ import ir
 import tensorops
 import drops
 import "../sem/ownership.sal"
+import "../sem/move_flow.sal"
 import "../sem/borrowck.sal"
 import "../sem/protocols.sal"
 import stradd
@@ -912,7 +913,7 @@ fn lower_try(cx: &mut Cx, e: &Expr) -> Int ! alloc
         ir_push(cx, ir_bin(cond, (&"eq").to_int(), low, tagc))
         cx_begin_body(cx)
         lower_stmts(cx, &rel.stmts, 0, rel.stmts.len())
-        leave_struct_drops(cx, &TStmt(2, "", XNone, "", 0, XNone, 0, 0, 0))
+        leave_struct_drops(cx, &TStmt(2, "", XNone, "", 0, XNone, 0, 0, 0), &mf_try_key(&inner))
         then_body = cx_end_body(cx)
         join = fresh(cx)
         then_body.push(ir_ret(v))
@@ -920,7 +921,8 @@ fn lower_try(cx: &mut Cx, e: &Expr) -> Int ! alloc
         payload = fresh(cx)
         ir_push(cx, ir_efield(payload, v, 0))
         # A call's box is a temporary: the payload moves out and the shell is released.
-        if try_of_call(&inner) == 1
+        # So is that of a local the `try` moves.
+        if try_of_call(&inner) == 1 || try_moves_local(cx, &inner) == 1
             ir_push(cx, ir_call_named(v, "sal_enum_free_shell".to_int()))
         payload
 
@@ -947,6 +949,21 @@ fn try_rel_block(e: &Expr) -> TBlock ! alloc
 fn try_of_call(e: &Expr) -> Int
     match e
         XCall(name, args, targs, xp) => 1
+        _ => 0
+
+# `check_borrows` published a move of the local `e` in this statement.
+fn try_moves_local(cx: &Cx, e: &Expr) -> Int ! alloc
+    if cx.fn_self.len() == 0
+        return 0
+    v = published_of(cx.pub, &cx.fn_self.get(0).name)
+    match e
+        XIdent(name) =>
+            i = 0
+            while v != 0 && i < vec_len(v)
+                if vec_get(v, i + 1) == cx.cur_id && str_from_int(vec_get(v, i)).eq(&name) == 1
+                    return 1
+                i = i + 2
+            0
         _ => 0
 
 # The tag of the `Err` / `None` variant of the enum named by `ty`, or -1.
@@ -1386,7 +1403,7 @@ fn copy_flat_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names:
                 if released == 0
                     released = vec_new()
                     if cx.fn_self.len() > 0
-                        rl_block(&cx.fn_self.get(0).body, released)
+                        rl_block(&cx.fn_self.get(0).body, released, 1)
                 if assigned_has(released, str_own(&dx_ident(&a)), 0, vec_len(released)) == 0 && copy_value_struct_t(&cx.env.structs, &ty_deref(&fty)) == 1
                     # A `Copy` struct in slots: the payload is its fields read into a new value.
                     vec_set(arg_names, i, copy_struct_value(cx, vec_get(arg_names, i), &ty_deref(&fty)))
@@ -1403,20 +1420,21 @@ fn copy_flat_payloads(cx: &mut Cx, vname: &String, args: &List[Expr], arg_names:
     0
 
 # The locals the drops pass releases (`released_locals` in src/drops.rs): the first argument
-# of each release it writes (`dr_free_fn`), and the temporaries it binds.
-fn rl_block(b: &TBlock, out: Int) -> Int ! alloc
+# of each release it writes (`dr_free_fn`), and the temporaries it binds; with `copies`, also the
+# locals bound to a fresh copy of a struct.
+fn rl_block(b: &TBlock, out: Int, copies: Int) -> Int ! alloc
     i = 0
     while i < b.stmts.len()
         st = b.stmts.get(i)
         if st.id == 0 && st.kind == 1 && st.name.index_of("__") == 0
             assigned_add(out, str_own(&st.name))
-        elsif st.kind == 1 && rl_is_copy(&st.expr) == 1
+        elsif copies == 1 && st.kind == 1 && rl_is_copy(&st.expr) == 1
             # A local bound to a fresh struct box (`x.clone()`) owns it: the payload takes it.
             assigned_add(out, str_own(&st.name))
-        rl_expr(&st.expr, out)
-        rl_expr(&st.target, out)
+        rl_expr(&st.expr, out, copies)
+        rl_expr(&st.target, out, copies)
         i = i + 1
-    rl_expr(&b.tail, out)
+    rl_expr(&b.tail, out, copies)
 
 fn rl_is_copy(e: &Expr) -> Int ! alloc
     match e
@@ -1429,32 +1447,32 @@ fn rl_is_copy_name(name: &String) -> Int ! alloc
     else
         0
 
-fn rl_list(xs: &List[Expr], out: Int) -> Int ! alloc
+fn rl_list(xs: &List[Expr], out: Int, copies: Int) -> Int ! alloc
     i = 0
     while i < xs.len()
-        rl_expr(&xs.get(i), out)
+        rl_expr(&xs.get(i), out, copies)
         i = i + 1
     0
 
-fn rl_expr(e: &Expr, out: Int) -> Int ! alloc
+fn rl_expr(e: &Expr, out: Int, copies: Int) -> Int ! alloc
     match e
-        XBin(op, l, r) => rl_expr(&l, out) + rl_expr(&r, out)
-        XCall(name, args, targs, xp) => rl_call(&name, &args, out)
-        XTo(place, inner) => rl_expr(&inner, out)
-        XOn(place, body, kern, idx) => rl_block(&body, out)
-        XIf(cond, then_b, else_b, has_else, elsifs) => rl_if(&cond, &then_b, &else_b, &elsifs, out)
-        XWhile(cond, body) => rl_expr(&cond, out) + rl_block(&body, out)
-        XField(base, field) => rl_expr(&base, out)
-        XUnary(op, inner) => rl_expr(&inner, out)
-        XMatch(scrut, arms) => rl_expr(&scrut, out) + rl_arms(&arms, out)
-        XBlock(body) => rl_block(&body, out)
-        XTry(inner) => rl_expr(&inner, out)
+        XBin(op, l, r) => rl_expr(&l, out, copies) + rl_expr(&r, out, copies)
+        XCall(name, args, targs, xp) => rl_call(&name, &args, out, copies)
+        XTo(place, inner) => rl_expr(&inner, out, copies)
+        XOn(place, body, kern, idx) => rl_block(&body, out, copies)
+        XIf(cond, then_b, else_b, has_else, elsifs) => rl_if(&cond, &then_b, &else_b, &elsifs, out, copies)
+        XWhile(cond, body) => rl_expr(&cond, out, copies) + rl_block(&body, out, copies)
+        XField(base, field) => rl_expr(&base, out, copies)
+        XUnary(op, inner) => rl_expr(&inner, out, copies)
+        XMatch(scrut, arms) => rl_expr(&scrut, out, copies) + rl_arms(&arms, out, copies)
+        XBlock(body) => rl_block(&body, out, copies)
+        XTry(inner) => rl_expr(&inner, out, copies)
         _ => 0
 
-fn rl_call(name: &String, args: &List[Expr], out: Int) -> Int ! alloc
+fn rl_call(name: &String, args: &List[Expr], out: Int, copies: Int) -> Int ! alloc
     if args.len() > 0 && dx_is_ident(&args.get(0)) == 1 && rl_is_release(name) == 1
         assigned_add(out, str_own(&dx_ident(&args.get(0))))
-    rl_list(args, out)
+    rl_list(args, out, copies)
 
 fn rl_is_release(name: &String) -> Int ! alloc
     if name.index_of("drop.") == 0
@@ -1468,26 +1486,26 @@ fn rl_is_release(name: &String) -> Int ! alloc
     else
         0
 
-fn rl_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: Int) -> Int ! alloc
-    rl_expr(cond, out)
-    rl_block(then_b, out)
-    rl_block(else_b, out)
+fn rl_if(cond: &Expr, then_b: &TBlock, else_b: &TBlock, elsifs: &List[TElsif], out: Int, copies: Int) -> Int ! alloc
+    rl_expr(cond, out, copies)
+    rl_block(then_b, out, copies)
+    rl_block(else_b, out, copies)
     i = 0
     while i < elsifs.len()
         a = elsifs.get(i)
-        rl_expr(&a.cond, out)
-        rl_block(&a.body, out)
+        rl_expr(&a.cond, out, copies)
+        rl_block(&a.body, out, copies)
         i = i + 1
     0
 
-fn rl_arms(xs: &List[TArm], out: Int) -> Int ! alloc
+fn rl_arms(xs: &List[TArm], out: Int, copies: Int) -> Int ! alloc
     i = 0
     while i < xs.len()
         a = xs.get(i)
         if a.has_suite == 1
-            rl_block(&a.suite, out)
+            rl_block(&a.suite, out, copies)
         else
-            rl_expr(&a.body, out)
+            rl_expr(&a.body, out, copies)
         i = i + 1
     0
 
@@ -2420,41 +2438,48 @@ fn return_struct_drops(cx: &mut Cx, st: &TStmt) -> Int ! alloc
     if cx.open_idx.len() == 0
         0
     else
-        leave_struct_drops(cx, st)
+        id = if st.id == 0
+            st.name.dup()
+        else
+            st.id.to_str()
+        leave_struct_drops(cx, st, &("r" + id))
 
 # The failing path of a `try` leaves the same scopes, also outside every branch: it is not the end
 # of the fn.
-fn leave_struct_drops(cx: &mut Cx, st: &TStmt) -> Int ! alloc
+fn leave_struct_drops(cx: &mut Cx, st: &TStmt, key: &String) -> Int ! alloc
     depth = cx.open_idx.len()
     if cx.fn_scope.len() == 0
         0
     else
         rs = List.new[TStmt]()
         rs.push(tc_stmt(st))
-        return_drops_open(cx, &rs, depth - 1, tenv_len(&cx.env))
+        return_drops_open(cx, &rs, key, depth - 1, tenv_len(&cx.env))
         body = tc_block(&cx.fn_scope.get(0))
         hi = if depth == 0
             tenv_len(&cx.env)
         else
             cx.open_len.get(0)
-        return_drops_scope(cx, &body, &rs, cx.nparams, hi, 0)
+        f = cx.fn_self.get(0).clone()
+        exit_struct_drops(cx, &return_scope(&body, &rs), &f.params, 0, hi, 0, &st.expr, key)
 
-fn return_drops_open(cx: &mut Cx, rs: &List[TStmt], k: Int, hi: Int) -> Int ! alloc
+fn return_drops_open(cx: &mut Cx, rs: &List[TStmt], key: &String, k: Int, hi: Int) -> Int ! alloc
     if k < 0
         0
     else
         b = tc_block(&cx.open.get(cx.open_idx.get(k)))
         lo = cx.open_len.get(k)
-        return_drops_scope(cx, &b, rs, lo, hi, lo)
-        return_drops_open(cx, rs, k - 1, lo)
+        return_drops_scope(cx, &b, rs, key, lo, hi, lo)
+        return_drops_open(cx, rs, key, k - 1, lo)
 
 # The scope `b` with the `return` appended, over the locals `env` bound in it (`lo`..`hi`).
-fn return_drops_scope(cx: &mut Cx, b: &TBlock, rs: &List[TStmt], lo: Int, hi: Int, outer: Int) -> Int ! alloc
+fn return_drops_scope(cx: &mut Cx, b: &TBlock, rs: &List[TStmt], key: &String, lo: Int, hi: Int, outer: Int) -> Int ! alloc
+    exit_struct_drops(cx, &return_scope(b, rs), &List.new[TParam](), lo, hi, outer, &rs.get(0).expr, key)
+
+fn return_scope(b: &TBlock, rs: &List[TStmt]) -> TBlock ! alloc
     stmts = List.new[TStmt]()
     stmts_copy_into(&b.stmts, 0, b.stmts.len(), &mut stmts)
     stmts_copy_into(rs, 0, rs.len(), &mut stmts)
-    synth = TBlock(stmts, tc_expr(&b.tail), b.id)
-    scope_struct_drops(cx, &synth, lo, hi, outer)
+    TBlock(stmts, tc_expr(&b.tail), b.id)
 
 fn stmts_copy_into(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> Int ! alloc
     if i >= n
@@ -2468,15 +2493,27 @@ fn stmts_copy_into(xs: &List[TStmt], i: Int, n: Int, out: &mut List[TStmt]) -> I
 # `env` before `outer` were bound outside the scope: one the scope only reassigns (no `let`)
 # keeps its new value past it, so it is not released here (0 for a fn body).
 fn scope_struct_drops(cx: &mut Cx, b: &TBlock, lo: Int, hi: Int, outer: Int) -> Int ! alloc
-    no_params = List.new[TParam]()
-    all = drop_candidates_env(&cx.env, &no_params, vec_new(), lo, hi, vec_new())
-    vs = vs_bindings(cx, &no_params, b)
+    exit_struct_drops(cx, b, &List.new[TParam](), lo, hi, outer, &XNone, &"")
+
+# The same, where the way out `key` hands out `value` ("" for the end of the scope). `params` are
+# those of the fn for its body, which owns the structs it takes by value.
+fn exit_struct_drops(cx: &mut Cx, b: &TBlock, params: &List[TParam], lo: Int, hi: Int, outer: Int, value: &Expr, key: &String) -> Int ! alloc
+    modes = if params.len() == 0
+        vec_new()
+    else
+        fn_modes_of(cx.md, &cx.fn_self.get(0).name)
+    all = drop_candidates_env(&cx.env, params, modes, lo, hi, vec_new())
+    vs = vs_bindings(cx, params, b)
     names = scope_owned_names(cx, b, &vs, all, 0, vec_len(all), outer, vec_new())
     if vec_len(names) == 0
         0
     else
-        moved = moved_in_scope(cx, &cx.fn_self.get(0).name, b)
-        fr = fr_new(&cx.env, &cx.enums, cx.md, &no_params, cx.fsum)
+        moved = moved_at_exit(cx, moved_in_scope(cx, &cx.fn_self.get(0).name, b), value, key)
+        ps = if params.len() == 0
+            List.new[TParam]()
+        else
+            params_inferred(cx.md, &cx.fn_self.get(0))
+        fr = fr_new(&cx.env, &cx.enums, cx.md, &ps, cx.fsum)
         fr_blk(&mut fr, b)
         fr_published(&mut fr, &published_places_in(cx.pub, &cx.fn_self.get(0).name, b))
         drop_locals(cx, &fr, names, moved, 0, vec_len(names))
@@ -5838,6 +5875,44 @@ fn moved_in_scope(cx: &Cx, fname: &String, b: &TBlock) -> Int ! alloc
     mv_created_block(b, moved, cx.md)
     scope_value_locals(b, moved)
     moved
+
+# `moved` without the locals still owned at the way out `key`, which hands out `value`: no path to
+# it has moved them, whatever does elsewhere (`moved_at_exit` in src/ir.rs). One that the drops
+# pass releases stays with it.
+fn moved_at_exit(cx: &Cx, moved: Int, value: &Expr, key: &String) -> Int ! alloc
+    pubs = if key.len() == 0
+        0
+    else
+        published_of(cx.pub, &cx.fn_self.get(0).name)
+    if pubs == 0
+        return moved
+    released = 0
+    out = vec_new()
+    i = 0
+    while i < vec_len(moved)
+        n = vec_get(moved, i)
+        name = str_from_int(n)
+        owned = published_has(pubs, &("^" + key.dup() + "|" + name))
+        if owned == 1 && released == 0
+            released = vec_new()
+            rl_block(&cx.fn_self.get(0).body, released, 0)
+        if owned == 0 || mv_names(value, &name) == 1 || assigned_has(released, n, 0, vec_len(released)) == 1
+            vec_push(out, n)
+        i = i + 1
+    out
+
+fn published_has(pubs: Int, mark: &String) -> Int ! alloc
+    i = 0
+    while i < vec_len(pubs)
+        if str_from_int(vec_get(pubs, i)).eq(mark) == 1
+            return 1
+        i = i + 2
+    0
+
+fn mv_names(e: &Expr, name: &String) -> Int
+    match e
+        XIdent(n) => n.eq(name)
+        _ => 0
 
 # The locals a scope hands out as its value: its tail, or a `return`, naming one. A `Copy`
 # struct publishes no move, but its box leaves the scope with the value: releasing it there

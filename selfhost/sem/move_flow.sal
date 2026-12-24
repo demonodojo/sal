@@ -52,9 +52,16 @@ struct MoveFlow
     # Whole locals (parameters included) that some way out of their scope leaves not moved for
     # sure: one not here and moved is moved on every path, and its drop is elided (`exit_live`).
     exit_live: List[String]
+    # Per way out of the fn (its key: `mf_try_key`, or `r<id>` for the `return` of that statement
+    # id), the locals no path to it has moved, as "<key>|<name>"; "<key>|" says it was seen
+    # (`owned_at` in src/move_flow.rs).
+    owned_at: List[String]
+    # Those that hold only on the first iteration of the loop at depth `d` if its back edge brings
+    # the local moved, as "<d>:<key>|<name>".
+    owned_loop: List[String]
 
 static MoveFlow.new(enums: &List[TEnum], structs: &List[TStruct]) -> MoveFlow ! alloc
-    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
+    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
 
 # Starts the check walk of a fn.
 method MoveFlow.start(&mut self) -> Int ! alloc
@@ -68,6 +75,8 @@ method MoveFlow.start(&mut self) -> Int ! alloc
     mf_clear(&mut self.pending)
     mf_clear(&mut self.exit_alive)
     mf_clear(&mut self.exit_live)
+    mf_clear(&mut self.owned_at)
+    mf_clear(&mut self.owned_loop)
     self.dead = 0
     self.lam = 0
     self.fbase = 0
@@ -113,7 +122,7 @@ method MoveFlow.exit(&mut self, name: &String) -> Int ! alloc
 
 # Where a `try` fails: a way out of the fn, with the locals moved into the arguments of the calls
 # around it still owned (the calls do not run).
-method MoveFlow.try_exit(&mut self) -> Int ! alloc
+method MoveFlow.try_exit(&mut self, key: &String) -> Int ! alloc
     if self.live() == 1 && self.dead == 0
         moved = self.moved.clone()
         must = self.must.clone()
@@ -123,6 +132,7 @@ method MoveFlow.try_exit(&mut self) -> Int ! alloc
             self.must = mf_without(&self.must, &self.pending.get(i))
             i = i + 1
         self.exit_all()
+        self.note_owned(key)
         j = 0
         while j < self.scopes.len()
             n = self.scopes.get(j)
@@ -131,6 +141,49 @@ method MoveFlow.try_exit(&mut self) -> Int ! alloc
             j = j + 1
         self.moved = moved
         self.must = must
+    0
+
+# The way out `key` leaves these locals owned. One seen twice keeps what both leave.
+method MoveFlow.note_owned(&mut self, key: &String) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0 && key.len() > 0
+        pre = key.dup() + "|"
+        seen = mf_index(&self.owned_at, &pre) >= 0
+        now = List.new[String]()
+        i = 0
+        while i < self.scopes.len()
+            n = self.scopes.get(i)
+            mark = pre.dup() + n
+            if n.eq("|") == 0 && mf_index(&self.moved, &n) < 0 && (seen == 0 || mf_index(&self.owned_at, &mark) >= 0)
+                d = 1
+                while d <= self.depth
+                    if mf_fresh_covers(&self.fresh, d, &n) == 0
+                        self.owned_loop.push(d.to_str() + ":" + mark.dup())
+                    d = d + 1
+                now.push(mark)
+            i = i + 1
+        if seen
+            self.owned_at = mf_without_depth(&self.owned_at, &pre)
+        self.owned_at.push(pre)
+        k = 0
+        while k < now.len()
+            self.owned_at.push(now.get(k).clone())
+            k = k + 1
+    0
+
+# The back edge of the loop at depth `d` brings `back` moved: a way out of its body that had not
+# bound such a local again in the iteration does not leave it owned.
+method MoveFlow.owned_after_back(&mut self, back: &List[String], alive: Int) -> Int ! alloc
+    pre = self.depth.to_str() + ":"
+    i = 0
+    while i < self.owned_loop.len() && alive == 1
+        x = self.owned_loop.get(i)
+        if mf_starts(&x, &pre) == 1
+            mark = x.slice(pre.len(), x.len())
+            name = mark.slice(mark.index_of("|") + 1, mark.len())
+            if mf_index(back, &name) >= 0
+                self.owned_at = mf_without(&self.owned_at, &mark)
+        i = i + 1
+    self.owned_loop = mf_without_depth(&self.owned_loop, &pre)
     0
 
 # The pending arguments of the calls around this point, to restore after the call's.
@@ -265,10 +318,11 @@ method MoveFlow.init(&mut self, place: &String) -> Int ! alloc
             d = d + 1
     0
 
-# A `return`: no path goes on from here.
-method MoveFlow.kill(&mut self) -> Int ! alloc
+# A `return`, of the statement `id`: no path goes on from here.
+method MoveFlow.kill(&mut self, id: Int) -> Int ! alloc
     if self.live() == 1
         self.exit_all()
+        self.note_owned(&("r" + id.to_str()))
         self.dead = 1
     0
 
@@ -349,6 +403,7 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
                     if mf_overlaps_any(&back, &p) == 1
                         self.err.push("E_MOVED: use of moved value `" + p + "`")
                 i = i + 1
+        self.owned_after_back(&back, alive)
         self.restore(after_cond)
         if alive == 1
             j = 0
@@ -521,3 +576,15 @@ fn mf_without(xs: &List[String], name: &String) -> List[String] ! alloc
             out.push(xs.get(i).clone())
         i = i + 1
     out
+
+# The key of the way out of `try inner`, which the lowering finds again: the offset of the call,
+# or the local. "" for any other operand, whose way out nobody records.
+fn mf_try_key(inner: &Expr) -> String ! alloc
+    match inner
+        XCall(name, args, targs, xp) =>
+            if xp > 0
+                "c" + xp.to_str()
+            else
+                ""
+        XIdent(name) => "n" + name.dup()
+        _ => ""

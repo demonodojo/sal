@@ -1,0 +1,39 @@
+# exit: 9
+# The strings of a list a fn returns belong to the loop that takes them.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+fn go(i: Int) -> Int ! alloc, io
+    n = 0
+    for x in names()
+        n = n + x.len()
+    n * 3
+
+fn names() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("p".dup())
+    xs.push("q".dup())
+    xs.push("r".dup())
+    xs
+
+fn main() -> Int ! alloc, io
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

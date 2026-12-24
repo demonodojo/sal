@@ -1,0 +1,10 @@
+# error: E_MOVED
+# `s` moves into the first field before the literal reads it.
+struct Cfg
+    name: String
+    opts: Dict[String, Int]
+
+fn main() -> Int ! alloc
+    s = "ab".dup()
+    c = Cfg(s, {a: s.len()})
+    c.opts.len()

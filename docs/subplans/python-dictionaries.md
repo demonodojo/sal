@@ -147,11 +147,27 @@ Four of the gates in SPEC «Límites actuales» are open, in both compilers, wit
     `err_literal_after_receiver_moved`,
     `err_comprehension_after_read_changed` and the five `err_{union,comprehension}_*_gated`.
 
-Still gated, in the SPEC list:
+### Maps anywhere in an expression (24 Dec)
 
-- a literal, union or comprehension that cannot be built before its statement.
+The last gate is open, in both compilers: a literal, union or comprehension that cannot go ahead
+of its statement (after an effect, on the right of `&&`/`||`, in an `elsif` or `while` condition,
+an arm or a lambda) is built where it stands. The hoisted cases keep their IR.
 
-The P0–P3 boxes stay open for this one.
+- The expression becomes a block whose value is the local of the map: `build_in_place`
+  (`src/mapping_literals.rs`), the same in `src/comprehensions.rs`, `mapping_in_place`
+  (`selfhost/sem/mapping_literals.sal`) and `cm_expr`.
+- The move desugaring (`Hoist` in `src/drops.rs`, `dr_hoist_expr`) puts the statements of that
+  block ahead of the statement, or in the block of the operand that may not run, as it does with
+  any temporary. `keep_order` binds what ran before; an argument the map reads after it moved is
+  bound too (`read_by_map`), so it is `E_MOVED`.
+- Found on the way: `while f(&{…})` with a `break` was a false `E_BORROW` (the block of the
+  rewritten loop had the span of the word `while`), a constructor read its first argument after
+  the temporaries of the others, and the selfhost rejected `d.k = {}`.
+- Tests: the eleven `err_*_gated` / `err_*_after_read_changed` are now valid programs without the
+  prefix; `inline_map_*`, `inline_union_after_call`, `literal_reads_*`,
+  `comprehension_in_iterable_and_filter`. Rejected with `E_MOVED`:
+  `err_literal_after_receiver_moved`, `err_literal_reads_moved_constructor_argument`,
+  `err_literal_in_while_moves_local`, `err_use_after_literal_right_of_and`.
 
 ### Traversal of the Mapping family (24 Dec)
 

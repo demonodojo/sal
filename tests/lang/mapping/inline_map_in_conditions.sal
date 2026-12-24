@@ -1,0 +1,49 @@
+# exit: 9
+# Maps in the condition of a `while`, with and without `break`, and of an `elsif`.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+fn go(i: Int) -> Int ! alloc, io
+    n = 0
+    while size({[j.to_str()]: "v".dup() for j in 0..5 if j < 3}) > n && n < 9
+        n = n + 1
+    m = 0
+    while seen(&{a: "x".dup()}) == 1
+        m = m + 1
+        if m == 3
+            break
+    if i > 7
+        1
+    elsif size({[x]: x.dup() for x in names()}) == 3
+        n + m + 3
+    else
+        0
+
+fn names() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("p".dup())
+    xs.push("q".dup())
+    xs.push("r".dup())
+    xs
+
+fn main() -> Int ! alloc, io
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

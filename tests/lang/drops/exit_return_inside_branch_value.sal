@@ -1,0 +1,29 @@
+# exit: 6
+# A `return` inside the value of an `if` releases the struct the other branch moves.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn g(n: Int) -> Int ! alloc
+    p = mk()
+    r = if n == 0
+        if p.a.len() == 2
+            return 3
+        1
+    else
+        eat(p)
+    r + 1
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

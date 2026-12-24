@@ -111,6 +111,21 @@ struct Flow<'a> {
     /// Whole locals (parameters included) that some way out of their scope leaves not moved for
     /// sure: the ones not here and moved are moved on every path, and Rust elides their drop.
     exit_live: HashSet<String>,
+    /// Per `return` and failing `try` (its span), the locals bound there that no path to it has
+    /// moved: they still own their value, whatever moves them elsewhere.
+    owned_at: OwnedAt,
+}
+
+/// The locals each way out of a fn leaves owned, by the span of the `return` or `try`.
+pub(crate) type OwnedAt = HashMap<(u32, u32), HashSet<String>>;
+
+/// What the walk of a fn says about the ways out of its scopes.
+pub(crate) struct Exits {
+    /// The locals that leave their scope moved on some paths only.
+    pub cond_moved: HashSet<String>,
+    /// Those that some way out leaves not moved for sure.
+    pub exit_live: HashSet<String>,
+    pub owned_at: OwnedAt,
 }
 
 /// The `E_MOVED` diagnostics of `f`, given the uses the borrow checker recorded.
@@ -118,11 +133,10 @@ pub(crate) fn check(f: &FnDef, uses: &Uses) -> Vec<Diagnostic> {
     run(f, uses).diags
 }
 
-/// The locals of `f` that leave their scope moved on some paths only (`cond_moved`), and those
-/// that some way out leaves not moved for sure (`exit_live`).
-pub(crate) fn exits(f: &FnDef, uses: &Uses) -> (HashSet<String>, HashSet<String>) {
+/// How the locals of `f` leave their scopes.
+pub(crate) fn exits(f: &FnDef, uses: &Uses) -> Exits {
     let fl = run(f, uses);
-    (fl.cond_moved, fl.exit_live)
+    Exits { cond_moved: fl.cond_moved, exit_live: fl.exit_live, owned_at: fl.owned_at }
 }
 
 fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
@@ -137,6 +151,7 @@ fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
         pending: Vec::new(),
         exit_alive: HashSet::new(),
         exit_live: HashSet::new(),
+        owned_at: HashMap::new(),
     };
     // The parameters are in scope until the fn ends.
     fl.scopes.push(f.params.iter().map(|p| p.name.clone()).collect());
@@ -204,6 +219,22 @@ impl Flow<'_> {
         }
     }
 
+    /// The way out at `span` leaves these locals owned. A loop body is walked until its state does
+    /// not grow, so what each round finds is intersected.
+    fn note_owned(&mut self, span: Span) {
+        if self.st.dead {
+            return;
+        }
+        let moved = &self.st.moved;
+        let owned: HashSet<String> = self.scopes.iter().flatten()
+            .filter(|n| !moved.iter().any(|(m, _)| m == *n))
+            .cloned()
+            .collect();
+        self.owned_at.entry((span.start, span.end))
+            .and_modify(|o| o.retain(|n| owned.contains(n)))
+            .or_insert(owned);
+    }
+
     /// `name` goes out of scope, or is bound again, here.
     fn exit(&mut self, name: &str) {
         let moved = !self.st.dead && self.st.moved.iter().any(|(m, _)| m == name);
@@ -218,7 +249,7 @@ impl Flow<'_> {
 
     /// Where a `try` fails: a way out of the fn, with the locals moved into the arguments of the
     /// calls around it still owned (the calls do not run).
-    fn try_exit(&mut self) {
+    fn try_exit(&mut self, span: Span) {
         if self.st.dead {
             return;
         }
@@ -227,6 +258,7 @@ impl Flow<'_> {
             self.st.init(n);
         }
         self.exit_all();
+        self.note_owned(span);
         for s in &self.scopes {
             for n in s {
                 if !self.st.moved.iter().any(|(m, _)| m == n) {
@@ -283,11 +315,12 @@ impl Flow<'_> {
                 }
             }
             Stmt::Expr(e) => self.expr(e),
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, span } => {
                 if let Some(v) = value {
                     self.expr(v);
                 }
                 self.exit_all();
+                self.note_owned(*span);
                 self.st.dead = true;
             }
             Stmt::Break { .. } => {
@@ -447,9 +480,9 @@ impl Flow<'_> {
             }
             Expr::Block(b) | Expr::On { body: b, .. } => self.block(b),
             Expr::To { expr, .. } => self.expr(expr),
-            Expr::Try { expr, .. } => {
+            Expr::Try { expr, span, .. } => {
                 self.expr(expr);
-                self.try_exit();
+                self.try_exit(*span);
             }
             Expr::TensorLit { rows, .. } => {
                 for row in rows {

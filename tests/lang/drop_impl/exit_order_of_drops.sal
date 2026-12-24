@@ -1,0 +1,29 @@
+# exit: 13
+# stdout: [1][2][1][1][2][7][8]
+# `drop` runs once per value, in reverse order, on early exits too.
+struct Tag impl Drop
+    n: Int
+
+method Tag.drop(&mut self) -> Unit ! io, alloc
+    print("[" + self.n.to_str() + "]")
+    ()
+
+fn eatd(d: Tag) -> Int ! io, alloc
+    d.n
+
+fn taken(d: Tag, n: Int) -> Int ! io, alloc
+    if n == 0
+        return 0
+    eatd(d)
+
+fn run(n: Int) -> Int ! io, alloc
+    a = Tag(1)
+    if n == 0
+        return 0
+    b = Tag(2)
+    if n == 1
+        return eatd(b)
+    eatd(a) + eatd(b)
+
+fn main() -> Int ! io, alloc
+    run(0) + run(1) + run(2) + taken(Tag(7), 0) + taken(Tag(8), 1)

@@ -350,6 +350,14 @@ thread_local! {
     static COND_MOVED: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
     /// The locals of each fn that some way out of their scope leaves not moved for sure.
     static EXIT_LIVE: std::cell::RefCell<HashMap<String, HashSet<String>>> = std::cell::RefCell::new(HashMap::new());
+    /// The locals each `return` and failing `try` of each fn leaves owned (`move_flow`).
+    static OWNED_AT: std::cell::RefCell<HashMap<String, crate::move_flow::OwnedAt>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The locals of `fn_name` that no path to the `return` or `try` at `span` has moved, as the last
+/// checked program published them; `None` for a way out it did not see.
+pub fn published_owned_at(fn_name: &str, span: Span) -> Option<HashSet<String>> {
+    OWNED_AT.with(|c| c.borrow().get(fn_name)?.get(&(span.start, span.end)).cloned())
 }
 
 /// The locals of `fn_name` that leave their scope moved on some paths only, as the last checked
@@ -419,6 +427,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
     let mut out: HashMap<String, Vec<PublishedMove>> = HashMap::new();
     let mut cond: HashMap<String, HashSet<String>> = HashMap::new();
     let mut live: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut owned: HashMap<String, crate::move_flow::OwnedAt> = HashMap::new();
     for item in &prog.items {
         let Item::Fn(f) = item else { continue };
         let entries = infer
@@ -429,9 +438,10 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
             .map(|(_, e)| e.as_slice())
             .unwrap_or(&[]);
         let cx = run_fn(f, entries, &structs, &sigs, &ret_params, true);
-        let (c, l) = crate::move_flow::exits(f, &event_uses(&cx.events));
-        cond.entry(f.name.clone()).or_default().extend(c);
-        live.entry(f.name.clone()).or_default().extend(l);
+        let exits = crate::move_flow::exits(f, &event_uses(&cx.events));
+        cond.entry(f.name.clone()).or_default().extend(exits.cond_moved);
+        live.entry(f.name.clone()).or_default().extend(exits.exit_live);
+        owned.insert(f.name.clone(), exits.owned_at);
         let moves = cx
             .events
             .iter()
@@ -441,6 +451,7 @@ fn moves_by_fn(prog: &Program, infer: &InferOutput) -> HashMap<String, Vec<Publi
     }
     COND_MOVED.with(|c| *c.borrow_mut() = cond);
     EXIT_LIVE.with(|c| *c.borrow_mut() = live);
+    OWNED_AT.with(|c| *c.borrow_mut() = owned);
     out
 }
 

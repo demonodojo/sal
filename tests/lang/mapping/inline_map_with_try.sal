@@ -1,0 +1,55 @@
+# exit: 7
+# Maps beside a `try` that fails: what was built is released on that path.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+struct Cfg
+    n: Int
+    opts: Dict[String, String]
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+fn may(i: Int) -> Result[Int, Int]
+    if i == 1
+        Err(5)
+    else
+        Ok(i)
+
+# A `try` inside the map, and a map after a `try`: the failing path releases what was built.
+fn cfg(i: Int) -> Result[Cfg, Int] ! alloc
+    c = Cfg(try may(i), {a: "x".dup(), b: (try may(i)).to_str()})
+    d = size({a: "y".dup(), c: (try may(i)).to_str()}) + (try may(i)) + size({z: "w".dup()})
+    c.n = d
+    Ok(c)
+
+fn go(i: Int) -> Int ! alloc, io
+    a = match cfg(1)
+        Ok(c) => 100
+        Err(e) => 0
+    match cfg(i)
+        Ok(c) => a + c.n + c.opts.len()
+        Err(e) => e
+
+fn main() -> Int ! alloc, io
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

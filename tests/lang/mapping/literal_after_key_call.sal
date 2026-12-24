@@ -1,0 +1,17 @@
+# exit: 1
+# stdout: kv
+# The key of an entry runs before the literal inside its value.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io
+    print("v")
+    n
+
+fn key() -> String ! alloc, io
+    print("k")
+    "k"
+
+fn main() -> Int ! alloc, io
+    d = {[key()]: count({b: tick(1)})}
+    d.len()

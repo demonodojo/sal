@@ -1,5 +1,4 @@
 # exit: 2
-# asan-xfail: two `for` loops that bind the same name to elements of an owned list never release those elements: `rebound_locals` excludes `list_pop` bindings and the name is bound twice
 # Each `for k in xs.clone()` takes the elements of its own copy; `k` owns each one and is
 # released at the end of its iteration, in both loops.
 fn main() -> Int ! alloc

@@ -1,0 +1,14 @@
+# exit: 6
+# `+` lends its operands: the literals after it can read them.
+fn seven(s: String, d: Dict[String, Int], e: Dict[String, Int]) -> Int
+    s.len() + d.len() + e.len()
+
+fn go(i: Int) -> Int ! alloc
+    s = "ab".dup()
+    t = "x".dup()
+    seven(s + t, {a: s.len()}, {a: t.len(), b: s.len()})
+
+fn main() -> Int ! alloc
+    go(1)
+    go(2)
+    go(3)

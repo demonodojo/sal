@@ -1,5 +1,6 @@
-# error: E_TYPE
-# `next()` is evaluated before the comprehension: it cannot be built ahead of the statement.
+# exit: 4
+# stdout: next
+# `next()` runs before the comprehension is built, as written.
 fn next() -> Int ! io
     print("next")
     1

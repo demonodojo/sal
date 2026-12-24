@@ -114,6 +114,12 @@ method EvalSeen.expr(&mut self, e: &Expr) -> Unit ! alloc
                 self.block(&else_b)
         _ => ()
 
+method EvalSeen.reads(&self, name: &String) -> Int ! alloc
+    if tt_index_of(&self.names, name, 0, self.names.len()) >= 0
+        1
+    else
+        0
+
 # Whether running `self` after `later`, instead of before it, can be told apart.
 method EvalSeen.must_precede(&self, later: &EvalSeen) -> Int ! alloc
     if self.observable.get(0) == 1 && later.observable.get(0) == 1

@@ -1,0 +1,14 @@
+# exit: 3
+# An argument lent before the literal can still be read by it.
+fn two(s: &String, d: Dict[String, Int]) -> Int
+    s.len() + d.len()
+
+fn go(i: Int) -> Int ! alloc
+    s = "ab".dup()
+    n = i
+    two(&s, {a: s.len(), a: n.to_str().len()})
+
+fn main() -> Int ! alloc
+    go(1)
+    go(2)
+    go(3)

@@ -1,0 +1,11 @@
+# error: E_MOVED
+# The right side of `&&` may have moved `s`.
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+# It may have moved.
+fn main() -> Int ! alloc
+    s = "ab".dup()
+    if s.len() == 2 && size({a: s}) == 1
+        return s.len()
+    0

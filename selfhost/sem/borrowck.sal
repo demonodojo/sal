@@ -880,10 +880,12 @@ fn bk_visit_go(c: &mut BK, e: &Expr, mode: Int, pos: Int) -> Int ! alloc
         XTo(place, inner) => bk_visit(c, &inner, bk_move_mode(mode))
         XTry(inner) =>
             p = bk_visit(c, &inner, bk_move_mode(mode))
-            c.fl.try_exit()
+            c.fl.try_exit(&mf_try_key(&inner))
             p
         XLambda(param, body) => bk_visit_lambda(c, &body, mode)
         XOn(place, body, is_kern, has_index) => bk_block(c, &body, 0, mode)
+        # A map built where it stands (`mapping_in_place`): its value moves out of the block.
+        XBlock(body) => bk_block(c, &body, 0, mode)
         _ => 0
 
 fn bk_move_mode(mode: Int) -> Int ! alloc
@@ -1423,7 +1425,7 @@ fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     _t = bk_tick(c)
     if st.kind == 2
         r = bk_stmt_return(c, &st.expr, mode)
-        c.fl.kill()
+        c.fl.kill(st.id)
         r
     elsif st.kind == 1
         r = bk_stmt_bind(c, st, mode)
@@ -2101,6 +2103,12 @@ fn bk_published(c: &BK) -> Int ! alloc
         vec_push(v, str_own(&("!" + c.fl.exit_live.get(k))))
         vec_push(v, 0 - 1)
         k = k + 1
+    # The locals each way out leaves owned (`published_owned_at`), as `^<key>|<name>`.
+    o = 0
+    while o < c.fl.owned_at.len()
+        vec_push(v, str_own(&("^" + c.fl.owned_at.get(o))))
+        vec_push(v, 0 - 1)
+        o = o + 1
     v
 
 # ---- Threads (SPEC «Hilos», `keep_threads_to_drop` in src/borrowck.rs) ----

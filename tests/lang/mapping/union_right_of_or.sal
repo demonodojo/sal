@@ -1,0 +1,13 @@
+# exit: 1
+# The right side of `||` may not run: then `a` and `b` stay with their owner.
+fn full(d: Dict[String, Int]) -> Int
+    d.len() == 2
+
+fn main() -> Int ! alloc
+    a = {x: 1}
+    b = {y: 2}
+    n = 1
+    if n == 1 || full(a | b)
+        1
+    else
+        0

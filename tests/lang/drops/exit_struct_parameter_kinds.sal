@@ -1,0 +1,58 @@
+# exit: 13
+# A struct parameter returned, lent, taken by parts or not used, on each way out.
+struct P
+    a: String
+    b: String
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn f(n: Int) -> Result[Int, Int]
+    if n > 0
+        Ok(n)
+    else
+        Err(7)
+
+fn same(p: P, n: Int) -> P ! alloc
+    if n == 0
+        return p
+    if n == 1
+        return P("abcd".dup(), "z".dup())
+    q = p
+    q
+
+fn lent(p: &P, n: Int) -> Int
+    if n == 0
+        return 1
+    p.a.len()
+
+fn part(p: P, n: Int) -> String
+    if n == 0
+        return p.a
+    p.b
+
+fn unused(p: P, n: Int) -> Result[Int, Int]
+    v = try f(n)
+    Ok(v + 1)
+
+fn or(r: Result[Int, Int]) -> Int
+    match r
+        Ok(v) => v
+        Err(e) => 1
+
+fn g(n: Int) -> Int ! alloc
+    r = same(mk(), n)
+    s = part(mk(), n)
+    lent(&r, n) + r.a.len() + s.len() + or(unused(mk(), n)) - n * 4 + n - n
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

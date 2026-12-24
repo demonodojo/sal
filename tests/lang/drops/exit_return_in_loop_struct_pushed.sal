@@ -1,0 +1,34 @@
+# exit: 7
+# A `return` in a loop where another round moves the struct into a list.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn g(n: Int) -> Int ! alloc
+    xs = List.new[P]()
+    i = 0
+    while i < 3
+        p = mk()
+        if i == 2 && n == 0
+            return xs.len()
+        if i == 1
+            xs.push(p)
+            i = i + 1
+        else
+            eat(p)
+            i = i + 1
+    xs.len() + 5
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        n = g(0) + g(1)
+        i = i + 1
+    n

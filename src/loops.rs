@@ -192,11 +192,13 @@ fn stmt(st: Stmt, flag: Option<&str>, cx: &mut Cx) -> DiagResult<(Vec<Stmt>, boo
                 return Ok((vec![Stmt::While { cond, body, span }], false, false));
             }
             // `let f = 0` + `while f == 0 { if cond { body } else { f = 1 } }`.
+            // The block spans the whole loop: what the condition lends lives in it.
+            let whole = Span { end: span.end.max(body.span.end), ..span };
             let guarded = Block { stmts: vec![if_stmt(cond, body, Some(Block {
                 stmts: vec![set_flag(&f, 1, synth(span.end + 2, span))],
                 tail: None,
                 span,
-            }), span)], tail: None, span };
+            }), span)], tail: None, span: whole };
             let new_loop = Stmt::While { cond: flag_clear(&f, span), body: guarded, span };
             let init = Stmt::Let {
                 name: f,

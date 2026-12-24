@@ -759,8 +759,11 @@ fn lambda_capture_names(cb: &Expr) -> List[String] ! alloc
     out
 
 fn lambda_collect_capture_block(b: &TBlock, bound: &List[String], out: &mut List[String]) -> Int ! alloc
-    lambda_collect_capture_stmts(&b.stmts, bound, out, 0)
-    lambda_collect_capture_expr(&b.tail, bound, out)
+    # The locals of the block are its own (a map built inside the callback).
+    inner = bound.clone()
+    lambda_collect_block_lets(&b.stmts, &mut inner)
+    lambda_collect_capture_stmts(&b.stmts, &inner, out, 0)
+    lambda_collect_capture_expr(&b.tail, &inner, out)
 
 fn lambda_collect_capture_stmts(stmts: &List[TStmt], bound: &List[String], out: &mut List[String], i: Int) -> Int ! alloc
     if i >= stmts.len()
@@ -915,6 +918,13 @@ fn lambda_collect_let_names(stmts: &List[TStmt], i: Int, names: &mut List[String
             names.push(s.name.dup())
         lambda_collect_let_names(stmts, i + 1, names)
 
+# The `let`s of a block nested in the callback (an assignment may be to a capture).
+fn lambda_collect_block_lets(stmts: &List[TStmt], names: &mut List[String]) -> Int ! alloc
+    for s in stmts
+        if s.kind == 1 && s.is_let == 1
+            names.push(s.name.dup())
+    0
+
 fn lambda_stmts_have_free(stmts: &List[TStmt], names: &List[String], i: Int) -> Int ! alloc
     if i >= stmts.len()
         0
@@ -1022,10 +1032,12 @@ fn lambda_arg_moves_capture(name: &String, i: Int, arg: &Expr, params: &List[Str
         _ => 0
 
 fn lambda_block_capture_violation(b: &TBlock, params: &List[String], defs: &List[TFn]) -> Int ! alloc
-    if lambda_stmts_capture_violation(&b.stmts, params, defs, 0) == 1
+    inner = params.clone()
+    lambda_collect_block_lets(&b.stmts, &mut inner)
+    if lambda_stmts_capture_violation(&b.stmts, &inner, defs, 0) == 1
         1
     else
-        lambda_return_capture_violation(&b.tail, params, defs)
+        lambda_return_capture_violation(&b.tail, &inner, defs)
 
 fn lambda_stmts_capture_violation(xs: &List[TStmt], params: &List[String], defs: &List[TFn], i: Int) -> Int ! alloc
     if i >= xs.len()

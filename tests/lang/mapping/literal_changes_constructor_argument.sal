@@ -1,0 +1,15 @@
+# exit: 15
+# A constructor reads its first argument before the map changes it.
+struct Cfg
+    n: Int
+    opts: Dict[String, Int]
+
+fn bump(n: &mut Int) -> Int
+    *n = *n + 1
+    *n
+
+# `n` is read before the map changes it.
+fn main() -> Int ! alloc, panic
+    n = 1
+    c = Cfg(n, {a: bump(&mut n)})
+    c.n * 10 + c.opts["a"] + n + 1

@@ -336,7 +336,13 @@ fn stmt(st: &mut Stmt, out: &mut Vec<Stmt>, errs: &mut Vec<Diagnostic>) {
 fn expr(e: &mut Expr, h: &mut Hoist<'_>, errs: &mut Vec<Diagnostic>) {
     if is_comprehension(e) {
         if !h.ok || touches(e, &h.reads) {
-            errs.push(Diagnostic::new(ErrorCode::EType, BIND_FIRST, e.span()));
+            // Built where it stands, in a block whose value is the map: something with an effect
+            // is evaluated before it, or its part may not run or runs many times.
+            let span = e.span();
+            let mut stmts = Vec::new();
+            let mut map = expand_one(take(e), None, &mut stmts, errs);
+            if let Expr::Ident { span: at, .. } = &mut map { *at = point(span, span.end); }
+            *e = Expr::Block(Block { stmts, tail: Some(Box::new(map)), span });
             return;
         }
         *e = expand_one(take(e), None, h.out, errs);

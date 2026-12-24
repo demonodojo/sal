@@ -1,5 +1,5 @@
-# error: E_TYPE
-# `s` moves into the first argument before `s.len()`: the literal cannot be built ahead of it.
+# error: E_MOVED
+# `s` moves into the first argument before the literal reads it.
 fn two(s: String, d: Dict[String, Int]) -> Int
     s.len() + d.len()
 

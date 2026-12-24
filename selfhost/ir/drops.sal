@@ -156,6 +156,8 @@ struct DC
     # How many statements bind each name to a value (`binding_inits` in src/drops.rs): a pattern
     # binder is not one, so it does not make a later local of its name `rebound`.
     rbn: NM
+    # The variables of several `for` loops, one after the other (`dr_loop_elems`).
+    loops: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -202,7 +204,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -601,6 +603,11 @@ fn owned_fns_seed(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
         f = fns.get(i)
         if ty_is_string(&f.ret) == 1 && dr_alias_handle(&f.name) == 0
             map_put(m, str_own(&("ownfn:" + f.name)), 1)
+        # The type of a container it returns by value, for the elements popped from it.
+        if tg_is_ref(&f.ret) == 0 && ty_base(&f.ret).eq("List") + ty_base(&f.ret).eq("Dict") > 0
+            map_put(m, str_own(&("cret:" + f.name)), str_own(&f.ret))
+        if tg_is_ref(&f.ret) == 0 && dr_string_list_ty(&f.ret) == 1
+            map_put(m, str_own(&("strs:" + f.name)), 1)
         owned_fns_seed(m, fns, i + 1, n)
 
 # A handle operation that hands out a `String` without an owner (SPEC «Frontera de asas»).
@@ -1116,6 +1123,9 @@ fn dr_any_temp_call(h: &HC, name: &String) -> Int ! alloc
     elsif name.eq("bytes_new") + name.eq("bytes_view") + name.eq("bytes_view_mem") > 0
         # A fresh `Bytes` read once (`Bytes.view_mem(p, n).to_str()`): `is_fresh_bytes`.
         1
+    elsif name.eq("list_clone") + name.eq("dict_clone") + name.eq("dict_keys") + name.eq("dict_values") > 0
+        # `xs.clone().len()`: a new container that only the caller owns (`is_new_container`).
+        1
     elsif k == 2 || k == 3 || k == 4
         1
     else
@@ -1133,6 +1143,8 @@ fn dr_reads_container_arg(name: &String, i: Int) -> Int ! alloc
     else
         match name
             "list_len" => 1
+            "list_clone" => 1
+            "dict_clone" => 1
             "list_get" => 1
             "list_option_get_ref" => 1
             "list_option_get_mut" => 1
@@ -2626,6 +2638,9 @@ fn dx_elem_release(c: &DC, e: &Expr) -> Int ! alloc
             if name.eq("list_pop") == 1 && targs.eq("5") == 1
                 # An enum box, whatever its type arguments (`dr_tk_popped_enum`).
                 5
+            elsif name.eq("list_pop") == 1 && targs.len() > 0
+                # A container (`dr_tk_popped_container`).
+                targs.char(0) - 48
             else
                 dx_elem_release_call(c, &name, &args)
         _ => 0
@@ -3081,7 +3096,7 @@ fn dr_plain_kind(k: Int) -> Int
 # Bound more than once in the body, every time to a fresh value of one kind (`rebound_locals` in
 # src/drops.rs); a parameter or a pattern binder is not a body binding (`rbn`).
 fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
-    if dr_mixed(c, name) != 0
+    if dr_mixed(c, name) != 0 || nm_get(&c.loops, name) != 0
         1
     elsif nm_get(&c.rbn, name) < 2
         0
@@ -3814,6 +3829,7 @@ fn dr_xform_expr(c: &mut DC, e: &Expr) -> Expr ! alloc
         XIf(cond, then_b, else_b, has_else, elsifs) => dr_xform_if(c, e, &mut then_b, &mut else_b, has_else, &mut elsifs)
         XMatch(scrut, arms) => dr_xform_match(c, e, &mut arms)
         XWhile(cond, body) =>
+            dr_xform_logic_held(c, &cond)
             branches = dr_cell(c, 8)
             dr_set(c, 8, 0)
             nb = dr_xform_block(c, &mut body)
@@ -3846,7 +3862,22 @@ fn dr_xform_logic_in(c: &mut DC, e: &Expr) -> Int ! alloc
             if str_eq(name, "list_new") == 1 && dx_list_string(&targs) == 1
                 _r = dr_set_call_name(e, &"list_new_owned")
             dr_xform_logic_args(c, &args, 0, args.len())
+        # A map built where it stands.
+        XBlock(b) =>
+            nb = dr_xform_block(c, &mut b)
+            _b = enum_set(e, 0, nb)
+            0
+        XField(base, fld) => dr_xform_logic_held(c, &base)
+        XTo(place, inner) => dr_xform_logic_held(c, &inner)
+        XTry(inner) => dr_xform_logic_held(c, &inner)
+        XLambda(param, body) => dr_xform_logic_held(c, &body)
         _ => 0
+
+fn dr_xform_logic_held(c: &mut DC, e: &Expr) -> Int ! alloc
+    if dr_holds_block(e) == 1
+        dr_xform_logic_in(c, e)
+    else
+        0
 
 fn dr_xform_logic_bin(c: &mut DC, e: &Expr, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
     dr_xform_logic_in(c, l)
@@ -4251,6 +4282,12 @@ fn dr_note_owned_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
         XCall(callee, args, targs, xp) =>
             if callee.eq("list_clone") == 1 && args.len() == 1
                 dr_clone_kind(c, &args.get(0))
+            elsif callee.eq("list_pop") == 1 && targs.eq("2s") == 1
+                # A `List[String]` popped from a list of them owns its strings.
+                1
+            elsif map_get_str(c.variants, &("strs:" + callee)) == 1
+                # What a user fn returns by value is the caller's, elements included.
+                1
             else
                 dr_keys_kind(c, &callee, &args)
         _ => 0
@@ -4261,6 +4298,13 @@ fn dr_note_owned_list(c: &mut DC, name: &String, e: &Expr) -> Int ! alloc
             elsif callee.eq("dict_clone") == 1 && args.len() == 1
                 # `d.clone()` / `d.copy()` has the types of `d`.
                 nm_get(&c.sdicts, &dr_ref_root(args.get(0)))
+            elsif map_get_str(c.variants, &("cret:" + callee)) != 0
+                # The `Dict` a user fn returns.
+                ret = trim_type_piece(&str_from_int(map_get_str(c.variants, &("cret:" + callee))).clone())
+                if ty_base(&ret).eq("Dict") == 1
+                    dr_dict_str_bits(&dr_type_args_text(&ret))
+                else
+                    0
             else
                 0
         # `d = $map_N`: a dict literal is built in a hidden local first (mapping_literals.sal).
@@ -4301,6 +4345,14 @@ fn dr_clone_kind(c: &DC, a: &Expr) -> Int ! alloc
     if k == 0
         k = dr_string_list_ty(&dr_param_ty(&c.ps, &root, 0, c.ps.len()))
     k
+
+# The text between the brackets of `T[...]`.
+fn dr_type_args_text(t: &String) -> String ! alloc
+    open = ty_find_open(t, 0)
+    if open < 0
+        ""
+    else
+        t.slice(open + 1, t.len() - 1)
 
 # 1 when the type text is `List[String]`, behind any `&` / `&mut` (the parser spaces it:
 # `&List [String ]`).
@@ -4522,7 +4574,8 @@ fn dr_xform_return(c: &mut DC, st: &TStmt, out: &mut List[TStmt]) -> Int ! alloc
         rv = dr_return_value(c, st.expr.clone(), st.id, out)
         _m = dr_clear_moved(c, st.id, out)
         _f = dr_push_frees(c, out, 0, list_len(&c.live) - 1)
-        _r = list_push(out, TStmt(2, "", rv, "", 0, XNone, 0, 0, 0))
+        # A statement of the pass (id 0): its name says which `return` it was (`moved_at_exit`).
+        _r = list_push(out, TStmt(2, st.id.to_str(), rv, "", 0, XNone, 0, 0, 0))
         0
 
 # Binds a returned value ahead of the releases; the expression to return.
@@ -4730,12 +4783,91 @@ fn dr_seed_params(c: &mut DC, i: Int, n: Int) -> Int ! alloc
             _l = nm_put(&mut c.lcopy, &nm, dr_copy_scalar(&trim_type_piece(&dr_ty_arg0(&t))))
         dr_seed_params(c, i + 1, n)
 
+# ---- the variables of several loops (`loop_elem_locals` in src/drops.rs) ----
+# Names bound more than once, always by a `let` to an element popped from a list and never inside
+# the scope of another of them: each is a local of its own loop body, released there, with nothing
+# to replace. `seen` counts those bindings, -1 for a name bound any other way.
+fn dr_loop_elems(params: &List[TParam], body: &TBlock, out: &mut NM) -> Int ! alloc
+    seen = nm_new()
+    for p in params
+        nm_put(&mut seen, &p.name, 0 - 1)
+    dr_le_block(body, &List.new[String](), &mut seen)
+    i = 0
+    while i < seen.names.len()
+        if nm_get(&seen, &seen.names.get(i)) > 1
+            nm_put(out, &seen.names.get(i), 1)
+        i = i + 1
+    0
+
+fn dr_le_block(b: &TBlock, outer: &List[String], seen: &mut NM) -> Int ! alloc
+    scope = outer.clone()
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        dr_le_expr(&st.expr, &scope, seen)
+        if st.kind == 1
+            old = nm_get(seen, &st.name)
+            shadows = dr_in_live(&scope, &st.name, 0, scope.len()) == 1
+            if st.is_let == 1 && dx_is_call_named(&st.expr, &"list_pop") == 1 && !shadows && old >= 0
+                nm_put(seen, &st.name, old + 1)
+            else
+                nm_put(seen, &st.name, 0 - 1)
+            if st.is_let == 1
+                scope.push(st.name.dup())
+        i = i + 1
+    dr_le_expr(&b.tail, &scope, seen)
+
+fn dr_le_expr(e: &Expr, scope: &List[String], seen: &mut NM) -> Int ! alloc
+    match e
+        XBlock(body) => dr_le_block(&body, scope, seen)
+        XOn(place, body, kern, idx) => dr_le_block(&body, scope, seen)
+        # The operands that run on some paths only have a block of their own when a map is built
+        # in them (`dr_hoist_expr`).
+        XBin(op, l, r) => dr_le_expr(&l, scope, seen) + dr_le_expr(&r, scope, seen)
+        XCall(name, args, targs, xp) =>
+            for a in &args
+                dr_le_expr(a, scope, seen)
+            0
+        XUnary(op, inner) => dr_le_expr(&inner, scope, seen)
+        XTo(place, inner) => dr_le_expr(&inner, scope, seen)
+        XTry(inner) => dr_le_expr(&inner, scope, seen)
+        XField(base, fld) => dr_le_expr(&base, scope, seen)
+        XLambda(param, body) => dr_le_expr(&body, scope, seen)
+        XWhile(cond, body) =>
+            dr_le_expr(&cond, scope, seen)
+            dr_le_block(&body, scope, seen)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_le_expr(&cond, scope, seen)
+            dr_le_block(&then_b, scope, seen)
+            for a in &elsifs
+                dr_le_expr(&a.cond, scope, seen)
+                dr_le_block(&a.body, scope, seen)
+            dr_le_block(&else_b, scope, seen)
+        XMatch(scrut, arms) =>
+            dr_le_expr(&scrut, scope, seen)
+            for a in &arms
+                dr_le_pattern(&a.pat, seen)
+                if a.has_suite == 1
+                    dr_le_block(&a.suite, scope, seen)
+                else
+                    dr_le_expr(&a.body, scope, seen)
+            0
+        _ => 0
+
+fn dr_le_pattern(p: &TPat, seen: &mut NM) -> Int ! alloc
+    if p.kind == 1
+        nm_put(seen, &p.name, 0 - 1)
+    for a in &p.args
+        dr_le_pattern(a, seen)
+    0
+
 # Escape facts of a fn body under the read-only assumptions `ro`.
 fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists: NM, scalars: List[String], copy_ok: List[Int], pst: NM, pubv: Int) -> DC ! alloc
     c = dr_new(variants, ro, lists, params, scalars, copy_ok, pst)
     dr_note_published(&mut c, pubv)
     dr_ref_then_owned(params, body, &mut c.rto, &mut c.rtop)
     dr_any_locals(&body.stmts, &mut c.anyl)
+    dr_loop_elems(params, body, &mut c.loops)
     dr_note_spawns(&mut c.spawned, &body.stmts, 0)
     n = c.ps.len()
     _s = dr_seed_params(&mut c, 0, n)
@@ -4997,9 +5129,13 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
         end = out.len()
         dr_hoist_args(h, args, i + 1, n, callee, out)
         # The receiver of a builtin is lent when the call runs, after its arguments.
-        receiver = i == 0 && dr_is_place(&args.get(0)) == 1 && map_get_str(h.vm, &("ufn:" + callee)) == 0
+        receiver = i == 0 && dr_is_place(&args.get(0)) == 1 && dr_takes_its_args(h, callee) == 0
         if out.len() > end && !receiver
-            args.set(i, dr_keep_order(h, &args.get(i), end, out))
+            kept = if dr_takes_its_args(h, callee) == 1 && dr_read_by_map(h, &args.get(i), out, end) == 1
+                dr_keep_bound(h, &args.get(i), end, out)
+            else
+                dr_keep_order(h, &args.get(i), end, out)
+            args.set(i, kept)
         0
 
 # The operand `e` with the parts that must run before the temporaries of the operands after it
@@ -5024,6 +5160,40 @@ fn dr_keep_order(h: &mut HC, e: &Expr, at: Int, out: &mut List[TStmt]) -> Expr !
                 nl = dr_keep_order(h, &l, at, out)
                 XBin(op.dup(), nl, nr)
         _ => dr_keep_bound(h, e, at, out)
+
+# A user fn or a constructor: an argument that is a local moves into it.
+fn dr_takes_its_args(h: &HC, callee: &String) -> Int ! alloc
+    if map_get_str(h.vm, &("ufn:" + callee)) != 0
+        return 1
+    from = 0
+    i = 0
+    while i + 1 < callee.len()
+        if callee.char(i) == 95 && callee.char(i + 1) == 95
+            from = i + 2
+        i = i + 1
+    if from < callee.len() && callee.char(from) >= 65 && callee.char(from) <= 90
+        1
+    else
+        0
+
+# Whether the argument `e` is a local (or a field of one) that a map built after it reads
+# (`two(s, {a: s.len()})`): it moves first, so the read is `E_MOVED` (`read_by_map` in
+# src/drops.rs).
+fn dr_read_by_map(h: &HC, e: &Expr, out: &List[TStmt], at: Int) -> Int ! alloc
+    root = dr_field_root(e)
+    if root.len() == 0
+        return 0
+    built = 0
+    i = at
+    while i < out.len()
+        if out.get(i).kind == 1
+            built = built + eo_starts(&out.get(i).name, &"$")
+        i = i + 1
+    if built == 0
+        return 0
+    seen = EvalSeen.new(h.vm)
+    seen.stmts(out, at)
+    seen.reads(&root)
 
 fn dr_keep_bound(h: &mut HC, e: &Expr, at: Int, out: &mut List[TStmt]) -> Expr ! alloc
     k = h.k.get(0) + 1
@@ -5183,9 +5353,37 @@ fn dr_hoist_expr(h: &mut HC, e: &Expr, out: &mut List[TStmt]) -> Expr ! alloc
         XCall(name, args, targs, xp) => dr_hoist_call(h, e, &name, &mut args, out)
         XBin(op, l, r) => dr_hoist_bin(h, e, &op, &l, &r, out)
         XUnary(op, inner) => dr_hoist_unary(h, e, &op, &inner, out)
-        XBlock(_) => dr_alias(e)
+        # The block a map is built in where its expression stands (`mapping_in_place`): its statements go ahead of this one, as any temporary, and
+        # `dr_keep_order` binds what ran before.
+        XBlock(body) =>
+            if dr_is_built_map(&body) == 1
+                nb = dr_hoist_block(h, &mut body)
+                for st in &nb.stmts
+                    out.push(tc_stmt(st))
+                tc_expr(&nb.tail)
+            else
+                dr_alias(e)
+        XTo(place, inner) =>
+            if dr_holds_block(&inner) == 1
+                ni = dr_hoist_expr(h, &inner, out)
+                _i = enum_set(e, 1, ni)
+            dr_alias(e)
+        XTry(inner) =>
+            if dr_holds_block(&inner) == 1
+                ni = dr_hoist_expr(h, &inner, out)
+                _i = enum_set(e, 0, ni)
+            dr_alias(e)
+        XLambda(param, body) =>
+            if dr_holds_block(&body) == 1
+                nb = dr_hoist_arm_body(h, &body)
+                _b = enum_set(e, 1, nb)
+            dr_alias(e)
         XIf(cond, then_b, else_b, has_else, elsifs) => dr_hoist_if(h, e, &cond, &mut then_b, &mut else_b, has_else, &mut elsifs, out)
-        XWhile(cond, body) => dr_hoist_while(h, e, &mut body)
+        XWhile(cond, body) =>
+            if dr_holds_block(&cond) == 1
+                nc = dr_hoist_arm_body(h, &cond)
+                _c = enum_set(e, 0, nc)
+            dr_hoist_while(h, e, &mut body)
         XMatch(scrut, arms) => dr_hoist_match(h, e, &scrut, &mut arms, out)
         XField(base, field) => dr_hoist_field(h, e, &base, &field, out)
         _ => dr_alias(e)
@@ -5400,6 +5598,41 @@ fn dr_hoist_bin(h: &mut HC, e: &Expr, op: &String, l: &Expr, r: &Expr, out: &mut
     _a = enum_set(e, 1, nl)
     _b = enum_set(e, 2, nr)
     dr_ret(e)
+
+# The block of a map built where it stands: its value is the local the map is built in.
+fn dr_is_built_map(b: &TBlock) -> Int ! alloc
+    match b.tail
+        XIdent(name) => eo_starts(&name, &"$")
+        _ => 0
+
+# Whether a block is an operand of `e` (`holds_block` in src/drops.rs).
+fn dr_holds_block(e: &Expr) -> Int ! alloc
+    match e
+        XBlock(_) => 1
+        XCall(name, args, targs, xp) =>
+            for a in &args
+                if dr_holds_block(a) == 1
+                    return 1
+            0
+        XBin(op, l, r) =>
+            if dr_holds_block(&l) == 1
+                1
+            else
+                dr_holds_block(&r)
+        XUnary(op, inner) => dr_holds_block(&inner)
+        XTo(place, inner) => dr_holds_block(&inner)
+        XTry(inner) => dr_holds_block(&inner)
+        XField(base, fld) => dr_holds_block(&base)
+        _ => 0
+
+# The expression `r`, in a block of its own when it binds temporaries (`arm_body` in src/drops.rs).
+fn dr_hoist_arm_body(h: &mut HC, r: &Expr) -> Expr ! alloc
+    pre = List.new[TStmt]()
+    nr = dr_hoist_expr(h, r, &mut pre)
+    if pre.len() > 0
+        XBlock(TBlock(pre, nr, 0))
+    else
+        nr
 
 fn dr_hoist_cond_operand(h: &mut HC, r: &Expr) -> Expr ! alloc
     pre = List.new[TStmt]()
@@ -6562,6 +6795,7 @@ fn dr_tk_class(vm: Int, e: &Expr, mode: Int, tys: &NM, cls: &NM) -> Int ! alloc
             if mode == 0 && name.eq("dict_get") + name.eq("chan_recv") > 0
                 dr_tk_runtime_option(vm, &name, &args, tys)
             elsif mode == 0 && name.eq("list_pop") == 1
+                dr_tk_popped_container(vm, e, tys)
                 dr_tk_popped_enum(vm, e, tys)
             elsif mode == 2 && name.eq("dict_new") == 1 && targs.len() > 0
                 str_own(&("Dict[" + targs + "]"))
@@ -6581,6 +6815,27 @@ fn dr_tk_class(vm: Int, e: &Expr, mode: Int, tys: &NM, cls: &NM) -> Int ! alloc
                 1
             else
                 0
+
+# `xs.pop()` that hands over a container: its release kind goes in the call's type arguments, with
+# an `s` for a `List[String]` (`popped_container` in src/drops.rs).
+fn dr_tk_popped_container(vm: Int, e: &Expr, tys: &NM) -> Int ! alloc
+    none = nm_new()
+    t = dr_ty_text(vm, e, tys, &none)
+    b = ty_base(&t)
+    kind = if b.eq("List") == 1
+        if trim_type_piece(&ty_type_arg(&t, 0)).eq("String") == 1
+            "2s"
+        else
+            "2"
+    elsif b.eq("Dict") == 1
+        "4"
+    elsif b.eq("Bytes") == 1
+        "3"
+    else
+        ""
+    if kind.len() > 0
+        enum_set(e, 2, kind)
+    0
 
 # `xs.pop()` that hands over an enum box: the element left the list with its owner
 # (`popped_enum` in src/drops.rs). Its class, or 0 for any other element.
@@ -6622,12 +6877,26 @@ fn dr_ty_text(vm: Int, e: &Expr, tys: &NM, ptys: &NM) -> String ! alloc
         XCall(name, args, targs, xp) =>
             if name.eq("list_new") + name.eq("list_new_owned") > 0 && targs.len() > 0
                 "List[" + targs + "]"
+            elsif name.eq("list_clone") == 1 && args.len() == 1
+                ty_deref(&dr_ty_text(vm, &args.get(0), tys, ptys))
             elsif name.eq("list_pop") == 1 && args.len() == 1
                 t = ty_deref(&dr_ty_text(vm, &args.get(0), tys, ptys))
                 if ty_base(&t).eq("List") == 1
                     trim_type_piece(&ty_type_arg(&t, 0))
                 else
                     ""
+            elsif name.eq("dict_new") == 1 && targs.len() > 0
+                "Dict[" + targs + "]"
+            elsif name.eq("dict_clone") == 1 && args.len() == 1
+                ty_deref(&dr_ty_text(vm, &args.get(0), tys, ptys))
+            elsif name.eq("dict_keys") + name.eq("dict_values") > 0 && args.len() == 1
+                t = ty_deref(&dr_ty_text(vm, &args.get(0), tys, ptys))
+                if ty_base(&t).eq("Dict") == 1
+                    "List[" + trim_type_piece(&ty_type_arg(&t, name.eq("dict_values"))) + "]"
+                else
+                    ""
+            elsif map_get_str(vm, &("cret:" + name)) != 0
+                str_from_int(map_get_str(vm, &("cret:" + name))).clone()
             elsif map_get_str(vm, &("sname:" + name)) == 1
                 name.dup()
             else

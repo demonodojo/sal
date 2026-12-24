@@ -171,6 +171,10 @@ impl Seen {
         }
     }
 
+    pub fn reads(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
     /// Whether running `self` after `later`, instead of before it, can be told apart.
     pub fn must_precede(&self, later: &Seen) -> bool {
         (self.observable && later.observable) || self.names.iter().any(|n| later.mutated.contains(n))

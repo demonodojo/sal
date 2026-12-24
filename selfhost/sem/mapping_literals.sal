@@ -568,8 +568,8 @@ fn mapping_inert(e: &Expr) -> Int ! alloc
 # constructor) is built just before its statement, and the expression reads its local (SPEC
 # «Diccionarios», «Literales»). `state[0]` is 1 while nothing with an effect has been evaluated
 # before it in the statement; where a part may not run, or runs many times (the right side of
-# `and`/`or`, an `elsif`, an arm, a `while`, a lambda), it is 0, and `mapping_visit` reports the
-# literal left there. `reads` has the names read so far: a map that could change one of them is
+# `and`/`or`, an `elsif`, an arm, a `while`, a lambda), it is 0, and `mapping_visit` builds the
+# literal left there in its place (`mapping_in_place`). `reads` has the names read so far: a map that could change one of them is
 # not built ahead of it either (`map_hoist_touches`). A map union follows the same rule. Mirror of
 # `hoist_expr` (src/mapping_literals.rs); blocks are left to it.
 fn mapping_hoist(e: &Expr, state: &mut List[Int], reads: &mut List[String], fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
@@ -799,10 +799,17 @@ fn mapping_visit_arms(xs: &List[TArm], fname: &String, records: &HT, counter: &m
         i = i + 1
     out
 
-# A union no earlier step could take out of its expression (`mapping_hoist`).
-fn mapping_union_fixed(e: &Expr, fname: &String, records: &HT, errs: &mut List[String]) -> Unit ! alloc
-    if mapping_union_type(e, fname, records).len() > 0
-        errs.push("E_TYPE: bind a map union `a | b` to a local before using it in this expression")
+# A literal or a union that `mapping_hoist` left in its expression is built where it stands, in a
+# block whose value is the map: something with an effect is evaluated before it in the statement,
+# or its part may not run or runs many times (`build_in_place` in src/mapping_literals.rs).
+fn mapping_in_place(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
+    stmts = List.new[TStmt]()
+    union_ty = mapping_union_type(e, fname, records)
+    built = if union_ty.len() > 0
+        mapping_materialize_union(e, &union_ty, fname, records, counter, &mut stmts, errs)
+    else
+        mapping_materialize(e, fname, records, counter, &mut stmts, errs)
+    XBlock(TBlock(stmts, built, 0))
 
 fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     match e
@@ -815,8 +822,7 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
                 else
                     mapping_lower_dot_at(&args.get(0), xp, fname, &"Q/", records, counter, errs)
             elsif name.eq("$mapping_literal") == 1
-                errs.push("E_TYPE: bind a mapping literal to a local before using it in this expression")
-                XNone
+                mapping_in_place(e, fname, records, counter, errs)
             elsif name.eq("$mapping_index") == 1
                 mapping_lower_read(&args, fname, xp, records, counter, errs)
             elsif name.eq("$mapping_in") + name.eq("$mapping_not_in") > 0
@@ -830,9 +836,10 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
                     0
                 XCall(name.dup(), mapping_visit_args(&args, fname, xp, skip, records, counter, errs), targs.dup(), xp)
         XBin(op, l, r) =>
+            if mapping_union_type(e, fname, records).len() > 0
+                return mapping_in_place(e, fname, records, counter, errs)
             left = mapping_visit(&l, fname, records, counter, errs)
             right = mapping_visit(&r, fname, records, counter, errs)
-            mapping_union_fixed(e, fname, records, errs)
             XBin(t_op_plain(&op), left, right)
         XField(base, fld) => XField(mapping_visit(&base, fname, records, counter, errs), fld.dup())
         XUnary(op, inner) => XUnary(op.dup(), mapping_visit(&inner, fname, records, counter, errs))
@@ -932,9 +939,10 @@ fn mapping_lower_dot_value(e: &Expr, id: Int, fname: &String, records: &HT, coun
 fn mapping_lower_dot_at(e: &Expr, id: Int, fname: &String, path: &String, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     match e
         XBin(op, l, r) =>
+            if mapping_union_type(e, fname, records).len() > 0
+                return mapping_in_place(e, fname, records, counter, errs)
             left = mapping_lower_dot_at(&l, id, fname, &(path + "L"), records, counter, errs)
             right = mapping_lower_dot_at(&r, id, fname, &(path + "R"), records, counter, errs)
-            mapping_union_fixed(e, fname, records, errs)
             XBin(t_op_plain(&op), left, right)
         XField(base, fld) =>
             record_fn = mapping_dot_record_fn(fname, path)

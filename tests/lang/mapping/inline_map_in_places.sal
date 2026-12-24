@@ -1,0 +1,48 @@
+# exit: 8
+# stdout: 111
+# Maps stored in a field, in an entry and at the end of a path; `{}` takes the type of the entry.
+fn say(s: &String) -> String ! alloc, io
+    print(s)
+    s.dup()
+
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+fn seen(d: &Dict[String, String]) -> Int
+    d.len()
+
+fn two(a: Int, d: Dict[String, String], b: Int) -> Int
+    a * 100 + d.len() * 10 + b
+
+fn tick(n: Int) -> Int ! io
+    print(n)
+    n
+
+enum Option[T]
+    None
+    Some(T)
+
+struct Cfg
+    n: Int
+    opts: Dict[String, String]
+
+# The place, the key and a nested map.
+fn go(i: Int) -> Int ! alloc, io, panic
+    c = Cfg(1, {a: "x".dup()})
+    c.opts = {b: "y".dup(), c: "z".dup()}
+    let d: Dict[Int, Dict[String, String]] = {[tick(1)]: {a: "x".dup()}, [size({q: "r".dup()}) + 1]: {b: "s".dup(), c: "t".dup()}}
+    let e: Dict[String, Dict[String, String]] = {a: {b: "c".dup()}}
+    e.a = {b: "d".dup(), f: "g".dup()}
+    e["z"] = {}
+    e.a.h = "i".dup()
+    c.opts.len() + d.len() + e.len() + match e.get(&"a")
+        Some(m) => m.len() - 1
+        None => 50
+
+fn main() -> Int ! alloc, io, panic
+    i = 0
+    s = 0
+    while i < 3
+        s = go(i)
+        i = i + 1
+    s

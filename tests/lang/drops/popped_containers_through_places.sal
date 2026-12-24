@@ -1,0 +1,49 @@
+# exit: 15
+# The same from a list reached through a parameter, a field and `d.values()`.
+struct Holder
+    rows: List[List[String]]
+    n: Int
+
+fn lists() -> List[List[String]] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup())
+    ls = List.new[List[String]]()
+    ls.push(xs.clone())
+    xs.push("b".dup())
+    ls.push(xs)
+    ls
+
+fn drain(ls: &mut List[List[String]]) -> Int ! alloc
+    last = ls.pop()
+    last.len()
+
+fn values() -> Int ! alloc
+    d = Dict.new[String, List[Int]]()
+    xs = List.new[Int]()
+    xs.push(1)
+    d.put("a", xs.clone())
+    xs.push(2)
+    d.put("b", xs)
+    s = 0
+    for l in d.values()
+        s = s + l.len()
+    s + d.len()
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        h = Holder(lists(), 1)
+        ls = lists()
+        s = values() + drain(&mut ls) + drain(&mut h.rows) + ls.len() + h.rows.len()
+        t = h.rows.pop()
+        s = s + t.len()
+        keep = lists()
+        m = keep.pop()
+        keep.push(m)
+        s = s + keep.len()
+        rows = h.rows
+        for r in rows
+            s = s + 100
+        i = i + 1
+    s + 1

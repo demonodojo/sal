@@ -1,0 +1,15 @@
+# exit: 2
+# The right side of `&&` builds its literal only when it runs: `tick` never does.
+fn count(d: Dict[String, Int]) -> Int
+    d.len()
+
+fn tick(n: Int) -> Int ! io
+    print("no")
+    n
+
+fn main() -> Int ! alloc, io
+    if 1 > 2 && count({a: tick(1)}) > 0
+        return 1
+    if 2 > 1 && count({a: 1}) > 0
+        return 2
+    0

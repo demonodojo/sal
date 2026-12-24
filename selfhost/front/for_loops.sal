@@ -431,18 +431,30 @@ fn fl_block_has_v(b: &TBlock) -> Int ! alloc
 fn fl_expr_has_v(e: &Expr) -> Int ! alloc
     match e
         XBlock(body) => fl_block_has_v(&body)
-        XIf(cond, then_b, else_b, has_else, elsifs) => fl_block_has_v(&then_b) + fl_block_has_v(&else_b) + fl_elsifs_has_v(&elsifs)
-        XWhile(cond, body) => fl_block_has_v(&body)
+        # A comprehension built where it stands is a block of an operand.
+        XBin(op, l, r) => fl_expr_has_v(&l) + fl_expr_has_v(&r)
+        XCall(name, args, targs, xp) =>
+            found = 0
+            for a in &args
+                found = found + fl_expr_has_v(a)
+            found
+        XUnary(op, inner) => fl_expr_has_v(&inner)
+        XTo(place, inner) => fl_expr_has_v(&inner)
+        XTry(inner) => fl_expr_has_v(&inner)
+        XField(base, fld) => fl_expr_has_v(&base)
+        XLambda(param, body) => fl_expr_has_v(&body)
+        XIf(cond, then_b, else_b, has_else, elsifs) => fl_expr_has_v(&cond) + fl_block_has_v(&then_b) + fl_block_has_v(&else_b) + fl_elsifs_has_v(&elsifs)
+        XWhile(cond, body) => fl_expr_has_v(&cond) + fl_block_has_v(&body)
         XOn(place, body, kern, idx) => fl_block_has_v(&body)
         XLambdaBlock(param, body) => fl_block_has_v(&body)
-        XMatch(scrut, arms) => fl_arms_has_v(&arms)
+        XMatch(scrut, arms) => fl_expr_has_v(&scrut) + fl_arms_has_v(&arms)
         _ => 0
 
 fn fl_elsifs_has_v(xs: &List[TElsif]) -> Int ! alloc
     found = 0
     i = 0
     while i < xs.len() && found == 0
-        found = fl_block_has_v(&xs.get(i).body)
+        found = fl_expr_has_v(&xs.get(i).cond) + fl_block_has_v(&xs.get(i).body)
         i = i + 1
     found
 

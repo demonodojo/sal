@@ -1,0 +1,11 @@
+# exit: 1
+# The right side of `&&` builds its comprehension only when it runs.
+fn full(d: Dict[Int, Int]) -> Int
+    d.len() == 2
+
+fn main() -> Int ! alloc
+    n = 1
+    if n == 1 && full({[x]: x for x in 0..2})
+        1
+    else
+        0

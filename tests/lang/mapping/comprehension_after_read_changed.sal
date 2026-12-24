@@ -1,5 +1,5 @@
-# error: E_TYPE
-# `n` is read before the comprehension, which would change it if it were built ahead.
+# exit: 12
+# `n` is read before the comprehension changes it.
 fn bump(n: &mut Int) -> Int
     *n = *n + 1
     *n

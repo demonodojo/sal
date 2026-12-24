@@ -1,0 +1,16 @@
+# exit: 9
+# `xs.clone().len()`, `d.copy().keys().len()`: each new container is released after its statement.
+fn go() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("ab".dup())
+    xs.push("c".dup())
+    d = Dict.new[Int, String]()
+    d.put(1, "x".dup())
+    ys = List.new[Int]()
+    ys.push(5)
+    xs.clone().len() + d.clone().len() + xs.clone().clone().len() + d.copy().keys().len() + ys.clone().len() + xs.len()
+
+fn main() -> Int ! alloc
+    go()
+    go()
+    go()

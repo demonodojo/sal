@@ -1889,7 +1889,7 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         ""
     mapping_write_path_leave(c)
     key = infer_expr(c, &args.get(1))
-    vt = mapping_dot_value_at(c, value, sid, &"", &"W/")
+    vt = mapping_dot_value_at(c, value, sid, &write.get(1), &"W/")
     if ic_failed(c) == 1
         return 0
     if mapping_type_equal(&key, &write.get(0)) == 0

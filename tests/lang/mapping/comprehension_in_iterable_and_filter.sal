@@ -1,0 +1,11 @@
+# exit: 3
+fn count(d: Dict[Int, Int]) -> Int
+    d.len()
+
+fn names(d: Dict[Int, Int]) -> List[Int] ! alloc
+    d.keys()
+
+# A comprehension in the iterable and in the filter of another.
+fn main() -> Int ! alloc
+    d = {[k]: k for k in names({[x]: x for x in 0..3}) if count({[y]: y for y in 0..k + 1}) > 0}
+    d.len()

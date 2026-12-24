@@ -1,0 +1,12 @@
+# error: E_MOVED
+# The condition runs again after the first round moved `s`.
+fn size(d: Dict[String, String]) -> Int
+    d.len()
+
+# The second round uses what the first moved.
+fn main() -> Int ! alloc
+    s = "ab".dup()
+    n = 0
+    while size({a: s}) > n
+        n = n + 1
+    n
