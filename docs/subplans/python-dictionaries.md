@@ -1783,6 +1783,14 @@ Found and fixed:
   `compound_requires_panic`, three nested ones) came out as E_TYPE from four checks in
   `infer.sal` that duplicated the effects pass. They are gone: the effects pass reports E_EFFECT, as
   in the bootstrap. The messages pinned in `tests/selfhost_ir.rs` were migrated.
+- Selfhost, my own regression from 7656be8: the IR names a nested path as one `sal_dict_nested_*`
+  call (as the bootstrap does). The commit claimed the C emitter walks the chain from the AST, but
+  every fn goes through IR → C (`cir_use_ir_path` is always 1). It emitted calls to
+  `sal_dict_nested_*`, which do not exist, so every selfhost build with a nested path failed to
+  link (CI `area-selfhost-rest`: `selfhost_meets_language_conformance` and
+  `selfhost_mapping_nested_operations_and_ownership`). `cir_dict_nested` (`selfhost/emit/cir.sal`)
+  now expands them as `src/llvm.rs` does. The 875 valid `tests/lang` programs build and run with
+  stage1.
 - VS Code: the TextMate grammar colors `for`/`inline`/`delete`/`not` only where the parser makes
   them operators, as well as `:symbols`, the `panic` effect and the `Symbol` type, with a test in
   `editors/vscode/src/test/sal.test.ts`. README/LEEME describe `|`, `|=` and `...`.

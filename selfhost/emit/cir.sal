@@ -167,7 +167,9 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     args = inst.strs.clone()
     ops = List.new[String]()
     cir_ops(&mut cc, &args, &mut ops)
-    if inst.n1 == 0
+    if fname.index_of("sal_dict_nested_") == 0
+        cir_dict_nested(&mut cc, &dest, inst.n1, &fname, &ops)
+    elsif inst.n1 == 0
         if fname.eq("sal_enum_set_struct_glue") == 1
             cir_enum_struct_glue_call(&mut cc, &fname, &args)
         elsif cir_is_list_glue_call(&fname) == 1
@@ -183,6 +185,48 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
         cir_set(&mut cc, &dest, &_r)
     else
         cir_call_dest(&mut cc, &dest, &fname, &args, &ops)
+
+# A nested Dict path (`d.a.b`, `d["s"][1][:ok]`) is one `sal_dict_nested_*` call in the IR, as
+# in the bootstrap; there is no such runtime function. Each intermediate key borrows the inner
+# `Dict` (`sal_dict_borrow_raw`), and the last one reads, tests, removes, takes the slot or puts
+# (the value is the last operand). Mirror of the expansion in `src/llvm.rs`.
+fn cir_dict_nested(cc: &mut Cc, dest: &String, has_dest: Int, fname: &String, ops: &List[String]) -> Int ! alloc
+    store = fname.eq("sal_dict_nested_put") + fname.eq("sal_dict_nested_put_owned")
+    key_end = ops.len() - store
+    receiver = cir_arg(ops, 0)
+    i = 1
+    while i < key_end - 1
+        step = List.new[String]()
+        step.push(receiver)
+        step.push(cir_arg(ops, i))
+        receiver = cir_rt(&mut cc, &"sal_dict_borrow_raw", &step)
+        i = i + 1
+    last = List.new[String]()
+    last.push(receiver)
+    last.push(cir_arg(ops, key_end - 1))
+    callee = if fname.eq("sal_dict_nested_put_owned") == 1
+        "sal_dict_put_owned_export"
+    elsif store == 1
+        "sal_dict_put"
+    elsif fname.eq("sal_dict_nested_has") == 1
+        "sal_dict_has"
+    elsif fname.eq("sal_dict_nested_remove") == 1
+        "sal_dict_remove"
+    elsif fname.eq("sal_dict_nested_slot") == 1
+        "sal_dict_borrow_slot"
+    else
+        "sal_dict_borrow_raw"
+    if store == 1
+        last.push(cir_arg(ops, key_end))
+    call = cir_rt(&mut cc, &callee, &last)
+    if has_dest == 0
+        cc_line(&mut cc, &("  " + call + ";\n"))
+    elsif store == 1
+        cc_line(&mut cc, &("  " + call + ";\n"))
+        cir_set(&mut cc, dest, &"0")
+    else
+        cir_set(&mut cc, dest, &call)
+    0
 
 # Calls that carry a tensor shape (`ir_call_shaped`): the shape is not empty.
 fn cir_shaped_call(fname: &String, shape: &List[Int]) -> Int ! alloc
