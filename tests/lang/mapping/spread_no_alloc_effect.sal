@@ -1,0 +1,4 @@
+# error: E_EFFECT
+# A spread puts `m`'s entries into the new map, which reserves: without `alloc` it is E_EFFECT.
+fn widen(m: Dict[String, Int]) -> Dict[String, Int]
+    {...m, port: 1}

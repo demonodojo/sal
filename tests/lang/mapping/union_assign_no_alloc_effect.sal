@@ -1,0 +1,4 @@
+# error: E_EFFECT
+# `t |= v` is `t.update(v)`, which grows `t`: without `alloc` it is E_EFFECT.
+fn add(t: &mut Dict[String, Int], v: Dict[String, Int]) -> Unit
+    t |= v

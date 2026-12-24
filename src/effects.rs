@@ -225,6 +225,7 @@ fn scan_stmt(st: &Stmt, used: &mut EffectsUsed, strings: &mut StringEnv) {
         Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
         Stmt::Break { .. } => {}
         Stmt::Let { name, ty, init, .. } => {
+            if crate::mapping_literals::is_literal_binding(name) { used.alloc = true; }
             scan_expr(init, used, strings);
             strings.note_init(name, ty.as_ref(), init);
         }

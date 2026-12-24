@@ -1,0 +1,29 @@
+# exit: 7
+# `Outer[String, Int]` is only named by `size`'s parameter, so its methods are copied for that
+# instance, `make` too, although nothing calls it. In the copy `List.new[Key[K]]()` already names
+# the instance `Key[String]`, while `Store` still declares the field `List[Key[K]]`: building the
+# `Store` there binds `K` through that instance.
+struct Key[K]
+    key: K
+
+struct Store[K, V]
+    keys: List[Key[K]]
+    vals: List[V]
+
+struct Outer[K, V]
+    store: Store[K, V]
+    size: Int
+
+static Outer.make() -> Outer[K, V] ! alloc
+    store = Store(List.new[Key[K]](), List.new[V]())
+    Outer(store, 7)
+
+method Outer.len(&self) -> Int
+    self.size
+
+fn size(t: &Outer[String, Int]) -> Int
+    t.len()
+
+fn main() -> Int ! alloc
+    o = Outer(Store(List.new[Key[String]](), List.new[Int]()), 7)
+    size(&o)

@@ -80,6 +80,12 @@ ranura (`c.xs.get_mut(i)`, o una llamada a otra así) cuenta como `fn_cell_rets`
 argumento `&mut` de un struct de celda vive en una celda local y no en una temporal por llamada
 (`cell_ret_fn` en `local_cells.sal`, `field_assign_through_mut_call.sal`).
 
+Un constructor genérico dentro de la copia de un método de instancia (`Mini__String_Int__make`,
+copiada después de inferir los constructores) recibe tipos ya reescritos a instancias
+(`List[MKey__String]`) frente al campo genérico `List[MKey[K]]`: `infer_bind` (`infer.sal`) liga
+los parámetros a través de la instancia, ligando los campos del genérico contra los suyos, como
+`bind` en `src/specialize.rs` con su registro (`generic_static_nested_instance_uncalled.sal`).
+
 Funciones de `any[P]` en la IR (2026-12-09): `lower_program_typed` añade al final, como
 `any_glue_fns` de `src/ir.rs`, `sal_any_drop_<T>` (suelta el payload con `drop.<T>`,
 `sal_struct_free_box` o `sal_enum_free`) y, para un struct que viaja en registros, los thunks

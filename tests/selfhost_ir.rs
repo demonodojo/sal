@@ -2229,6 +2229,12 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/mapping/union_custom_first_put.sal",
     // Two TreeMap copies of one method used to share spans (`max_span_end` and shifted copies).
     "tests/lang/mapping/tree_map_two_value_types.sal",
+    // The methods of an instance copied after the constructors were inferred: building a generic
+    // whose field names another generic binds through the instance the copy already names.
+    "tests/lang/generics/generic_static_nested_instance_uncalled.sal",
+    "tests/lang/mapping/tree_map_param_only.sal",
+    // Writing to an existing Dict has no `alloc` (the selfhost demanded it, with E_TYPE).
+    "tests/lang/mapping/write_existing_needs_no_alloc.sal",
 ];
 
 #[test]
@@ -3034,7 +3040,7 @@ fn selfhost_mapping_index_checks_nominal_contract_before_lowering() {
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc, panic\n    xs = List.new[Int]()\n    xs[0]\n", "indexing requires a Mapping receiver"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    d[1]\n", "mapping index key type mismatch"),
-        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1]\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1]\n", "uses effect `panic`"),
         ("struct Fake\n    x: Int\nmethod Fake.at(&self, key: &Int) -> &Int ! panic\n    &self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "indexing requires a Mapping receiver"),
         ("protocol Mapping[K, V]\n    method at(&self, key: &K) -> V ! panic\nstruct Fake impl Mapping[Int, Int]\n    x: Int\nmethod Fake.at(&self, key: &Int) -> Int ! panic\n    self.x\nfn main() -> Int ! panic\n    f = Fake(42)\n    f[1]\n", "mapping operation does not match the indexing contract"),
     ] {
@@ -3125,7 +3131,6 @@ fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
     for (source, diagnostic) in [
         ("fn set(d: &Dict[Int, Int]) -> Unit ! alloc\n    d[1] = 42\n", "cannot mutate a shared mapping"),
         ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] = true\n    0\n", "mapping index value type mismatch"),
-        ("fn set(d: &mut Dict[Int, Int]) -> Unit\n    d[1] = 42\n", "mapping index assignment requires alloc effect"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3135,6 +3140,22 @@ fn selfhost_mapping_write_rejects_shared_receiver_and_wrong_value() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(diagnostic), "{}", String::from_utf8_lossy(&out.stderr));
         let _ = fs::remove_file(path);
     }
+}
+
+/// Writing to a `Dict` that already exists (`d[k] = v`, `d.k = v`, `d.put`) grows it without
+/// `alloc`, like `push` (SPEC «Escritura»); as the bootstrap, the selfhost builds these.
+#[test]
+fn selfhost_mapping_write_into_existing_dict_needs_no_alloc() {
+    let stage1 = compile_selfhost(false);
+    let path = write_temp_sal("fn set(d: &mut Dict[Int, Int]) -> Unit\n    d[1] = 40\nfn name(d: &mut Dict[String, Int]) -> Unit\n    d.port = 2\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    set(&mut d)\n    e = Dict.new[String, Int]()\n    name(&mut e)\n    d[1] + e.port\n");
+    let bin = path.with_extension("bin");
+    let mut cmd = Command::new(&stage1);
+    cmd.arg(&path).arg("-o").arg(&bin).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-write-no-alloc")).current_dir(root());
+    let build = stage1_output(cmd);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(42));
+    let _ = fs::remove_file(bin);
+    let _ = fs::remove_file(path);
 }
 
 #[test]
@@ -3188,7 +3209,7 @@ fn selfhost_mapping_membership_and_delete_runtime() {
 fn selfhost_mapping_compound_assignment_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", "mapping compound assignment requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d[1] += 2\n    0\n", "E_EFFECT: dictionary lookup requires panic"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[\"x\"] += 2\n    0\n", "mapping compound assignment key type mismatch"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d[1] += true\n    0\n", "compound assignment requires matching numeric scalar values"),
         ("fn main() -> Int\n    n = 1\n    n += 2\n    n\n", "compound assignment currently requires a mapping entry"),
@@ -3303,7 +3324,6 @@ fn selfhost_mapping_dot_assignment_diagnostics() {
         ("fn main() -> Int ! alloc\n    d = Dict.new[Int, Int]()\n    d.port = 42\n    0\n", "mapping dot mutation requires String keys"),
         ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port = true\n    0\n", "mapping index value type mismatch"),
         ("fn set(d: &Dict[String, Int]) -> Unit ! alloc\n    d.port = 42\n", "cannot mutate a shared mapping"),
-        ("fn set(d: &mut Dict[String, Int]) -> Unit\n    d.port = 42\n", "mapping index assignment requires alloc effect"),
     ] {
         let path = write_temp_sal(source);
         let mut cmd = Command::new(&stage1);
@@ -3343,7 +3363,7 @@ fn selfhost_mapping_direct_dot_read_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    return d.port\n", "mapping dot read requires String keys"),
-        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    v = d.port\n    v\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    v = d.port\n    v\n", "uses effect `panic`"),
         // A borrowed value bound to a local is valid (tests/lang/mapping/index_borrowed_string.sal);
         // used as a method receiver it is still gated, as in the bootstrap.
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = d.port.len()\n    0\n", "mapping index requires contextual lowering"),
@@ -3385,7 +3405,7 @@ fn selfhost_mapping_dot_tail_runtime() {
 fn selfhost_mapping_dot_tail_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    d.port\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    d.port\n", "mapping dot read requires String keys"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if true\n        d.port\n    else\n        0\n", "mapping index requires contextual lowering"),
     ] {
@@ -3426,7 +3446,7 @@ fn selfhost_mapping_dot_binary_reads() {
 fn selfhost_mapping_dot_binary_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    1 + d.port\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    1 + d.port\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    1 + d.port\n", "mapping dot read requires String keys"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    d.port + 1\n", "mapping index requires contextual lowering"),
     ] {
@@ -3467,7 +3487,7 @@ fn selfhost_mapping_dot_call_arguments() {
 fn selfhost_mapping_dot_call_argument_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    identity(d.port)\n", "mapping index requires panic effect"),
+        ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    identity(d.port)\n", "uses effect `panic`"),
         ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    identity(d.port)\n", "mapping dot read requires String keys"),
         ("fn identity(x: Int) -> Int\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    identity(d.port)\n", "mapping index requires contextual lowering"),
         ("fn identity(x: String) -> String\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, Int]()\n    identity(d.port)\n    0\n", "argument type mismatch"),
@@ -3510,7 +3530,7 @@ fn selfhost_mapping_dot_conditions() {
 fn selfhost_mapping_dot_condition_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires panic effect"),
+        ("fn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    if d.port == 42\n        return 42\n    1\n", "uses effect `panic`"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    while d.port < 42\n        return 42\n    1\n", "mapping dot read requires String keys"),
         ("fn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    if d.port == 42\n        return 42\n    1\n", "mapping index requires contextual lowering"),
     ] {
@@ -3551,7 +3571,7 @@ fn selfhost_mapping_dot_generic_call_arguments() {
 fn selfhost_mapping_dot_generic_call_diagnostics() {
     let stage1 = compile_selfhost(false);
     for (source, diagnostic) in [
-        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    id(d.port)\n", "mapping index requires panic effect"),
+        ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc\n    d = Dict.new[String, Int]()\n    id(d.port)\n", "uses effect `panic`"),
         ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[Int, Int]()\n    id(d.port)\n", "mapping dot read requires String keys"),
         ("fn id[T](x: T) -> T\n    x\nfn main() -> Int ! alloc, panic\n    d = Dict.new[String, String]()\n    v = id(d.port)\n    0\n", "mapping index requires contextual lowering"),
     ] {

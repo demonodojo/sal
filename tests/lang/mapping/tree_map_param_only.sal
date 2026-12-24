@@ -1,0 +1,10 @@
+# exit: 0
+# A fn that only receives a `TreeMap[String, Int]`: the instance's methods are all copied, the
+# uncalled `build_empty` too, and it builds its `TreeArena` through the instance types.
+import "../../../std/collections/tree_map.sal"
+
+fn count(t: &TreeMap[String, Int]) -> Int
+    t.len()
+
+fn main() -> Int
+    0

@@ -8,6 +8,7 @@
     { "include": "#dstring" },
     { "include": "#string" },
     { "include": "#number" },
+    { "include": "#symbol" },
     { "include": "#function-def" },
     { "include": "#attribute" },
     { "include": "#type-builtin" },
@@ -64,6 +65,10 @@
       "name": "constant.numeric.sal",
       "match": "\\b\\d+(?:\\.\\d+)?\\b"
     },
+    "symbol": {
+      "name": "constant.other.symbol.sal",
+      "match": "(?<![A-Za-z0-9_)\\]\"]):(?:[A-Za-z_][A-Za-z0-9_]*|\"(?:[^\"\\\\]|\\\\.)*\")"
+    },
     "function-def": {
       "match": "^(fn)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
@@ -81,7 +86,7 @@
     },
     "contextual": {
       "name": "keyword.other.contextual.sal",
-      "match": "\\b(?:mut|self|protocol|impl)\\b"
+      "match": "\\b(?:mut|self|protocol|impl)\\b|\\binline(?=\\s+for\\b)|\\bfor(?=\\s+[A-Za-z_][A-Za-z0-9_]*(?:\\s*,|\\s+in\\b))|\\bdelete(?=\\s+[A-Za-z_(])|\\bnot(?=\\s+in\\b)"
     },
     "tensor": {
       "name": "keyword.control.sal",
@@ -101,7 +106,7 @@
     },
     "type-builtin": {
       "name": "storage.type.sal",
-      "match": "\\b(?:Tensor|List|Dict|Int|Float|Bool|String|Bytes|Unit|BF16|F16|F32|I8|any)\\b"
+      "match": "\\b(?:Tensor|List|Dict|Int|Float|Bool|String|Bytes|Symbol|Unit|BF16|F16|F32|I8|any)\\b"
     },
     "module-const": {
       "name": "constant.other.sal",
@@ -113,7 +118,7 @@
     },
     "effect": {
       "name": "keyword.other.effect.sal",
-      "match": "\\b(?:alloc|io)\\b"
+      "match": "\\b(?:alloc|io|panic)\\b"
     }
   }
 }

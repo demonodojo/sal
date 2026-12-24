@@ -1739,3 +1739,61 @@ with `TreeMap[String, String]` and `TreeMap[String, Int]` in one program,
 `TreeMap__String_Int__at_mut` (and `has`, `clear`, `first_key`, `tree_free_node__String_Int`…)
 were lowered with the `String_String` types. The selfhost was right. `max_span_end` now ignores
 spans at or past 2^31; `tests/lang/mapping/tree_map_two_value_types.sal` (in `PARITY_FILES`).
+
+## P9: audit (24 Dec, in progress)
+
+Checked, with no change needed:
+
+- Memory: the 133 valid `tests/lang/mapping` programs give zero reports under `sal --sanitize`.
+  `tests/memory_asan.rs` does not list `tests/lang/mapping`, so this sweep is manual for now.
+- `sal fmt` round trip on all 245 mapping programs. The valid ones give the same IR after
+  formatting, the rejected ones the same code, and a second `fmt` changes nothing.
+- Diagnostics: the 112 rejected mapping programs give their exact code under
+  `--error-format json`, with a span inside the file (no synthetic span reaches the user).
+
+Found and fixed:
+
+- `sal fmt` panicked (exit 101) on a file that does not parse, also on the mapping checks the
+  parser makes (`{x: 1 for x in …}` is E_TYPE). It now prints the diagnostic and exits 1, with
+  nothing on stdout (`fmt_reports_a_parse_error_without_panicking` in `tests/cli_commands.rs`).
+- Effects, in both compilers: a literal whose first entry is a spread (`{...m}`,
+  `{...m, port: 1}`) lowers to `let $map_N = m` plus `dict_put`s, with no construction call, so
+  it passed without `alloc` against SPEC «Literales» («Construir tiene efecto `alloc`»). The
+  effects pass now counts the binding a literal lowers to (`$map_` followed by a digit; not the
+  `$map_slot_` of a nested path) as `alloc`: `is_literal_binding` in `src/mapping_literals.rs`,
+  `fx_literal_binding` in `selfhost/sem/effects.sal`. There are four E_EFFECT tests:
+  `union_no_alloc_effect`, `union_assign_no_alloc_effect`, `union_custom_no_alloc_effect` and
+  `spread_no_alloc_effect`.
+- Selfhost: a valid program that only names a `TreeMap[String, Int]` (a parameter) and never
+  builds one was rejected with «struct `TreeArena` requires type arguments». The methods of an
+  instance are copied after the constructors are inferred, and their type texts are rewritten
+  to instances (`List.new[TreeKey__String]()`), while the generic they build still declares
+  `List[Option[TreeKey[K]]]`. The bootstrap's `bind` recovers the arguments of an instance from
+  its registry. The selfhost's `infer_bind` (`selfhost/sem/infer.sal`) now binds the generic's
+  fields against the instance's. Tests: `tests/lang/generics/generic_static_nested_instance_uncalled.sal`
+  and `tests/lang/mapping/tree_map_param_only.sal`, both in `PARITY_FILES`.
+- Effects of a write (decided with the user, 24 Dec): writing to a `Dict` that already exists
+  (`d[k] = v`, `d.k = v`, `d.put`) has no `alloc`, like `push`. The bootstrap already did so; the
+  selfhost demanded `alloc` for `d[k] = v` / `d.k = v` (not for `d.put`) with E_TYPE. Its check is
+  gone, and the SPEC says so in «Escritura» (the `! alloc` of `MutableMapping.put` is a custom
+  type's). A nested write (`d.a.b = v`) keeps `alloc` (`$dict_nested_put`) in both compilers;
+  the selfhost leaves that error to its effects pass. Test: `write_existing_needs_no_alloc.sal`,
+  plus `selfhost_mapping_write_into_existing_dict_needs_no_alloc`.
+- Selfhost codes: a missing `panic` on a read or `op=` (`index_missing_panic_effect`,
+  `compound_requires_panic`, three nested ones) came out as E_TYPE from four checks in
+  `infer.sal` that duplicated the effects pass. They are gone: the effects pass reports E_EFFECT, as
+  in the bootstrap. The messages pinned in `tests/selfhost_ir.rs` were migrated.
+- VS Code: the TextMate grammar colors `for`/`inline`/`delete`/`not` only where the parser makes
+  them operators, as well as `:symbols`, the `panic` effect and the `Symbol` type, with a test in
+  `editors/vscode/src/test/sal.test.ts`. README/LEEME describe `|`, `|=` and `...`.
+
+Open:
+
+- Soso: not built here, because there is no SDK (`/lib/sal`). The dictionary runtime is the same C
+  as on Linux, with no `SAL_SOSO` branch.
+- Many selfhost diagnostics carry no `E_*` code at all (parse errors, `use of moved value`,
+  generic type errors). In mapping and generics that is 15 rejected tests: the class is right but
+  the code is missing.
+- `selfhost_meets_language_conformance` only requires that a rejected program fails to build,
+  not with its `E_*` code. The TreeMap bug above hid behind that: the effect tests "passed" with an
+  unrelated error.

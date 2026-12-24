@@ -560,6 +560,31 @@ test("scanSalLine pinta any y las palabras contextuales", () => {
   assert.ok(protocol.keywords.some((span) => span.start === 0 && span.length === 8));
 });
 
+test("la gramática colorea la sintaxis de diccionario y los símbolos", async () => {
+  const grammar = JSON.parse(
+    await readFile(path.join(extensionRoot, "syntaxes", "sal.tmLanguage.json"), "utf8"),
+  ) as { repository: Record<string, { match: string }> };
+  const words = (rule: string, line: string) =>
+    [...line.matchAll(new RegExp(grammar.repository[rule].match, "g"))].map((m) => m[0]);
+  const contextual = (line: string) => words("contextual", line);
+  // `for`, `inline`, `delete` and `not` are words only where the parser makes them operators.
+  assert.deepEqual(contextual("    d = {k: v for k, v in xs.items() if k not in seen}"), ["for", "not"]);
+  assert.deepEqual(contextual("    inline for f in T.fields"), ["inline", "for"]);
+  assert.deepEqual(contextual("    delete d.server.port"), ["delete"]);
+  assert.deepEqual(contextual("fn delete(x: Int) -> Int"), []);
+  assert.deepEqual(contextual("    format = not_found + forward"), []);
+  assert.deepEqual(contextual("    for kin = 1"), []);
+  // `:ok` and `:"a b"` are symbols; an annotation `x:Int` or `f(a):` is not.
+  const symbols = (line: string) => words("symbol", line);
+  assert.deepEqual(symbols('    m = {:ok: 1, [:"a b"]: 2}'), [":ok", ':"a b"']);
+  assert.deepEqual(symbols("fn f(a:Int) -> Int"), []);
+  assert.deepEqual(symbols("    let y:Int = g(x):"), []);
+  assert.deepEqual(words("effect", "fn main() -> Int ! alloc, panic, io"), ["alloc", "panic", "io"]);
+  assert.ok(grammar.repository["type-builtin"].match.includes("Symbol"));
+  assert.ok(scanSalLine("fn f() -> Int ! panic").effects.some((s) => s.length === 5));
+  assert.ok(scanSalLine("    s: Symbol").types.some((s) => s.length === 6));
+});
+
 test("scanSalLine marca String y struct en sitios distintos", () => {
   const structLine = scanSalLine("struct Spec");
   assert.ok(structLine.keywords.some((s) => s.start === 0 && s.length === 6));

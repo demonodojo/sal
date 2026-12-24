@@ -1,0 +1,4 @@
+# error: E_EFFECT
+# `a | b` grows `a` with `b`'s entries (`dict_update`), so it needs `alloc` even when both maps arrive as arguments.
+fn merge(a: Dict[String, Int], b: Dict[String, Int]) -> Dict[String, Int]
+    a | b

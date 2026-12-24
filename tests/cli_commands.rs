@@ -139,6 +139,24 @@ fn fmt_prints_canonical_source_to_stdout() {
     assert!(out.contains("x = 1 + 2"), "{out}");
 }
 
+/// A file that does not parse: `sal fmt` prints its diagnostic and exits 1, without a panic and
+/// without writing anything to stdout (a redirect over the file must not empty it silently).
+#[test]
+fn fmt_reports_a_parse_error_without_panicking() {
+    let d = work("fmt-parse-error");
+    let p = write(&d, "p.sal", "fn main() -> Int\n    x = (1\n");
+    let o = sal(&d, &["fmt", p.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("E_PARSE"), "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("panicked"), "{}", text(&o.stderr));
+    assert!(o.stdout.is_empty());
+    // The mapping checks the parser makes are diagnostics too (`{x: 1 for x in …}`).
+    let q = write(&d, "q.sal", "fn main() -> Int ! alloc\n    d = {x: 1 for x in 0..3}\n    0\n");
+    let o = sal(&d, &["fmt", q.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("E_TYPE"), "{}", text(&o.stderr));
+}
+
 /// Issue #1: `sal fmt` keeps every comment of the source (the AST has none, the formatter puts
 /// them back by line), so redirecting its output over the file loses nothing.
 #[test]

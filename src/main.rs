@@ -212,7 +212,15 @@ fn main() {
         }
         Commands::Fmt { file } => {
             let src = std::fs::read_to_string(&file).expect("read");
-            let prog = parse(&src).expect("parse");
+            // A program that does not parse has nothing to print: its diagnostic, as `check` gives
+            // it, and exit 1 (it was a panic, exit 101).
+            let prog = match parse(&src) {
+                Ok(prog) => prog,
+                Err(d) => {
+                    print_diags(&[d], "human");
+                    std::process::exit(1);
+                }
+            };
             print!("{}", sal_compiler::fmt::format_program_with_comments(&prog, &src));
         }
         Commands::Emit { kind, file } => {

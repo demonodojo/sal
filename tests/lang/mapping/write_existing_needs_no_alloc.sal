@@ -1,0 +1,16 @@
+# exit: 42
+# Writing to a map that already exists (`d[k] = v`, `d.k = v`, `d.put`) can grow it, but it
+# creates nothing: like `xs.push(v)`, it does not need `alloc`. Building one does (`{…}`, `Dict.new`).
+fn set(d: &mut Dict[Int, Int]) -> Unit
+    d[1] = 30
+
+fn name(d: &mut Dict[String, Int]) -> Unit
+    d.port = 10
+    d.put("tls", 2)
+
+fn main() -> Int ! alloc, panic
+    d = Dict.new[Int, Int]()
+    set(&mut d)
+    e = Dict.new[String, Int]()
+    name(&mut e)
+    d[1] + e.port + e.tls

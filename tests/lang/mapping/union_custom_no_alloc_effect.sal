@@ -1,0 +1,6 @@
+# error: E_EFFECT
+# Into a TreeMap the effect is that of `put`, which reserves a node: without `alloc` it is E_EFFECT.
+import "../../../std/collections/tree_map.sal"
+
+fn add(t: &mut TreeMap[String, Int], d: Dict[String, Int]) -> Unit
+    t |= d

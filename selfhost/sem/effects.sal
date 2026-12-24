@@ -227,6 +227,18 @@ fn fx_scan_call(name: &String, args: &List[Expr], targs: &String, used: &mut Fx,
     fx_held_drop(&tt_call_type(env, name, args, targs), used, env)
     fx_scan_args(args, 0, list_len(args), used, env)
 
+# The binding a literal lowers to (`$map_N`, and its keys; not the `$map_slot_` of a nested path):
+# building a literal has effect `alloc` (SPEC «Literales»), also when no construction call is left
+# (`{...m, k: v}` starts as `m` and only puts).
+fn fx_literal_binding(name: &String) -> Int ! alloc
+    if name.index_of("$map_") != 0 || name.len() < 6
+        return 0
+    c = name.char(5)
+    if c >= 48 && c <= 57
+        1
+    else
+        0
+
 fn fx_drain_source(args: &List[Expr]) -> Int ! alloc
     if args.len() == 0
         return 0
@@ -337,6 +349,8 @@ fn fx_scan_stmts(stmts: &List[TStmt], i: Int, n: Int, used: &mut Fx, env: &mut T
         _a = fx_scan_expr(&st.expr, used, env)
         _k = fx_stack_check(&st, used, env)
         if st.kind == 1
+            if fx_literal_binding(&st.name) == 1
+                _l = fx_mark(used, 1)
             _b = tenv_bind(env, &st.name, &texpr_type(env, &st.expr))
         else
             _b = 0

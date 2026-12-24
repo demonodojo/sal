@@ -20,6 +20,7 @@ const BUILTIN_TYPES = [
   "Bool",
   "String",
   "Bytes",
+  "Symbol",
   "Unit",
   "BF16",
   "F16",
@@ -29,7 +30,7 @@ const BUILTIN_TYPES = [
 ] as const;
 
 const KEYWORD_EXTRA = ["method", "static", "init", "protocol", "impl", "mut", "self"] as const;
-const EFFECTS = ["alloc", "io"] as const;
+const EFFECTS = ["alloc", "io", "panic"] as const;
 
 const KEYWORD_RE = new RegExp(
   `\\b(?:${[...LEXER_WORDS, ...KEYWORD_EXTRA].join("|")})\\b`,
