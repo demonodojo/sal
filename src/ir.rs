@@ -1252,11 +1252,25 @@ fn deref_pointee_string(target: &Expr, strings: &StringEnv) -> bool {
         if matches!(inner.as_ref(), Type::Named { name, args, .. } if name == "String" && args.is_empty()))
 }
 
-/// SPEC «Memoria»: `*r = v` releases the `String` that `r` pointed at before writing `v`.
+/// SPEC «Memoria»: `*r = v` releases the value that `r` pointed at before writing `v`: a `String`,
+/// or a one-field struct around one.
 fn drop_cell_string(target: &Expr, cell: &str, strings: &StringEnv, counter: &mut u32, instructions: &mut Vec<IrInst>) {
     if deref_pointee_string(target, strings) {
         let old = cell_get(cell, counter, instructions);
         emit_owned_value_drop(&old, &string_type(target.span()), strings, counter, instructions);
+        return;
+    }
+    // A one-field struct is its field.
+    let Expr::Unary { op: UnOp::Deref, expr, .. } = target else { return };
+    let field = strings
+        .expr_type(expr)
+        .and_then(|t| strings.struct_name_for_type(t))
+        .and_then(|sn| strings.structs.get(&sn))
+        .filter(|sd| is_transparent_struct(sd))
+        .map(|sd| sd.fields[0].ty.clone());
+    if let Some(ty) = field {
+        let old = cell_get(cell, counter, instructions);
+        emit_owned_value_drop(&old, &ty, strings, counter, instructions);
     }
 }
 
@@ -1338,12 +1352,69 @@ fn transparent_cell_source<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a E
     }
 }
 
+/// The block and the slot of the field place `e` (`p.n`) when its `&mut` is the address of a word
+/// of its own: a value without a box, in a struct that stays a heap block (`ref_choice`). A
+/// transparent level shares the word of the place around it.
+fn field_slot<'a>(e: &'a Expr, strings: &StringEnv) -> Option<(&'a Expr, usize)> {
+    let (base, idx) = kept_field(e, strings)?;
+    let sn = struct_name_of_base(base, strings)?;
+    let named = Type::Named { name: sn, args: vec![], span: Default::default() };
+    crate::scalarize::agg_struct(&named, &strings.structs).is_none().then_some((base, idx))
+}
+
+/// `field_slot`, whether or not the struct stays a block.
+fn kept_field<'a>(e: &'a Expr, strings: &StringEnv) -> Option<(&'a Expr, usize)> {
+    let Expr::Field { base, field, .. } = e else { return None };
+    let sd = strings.structs.get(&struct_name_of_base(base, strings)?)?;
+    let idx = struct_field_index(sd, field)?;
+    let ty = &sd.fields[idx].ty;
+    if matches!(ty, Type::Ref { .. }) || !crate::scalarize::is_cell_type(ty, &strings.structs) {
+        return None;
+    }
+    if is_transparent_struct(sd) {
+        return kept_field(base, strings);
+    }
+    Some((base, idx))
+}
+
+/// `r` in `&mut *r` when it holds a cell: the reborrow is the same address.
+fn reborrowed_cell<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a Expr> {
+    let Expr::Unary { op: UnOp::Deref, expr, .. } = e else { return None };
+    (cell_param_alias(expr).is_some() || is_cell_handle(expr, strings)).then_some(expr.as_ref())
+}
+
+/// The struct that keeps the word of the field place `e` (`kept_field`).
+pub(crate) fn kept_field_owner(e: &Expr, strings: &StringEnv) -> Option<String> {
+    let (base, _) = kept_field(e, strings)?;
+    struct_name_of_base(base, strings)
+}
+
+/// Whether what `call` gives back may hold the `&mut` it was given: a reference, or a struct that
+/// keeps one. The argument is then the place itself, not a cell for the time of the call.
+pub(crate) fn call_keeps_refs(call: &Expr, strings: &StringEnv) -> bool {
+    strings.expr_type(call).is_some_and(|t| holds_ref(t, &strings.structs, 0))
+}
+
+fn holds_ref(ty: &Type, structs: &HashMap<String, StructDef>, depth: u32) -> bool {
+    match ty {
+        Type::Ref { .. } => true,
+        Type::Named { name, args, .. } => {
+            depth < 8
+                && (args.iter().any(|a| holds_ref(a, structs, depth + 1))
+                    || structs.get(name).is_some_and(|d| d.fields.iter().any(|f| holds_ref(&f.ty, structs, depth + 1))))
+        }
+        _ => false,
+    }
+}
+
 fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
     match e {
         Expr::Unary { op: UnOp::RefMut, expr, .. } => {
             matches!(expr.as_ref(), Expr::Ident { name, .. } if cell_local(name).is_some() || is_ref_cell(name))
                 || cell_param_alias(expr).is_some()
                 || transparent_cell_source(expr, strings).is_some()
+                || field_slot(expr, strings).is_some()
+                || reborrowed_cell(expr, strings).is_some()
         }
         Expr::Ident { name, .. } => is_ref_cell(name),
         // `xs.get_mut(i)` of a `T` without a block of its own: the element's word (SPEC «Memoria»).
@@ -1447,6 +1518,23 @@ fn cell_get(cell: &str, counter: &mut u32, instructions: &mut Vec<IrInst>) -> St
     v
 }
 
+/// The local whose word the place `e` is: itself, or the one a chain of one-field structs starts
+/// from (`w.v` with `struct W { v: Int }`).
+fn cell_root<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a str> {
+    match e {
+        Expr::Ident { name, .. } => Some(name),
+        Expr::Field { base, .. } => {
+            let sd = strings.structs.get(&struct_name_of_base(base, strings)?)?;
+            let word = is_transparent_struct(sd)
+                && !matches!(sd.fields[0].ty, Type::Ref { .. })
+                && crate::scalarize::is_cell_type(&sd.fields[0].ty, &strings.structs);
+            let owned = !matches!(strings.expr_type(base), Some(Type::Ref { .. }));
+            if word && owned { cell_root(base, strings) } else { None }
+        }
+        _ => None,
+    }
+}
+
 /// Locals of `f` whose `&mut` is kept somewhere other than as a direct argument for a cell
 /// parameter, and whose type has no box (SPEC «Liberación de locales»).
 fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
@@ -1458,9 +1546,10 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
     crate::specialize::walk_block(
         &mut body,
         &mut |e| {
-            if let Expr::Call { func, args, .. } = e {
+            if let Expr::Call { func, args, .. } = &*e {
                 if let Expr::Ident { name: fname, .. } = func.as_ref() {
                     let flags = CELL_SIGS.with(|c| c.borrow().get(fname).cloned()).unwrap_or_default();
+                    let keeps = flags.contains(&true) && call_keeps_refs(e, strings);
                     for (i, a) in args.iter().enumerate() {
                         if !flags.get(i).copied().unwrap_or(false) {
                             continue;
@@ -1469,28 +1558,28 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
                             Expr::Unary { op: UnOp::RefMut, expr, .. } => expr.as_ref(),
                             _ => a,
                         };
-                        if let Expr::Ident { name, .. } = inner {
-                            if strings.fn_cell_rets.contains(fname) {
+                        if let Some(name) = cell_root(inner, strings) {
+                            if strings.fn_cell_rets.contains(fname) || (matches!(a, Expr::Unary { .. }) && keeps) {
                                 // A returned cell can outlive the call. Its owned
                                 // local argument must not use a temporary cell.
-                                if !params.contains(name.as_str())
+                                if !params.contains(name)
                                     && strings.expr_type(inner).is_some_and(|t|
                                         !matches!(t, Type::Ref { .. })
                                             && crate::scalarize::is_cell_type(t, &strings.structs))
-                                    && !kept.contains(name)
+                                    && !kept.iter().any(|k| k == name)
                                 {
-                                    kept.push(name.clone());
+                                    kept.push(name.to_string());
                                 }
                             } else if matches!(a, Expr::Unary { op: UnOp::RefMut, .. }) {
-                                *direct.entry(name.clone()).or_default() += 1;
+                                *direct.entry(name.to_string()).or_default() += 1;
                             }
                         }
                     }
                 }
             }
             if let Expr::Unary { op: UnOp::RefMut, expr, .. } = e {
-                if let Expr::Ident { name, .. } = expr.as_ref() {
-                    if params.contains(name.as_str()) {
+                if let Some(name) = cell_root(expr, strings) {
+                    if params.contains(name) {
                         return;
                     }
                     let cell_ty = strings
@@ -1498,7 +1587,7 @@ fn collect_cell_locals(f: &FnDef, strings: &StringEnv) -> Vec<String> {
                         .is_some_and(|ty| !matches!(ty, Type::Ref { mutable: true, .. })
                             && crate::scalarize::is_cell_type(ty, &strings.structs));
                     if cell_ty {
-                        *total.entry(name.clone()).or_default() += 1;
+                        *total.entry(name.to_string()).or_default() += 1;
                     }
                 }
             }
@@ -1606,6 +1695,10 @@ fn place_call_args(
             // App and Db are transparent). Wrapping that pointer in another temporary
             // cell would make the callee mutate the pointer value instead of the field.
             if cell && transparent_cell_source(inner, strings).is_some() {
+                return None;
+            }
+            // `&mut p.n` in a struct that stays a block is the address of the word itself.
+            if cell && matches!(a, Expr::Unary { .. }) && field_slot(inner, strings).is_some() {
                 return None;
             }
             let (root, steps) = field_path_steps(inner, env, strings)?;
@@ -5185,6 +5278,26 @@ fn lower_expr_inner(
                     }
                     return lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
                 }
+                if let Some(r) = reborrowed_cell(expr, strings) {
+                    if let Some(cell) = cell_param_alias(r) {
+                        return cell;
+                    }
+                    return lower_expr_simple(r, instructions, env, counter, tensors, fn_names, host_literals, strings);
+                }
+                if let Some((base, idx)) = field_slot(expr, strings) {
+                    let block = lower_expr_simple(base, instructions, env, counter, tensors, fn_names, host_literals, strings);
+                    *counter += 1;
+                    let index = format!("t{counter}");
+                    instructions.push(IrInst::ConstInt { dest: index.clone(), value: idx as i64 });
+                    *counter += 1;
+                    let slot = format!("t{counter}");
+                    instructions.push(IrInst::Call {
+                        dest: Some(slot.clone()),
+                        func: "sal_struct_slot".into(),
+                        args: vec![block, index],
+                    });
+                    return slot;
+                }
             }
             // `&*r` / `&mut *r` of a `Copy` struct is the same pointer, not a copy (below).
             if let (UnOp::Ref | UnOp::RefMut, Expr::Unary { op: UnOp::Deref, expr: r, .. }) = (op, expr.as_ref()) {
@@ -5820,6 +5933,14 @@ fn lower_expr_inner(
             }
             if let Some(sdef) = strings.structs.get(&fname) {
                 if sdef.type_params.is_empty() && arg_names.len() == sdef.fields.len() {
+                    // `Holder(r)` with `r` a cell parameter: the field keeps the address, and
+                    // naming `r` reads the value.
+                    let mut arg_names = arg_names;
+                    for (i, field) in sdef.fields.iter().enumerate() {
+                        if let (Type::Ref { mutable: true, .. }, Some(cell)) = (&field.ty, cell_param_alias(&args[i])) {
+                            arg_names[i] = cell;
+                        }
+                    }
                     if is_transparent_struct(sdef) {
                         return arg_names.into_iter().next().unwrap_or(dest);
                     }

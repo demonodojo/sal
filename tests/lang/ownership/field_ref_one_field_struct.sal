@@ -1,0 +1,29 @@
+# exit: 34
+# A struct of one field is its field: the reference is to the word of the local, or to the slot of
+# the struct around it.
+struct Id
+    v: Int
+
+struct Name
+    s: String
+
+struct User
+    id: Id
+    name: Name
+    age: Int
+
+fn main() -> Int ! alloc
+    i = Id(3)
+    q = &mut i.v
+    *q = 8
+    n = Name("a".dup())
+    r = &mut n.s
+    *r = "abcd".dup()
+    u = User(Id(1), Name("x".dup()), 7)
+    a = &mut u.id.v
+    *a = 9
+    b = &mut u.name.s
+    *b = "sixsix".dup()
+    c = &mut u.id
+    *c = Id(c.v + 0)
+    i.v + n.s.len() + u.id.v + u.name.s.len() + u.age

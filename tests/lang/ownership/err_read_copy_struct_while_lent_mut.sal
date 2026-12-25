@@ -1,0 +1,11 @@
+# error: E_BORROW
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    b = P(2, 2)
+    r = &mut b
+    c = b
+    r.n = 7
+    c.n

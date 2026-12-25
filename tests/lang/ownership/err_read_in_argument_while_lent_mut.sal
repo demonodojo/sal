@@ -1,0 +1,9 @@
+# error: E_BORROW
+# The `&mut` argument lives until the call returns, so a later argument cannot read the place.
+fn put(r: &mut Int, n: Int) -> Int
+    *r = n
+    n
+
+fn main() -> Int
+    b = 2
+    put(&mut b, b + 1)

@@ -1,0 +1,35 @@
+# exit: 33
+# A fn that returns `&mut` of a field, and a struct that keeps one.
+struct P
+    n: Int
+    m: Int
+
+struct Holder['a]
+    r: &'a mut Int
+    k: Int
+
+fn at(p: &mut P, first: Bool) -> &mut Int
+    if first
+        &mut p.n
+    else
+        &mut p.m
+
+fn hold(r: &mut Int) -> Holder ! alloc
+    Holder(r, 1)
+
+fn main() -> Int ! alloc
+    p = P(3, 4)
+    q = at(&mut p, true)
+    *q = 8
+    q = at(&mut p, false)
+    *q = 9
+    a = p.n + p.m
+    h = Holder(&mut p.n, 2)
+    *h.r = 5
+    k = h.k
+    b = p.n + k
+    g = hold(&mut p.m)
+    *g.r = 6
+    j = g.k
+    c = p.m + j
+    a + b + c + 2

@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# `&mut` of a field that holds a value without a box (`q = &mut p.n`): when the reference is kept,
+# it is the address of the word of `n` in the block of `p` (`field_slot` in src/ir.rs).
+import "../ast/tast.sal"
+import "../ast/ttypes.sal"
+import "../ast/tytext.sal"
+
+# The field place whose word `e` is, without the one-field structs around it (`u.id` for
+# `u.id.v` with `struct Id { v: Int }`); `XInt(0)` when it has no slot of its own.
+fn kept_field(env: &TEnv, e: &Expr) -> Expr ! alloc
+    match e
+        XField(base, field) =>
+            si = field_base_struct(env, &base)
+            fi = field_index_in(env, si, &field)
+            if fi < 0
+                XInt(0)
+            elsif field_is_word(env, si, fi) == 0
+                XInt(0)
+            elsif env.structs.get(si).fields.len() == 1
+                kept_field(env, &base)
+            else
+                e.clone()
+        _ => XInt(0)
+
+fn field_base_struct(env: &TEnv, base: &Expr) -> Int ! alloc
+    tt_struct_find(&env.structs, &trim_spaces(ty_base(&ty_deref(&texpr_type(env, base)))))
+
+fn field_index_in(env: &TEnv, si: Int, field: &String) -> Int
+    if si >= 0
+        for i in 0..env.structs.get(si).fields.len()
+            if env.structs.get(si).fields.get(i).name.eq(field) == 1
+                return i
+    -1
+
+fn field_is_word(env: &TEnv, si: Int, fi: Int) -> Int ! alloc
+    ty = trim_spaces(env.structs.get(si).fields.get(fi).ty.clone())
+    if tt_is_ref(&ty) == 1
+        0
+    else
+        tt_is_cell(&env.structs, &ty)
+
+# The struct that keeps the word of the field place `e`, or "".
+fn kept_field_owner(env: &TEnv, e: &Expr) -> String ! alloc
+    match kept_field(env, e)
+        XField(base, field) => env.structs.get(field_base_struct(env, &base)).name.clone()
+        _ => ""
+
+# The local whose word the place `e` is: itself, or the one a chain of one-field structs starts
+# from (`w.v` with `struct W { v: Int }`). "" when there is none (`cell_root` in src/ir.rs).
+fn cell_root(env: &TEnv, e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => name.clone()
+        XField(base, field) =>
+            si = field_base_struct(env, &base)
+            if si < 0 || env.structs.get(si).fields.len() != 1 || tt_is_ref(&trim_spaces(texpr_type(env, &base))) == 1
+                ""
+            elsif field_is_word(env, si, 0) == 0
+                ""
+            else
+                cell_root(env, &base)
+        _ => ""
+
+# Whether a value of type `ty` may hold a reference: the result of a call that keeps the `&mut` it
+# was given (`call_keeps_refs` in src/ir.rs).
+fn holds_ref(structs: &List[TStruct], ty: &String, depth: Int) -> Int ! alloc
+    t = trim_spaces(ty.clone())
+    if t.len() == 0 || depth >= 8
+        return 0
+    if tt_is_ref(&t) == 1
+        return 1
+    k = 0
+    arg = ty_type_arg(&t, 0)
+    while arg.len() > 0
+        if holds_ref(structs, &arg, depth + 1) == 1
+            return 1
+        k = k + 1
+        arg = ty_type_arg(&t, k)
+    si = tt_struct_find(structs, &trim_spaces(ty_base(&t)))
+    if si >= 0
+        for i in 0..structs.get(si).fields.len()
+            if holds_ref(structs, &structs.get(si).fields.get(i).ty, depth + 1) == 1
+                return 1
+    0

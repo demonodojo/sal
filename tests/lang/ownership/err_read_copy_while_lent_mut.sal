@@ -1,0 +1,8 @@
+# error: E_BORROW
+# Reading a `Copy` local while a `&mut` of it is live copies a value about to change.
+fn main() -> Int
+    b = 2
+    r = &mut b
+    c = b
+    *r = 7
+    c

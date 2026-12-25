@@ -331,7 +331,9 @@ Tests: `tests/lang/drops/match_name_moves_scrutinee.sal`, `tests/lang/control_fl
 - **Tipos sin bloque** (`Int`, `String`, newtypes…): `r` guarda la celda elegida (`is_cell_handle`), y la rama que nombra un parámetro `&mut` presta su celda en vez de leerla (`lend_cell_params` / `lend_leaf`).
 - **Préstamos.** `r` retiene los de todas las ramas. Una rama no ve los de su hermana (`sibling_branch`): dos ramas pueden prestar el mismo lugar, o una escribir lo que presta la otra. Prestar un local de la propia rama es `E_BORROW` si la referencia se usa después (`gone`). El selfhost no registraba ninguno de estos préstamos (`bk_bind_choice`).
 
-Tests: `tests/lang/ownership/{ref_choice_*,err_ref_choice_*}.sal`. Pendiente en el selfhost: leer un local `Copy` prestado con `&mut` (`r = &mut b; c = b; *r = 7`) se acepta y debe ser `E_BORROW`.
+Tests: `tests/lang/ownership/{ref_choice_*,err_ref_choice_*}.sal`. El selfhost comprueba también las lecturas (`bk_read`): leer un lugar con un `&mut` vivo (`r = &mut b; c = b; *r = 7`) es `E_BORROW` en los dos (`err_read_*.sal`, `read_after_last_use_of_mut.sal`).
+
+**Referencia guardada a un campo (2026-12-25):** `q = &mut p.n` de un valor sin caja (`Int`, `String`, un struct de un campo…) copiaba el valor, y `*q = v` se perdía en los dos compiladores; devuelta por una función, escribía en una dirección inválida. Ahora es la dirección de la palabra del campo (`sal_struct_slot`), y el struct que la guarda se queda en su bloque: lo decide `ref_choice` (`src/ref_choice.rs`, `selfhost/ir/ref_choice.sal`) mirando el programa entero. No cuenta el argumento de una función cuyo resultado no puede retener la referencia (`call_keeps_refs`), que sigue yendo en una celda durante la llamada. `*r = v` suelta también el struct de un campo que sustituye. Tests: `tests/lang/ownership/field_ref_*.sal`, `tests/lang/modules/module_field_ref.sal`. **Pendiente en los dos:** `*q = v` con el valor entero de una `List`, un `Dict`, un enum o un struct de varios campos no escribe nada, tampoco por un parámetro `&mut`.
 
 **Estado (2026-12-25): tensores dentro de otro valor, en los dos compiladores.**
 

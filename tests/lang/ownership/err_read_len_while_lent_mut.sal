@@ -1,0 +1,8 @@
+# error: E_BORROW
+# `xs.len()` reads the list a `&mut` still lends.
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    r = &mut xs
+    n = xs.len()
+    r.push(1)
+    n

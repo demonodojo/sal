@@ -1,0 +1,18 @@
+# exit: 14
+# stdout: hello world
+# The old `String` of the field is released by the write, and the struct releases the new one.
+struct P
+    n: Int
+    s: String
+
+fn shout(s: &mut String) -> Int ! alloc
+    *s = *s + " world"
+    1
+
+fn main() -> Int ! alloc, io
+    p = P(3, "a".dup())
+    q = &mut p.s
+    *q = "hello".dup()
+    k = shout(q)
+    print(p.s)
+    p.s.len() + p.n - k + 1

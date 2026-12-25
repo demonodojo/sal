@@ -115,6 +115,8 @@ fn tenv_for_graph(order: &Graph) -> TEnv ! alloc
     # The layout of a struct is the same in every module, whichever one chooses it by reference.
     rc = RefChoice.start(&env, graph_enums_t(order))
     for i in 0..order.progs.len()
+        rc.know(&order.progs.get(i).fns)
+    for i in 0..order.progs.len()
         rc.fns(&order.progs.get(i).fns)
     rc.mark(&mut env)
     env

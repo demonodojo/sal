@@ -27,6 +27,14 @@ struct BKMoves
     m_id: List[Int]
     m_key: List[Int]
 
+# The reads of a place that an earlier `&mut` loan covers: the loan and where the read is. Whether
+# the loan is still live there is known once the fn has been walked (`bk_read_conflicts`).
+struct BKReads
+    r_loan: List[Int]
+    r_at: List[Int]
+    # 1 inside the operand of `&` or `&mut`, which lends the place instead of reading it.
+    lending: Int
+
 struct BKEvents
     ne_at: List[Int]
     ne_end: List[Int]
@@ -77,6 +85,7 @@ struct BK
     err: List[String]
     loans: BKLoans
     moves: BKMoves
+    reads: BKReads
     events: BKEvents
     owners: BKOwners
     scopes: BKScopes
@@ -108,6 +117,11 @@ fn bk_moves_new() -> BKMoves ! alloc
     ids = List.new[Int]()
     keys = List.new[Int]()
     BKMoves(places, at, kinds, ids, keys)
+
+fn bk_reads_new() -> BKReads ! alloc
+    loans = List.new[Int]()
+    at = List.new[Int]()
+    BKReads(loans, at, 0)
 
 fn bk_events_new() -> BKEvents ! alloc
     at = List.new[Int]()
@@ -169,6 +183,7 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     err = List.new[String]()
     loans = bk_loans_new()
     moves = bk_moves_new()
+    reads = bk_reads_new()
     events = bk_events_new()
     owners = bk_owners_new()
     scopes = bk_scopes_new()
@@ -176,7 +191,7 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     types = bk_types_new(tp)
     refs = bk_refs_new()
     flow = MoveFlow.new(&tp.enums, &tp.structs)
-    BK(env, err, loans, moves, events, owners, scopes, branches, cells, types, refs, flow, List.new[String]())
+    BK(env, err, loans, moves, reads, events, owners, scopes, branches, cells, types, refs, flow, List.new[String]())
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
@@ -814,6 +829,26 @@ fn bk_move_kind(c: &mut BK, place: &String, at: Int, kind: Int) -> Int ! alloc
         c.moves.m_key.push(bk_at(c, place))
         0
 
+# `place` is read at `at` (src/borrowck.rs `EventKind::Read`).
+fn bk_read(c: &mut BK, place: &String, at: Int) -> Int ! alloc
+    if c.reads.lending == 0 && c.fl.fbase == 0
+        for j in 0..c.loans.l_place.len()
+            if c.loans.l_mut.get(j) == 1 && bk_overlaps(place, &c.loans.l_place.get(j)) == 1
+                c.reads.r_loan.push(j)
+                c.reads.r_at.push(at)
+    0
+
+# A read while a `&mut` of the place is live. Of two branches of an `if` or a `match`, one that
+# lends the place and one that reads it, only one runs.
+fn bk_read_conflicts(c: &mut BK) -> Int ! alloc
+    for i in 0..c.reads.r_loan.len()
+        j = c.reads.r_loan.get(i)
+        at = c.reads.r_at.get(i)
+        start = c.loans.l_start.get(j)
+        if bk_failed(c) == 0 && at >= start && at < c.loans.l_end.get(j) && bk_reachable(c, start, at, start) == 1 && bk_live_after(c, j, at) == 1
+            bk_fail(c, &("E_BORROW: `" + c.loans.l_place.get(j) + "` is already borrowed"))
+    0
+
 # Runs `bk_stmt` / `bk_tail` under the id of their statement or block (`cells[2]`).
 fn bk_enter_id(c: &mut BK, id: Int) -> Int ! alloc
     saved = c.cells.get(2)
@@ -827,7 +862,7 @@ fn bk_leave_id(c: &mut BK, saved: Int) -> Int ! alloc
 fn bk_maybe_move(c: &mut BK, name: &String, at: Int) -> Int ! alloc
     ty = tenv_type(&c.env, name)
     if bk_copy(c, &ty) == 1
-        0
+        bk_read(c, name, at)
     else
         c.fl.move_place(name)
         bk_move(c, name, at)
@@ -917,6 +952,7 @@ fn bk_visit_ident(c: &mut BK, name: &String, mode: Int, pos: Int) -> Int ! alloc
         bk_maybe_move(c, name, pos)
     else
         c.fl.use_place(name)
+        bk_read(c, name, pos)
 
 fn bk_visit_unary(c: &mut BK, op: &String, inner: &Expr, mode: Int) -> Int ! alloc
     if op.eq("refmut") == 1 && mode != 0 && bk_place(inner).len() > 0 && bk_behind_shared(c, inner) == 1
@@ -928,6 +964,12 @@ fn bk_visit_unary(c: &mut BK, op: &String, inner: &Expr, mode: Int) -> Int ! all
             bk_visit(c, inner, bk_child(mode))
         else
             bk_visit(c, inner, 0)
+    elsif mode != 0 && bk_ref_place_op(op, inner).len() > 0
+        lending = c.reads.lending
+        c.reads.lending = 1
+        r = bk_visit(c, inner, bk_child(mode))
+        c.reads.lending = lending
+        r
     else
         bk_visit(c, inner, bk_child(mode))
 
@@ -936,6 +978,8 @@ fn bk_visit_field(c: &mut BK, e: &Expr, base: &Expr, mode: Int, pos: Int) -> Int
     place = bk_place(e)
     if mode != 0 && place.len() > 0 && c.fl.fbase == 0
         c.fl.use_place(&place)
+        if mode != 2 || bk_copy(c, &texpr_type(&c.env, e)) == 1
+            bk_read(c, &place, pos)
         c.fl.fbase = 1
         r = bk_visit_field_go(c, e, base, mode, pos)
         c.fl.fbase = 0
@@ -1962,6 +2006,8 @@ fn bk_clear_fn(c: &mut BK) -> Int ! alloc
     bk_clear_int(&mut c.moves.m_kind)
     bk_clear_int(&mut c.moves.m_id)
     bk_clear_int(&mut c.moves.m_key)
+    bk_clear_int(&mut c.reads.r_loan)
+    bk_clear_int(&mut c.reads.r_at)
     bk_clear_int(&mut c.scopes.sc_key)
     _scope_places = bk_clear_str(&mut c.scopes.sc_place)
     bk_clear_int(&mut c.scopes.sc_depth)
@@ -2002,6 +2048,7 @@ fn bk_finish(c: &mut BK) -> Int ! alloc
     _w = bk_widen(c, 0, list_len(&c.loans.l_place))
     _a = bk_conf(c, 0, list_len(&c.loans.l_place))
     bk_moved(c, 0, list_len(&c.moves.m_place))
+    bk_read_conflicts(c)
 
 fn bk_widen(c: &mut BK, i: Int, n: Int) -> Int ! alloc
     if i >= n

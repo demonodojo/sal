@@ -1,0 +1,18 @@
+# exit: 26
+# A field of an element a list lends, and of a `Copy` struct that is copied before.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(1, 2))
+    xs.push(P(3, 4))
+    e = xs.get_mut(1)
+    q = &mut e.n
+    *q = 10
+    a = P(5, 6)
+    b = a
+    r = &mut b.n
+    *r = 7
+    xs.get(1).n + xs.get(0).n + a.n + b.n + xs.get(0).m + 1

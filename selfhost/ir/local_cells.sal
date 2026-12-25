@@ -2,6 +2,7 @@
 import "../ast/tast.sal"
 import "../ast/ttypes.sal"
 import "../sem/infer.sal"
+import field_ref
 
 fn cell_scan_type(env: &TEnv, e: &Expr) -> String ! alloc
     match e
@@ -68,13 +69,11 @@ fn cell_scan_flags(env: &TEnv, fns: &List[TFn], name: &String, i: Int) -> String
     else
         cell_scan_flags(env, fns, name, i + 1)
 
-fn cell_scan_direct(e: &Expr) -> Int ! alloc
+fn cell_scan_direct(env: &TEnv, e: &Expr) -> Int ! alloc
     match e
         XUnary(op, inner) =>
-            if op.eq("refmut") == 1
-                match inner
-                    XIdent(name) => 1
-                    _ => 0
+            if op.eq("refmut") == 1 && cell_root(env, &inner).len() > 0
+                1
             else
                 0
         _ => 0
@@ -176,6 +175,7 @@ fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut
                 cell_scan_add(names, &name)
             else
                 0
+        XField(base, field) => cell_scan_ref(env, params, e, names)
         XUnary(op, inner) =>
             if op.eq("refmut") == 1
                 cell_scan_keep_owned(env, params, &inner, names)
@@ -183,10 +183,14 @@ fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut
                 0
         _ => 0
 
-fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: &String, args: &List[Expr], names: &mut List[String]) -> Int ! alloc
+fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], e: &Expr, name: &String, args: &List[Expr], names: &mut List[String]) -> Int ! alloc
     flags = cell_scan_flags(env, fns, name, 0)
     returns_cell = if flags.contains("1") == 1
         cell_scan_returned_ref(env, fns, name, 0)
+    else
+        0
+    keeps = if flags.contains("1") == 1
+        holds_ref(&env.structs, &texpr_type(env, e), 0)
     else
         0
     i = 0
@@ -195,9 +199,9 @@ fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: 
             1
         else
             0
-        if cell_param == 1 && returns_cell == 1
+        if cell_param == 1 && (returns_cell == 1 || keeps == 1 && cell_scan_lent(&args.get(i)) == 1)
             cell_scan_keep_owned(env, params, &args.get(i), names)
-        direct = if cell_param == 1 && cell_scan_direct(&args.get(i)) == 1
+        direct = if cell_param == 1 && cell_scan_direct(env, &args.get(i)) == 1
             1
         else
             0
@@ -206,12 +210,23 @@ fn cell_scan_call(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], name: 
         i = i + 1
     0
 
+fn cell_scan_lent(e: &Expr) -> Int
+    match e
+        XUnary(op, inner) => op.eq("refmut")
+        _ => 0
+
 fn cell_scan_ref(env: &TEnv, params: &List[TParam], inner: &Expr, names: &mut List[String]) -> Int ! alloc
     match inner
         XIdent(name) =>
             ty = cell_scan_type(env, inner)
             if cell_scan_param(params, &name, 0) == 0 && ty_is_mut_ref(&ty) == 0 && tt_is_cell(&env.structs, &ty_deref(&ty)) == 1
                 cell_scan_add(names, &name)
+            else
+                0
+        XField(base, field) =>
+            root = cell_root(env, inner)
+            if root.len() > 0 && cell_scan_param(params, &root, 0) == 0
+                cell_scan_add(names, &root)
             else
                 0
         _ => 0
@@ -222,7 +237,7 @@ fn cell_scan_expr(env: &mut TEnv, fns: &List[TFn], params: &List[TParam], e: &Ex
             if op.eq("refmut") == 1
                 cell_scan_ref(env, params, &inner, names)
             cell_scan_expr(env, fns, params, &inner, names)
-        XCall(name, args, targs, xp) => cell_scan_call(env, fns, params, &name, &args, names)
+        XCall(name, args, targs, xp) => cell_scan_call(env, fns, params, e, &name, &args, names)
         XBin(op, l, r) =>
             cell_scan_expr(env, fns, params, &l, names)
             cell_scan_expr(env, fns, params, &r, names)

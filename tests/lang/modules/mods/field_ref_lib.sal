@@ -1,0 +1,12 @@
+# The module keeps the `&mut` of a field, so `Pair` stays a block for every module.
+struct Pair
+    n: Int
+    m: Int
+
+fn first(p: &mut Pair) -> &mut Int
+    &mut p.n
+
+fn raise(p: &mut Pair, by: Int) -> Int
+    q = &mut p.m
+    *q = *q + by
+    p.m

@@ -1,0 +1,12 @@
+# error: E_BORROW
+# Reading a field of a place lent whole.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    b = P(2, 2)
+    r = &mut b
+    c = b.m + 1
+    r.n = 7
+    c

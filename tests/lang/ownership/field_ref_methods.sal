@@ -1,0 +1,23 @@
+# exit: 31
+# The field goes on to other fns and methods as `&mut`, and the struct is read after.
+struct P
+    n: Int
+    m: Int
+
+method P.bump(&mut self, by: Int) -> Int
+    q = &mut self.n
+    *q = *q + by
+    self.n
+
+fn add(r: &mut Int, by: Int) -> Int
+    *r = *r + by
+    *r
+
+fn main() -> Int ! alloc
+    p = P(3, 4)
+    q = &mut p.n
+    add(q, 2)
+    add(&mut *q, 1)
+    p.bump(p.n)
+    add(&mut p.m, 3)
+    p.n + p.m + p.n

@@ -3057,6 +3057,12 @@ void sal_cell_free(int64_t cell) {
     sal_xfree((void *)(uintptr_t)cell);
 }
 
+/* `&mut p.x` of a value without a box, in a struct that stays a block: the address of its word,
+ * which `sal_cell_get` and `sal_cell_set` read and write. The struct keeps owning it. */
+int64_t sal_struct_slot(int64_t raw, int64_t index) {
+    return raw + index * (int64_t)sizeof(int64_t);
+}
+
 /* `p.x = v` on a boxed struct writes the slot. The block stays the one the list holds. */
 int64_t sal_struct_set(int64_t raw, int64_t index, int64_t value) {
     if (raw < 4096 || index < 0) {

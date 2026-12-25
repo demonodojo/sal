@@ -18,6 +18,7 @@ import fused
 import desc
 import frc
 import local_cells
+import field_ref
 
 fn lower_args(cx: &mut Cx, args: &List[Expr], i: Int, n: Int, out: Int) -> Int ! alloc
     if i >= n
@@ -394,6 +395,7 @@ fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! al
     owned_args = ctor_own_args(args, 0, List.new[Expr]())
     arg_names = lower_ctor_args(cx, fname, &owned_args)
     shared_cells_ctor(cx, fname, args, arg_names)
+    kept_cells_ctor(cx, fname, args, arg_names)
     d = fresh(cx)
     if vec_len(arg_names) == 1
         vec_get(arg_names, 0)
@@ -3638,9 +3640,19 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
         cx_bind(cx, str_own(name), v)
         v
 
-# SPEC «Memoria»: `*r = v` with `r: &mut String` releases the text the cell held before.
+# SPEC «Memoria»: `*r = v` releases the value the cell held before: a `String`, or a one-field
+# struct around one.
 fn deref_string_drop(cx: &mut Cx, inner: &Expr, cell: Int) -> Int ! alloc
-    if ty_deref(&texpr_type(&cx.env, inner)).eq("String") == 0
+    ty = trim_spaces(ty_deref(&texpr_type(&cx.env, inner)))
+    si = tt_struct_find(&cx.env.structs, &trim_spaces(ty_base(&ty)))
+    if si >= 0 && cx.env.structs.get(si).fields.len() == 1
+        fty = cx.env.structs.get(si).fields.get(0).ty.clone()
+        old = fresh(cx)
+        get_args = vec_new()
+        vec_push(get_args, cell)
+        ir_push(cx, ir_call(old, "sal_cell_get".to_int(), get_args, 1))
+        lower_field_drop_old(cx, &fty, old)
+    elsif ty.eq("String") == 0
         0
     else
         old = fresh(cx)
@@ -3677,6 +3689,38 @@ fn transparent_cell_base(cx: &Cx, base: &Expr) -> Int ! alloc
     else
         0
 
+# `r` holds a cell: a cell parameter, or what `is_cell_handle` says.
+fn holds_cell(cx: &Cx, r: &Expr) -> Int ! alloc
+    max_int(names_cell_ident(cx, r), is_cell_handle(cx, r))
+
+fn names_cell_ident(cx: &Cx, r: &Expr) -> Int ! alloc
+    match r
+        XIdent(name) => cx_is_cell(cx, &name)
+        _ => 0
+
+# Whether `&mut` of the field place `e` is the address of a word of its own: a value without a
+# box, in a struct that stays a heap block (`RefChoice`).
+fn field_slot(cx: &Cx, e: &Expr) -> Int ! alloc
+    owner = kept_field_owner(&cx.env, e)
+    if owner.len() == 0 || any_agg_struct(&cx.env.structs, &owner, 0) == 1
+        0
+    else
+        1
+
+fn lower_field_slot(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    match kept_field(&cx.env, e)
+        XField(base, field) =>
+            block = lower_expr(cx, &base)
+            index = fresh(cx)
+            ir_push(cx, ir_ci(index, field_index_in(&cx.env, field_base_struct(&cx.env, &base), &field)))
+            slot = fresh(cx)
+            args = vec_new()
+            vec_push(args, block)
+            vec_push(args, index)
+            ir_push(cx, ir_call(slot, "sal_struct_slot".to_int(), args, 1))
+            slot
+        _ => 0
+
 fn cell_reborrow_place(cx: &Cx, e: &Expr) -> Int ! alloc
     match e
         XIdent(name) =>
@@ -3685,10 +3729,11 @@ fn cell_reborrow_place(cx: &Cx, e: &Expr) -> Int ! alloc
             else
                 0
         XField(base, field) =>
-            if transparent_cell_base(cx, &base) == 1
-                cell_reborrow_place(cx, &base)
+            if transparent_cell_base(cx, &base) == 1 && cell_reborrow_place(cx, &base) == 1
+                1
             else
-                0
+                field_slot(cx, e)
+        XUnary(op, r) => op.eq("deref") * holds_cell(cx, &r)
         XCall(name, args, targs, xp) => is_cell_handle(cx, e)
         _ => 0
 
@@ -3710,10 +3755,19 @@ fn lower_cell_reborrow(cx: &mut Cx, e: &Expr) -> Int ! alloc
             else
                 0
         XField(base, field) =>
-            if transparent_cell_base(cx, &base) == 1
+            if transparent_cell_base(cx, &base) == 1 && cell_reborrow_place(cx, &base) == 1
                 lower_cell_reborrow(cx, &base)
+            elsif field_slot(cx, e) == 1
+                lower_field_slot(cx, e)
             else
                 0
+        XUnary(op, r) =>
+            if op.eq("deref") == 0 || holds_cell(cx, &r) == 0
+                0
+            else
+                match r
+                    XIdent(name) => lower_cell_reborrow(cx, &r)
+                    _ => lower_expr(cx, &r)
         XCall(name, args, targs, xp) =>
             if is_cell_handle(cx, e) == 1
                 lower_expr(cx, e)
@@ -3922,6 +3976,18 @@ fn shared_cells_ctor(cx: &mut Cx, name: &String, args: &List[Expr], values: Int)
             v = local_cell_get(cx, vec_get(values, i))
             vec_set(values, i, v)
         i = i + 1
+    0
+
+# `Holder(r)` with `r` a cell parameter: the field keeps the address, and naming `r` reads the
+# value.
+fn kept_cells_ctor(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
+    si = tt_struct_find(&cx.env.structs, name)
+    if si >= 0
+        for i in 0..args.len()
+            if i < cx.env.structs.get(si).fields.len() && ty_is_mut_ref(&cx.env.structs.get(si).fields.get(i).ty) == 1
+                cell = local_cell_param(cx, &args.get(i))
+                if cell.len() > 0
+                    vec_set(values, i, str_own(&cell))
     0
 
 fn local_cell_param(cx: &Cx, expr: &Expr) -> String ! alloc
@@ -4288,7 +4354,10 @@ fn flag_at(flags: &String, i: Int) -> Int ! alloc
 fn place_arg_ok(cx: &Cx, e: &Expr, cell: Int) -> Int ! alloc
     match e
         XUnary(op, inner) =>
-            if op.eq("refmut") == 1
+            if op.eq("refmut") == 1 && cell == 1 && field_slot(cx, &inner) == 1
+                # `&mut p.n` in a struct that stays a block is the address of the word itself.
+                0
+            elsif op.eq("refmut") == 1
                 place_arg_ok_go(cx, &inner, cell)
             else
                 0

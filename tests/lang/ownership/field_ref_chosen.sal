@@ -1,0 +1,26 @@
+# exit: 45
+# The reference a branch chooses, and one bound again in each turn of a loop.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(3, 4)
+    q = if p.m == 4
+        &mut p.n
+    else
+        &mut p.m
+    *q = 10
+    i = 0
+    while i < 4
+        r = &mut p.m
+        if i % 2 == 0
+            r = &mut p.n
+        *r = *r + i
+        i = i + 1
+    t = &mut p.n
+    for j in 0..3
+        *t = *t + 5
+    s = &mut p.m
+    *s = *s + 10
+    p.n + p.m

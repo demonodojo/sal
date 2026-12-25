@@ -1,0 +1,10 @@
+# exit: 42
+# The layout of a struct is one for the whole program, whichever module keeps a reference to a field.
+import "mods/field_ref_lib.sal" as lib
+
+fn main() -> Int ! alloc
+    p = lib.Pair(1, 2)
+    q = lib.first(&mut p)
+    *q = 20
+    k = lib.raise(&mut p, 9)
+    p.n + p.m + k

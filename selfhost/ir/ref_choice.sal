@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # The structs whose `&mut` a program chooses with an `if` or a `match`
-# (`r = if c { &mut p } else { &mut q }`): `r` is the address of one of them, so they stay heap
-# blocks (`TStruct.stays`), as the ones a fn returns by reference (src/ref_choice.rs).
+# (`r = if c { &mut p } else { &mut q }`), and those with a field whose `&mut` it keeps
+# (`q = &mut p.n`): the reference is an address in one of them, so they stay heap blocks
+# (`TStruct.stays`), as the ones a fn returns by reference (src/ref_choice.rs).
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../ast/ttypes.sal"
 import stradd
 import desc
+import field_ref
+import "../ast/thash.sal"
 
 struct RefChoice
     env: TEnv
@@ -15,6 +18,8 @@ struct RefChoice
     typed: Int
     hits: Int
     found: List[String]
+    # The fns of the program, without their module.
+    names: HT
 
 method RefChoice.fn_def(&mut self, f: &TFn) -> Int ! alloc
     self.typed = 0
@@ -46,7 +51,7 @@ method RefChoice.block(&mut self, b: &TBlock) -> Int ! alloc
 method RefChoice.expr(&mut self, e: &Expr) -> Int ! alloc
     match e
         XBin(op, l, r) => self.expr(&l) + self.expr(&r)
-        XCall(name, args, targs, xp) => self.exprs(&args)
+        XCall(name, args, targs, xp) => self.call(e, &name, &args)
         XTo(place, inner) => self.expr(&inner)
         XOn(place, body, kern, idx) => self.block(&body)
         XIf(cond, then_b, else_b, has_else, elsifs) =>
@@ -61,13 +66,40 @@ method RefChoice.expr(&mut self, e: &Expr) -> Int ! alloc
             self.leaf(&else_b.tail)
         XWhile(cond, body) => self.expr(&cond) + self.block(&body)
         XField(base, field) => self.expr(&base)
-        XUnary(op, inner) => self.expr(&inner)
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                self.kept(&inner)
+            self.expr(&inner)
         XMatch(scrut, arms) => self.arms(&scrut, &arms)
         XTry(inner) => self.expr(&inner)
         XBlock(body) => self.block(&body)
         XLambda(param, body) => self.expr(&body)
         XLambdaBlock(param, body) => self.block(&body)
         _ => 0
+
+# `&mut place` that outlives the call that takes it, or that no call takes: a field place marks
+# the struct that keeps its word.
+method RefChoice.kept(&mut self, place: &Expr) -> Int ! alloc
+    match place
+        XField(base, field) =>
+            self.hits = self.hits + 1
+            if self.typed == 1
+                owner = kept_field_owner(&self.env, place)
+                if owner.len() > 0
+                    self.found.push(owner)
+            0
+        _ => 0
+
+# The argument of a fn whose result keeps no reference goes in a cell for the time of the call.
+method RefChoice.call(&mut self, e: &Expr, name: &String, args: &List[Expr]) -> Int ! alloc
+    if self.typed == 1 && self.names.get(&rc_plain(name)).len() > 0 && holds_ref(&self.env.structs, &texpr_type(&self.env, e), 0) == 0
+        for i in 0..args.len()
+            match args.get(i)
+                XUnary(op, inner) => self.expr(&inner)
+                _ => self.expr(&args.get(i))
+        0
+    else
+        self.exprs(args)
 
 method RefChoice.exprs(&mut self, xs: &List[Expr]) -> Int ! alloc
     for i in 0..xs.len()
@@ -102,6 +134,11 @@ method RefChoice.leaf(&mut self, e: &Expr) -> Int ! alloc
             0
         _ => 0
 
+method RefChoice.know(&mut self, fns: &List[TFn]) -> Int ! alloc
+    for i in 0..fns.len()
+        self.names.put(&rc_plain(&fns.get(i).name), &"1")
+    0
+
 method RefChoice.fns(&mut self, fns: &List[TFn]) -> Int ! alloc
     for i in 0..fns.len()
         self.fn_def(&fns.get(i))
@@ -115,13 +152,24 @@ method RefChoice.mark(&self, env: &mut TEnv) -> Int ! alloc
             env.structs.get_mut(si).stays = 1
     0
 
+# The name of a fn without the module in front of it (`modid__f`, `m.f`).
+fn rc_plain(name: &String) -> String ! alloc
+    at = 0
+    for i in 0..name.len()
+        if name.char(i) == 46
+            at = i + 1
+        elsif name.char(i) == 95 && i > at && name.char(i - 1) == 95
+            at = i + 1
+    name.slice(at, name.len())
+
 static RefChoice.start(env: &TEnv, enums: List[TEnum]) -> RefChoice ! alloc
-    RefChoice(tenv_clone(env), enums, 0, 0, List.new[String]())
+    RefChoice(tenv_clone(env), enums, 0, 0, List.new[String](), HT.new(64))
 
 # The environment of a single-file program, with the structs it chooses by reference marked.
 fn tenv_lowering(tp: &TProgram) -> TEnv ! alloc
     env = tenv_new(tp)
     rc = RefChoice.start(&env, tp.enums.clone())
+    rc.know(&tp.fns)
     rc.fns(&tp.fns)
     rc.mark(&mut env)
     env

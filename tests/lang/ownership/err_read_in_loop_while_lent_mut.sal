@@ -1,0 +1,12 @@
+# error: E_BORROW
+# The next turn of the loop writes through the reference again.
+fn main() -> Int
+    b = 2
+    r = &mut b
+    n = 0
+    i = 0
+    while i < 3
+        *r = i
+        n = n + b
+        i = i + 1
+    n

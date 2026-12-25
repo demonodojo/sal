@@ -1,0 +1,12 @@
+# error: E_BORROW
+# `p.n` is read while `q` still writes it.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(3, 4)
+    q = &mut p.n
+    a = p.n
+    *q = 5
+    a

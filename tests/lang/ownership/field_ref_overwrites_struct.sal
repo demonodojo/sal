@@ -1,0 +1,29 @@
+# exit: 19
+# `*r = v` releases the one-field struct it replaces, through a local, a field and a parameter.
+struct Name
+    s: String
+
+struct Holder['a]
+    r: &'a mut Name
+    k: Int
+
+struct User
+    name: Name
+    age: Int
+
+fn set(r: &mut Name) -> Int ! alloc
+    *r = Name("four".dup())
+    0
+
+fn main() -> Int ! alloc
+    n = Name("abc".dup())
+    c = &mut n
+    *c = Name("hello".dup())
+    h = Holder(&mut n, 1)
+    *h.r = Name("sixsix".dup())
+    a = n.s.len()
+    set(&mut n)
+    u = User(Name("x".dup()), 2)
+    d = &mut u.name
+    *d = Name("sevens!".dup())
+    a + n.s.len() + u.name.s.len() + u.age
