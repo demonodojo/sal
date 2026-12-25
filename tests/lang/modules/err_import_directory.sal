@@ -1,0 +1,6 @@
+# error: E_TYPE
+# A directory is no module.
+import "mods"
+
+fn main() -> Int
+    1

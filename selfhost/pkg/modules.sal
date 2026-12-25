@@ -59,9 +59,16 @@ fn ends_with_sal(s: &String) -> Int ! alloc
         else
             0
 
+# A directory is no module: `import "std"` is not found.
+fn is_module_file(path: &String) -> Int ! io, alloc
+    if path_readable(path) == 1
+        path_readable(path + "/.") == 0
+    else
+        0
+
 fn try_candidate(base: &String, imp: &String) -> String ! io, alloc
     p1 = path_join(base, imp)
-    if path_readable(p1) == 1
+    if is_module_file(&p1) == 1
         p1
     elsif ends_with_sal(imp) == 1
         free(p1)
@@ -69,7 +76,7 @@ fn try_candidate(base: &String, imp: &String) -> String ! io, alloc
     else
         imp2 = imp + ".sal"
         p2 = path_join(base, &imp2)
-        if path_readable(p2) == 1
+        if is_module_file(&p2) == 1
             free(p1)
             p2
         else

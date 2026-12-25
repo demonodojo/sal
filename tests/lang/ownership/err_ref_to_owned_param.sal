@@ -1,0 +1,8 @@
+# error: E_TYPE
+# A `&String` is a loan: it cannot be moved into an owned parameter.
+fn take(s: String) -> Int
+    s.len()
+
+fn main() -> Int ! alloc
+    s = "x".dup()
+    take(&s)

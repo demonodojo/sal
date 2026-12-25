@@ -1,0 +1,15 @@
+# error: E_TYPE
+struct Name
+    text: String
+
+static Name.new(text: String) -> Name
+    Name(text)
+
+method Name.put(&mut self, text: String) -> Int
+    self.text = text
+    1
+
+fn main() -> Int ! alloc
+    s = "x".dup()
+    n = Name(d"a")
+    n.put(&s)

@@ -2340,6 +2340,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/modules/fn_builtin_names_imported.sal",
     "tests/lang/modules/fn_builtin_names_aliased.sal",
     "tests/lang/modules/fn_builtin_names_with_prelude.sal",
+    "tests/lang/strings/read_file_directory.sal",
     "tests/lang/ownership/move_then_break_in_loop.sal",
     "tests/lang/drops/rebound_struct_moved_some_paths.sal",
     "tests/lang/drops/rebound_drop_struct_moved_some_paths.sal",

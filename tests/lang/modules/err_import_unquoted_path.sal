@@ -1,0 +1,6 @@
+# error: E_PARSE
+# A path with `/` goes in quotes.
+import std/io/env.sal
+
+fn main() -> Int
+    1

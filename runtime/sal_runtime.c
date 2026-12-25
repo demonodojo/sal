@@ -511,7 +511,8 @@ char *sal_read_file(const char *path) {
         return (char *)g_sal_empty;
     }
     long sz = ftell(f);
-    if (sz < 0) {
+    /* A directory opens, and its end is LONG_MAX: it has no text to read. */
+    if (sz < 0 || sz == LONG_MAX) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede medir el archivo");

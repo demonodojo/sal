@@ -283,8 +283,8 @@ fn ty_is_tensor(t: &String) -> Int ! alloc
 # structurally, `Unknown` matching anything, `&mut T` reborrowing as `&T` but not the other way
 # round, a bare generic name matching any of its instances, and `Box[String]` its instance
 # `Box__String`. One divergence: the self-host types a list element read (`list_get`) as the
-# value `T` where the bootstrap lends `&T`, so a value against a reference of the same type is
-# not decided here (the `&T`/`T` clash of `if` and `match` arms is `ty_ref_owned_clash`).
+# value `T` where the bootstrap lends `&T`, so a value where a reference is expected is not
+# decided here (the `&T`/`T` clash of `if` and `match` arms is `ty_ref_owned_clash`).
 fn ty_compat(a: &String, b: &String) -> Int ! alloc
     ta = ts_trim(a)
     tb = ts_trim(b)
@@ -315,7 +315,8 @@ fn ty_compat_refs(a: &String, b: &String) -> Int ! alloc
     if tg_is_ref(a) == 0
         ty_compat(a, &ty_ref_inner(b))
     elsif tg_is_ref(b) == 0
-        ty_compat(&ty_ref_inner(a), b)
+        # A `&T` is a loan: it does not hand over the value an owned `T` asks for.
+        0
     elsif ty_is_mut_ref(b) == 1 && ty_is_mut_ref(a) == 0
         # A `&T` does not lend what a `&mut T` asks for.
         0

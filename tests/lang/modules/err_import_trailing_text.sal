@@ -1,0 +1,5 @@
+# error: E_PARSE
+import "mods/builtin_names.sal" junk
+
+fn main() -> Int
+    now_ns(1, 2)

@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn own(r: &String) -> String
+    r
+
+fn main() -> Int ! alloc
+    own(&"ab").len()

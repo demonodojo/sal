@@ -1,0 +1,4 @@
+# exit: 7
+# A directory has no text: it reads as any other file that cannot be read.
+fn main() -> Int ! io, alloc
+    read_file("/tmp").len() + 7

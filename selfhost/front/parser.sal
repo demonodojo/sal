@@ -2835,17 +2835,24 @@ fn parse_program_go(pr: &mut Parser, it: &mut Items) -> Int ! alloc
             else
                 0
         else
-            _d = p_advance(pr)
-            parse_program_go(pr, it)
+            not_an_item(pr)
     elsif k == TK_FN()
         _c = list_push(&mut it.fns, parse_fn(pr, 0))
         parse_program_go(pr, it)
     elsif k == TK_PARALLEL
         p_set_err(pr, "parse error: `parallel` is a line of a block, not an item")
         0
-    else
+    elsif k == TK_DEDENT()
         _d = p_advance(pr)
         parse_program_go(pr, it)
+    else
+        not_an_item(pr)
+
+# What follows an item on its line, or starts one, and is no item.
+fn not_an_item(pr: &mut Parser) -> Int ! alloc
+    if p_has_err(pr) == 0
+        _e = p_set_err(pr, "parse error: expected fn, method, static, init, import, struct, enum or frame")
+    0
 
 fn toks_has_code(pr: &Parser, i: Int, n: Int) -> Int ! alloc
     if i >= n

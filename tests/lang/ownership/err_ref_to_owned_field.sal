@@ -1,0 +1,8 @@
+# error: E_TYPE
+struct Name
+    text: String
+
+fn main() -> Int ! alloc
+    s = "x".dup()
+    n = Name(&s)
+    n.text.len()
