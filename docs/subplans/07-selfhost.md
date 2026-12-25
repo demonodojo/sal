@@ -333,4 +333,6 @@ La IR de texto del literal es la llamada `sal_tensor_lit` en su sitio, de modo q
 
 **Operaciones de tensor y preludio (2026-12-25):** el preludio declaraba `relu`, `argmax`, `matmul`… con cuerpos de relleno. Al importarlo tapaban la primitiva: `argmax` valía 0 y soltaba el tensor prestado. Ya no las declara (`tensor_ops_with_prelude.sal`).
 
+**Columnas de un `frame` (2026-12-25):** el constructor de un `frame` no mueve ninguna columna, tampoco la `List[String]` de una `String`: el `frame` no tiene glue y cada columna la suelta su local. Antes el arranque llamaba a un `drop.<Frame>` que no existía y no enlazaba. El parser del selfhost da a cada columna su tipo (`frame_columns`, como `frame_as_struct`) y rechaza otro con `E_PARSE` (`frame_string_column.sal`, `err_frame_column_type.sal`). Pendiente en los dos: un `frame` con parámetro de lugar no se puede construir (`E_TYPE`, pide argumentos de tipo).
+
 **Pendiente en los dos compiladores:** `where(tabla, mascara)` baja a `sal_where`, pero su resultado no sirve: en `main` vale 0 o da `E_INTERNAL`.

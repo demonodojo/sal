@@ -1,0 +1,22 @@
+# exit: 9
+# stdout: ann
+# The constructor of a `frame` lends its columns, the `List[String]` ones too: the locals that own
+# them release them, once, and they are still there after the frame.
+frame People
+    age: F32
+    name: String
+
+fn names(p: &People) -> Int
+    p.name.len()
+
+fn build(n: Int) -> Int ! alloc, io
+    ages = tensor[[31.0, 25.0, 40.0]]
+    who = List.new[String]()
+    for i in 0..n
+        who.push("a" + "nn")
+    p = People(ages, who)
+    print(p.name.get(1))
+    argmax(p.age, 3) + names(&p) + who.len()
+
+fn main() -> Int ! alloc, io
+    build(3) + 1

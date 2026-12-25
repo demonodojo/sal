@@ -2961,6 +2961,11 @@ fn free_struct_strings(
     reads: Option<&FieldReads>,
     root: &str,
 ) {
+    // The constructor of a `frame` lends its columns: the locals that own them release them
+    // (SPEC «Memoria»).
+    if sdef.frame {
+        return;
+    }
     let transparent = is_transparent_struct(sdef);
     for (i, field) in sdef.fields.iter().enumerate() {
         let path = if path_prefix.is_empty() {
@@ -2968,9 +2973,6 @@ fn free_struct_strings(
         } else {
             format!("{path_prefix}.{}", field.name)
         };
-        if borrowed_column(sdef, &field.ty) {
-            continue;
-        }
         let Some(action) = field_drop(&field.ty, strings, glue, depth) else {
             // A nested struct of two or more fields with nothing else to release is still a
             // block of its own inside a block (`pos: Punto` of a `Persona`): free it.
@@ -3268,17 +3270,13 @@ fn nested_flat_block(ty: &Type, owner_transparent: bool, glue: Glue, depth: u32,
 
 /// Does a struct hold anything its glue releases, directly or in a nested struct?
 fn struct_has_heap(def: &crate::ast::StructDef, strings: &StringEnv, glue: Glue, depth: u32) -> bool {
+    // A `frame` owns nothing: its constructor lends its columns (SPEC «Memoria»).
     depth < 8
+        && !def.frame
         && def
             .fields
             .iter()
-            .any(|f| !borrowed_column(def, &f.ty) && field_drop(&f.ty, strings, glue, depth).is_some())
-}
-
-/// A tensor column of a `frame`, which its constructor does not move: the local that owns it
-/// releases it (SPEC «Memoria»).
-fn borrowed_column(def: &crate::ast::StructDef, ty: &Type) -> bool {
-    def.frame && matches!(ty, Type::Tensor { .. })
+            .any(|f| field_drop(&f.ty, strings, glue, depth).is_some())
 }
 
 /// What a function does with the fields of its struct locals, for the glue.

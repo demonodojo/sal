@@ -1953,6 +1953,29 @@ fn parse_struct_fields(pr: &mut Parser, fields: List[TField]) -> List[TField] ! 
         _e = p_set_err(pr, "parse error: expected struct field")
         fields
 
+# The columns of a `frame` as fields: one of `F32` is a `Tensor[F32, ?]` on the place of the frame
+# (`cpu` when it has no parameter), one of `String` a `List[String]` (`frame_as_struct` in
+# src/infer.rs).
+fn frame_columns(pr: &mut Parser, cols: &List[TField], places: &List[String]) -> List[TField] ! alloc
+    place = if places.len() == 1
+        places.get(0).clone()
+    else
+        "cpu".dup()
+    out = List.new[TField]()
+    for i in 0..cols.len()
+        ty = trim_spaces(cols.get(i).ty.clone())
+        column = match ty
+            "String" => "List[String]".dup()
+            "F32" => "Tensor[F32, ?] on " + place
+            "F16" => "Tensor[F16, ?] on " + place
+            "BF16" => "Tensor[BF16, ?] on " + place
+            "I8" => "Tensor[I8, ?] on " + place
+            _ => ""
+        if column.len() == 0
+            _e = p_set_err(pr, "parse error: expected column type F32, F16, BF16, I8 or String, found `" + ty + "`")
+        out.push(TField(cols.get(i).name.clone(), column))
+    out
+
 # The bits of the attributes in front of an item: 1 @no_heap, 2 @layout(c), 4 @deprecated("…"), 8 @arena.
 # The message of @deprecated goes to `pr.dep`; -1 is an error (already set).
 fn parse_item_attrs(pr: &mut Parser, bits: Int) -> Int ! alloc
@@ -2265,6 +2288,8 @@ fn parse_struct(pr: &mut Parser, layout_c: Int) -> TStruct ! alloc
             _d = p_accept(pr, TK_DEDENT())
         else
             _d = 0
+        if is_frame == 1
+            fields = frame_columns(pr, &fields, &sparams)
         TStruct(name, fields, layout_c, sparams, generic_bounds, is_frame, impls, "", tyat_since(pr, start), lifetimes, 0)
     else
         _e = p_set_err(pr, "parse error: expected struct name")

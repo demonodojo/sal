@@ -2348,6 +2348,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/tensors/enum_payload_moved.sal",
     "tests/lang/tensors/option_of_tensor.sal",
     "tests/lang/tensors/tensor_owned_on_some_paths.sal",
+    "tests/lang/tensors/frame_string_column.sal",
     "tests/lang/structs/tensor_named_struct.sal",
     // A `Symbol` field keeps the struct descriptor; a `Copy` struct from another module passed
     // by value is not moved; a fn whose tail is a slot (`get_mut`) keeps its `&mut` argument in a cell.

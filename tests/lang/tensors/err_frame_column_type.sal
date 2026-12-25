@@ -1,0 +1,7 @@
+# error: E_PARSE
+# The columns of a `frame` are `F32`, `F16`, `BF16`, `I8` or `String`.
+frame Rows
+    n: Int
+
+fn main() -> Int
+    0

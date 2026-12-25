@@ -269,15 +269,10 @@ fn struct_has_heap_t(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct,
 fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct, i: Int, n: Int, depth: Int, g: Int) -> Int ! alloc
     if i >= n
         0
-    elsif borrowed_column(sd, &sd.fields.get(i).ty) == 0 && drop_field_fn(structs, enums, &sd.fields.get(i).ty, g, depth).len() > 0
+    elsif sd.is_frame == 0 && drop_field_fn(structs, enums, &sd.fields.get(i).ty, g, depth).len() > 0
         1
     else
         struct_has_heap_fields(structs, enums, sd, i + 1, n, depth, g)
-
-# A tensor column of a `frame`, which its constructor does not move: the local that owns it
-# releases it (SPEC «Memoria», `borrowed_column` in src/ir.rs).
-fn borrowed_column(sd: &TStruct, ty: &String) -> Int ! alloc
-    sd.is_frame * ty_base(&trim_type_piece(ty)).eq("Tensor")
 
 # A struct passed in registers (`agg_struct` in src/scalarize.rs): no type parameters, not kept
 # as a heap block (`stays`), and two or more fields with neither a tensor nor a struct that stays
@@ -297,7 +292,7 @@ fn any_agg_struct(all: &List[TStruct], name: &String, depth: Int) -> Int ! alloc
         while i < sd.fields.len()
             fty = ts_trim(&sd.fields.get(i).ty)
             fi = tt_struct_find(all, &fty)
-            if fty.contains("Tensor") || (fi >= 0 && all.get(fi).stays == 1)
+            if ty_names_tensor(&fty) == 1 || (fi >= 0 && all.get(fi).stays == 1)
                 ok = 0
             i = i + 1
         ok
