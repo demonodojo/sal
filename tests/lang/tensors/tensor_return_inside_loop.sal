@@ -7,7 +7,7 @@ fn f(k: Float) -> Int ! alloc
         t = a - 5.0
         if i == 3
             return i
-        i = i + argmax(t, 2)
+        i = i + argmax(t, 1)
     0
 
 fn main() -> Int ! alloc

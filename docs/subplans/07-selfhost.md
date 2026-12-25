@@ -335,4 +335,6 @@ La IR de texto del literal es la llamada `sal_tensor_lit` en su sitio, de modo q
 
 **Columnas de un `frame` (2026-12-25):** el constructor de un `frame` no mueve ninguna columna, tampoco la `List[String]` de una `String`: el `frame` no tiene glue y cada columna la suelta su local. Antes el arranque llamaba a un `drop.<Frame>` que no existía y no enlazaba. El parser del selfhost da a cada columna su tipo (`frame_columns`, como `frame_as_struct`) y rechaza otro con `E_PARSE` (`frame_string_column.sal`, `err_frame_column_type.sal`). Pendiente en los dos: un `frame` con parámetro de lugar no se puede construir (`E_TYPE`, pide argumentos de tipo).
 
+**`argmax` sobre un eje (2026-12-26):** el segundo argumento es el eje, como dice la SPEC; antes los dos compiladores lo tomaban por una longitud. Baja a `sal_argmax` con el eje y los ejes del operando (`sal_argmax_dims_f32`), como `softmax`. La suma `[3] + [1, 3]` anotaba la forma `[3]`: ahora vale la del operando de más ejes. El tipador del selfhost (`texpr_type`) conoce el tipo de los operadores de tensor, `rms_norm`, `transpose`, `reduce` y `reshape`. Tests: `tensor_argmax_*.sal`, `err_argmax_*.sal`, `tensor_shape_of_higher_rank_operand.sal`.
+
 **Pendiente en los dos compiladores:** `where(tabla, mascara)` baja a `sal_where`, pero su resultado no sirve: en `main` vale 0 o da `E_INTERNAL`.

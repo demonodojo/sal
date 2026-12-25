@@ -7,9 +7,9 @@ fn f(c: Int) -> Int ! alloc
         mk(2.0)
     else
         mk(0.0) * 3.0
-    b = argmax(a, 2)
+    b = argmax(a, 1)
     if c == 1
-        b + argmax(mk(5.0), 2)
+        b + argmax(mk(5.0), 1)
     else
         b
 

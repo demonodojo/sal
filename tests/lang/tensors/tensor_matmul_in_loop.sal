@@ -6,4 +6,4 @@ fn main() -> Int ! alloc
     while i < 3
         v = matmul(v, m)
         i = i + 1
-    argmax(v, 2) + 41
+    argmax(v, 1) + 41

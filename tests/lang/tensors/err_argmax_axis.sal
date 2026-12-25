@@ -1,0 +1,5 @@
+# error: E_SHAPE
+# The second argument is an axis, not a length.
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0, 3.0]]
+    argmax(a, 3)

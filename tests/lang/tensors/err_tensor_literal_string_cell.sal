@@ -2,4 +2,4 @@
 fn main() -> Int ! alloc
     s = d"a"
     a = tensor[[s, 1.0]]
-    argmax(a, 2)
+    argmax(a, 1)

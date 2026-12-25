@@ -5,4 +5,4 @@ fn mk() -> Tensor[F32, 2, 2] on cpu ! alloc
 fn main() -> Int ! alloc
     a = matmul(mk(), mk()) + tensor[[1.0, 1.0]]
     b = softmax(mk(), 1) * 2.0
-    argmax(a, 4) * 2 + argmax(b, 4) - 4
+    argmax(reshape(a, 1, 4), 1) * 2 + argmax(reshape(b, 1, 4), 1) - 4

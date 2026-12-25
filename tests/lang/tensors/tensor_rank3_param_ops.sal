@@ -1,6 +1,6 @@
 # exit: 0
 fn f(x: &Tensor[F32, 2, 2, 2] on cpu) -> Int ! alloc
-    argmax(-x + relu(x), 8)
+    argmax(reshape(-x + relu(x), 1, 8), 1)
 
 fn main() -> Int ! alloc
     a = tensor[[-9.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]

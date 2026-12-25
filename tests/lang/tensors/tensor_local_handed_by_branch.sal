@@ -8,7 +8,7 @@ fn f(c: Int) -> Int ! alloc
         a
     else
         tensor[[9.0, 1.0]]
-    argmax(d, 2) + 2
+    argmax(d, 1) + 2
 
 fn main() -> Int ! alloc
     f(1) + f(0) + f(2) + 1

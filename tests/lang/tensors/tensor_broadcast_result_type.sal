@@ -6,4 +6,4 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 9.0, 3.0]]
     b = tensor[[1.0], [2.0]]
     c = outer(&a, &b) - 1.0
-    argmax(c, 6)
+    argmax(reshape(c, 1, 6), 1)

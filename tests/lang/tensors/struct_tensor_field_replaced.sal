@@ -9,7 +9,7 @@ fn eat(b: B) -> Int
 fn main() -> Int ! alloc
     b = B(tensor[[1.0, 2.0]], 5)
     b.t = tensor[[3.0, 2.0]]
-    if argmax(&b.t, 2) == 0
+    if argmax(&b.t, 1) == 0
         eat(b)
     else
         0

@@ -8,4 +8,4 @@ fn main() -> Int ! alloc
         b = a * 1.0
         a = c
         i = i + 1
-    argmax(a, 2) + argmax(b, 2) * 2 + 41 - 1 + argmax(a, 2)
+    argmax(a, 1) + argmax(b, 1) * 2 + 41 - 1 + argmax(a, 1)

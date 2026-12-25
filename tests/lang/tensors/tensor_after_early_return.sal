@@ -4,7 +4,7 @@ fn f(k: Int) -> Int ! alloc
         return 6
     a = tensor[[1.0, 2.0]]
     b = a * 2.0
-    argmax(b, 2)
+    argmax(b, 1)
 
 fn main() -> Int ! alloc
     f(0) + f(1)

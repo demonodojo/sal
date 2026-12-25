@@ -4,7 +4,7 @@ fn f(c: Int) -> Int ! alloc
     if c == 1
         a = a * -1.0
     b = a
-    argmax(b, 2)
+    argmax(b, 1)
 
 fn main() -> Int ! alloc
     f(1) * 5 + f(0) + 40

@@ -2,4 +2,4 @@
 fn main() -> Int ! alloc
     a = tensor[[1.0, -9.0, 3.0]]
     b = relu(a) * -1.0
-    argmax(b, 3) + argmax(silu(relu(a)) + a, 3) + 2
+    argmax(b, 1) + argmax(silu(relu(a)) + a, 1) + 2

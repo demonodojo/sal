@@ -5,4 +5,4 @@ fn make() -> Tensor[F32, 1, 3] on cpu ! alloc
 
 fn main() -> Int ! alloc
     a = make()
-    argmax(a, 3)
+    argmax(a, 1)

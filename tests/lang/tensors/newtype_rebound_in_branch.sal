@@ -5,8 +5,8 @@ struct R
 
 fn main() -> Int ! alloc
     r = R(tensor[[1.0, 5.0, 3.0]])
-    if argmax(r.val, 3) == 1
+    if argmax(r.val, 1) == 1
         s = r
-        argmax(s.val, 3) + 2
+        argmax(s.val, 1) + 2
     else
         0

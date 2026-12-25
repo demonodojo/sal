@@ -11,5 +11,5 @@ fn mk(k: Int) -> Option[B] ! alloc
 
 fn main() -> Int ! alloc
     match mk(1)
-        Some(b) => argmax(&b.t, 2) + b.n
+        Some(b) => argmax(&b.t, 1) + b.n
         None => 0

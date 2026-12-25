@@ -819,7 +819,7 @@ Los hilos existen en los dos destinos, `linux` y `soso`. Cada uno tiene una pila
 
 Operaciones: `matmul`, `qmatmul`, `attention`, `map`, `reduce`, `softmax`, `reshape`, `transpose`, `relu`, `silu`, `rms_norm`, `rope`, `tensor_append`, `argmax`, `load`, `str_bytes`, `where`, `tensor[…]`.
 
-`reshape(t, d0, …)` y `transpose(t)` cambian la forma en el tipo (vista si el layout lo permite). `softmax(t, eje)` y `reduce(t, eje)` actúan sobre el eje indicado (recorrido en orden de índice). `attention(q, k, v, causal)` con `q` `[?, H, D]`, `k`/`v` `[?, Hk, D]`, `H` múltiplo de `Hk`; `causal` es `Bool`. `qmatmul(a, w, escala, grupo)`: activación `F16`/`BF16`/`F32`, peso `I8`, escala en el elemento de `a`. `tensor_append(cache, fila)` crece el eje `?`. `argmax(t, eje) -> Int`.
+`reshape(t, d0, …)` y `transpose(t)` cambian la forma en el tipo (vista si el layout lo permite). `softmax(t, eje)` y `reduce(t, eje)` actúan sobre el eje indicado (recorrido en orden de índice). `attention(q, k, v, causal)` con `q` `[?, H, D]`, `k`/`v` `[?, Hk, D]`, `H` múltiplo de `Hk`; `causal` es `Bool`. `qmatmul(a, w, escala, grupo)`: activación `F16`/`BF16`/`F32`, peso `I8`, escala en el elemento de `a`. `tensor_append(cache, fila)` crece el eje `?`. `argmax(t, eje) -> Int` es el índice, sobre el eje, del primer elemento mayor; `eje` es un literal, y los demás ejes miden 1: si no, `E_SHAPE`, o pánico cuando la longitud es un `?`. El de un tensor entero es `argmax(reshape(t, 1, n), 1)`.
 
 `tensor[[…], …]` es un tensor nuevo cada vez que se evalúa. Cada celda es una expresión `Int` o `Float`, evaluadas en el orden en que se escriben y estrechadas a `F32`; de otro tipo, `E_TYPE`. Todas las filas tienen la misma longitud: si no, `E_SHAPE`.
 

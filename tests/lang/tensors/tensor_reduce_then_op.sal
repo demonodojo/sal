@@ -7,4 +7,4 @@ fn main() -> Int ! alloc
     a = reduce(mk(), 0) * -1.0
     b = reduce(mk(), 1) * 2.0
     c = reduce(mk(), 0) + tensor[[0.0, 9.0, 0.0]]
-    argmax(a, 3) * 40 + argmax(b, 2) * 20 + argmax(c, 3)
+    argmax(a, 0) * 40 + argmax(b, 0) * 20 + argmax(c, 1)

@@ -251,6 +251,15 @@ fn lower_softmax_axis_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &Lis
         return 0
     push_axis_call(cx, d, &"sal_softmax_axis_f32", &names.get(0), b, axis)
 
+# `argmax(x, axis)`: the index along the axis; the other axes have length 1, which the runtime
+# checks in a `?`.
+fn lower_argmax_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
+    b = find_tensor_s(cx, &names.get(0))
+    axis = axis_literal(&args.get(1))
+    if b == 0 || axis < 0
+        return 0
+    push_axis_call(cx, d, &"sal_argmax", &names.get(0), b, axis)
+
 fn push_axis_call(cx: &mut Cx, d: &String, func: &String, input: &String, b: Int, axis: Int) -> Int ! alloc
     argv = List.new[String]()
     argv.push(input.clone())
@@ -461,6 +470,8 @@ fn lower_tensor_builtin_s(cx: &mut Cx, fname: &String, args: &List[Expr], names:
         1
     elsif fname.eq("softmax") == 1 && n == 2
         lower_softmax_axis_op(cx, d, args, names)
+    elsif fname.eq("argmax") == 1 && n == 2
+        lower_argmax_op(cx, d, args, names)
     elsif fname.eq("relu") == 1 && n == 1
         lower_relu_op(cx, d, names)
     elsif fname.eq("reduce") == 1 && n >= 1

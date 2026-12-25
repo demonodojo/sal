@@ -488,6 +488,28 @@ fn tt_is_float_math(name: &String) -> Int ! alloc
 fn tt_call_returns_string(name: &String) -> Int ! alloc
     call_returns_string(name)
 
+# `transpose(t)`, `reduce(t, axis)` and `reshape(t, d0, …)`, or "" when `t` is no known tensor.
+fn tt_reshaped(env: &TEnv, name: &String, args: &List[Expr]) -> String ! alloc
+    t = ty_deref(&texpr_type(env, &args.get(0)))
+    if ty_is_tensor(&t) == 0
+        return ""
+    if name.eq("transpose") == 1
+        return ts_transposed(&t)
+    if name.eq("reduce") == 1
+        if args.len() < 2
+            return ts_reduced(&t, -1)
+        return ts_reduced(&t, tt_int_literal(&args.get(1)))
+    out = "Tensor[" + ts_split(&t).get(0)
+    for i in 1..args.len()
+        out = out + ", " + tt_int_literal(&args.get(i)).to_str()
+    out + "] on " + ts_place(&t)
+
+# The value of an integer literal, -1 for any other expression.
+fn tt_int_literal(e: &Expr) -> Int
+    match e
+        XInt(v) => v
+        _ => -1
+
 fn tt_matmul(env: &TEnv, args: &List[Expr]) -> String ! alloc
     if args.len() == 2
         a = texpr_type(env, &args.get(0))
@@ -642,9 +664,11 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
         targs.dup()
     elsif name.eq("matmul") == 1
         tt_matmul(env, args)
-    elsif name.eq("relu") + name.eq("silu") + name.eq("rope") + name.eq("softmax") == 1 && args.len() > 0
+    elsif name.eq("relu") + name.eq("silu") + name.eq("rope") + name.eq("softmax") + name.eq("rms_norm") == 1 && args.len() > 0
         # The shape of the operand (`infer_is_unary_tensor` in selfhost/sem/infer.sal).
         ty_deref(&texpr_type(env, &args.get(0)))
+    elsif name.eq("transpose") + name.eq("reduce") + name.eq("reshape") == 1 && args.len() > 0
+        tt_reshaped(env, name, args)
     elsif tt_struct_find(&env.structs, name) >= 0
         name.dup()
     elsif name.eq("list_new") + name.eq("list_new_owned") == 1
@@ -742,8 +766,28 @@ fn tt_arith_is_float(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
     else
         tt_is_float(&texpr_type(env, r))
 
+# The type of `l op r` with a tensor operand, or "" without one.
+fn tt_tensor_binary(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! alloc
+    lt = ty_deref(&texpr_type(env, l))
+    rt = ty_deref(&texpr_type(env, r))
+    whole = if ty_is_tensor(&lt) == 1 && ty_is_tensor(&rt) == 1
+        ts_broadcast(&lt, &rt)
+    elsif ty_is_tensor(&lt) == 1
+        lt
+    elsif ty_is_tensor(&rt) == 1
+        rt
+    else
+        return ""
+    if tt_op_is_add(op) + op.eq("sub") + op.eq("mul") + op.eq("div") > 0
+        whole
+    else
+        ts_with_elem(&whole, &"I8")
+
 fn tt_binary_type(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! alloc
-    if tt_op_is_add(op) == 1
+    tensor_ty = tt_tensor_binary(env, op, l, r)
+    if tensor_ty.len() > 0
+        tensor_ty
+    elsif tt_op_is_add(op) == 1
         lt = texpr_type(env, l)
         if tt_is_string(&lt) == 1
             "String"

@@ -1,0 +1,14 @@
+# exit: 25
+# `argmax(t, axis)` is one index along the axis: the first of the greatest, over any axis whose
+# others have length 1, known when compiling or not.
+fn tallest(x: &Tensor[F32, ?, 1] on cpu) -> Int
+    argmax(x, 0)
+
+fn widest(x: &Tensor[F32, 1, ?] on cpu) -> Int
+    argmax(x, 1)
+
+fn main() -> Int ! alloc
+    column = tensor[[1.0], [7.0], [3.0], [7.0]]
+    row = tensor[[0.0, 1.0, 9.0]]
+    middle = reshape(tensor[[4.0, 5.0]], 1, 2, 1)
+    argmax(&column, 0) + tallest(&column) * 3 + widest(&row) * 5 + argmax(middle, 1) * 11

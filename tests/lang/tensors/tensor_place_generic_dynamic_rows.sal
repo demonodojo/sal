@@ -12,4 +12,4 @@ fn main() -> Int ! alloc, gpu
     gx = to gpu x
     gw = to gpu w
     y = to cpu forward(&gx, &gw)
-    argmax(y, 8) + place_launches(1) * 10
+    argmax(reshape(y, 1, 8), 1) + place_launches(1) * 10

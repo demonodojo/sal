@@ -8,4 +8,4 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0], [3.0, 4.0]]
     y = double(&a)
     d = y - 6.0
-    argmax(-(d * d), 4)
+    argmax(reshape(-(d * d), 1, 4), 1)

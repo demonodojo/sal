@@ -12,4 +12,4 @@ fn run(op: &Op, x: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu ! allo
 
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0]]
-    argmax(run(&Dbl, &a), 2) + argmax(run(&Neg, &a), 2) * 5 + argmax(run(&Add(2.0), &a), 2) + 10
+    argmax(run(&Dbl, &a), 1) + argmax(run(&Neg, &a), 1) * 5 + argmax(run(&Add(2.0), &a), 1) + 10

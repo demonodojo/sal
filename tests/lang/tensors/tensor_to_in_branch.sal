@@ -4,9 +4,9 @@ fn f(c: Int) -> Int ! alloc, gpu
     if c == 1
         g = to gpu a
         h = to cpu g
-        argmax(h, 2) + 1
+        argmax(h, 1) + 1
     else
-        argmax(a, 2) + 3
+        argmax(a, 1) + 3
 
 fn main() -> Int ! alloc, gpu
     f(1) + f(0) + f(0) + f(1)

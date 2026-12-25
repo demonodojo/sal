@@ -33,6 +33,7 @@ void sal_tensor_write_rows_f32(float *cache, int64_t seq, const float *block, in
 float *sal_tensor_append_f32(float *cache, int64_t *cap, int64_t *len, const float *row,
                               int64_t row_elems);
 int64_t sal_argmax_axis_f32(const float *data, int64_t len);
+int64_t sal_argmax_dims_f32(const float *data, int64_t elems, int64_t axis, int64_t rank, ...);
 void *sal_load_salt(const char *path, int64_t *out_elems, int64_t *out_elem_bytes);
 
 /* Element-wise F32 tensors; `b_is_scalar` uses `b_scalar` instead of `b`. */

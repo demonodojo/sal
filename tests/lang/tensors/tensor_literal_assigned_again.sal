@@ -4,4 +4,4 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 3.0]]
     # Two elements, not the four of both literals.
     a = a * 2.0
-    argmax(a, 2)
+    argmax(a, 1)

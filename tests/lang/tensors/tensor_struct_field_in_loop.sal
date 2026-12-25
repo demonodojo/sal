@@ -12,6 +12,6 @@ fn main() -> Int ! alloc
     s = 0
     while i < 2
         b = mk(1.0)
-        s = argmax(&b.t, 2) + b.n
+        s = argmax(&b.t, 1) + b.n
         i = i + 1
     s

@@ -1,6 +1,6 @@
 # error: E_TYPE
 fn f(a: Int) -> Int ! alloc
-    c = argmax(a, 0)
+    c = argmax(a, 1)
     0
 
 fn main() -> Int

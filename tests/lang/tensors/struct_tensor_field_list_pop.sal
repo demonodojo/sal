@@ -9,4 +9,4 @@ fn main() -> Int ! alloc
     xs.push(B(tensor[[1.0, 2.0]], 5))
     xs.set(0, B(tensor[[1.0, 3.0]], 5))
     b = xs.pop()
-    argmax(&b.t, 2) + xs.get(0).n
+    argmax(&b.t, 1) + xs.get(0).n

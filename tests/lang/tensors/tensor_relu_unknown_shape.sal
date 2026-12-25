@@ -2,7 +2,7 @@
 # the row count of `a` is only known at run time: `f` reads it from the buffer it is handed, and
 # relu keeps [1, 2, 3], whose largest is the third
 fn f(a: &Tensor[F32, ?, 3] on cpu) -> Int ! alloc
-    argmax(relu(a), 3)
+    argmax(relu(a), 1)
 
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0, 3.0]]

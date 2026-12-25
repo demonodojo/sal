@@ -18,7 +18,7 @@ fn main() -> Int ! alloc
     let a: Tensor[F32, ?, 2] on cpu = tensor[[1.0, 2.0]]
     let b = tensor[[1.0, 0.0], [0.0, 1.0]]
     c = matmul(a, b)
-    argmax(c, 2)
+    argmax(c, 1)
 "#;
     let opts = CompileOptions {
         toolchain: Default::default(),

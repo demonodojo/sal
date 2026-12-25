@@ -3,10 +3,10 @@ fn mk(k: Float) -> Tensor[F32, 1, 2] on cpu ! alloc
     tensor[[1.0, k]]
 
 fn f(c: Int) -> Int ! alloc
-    n = argmax(mk(3.0) + mk(1.0), 2)
+    n = argmax(mk(3.0) + mk(1.0), 1)
     if c == 1
         return n
-    n + argmax(mk(0.0), 2)
+    n + argmax(mk(0.0), 1)
 
 fn main() -> Int ! alloc
     f(1) + f(0)

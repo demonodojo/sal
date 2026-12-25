@@ -6,4 +6,4 @@ fn main() -> Int ! alloc
     k = tensor[[0.0, 1.0], [1.0, 1.0]]
     b = a - a
     c = matmul(b, i)
-    argmax(c - k, 4)
+    argmax(reshape(c - k, 1, 4), 1)

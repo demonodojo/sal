@@ -6310,6 +6310,14 @@ fn lower_expr_inner(
                     }
                 }
             }
+            // The index along the axis; the other axes have length 1, which the runtime checks in a `?`.
+            if let ("argmax", [_, Expr::Int { value, .. }]) = (fname.as_str(), args.as_slice()) {
+                let info = operand_info(tensors).expect("the operand of `argmax` is a tensor");
+                let mut call = vec![arg_names[0].clone(), value.to_string()];
+                call.extend(tensor_axes(&info).iter().map(i64::to_string));
+                instructions.push(IrInst::Call { dest: Some(dest.clone()), func: "sal_argmax".into(), args: call });
+                return dest;
+            }
             if fname == "attention" && arg_names.len() == 4 {
                 let q = arg_names[0].clone();
                 let k = arg_names[1].clone();
@@ -8620,11 +8628,11 @@ fn try_tensor_bin(
     } else {
         (r_ssa, l_ssa)
     };
-    let info = tensor_info_for_ssa(tensor_side, env, tensors)?;
+    let mut info = tensor_info_for_ssa(tensor_side, env, tensors)?;
     let place = tensor_place_name(&info, env);
     if left_tensor && right_tensor && l_ssa != r_ssa {
         let other = tensor_info_for_ssa(r_ssa, env, tensors);
-        if let Some((left_dims, right_dims)) = other.and_then(|r| broadcast_dims(&info, &r)) {
+        if let Some((left_dims, right_dims)) = other.as_ref().and_then(|r| broadcast_dims(&info, r)) {
             let mut out = info.clone();
             out.dims = left_dims
                 .iter()
@@ -8651,6 +8659,11 @@ fn try_tensor_bin(
             });
             tensors.insert(dest.clone(), out);
             return Some(dest);
+        }
+        // `[3] + [1, 3]` is a `[1, 3]`: the operand of more axes gives the shape.
+        if let Some(r) = other.filter(|r| r.dims.len() > info.dims.len()) {
+            info.dims = r.dims;
+            info.concrete = r.concrete;
         }
     }
     let len = tensor_len_operand(&info, tensor_side, dim_params, instructions, counter);

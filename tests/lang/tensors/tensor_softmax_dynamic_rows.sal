@@ -2,7 +2,7 @@
 fn f(x: Tensor[F32, ?, 2] on cpu) -> Int ! alloc
     # rows [1, 2], [3, 4]: the same two values in each; over the whole buffer 4 would win
     y = softmax(x, 1) + tensor[[0.0, 0.5], [0.0, 0.0]]
-    argmax(y, 4)
+    argmax(y, 1)
 
 fn main() -> Int ! alloc
     f(tensor[[1.0, 2.0], [3.0, 4.0]])

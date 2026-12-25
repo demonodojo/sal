@@ -19,6 +19,6 @@ fn main() -> Int ! alloc
         b2 = B(x * 2.0, 1)
         if i == 1
             b2.t = tensor[[1.0, 5.0]]
-        s = s + argmax(&b2.t, 2) + b2.n
+        s = s + argmax(&b2.t, 1) + b2.n
         i = i + 1
-    s + argmax(&a, 2) * argmax(&b, 2)
+    s + argmax(&a, 1) * argmax(&b, 1)

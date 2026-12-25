@@ -1,6 +1,6 @@
 # exit: 9
 fn eat(t: Tensor[F32, 1, 2] on cpu) -> Int ! alloc
-    argmax(t, 2)
+    argmax(t, 1)
 
 fn f(c: Int) -> Int ! alloc
     a = tensor[[1.0, 2.0]]

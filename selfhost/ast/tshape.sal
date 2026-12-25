@@ -83,6 +83,37 @@ fn ts_place(t: &String) -> String ! alloc
     s = ts_trim(t)
     tt_place_go(&s, s.len() - 1, s.len())
 
+# The same shape with other elements (`I8` for a mask).
+fn ts_with_elem(t: &String, elem: &String) -> String ! alloc
+    parts = ts_split(t)
+    out = "Tensor[" + elem
+    for i in 1..parts.len()
+        out = out + ", " + parts.get(i)
+    out + "] on " + ts_place(t)
+
+# `transpose(t)`: the last two axes change places.
+fn ts_transposed(t: &String) -> String ! alloc
+    parts = ts_split(t)
+    n = parts.len()
+    if n < 3
+        return t.clone()
+    out = "Tensor[" + parts.get(0)
+    for i in 1..n - 2
+        out = out + ", " + parts.get(i)
+    out + ", " + parts.get(n - 1) + ", " + parts.get(n - 2) + "] on " + ts_place(t)
+
+# `reduce(t, axis)`: the shape without the axis; `[1]` when none is left or `axis` is negative.
+fn ts_reduced(t: &String, axis: Int) -> String ! alloc
+    parts = ts_split(t)
+    out = "Tensor[" + parts.get(0)
+    if axis < 0 || parts.len() < 3
+        out = out + ", 1"
+    else
+        for i in 1..parts.len()
+            if i != axis + 1
+                out = out + ", " + parts.get(i)
+    out + "] on " + ts_place(t)
+
 fn ts_static(d: &String) -> Int ! alloc
     if d.len() == 0
         0

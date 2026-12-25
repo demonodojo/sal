@@ -1,6 +1,6 @@
 # exit: 7
 fn g(x: &Tensor[F32, 1, 2] on cpu) -> Int ! alloc
-    argmax(x, 2)
+    argmax(x, 1)
 
 fn main() -> Int ! alloc
     i = 0

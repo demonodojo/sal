@@ -6,4 +6,4 @@ struct R
 fn main() -> Int ! alloc
     t = tensor[[1.0, 5.0, 9.0]]
     r = R(t + 1.0)
-    argmax(r.val, 3)
+    argmax(r.val, 1)

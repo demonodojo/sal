@@ -4,4 +4,4 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0, 0.0], [4.0, 5.0, 3.0]]
     r = reduce(a, 1)
     c = reduce(a, 0)
-    argmax(r, 2) + argmax(c, 3) * 3 + 3
+    argmax(r, 0) + argmax(c, 0) * 3 + 3

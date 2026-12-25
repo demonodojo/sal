@@ -1139,7 +1139,7 @@ fn load_literal_emit(cx: &mut Cx, d: Int, s: &String) -> Int ! alloc
     1
 
 fn lower_call_runtime_go(cx: &mut Cx, name: &String, targs: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
-    if (" matmul reshape transpose softmax relu reduce attention tensor_append rope silu qmatmul rms_norm ").index_of(" " + name + " ") >= 0
+    if (" matmul reshape transpose softmax argmax relu reduce attention tensor_append rope silu qmatmul rms_norm ").index_of(" " + name + " ") >= 0
         # `relu(f())`: the shape of an operand that is a call comes from its type.
         i = 0
         while i < args.len()
@@ -5142,12 +5142,16 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
     elsif bind_is_tensor(cx, b) == 0
         0
     else
+        shaped = b
         if value_is_tensor(cx, other_e, other_ssa) == 1 && str_eq(tensor_ssa, other_ssa) == 0
             rb = tensor_operand_bind(cx, other_e, other_ssa)
             shape = broadcast_axes(cx, b, rb)
             if shape.len() > 0
                 lower_broadcast(cx, op, b, tensor_ssa, other_ssa, shape, d)
                 return 1
+            # `[3] + [1, 3]` is a `[1, 3]`: the operand of more axes gives the shape.
+            if rb != 0 && bind_dims_len(cx, rb) > bind_dims_len(cx, b)
+                shaped = rb
         len = tensor_len_operand(cx, b, tensor_ssa)
         scalar = 0
         other = other_ssa
@@ -5157,8 +5161,8 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
         place = bind_place(cx, b)
         elem = bind_elem(cx, b)
         ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other, len, scalar))
-        dims = bind_dims_list(cx, b)
-        conc = bind_conc_list(cx, b)
+        dims = bind_dims_list(cx, shaped)
+        conc = bind_conc_list(cx, shaped)
         reg_tensor(cx, d, bin_elem(op, elem), place, &dims, &conc)
         1
 

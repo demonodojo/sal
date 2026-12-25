@@ -6,4 +6,4 @@ fn main() -> Int ! alloc
     b = transpose(a)
     c = matmul(b, i)
     d = c - 3.0
-    argmax(-(d * d), 4)
+    argmax(reshape(-(d * d), 1, 4), 1)

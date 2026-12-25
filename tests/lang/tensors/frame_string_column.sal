@@ -16,7 +16,7 @@ fn build(n: Int) -> Int ! alloc, io
         who.push("a" + "nn")
     p = People(ages, who)
     print(p.name.get(1))
-    argmax(p.age, 3) + names(&p) + who.len()
+    argmax(p.age, 0) + names(&p) + who.len()
 
 fn main() -> Int ! alloc, io
     build(3) + 1

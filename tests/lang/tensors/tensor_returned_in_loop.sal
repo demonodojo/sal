@@ -7,6 +7,6 @@ fn main() -> Int ! alloc
     n = 0
     while i < 3
         a = mk()
-        n = argmax(a, 2)
+        n = argmax(a, 1)
         i = i + 1
     n + 40

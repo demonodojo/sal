@@ -6,4 +6,4 @@ fn main() -> Int ! alloc
     x = matmul(a, j)
     r = on cpu
         relu(matmul(a, i))
-    argmax(x, 2) * 10 + argmax(r, 2) - 1
+    argmax(x, 1) * 10 + argmax(r, 1) - 1

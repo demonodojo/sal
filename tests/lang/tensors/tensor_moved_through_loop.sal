@@ -12,4 +12,4 @@ fn main() -> Int ! alloc
         a
     else
         tensor[[9.0, 1.0]]
-    argmax(c, 2) + 42
+    argmax(c, 1) + 42

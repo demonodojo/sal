@@ -3,4 +3,4 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]
     r = reshape(a, 2, 2, 2)
     b = r * 2.0
-    argmax(b, 8)
+    argmax(reshape(b, 1, 8), 1)

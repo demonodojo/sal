@@ -1,0 +1,5 @@
+# error: E_SHAPE
+# A matrix has one greatest index per row, not one: `argmax(reshape(a, 1, 4), 1)` is over all.
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0], [3.0, 4.0]]
+    argmax(a, 1)

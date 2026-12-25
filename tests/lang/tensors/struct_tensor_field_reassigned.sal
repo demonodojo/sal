@@ -18,4 +18,4 @@ fn main() -> Int ! alloc
     r.n = r.n + 1
     c = b
     c.n = c.n + 1
-    argmax(&c.t, 2) + c.n
+    argmax(&c.t, 1) + c.n

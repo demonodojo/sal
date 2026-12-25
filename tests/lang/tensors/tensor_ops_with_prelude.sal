@@ -8,4 +8,4 @@ fn main() -> Int ! alloc
     w = tensor[[1.0, 1.0, 1.0, 1.0]]
     d = rms_norm(&a, &w)
     r = reduce(&a, 1)
-    argmax(&b, 4) + argmax(&c, 4) * 2 + argmax(&d, 4) * 3 + argmax(&a, 4) * 3 + argmax(r, 1)
+    argmax(&b, 1) + argmax(&c, 1) * 2 + argmax(&d, 1) * 3 + argmax(&a, 1) * 3 + argmax(r, 0)

@@ -4,4 +4,4 @@ fn main() -> Int ! alloc
     x = tensor[[1.0, 2.0, 3.0]]
     y = softmax(x, 1)
     z = softmax(x)
-    argmax(x - tensor[[0.0, 0.0, 3.5]], 3) * 10 + argmax(y, 3) + argmax(z, 3) - 1
+    argmax(x - tensor[[0.0, 0.0, 3.5]], 1) * 10 + argmax(y, 1) + argmax(z, 1) - 1

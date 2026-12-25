@@ -5,4 +5,4 @@ fn main() -> Int ! alloc
     r = on cpu
         b = a * -1.0
         matmul(b, i)
-    argmax(r, 2) + 9
+    argmax(r, 1) + 9

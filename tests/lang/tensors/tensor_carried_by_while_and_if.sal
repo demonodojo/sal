@@ -9,4 +9,4 @@ fn main() -> Int ! alloc
         a + 1.0
     else
         a - 1.0
-    argmax(b, 2) * 7
+    argmax(b, 1) * 7

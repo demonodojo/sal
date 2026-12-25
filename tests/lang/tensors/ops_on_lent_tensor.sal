@@ -20,5 +20,5 @@ fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0]]
     b = tensor[[1.0, 2.0]]
     c = tensor[[1.0, -2.0]]
-    n = argmax(double(&a), 2) + argmax(negated(&a), 2) + argmax(from_scalar(&a), 2)
-    n + argmax(less(&a, &b), 2) + argmax(rectified(&c), 2) + 5
+    n = argmax(double(&a), 1) + argmax(negated(&a), 1) + argmax(from_scalar(&a), 1)
+    n + argmax(less(&a, &b), 1) + argmax(rectified(&c), 1) + 5

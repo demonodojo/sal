@@ -26,6 +26,6 @@ fn main() -> Int ! io, alloc, gpu, tpu
         matmul(at, bt)
     g = place_launches(1)
     tp = place_launches(2)
-    msg = "argmax=" + int_to_str(argmax(s, 4)) + " gpu=" + int_to_str(g) + " tpu=" + int_to_str(tp) + "\n"
+    msg = "argmax=" + argmax(reshape(s, 1, 4), 1).to_str() + " gpu=" + int_to_str(g) + " tpu=" + int_to_str(tp) + "\n"
     _p = print_str(msg)
     0

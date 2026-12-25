@@ -6,4 +6,4 @@ fn main() -> Int ! io, alloc
     let b = load[Tensor[F32, 2, 2] on cpu]("target/salt_matmul/b.salt")
     c = matmul(a, b)
     d = c - 3.0
-    argmax(-(d * d), 4)
+    argmax(reshape(-(d * d), 1, 4), 1)

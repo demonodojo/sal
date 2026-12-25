@@ -3787,7 +3787,7 @@ fn infer_builtin_call_old(c: &mut IC, name: &String, args: &List[Expr], tys: &Li
     elsif name.eq("attention") == 1
         infer_attention(c, tys)
     elsif name.eq("argmax") == 1
-        infer_argmax(c, tys)
+        infer_argmax(c, args, tys)
     elsif name.eq("qmatmul") == 1
         infer_qmatmul(c, tys)
     elsif name.eq("reduce") == 1
@@ -3996,16 +3996,29 @@ fn infer_transpose_call(c: &mut IC, tys: &List[String]) -> String ! alloc
     else
         "Unknown"
 
-fn infer_argmax(c: &mut IC, tys: &List[String]) -> String ! alloc
-    if tys.len() >= 1
-        if infer_known_scalar(&tys.get(0)) == 1
-            _f = ic_fail(c, &"E_TYPE: argmax expects a tensor")
-            "Int"
-        else
-            "Int"
-    else
-        _f = ic_fail(c, &"E_TYPE: argmax expects a tensor")
-        "Int"
+# `argmax(t, axis) -> Int`: one index, so every other axis has length 1 (a `?` is checked when it
+# runs).
+fn infer_argmax(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! alloc
+    if tys.len() < 1
+        ic_fail(c, &"E_TYPE: argmax expects a tensor")
+    elsif infer_known_scalar(&tys.get(0)) == 1
+        ic_fail(c, &"E_TYPE: argmax expects a tensor")
+    elsif tys.len() != 2
+        ic_fail(c, &"E_TYPE: argmax expects a tensor and an axis")
+    elsif lit_is_int(&args.get(1)) == 0
+        ic_fail(c, &"E_TYPE: argmax axis must be an integer literal")
+    elsif ty_is_tensor(&tys.get(0)) == 1
+        infer_argmax_shape(c, lit_int(&args.get(1)), &ts_split(&ty_deref(&tys.get(0))))
+    "Int"
+
+# `parts` is the element of the tensor and its axes.
+fn infer_argmax_shape(c: &mut IC, axis: Int, parts: &List[String]) -> Int ! alloc
+    if axis < 0 || axis + 1 >= parts.len()
+        return ic_fail(c, &"E_SHAPE: argmax axis out of range")
+    for i in 1..parts.len()
+        if i != axis + 1 && parts.get(i).eq("1") == 0 && ts_static(&parts.get(i)) == 1
+            return ic_fail(c, &"E_SHAPE: argmax gives one index: every axis but its own must have length 1")
+    0
 
 fn infer_unary_tensor(tys: &List[String]) -> String ! alloc
     if tys.len() >= 1 && ty_is_tensor(&tys.get(0)) == 1

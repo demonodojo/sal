@@ -4,4 +4,4 @@ fn f(x: Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on gpu ! alloc, gpu
 
 fn main() -> Int ! alloc, gpu
     y = to cpu f(tensor[[1.0, 2.0]])
-    argmax(y, 2)
+    argmax(y, 1)

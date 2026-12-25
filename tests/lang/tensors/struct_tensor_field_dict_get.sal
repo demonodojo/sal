@@ -8,5 +8,5 @@ fn main() -> Int ! alloc
     d = Dict.new[String, B]()
     d.put("a", B(tensor[[1.0, 2.0]], 5))
     match d.get("a")
-        Some(b) => argmax(&b.t, 2) + b.n
+        Some(b) => argmax(&b.t, 1) + b.n
         None => 0

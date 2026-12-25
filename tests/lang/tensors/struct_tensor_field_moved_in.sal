@@ -6,4 +6,4 @@ struct B
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0]]
     b = B(a, 5)
-    argmax(&b.t, 2) + b.n
+    argmax(&b.t, 1) + b.n

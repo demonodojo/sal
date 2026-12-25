@@ -5,4 +5,4 @@ fn main() -> Int ! alloc
     let b = tensor[[1.0, 0.0], [0.0, 1.0]]
     c = matmul(a, b)
     d = c - 3.0
-    argmax(-(d * d), 4)
+    argmax(reshape(-(d * d), 1, 4), 1)

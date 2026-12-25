@@ -6,7 +6,7 @@ fn main() -> Int ! alloc
     n = 0
     while i < 3
         if i >= 0
-            n = n + argmax(a + b, 6)
+            n = n + argmax(reshape(a + b, 1, 6), 1)
         a = a + b
         i = i + 1
     n

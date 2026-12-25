@@ -6,4 +6,4 @@ struct B
 fn main() -> Int ! alloc
     a = B(tensor[[1.0, 2.0]], 1)
     b = a.clone()
-    argmax(&b.t, 2)
+    argmax(&b.t, 1)

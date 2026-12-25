@@ -651,7 +651,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_reduce_strided_f32(ptr, ptr, i64, i64, i64)\n");
     s.push_str("declare void @sal_rope_f32(ptr, i64, i64, i64)\n");
     s.push_str("declare void @sal_rms_norm_f32(ptr, ptr, ptr, i64, double)\n");
-    s.push_str("declare i64 @sal_argmax_axis_f32(ptr, i64)\n");
+    s.push_str("declare i64 @sal_argmax_dims_f32(ptr, i64, i64, i64, ...)\n");
     s.push_str("declare void @sal_region_begin(i64, i64)\n");
     s.push_str("declare void @sal_region_end(i64)\n");
     s.push_str("declare void @sal_tensor_bin_f32(i32, ptr, ptr, ptr, i64, i32, double)\n");
@@ -1137,7 +1137,7 @@ fn fn_has_tensor_call(f: &IrFunction) -> bool {
                 func.as_str(),
                 "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu" | "sal_transpose_dims_f32"
                     | "sal_silu_f32" | "sal_rope" | "sal_attention_f32" | "sal_qmatmul_f32"
-                    | "sal_argmax" | "sal_argmax_axis_f32" | "sal_relu" | "sal_rms_norm"
+                    | "sal_argmax" | "sal_relu" | "sal_rms_norm"
                     | "sal_reduce" | "sal_tensor_elems"
             )
         )
@@ -1522,7 +1522,7 @@ fn axis_operands(args: &[String], uid: &mut u32, p: &str, s: &mut String) -> Str
 fn tensor_call_buffers(func: &str) -> &'static [usize] {
     match func {
         "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu" | "sal_silu_f32" | "sal_rope"
-        | "sal_relu" | "sal_reduce" | "sal_tensor_elems" | "sal_argmax" | "sal_argmax_axis_f32"
+        | "sal_relu" | "sal_reduce" | "sal_tensor_elems" | "sal_argmax"
         | "sal_transpose_f32" | "sal_transpose_dims_f32" | "sal_tensor_set" => &[0],
         "sal_matmul_f32" | "sal_matmul" | "sal_matmul_f16" | "sal_matmul_bf16" | "sal_rms_norm" => &[0, 1],
         "sal_tensor_write_row_f32" | "sal_tensor_write_rows_f32" => &[0, 2],
@@ -1560,7 +1560,7 @@ fn add_tensor_names(insts: &[IrInst], opts: &LlvmOptions, names: &mut HashSet<St
                 names.insert(dest.clone());
             }
             IrInst::Call { dest: Some(d), func, .. } => {
-                let scalar = matches!(func.as_str(), "sal_tensor_elems" | "sal_argmax" | "sal_argmax_axis_f32");
+                let scalar = matches!(func.as_str(), "sal_tensor_elems" | "sal_argmax");
                 if (is_tensor_call(func) && !scalar) || opts.fn_sigs.get(func).is_some_and(|g| g.ret_tensor) {
                     names.insert(d.clone());
                 }
@@ -2421,13 +2421,10 @@ fn emit_tensor_call(
                 None => s.push_str(&format!("  %{d} = add i64 0, 0\n")),
             }
         }
-    } else if (func == "sal_argmax_axis_f32" || func == "sal_argmax") && !args.is_empty() {
-        let p = ptrs.get(&args[0]).map(|x| format!("%{x}")).unwrap_or_else(|| "null".into());
-        let len = args.get(1).map(|a| i64_operand(a, consts)).unwrap_or_else(|| "1".into());
-        if let Some(d) = dest {
-            s.push_str(&format!(
-                "  %{d} = call i64 @sal_argmax_axis_f32(ptr {p}, i64 {len})\n"
-            ));
+    } else if func == "sal_argmax" && args.len() >= 3 {
+        if let (Some(d), Some(p)) = (dest, ptrs.get(&args[0]).cloned()) {
+            let shape = axis_operands(&args[1..], uid, &p, s);
+            s.push_str(&format!("  %{d} = call i64 (ptr, i64, i64, i64, ...) @sal_argmax_dims_f32(ptr %{p}, {shape})\n"));
         }
     } else if func == "sal_place_launches" {
         let pl = args.first().map(|a| i64_operand(a, consts)).unwrap_or_else(|| "0".into());

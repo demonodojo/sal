@@ -2,4 +2,4 @@
 # The cells of a tensor literal go in rows: `tensor[[1.0, 2.0]]`.
 fn main() -> Int ! alloc
     a = tensor[1.0, 2.0]
-    argmax(a, 2)
+    argmax(a, 1)

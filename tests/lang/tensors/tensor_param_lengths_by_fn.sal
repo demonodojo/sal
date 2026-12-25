@@ -1,9 +1,9 @@
 # exit: 7
 fn f(x: &Tensor[F32, 1, 4] on cpu) -> Int ! alloc
-    argmax(silu(x), 4)
+    argmax(silu(x), 1)
 
 fn g(x: &Tensor[F32, 1, 2] on cpu) -> Int ! alloc
-    argmax(silu(x), 2)
+    argmax(silu(x), 1)
 
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0, 3.0, 4.0]]

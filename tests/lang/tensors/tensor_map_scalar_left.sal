@@ -1,4 +1,4 @@
 # exit: 0
 fn main() -> Int ! alloc
     a = tensor[[1.0, 3.0, 2.0]]
-    argmax(map(a, x => 10.0 - x * x), 3)
+    argmax(map(a, x => 10.0 - x * x), 1)

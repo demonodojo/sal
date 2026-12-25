@@ -4446,6 +4446,8 @@ fn infer_tensor_append(
     })
 }
 
+/// `argmax(t, axis) -> Int`: one index, so every other axis has length 1 (a `?` is checked when it
+/// runs).
 fn infer_argmax(
     args: &[Expr],
     env: &HashMap<String, Type>,
@@ -4454,23 +4456,24 @@ fn infer_argmax(
     entries: &mut Vec<ExprTypeEntry>,
     span: Span,
 ) -> DiagResult<Type> {
-    if args.is_empty() {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::EType,
-            "argmax expects a tensor",
-            span,
-        )]);
+    let fail = |code: ErrorCode, message: &str, at: Span| Err(vec![Diagnostic::new(code, message, at)]);
+    let Some(first) = args.first() else {
+        return fail(ErrorCode::EType, "argmax expects a tensor", span);
+    };
+    let t = check_expr(first, env, ctx, types, entries)?;
+    let Some((dims, _, _)) = tensor_dims(&t) else {
+        return fail(ErrorCode::EType, "argmax expects a tensor", first.span());
+    };
+    if args.len() != 2 {
+        return fail(ErrorCode::EType, "argmax expects a tensor and an axis", span);
     }
-    let t = check_expr(&args[0], env, ctx, types, entries)?;
-    if tensor_dims(&t).is_none() {
-        return Err(vec![Diagnostic::new(
-            ErrorCode::EType,
-            "argmax expects a tensor",
-            args[0].span(),
-        )]);
-    }
-    if args.len() >= 2 {
-        check_int_lit(&args[1], "argmax axis")?;
+    check_int_lit(&args[1], "argmax axis")?;
+    let axis = int_lit_value(&args[1]).and_then(|v| usize::try_from(v).ok()).filter(|v| *v < dims.len());
+    let Some(axis) = axis else {
+        return fail(ErrorCode::EShape, "argmax axis out of range", args[1].span());
+    };
+    if dims.iter().enumerate().any(|(i, d)| i != axis && matches!(d, Dim::Static(n) if *n != 1)) {
+        return fail(ErrorCode::EShape, "argmax gives one index: every axis but its own must have length 1", span);
     }
     Ok(Type::Named {
         name: "Int".into(),

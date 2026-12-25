@@ -712,6 +712,18 @@ void sal_reduce_dims_f32(const float *in, float *out, int64_t elems, int64_t axi
     sal_reduce_strided_f32(in, out, s.outer, s.len, s.inner);
 }
 
+/* `argmax(t, axis)` is one index: every other axis has length 1. */
+int64_t sal_argmax_dims_f32(const float *data, int64_t elems, int64_t axis, int64_t rank, ...) {
+    va_list ap;
+    va_start(ap, rank);
+    sal_axis s = axis_split(elems, axis, rank, ap);
+    va_end(ap);
+    if (s.outer != 1 || s.inner != 1) {
+        sal_panic("argmax gives one index: every axis but its own must have length 1");
+    }
+    return sal_argmax_axis_f32(data, s.len);
+}
+
 void sal_transpose_dims_f32(float *out, const float *in, int64_t elems, int64_t rank, ...) {
     va_list ap;
     va_start(ap, rank);

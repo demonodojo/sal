@@ -1,6 +1,6 @@
 # exit: 7
 fn f(x: &Tensor[F32, 1, 2] on cpu, k: Float) -> Int ! alloc
-    argmax(x * k, 2)
+    argmax(x * k, 1)
 
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0]]

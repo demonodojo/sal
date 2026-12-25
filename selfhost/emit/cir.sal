@@ -429,9 +429,8 @@ fn cir_call_dest2(cc: &mut Cc, dest: &String, fname: &String, args: &List[String
         _r = cir_call_expr(&mut cc, &"sal_softmax_f32", &vv)
         cc_line(&mut cc, &("  " + _r + ";\n"))
     elsif fname.eq("sal_argmax") == 1
-        vv = cir_vec2(&cir_arg(ops, 0), &cir_arg(ops, 1))
-        _r = cir_call_expr(&mut cc, &"sal_argmax_axis_f32", &vv)
-        cir_set(&mut cc, dest, &_r)
+        cc_line(&mut cc, &"  extern int64_t sal_argmax_dims_f32(const float *, int64_t, int64_t, int64_t, ...);\n")
+        cir_set(&mut cc, dest, &("sal_argmax_dims_f32((const float *)(uintptr_t)" + cir_arg(ops, 0) + ", " + cir_axis_operands(ops) + ")"))
     elsif fname.eq("sal_tensor_elems") == 1
         # A tensor of the C path keeps its element count in its header.
         cir_set(&mut cc, dest, &sal_tn_len_text(&cir_arg(ops, 0)))

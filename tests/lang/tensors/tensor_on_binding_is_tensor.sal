@@ -7,4 +7,4 @@ fn main() -> Int ! alloc
     c = on cpu
         matmul(a, i)
     d = c - 3.0
-    argmax(-(d * d), 4)
+    argmax(reshape(-(d * d), 1, 4), 1)

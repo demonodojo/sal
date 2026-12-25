@@ -8,4 +8,4 @@ fn mk() -> R ! alloc
 
 fn main() -> Int ! alloc
     r = mk()
-    argmax(r.val, 3)
+    argmax(r.val, 1)

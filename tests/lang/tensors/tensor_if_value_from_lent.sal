@@ -4,7 +4,7 @@ fn pick(x: &Tensor[F32, 1, 2] on cpu, c: Int) -> Int ! alloc
         x * -1.0
     else
         x * 1.0
-    argmax(b, 2)
+    argmax(b, 1)
 
 fn main() -> Int ! alloc
     a = tensor[[1.0, 2.0]]

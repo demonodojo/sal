@@ -1,0 +1,7 @@
+# exit: 1
+# A `?` that is not the axis has length 1 when it runs.
+fn widest(x: &Tensor[F32, ?, 2] on cpu) -> Int
+    argmax(x, 1)
+
+fn main() -> Int ! alloc
+    widest(&tensor[[1.0, 2.0], [3.0, 4.0]])

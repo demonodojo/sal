@@ -7,7 +7,7 @@ fn f(c: Int) -> Int ! alloc, gpu
     if c == 1
         r = on gpu
             relu(matmul(ag, ig))
-        argmax(r, 2)
+        argmax(r, 1)
     else
         10
 
