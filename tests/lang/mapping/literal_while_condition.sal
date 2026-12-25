@@ -4,8 +4,8 @@
 fn count(d: Dict[String, Int]) -> Int
     d.len()
 
-fn tick(n: Int) -> Int ! io
-    print(n)
+fn tick(n: Int) -> Int ! alloc, io
+    print(int_to_str(n))
     n
 
 fn main() -> Int ! alloc, io

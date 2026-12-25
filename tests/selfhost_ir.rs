@@ -2331,6 +2331,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/exit_try_in_loop_struct_moved.sal",
     "tests/lang/drops/exit_try_local.sal",
     "tests/lang/drops/loops_same_name_owned_elements.sal",
+    "tests/lang/drops/same_name_struct_and_string.sal",
     "tests/lang/drops/popped_containers_released.sal",
     "tests/lang/drops/popped_containers_through_places.sal",
     "tests/lang/drops/loop_over_returned_strings.sal",
@@ -2424,9 +2425,16 @@ fn selfhost_ir_matches_bootstrap_on_parity_files() {
         let file = root().join(rel);
         (bootstrap_cli_ir(&file), run_emit_ir(&stage1, &file))
     });
+    // Every file that differs, each with its first different line.
+    let mut failures = Vec::new();
     for (rel, (boot, got)) in PARITY_FILES.iter().zip(irs) {
-        assert_eq!(boot, got, "selfhost IR differs from bootstrap for {rel}");
+        if boot != got {
+            let line = boot.lines().zip(got.lines()).find(|(a, b)| a != b);
+            let (a, b) = line.unwrap_or(("(one is longer)", ""));
+            failures.push(format!("selfhost IR differs from bootstrap for {rel}\n  left: {a}\n right: {b}"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// `ty_holds_any` (`selfhost/sem/protocols.sal`, `type_holds_any` in `src/infer.rs`) walks a
@@ -3121,7 +3129,6 @@ fn selfhost_mapping_comprehension_diagnostics() {
         ("fn main() -> Int ! alloc\n    d = {x: 1 for x in 0..3}\n    0\n", "not the loop variable: write `[x]`"),
         ("fn main() -> Int ! alloc\n    d = {[x]: true for x in 0..3}\n    let e: Dict[String, Int] = {[x]: x for x in 0..3}\n    0\n", "dictionary comprehension key type mismatch"),
         ("fn main() -> Int ! alloc, panic\n    src = {a: \"x\"}\n    d = {[k]: v for k, v in src.items()}\n    0\n", "a dictionary comprehension value must be owned"),
-        ("fn n(d: Dict[Int, Int]) -> Int\n    d.len()\nfn one() -> Int ! io\n    1\nfn main() -> Int ! alloc, io\n    one() + n({[x]: x for x in 0..3})\n", "bind a dictionary comprehension to a local"),
         ("fn main() -> Int ! alloc\n    d = {[true]: 1 for x in 0..3}\n    0\n", "Dict comprehension requires Int, String or Symbol keys"),
     ] {
         let path = write_temp_sal(source);
@@ -3142,18 +3149,16 @@ fn selfhost_mapping_literal_return_and_argument_boundary() {
     let ir = run_emit_ir(&stage1, &path);
     assert!(!ir.contains("$mapping_literal"));
     let _ = fs::remove_file(path);
-    // An argument literal is built before its statement (SPEC «Literales»), unless a call with an
-    // effect comes before it in the statement.
+    // An argument literal is built before its statement (SPEC «Literales»), or where it
+    // stands when a call with an effect comes before it in the statement.
     let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn main() -> Int ! alloc\n    size({port: 42})\n");
     let ir = run_emit_ir(&stage1, &path);
     assert!(!ir.contains("$mapping_literal"));
     let _ = fs::remove_file(path);
     let path = write_temp_sal("fn size(d: Dict[String, Int]) -> Int\n    d.len()\nfn one() -> Int ! io\n    1\nfn main() -> Int ! alloc, io\n    one() + size({port: 42})\n");
-    let mut cmd = Command::new(&stage1);
-    cmd.arg(&path).env("SAL_SELFHOST_CACHE", unique_cache_dir("mapping-argument-boundary")).current_dir(root());
-    let out = stage1_output(cmd);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("bind a mapping literal to a local"));
+    let ir = run_emit_ir(&stage1, &path);
+    assert!(!ir.contains("$mapping_literal"));
+    assert_eq!(bootstrap_cli_ir(&path), ir);
     let _ = fs::remove_file(path);
 }
 

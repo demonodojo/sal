@@ -293,6 +293,7 @@ Cerrado en los dos compiladores, con la IR idéntica:
 - En el fallo de un `try` o un `return` en una rama, un struct local (o un parámetro por valor) que otro punto del ámbito mueve se suelta si ahí todavía tiene dueño: `move_flow` publica qué locales están movidos en cada salida (`owned_at`) y la cola de structs lo consulta (`moved_at_exit`; `drops/exit_*`, `drop_impl/exit_order_of_drops`).
 - Dos `for` que ligan el mismo nombre sueltan cada uno sus elementos (`loop_elem_locals` / `dr_loop_elems`), y el contenedor o el `String` que sale de una lista es del local que lo toma, también si la lista la devuelve una función (`popped_container`, `note_owned_list`; `drops/popped_*`, `drops/loop*`).
 - `xs.clone().len()`, `d.copy().keys()`: el contenedor nuevo es un temporal de la sentencia (`is_new_container`; `drops/temporary_copies_read`).
+- Un struct y un `String` (o una lista, un enum…) con el mismo nombre en dos bloques: cada bloque suelta el suyo. `released_locals` solo apunta ya los structs (`free_call`; `drops/same_name_struct_and_string`).
 
 Queda: sobrescribir en un bucle un struct que solo algunos caminos mueven no suelta el valor anterior, y un `for k` dentro de otro `for k` no suelta los elementos.
 

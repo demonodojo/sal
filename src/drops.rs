@@ -4061,7 +4061,11 @@ fn owned_param_release(ty: &Type) -> Option<&'static str> {
 }
 
 fn free_call(name: &str, release: &str, span: Span) -> Stmt {
-    note_released(name);
+    // Only a struct is left out of the struct tail: a `String` or a list with the name of a struct
+    // local of another block says nothing about that struct.
+    if !matches!(release, "free" | "list_free" | "dict_free" | "enum_free" | "bytes_free" | "tensor_free") {
+        note_released(name);
+    }
     if let Some(desc) = release.strip_prefix("struct:") {
         // `struct_free(copy, desc)`: the copy's fields and its box.
         return Stmt::Expr(Expr::Call {

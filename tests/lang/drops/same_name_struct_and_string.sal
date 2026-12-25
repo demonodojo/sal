@@ -1,0 +1,49 @@
+# exit: 8
+# A struct and a `String` with the same name in two arms: each block releases its own.
+struct P
+    a: String
+    b: List[Int]
+
+enum E
+    A(Int)
+    B(Int)
+    C(Int)
+
+enum Kind
+    Text(String)
+    Num(Int)
+
+fn mk() -> P ! alloc
+    P("ab".dup(), List.new[Int]())
+
+fn other(n: Int) -> Kind ! alloc
+    Text("abc".dup())
+
+fn size(k: Kind) -> Int
+    match k
+        Text(t) => t.len()
+        Num(n) => n
+
+fn go(e: E) -> Int ! alloc
+    match e
+        A(x) =>
+            if x == 1
+                q = mk()
+                q.a.len()
+            else
+                0
+        B(x) =>
+            if x == 1
+                q = "abc".dup()
+                q.len()
+            else
+                0
+        C(x) => 7
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 3
+        s = go(A(1)) + go(B(1)) + size(other(1))
+        i = i + 1
+    s

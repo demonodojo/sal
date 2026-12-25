@@ -14,8 +14,8 @@ fn seen(d: &Dict[String, String]) -> Int
 fn two(a: Int, d: Dict[String, String], b: Int) -> Int
     a * 100 + d.len() * 10 + b
 
-fn tick(n: Int) -> Int ! io
-    print(n)
+fn tick(n: Int) -> Int ! alloc, io
+    print(int_to_str(n))
     n
 
 # Both operands of the union, built in place, after a call.
