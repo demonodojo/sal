@@ -3918,7 +3918,6 @@ pub fn frame_as_struct(f: &FrameDef) -> StructDef {
         protocols: Vec::new(),
         fields,
         layout_c: false,
-        frame: true,
         span: f.span,
     }
 }
@@ -3976,7 +3975,15 @@ fn infer_where(
         )]);
     }
     let frame_ty = check_expr(&args[0], env, ctx, types, entries)?;
-    let mask_ty = check_expr(&args[1], env, ctx, types, entries)?;
+    let mask_ty = match check_expr(&args[1], env, ctx, types, entries)? {
+        Type::Ref { inner, .. } => *inner,
+        ty => ty,
+    };
+    // `where` reads the frame, as a `&self` method does.
+    let frame_ty = match frame_ty {
+        Type::Ref { inner, .. } => *inner,
+        ty => ty,
+    };
     let Type::Named { name, .. } = &frame_ty else {
         return Err(vec![Diagnostic::new(
             ErrorCode::EType,

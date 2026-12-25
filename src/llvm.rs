@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Dim, Expr, FnDef, Item, Program, Stmt, StructDef, StructField, TensorElem, Type};
+use crate::ast::{Dim, Expr, FnDef, Item, Program, Stmt, StructDef, TensorElem, Type};
 use crate::ir::{FusedOp, IrFunction, IrInst, IrModule};
 use crate::layout::{is_transparent_struct, llvm_struct_symbol};
 
@@ -665,10 +665,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_tensor_bcast_f32(i64, ptr, ptr, ptr, i64, i64, i64, ...)\n");
     s.push_str("declare void @sal_tensor_neg_f32(ptr, ptr, i64)\n");
     s.push_str("declare void @sal_tensor_not_i8(ptr, ptr, i64)\n");
-    s.push_str("declare i64 @sal_mask_select_count(ptr, i64)\n");
-    s.push_str("declare void @sal_tensor_select_f32(ptr, ptr, ptr, i64)\n");
-    s.push_str("declare void @sal_tensor_select_i8(ptr, ptr, ptr, i64)\n");
-    s.push_str("declare ptr @sal_list_select(ptr, ptr, i64)\n");
+    s.push_str("declare i64 @sal_tensor_select(i64, i64, i64, i64)\n");
+    s.push_str("declare i64 @sal_list_select(i64, i64, i64)\n");
     s.push_str("declare ptr @sal_load_f32_checked(ptr, ptr)\n");
     s.push_str("declare ptr @sal_place_malloc(i64, i32)\n");
     s.push_str("declare void @sal_place_free(ptr)\n");
@@ -1431,7 +1429,7 @@ fn escape_tensor(te: &mut TensorEmitCtx<'_>, name: &str) {
 
 /// A runtime function that reads the tensors it is given; any other keeps them (`sal_list_push`).
 fn lends_tensors(func: &str) -> bool {
-    func == "sal_where" || func.starts_with("sal_print") || func.starts_with("sal_tensor_")
+    func == "sal_list_select" || func.starts_with("sal_print") || func.starts_with("sal_tensor_")
 }
 
 /// The tensor a user fn handed back in `dest` is this fn's to free, unless the IR releases it.
@@ -4720,6 +4718,12 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = call i64 @{name}(i64 {a})\n"));
             }
         }
+        name @ ("sal_tensor_select" | "sal_list_select") => {
+            let ops: Vec<String> = args.iter().map(|a| format!("i64 {}", i64_operand(a, consts))).collect();
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = call i64 @{name}({})\n", ops.join(", ")));
+            }
+        }
         "sal_struct_free" => {
             let a = args.first().map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
             let d = args.get(1).map(|x| ptr_arg(x, s, tmp)).unwrap_or_else(|| "null".into());
@@ -5592,155 +5596,6 @@ const SYNC_I64_FNS: &[(&str, usize)] = &[
 
 /// Their drop glue: one i64 handle, no result.
 const SYNC_FREE_FNS: &[&str] = &["sal_thread_free", "sal_sem_free", "sal_mutex_free", "sal_chan_free"];
-
-fn field_is_tensor_f32(ty: &Type) -> bool {
-    matches!(ty, Type::Tensor { elem: TensorElem::F32, .. })
-}
-
-fn field_is_tensor_i8(ty: &Type) -> bool {
-    matches!(ty, Type::Tensor { elem: TensorElem::I8, .. })
-}
-
-fn field_is_list_string(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Named { name, args, .. } if name == "List" && !args.is_empty()
-    )
-}
-
-fn emit_ptr_from_i64_ssa(
-    ssa: &str,
-    consts: &HashMap<String, i64>,
-    ptrs: &HashMap<String, String>,
-    s: &mut String,
-    uid: &mut u32,
-) -> String {
-    if let Some(p) = ptrs.get(ssa) {
-        return format!("%{p}");
-    }
-    *uid += 1;
-    let slot = format!("wp{uid}");
-    let op = i64_operand(ssa, consts);
-    s.push_str(&format!("  %{slot} = inttoptr i64 {op} to ptr\n"));
-    format!("%{slot}")
-}
-
-fn emit_where_frame(
-    dest: &str,
-    args: &[String],
-    consts: &HashMap<String, i64>,
-    ptrs: &HashMap<String, String>,
-    opts: Option<&LlvmOptions>,
-    s: &mut String,
-    uid: &mut u32,
-    tmp: &mut u32,
-) {
-    if args.len() < 4 {
-        s.push_str(&format!("  %{dest} = add i64 0, 0\n"));
-        return;
-    }
-    let frame_name = args[3].trim_matches('"');
-    let def = EMIT_STRUCT_DEFS.with(|d| d.borrow().get(frame_name).cloned());
-    let Some(def) = def else {
-        s.push_str(&format!("  %{dest} = add i64 0, 0\n"));
-        return;
-    };
-    let frame_base = &args[0];
-    let frame_ref = i64_operand(frame_base, consts);
-    let len_op = i64_operand(&args[2], consts);
-    let mask_ptr = emit_ptr_from_i64_ssa(&args[1], consts, ptrs, s, uid);
-    *uid += 1;
-    let count = format!("wcnt{uid}");
-    s.push_str(&format!(
-        "  %{count} = call i64 @sal_mask_select_count(ptr {mask_ptr}, i64 {len_op})\n"
-    ));
-    let mut field_ssas: Vec<String> = Vec::new();
-    for (i, field) in def.fields.iter().enumerate() {
-        *tmp += 1;
-        let raw = format!("wf{tmp}");
-        emit_agg_load(&raw, &frame_ref, i, s, tmp);
-        *uid += 1;
-        let col_ptr = format!("wcp{uid}");
-        s.push_str(&format!("  %{col_ptr} = inttoptr i64 %{raw} to ptr\n"));
-        emit_where_column(
-            field,
-            &col_ptr,
-            &mask_ptr,
-            &len_op,
-            &count,
-            opts,
-            s,
-            uid,
-            tmp,
-            &mut field_ssas,
-        );
-    }
-    let ops: Vec<String> = field_ssas.iter().map(|f| i64_operand(f, consts)).collect();
-    emit_agg_alloc(dest, &ops, s, tmp);
-    EMIT_AGG.with(|a| {
-        a.borrow_mut()
-            .insert(dest.to_string(), frame_name.to_string());
-    });
-}
-
-fn emit_where_column(
-    field: &StructField,
-    col_ptr: &str,
-    mask_ptr: &str,
-    len_op: &str,
-    count: &str,
-    opts: Option<&LlvmOptions>,
-    s: &mut String,
-    uid: &mut u32,
-    tmp: &mut u32,
-    out_ssa: &mut Vec<String>,
-) {
-    *tmp += 1;
-    let slot = format!("wout{tmp}");
-    if field_is_tensor_f32(&field.ty) {
-        s.push_str(&format!("  %{slot}_bytes = mul i64 %{count}, 4\n"));
-        if let Some(o) = opts {
-            if o.instrument {
-                s.push_str(&format!(
-                    "  %{slot} = call ptr @sal_instrument_malloc(i64 %{slot}_bytes, i32 0, ptr @.site.access)\n"
-                ));
-            } else {
-                s.push_str(&format!(
-                    "  %{slot} = call ptr @sal_place_malloc(i64 %{slot}_bytes, i32 0)\n"
-                ));
-            }
-        } else {
-            s.push_str(&format!(
-                "  %{slot} = call ptr @sal_place_malloc(i64 %{slot}_bytes, i32 0)\n"
-            ));
-        }
-        s.push_str(&format!(
-            "  call void @sal_tensor_select_f32(ptr %{slot}, ptr {col_ptr}, ptr {mask_ptr}, i64 {len_op})\n"
-        ));
-    } else if field_is_tensor_i8(&field.ty) {
-        s.push_str(&format!("  %{slot}_bytes = mul i64 %{count}, 1\n"));
-        s.push_str(&format!(
-            "  %{slot} = call ptr @sal_place_malloc(i64 %{slot}_bytes, i32 0)\n"
-        ));
-        s.push_str(&format!(
-            "  call void @sal_tensor_select_i8(ptr %{slot}, ptr {col_ptr}, ptr {mask_ptr}, i64 {len_op})\n"
-        ));
-    } else if field_is_list_string(&field.ty) {
-        s.push_str(&format!(
-            "  %{slot} = call ptr @sal_list_select(ptr {col_ptr}, ptr {mask_ptr}, i64 {len_op})\n"
-        ));
-    } else {
-        *uid += 1;
-        let z = format!("wz{uid}");
-        s.push_str(&format!("  %{z} = add i64 0, 0\n"));
-        out_ssa.push(z);
-        return;
-    }
-    *uid += 1;
-    let handle = format!("wh{uid}");
-    s.push_str(&format!("  %{handle} = ptrtoint ptr %{slot} to i64\n"));
-    out_ssa.push(handle);
-}
 
 fn emit_body_insts(
     f: &IrFunction,
@@ -6729,34 +6584,6 @@ fn emit_inst_list(
                         label_id,
                         cur_block,
                     );
-                } else if func == "sal_where" {
-                    if let Some(d) = dest {
-                        if let Some(te) = tensor.as_deref_mut() {
-                            emit_where_frame(
-                                d,
-                                args,
-                                te.consts,
-                                te.ptrs,
-                                Some(te.opts),
-                                s,
-                                te.uid,
-                                tmp,
-                            );
-                        } else {
-                            let empty = HashMap::new();
-                            let mut local_uid = 0u32;
-                            emit_where_frame(
-                                d,
-                                args,
-                                &consts,
-                                &empty,
-                                None,
-                                s,
-                                &mut local_uid,
-                                tmp,
-                            );
-                        }
-                    }
                 } else if let Some(te) = tensor.as_deref_mut() {
                     release_moved_tensor_args(func, args, &te.opts.fn_sigs, te.ptrs, te.owned);
                     emit_runtime_or_user_call(

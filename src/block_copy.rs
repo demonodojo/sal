@@ -38,7 +38,7 @@ struct Copies<'a> {
 /// Whether `name` is a `Copy` struct of two or more fields that lives in a heap block.
 pub fn is_copy_block(name: &str, structs: &HashMap<String, StructDef>) -> bool {
     let named = Type::Named { name: name.to_string(), args: vec![], span: Default::default() };
-    structs.get(name).is_some_and(|sd| sd.type_params.is_empty() && sd.fields.len() > 1 && !sd.frame)
+    structs.get(name).is_some_and(|sd| sd.type_params.is_empty() && sd.fields.len() > 1)
         && crate::scalarize::agg_struct(&named, structs).is_none()
         && crate::ownership::is_copy_type_ext(&named, structs)
 }

@@ -153,6 +153,8 @@ fn fx_call_is_alloc(name: &String) -> Int ! alloc
         1
     elsif str_eq(name, "struct_clone") == 1
         1
+    elsif name.eq("where") == 1 || tt_is_where(name) == 1
+        1
     elsif str_eq(name, "select_str") == 1
         1
     elsif str_eq(name, "argv") == 1

@@ -431,6 +431,16 @@ fn cir_call_dest2(cc: &mut Cc, dest: &String, fname: &String, args: &List[String
     elsif fname.eq("sal_argmax") == 1
         cc_line(&mut cc, &"  extern int64_t sal_argmax_dims_f32(const float *, int64_t, int64_t, int64_t, ...);\n")
         cir_set(&mut cc, dest, &("sal_argmax_dims_f32((const float *)(uintptr_t)" + cir_arg(ops, 0) + ", " + cir_axis_operands(ops) + ")"))
+    elsif fname.eq("sal_tensor_select") == 1
+        # `where` on a column: the lengths are the elements the two headers count.
+        cc_line(&mut cc, &"  extern void sal_where_len(int64_t, int64_t);\n  extern int64_t sal_mask_select_count(const int8_t *, int64_t);\n  extern void sal_tensor_select_into(void *, const void *, const int8_t *, int64_t, int64_t);\n")
+        column = cir_arg(ops, 0)
+        mask = "(const int8_t *)(uintptr_t)" + cir_arg(ops, 1)
+        n = cir_arg(ops, 2)
+        cc_line(&mut cc, &("  sal_where_len(" + sal_tn_len_text(&column) + ", " + n + ");\n"))
+        cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc_bytes(sal_mask_select_count(" + mask + ", " + n + "), " + cir_arg(ops, 3) + ");\n"))
+        cc_line(&mut cc, &("  sal_tensor_select_into((void *)(uintptr_t)" + d + ", (const void *)(uintptr_t)" + column + ", " + mask + ", " + n + ", " + cir_arg(ops, 3) + ");\n"))
+        0
     elsif fname.eq("sal_tensor_elems") == 1
         # A tensor of the C path keeps its element count in its header.
         cir_set(&mut cc, dest, &sal_tn_len_text(&cir_arg(ops, 0)))
@@ -1356,7 +1366,6 @@ fn cir_is_stub(f: &String) -> Int ! alloc
         "sal_index" => 1
         "sal_map" => 1
         "sal_relu" => 1
-        "sal_where" => 1
         _ => 0
 
 # Integer ops are C operators; `f`-prefixed ops (Float) go through `sal_fop`.

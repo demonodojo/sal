@@ -1,0 +1,12 @@
+# error: E_EFFECT
+frame Rows
+    val: F32
+
+fn f(r: &Rows, m: &Tensor[I8, ?] on cpu) -> Rows
+    where(r, m)
+
+fn main() -> Int ! alloc
+    r = Rows(tensor[[1.0, 2.0]])
+    m = &r.val > 1.0
+    w = f(&r, &m)
+    argmax(&w.val, 0)

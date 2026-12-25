@@ -26,7 +26,7 @@ static BlockCopy.is_block(structs: &List[TStruct], ty: &String) -> Int ! alloc
     si = tt_struct_find(structs, &t)
     if si < 0 || structs.get(si).tparams.len() > 0 || structs.get(si).fields.len() < 2
         0
-    elsif structs.get(si).is_frame == 1 || any_agg_struct(structs, &t, 0) == 1
+    elsif any_agg_struct(structs, &t, 0) == 1
         0
     else
         ty_is_copy_t(structs, &t, 0)
@@ -99,7 +99,7 @@ method BlockCopy.expr(&mut self, e: &Expr, val: Int) -> Expr ! alloc
         XField(base, field) => self.place(XField(self.expr(&base, 0), field.dup()), val)
         XUnary(op, inner) => self.unary(&op, &inner, val)
         XBin(op, l, r) => XBin(op.dup(), self.expr(&l, 0), self.expr(&r, 0))
-        XCall(name, args, targs, xp) => XCall(name.dup(), self.args(&name, &args), self.clone_mark(&name, &args, &targs), xp)
+        XCall(name, args, targs, xp) => XCall(self.callee(&name, &args), self.args(&name, &args), self.clone_mark(&name, &args, &targs), xp)
         XTo(place, inner) => XTo(place.dup(), self.expr(&inner, 0))
         XOn(place, body, kern, idx) => XOn(place.dup(), self.block(&body, 0), kern, idx)
         XIf(cond, then_b, else_b, has_else, elsifs) => XIf(self.expr(&cond, 0), self.block(&then_b, val), self.block(&else_b, val * has_else), has_else, self.arms_if(&elsifs, val))
@@ -108,6 +108,13 @@ method BlockCopy.expr(&mut self, e: &Expr, val: Int) -> Expr ! alloc
         XTry(inner) => XTry(self.expr(&inner, 0))
         XBlock(body) => XBlock(self.block(&body, val))
         _ => tc_expr(e)
+
+# `where(t, m)` names the frame it makes (`where:Rows`): the passes after this one have no types.
+method BlockCopy.callee(&self, name: &String, args: &List[Expr]) -> String ! alloc
+    if name.eq("where") == 1 && args.len() == 2
+        "where:" + trim_type_piece(&ty_deref(&texpr_type(&self.env, &args.get(0))))
+    else
+        name.dup()
 
 method BlockCopy.unary(&mut self, op: &String, inner: &Expr, val: Int) -> Expr ! alloc
     if op.eq("refmut") == 1
@@ -167,7 +174,7 @@ method BlockCopy.arms(&mut self, scrut: &Expr, xs: &List[TArm], val: Int) -> Exp
 
 # Writes the copies in the fns of a module; `seen` is every fn of the graph.
 fn block_copies(fns: &mut List[TFn], env: &TEnv, enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
-    if BlockCopy.any_block(&env.structs) == 0
+    if BlockCopy.any_block(&env.structs) + bc_any_frame(&env.structs) == 0
         return 0
     names = List.new[String]()
     for i in 0..fns.len()
@@ -178,6 +185,12 @@ fn block_copies(fns: &mut List[TFn], env: &TEnv, enums: &List[TEnum], seen: &Lis
     for i in 0..fns.len()
         if fns.get(i).extern_sym.len() == 0
             bc.fn_def(fns.get_mut(i))
+    0
+
+fn bc_any_frame(structs: &List[TStruct]) -> Int
+    for i in 0..structs.len()
+        if structs.get(i).is_frame == 1
+            return 1
     0
 
 # `blockval:name` for every constructor and fn whose value is a block struct (`dr_block_temp`).

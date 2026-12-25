@@ -254,5 +254,6 @@ fn tt_reads_tensor(f: &String) -> Int ! alloc
         "sal_tensor_elems" => 1
         "sal_tensor_set" => 1
         "sal_print" => 1
-        "sal_where" => 1
+        "sal_tensor_select" => 1
+        "sal_list_select" => 1
         _ => 0

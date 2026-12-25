@@ -3310,7 +3310,7 @@ void sal_list_set_clone(void *vp, int64_t (*glue)(int64_t)) {
     l->elem_clone = glue;
 }
 
-/* A list built from a legacy packed kind (dict keys and values, select). */
+/* A list built from a legacy packed kind (dict keys and values). */
 void *sal_list_new_typed(int64_t elem_kind) {
     void *vp = sal_list_new_desc("i");
     SalList *l = (SalList *)vp;
@@ -3528,22 +3528,26 @@ void *sal_list_set_flat(void *vp, int64_t i, const int64_t *slots, int64_t n) {
     return l;
 }
 
-void *sal_list_select(void *in_list, const int8_t *mask, int64_t len) {
-    SalList *in = (SalList *)in_list;
-    void *out = sal_list_new_typed(3);
-    if (!in || !out) {
-        return out;
+/* Every column of a `frame` and the mask of `where` have the same rows. */
+void sal_where_len(int64_t rows, int64_t mask_len) {
+    if (rows != mask_len) {
+        sal_panic("the mask of `where` and the columns have different lengths");
     }
-    int64_t n = (int64_t)in->count;
-    if (len < n) {
-        n = len;
-    }
-    for (int64_t i = 0; i < n; i++) {
-        if (mask[i] != 0) {
-            sal_list_push(out, sal_list_word_at(in, (size_t)i));
+}
+
+/* The rows of a `String` column that pass the mask, copied: the frame `where` gives owns them. */
+int64_t sal_list_select(int64_t col, int64_t mask, int64_t len) {
+    SalList *in = (SalList *)(intptr_t)col;
+    const int8_t *m = (const int8_t *)(intptr_t)mask;
+    sal_where_len(in ? (int64_t)in->count : 0, len);
+    void *out = sal_list_new_desc("+s");
+    for (int64_t i = 0; i < len; i++) {
+        if (m[i] != 0) {
+            const char *s = (const char *)(intptr_t)sal_list_word_at(in, (size_t)i);
+            sal_list_push(out, (int64_t)(intptr_t)sal_strdup(s));
         }
     }
-    return out;
+    return (int64_t)(intptr_t)out;
 }
 
 /* Replaces element i (bounds checked) and returns the list. A String list owns
@@ -5606,6 +5610,23 @@ int64_t sal_tensor_clone_val(int64_t handle) {
 #ifdef SAL_INSTRUMENT
     sal_instrument_alloc(dst, n, place, "access");
 #endif
+    return (int64_t)(intptr_t)dst;
+}
+
+/* A numeric column of `where`: a new tensor with the elements that pass the mask. */
+int64_t sal_tensor_select(int64_t col, int64_t mask, int64_t len, int64_t elem_bytes) {
+    void *src = (void *)(intptr_t)col;
+    const int8_t *m = (const int8_t *)(intptr_t)mask;
+    sal_where_len(sal_place_size(src) / elem_bytes, len);
+    int64_t n = sal_mask_select_count(m, len) * elem_bytes;
+    void *dst = sal_place_malloc(n, 0);
+    if (!dst) {
+        sal_panic("out of memory in `where`");
+    }
+#ifdef SAL_INSTRUMENT
+    sal_instrument_alloc(dst, n, 0, "access");
+#endif
+    sal_tensor_select_into(dst, src, m, len, elem_bytes);
     return (int64_t)(intptr_t)dst;
 }
 

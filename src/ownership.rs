@@ -435,6 +435,7 @@ fn is_borrow_fn(name: &str) -> bool {
             | "map"
             | "reduce"
             | "argmax"
+            | "where"
             | "print"
             | "print_str"
             | "eprint_str"

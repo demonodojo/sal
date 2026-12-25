@@ -139,12 +139,12 @@ fn run_strict(src: &str, tag: &str) -> std::process::Output {
         .expect("run")
 }
 
-/// SPEC «Memoria»: the constructor of a `frame` does not move its columns, so the column
-/// local is still released at scope end (the frame owns nothing).
+/// SPEC «Memoria»: the constructor of a `frame` moves its columns, and `where` gives a new frame:
+/// each one releases its own.
 #[test]
 fn instrument_strict_frame_column_is_freed() {
     let out = run_strict(
-        "frame Rows\n    val: F32\n\nfn main() -> Int ! alloc\n    v = tensor[[1.0, 2.0, 3.0]]\n    r = Rows(v)\n    mask = v != 2.0\n    _ = where(r, mask)\n    0\n",
+        "frame Rows\n    val: F32\n\nfn main() -> Int ! alloc\n    v = tensor[[1.0, 2.0, 3.0]]\n    r = Rows(v)\n    mask = r.val != 2.0\n    _ = where(&r, mask)\n    0\n",
         "frame_column",
     );
     let stderr = String::from_utf8_lossy(&out.stderr);

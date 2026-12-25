@@ -1,0 +1,32 @@
+# exit: 121
+# stdout: adaeve
+# `where` gives a new frame with the rows that pass, in their order: numbers, masks and Strings.
+# The frame it reads is still the caller's.
+frame People
+    age: F32
+    adult: I8
+    name: String
+
+fn people() -> People ! alloc
+    ages = tensor[[31.0, 7.0, 40.0, 12.0]]
+    names = List.new[String]()
+    names.push("a" + "da")
+    names.push("b" + "ob")
+    names.push("e" + "ve")
+    names.push("d" + "an")
+    adult = ages > 18.0
+    People(ages, adult, names)
+
+fn adults(p: &People) -> People ! alloc
+    where(p, &p.adult)
+
+fn main() -> Int ! alloc, io
+    all = people()
+    old = adults(&all)
+    for n in &old.name
+        print(n)
+    doubled = &old.age * 2.0
+    none = where(&old, &old.age > 100.0)
+    young = where(all, all.age < 18.0)
+    # 1 for the oldest adult, 2 adults, 0 of more than 100 and 2 young, the second the oldest.
+    argmax(doubled, 0) * 100 + old.name.len() * 10 + none.name.len() * 5 + argmax(&young.age, 0)

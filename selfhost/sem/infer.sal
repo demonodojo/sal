@@ -2685,7 +2685,7 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         # `Self.m(..)` in a provided body where `m` is not a static of the protocol.
         ic_fail(c, &("E_TYPE: `Self` names no static `" + name + "` of the protocol"))
         "Unknown"
-    elsif infer_no_such_fn(c, name) == 1 && infer_swept_callback(c, args) == 0
+    elsif tt_is_where(name) == 0 && infer_no_such_fn(c, name) == 1 && infer_swept_callback(c, args) == 0
         ic_fail(c, &("E_TYPE: unknown function `" + name + "`"))
         "Unknown"
     else
@@ -3788,6 +3788,8 @@ fn infer_builtin_call_old(c: &mut IC, name: &String, args: &List[Expr], tys: &Li
         infer_attention(c, tys)
     elsif name.eq("argmax") == 1
         infer_argmax(c, args, tys)
+    elsif name.eq("where") == 1 || tt_is_where(name) == 1
+        infer_where(c, tys)
     elsif name.eq("qmatmul") == 1
         infer_qmatmul(c, tys)
     elsif name.eq("reduce") == 1
@@ -3810,17 +3812,14 @@ fn infer_builtin_call_old(c: &mut IC, name: &String, args: &List[Expr], tys: &Li
         "Unknown"
 
 fn infer_struct_call(c: &mut IC, name: &String, sd: &TStruct, args: &List[Expr], tys: &List[String]) -> String ! alloc
-    if sd.is_frame == 0
-        if args.len() != (&sd.fields).len()
-            _f = ic_fail(c, &("struct `" + name + "` expects " + (&sd.fields).len().to_str() + " field(s), found " + args.len().to_str()))
-            name.dup()
-        elsif (&sd.tparams).len() == 0
-            _f = infer_struct_fields(c, sd, tys, 0, tys.len())
-            name.dup()
-        else
-            infer_generic_struct(c, name, sd, tys)
-    else
+    if args.len() != (&sd.fields).len()
+        _f = ic_fail(c, &("struct `" + name + "` expects " + (&sd.fields).len().to_str() + " field(s), found " + args.len().to_str()))
         name.dup()
+    elsif (&sd.tparams).len() == 0
+        _f = infer_struct_fields(c, sd, tys, 0, tys.len())
+        name.dup()
+    else
+        infer_generic_struct(c, name, sd, tys)
 
 # `Box(d"a", 2)` with `struct Box[T]`: the arguments fix the type parameters through the field types
 # and the value is a `Box[String]`; the construction is recorded for `specialize.sal`. An argument of
@@ -4019,6 +4018,39 @@ fn infer_argmax_shape(c: &mut IC, axis: Int, parts: &List[String]) -> Int ! allo
         if i != axis + 1 && parts.get(i).eq("1") == 0 && ts_static(&parts.get(i)) == 1
             return ic_fail(c, &"E_SHAPE: argmax gives one index: every axis but its own must have length 1")
     0
+
+# `where(t, mask)` reads a frame and a mask of `I8` with one axis (or `[1, n]`) in the place of its
+# columns, and gives a new frame (`infer_where` in src/infer.rs).
+fn infer_where(c: &mut IC, tys: &List[String]) -> String ! alloc
+    if tys.len() != 2
+        ic_fail(c, &"E_TYPE: where expects frame and mask")
+        return "Unknown"
+    table = ts_trim(&ty_deref(&tys.get(0)))
+    mask = ty_deref(&tys.get(1))
+    if table.len() == 0 || table.eq("Unknown") == 1
+        return "Unknown"
+    si = tt_struct_find(&c.env.structs, &table)
+    if si < 0 || c.env.structs.get(si).is_frame == 0
+        ic_fail(c, &("E_TYPE: `" + table + "` is not a frame"))
+        return "Unknown"
+    if mask.len() == 0 || mask.eq("Unknown") == 1
+        return table
+    if ty_is_tensor(&mask) == 0 || ts_split(&mask).get(0).eq("I8") == 0
+        ic_fail(c, &"E_TYPE: where mask must be Tensor[I8, ?] on the frame place")
+        return table
+    parts = ts_split(&mask)
+    if parts.len() > 3 || parts.len() == 3 && parts.get(1).eq("1") == 0
+        ic_fail(c, &"E_SHAPE: where mask must be rank-1")
+    elsif ts_place(&mask).eq(&infer_frame_place(&c.env.structs.get(si))) == 0
+        ic_fail(c, &"E_PLACE: where mask place must match frame columns")
+    table
+
+# The place of the columns: the one of the first, `cpu` when it is a `List[String]`.
+fn infer_frame_place(sd: &TStruct) -> String ! alloc
+    if sd.fields.len() > 0 && ty_is_tensor(&sd.fields.get(0).ty) == 1
+        ts_place(&sd.fields.get(0).ty)
+    else
+        "cpu"
 
 fn infer_unary_tensor(tys: &List[String]) -> String ! alloc
     if tys.len() >= 1 && ty_is_tensor(&tys.get(0)) == 1

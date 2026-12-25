@@ -23,7 +23,7 @@ fn oc_new(tp: &TProgram) -> OC ! alloc
 fn oc_free(c: &OC) -> Int ! alloc
     0
 
-# The struct and enum-variant constructors of `tp` (a `frame`'s does not move its columns).
+# The struct and enum-variant constructors of `tp`.
 fn own_ctor_names(tp: &TProgram) -> List[String] ! alloc
     ctors = List.new[String]()
     own_ctor_structs(&mut ctors, &tp.structs, 0, tp.structs.len())
@@ -35,11 +35,8 @@ fn own_ctor_structs(out: &mut List[String], structs: &List[TStruct], i: Int, n: 
         0
     else
         sd = list_get(structs, i)
-        if sd.is_frame == 0
-            _a = list_push(out, strdup(sd.name))
-            own_ctor_structs(out, structs, i + 1, n)
-        else
-            own_ctor_structs(out, structs, i + 1, n)
+        out.push(sd.name.dup())
+        own_ctor_structs(out, structs, i + 1, n)
 
 fn own_ctor_enums(out: &mut List[String], enums: &List[TEnum], i: Int, n: Int) -> Int ! alloc
     if i >= n

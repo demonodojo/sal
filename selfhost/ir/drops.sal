@@ -2430,12 +2430,7 @@ fn dr_call(c: &mut DC, name: &String, args: &List[Expr], xp: Int) -> Int ! alloc
         1
     else
         0
-    # `Rows(v)` of a frame reads its columns: `v` stays the local's (SPEC «Memoria»).
-    borrow = if map_get_str(c.variants, &("frame:" + name)) == 1
-        1
-    else
-        dr_borrows(name)
-    dr_call_args(c, name, args, 0, args.len(), borrow, ro, hflag, xp)
+    dr_call_args(c, name, args, 0, args.len(), dr_borrows(name), ro, hflag, xp)
     if hard != 0
         dr_set(c, 4, dr_cell(c, 4) - 1)
     else
@@ -5270,8 +5265,8 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
             # `g(mk())` with a `Copy` struct in a block: the callee borrows it (`BlockCopy`), so
             # the temporary is the caller's too.
             1
-        elsif callee.eq("struct_clone") == 1 && dr_user_struct_temp(h.vm, &a) == 1
-            # `mk().clone()`: the struct copied from is dropped after the statement too.
+        elsif (callee.eq("struct_clone") == 1 || tt_is_where(callee) == 1) && dr_user_struct_temp(h.vm, &a) == 1
+            # `mk().clone()`, `where(mk(), m)`: the struct read is dropped after the statement too.
             1
         elsif dr_lends_to_user_fn(h.vm, callee, i) == 1 && dr_user_owned_temp(h.vm, &a) + dr_user_struct_temp(h.vm, &a) > 0
             # `Opt.of(3).get()`, `Path.new(s).parent()`: a value (or a struct with glue) a user fn
@@ -5378,7 +5373,7 @@ fn dr_keep_bound(h: &mut HC, e: &Expr, at: Int, out: &mut List[TStmt]) -> Expr !
 
 # A field of a struct temporary (`dr_user_struct_temp`) passed where a reader builtin only reads.
 fn dr_field_base_temp(h: &HC, a: &Expr, callee: &String, i: Int, n: Int) -> Int ! alloc
-    reader = dr_reads_container_arg(callee, i) + dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i, n)
+    reader = dr_reads_container_arg(callee, i) + dr_reads_string_arg(callee) + dr_reads_key_arg(callee, i, n) + dr_tensor_reads(callee)
     match a
         XField(base, fld) =>
             if reader == 0
@@ -5399,6 +5394,16 @@ fn dr_copied_field_temp(h: &HC, a: &Expr) -> Int ! alloc
                 map_get_str(h.vm, &("fcp:" + st + "." + fld))
         _ => 0
 
+# `make().val * 2.0`: an operator only reads a tensor field (`operand_of_temp` in src/drops.rs).
+fn dr_tensor_field_temp(h: &HC, a: &Expr) -> Int ! alloc
+    match a
+        XField(base, fld) =>
+            if dr_user_struct_temp(h.vm, &base) == 0
+                0
+            else
+                map_get_str(h.vm, &("fk:" + dr_call_struct(h.vm, &base) + "." + fld)) == 10
+        _ => 0
+
 # The struct a constructor or a user fn hands over, "" when it is not a plain struct.
 fn dr_call_struct(vm: Int, e: &Expr) -> String ! alloc
     match e
@@ -5414,7 +5419,7 @@ fn dr_call_struct(vm: Int, e: &Expr) -> String ! alloc
         _ => "".dup()
 
 fn dr_operand(h: &mut HC, x: Expr, out: &mut List[TStmt]) -> Expr ! alloc
-    if dr_copied_field_temp(h, &x) == 1
+    if dr_copied_field_temp(h, &x) + dr_tensor_field_temp(h, &x) > 0
         dr_bind_field_base(h, &x, out)
     else
         x
@@ -6453,7 +6458,7 @@ fn dr_borrows(name: &String) -> Int ! alloc
         1
     elsif dr_sync_borrows(name) == 1
         1
-    elsif dr_tensor_reads(name) == 1
+    elsif dr_tensor_reads(name) + name.eq("load") == 1
         1
     elsif dr_is_clone(name) == 1
         # `x.clone()` reads its receiver through `&self` (SPEC «Memoria»).
@@ -6739,9 +6744,7 @@ fn dr_tensor_reads(name: &String) -> Int ! alloc
         "softmax" => 1
         "argmax" => 1
         "reduce" => 1
-        # `load(path)` reads the path, as `read_file` does.
-        "load" => 1
-        _ => 0
+        _ => tt_is_where(name)
 
 # The thread builtins that only read their arguments.
 fn dr_sync_borrows(name: &String) -> Int ! alloc

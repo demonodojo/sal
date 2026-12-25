@@ -1,7 +1,7 @@
 # exit: 9
 # stdout: ann
-# The constructor of a `frame` lends its columns, the `List[String]` ones too: the locals that own
-# them release them, once, and they are still there after the frame.
+# The constructor of a `frame` moves its columns, the `List[String]` ones too, as the one of a
+# struct: the frame releases them, once.
 frame People
     age: F32
     name: String
@@ -16,7 +16,7 @@ fn build(n: Int) -> Int ! alloc, io
         who.push("a" + "nn")
     p = People(ages, who)
     print(p.name.get(1))
-    argmax(p.age, 0) + names(&p) + who.len()
+    argmax(&p.age, 0) + names(&p) + p.name.len()
 
 fn main() -> Int ! alloc, io
     build(3) + 1

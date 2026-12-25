@@ -1,0 +1,9 @@
+# error: E_MOVED
+# The constructor of a `frame` takes its columns, as the one of a struct.
+frame Rows
+    val: F32
+
+fn main() -> Int ! alloc
+    v = tensor[[1.0, 2.0, 3.0]]
+    r = Rows(v)
+    argmax(v, 1) + argmax(&r.val, 0)

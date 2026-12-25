@@ -279,6 +279,8 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     | "bytes_new" | "bytes_to_str" | "bytes_view" | "bytes_view_mem" | "tmp_path"
                     | "exec_capture" | "getenv" | "realpath"
                     | "list_clone" | "dict_clone" | "bytes_clone" | "enum_copy" | "struct_clone"
+                    // The columns of the frame that `where` gives.
+                    | "where"
                     // SPEC «Hilos»: the handles, the result list of a thread, a channel's queue
                     // and the `Some` box of `recv` are heap.
                     | "thread_spawn" | "sem_new" | "chan_new" | "chan_send" | "chan_recv" | "mutex_new"

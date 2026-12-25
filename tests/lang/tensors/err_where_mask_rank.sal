@@ -1,0 +1,8 @@
+# error: E_SHAPE
+frame Rows
+    val: F32
+
+fn main() -> Int ! alloc
+    r = Rows(tensor[[1.0, 2.0]])
+    w = where(&r, tensor[[1.0, 0.0], [0.0, 1.0]] > 0.5)
+    argmax(&w.val, 0)

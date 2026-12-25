@@ -937,111 +937,6 @@ fn type_dim_token_end(s: &String, i: Int, n: Int) -> Int ! alloc
         else
             type_dim_token_end(s, i + 1, n)
 
-# Name of the frame struct `where` filters, "" when it is not one.
-fn emit_c_where_struct(ty: &String, env: &TEnv) -> String ! alloc
-    if tt_struct_find(&env.structs, ty) >= 0
-        ty.dup()
-    else
-        ""
-
-fn emit_c_where_frame_ty(args_e: &List[Expr], env: &TEnv) -> String ! alloc
-    if list_len(args_e) == 0
-        ""
-    else
-        where_frame_of(&list_get(args_e, 0), env)
-
-fn where_frame_of(frame_e: &Expr, env: &TEnv) -> String ! alloc
-    match frame_e
-        XIdent(name) => emit_c_where_struct(&tenv_type(env, &name), env)
-        XCall(callee, cargs, targs, xp) => where_frame_call(frame_e, &callee, env)
-        _ => emit_c_where_struct(&texpr_type(env, frame_e), env)
-
-fn where_frame_call(frame_e: &Expr, callee: &String, env: &TEnv) -> String ! alloc
-    if tt_struct_find(&env.structs, callee) >= 0
-        callee.dup()
-    else
-        emit_c_where_struct(&texpr_type(env, frame_e), env)
-
-fn emit_c_where(args_e: &List[Expr], user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    frame_ty = emit_c_where_frame_ty(args_e, &tc.env)
-    if str_len(frame_ty) == 0
-        "0"
-    else
-        emit_c_where_body(&list_get(args_e, 0), &list_get(args_e, 1), &frame_ty, user, stmts, tc)
-
-fn emit_c_where_body(frame_e: &Expr, mask_e: &Expr, frame_ty: &String, user: &List[String], stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
-    frame_v = emit_c_expr(frame_e, user, stmts, tc)
-    mask_v = emit_c_expr(mask_e, user, stmts, tc)
-    len_v = type_row_len_from_text(&c_row_len_spine(mask_e, &tc.env))
-    sd = list_get(&tc.env.structs, tt_struct_find(&tc.env.structs, frame_ty)).clone()
-    nfields = list_len(&sd.fields)
-    cnt = tmp_fresh(tc)
-    line = "  int64_t " + cnt + " = sal_mask_select_count((const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _p = stmts.push(line)
-    fv = str_as_int(&frame_v)
-    mv = str_as_int(&mask_v)
-    lv = str_as_int(&len_v)
-    cv = str_as_int(&cnt)
-    emit_c_where_fields(&sd.fields, 0, nfields, fv, mv, lv, cv, stmts, tc, &"0")
-
-fn emit_c_where_fields(fields: &List[TField], i: Int, n: Int, frame_v: Int, mask_v: Int, len_v: Int, cnt: Int, stmts: &mut List[String], tc: &mut Tc, last_out: &String) -> String ! alloc
-    if i >= n
-        if str_eq(last_out, "0") == 1
-            "0"
-        else
-            last_out.dup()
-    else
-        fty_s = &list_get(fields, i).ty
-        out = tmp_fresh(tc)
-        fv_s = str_from_int(frame_v)
-        mv_s = str_from_int(mask_v)
-        lv_s = str_from_int(len_v)
-        cnt_s = str_from_int(cnt)
-        if str_contains(fty_s, "Tensor") == 1
-            if str_contains(fty_s, "F32") == 1
-                _e = emit_c_where_f32(&out, &fv_s, &mv_s, &lv_s, &cnt_s, stmts, tc)
-            elsif str_contains(fty_s, "I8") == 1
-                _e = emit_c_where_i8(&out, &fv_s, &mv_s, &lv_s, &cnt_s, stmts, tc)
-            else
-                _e = 0
-        elsif str_contains(fty_s, "List") == 1
-            _e = emit_c_where_list(&out, &fv_s, &mv_s, &lv_s, stmts, tc)
-        else
-            _e = 0
-        emit_c_where_fields(fields, i + 1, n, frame_v, mask_v, len_v, cnt, stmts, tc, &out)
-
-fn emit_c_where_f32(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
-    heap = tmp_fresh(tc)
-    bline = "  int64_t " + heap + "_bytes = " + cnt + " * 4;\n"
-    _a = stmts.push(bline)
-    mline = "  void *" + heap + " = sal_place_malloc(" + heap + "_bytes, 0);\n"
-    _b = stmts.push(mline)
-    sline = "  sal_tensor_select_f32((float *)(uintptr_t)" + heap + ", (const float *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _c = stmts.push(sline)
-    oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = stmts.push(oline)
-    0
-
-fn emit_c_where_i8(out: &String, col: &String, mask_v: &String, len_v: &String, cnt: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
-    heap = tmp_fresh(tc)
-    bline = "  int64_t " + heap + "_bytes = " + cnt + ";\n"
-    _a = stmts.push(bline)
-    mline = "  void *" + heap + " = sal_place_malloc(" + heap + "_bytes, 0);\n"
-    _b = stmts.push(mline)
-    sline = "  sal_tensor_select_i8((int8_t *)(uintptr_t)" + heap + ", (const int8_t *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _c = stmts.push(sline)
-    oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = stmts.push(oline)
-    0
-
-fn emit_c_where_list(out: &String, col: &String, mask_v: &String, len_v: &String, stmts: &mut List[String], tc: &mut Tc) -> Int ! alloc
-    heap = tmp_fresh(tc)
-    mline = "  void *" + heap + " = sal_list_select((void *)(uintptr_t)" + col + ", (const int8_t *)(uintptr_t)" + mask_v + ", " + len_v + ");\n"
-    _b = stmts.push(mline)
-    oline = "  int64_t " + out + " = (int64_t)(uintptr_t)" + heap + ";\n"
-    _d = stmts.push(oline)
-    0
-
 fn emit_c_ty_head(ty: &String, head: &String) -> Int ! alloc
     n = str_len(head)
     if str_len(ty) < n
@@ -1169,8 +1064,6 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &Li
         acc = m + "("
         acc = join_commas(&arg_parts, 0, arg_parts.len(), acc)
         cell_call_c(acc + ")", &cells, stmts, tc)
-    elsif str_eq(fname, "where") == 1
-        emit_c_where(args_e, user, stmts, tc)
     elsif tt_struct_find(&tc.env.structs, fname) >= 0
         emit_c_struct_ctor(&arg_parts)
     elsif tc_lam_find(tc, fname, list_len(&tc.lam_names) - 1) >= 0

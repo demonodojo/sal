@@ -153,8 +153,6 @@ thread_local! {
     /// Enums of the other modules of the graph, and of the program being checked.
     static EXTERN_ENUMS: std::cell::RefCell<Vec<EnumDef>> = const { std::cell::RefCell::new(Vec::new()) };
     static LOCAL_ENUMS: std::cell::RefCell<Vec<EnumDef>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The `frame`s of the program being checked: their constructor does not move its columns.
-    static LOCAL_FRAMES: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
 }
 
 /// The enums of every module of the graph: a `match` needs the payload types of a variant.
@@ -331,16 +329,13 @@ fn collect_structs(prog: &Program) -> HashMap<String, StructDef> {
     LOCAL_ENUMS.with(|s| *s.borrow_mut() = enums);
     let mut structs: HashMap<String, StructDef> =
         EXTERN_STRUCTS.with(|s| s.borrow().iter().map(|d| (d.name.clone(), d.clone())).collect());
-    let mut frames = HashSet::new();
     for item in &prog.items {
         if let Item::Struct(s) = item {
             structs.insert(s.name.clone(), s.clone());
         } else if let Item::Frame(f) = item {
             structs.insert(f.name.clone(), crate::infer::frame_as_struct(f));
-            frames.insert(f.name.clone());
         }
     }
-    LOCAL_FRAMES.with(|s| *s.borrow_mut() = frames);
     structs
 }
 
@@ -564,12 +559,6 @@ impl Cx<'_> {
     /// (`List__twice__Int`, `pair__Int`).
     fn is_ctor(&self, n: &str) -> bool {
         !self.sigs.contains_key(n) && is_ctor_name(n, self.structs)
-    }
-
-    /// `Rows(v)` of a `frame`: its constructor does not move its columns (SPEC «Memoria»).
-    fn is_frame_ctor(&self, n: &str) -> bool {
-        LOCAL_FRAMES.with(|f| f.borrow().contains(n))
-            || self.structs.get(n).is_some_and(|s| s.frame)
     }
 
     fn ref_of(&self, e: &Expr) -> Option<(String, bool)> {
@@ -1304,7 +1293,7 @@ impl Cx<'_> {
                     } else if fname
                         .as_deref()
                         .is_some_and(|n| {
-                            crate::ownership::operand_is_moved(n, i, args.len()) || (self.is_ctor(n) && !self.is_frame_ctor(n))
+                            crate::ownership::operand_is_moved(n, i, args.len()) || self.is_ctor(n)
                         })
                     {
                         self.walk_expr(a, Use::Move, call_end);

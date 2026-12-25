@@ -38,7 +38,7 @@ Instrucciones que la IR tiene que poder emitir, no solo `ConstInt` y `Call`:
 | `on_device` | bloque `on`, con su lugar |
 | `matmul`, `map`, `reduce`, `softmax`, `reshape`, `transpose`, `relu` | operaciones de tensor, todavía sin fusionar |
 | `tensor_bin` | `+`/`-`/`*`/`/`/cmp y `-`/`!` unarios sobre tensores de rango 1 |
-| `where` | filtro de filas de un `frame` por máscara `I8` |
+| `where` | filtro de filas de un `frame` por máscara `I8`: `sal_tensor_select` o `sal_list_select` por columna, y un `Aggregate` |
 | `load` | `load[…](path)` |
 | `return` | termina la función con el valor; no se baja ni se ejecuta lo posterior en la misma lista |
 

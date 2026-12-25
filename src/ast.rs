@@ -554,10 +554,6 @@ pub struct StructDef {
     pub fields: Vec<StructField>,
     #[serde(default)]
     pub layout_c: bool,
-    /// A `frame` seen as a struct (`frame_as_struct`): its constructor does not move its
-    /// columns, so it owns none of its tensors (SPEC «Memoria»).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub frame: bool,
     /// `@deprecated("…")`: the message of the `W_DEPRECATED` warning at each use.
     #[serde(default)]
     pub deprecated: Option<String>,

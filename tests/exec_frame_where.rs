@@ -22,7 +22,7 @@ fn exec_frame_where_links_and_runs() {
     };
     let art = compile_file(&file, &opts).expect("compile frame_where.sal");
     assert!(
-        art.llvm.contains("sal_tensor_select_f32"),
+        art.llvm.contains("call i64 @sal_tensor_select("),
         "expected where column select in LLVM:\n{}",
         art.llvm
     );

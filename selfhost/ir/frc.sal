@@ -658,10 +658,7 @@ fn drop_fields(cx: &mut Cx, base: Int, sd: &TStruct, fields: &List[TField], i: I
         else
             path_p + "." + fld.name
         fnm = drop_field_fn(cx_structs(cx), &cx.enums, &fld.ty, g, depth)
-        # The constructor of a `frame` lends its columns (SPEC «Memoria»).
-        if sd.is_frame == 1
-            _s = 0
-        elsif str_len(fnm) == 0
+        if str_len(fnm) == 0
             # A nested struct of two or more fields with nothing else to release is still a
             # block of its own inside a block (`nested_flat_block` in src/ir.rs): free it.
             if sd.fields.len() > 1 && nested_flat_block_t(cx_structs(cx), &fld.ty, g, depth) == 1

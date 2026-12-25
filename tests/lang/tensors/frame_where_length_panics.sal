@@ -1,0 +1,10 @@
+# exit: 1
+# The mask has as many elements as the frame has rows.
+frame Rows
+    val: F32
+
+fn main() -> Int ! alloc
+    r = Rows(tensor[[1.0, 2.0, 3.0]])
+    short = tensor[[1.0, 0.0]] > 0.5
+    w = where(&r, short)
+    argmax(&w.val, 0)

@@ -677,6 +677,7 @@ pub fn struct_glue_externs(strings: &StringEnv, program: &Program) -> HashMap<St
         .iter()
         .filter_map(|it| match it {
             Item::Struct(sd) => Some(sd.name.as_str()),
+            Item::Frame(fr) => Some(fr.name.as_str()),
             _ => None,
         })
         .collect();
@@ -872,6 +873,7 @@ pub fn lower_program_with_callables_env(
         .iter()
         .filter_map(|it| match it {
             Item::Struct(sd) => Some(sd.name.as_str()),
+            Item::Frame(fr) => Some(fr.name.as_str()),
             _ => None,
         })
         .collect();
@@ -3136,11 +3138,6 @@ fn free_struct_strings(
     reads: Option<&FieldReads>,
     root: &str,
 ) {
-    // The constructor of a `frame` lends its columns: the locals that own them release them
-    // (SPEC «Memoria»).
-    if sdef.frame {
-        return;
-    }
     let transparent = is_transparent_struct(sdef);
     for (i, field) in sdef.fields.iter().enumerate() {
         let path = if path_prefix.is_empty() {
@@ -3464,9 +3461,7 @@ fn copy_flat_block(raw: String, ty: &Type, owner_transparent: bool, strings: &St
 
 /// Does a struct hold anything its glue releases, directly or in a nested struct?
 fn struct_has_heap(def: &crate::ast::StructDef, strings: &StringEnv, glue: Glue, depth: u32) -> bool {
-    // A `frame` owns nothing: its constructor lends its columns (SPEC «Memoria»).
     depth < 8
-        && !def.frame
         && def
             .fields
             .iter()
@@ -6055,6 +6050,13 @@ fn lower_expr_inner(
                         }
                     }
                     if is_transparent_struct(sdef) {
+                        // The value is the field, with the shape the field declares: a
+                        // `[1, 3]` in a `Tensor[F32, ?]` has one axis from here on.
+                        if let (Some(info), Some(value)) = (tensor_info_from_type(&sdef.fields[0].ty), arg_names.first()) {
+                            if tensors.get(value).is_some_and(|t| t.dims.len() != info.dims.len()) {
+                                tensors.insert(value.clone(), info);
+                            }
+                        }
                         return arg_names.into_iter().next().unwrap_or(dest);
                     }
                     instructions.push(IrInst::Aggregate {
@@ -6182,29 +6184,15 @@ fn lower_expr_inner(
                 return dest;
             }
             if fname == "where" && arg_names.len() == 2 {
-                if let Some(frame_ty) = frame_name_for_where(&args[0], strings) {
-                    let frame_ssa = arg_names[0].clone();
-                    let mask_ssa = arg_names[1].clone();
-                    if let Some(info) = tensor_info_for_ssa(&mask_ssa, env, tensors) {
-                        let len = tensor_len_operand(
-                            &info,
-                            &mask_ssa,
-                            dim_params,
-                            instructions,
-                            counter,
-                        );
-                        instructions.push(IrInst::Call {
-                            dest: Some(dest.clone()),
-                            func: "sal_where".into(),
-                            args: vec![
-                                frame_ssa,
-                                mask_ssa,
-                                len,
-                                format!("\"{frame_ty}\""),
-                            ],
-                        });
-                        return dest;
-                    }
+                let frame = strings.expr_type(e).and_then(|ty| strings.struct_name_for_type(ty));
+                let def = frame.and_then(|n| strings.structs.get(&n).cloned());
+                let mask = tensor_info_for_ssa(&arg_names[1], env, tensors).or_else(|| match strings.expr_type(&args[1])? {
+                    Type::Ref { inner, .. } => tensor_info_from_type(inner),
+                    ty => tensor_info_from_type(ty),
+                });
+                if let (Some(def), Some(info)) = (def, mask) {
+                    let len = tensor_len_operand(&info, &arg_names[1], dim_params, instructions, counter);
+                    return lower_where(&def, &arg_names, len, dest, counter, instructions);
                 }
             }
             if fname == "reshape" && arg_names.len() >= 2 {
@@ -7620,21 +7608,46 @@ fn struct_name_of_base(base: &Expr, strings: &StringEnv) -> Option<String> {
     }
 }
 
-fn frame_name_for_where(expr: &Expr, strings: &StringEnv) -> Option<String> {
-    match expr {
-        Expr::Ident { name, .. } => strings.struct_types.get(name).cloned(),
-        Expr::Call { func, .. } => {
-            let Expr::Ident { name, .. } = func.as_ref() else {
-                return None;
-            };
-            if strings.structs.contains_key(name) {
-                Some(name.clone())
-            } else {
-                None
+/// `where(t, mask)`: a new frame with the rows of `t` that pass the mask, copied column by column.
+fn lower_where(
+    def: &crate::ast::StructDef,
+    args: &[String],
+    len: String,
+    dest: String,
+    counter: &mut u32,
+    instructions: &mut Vec<IrInst>,
+) -> String {
+    // A frame of one column is that column.
+    let single = is_transparent_struct(def);
+    let columns = if single {
+        vec![args[0].clone()]
+    } else {
+        extract_fields(&args[0], &def.name, def.fields.len(), counter, instructions)
+    };
+    let mut fields = Vec::new();
+    for (column, field) in columns.into_iter().zip(&def.fields) {
+        let mut call = vec![column, args[1].clone(), len.clone()];
+        let func = match &field.ty {
+            Type::Tensor { elem, .. } => {
+                *counter += 1;
+                let bytes = format!("t{counter}");
+                instructions.push(IrInst::ConstInt { dest: bytes.clone(), value: elem_bytes(*elem) as i64 });
+                call.push(bytes);
+                "sal_tensor_select"
             }
+            _ => "sal_list_select",
+        };
+        if single {
+            instructions.push(IrInst::Call { dest: Some(dest.clone()), func: func.into(), args: call });
+            return dest;
         }
-        _ => strings.expr_type(expr).and_then(|ty| strings.struct_name_for_type(ty)),
+        *counter += 1;
+        let kept = format!("t{counter}");
+        instructions.push(IrInst::Call { dest: Some(kept.clone()), func: func.into(), args: call });
+        fields.push(kept);
     }
+    instructions.push(IrInst::Aggregate { dest: dest.clone(), struct_name: def.name.clone(), fields });
+    dest
 }
 
 fn type_named_is(name: &str, ty: Option<&Type>) -> bool {

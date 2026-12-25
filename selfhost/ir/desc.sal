@@ -269,7 +269,7 @@ fn struct_has_heap_t(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct,
 fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct, i: Int, n: Int, depth: Int, g: Int) -> Int ! alloc
     if i >= n
         0
-    elsif sd.is_frame == 0 && drop_field_fn(structs, enums, &sd.fields.get(i).ty, g, depth).len() > 0
+    elsif drop_field_fn(structs, enums, &sd.fields.get(i).ty, g, depth).len() > 0
         1
     else
         struct_has_heap_fields(structs, enums, sd, i + 1, n, depth, g)

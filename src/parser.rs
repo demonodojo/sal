@@ -705,7 +705,6 @@ impl Parser {
             protocols,
             fields,
             layout_c: false,
-            frame: false,
             span: sp,
         })
     }

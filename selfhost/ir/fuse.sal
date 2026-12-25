@@ -398,10 +398,23 @@ fn lower_struct_ctor(cx: &mut Cx, fname: &String, args: &List[Expr]) -> Int ! al
     kept_cells_ctor(cx, fname, args, arg_names)
     d = fresh(cx)
     if vec_len(arg_names) == 1
+        declare_field_shape(cx, fname, vec_get(arg_names, 0))
         vec_get(arg_names, 0)
     else
         ir_push(cx, ir_agg(d, str_own(fname), arg_names))
         d
+
+# A struct of one field is the field, with the shape the field declares: a `[1, 3]` in a
+# `Tensor[F32, ?]` has one axis from here on.
+fn declare_field_shape(cx: &mut Cx, sname: &String, ssa: Int) -> Int ! alloc
+    si = tt_struct_find(&cx.env.structs, sname)
+    b = find_tensor(cx, ssa)
+    if si < 0 || b == 0
+        return 0
+    ty = cx.env.structs.get(si).fields.get(0).ty.dup()
+    if ty_is_tensor(&ty) == 1 && bind_dims_len(cx, b) != ts_split(&ty).len() - 1
+        bind_parse_type(cx, b, &ty)
+    0
 
 # The arguments of `S(a, b)` in order. A field declared `any[P]` takes its value in a box, as a
 # payload does, made right after the value (before the next argument, as in the bootstrap).
@@ -1160,8 +1173,8 @@ fn lower_call_runtime_dest(cx: &mut Cx, name: &String, targs: &String, args: &Li
             rname = runtime_name(cx, fname)
             ir_push(cx, ir_call(d, rname, arg_names, 1))
             d
-    elsif str_eq(name, "where") == 1
-        lower_where_call(cx, args, arg_names, d)
+    elsif tt_is_where(name) == 1
+        lower_where_call(cx, &name.slice(6, name.len()), args, arg_names, d)
     elsif lower_tensor_builtin(cx, name, args, arg_names, d) == 1
         d
     elsif str_eq(name, "list_new") == 1
@@ -1417,53 +1430,53 @@ fn register_ret_text(cx: &mut Cx, d: Int, ret: &String) -> Int ! alloc
         bind_parse_type(cx, b, ret)
 
 # Handle of the struct type `ty` names, or 0.
-fn where_struct_type(cx: &Cx, ty: &String) -> Int ! alloc
-    if tt_struct_find(&cx.env.structs, ty) >= 0
-        str_own(ty)
-    else
-        0
-
-fn frame_name_for_where(cx: &Cx, e: &Expr) -> Int ! alloc
-    match e
-        XNone => 0
-        XIdent(name) => where_struct_type(cx, &tenv_type(&cx.env, &name))
-        XCall(callee, args, targs, xp) => where_call_frame(cx, e, &callee)
-        _ => where_struct_type(cx, &texpr_type(&cx.env, e))
-
-fn where_call_frame(cx: &Cx, e: &Expr, callee: &String) -> Int ! alloc
-    if tt_struct_find(&cx.env.structs, callee) >= 0
-        str_own(callee)
-    else
-        where_struct_type(cx, &texpr_type(&cx.env, e))
-
-fn where_frame_lit(frame_ty: Int) -> Int ! alloc
-    q1 = "\""
-    mid = str_from_int(frame_ty)
-    q2 = q1 + mid
-    qe = "\""
-    str_own(&(q2 + qe))
-
-fn lower_where_call(cx: &mut Cx, args: &List[Expr], arg_names: Int, d: Int) -> Int ! alloc
-    if args.len() < 2
-        _p = push_const_int(cx, d, 0)
-        d
-    else
-        frame_ty = frame_name_for_where(cx, &args.get(0))
-        if frame_ty == 0
-            _p = push_const_int(cx, d, 0)
+# `where(t, mask)`: a new frame with the rows of `t` that pass the mask, copied column by column
+# (`lower_where` in src/ir.rs). A frame of one column is that column.
+fn lower_where_call(cx: &mut Cx, table: &String, args: &List[Expr], arg_names: Int, d: Int) -> Int ! alloc
+    mask = vec_get(arg_names, 1)
+    register_tensor_value(cx, &args.get(1), mask)
+    len_ssa = tensor_len_operand(cx, find_tensor(cx, mask), mask)
+    fields = cx.env.structs.get(tt_struct_find(&cx.env.structs, table)).fields.clone()
+    single = fields.len() == 1
+    columns = vec_new()
+    for i in 0..fields.len()
+        if single
+            vec_push(columns, vec_get(arg_names, 0))
+        else
+            column = fresh(cx)
+            ir_push(cx, ir_extract(column, vec_get(arg_names, 0), str_own(table), i))
+            vec_push(columns, column)
+    kept = vec_new()
+    for i in 0..fields.len()
+        argv = vec_new()
+        vec_push(argv, vec_get(columns, i))
+        vec_push(argv, mask)
+        vec_push(argv, len_ssa)
+        tensor_column = ty_is_tensor(&fields.get(i).ty)
+        if tensor_column == 1
+            bytes = fresh(cx)
+            push_const_int(cx, bytes, column_elem_bytes(&fields.get(i).ty))
+            vec_push(argv, bytes)
+        select = if tensor_column == 1
+            "sal_tensor_select"
+        else
+            "sal_list_select"
+        dest = if single
             d
         else
-            frame_ssa = vec_get(arg_names, 0)
-            mask_ssa = vec_get(arg_names, 1)
-            len_ssa = tensor_row_len_for_expr(cx, &args.get(1), mask_ssa)
-            argv = vec_new()
-            vec_push(argv, frame_ssa)
-            vec_push(argv, mask_ssa)
-            vec_push(argv, len_ssa)
-            _d = vec_push(argv, where_frame_lit(frame_ty))
-            fnm = (&"sal_where").to_int()
-            _p = ir_push(cx, ir_call(d, fnm, argv, 1))
-            d
+            fresh(cx)
+        ir_push(cx, ir_call(dest, select.to_int(), argv, 1))
+        vec_push(kept, dest)
+    if !single
+        ir_push(cx, ir_agg(d, str_own(table), kept))
+    d
+
+# The bytes of one element of a numeric column.
+fn column_elem_bytes(ty: &String) -> Int ! alloc
+    match ts_split(ty).get(0)
+        "F32" => 4
+        "I8" => 1
+        _ => 2
 
 # ---- enums ----
 # A bound name, or a payload-free variant (a unit value), else the name itself.
@@ -2467,6 +2480,8 @@ fn vs_call_struct(cx: &Cx, name: &String, args: &List[Expr], vs: &VS) -> String 
         ""
     elsif tt_struct_find(&cx.env.structs, name) >= 0 && args.len() > 0
         name.dup()
+    elsif tt_is_where(name) == 1
+        name.slice(6, name.len())
     elsif ret.len() > 0 && vs_struct_of_type(cx, &ret).len() > 0
         vs_struct_of_type(cx, &ret)
     elsif name.eq("list_pop") == 1 && args.len() == 1
@@ -5386,8 +5401,7 @@ fn struct_glue_candidates(structs: &List[TStruct], i: Int, n: Int, acc: List[Int
         acc
     else
         st = structs.get(i)
-        # A `frame` (a struct of tensors) is left out of the per-type glue, as in the bootstrap.
-        if st.tparams.len() == 0 && st.is_frame == 0
+        if st.tparams.len() == 0
             _p = acc.push(i)
         else
             _q = 0
@@ -6231,8 +6245,9 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
         sd = sts.get(i)
         struct_field_kinds(m, sts, enums, &sd)
         if sd.is_frame == 1
-            # `frame:<F>`: its constructor reads its columns (SPEC «Memoria», `is_frame_ctor`).
-            map_put(m, str_own(&("frame:" + sd.name)), 1)
+            # `where(t, m)` makes a new frame, as a fn that returns one (`BlockCopy.callee`).
+            map_put(m, str_own(&("dropfn:where:" + sd.name)), str_own(&("drop." + sd.name)))
+            map_put(m, str_own(&("rets:where:" + sd.name)), str_own(&sd.name))
         if struct_frees_t(&sd, sts, enums) == 1
             map_put(m, str_own(&("dropkind:" + sd.name)), str_own(&("drop." + sd.name)))
         if ty_holds_drop(sts, enums, &sd.name, 0) == 1

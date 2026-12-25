@@ -654,8 +654,9 @@ fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) ->
     elsif name.eq("bytes_new") + name.eq("bytes_view") + name.eq("bytes_view_mem") > 0
         # `Bytes.new(n)` and the views (`infer_typed_builtin` in selfhost/sem/infer.sal).
         "Bytes"
-    elsif name.eq("struct_clone") + name.eq("enum_copy") + name.eq("clone") == 1
-        # A copy has the type of the value it copies; the copy of a `&T` is an owned `T`.
+    elsif name.eq("struct_clone") + name.eq("enum_copy") + name.eq("clone") + name.eq("where") + tt_is_where(name) == 1
+        # A copy has the type of the value it copies; the copy of a `&T` is an owned `T`. `where`
+        # gives a frame like the one it reads.
         ty_deref(&texpr_type(env, &args.get(0)))
     elsif tt_is_container_clone(name) == 1
         # `xs.clone()` of a List/Dict/Bytes, and `x.clone()` of a Copy scalar, keep their type.
@@ -809,6 +810,10 @@ fn tt_unary_type(env: &TEnv, op: &String, inner: &Expr) -> String ! alloc
         _ =>
             # `&x`, `&mut x`, `*x`: the C emitter erases references.
             ty_deref(&texpr_type(env, inner))
+
+# `where:Rows`, the name `BlockCopy` gives `where(t, m)` with the frame it makes.
+fn tt_is_where(name: &String) -> Int ! alloc
+    name.index_of("where:") == 0
 
 # Type text of `e` under `env`, "" when unknown.
 fn texpr_type(env: &TEnv, e: &Expr) -> String ! alloc

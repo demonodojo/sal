@@ -1235,7 +1235,7 @@ fn sc_agg_named(structs: &List[TStruct], name: &String, depth: Int) -> String ! 
     if depth > 16 || si < 0
         return ""
     sd = structs.get(si)
-    if sd.tparams.len() > 0 || sd.stays == 1 || sd.is_frame == 1 || sd.fields.len() == 0
+    if sd.tparams.len() > 0 || sd.stays == 1 || sd.fields.len() == 0
         ""
     elsif sd.fields.len() == 1
         sc_agg_ty(structs, &sd.fields.get(0).ty, depth + 1)

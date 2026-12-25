@@ -1,0 +1,21 @@
+# exit: 7
+# A tensor field of a struct that a call hands over: the operator or the builtin reads it, and the
+# struct is released after the statement.
+struct Rows
+    val: Tensor[F32, ?] on cpu
+    name: String
+
+struct One
+    val: Tensor[F32, ?] on cpu
+
+fn make(n: Int) -> Rows ! alloc
+    Rows(tensor[[1.0, 2.0, 3.0]], "a" + n.to_str())
+
+fn one() -> One ! alloc
+    One(tensor[[1.0, 4.0, 3.0]])
+
+fn main() -> Int ! alloc
+    d = make(1).val * 2.0
+    o = One(tensor[[1.0, 2.0, 5.0]])
+    e = &o.val + one().val
+    argmax(d, 0) + argmax(make(2).val, 0) + argmax(e, 0) + argmax(-make(3).val, 0) + argmax(one().val, 0)

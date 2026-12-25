@@ -1,0 +1,21 @@
+# exit: 5
+# A frame filtered in a loop: each new one replaces the last, which is released. A frame that no
+# name keeps is released too.
+frame Rows
+    val: F32
+    name: String
+
+fn make(n: Int) -> Rows ! alloc
+    names = List.new[String]()
+    for i in 0..5
+        names.push("row" + i.to_str())
+    Rows(tensor[[5.0, 4.0, 3.0, 2.0, 1.0]], names)
+
+fn main() -> Int ! alloc
+    r = make(5)
+    limit = 5.0
+    for i in 0..3
+        r = where(&r, &r.val < limit)
+        limit = limit - 1.0
+    first = where(make(5), make(5).val > 2.0)
+    r.name.len() + first.name.len()

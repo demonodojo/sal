@@ -1,0 +1,8 @@
+# error: E_TYPE
+struct Rows
+    val: Tensor[F32, ?] on cpu
+
+fn main() -> Int ! alloc
+    r = Rows(tensor[[1.0, 2.0]])
+    w = where(&r, r.val > 1.0)
+    argmax(&w.val, 0)

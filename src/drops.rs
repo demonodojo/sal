@@ -64,12 +64,6 @@ thread_local! {
     /// Names of the user fns (of the program and of the modules it calls). A container one
     /// returns by value is moved to the caller (SPEC «Memoria»): the caller owns and releases it.
     static USER_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// The `frame`s: their constructor does not move its columns (SPEC «Memoria»), so the columns stay their locals' to release.
-    static FRAMES: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-}
-
-fn is_frame_ctor(name: &str) -> bool {
-    FRAMES.with(|f| f.borrow().contains(name))
 }
 
 /// The release of the container a user fn returns by value, from the type of the call.
@@ -420,7 +414,8 @@ fn user_owned_temp(e: &Expr) -> bool {
 fn user_struct_temp(e: &Expr) -> Option<String> {
     let Expr::Call { func, .. } = e else { return None };
     let Expr::Ident { name, .. } = func.as_ref() else { return None };
-    let ctor = GLUE_STRUCTS.with(|g| g.borrow().contains(name));
+    // `where(t, mask)` makes a frame.
+    let ctor = name == "where" || GLUE_STRUCTS.with(|g| g.borrow().contains(name));
     let ty = type_at(e)?;
     if let Type::Named { name: sn, .. } = &ty {
         // A `Copy` struct in a block has no glue, only its block.
@@ -560,7 +555,7 @@ impl Hoist {
                     .map(|(i, a)| {
                         ends.push(out.len());
                         let a = self.expr(a, out);
-                        let reader = reads || reads_key_arg(&callee, i, nargs) || reads_container_arg(&callee, i);
+                        let reader = reads || reads_key_arg(&callee, i, nargs) || reads_container_arg(&callee, i) || reads_tensor_args(&callee);
                         let a = self.field_of_temp(a, reader, out);
                         // `x.fields().len()`, `g().len()`: a container a call hands over and a
                         // reader builtin only reads (an `any` method or a user fn).
@@ -577,7 +572,7 @@ impl Hoist {
                         let lent_block = !is_place(&a)
                             && USER_FNS.with(|f| f.borrow().contains(&callee))
                             && type_at(&a).is_some_and(|t| crate::block_copy::is_block(&t));
-                        if lent_block || lends_to_user_fn(&callee, i) || callee == "struct_clone" {
+                        if lent_block || lends_to_user_fn(&callee, i) || matches!(callee.as_str(), "struct_clone" | "where") {
                             if let Some(sn) = user_struct_temp(&a) {
                                 self.n += 1;
                                 let name = format!("__tmp_{}_{}", self.fn_name, self.n);
@@ -631,7 +626,7 @@ impl Hoist {
             }
             Expr::Binary { op, left, right, span } => {
                 let left = self.expr(*left, out);
-                let left = self.field_of_temp(left, false, out);
+                let left = self.operand_of_temp(left, out);
                 // `f() + "x"`: the `String` a user fn (or an `any` method) hands over is an
                 // operand the concatenation copies from; bound to a local, the scope end
                 // releases it (Rust: the temporary is dropped after the statement).
@@ -643,7 +638,7 @@ impl Hoist {
                 let right = if matches!(op, BinOp::And | BinOp::Or) {
                     let mut inner = Vec::new();
                     let r = self.expr(*right, &mut inner);
-                    let r = self.field_of_temp(r, false, &mut inner);
+                    let r = self.operand_of_temp(r, &mut inner);
                     if inner.is_empty() {
                         r
                     } else {
@@ -652,7 +647,7 @@ impl Hoist {
                     }
                 } else {
                     let r = self.expr(*right, out);
-                    self.field_of_temp(r, false, out)
+                    self.operand_of_temp(r, out)
                 };
                 let right = if op == BinOp::Add { self.owned_operand(right, out) } else { right };
                 self.keep_order(&mut left, end, out);
@@ -663,7 +658,7 @@ impl Hoist {
             // referent, as `&xs[i].f` in Rust: no temporary.
             Expr::Unary { op, expr, span } => {
                 let expr = self.expr(*expr, out);
-                let expr = if matches!(op, UnOp::Neg | UnOp::Not) { self.field_of_temp(expr, false, out) } else { expr };
+                let expr = if matches!(op, UnOp::Neg | UnOp::Not) { self.operand_of_temp(expr, out) } else { expr };
                 let expr = if matches!(op, UnOp::Ref | UnOp::RefMut) && !is_place(&expr) && !is_lent_place(&expr) {
                     self.n += 1;
                     let name = format!("__tmp{}", self.n);
@@ -778,6 +773,12 @@ impl Hoist {
             },
             other => other,
         }
+    }
+
+    /// The operand of an operator, which only reads a tensor (`make().val * 2.0`).
+    fn operand_of_temp(&mut self, e: Expr, out: &mut Vec<Stmt>) -> Expr {
+        let tensor = matches!(type_at(&e), Some(Type::Tensor { .. }));
+        self.field_of_temp(e, tensor, out)
     }
 
     /// `enc(..).ciphertext.len()`, `make(3).n + 1`: a field of a struct with glue a fn hands over,
@@ -1048,13 +1049,6 @@ fn prepare_env(
     EXPR_TYPES.with(|t| *t.borrow_mut() = types.clone());
     collect_ownable(structs, enums);
     STRUCT_NAMES.with(|n| *n.borrow_mut() = structs.keys().cloned().collect());
-    let frames: HashSet<String> = structs
-        .values()
-        .filter(|sd| sd.frame)
-        .map(|sd| sd.name.clone())
-        .chain(prog.items.iter().filter_map(|i| if let Item::Frame(f) = i { Some(f.name.clone()) } else { None }))
-        .collect();
-    FRAMES.with(|f| *f.borrow_mut() = frames);
     collect_enum_types(enums);
     // Every enum the module sees, imported ones too: `None` of the prelude's `Option` is a
     // variant pattern (it reads the box), not a binding of the whole scrutinee.
@@ -1453,19 +1447,16 @@ pub(crate) fn borrows_args(name: &str) -> bool {
             | "str_bytes_copy"
             // `b.to_str()` copies the bytes into a new String: it only reads `b` (SPEC «Bytes»).
             | "bytes_to_str"
-            | "matmul"
-            | "qmatmul"
-            | "attention"
-            | "relu"
-            | "silu"
-            | "rms_norm"
-            | "rope"
-            | "softmax"
-            | "argmax"
-            // `reduce` reads its input as `is_borrow_fn` in src/ownership.rs says.
-            | "reduce"
             // `load(path)` reads the path, as `read_file` does.
             | "load"
+    ) || reads_tensor_args(name)
+}
+
+/// The tensor builtins: they only read their operands (`is_borrow_fn` in src/ownership.rs).
+fn reads_tensor_args(name: &str) -> bool {
+    matches!(
+        name,
+        "matmul" | "qmatmul" | "attention" | "relu" | "silu" | "rms_norm" | "rope" | "softmax" | "argmax" | "where" | "reduce"
     )
 }
 
@@ -1877,8 +1868,7 @@ fn expr(e: &Expr, f: &mut Facts) {
             }
         }
         Expr::Call { func, args, .. } => {
-            // `Rows(v)` of a frame reads its columns: `v` stays the local's (SPEC «Memoria»).
-            let borrow = matches!(func.as_ref(), Expr::Ident { name, .. } if borrows_args(name) || is_frame_ctor(name));
+            let borrow = matches!(func.as_ref(), Expr::Ident { name, .. } if borrows_args(name));
             // Constructor arguments are hard moves. Names of another module are qualified (`mod__P`).
             let hard = matches!(func.as_ref(), Expr::Ident { name, .. }
                 if is_ownable_struct(name) || is_ownable_struct(name.rsplit("__").next().unwrap_or(name)));
@@ -2785,7 +2775,7 @@ fn rebound_structs(f: &FnDef, moved: &HashSet<String>, exit_live: &HashSet<Strin
     let made = |e: &Expr| -> Option<&'static str> {
         let Expr::Call { func, .. } = e else { return None };
         let Expr::Ident { name, .. } = func.as_ref() else { return None };
-        let maker = name == "struct_clone" || STRUCT_NAMES.with(|s| s.borrow().contains(name)) || USER_FNS.with(|u| u.borrow().contains(name));
+        let maker = matches!(name.as_str(), "struct_clone" | "where") || STRUCT_NAMES.with(|s| s.borrow().contains(name)) || USER_FNS.with(|u| u.borrow().contains(name));
         if maker { type_at(e).and_then(|t| struct_glue_release(&t)) } else { None }
     };
     inits
@@ -3566,7 +3556,7 @@ fn borrow_of(e: &Expr, borrows: &HashMap<String, Borr>) -> Option<Borr> {
                 return None;
             }
             // An explicit copy is a fresh value: it owns everything it holds.
-            if matches!(name.as_str(), "strdup" | "struct_clone" | "enum_copy" | "list_clone" | "dict_clone" | "bytes_clone" | "clone_copy") {
+            if matches!(name.as_str(), "strdup" | "struct_clone" | "enum_copy" | "list_clone" | "dict_clone" | "bytes_clone" | "clone_copy" | "where") {
                 return None;
             }
             let shares = args.iter().enumerate().any(|(i, a)| {
