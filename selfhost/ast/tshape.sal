@@ -104,7 +104,7 @@ fn ts_join(parts: &List[String], lo: Int, hi: Int, acc: String) -> String ! allo
         ts_join(parts, lo + 1, hi, (acc + ", " + parts.get(lo)))
 
 # The type of `a op b` for two tensors: the axes aligned at the end, a 1 taking the other's and a
-# `?` with a length staying `?` (`tensor_broadcast_shapes` in src/infer.rs).
+# `?` with a length staying `?`, which the lexer writes `QDYN` (`tensor_broadcast_shapes` in src/infer.rs).
 fn ts_broadcast(ta: &String, tb: &String) -> String ! alloc
     pa = ts_split(ta)
     pb = ts_split(tb)
@@ -130,7 +130,7 @@ fn ts_broadcast(ta: &String, tb: &String) -> String ! alloc
         elsif db.eq("1") == 1 || da.eq(&db) == 1
             da
         else
-            "?"
+            "QDYN"
         out = out + ", " + d
         k = k - 1
     out + "] on " + ts_place(ta)

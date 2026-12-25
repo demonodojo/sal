@@ -629,3 +629,95 @@ int64_t sal_argmax_axis_f32(const float *data, int64_t len) {
     }
     return best;
 }
+
+void sal_tensor_copy_f32(float *out, const float *in, int64_t len) {
+    if (len > 0) {
+        memcpy(out, in, (size_t)len * sizeof(float));
+    }
+}
+
+/* The elements before, on and after `axis`. */
+typedef struct {
+    int64_t outer;
+    int64_t len;
+    int64_t inner;
+} sal_axis;
+
+static sal_axis axis_split(int64_t elems, int64_t axis, int64_t rank, va_list ap) {
+    int64_t d[SAL_BCAST_RANK];
+    if (rank < 1 || rank > SAL_BCAST_RANK || axis < 0 || axis >= rank) {
+        sal_panic("tensor operation over too many axes");
+    }
+    for (int64_t i = 0; i < rank; i++) {
+        d[i] = va_arg(ap, int64_t);
+    }
+    bcast_resolve(d, rank, elems);
+    sal_axis s = {1, 1, 1};
+    for (int64_t i = 0; i < rank; i++) {
+        if (d[i] < 0) {
+            sal_panic("tensor operation over an axis of unknown length");
+        }
+        if (i < axis) {
+            s.outer *= d[i];
+        } else if (i == axis) {
+            s.len = d[i];
+        } else {
+            s.inner *= d[i];
+        }
+    }
+    return s;
+}
+
+void sal_softmax_dims_f32(float *data, int64_t elems, int64_t axis, int64_t rank, ...) {
+    va_list ap;
+    va_start(ap, rank);
+    sal_axis s = axis_split(elems, axis, rank, ap);
+    va_end(ap);
+    if (s.inner == 1) {
+        sal_softmax_axis_f32(data, s.outer, s.len);
+        return;
+    }
+    for (int64_t o = 0; o < s.outer; o++) {
+        for (int64_t k = 0; k < s.inner; k++) {
+            float *x = data + o * s.len * s.inner + k;
+            float maxv = x[0];
+            float sum = 0.f;
+            for (int64_t i = 1; i < s.len; i++) {
+                maxv = x[i * s.inner] > maxv ? x[i * s.inner] : maxv;
+            }
+            for (int64_t i = 0; i < s.len; i++) {
+                x[i * s.inner] = expf(x[i * s.inner] - maxv);
+                sum += x[i * s.inner];
+            }
+            for (int64_t i = 0; i < s.len; i++) {
+                x[i * s.inner] /= sum;
+            }
+        }
+    }
+}
+
+int64_t sal_reduce_len(int64_t elems, int64_t axis, int64_t rank, ...) {
+    va_list ap;
+    va_start(ap, rank);
+    sal_axis s = axis_split(elems, axis, rank, ap);
+    va_end(ap);
+    return s.outer * s.inner;
+}
+
+void sal_reduce_dims_f32(const float *in, float *out, int64_t elems, int64_t axis, int64_t rank, ...) {
+    va_list ap;
+    va_start(ap, rank);
+    sal_axis s = axis_split(elems, axis, rank, ap);
+    va_end(ap);
+    sal_reduce_strided_f32(in, out, s.outer, s.len, s.inner);
+}
+
+void sal_transpose_dims_f32(float *out, const float *in, int64_t elems, int64_t rank, ...) {
+    va_list ap;
+    va_start(ap, rank);
+    sal_axis s = axis_split(elems, rank - 2, rank, ap);
+    va_end(ap);
+    for (int64_t o = 0; o < s.outer; o++) {
+        sal_transpose_f32(out + o * s.len * s.inner, in + o * s.len * s.inner, s.len, s.inner);
+    }
+}

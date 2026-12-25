@@ -42,6 +42,14 @@ void sal_tensor_neg_f32(float *out, const float *a, int64_t len);
 void sal_tensor_not_i8(int8_t *out, const int8_t *a, int64_t len);
 void sal_tensor_cmp_f32(int op, int8_t *out, const float *a, const float *b, int64_t len,
                         int b_is_scalar, double b_scalar);
+/* Operations on an axis of a tensor. After `rank` come its axes (-1 is a `?`), and the elements of
+ * the buffer resolve one `?`. `sal_transpose_dims_f32` swaps the last two. */
+void sal_tensor_copy_f32(float *out, const float *in, int64_t len);
+void sal_softmax_dims_f32(float *data, int64_t elems, int64_t axis, int64_t rank, ...);
+int64_t sal_reduce_len(int64_t elems, int64_t axis, int64_t rank, ...);
+void sal_reduce_dims_f32(const float *in, float *out, int64_t elems, int64_t axis, int64_t rank, ...);
+void sal_transpose_dims_f32(float *out, const float *in, int64_t elems, int64_t rank, ...);
+
 /* `a op b` of two tensors whose shapes may differ. After `rank` come the axes of `a` and those of
  * `b`, aligned at the end and filled with 1 (-1 is a `?`); the elements of each buffer resolve a `?`. */
 int64_t sal_tensor_bcast_len(int64_t a_elems, int64_t b_elems, int64_t rank, ...);

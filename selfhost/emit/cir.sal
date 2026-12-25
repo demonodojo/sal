@@ -236,20 +236,13 @@ fn cir_dict_nested(cc: &mut Cc, dest: &String, has_dest: Int, fname: &String, op
 fn cir_shaped_call(fname: &String, shape: &List[Int]) -> Int ! alloc
     if shape.len() == 0
         0
-    elsif fname.eq("sal_softmax_axis_f32") == 1
-        1
-    elsif fname.eq("sal_reduce") == 1
-        1
     elsif fname.eq("sal_relu") == 1
         1
     else
         0
 
 fn cir_shaped(cc: &mut Cc, dest: &String, fname: &String, ops: &List[String], shape: &List[Int]) -> Int ! alloc
-    match fname
-        "sal_softmax_axis_f32" => cir_softmax_axis(&mut cc, dest, ops, shape)
-        "sal_relu" => cir_relu(&mut cc, dest, ops, shape)
-        _ => cir_reduce(&mut cc, dest, ops, shape)
+    cir_relu(&mut cc, dest, ops, shape)
 
 # `relu` of a buffer: its length is in the buffer's header, also when a `?` axis leaves the
 # shape unknown at compile time (the bootstrap reads it from the runtime the same way).
@@ -262,45 +255,51 @@ fn cir_relu(cc: &mut Cc, dest: &String, ops: &List[String], shape: &List[Int]) -
     _b = cc_line(&mut cc, &("  " + _r + ";\n"))
     0
 
-# `softmax` over the last axis of a matrix, in place: the kernel takes (rows, row length). Unknown
-# shapes are one row of the whole buffer (the bootstrap leaves them to the length of the input).
-fn cir_softmax_axis(cc: &mut Cc, dest: &String, ops: &List[String], shape: &List[Int]) -> Int ! alloc
-    input = cir_arg(ops, 0)
-    rows = shape.get(0)
-    cols = shape.get(1)
-    cc_line(&mut cc, &"  extern void sal_softmax_axis_f32(float *, int64_t, int64_t);\n")
-    if rows < 0
-        _y = cc_line(&mut cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", 1, sal_tn_len(" + input + "));\n"))
-    else
-        _y = cc_line(&mut cc, &("  sal_softmax_axis_f32((float *)(uintptr_t)" + input + ", " + int_to_str(rows) + ", " + int_to_str(cols) + ");\n"))
-    cir_set(&mut cc, dest, &input)
+# `elems, axis, rank, axes…` of an operation on an axis (`axis_operands` in src/llvm.rs): `ops` are
+# the buffer, the axis and the axes.
+fn cir_axis_operands(ops: &List[String]) -> String ! alloc
+    sal_tn_len_text(&cir_arg(ops, 0)) + ", (int64_t)" + ops.get(1) + ", " + cir_axes(ops, 2)
 
-# `reduce` of a matrix along an axis (`(outer, axis_len, inner)` as the bootstrap computes it);
-# the result is a fresh buffer of `outer * inner` floats. A shape or axis that does not fit is taken as
-# the whole buffer (one row).
-fn cir_reduce(cc: &mut Cc, dest: &String, ops: &List[String], shape: &List[Int]) -> Int ! alloc
+# `rank, axes…` from the operand `lo` on.
+fn cir_axes(ops: &List[String], lo: Int) -> String ! alloc
+    out = "(int64_t)" + (ops.len() - lo).to_str()
+    i = lo
+    while i < ops.len()
+        out = out + ", (int64_t)" + ops.get(i)
+        i = i + 1
+    out
+
+# A new buffer with the elements of `src`, for a kernel that works in place: the operand is only lent.
+fn cir_tn_copy(cc: &mut Cc, dest: &String, src: &String) -> Int ! alloc
+    cir_set(&mut cc, dest, &("(int64_t)(uintptr_t)sal_tn_copy(" + src + ")"))
+
+# `softmax` over an axis.
+fn cir_softmax_axis(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
     input = cir_arg(ops, 0)
-    rows = shape.get(0)
-    cols = shape.get(1)
-    axis = shape.get(2)
-    outer = 1
-    alen = sal_tn_len_text(&input)
-    inner = 1
-    if rows < 0
-        _z = 0
-    elsif axis == 0 - 1
-        alen = int_to_str(rows * cols)
-    elsif axis == 0
-        alen = int_to_str(rows)
-        inner = cols
-    elsif axis == 1
-        outer = rows
-        alen = int_to_str(cols)
-    else
-        _z = 0
-    cc_line(&mut cc, &"  extern void sal_reduce_strided_f32(const float *, float *, int64_t, int64_t, int64_t);\n")
-    cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(" + int_to_str(outer * inner) + ");\n"))
-    cc_line(&mut cc, &("  sal_reduce_strided_f32((const float *)(uintptr_t)" + input + ", (float *)(uintptr_t)" + dest + ", " + int_to_str(outer) + ", " + alen + ", " + int_to_str(inner) + ");\n"))
+    cc_line(&mut cc, &"  extern void sal_softmax_dims_f32(float *, int64_t, int64_t, int64_t, ...);\n")
+    cir_tn_copy(&mut cc, dest, &input)
+    cc_line(&mut cc, &("  sal_softmax_dims_f32((float *)(uintptr_t)" + dest + ", " + cir_axis_operands(ops) + ");\n"))
+
+# `reduce` over an axis, or of the whole buffer (`reduce(x)`).
+fn cir_reduce(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
+    input = cir_arg(ops, 0)
+    if ops.len() < 3
+        cc_line(&mut cc, &"  extern void sal_reduce_strided_f32(const float *, float *, int64_t, int64_t, int64_t);\n")
+        cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(1);\n"))
+        return cc_line(&mut cc, &("  sal_reduce_strided_f32((const float *)(uintptr_t)" + input + ", (float *)(uintptr_t)" + dest + ", 1, " + sal_tn_len_text(&input) + ", 1);\n"))
+    shape = cir_axis_operands(ops)
+    cc_line(&mut cc, &"  extern int64_t sal_reduce_len(int64_t, int64_t, int64_t, ...);\n")
+    cc_line(&mut cc, &"  extern void sal_reduce_dims_f32(const float *, float *, int64_t, int64_t, int64_t, ...);\n")
+    cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(sal_reduce_len(" + shape + "));\n"))
+    cc_line(&mut cc, &("  sal_reduce_dims_f32((const float *)(uintptr_t)" + input + ", (float *)(uintptr_t)" + dest + ", " + shape + ");\n"))
+
+# `transpose` of a tensor that is no matrix of known shape: its last two axes are swapped.
+fn cir_transpose_dims(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
+    input = cir_arg(ops, 0)
+    n = sal_tn_len_text(&input)
+    cc_line(&mut cc, &"  extern void sal_transpose_dims_f32(float *, const float *, int64_t, int64_t, ...);\n")
+    cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(" + n + ");\n"))
+    cc_line(&mut cc, &("  sal_transpose_dims_f32((float *)(uintptr_t)" + dest + ", (const float *)(uintptr_t)" + input + ", " + n + ", " + cir_axes(ops, 1) + ");\n"))
 
 fn sal_tn_len_text(input: &String) -> String ! alloc
     "sal_tn_len(" + input + ")"
@@ -361,13 +360,13 @@ fn cir_call_dest(cc: &mut Cc, dest: &String, fname: &String, args: &List[String]
         cir_matmul(&mut cc, dest, ops)
     elsif fname.eq("sal_rope") == 1
         argv = List.new[String]()
-        argv.push(cir_arg(ops, 0))
+        cir_tn_copy(&mut cc, dest, &cir_arg(ops, 0))
+        argv.push(dest.clone())
         argv.push(cir_arg(ops, 1))
         argv.push(cir_arg(ops, 2))
         argv.push(cir_arg(ops, 3))
         _r = cir_rt(&mut cc, &"sal_rope_f32", &argv)
-        _b = cc_line(&mut cc, &("  " + _r + ";\n"))
-        cir_set(&mut cc, dest, &cir_arg(ops, 0))
+        cc_line(&mut cc, &("  " + _r + ";\n"))
     else
         cir_call_dest2(&mut cc, dest, fname, args, ops)
 
@@ -394,6 +393,12 @@ fn cir_call_dest2(cc: &mut Cc, dest: &String, fname: &String, args: &List[String
         _b = cc_line(&mut cc, &"  extern void sal_rms_norm_f32(float *, const float *, const float *, int64_t, double);\n")
         _c = cc_line(&mut cc, &("  sal_rms_norm_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + cir_arg(ops, 0) + ", (const float *)(uintptr_t)" + cir_arg(ops, 1) + ", " + n + ", 1e-5);\n"))
         0
+    elsif fname.eq("sal_softmax_axis_f32") == 1
+        cir_softmax_axis(&mut cc, dest, ops)
+    elsif fname.eq("sal_reduce") == 1
+        cir_reduce(&mut cc, dest, ops)
+    elsif fname.eq("sal_transpose_dims_f32") == 1
+        cir_transpose_dims(&mut cc, dest, ops)
     elsif fname.eq("sal_transpose_f32") == 1
         n = "(" + cir_arg(ops, 1) + " * " + cir_arg(ops, 2) + ")"
         _a = cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&n) + ";\n"))
@@ -404,10 +409,10 @@ fn cir_call_dest2(cc: &mut Cc, dest: &String, fname: &String, args: &List[String
         0
     elsif fname.eq("sal_softmax") == 1
         n = "sal_tn_len(" + cir_arg(ops, 0) + ")"
-        vv = cir_vec2(&cir_arg(ops, 0), &n)
+        cir_tn_copy(&mut cc, dest, &cir_arg(ops, 0))
+        vv = cir_vec2(dest, &n)
         _r = cir_call_expr(&mut cc, &"sal_softmax_f32", &vv)
-        _a = cc_line(&mut cc, &("  " + _r + ";\n"))
-        cir_set(&mut cc, dest, &cir_arg(ops, 0))
+        cc_line(&mut cc, &("  " + _r + ";\n"))
     elsif fname.eq("sal_argmax") == 1
         vv = cir_vec2(&cir_arg(ops, 0), &cir_arg(ops, 1))
         _r = cir_call_expr(&mut cc, &"sal_argmax_axis_f32", &vv)
@@ -1243,6 +1248,9 @@ fn cir_tensor_call(f: &String) -> Int ! alloc
         "sal_softmax" => 1
         "sal_argmax" => 1
         "sal_transpose_f32" => 1
+        "sal_transpose_dims_f32" => 1
+        "sal_softmax_axis_f32" => 1
+        "sal_reduce" => 1
         "sal_attention_f32" => 1
         _ => 0
 

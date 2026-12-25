@@ -193,74 +193,71 @@ fn tdim(cx: &Cx, b: Int, i: Int) -> Int ! alloc
     else
         bind_conc(cx, b, i)
 
-# A static rank-2 F32 tensor is really transposed into a new buffer.
-fn transpose_is_copy(cx: &Cx, b: Int) -> Int ! alloc
-    if b == 0
-        0
-    elsif bind_ndims(cx, b) != 2
-        0
-    elsif bind_elem(cx, b) != 4
-        0
-    elsif tdim(cx, b, 0) < 0
-        0
-    elsif tdim(cx, b, 1) < 0
-        0
-    else
-        1
-
-fn lower_transpose_copy(cx: &mut Cx, d: &String, src: &String, b: Int) -> Int ! alloc
-    r = fresh_s(cx)
-    push_const_int_s(cx, &r, tdim(cx, b, 0))
-    c = fresh_s(cx)
-    push_const_int_s(cx, &c, tdim(cx, b, 1))
-    dims = bind_dims_list(cx, b)
-    swap_first_two(&mut dims)
-    conc = bind_conc_list(cx, b)
-    swap_first_two(&mut conc)
-    reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
-    args = List.new[String]()
-    args.push(src.clone())
-    args.push(r)
-    args.push(c)
-    push_call_s(cx, d, &"sal_transpose_f32", &args, 1)
-
+# An F32 tensor is really transposed (new buffer): a matrix of known shape by its rows and columns,
+# any other by its axes. The last two are swapped.
 fn lower_transpose_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
     src = names.get(0).clone()
     b = find_tensor_s(cx, &src)
-    if transpose_is_copy(cx, b) == 1
-        lower_transpose_copy(cx, d, &src, b)
+    if b == 0
+        return ir_push(cx, ir_rebind_s(d, &src))
+    dims = bind_dims_list(cx, b)
+    conc = bind_conc_list(cx, b)
+    n = dims.len()
+    args = List.new[String]()
+    args.push(src.clone())
+    if n >= 2
+        push_dims(&mut args, &conc)
+        swap_last_two(&mut dims)
+        swap_last_two(&mut conc)
+    elem = bind_elem(cx, b)
+    reg_tensor_s(cx, d, elem, bind_place(cx, b), &dims, &conc)
+    if elem != 4 && elem != 0 || n < 2
+        ir_push(cx, ir_rebind_s(d, &src))
+    elsif n == 2 && conc.get(0) >= 0 && conc.get(1) >= 0
+        r = fresh_s(cx)
+        push_const_int_s(cx, &r, conc.get(1))
+        c = fresh_s(cx)
+        push_const_int_s(cx, &c, conc.get(0))
+        margs = List.new[String]()
+        margs.push(src)
+        margs.push(r)
+        margs.push(c)
+        push_call_s(cx, d, &"sal_transpose_f32", &margs, 1)
     else
-        lower_transpose_view(cx, d, &src, b)
+        push_call_s(cx, d, &"sal_transpose_dims_f32", &args, 1)
 
-fn lower_transpose_view(cx: &mut Cx, d: &String, src: &String, b: Int) -> Int ! alloc
-    if b != 0
-        dims = bind_dims_list(cx, b)
-        n = dims.len()
-        if n >= 2
-            a = dims.get(n - 1)
-            dims.set(n - 1, dims.get(n - 2))
-            dims.set(n - 2, a)
-        conc = bind_conc_list(cx, b)
-        reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &conc)
-    ir_push(cx, ir_rebind_s(d, src))
+fn push_dims(out: &mut List[String], conc: &List[Int]) -> Int ! alloc
+    i = 0
+    while i < conc.len()
+        out.push(conc.get(i).to_str())
+        i = i + 1
+    0
 
-# softmax(x, axis) with a literal axis; the shape is registered either way.
+fn swap_last_two(xs: &mut List[Int]) -> Int ! alloc
+    n = xs.len()
+    a = xs.get(n - 1)
+    b = xs.get(n - 2)
+    xs.set(n - 1, b)
+    xs.set(n - 2, a)
+    0
+
+# softmax(x, axis) with a literal axis: the call carries the axis and the length of every axis (-1
+# is a `?`). The shape is registered either way.
 fn lower_softmax_axis_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
-    input = names.get(0).clone()
-    b = find_tensor_s(cx, &input)
+    b = find_tensor_s(cx, &names.get(0))
     reg_like_s(cx, d, b)
-    softmax_axis_call(cx, d, &input, b, &args.get(1))
+    axis = axis_literal(&args.get(1))
+    if b == 0 || axis < 0
+        return 0
+    push_axis_call(cx, d, &"sal_softmax_axis_f32", &names.get(0), b, axis)
 
-fn softmax_axis_call(cx: &mut Cx, d: &String, input: &String, b: Int, ax: &Expr) -> Int ! alloc
-    match ax
-        XInt(v) => softmax_axis_emit(cx, d, input, b, v)
-        _ => 0
-
-fn softmax_axis_emit(cx: &mut Cx, d: &String, input: &String, b: Int, axis: Int) -> Int ! alloc
+fn push_axis_call(cx: &mut Cx, d: &String, func: &String, input: &String, b: Int, axis: Int) -> Int ! alloc
     argv = List.new[String]()
     argv.push(input.clone())
     argv.push(axis.to_str())
-    ir_push(cx, ir_call_shaped(d, &"sal_softmax_axis_f32", &argv, 1, tensor_shape2(cx, b, axis)))
+    conc = bind_conc_list(cx, b)
+    push_dims(&mut argv, &conc)
+    push_call_s(cx, d, func, &argv, 1)
     1
 
 # The shape of a bind as `[rows, cols, axis]`; -1 for what is not a concrete matrix.
@@ -282,16 +279,28 @@ fn conc_at(cx: &Cx, b: Int, i: Int) -> Int ! alloc
     else
         bind_conc(cx, b, i)
 
-# `reduce(x, axis)` with a literal axis: the runtime reduces the rows or the columns of the matrix.
+# `reduce(x, axis)` with a literal axis: the axis goes from the shape. `reduce(x)` folds everything
+# into one element.
 fn lower_reduce_op(cx: &mut Cx, d: &String, args: &List[Expr], names: &List[String]) -> Int ! alloc
-    input = names.get(0).clone()
-    b = find_tensor_s(cx, &input)
-    argv = List.new[String]()
-    argv.push(input)
-    argv.push(names.get(1).clone())
-    shape = tensor_shape2(cx, b, reduce_axis_of(&args.get(1)))
-    ir_push(cx, ir_call_shaped(d, &"sal_reduce", &argv, 1, shape))
-    1
+    b = find_tensor_s(cx, &names.get(0))
+    if b == 0
+        return 0
+    axis = if args.len() > 1
+        axis_literal(&args.get(1))
+    else
+        0 - 1
+    dims = List.new[Int]()
+    i = 0
+    while i < bind_dims_len(cx, b)
+        if axis >= 0 && i != axis
+            dims.push(bind_conc(cx, b, i))
+        i = i + 1
+    if dims.len() == 0
+        dims.push(1)
+    reg_tensor_s(cx, d, bind_elem(cx, b), bind_place(cx, b), &dims, &dims)
+    if axis < 0
+        return 0
+    push_axis_call(cx, d, &"sal_reduce", &names.get(0), b, axis)
 
 # `relu(x)`: the runtime maps the buffer; a shape not known at compile time is a runtime panic.
 fn lower_relu_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
@@ -302,10 +311,10 @@ fn lower_relu_op(cx: &mut Cx, d: &String, names: &List[String]) -> Int ! alloc
     ir_push(cx, ir_call_shaped(d, &"sal_relu", &argv, 1, tensor_shape2(cx, b, 0 - 1)))
     1
 
-fn reduce_axis_of(ax: &Expr) -> Int ! alloc
+fn axis_literal(ax: &Expr) -> Int ! alloc
     match ax
         XInt(v) => v
-        _ => 0 - 2
+        _ => 0 - 1
 
 # ---- attention / rope / silu ----
 # An axis as the literal the runtime takes: the extent when known, else `name_d<i>`.
@@ -454,7 +463,7 @@ fn lower_tensor_builtin_s(cx: &mut Cx, fname: &String, args: &List[Expr], names:
         lower_softmax_axis_op(cx, d, args, names)
     elsif fname.eq("relu") == 1 && n == 1
         lower_relu_op(cx, d, names)
-    elsif fname.eq("reduce") == 1 && n == 2 && reduce_axis_of(&args.get(1)) != 0 - 2
+    elsif fname.eq("reduce") == 1 && n >= 1
         lower_reduce_op(cx, d, args, names)
     elsif fname.eq("attention") == 1 && n == 4
         lower_attention_op(cx, d, names)
@@ -479,21 +488,4 @@ fn push_all(out: &mut List[String], xs: &List[String]) -> Int ! alloc
     while i < xs.len()
         out.push(xs.get(i).clone())
         i = i + 1
-    0
-
-# Swaps the first two extents in place; a list shorter than 2 keeps the ones it has
-# (as the old `vec_set` past the end, which wrote nothing).
-fn swap_first_two(xs: &mut List[Int]) -> Int ! alloc
-    a = if xs.len() > 1
-        xs.get(1)
-    else
-        0 - 1
-    b = if xs.len() > 0
-        xs.get(0)
-    else
-        0 - 1
-    if xs.len() > 0
-        xs.set(0, a)
-    if xs.len() > 1
-        xs.set(1, b)
     0

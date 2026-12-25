@@ -5863,7 +5863,9 @@ fn lower_expr_inner(
             }
             if fname == "reshape" && arg_names.len() >= 2 {
                 let src = arg_names[0].clone();
-                if let Some(mut info) = tensor_info_for_ssa(&src, env, tensors) {
+                let info = tensor_info_for_ssa(&src, env, tensors)
+                    .or_else(|| strings.expr_type(&args[0]).and_then(|t| tensor_info_from_type(&t)));
+                if let Some(mut info) = info {
                     let mut new_dims = Vec::new();
                     let mut concrete = Vec::new();
                     for a in &args[1..] {
@@ -5884,37 +5886,44 @@ fn lower_expr_inner(
                 });
                 return dest;
             }
+            // The shape of an operand that is a call comes from its type.
+            let operand_info = |tensors: &HashMap<String, TensorInfo>| {
+                tensor_info_for_ssa(&arg_names[0], env, tensors)
+                    .or_else(|| args.first().and_then(|a| strings.expr_type(a)).and_then(|t| tensor_info_from_type(&t)))
+            };
             if fname == "transpose" && !arg_names.is_empty() {
                 let src = arg_names[0].clone();
-                if let Some(mut info) = tensor_info_for_ssa(&src, env, tensors) {
+                if let Some(mut info) = operand_info(tensors) {
                     let n = info.dims.len();
-                    // A static rank-2 F32 tensor is really transposed (new buffer).
-                    if let (2, Some(Dim::Static(r)), Some(Dim::Static(c))) =
-                        (n, info.dims.first().cloned(), info.dims.get(1).cloned())
-                    {
-                        if info.elem == TensorElem::F32 {
-                            let mut dim_ssa = |v: u64, instructions: &mut Vec<IrInst>| {
-                                *counter += 1;
-                                let d = format!("t{counter}");
-                                instructions.push(IrInst::ConstInt { dest: d.clone(), value: v as i64 });
-                                d
-                            };
-                            let rows = dim_ssa(r, instructions);
-                            let cols = dim_ssa(c, instructions);
-                            info.dims.swap(0, 1);
-                            tensors.insert(dest.clone(), info);
-                            instructions.push(IrInst::Call {
-                                dest: Some(dest.clone()),
-                                func: "sal_transpose_f32".into(),
-                                args: vec![src, rows, cols],
-                            });
-                            return dest;
-                        }
-                    }
+                    let axes = tensor_axes(&info);
                     if n >= 2 {
                         info.dims.swap(n - 1, n - 2);
+                        info.concrete.swap(n - 1, n - 2);
                     }
+                    let elem = info.elem;
                     tensors.insert(dest.clone(), info);
+                    // An F32 tensor is really transposed (new buffer): a matrix of known shape by its
+                    // rows and columns, any other by its axes.
+                    if elem == TensorElem::F32 && n == 2 && axes.iter().all(|d| *d >= 0) {
+                        let rows = push_const_dim(axes[0] as u64, instructions, counter);
+                        let cols = push_const_dim(axes[1] as u64, instructions, counter);
+                        instructions.push(IrInst::Call {
+                            dest: Some(dest.clone()),
+                            func: "sal_transpose_f32".into(),
+                            args: vec![src, rows, cols],
+                        });
+                        return dest;
+                    }
+                    if elem == TensorElem::F32 && n >= 2 {
+                        let mut call = vec![src];
+                        call.extend(axes.iter().map(i64::to_string));
+                        instructions.push(IrInst::Call {
+                            dest: Some(dest.clone()),
+                            func: "sal_transpose_dims_f32".into(),
+                            args: call,
+                        });
+                        return dest;
+                    }
                 }
                 instructions.push(IrInst::TensorRebind {
                     dest: dest.clone(),
@@ -5922,21 +5931,37 @@ fn lower_expr_inner(
                 });
                 return dest;
             }
-            if fname == "softmax" && arg_names.len() == 2 {
-                let input = arg_names[0].clone();
-                if let Some(info) = tensors.get(&input).cloned() {
+            if (fname == "softmax" || fname == "reduce") && !arg_names.is_empty() {
+                if let Some(mut info) = operand_info(tensors) {
+                    let axes = tensor_axes(&info);
+                    let axis = match args.get(1) {
+                        Some(Expr::Int { value, .. }) => Some(*value as usize),
+                        _ => None,
+                    };
+                    if fname == "reduce" {
+                        match axis {
+                            Some(i) if i < info.dims.len() => {
+                                info.dims.remove(i);
+                                info.concrete.remove(i);
+                            }
+                            _ => info.dims.clear(),
+                        }
+                        if info.dims.is_empty() {
+                            info.dims = vec![Dim::Static(1)];
+                            info.concrete = vec![Some(1)];
+                        }
+                    }
                     tensors.insert(dest.clone(), info);
-                }
-                if let Some(axis) = args.get(1).and_then(|e| match e {
-                    Expr::Int { value: v, .. } => Some(*v as i64),
-                    _ => None,
-                }) {
-                    instructions.push(IrInst::Call {
-                        dest: Some(dest.clone()),
-                        func: "sal_softmax_axis_f32".into(),
-                        args: vec![input, axis.to_string()],
-                    });
-                    return dest;
+                    if let Some(i) = axis {
+                        let mut call = vec![arg_names[0].clone(), i.to_string()];
+                        call.extend(axes.iter().map(i64::to_string));
+                        instructions.push(IrInst::Call {
+                            dest: Some(dest.clone()),
+                            func: if fname == "softmax" { "sal_softmax_axis_f32" } else { "sal_reduce" }.into(),
+                            args: call,
+                        });
+                        return dest;
+                    }
                 }
             }
             if fname == "attention" && arg_names.len() == 4 {
@@ -8104,7 +8129,9 @@ fn tensor_len_operand(
     instructions: &mut Vec<IrInst>,
     counter: &mut u32,
 ) -> String {
-    if info.dims.len() == 1 {
+    // `x_d0` is the length of a parameter `x`; that of a value computed here comes from its buffer.
+    let computed = tensor_ssa.strip_prefix('t').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    if info.dims.len() == 1 && !(computed && dims_elems(info).is_err()) {
         return axis_len_ssa(
             Some(info),
             tensor_ssa,
@@ -8154,6 +8181,19 @@ fn expr_has_tensor(e: &Expr, env: &HashMap<String, String>, tensors: &HashMap<St
     }
 }
 
+/// The length of each axis; -1 is a `?` no literal resolves.
+fn tensor_axes(t: &TensorInfo) -> Vec<i64> {
+    t.dims
+        .iter()
+        .enumerate()
+        .map(|(i, d)| match (d, t.concrete.get(i).copied().flatten()) {
+            (Dim::Static(n), _) => *n as i64,
+            (Dim::Dynamic, Some(n)) => n as i64,
+            (Dim::Dynamic, None) => -1,
+        })
+        .collect()
+}
+
 /// The axes of two operands aligned at the end, when they are not known to be the same.
 fn broadcast_dims(l: &TensorInfo, r: &TensorInfo) -> Option<(Vec<i64>, Vec<i64>)> {
     if l.dims.is_empty() || r.dims.is_empty() {
@@ -8162,11 +8202,7 @@ fn broadcast_dims(l: &TensorInfo, r: &TensorInfo) -> Option<(Vec<i64>, Vec<i64>)
     let rank = l.dims.len().max(r.dims.len());
     let axes = |t: &TensorInfo| {
         let mut out = vec![1i64; rank - t.dims.len()];
-        out.extend(t.dims.iter().enumerate().map(|(i, d)| match (d, t.concrete.get(i).copied().flatten()) {
-            (Dim::Static(n), _) => *n as i64,
-            (Dim::Dynamic, Some(n)) => n as i64,
-            (Dim::Dynamic, None) => -1,
-        }));
+        out.extend(tensor_axes(t));
         out
     };
     let (l, r) = (axes(l), axes(r));

@@ -1,0 +1,7 @@
+# exit: 13
+fn main() -> Int ! alloc
+    # x keeps its values: x - [0 0 3.5] has its largest in the second
+    x = tensor[[1.0, 2.0, 3.0]]
+    y = softmax(x, 1)
+    z = softmax(x)
+    argmax(x - tensor[[0.0, 0.0, 3.5]], 3) * 10 + argmax(y, 3) + argmax(z, 3) - 1

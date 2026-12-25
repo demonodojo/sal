@@ -1,0 +1,10 @@
+# exit: 7
+fn f(x: &Tensor[F32, 2, 2] on cpu) -> Tensor[F32, 2] on cpu ! alloc
+    reduce(x, 0)
+
+fn g(x: Tensor[F32, 2, 2] on cpu) -> Tensor[F32, 2, 2] on cpu ! alloc
+    softmax(x, 0)
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0], [3.0, 4.0]]
+    argmax(f(&a), 2) * 5 + argmax(g(a), 4)

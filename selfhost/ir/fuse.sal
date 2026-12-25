@@ -4694,8 +4694,20 @@ fn tensor_len_axis0(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
         push_const_int(cx, d, bind_conc(cx, b, 0))
         d
 
+# `t12`: a value the lowering numbered.
+fn is_temp_name(name: &String) -> Int ! alloc
+    if name.len() < 2 || name.char(0) != 116
+        return 0
+    i = 1
+    while i < name.len()
+        if name.char(i) < 48 || name.char(i) > 57
+            return 0
+        i = i + 1
+    1
+
 fn tensor_len_operand(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
-    if bind_ndims(cx, b) == 1
+    # `x_d0` is the length of a parameter `x`; that of a value computed here comes from its buffer.
+    if bind_ndims(cx, b) == 1 && (conc_product(cx, b) > 0 || is_temp_name(&str_from_int(tensor_ssa)) == 0)
         tensor_len_axis0(cx, b, tensor_ssa)
     else
         prod = conc_product(cx, b)

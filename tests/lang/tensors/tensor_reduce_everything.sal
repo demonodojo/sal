@@ -1,0 +1,5 @@
+# exit: 1
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0], [3.0, 0.0]]
+    s = reduce(a) - tensor[[0.0, 7.0]]
+    argmax(s * -1.0, 2)

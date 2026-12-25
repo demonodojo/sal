@@ -1,0 +1,6 @@
+# exit: 1
+fn main() -> Int ! alloc
+    # rope turns [0, 5] at position 3 towards the negative; x keeps its 5 in the second
+    x = tensor[[0.0, 5.0]]
+    y = rope(x, 3)
+    argmax(x, 2)

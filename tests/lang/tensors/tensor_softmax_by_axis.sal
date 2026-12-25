@@ -1,0 +1,6 @@
+# exit: 5
+fn main() -> Int ! alloc
+    # by columns: .27 .5 / .73 .5 -> 2; by rows: 1->0 (.0067), .5 .5 -> 1
+    a = tensor[[1.0, 9.0], [2.0, 9.0]]
+    b = tensor[[1.0, 9.0], [2.0, 9.0]]
+    argmax(softmax(a, 0), 4) * 2 + argmax(softmax(b, 1), 4)

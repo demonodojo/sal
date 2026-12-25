@@ -4133,9 +4133,30 @@ fn infer_reduce(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! a
         "Unknown"
     elsif ty_is_tensor(&tys.get(0)) == 1
         _f = infer_reduce_axis(c, args, &tys.get(0))
-        "Unknown"
+        reduced_type(args, &ty_deref(&tys.get(0)))
     else
         "Unknown"
+
+# `reduce(t, axis)` loses the axis; the only one, or none written, leaves one element.
+fn reduced_type(args: &List[Expr], t: &String) -> String ! alloc
+    p = ts_split(t)
+    axis = if args.len() < 2
+        0 - 1
+    elsif lit_is_int(&args.get(1)) == 1
+        lit_int(&args.get(1))
+    else
+        return "Unknown"
+    out = "Tensor[" + p.get(0)
+    n = 0
+    i = 1
+    while i < p.len()
+        if axis >= 0 && i != axis + 1
+            out = out + ", " + p.get(i)
+            n = n + 1
+        i = i + 1
+    if n == 0
+        out = out + ", 1"
+    out + "] on " + ts_place(t)
 
 fn infer_reduce_axis(c: &mut IC, args: &List[Expr], t: &String) -> Int ! alloc
     if args.len() >= 2
@@ -4228,9 +4249,9 @@ fn infer_broadcast_ok(pa: &List[String], pb: &List[String], k: Int) -> Int ! all
             infer_broadcast_ok(pa, pb, k + 1)
         elsif db.eq("1") == 1
             infer_broadcast_ok(pa, pb, k + 1)
-        elsif da.eq("?") == 1
+        elsif ts_static(&da) == 0
             infer_broadcast_ok(pa, pb, k + 1)
-        elsif db.eq("?") == 1
+        elsif ts_static(&db) == 0
             infer_broadcast_ok(pa, pb, k + 1)
         else
             0
@@ -4381,7 +4402,7 @@ fn infer_softmax(c: &mut IC, args: &List[Expr], tys: &List[String]) -> String ! 
     else
         t = tys.get(0)
         _f = infer_softmax_axis(c, args, &t)
-        t.clone()
+        ty_deref(&t)
 
 fn infer_softmax_axis(c: &mut IC, args: &List[Expr], t: &String) -> Int ! alloc
     if args.len() >= 2

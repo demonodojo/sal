@@ -4142,6 +4142,8 @@ fn infer_reduce(
         if dims.is_empty() {
             dims.push(Dim::Static(1));
         }
+    } else {
+        dims = vec![Dim::Static(1)];
     }
     Ok(Type::Tensor {
         elem,

@@ -656,6 +656,11 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_region_end(i64)\n");
     s.push_str("declare void @sal_tensor_bin_f32(i32, ptr, ptr, ptr, i64, i32, double)\n");
     s.push_str("declare void @sal_tensor_cmp_f32(i32, ptr, ptr, ptr, i64, i32, double)\n");
+    s.push_str("declare void @sal_tensor_copy_f32(ptr, ptr, i64)\n");
+    s.push_str("declare void @sal_softmax_dims_f32(ptr, i64, i64, i64, ...)\n");
+    s.push_str("declare i64 @sal_reduce_len(i64, i64, i64, ...)\n");
+    s.push_str("declare void @sal_reduce_dims_f32(ptr, ptr, i64, i64, i64, ...)\n");
+    s.push_str("declare void @sal_transpose_dims_f32(ptr, ptr, i64, i64, ...)\n");
     s.push_str("declare i64 @sal_tensor_bcast_len(i64, i64, i64, ...)\n");
     s.push_str("declare void @sal_tensor_bcast_f32(i64, ptr, ptr, ptr, i64, i64, i64, ...)\n");
     s.push_str("declare void @sal_tensor_neg_f32(ptr, ptr, i64)\n");
@@ -1126,7 +1131,7 @@ fn fn_has_tensor_call(f: &IrFunction) -> bool {
             i,
             IrInst::Call { func, .. } if matches!(
                 func.as_str(),
-                "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu"
+                "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu" | "sal_transpose_dims_f32"
                     | "sal_silu_f32" | "sal_rope" | "sal_attention_f32" | "sal_qmatmul_f32"
                     | "sal_argmax" | "sal_argmax_axis_f32" | "sal_relu" | "sal_rms_norm"
                     | "sal_reduce" | "sal_tensor_elems"
@@ -1429,12 +1434,55 @@ fn ensure_tensor_ptr(te: &mut TensorEmitCtx<'_>, name: &str, s: &mut String) {
     te.ptrs.insert(name.to_string(), p);
 }
 
+/// The elements of the buffer `p` with the axes `dims`: their product, or what the runtime
+/// recorded when one is a `?` (-1).
+fn axes_elems(dims: &[String], uid: &mut u32, p: &str, s: &mut String) -> String {
+    let dims: Vec<i64> = dims.iter().filter_map(|d| d.parse().ok()).collect();
+    if dims.iter().all(|d| *d >= 0) {
+        return dims.iter().product::<i64>().to_string();
+    }
+    *uid += 1;
+    let n = format!("axn_{uid}");
+    s.push_str(&format!("  %{n}_b = call i64 @sal_place_size(ptr %{p})\n"));
+    s.push_str(&format!("  %{n} = sdiv i64 %{n}_b, 4\n"));
+    format!("%{n}")
+}
+
+/// A new buffer with the `n` elements of `src`, for a kernel that works in place: the operand is
+/// only lent.
+fn copy_buffer(
+    opts: &LlvmOptions,
+    uid: &mut u32,
+    src: &str,
+    n: &str,
+    info: &mut BufInfo,
+    owned: &mut Vec<String>,
+    s: &mut String,
+) -> String {
+    *uid += 1;
+    let out = format!("cpy_{uid}");
+    let place_i = info.buf_place.get(src).copied().unwrap_or(Pl::C(0));
+    s.push_str(&format!("  %{out}_b = mul i64 {n}, 4\n"));
+    s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
+    s.push_str(&format!("  call void @sal_tensor_copy_f32(ptr %{out}, ptr %{src}, i64 {n})\n"));
+    info.buf_place.insert(out.clone(), place_i);
+    owned.push(out.clone());
+    out
+}
+
+/// `elems, axis, rank, axes…` of an operation on an axis; `args` are the axis and the axes.
+fn axis_operands(args: &[String], uid: &mut u32, p: &str, s: &mut String) -> String {
+    let elems = axes_elems(&args[1..], uid, p, s);
+    let axes: String = args[1..].iter().map(|d| format!(", i64 {d}")).collect();
+    format!("i64 {elems}, i64 {}, i64 {}{axes}", args[0], args.len() - 1)
+}
+
 /// The arguments of a tensor call that are buffers. Empty: `func` is no tensor call.
 fn tensor_call_buffers(func: &str) -> &'static [usize] {
     match func {
         "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu" | "sal_silu_f32" | "sal_rope"
         | "sal_relu" | "sal_reduce" | "sal_tensor_elems" | "sal_argmax" | "sal_argmax_axis_f32"
-        | "sal_transpose_f32" | "sal_tensor_set" => &[0],
+        | "sal_transpose_f32" | "sal_transpose_dims_f32" | "sal_tensor_set" => &[0],
         "sal_matmul_f32" | "sal_matmul" | "sal_matmul_f16" | "sal_matmul_bf16" | "sal_rms_norm" => &[0, 1],
         "sal_tensor_write_row_f32" | "sal_tensor_write_rows_f32" => &[0, 2],
         "sal_attention_f32" | "sal_qmatmul_f32" => &[0, 1, 2],
@@ -1870,7 +1918,7 @@ fn emit_tensor_call(
     }
     // Elements of the first operand: 0 and an operand when only the run time knows them.
     let (elems, elems_op) = match func {
-        "sal_softmax" | "sal_softmax_f32" | "sal_silu" | "sal_silu_f32" | "sal_relu" | "sal_rms_norm" | "sal_reduce" => {
+        "sal_softmax" | "sal_softmax_f32" | "sal_silu" | "sal_silu_f32" | "sal_relu" | "sal_rms_norm" | "sal_reduce" | "sal_rope" => {
             args.first().map(|a| tensor_len_op(te, a, s)).unwrap_or((0, None))
         }
         _ => (0, None),
@@ -2051,45 +2099,52 @@ fn emit_tensor_call(
             }
         }
     } else if func == "sal_softmax" || func == "sal_softmax_f32" {
-        if let Some(input) = args.first() {
-            let n = elems;
-            let n_op = elems_op.unwrap_or_else(|| "0".into());
-            if let Some(p) = ptrs.get(input).cloned() {
-                if n_op != "0" {
+        match (args.first().and_then(|a| ptrs.get(a)).cloned(), elems_op) {
+            (Some(src), Some(n_op)) => {
+                let p = copy_buffer(opts, uid, &src, &n_op, info, owned, s);
+                s.push_str(&format!("  call void @sal_softmax_f32(ptr %{p}, i64 {n_op})\n"));
+                if opts.instrument {
                     s.push_str(&format!(
-                        "  call void @sal_softmax_f32(ptr %{p}, i64 {n_op})\n"
+                        "  call void @sal_instrument_check_f32(ptr %{p}, i64 {n_op}, ptr @.site.softmax)\n"
                     ));
-                    if opts.instrument {
-                        s.push_str(&format!(
-                            "  call void @sal_instrument_check_f32(ptr %{p}, i64 {n_op}, ptr @.site.softmax)\n"
-                        ));
-                    }
                 }
                 if let Some(d) = dest {
                     ptrs.insert(d.to_string(), p.clone());
-                    if n > 0 {
-                        info.ssa_elems.insert(d.to_string(), n);
-                    }
+                    record_len(&mut info.ssa_elems, &mut info.ssa_rt_elems, d, elems, &n_op);
                     s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
                 }
-            } else if let Some(d) = dest {
-                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+            _ => {
+                if let Some(d) = dest {
+                    s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+                }
             }
         }
-    } else if func == "sal_transpose_f32" && args.len() == 3 {
-        let rows = i64_operand(&args[1], consts);
-        let cols = i64_operand(&args[2], consts);
-        let src = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+    } else if (func == "sal_transpose_f32" && args.len() == 3) || (func == "sal_transpose_dims_f32" && args.len() >= 3) {
+        let src = ptrs.get(&args[0]).cloned().unwrap_or_default();
         *uid += 1;
         let out = format!("tr_{uid}");
         let place_i = place_of_arg(ptrs, &info.buf_place, &args[0]);
         info.buf_place.insert(out.clone(), place_i);
-        s.push_str(&format!("  %{out}_n = mul i64 {rows}, {cols}\n"));
-        s.push_str(&format!("  %{out}_b = mul i64 %{out}_n, 4\n"));
-        s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
-        s.push_str(&format!(
-            "  call void @sal_transpose_f32(ptr %{out}, ptr {src}, i64 {rows}, i64 {cols})\n"
-        ));
+        if func == "sal_transpose_f32" {
+            let rows = i64_operand(&args[1], consts);
+            let cols = i64_operand(&args[2], consts);
+            s.push_str(&format!("  %{out}_n = mul i64 {rows}, {cols}\n"));
+            s.push_str(&format!("  %{out}_b = mul i64 %{out}_n, 4\n"));
+            s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
+            s.push_str(&format!(
+                "  call void @sal_transpose_f32(ptr %{out}, ptr %{src}, i64 {rows}, i64 {cols})\n"
+            ));
+        } else {
+            let elems = axes_elems(&args[1..], uid, &src, s);
+            s.push_str(&format!("  %{out}_b = mul i64 {elems}, 4\n"));
+            s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
+            let axes: String = args[1..].iter().map(|d| format!(", i64 {d}")).collect();
+            s.push_str(&format!(
+                "  call void (ptr, ptr, i64, i64, ...) @sal_transpose_dims_f32(ptr %{out}, ptr %{src}, i64 {elems}, i64 {}{axes})\n",
+                args.len() - 1
+            ));
+        }
         // `transpose(t)` moves `t` (`is_move_fn` in src/ownership.rs) and this
         // backend copies: the input this fn owns is released here, once.
         if let Some(p) = ptrs.get(&args[0]).cloned() {
@@ -2104,18 +2159,13 @@ fn emit_tensor_call(
             ptrs.insert(d.to_string(), out.clone());
             s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
         }
-    } else if func == "sal_softmax_axis_f32" && args.len() >= 2 {
-        let input = args[0].as_str();
-        let axis = i64_operand(&args[1], consts);
-        if let Some(p) = ptrs.get(input).cloned() {
-            // IR carries the axis index; the kernel wants (rows, row length).
-            let (outer, axis_len) = match tensors.get(input) {
-                Some(t) if t.cols > 0 => (t.rows.max(1) as i64, t.cols as i64),
-                _ => (info.ssa_elems.get(input).copied().unwrap_or(1) as i64, 0),
-            };
-            let axis_len_op = if axis_len > 0 { axis_len.to_string() } else { axis.clone() };
+    } else if func == "sal_softmax_axis_f32" && args.len() >= 3 {
+        if let Some(src) = ptrs.get(&args[0]).cloned() {
+            let shape = axis_operands(&args[1..], uid, &src, s);
+            let n = axes_elems(&args[2..], uid, &src, s);
+            let p = copy_buffer(opts, uid, &src, &n, info, owned, s);
             s.push_str(&format!(
-                "  call void @sal_softmax_axis_f32(ptr %{p}, i64 {outer}, i64 {axis_len_op})\n"
+                "  call void (ptr, i64, i64, i64, ...) @sal_softmax_dims_f32(ptr %{p}, {shape})\n"
             ));
             if let Some(d) = dest {
                 ptrs.insert(d.to_string(), p.clone());
@@ -2144,7 +2194,8 @@ fn emit_tensor_call(
         let seq = i64_operand(&args[1], consts);
         let dim = i64_operand(&args[2], consts);
         let pos = i64_operand(&args[3], consts);
-        if let Some(p) = ptrs.get(input).cloned() {
+        if let (Some(src), Some(n)) = (ptrs.get(input).cloned(), elems_op) {
+            let p = copy_buffer(opts, uid, &src, &n, info, owned, s);
             s.push_str(&format!(
                 "  call void @sal_rope_f32(ptr %{p}, i64 {seq}, i64 {dim}, i64 {pos})\n"
             ));
@@ -2222,33 +2273,31 @@ fn emit_tensor_call(
         }
     } else if func == "sal_reduce" && !args.is_empty() {
         let input = args[0].as_str();
-        let shape = tensors.get(input).map(|t| (t.rows, t.cols));
-        let total = elems;
-        // (outer, axis_len, inner) of the reduced axis; no axis folds everything.
-        let axis = args.get(1).and_then(|a| consts.get(a)).copied();
-        let dims = match (axis, shape) {
-            (None, _) => Some((1, elems_op.clone().unwrap_or_default(), 1)),
-            (Some(0), Some((r, c))) if c > 0 => Some((1, r.to_string(), c)),
-            (Some(1), Some((r, c))) if c > 0 => Some((r, c.to_string(), 1)),
-            _ => None,
-        };
+        let in_ptr = ptrs.get(input).cloned();
         *uid += 1;
         let out = format!("red_{uid}");
-        match dims {
-            Some((outer, axis_len, inner)) if total > 0 || (outer * inner == 1 && !axis_len.is_empty()) => {
-                let n = outer.saturating_mul(inner);
-                let place_i = place_of_arg(ptrs, &info.buf_place, input);
-                info.buf_place.insert(out.clone(), place_i);
-                emit_alloc_place(opts, &out, n.saturating_mul(4), place_i, "red", s);
-                owned.push(out.clone());
-                let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let place_i = place_of_arg(ptrs, &info.buf_place, input);
+        match (in_ptr, elems_op) {
+            (Some(p), _) if args.len() >= 3 => {
+                let shape = axis_operands(&args[1..], uid, &p, s);
+                s.push_str(&format!("  %{out}_n = call i64 (i64, i64, i64, ...) @sal_reduce_len({shape})\n"));
+                s.push_str(&format!("  %{out}_nb = mul i64 %{out}_n, 4\n"));
+                s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_nb"), place_i));
                 s.push_str(&format!(
-                    "  call void @sal_reduce_strided_f32(ptr {in_ptr}, ptr %{out}, i64 {outer}, i64 {axis_len}, i64 {inner})\n"
+                    "  call void (ptr, ptr, i64, i64, i64, ...) @sal_reduce_dims_f32(ptr %{p}, ptr %{out}, {shape})\n"
                 ));
                 if let Some(d) = dest {
-                    ptrs.insert(d.to_string(), out.clone());
-                    info.ssa_elems.insert(d.to_string(), n);
-                    s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+                    info.ssa_rt_elems.insert(d.to_string(), format!("%{out}_n"));
+                }
+            }
+            // No axis folds everything.
+            (Some(p), Some(n)) => {
+                emit_alloc_place(opts, &out, 4, place_i, "red", s);
+                s.push_str(&format!(
+                    "  call void @sal_reduce_strided_f32(ptr %{p}, ptr %{out}, i64 1, i64 {n}, i64 1)\n"
+                ));
+                if let Some(d) = dest {
+                    info.ssa_elems.insert(d.to_string(), 1);
                 }
             }
             _ => {
@@ -2256,7 +2305,14 @@ fn emit_tensor_call(
                 if let Some(d) = dest {
                     s.push_str(&format!("  %{d} = add i64 0, 0\n"));
                 }
+                return true;
             }
+        }
+        info.buf_place.insert(out.clone(), place_i);
+        owned.push(out.clone());
+        if let Some(d) = dest {
+            ptrs.insert(d.to_string(), out.clone());
+            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
         }
     } else if func == "sal_attention_f32" && args.len() >= 8 {
         let q = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
@@ -2519,7 +2575,7 @@ fn emit_host_tensor_fn(
             IrInst::Call { func, args, .. }
                 if matches!(
                     func.as_str(),
-                    "sal_transpose_f32" | "sal_silu" | "sal_softmax" | "sal_softmax_axis_f32" | "sal_softmax_f32" | "sal_silu_f32" | "sal_transpose" | "sal_reshape" | "sal_rope"
+                    "sal_transpose_f32" | "sal_transpose_dims_f32" | "sal_silu" | "sal_softmax" | "sal_softmax_axis_f32" | "sal_softmax_f32" | "sal_silu_f32" | "sal_transpose" | "sal_reshape" | "sal_rope"
                         | "sal_argmax" | "sal_relu" | "sal_rms_norm" | "sal_reduce" | "sal_tensor_elems"
                 ) =>
             {
