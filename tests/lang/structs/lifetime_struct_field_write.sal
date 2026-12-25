@@ -1,0 +1,20 @@
+# exit: 7
+# A struct with a lifetime parameter that stays a block is written in place, as any other.
+struct Table
+    keys: List[String]
+    n: Int
+
+struct Ctx['a]
+    own: Table
+    names: &'a Table
+    text: String
+    k: Int
+
+fn ctx_new['a](names: &'a Table) -> Ctx['a] ! alloc
+    Ctx(Table(List.new[String](), 0), names, "ab".dup(), 0)
+
+fn main() -> Int ! alloc
+    t = Table(List.new[String](), 2)
+    c = ctx_new(&t)
+    c.k = 3
+    c.k + c.text.len() + c.names.n

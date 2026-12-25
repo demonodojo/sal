@@ -1,0 +1,37 @@
+# exit: 0
+# stdout: drop oneafterdrop twostoreddrop 3drop 4
+# `*r = v` drops the value it replaces, once, at the assignment; also in a struct kept as a block.
+struct Res impl Drop
+    name: String
+    k: Int
+
+method Res.drop(&mut self) -> Unit ! io, alloc
+    print(("drop " + self.name))
+    ()
+
+struct Blk impl Drop
+    k: Int
+    m: Int
+
+method Blk.drop(&mut self) -> Unit ! io, alloc
+    print(("drop " + self.k.to_str()))
+    ()
+
+fn put(r: &mut Res) -> Int ! io, alloc
+    *r = Res("two".dup(), 2)
+    0
+
+fn kept(b: &mut Blk) -> &mut Int
+    &mut b.m
+
+fn main() -> Int ! io, alloc
+    b = Blk(3, 0)
+    x = Res("one".dup(), 1)
+    put(&mut x)
+    print("after")
+    drop(x)
+    print("stored")
+    r = &mut b
+    *r = Blk(4, 1)
+    *kept(&mut b) = 5
+    0

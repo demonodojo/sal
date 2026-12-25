@@ -764,6 +764,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_struct_set(i64, i64, i64)\n");
     s.push_str("declare i64 @sal_struct_new(i64)\n");
     s.push_str("declare i64 @sal_struct_slot(i64, i64)\n");
+    s.push_str("declare void @sal_block_swap(i64, i64, i64)\n");
     s.push_str("declare i64 @sal_cell_new(i64)\n");
     s.push_str("declare i64 @sal_cell_get(i64)\n");
     s.push_str("declare void @sal_cell_set(i64, i64)\n");
@@ -4758,6 +4759,12 @@ fn emit_runtime_or_user_call(
             let idx = args.get(1).map(|x| i64_operand(x, consts)).unwrap_or_else(|| "0".into());
             if let Some(d) = dest {
                 s.push_str(&format!("  %{d} = call i64 @sal_struct_slot(i64 {block}, i64 {idx})\n"));
+            }
+        }
+        "sal_block_swap" => {
+            let ops: Vec<String> = args.iter().map(|x| i64_operand(x, consts)).collect();
+            if let [dst, src, words] = ops.as_slice() {
+                s.push_str(&format!("  call void @sal_block_swap(i64 {dst}, i64 {src}, i64 {words})\n"));
             }
         }
         "sal_cell_set" => {

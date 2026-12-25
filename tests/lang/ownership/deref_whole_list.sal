@@ -1,0 +1,38 @@
+# exit: 52
+# `*r = v` of a whole container reaches the place `r` lends, and releases what was there.
+struct Bag
+    names: List[String]
+    ages: Dict[String, Int]
+    raw: Bytes
+
+fn fill(xs: &mut List[String], n: Int) -> Int ! alloc
+    ys = List.new[String]()
+    for i in 0..n
+        ys.push("y{i}")
+    *xs = ys
+    xs.len()
+
+fn main() -> Int ! alloc
+    xs = List.new[String]()
+    xs.push("old".dup())
+    a = fill(&mut xs, 3)
+    q = &mut xs
+    zs = List.new[String]()
+    zs.push("fourth".dup())
+    *q = zs
+    q.push("five".dup())
+    b = xs.len() * 10 + xs.get(0).len()
+    bag = Bag(List.new[String](), Dict.new[String, Int](), Bytes.new(4))
+    names = &mut bag.names
+    two = List.new[String]()
+    two.push("a".dup())
+    two.push("b".dup())
+    *names = two
+    ages = &mut bag.ages
+    old = Dict.new[String, Int]()
+    old.put("y", 5)
+    old.put("x", 4)
+    *ages = old
+    raw = &mut bag.raw
+    *raw = Bytes.new(9)
+    a + b + bag.names.len() + bag.ages.len() + 5 + bag.raw.len() + 5

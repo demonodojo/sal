@@ -1,0 +1,24 @@
+# exit: 73
+# `*r = v` of an `any[P]` releases the box it replaces.
+protocol Size
+    method size(&self) -> Int
+
+struct A impl Size
+    s: String
+
+struct B impl Size
+    s: String
+    k: Int
+
+method A.size(&self) -> Int
+    self.s.len()
+
+method B.size(&self) -> Int
+    self.s.len() * self.k
+
+fn main() -> Int ! alloc
+    let b: any[Size] = A("abc".dup())
+    r = &mut b
+    n = B("1234567".dup(), 10)
+    *r = n
+    3 + b.size()

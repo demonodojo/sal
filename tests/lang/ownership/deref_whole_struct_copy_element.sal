@@ -1,0 +1,13 @@
+# exit: 7
+# `*r = v` of a `Copy` struct read from a list, by value and behind the reference `get` lends.
+struct Pt
+    x: Int
+    y: Int
+
+fn main() -> Int ! alloc
+    xs = List.new[Pt]()
+    xs.push(Pt(3, 4))
+    w = Pt(0, 0)
+    r = &mut w
+    *r = xs.get(0)
+    w.x + xs.get(0).y

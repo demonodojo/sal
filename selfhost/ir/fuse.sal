@@ -1326,7 +1326,9 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
         fld = (&sd.fields).get(i)
         fnm = drop_field_fn(&cx.env.structs, &cx.enums, &fld.ty, 3, 0)
         raw = drop_field_ssa(cx, (&"v").to_int(), sd, i)
-        if fnm.len() == 0 || fnm.slice(0, 5).eq("drop.") == 1 || fnm.eq("sal_any_free") == 1
+        if fnm.len() == 0
+            _p = vec_push(out, copy_flat_block(cx, raw, &fld.ty, sd.fields.len() == 1))
+        elsif fnm.slice(0, 5).eq("drop.") == 1 || fnm.eq("sal_any_free") == 1
             # A field with `Drop` or `any[P]` has no copy (`clone` of its holder is `E_TYPE`, SPEC
             # «`Drop`» and «Protocolos»): the glue is never called.
             _p = vec_push(out, raw)
@@ -1341,6 +1343,20 @@ fn clone_fields(cx: &mut Cx, sd: &TStruct, i: Int, n: Int, out: Int) -> Int ! al
             ir_push(cx, ir_call(d, str_own(&clone_fn_of(&fnm)), argv, 1))
             _p = vec_push(out, d)
         clone_fields(cx, sd, i + 1, n, out)
+
+# The copy of a field that owns nothing: a struct in a block of its own gets a new block with its
+# fields, since `drop.<S>` of each holder releases one (`copy_flat_block` in src/ir.rs).
+fn copy_flat_block(cx: &mut Cx, raw: Int, ty: &String, owner_one: Int) -> Int ! alloc
+    if owner_one == 1 || nested_flat_block_t(&cx.env.structs, ty, 3, 0) == 0
+        return raw
+    t = trim_type_piece(ty)
+    sd = cx.env.structs.get(tt_struct_find(&cx.env.structs, &t)).clone()
+    fields = copy_struct_fields(cx, raw, &t)
+    for i in 0..sd.fields.len()
+        vec_set(fields, i, copy_flat_block(cx, vec_get(fields, i), &sd.fields.get(i).ty, 0))
+    d = fresh(cx)
+    ir_push(cx, ir_agg(d, str_own(&t), fields))
+    d
 
 # A struct that owns nothing and has no block (one scalar field) is copied as it is.
 fn clone_owns_nothing(cx: &Cx, fty: &String) -> Int ! alloc
@@ -2939,7 +2955,12 @@ fn assigned_stmts(cx: &Cx, stmts: &List[TStmt], i: Int, n: Int, names: Int) -> I
 # (a cell parameter writes it through).
 fn assigned_target(cx: &Cx, target: &Expr, names: Int) -> Int ! alloc
     match target
-        XUnary(op, inner) => assigned_target_ident(cx, &inner, 0, names)
+        XUnary(op, inner) =>
+            if deref_block_words(cx, &inner) > -9
+                # `*r = v` of a block writes the block: `r` keeps its name.
+                0
+            else
+                assigned_target_ident(cx, &inner, 0, names)
         XField(base, field) => assigned_field_root(cx, target, names)
         _ => 0
 
@@ -3599,12 +3620,114 @@ fn lower_stmt_field_assign_one(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         XUnary(op, inner) => lower_deref_assign(cx, st, &inner)
         _ => lower_expr(cx, &st.expr)
 
+# The size of the block `inner` is the address of, as `sal_block_swap` takes it: the fields of a
+# struct, or the code of a container. -9 when it is not a block (`block_words` in src/ir.rs).
+fn deref_block_words(cx: &Cx, inner: &Expr) -> Int ! alloc
+    ty = trim_type_piece(&ty_deref(&texpr_type(&cx.env, inner)))
+    base = ty_base(&ty)
+    si = tt_struct_find(&cx.env.structs, &ty)
+    if base.eq("List") == 1
+        0
+    elsif base.eq("Dict") == 1
+        -1
+    elsif base.eq("Bytes") == 1
+        -2
+    elsif base.eq("any") == 1
+        -3
+    elsif si >= 0 && cx.env.structs.get(si).fields.len() > 1
+        cx.env.structs.get(si).fields.len()
+    else
+        -9
+
+# A call that returns a block its caller owns: the element `pop` takes out of a list, or the
+# payload taken out of an enum (the ones `scalarize` keeps in `copies`).
+fn hands_block_over(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) => name.eq("list_pop") + name.eq("enum_take")
+        _ => 0
+
+# The fields of the struct value `v`, which is moved: `v` may be a block of its own (`xs.pop()`),
+# so its box goes, and those of the structs in its fields. `scalarize` drops the releases of a
+# value in slots (`take_fields` in src/ir.rs).
+fn take_struct_fields(cx: &mut Cx, v: Int, sname: &String) -> Int ! alloc
+    sd = cx.env.structs.get(tt_struct_find(&cx.env.structs, sname)).clone()
+    fields = copy_struct_fields(cx, v, sname)
+    for i in 0..sd.fields.len()
+        inner = agg_struct_name(&cx.env.structs, &sd.fields.get(i).ty)
+        if inner.len() > 0
+            parts = take_struct_fields(cx, vec_get(fields, i), &inner)
+            d = fresh(cx)
+            ir_push(cx, ir_agg(d, str_own(&inner), parts))
+            vec_set(fields, i, d)
+    args = vec_new()
+    vec_push(args, v)
+    ir_push(cx, ir_call(0, "sal_struct_free_box".to_int(), args, 0))
+    fields
+
+# The struct that a value of type `ty` is in registers, through one-field structs, or ""
+# (`agg_struct` in src/scalarize.rs).
+fn agg_struct_name(structs: &List[TStruct], ty: &String) -> String ! alloc
+    name = trim_type_piece(ty)
+    if any_agg_struct(structs, &name, 0) == 0
+        return ""
+    sd = structs.get(tt_struct_find(structs, &name))
+    if sd.fields.len() == 1
+        agg_struct_name(structs, &sd.fields.get(0).ty)
+    else
+        name
+
+# `*r = v` with `r` the address of a block: writes the whole value there and releases the one it
+# replaces. A struct that `scalarize` may keep in slots goes field by field, as `p.f = v`; the rest
+# exchange their blocks
+# (`store_block` in src/ir.rs).
+fn lower_deref_block(cx: &mut Cx, st: &TStmt, inner: &Expr) -> Int ! alloc
+    ty = trim_type_piece(&ty_deref(&texpr_type(&cx.env, inner)))
+    words = deref_block_words(cx, inner)
+    v = lower_expr(cx, &st.expr)
+    v = box_into(cx, &ty, &st.expr, v)
+    v = if copy_value_struct_t(&cx.env.structs, &ty) == 1 && hands_block_over(&st.expr) == 0
+        # `*r = xs.get(0)`: the block is still the list's, and a `Copy` struct is read out of it.
+        # `xs.pop()` hands its block over.
+        copy_struct_value(cx, v, &ty)
+    else
+        copy_flat_struct_ident(cx, &st.expr, v)
+    place = lower_expr(cx, inner)
+    if words > 1 && any_agg_struct(&cx.env.structs, &ty, 0) == 1
+        sd = cx.env.structs.get(tt_struct_find(&cx.env.structs, &ty)).clone()
+        fields = take_struct_fields(cx, v, &ty)
+        if tt_struct_has_drop(&sd) == 1
+            args = vec_new()
+            vec_push(args, place)
+            ran = fresh(cx)
+            ir_push(cx, ir_call(ran, str_own(&(sd.name + "__drop")), args, 1))
+        for i in 0..words
+            old = fresh(cx)
+            ir_push(cx, ir_extract(old, place, str_own(&sd.name), i))
+            lower_field_drop_old(cx, &sd.fields.get(i).ty, old)
+            lower_field_drop_flat(cx, &sd.fields.get(i).ty, old, 0)
+            lower_field_store(cx, place, i, vec_get(fields, i))
+        0
+    else
+        size = fresh(cx)
+        push_const_int(cx, size, words)
+        args = vec_new()
+        vec_push(args, place)
+        vec_push(args, v)
+        vec_push(args, size)
+        ir_push(cx, ir_call(0, "sal_block_swap".to_int(), args, 0))
+        lower_field_drop_old(cx, &ty, v)
+        lower_field_drop_flat(cx, &ty, v, 0)
+        0
+    v
+
 # `*p = v` with `p` a cell parameter: the old value is released and the new one written back.
 fn lower_deref_assign(cx: &mut Cx, st: &TStmt, inner: &Expr) -> Int ! alloc
     match inner
         XIdent(name) => lower_deref_assign_named(cx, st, &name)
         _ =>
-            if is_cell_handle(cx, inner) == 1
+            if deref_block_words(cx, inner) > -9
+                lower_deref_block(cx, st, inner)
+            elsif is_cell_handle(cx, inner) == 1
                 v = lower_expr(cx, &st.expr)
                 cell = lower_expr(cx, inner)
                 deref_string_drop(cx, inner, cell)
@@ -3627,7 +3750,11 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
         ir_push(cx, ir_call(0, "sal_cell_set".to_int(), argv, 0))
         v
     elsif cx_is_cell(cx, name) == 0
-        lower_expr(cx, &st.expr)
+        place = XIdent(name.dup())
+        if deref_block_words(cx, &place) > -9
+            lower_deref_block(cx, st, &place)
+        else
+            lower_expr(cx, &st.expr)
     else
         v = lower_expr(cx, &st.expr)
         old = cx_lookup(cx, str_own(name))
@@ -5524,13 +5651,13 @@ fn list_set_clone_glue_call(cx: &mut Cx, d: Int, fname: &String) -> Int ! alloc
     vec_push(args, str_own(fname))
     ir_push(cx, ir_call(0, (&"sal_list_set_clone").to_int(), args, 0))
 
-fn struct_index_named(structs: &List[TStruct], name: &String, i: Int) -> Int ! alloc
-    if i >= structs.len()
-        0 - 1
-    elsif str_eq(&structs.get(i).name, name) == 1
-        i
-    else
-        struct_index_named(structs, name, i + 1)
+# The struct called `name`, whose lifetime arguments (`Ctx['a]`) are not part of its name.
+fn struct_index_named(structs: &List[TStruct], name: &String, from: Int) -> Int ! alloc
+    plain = tt_strip_lifetimes(name)
+    for i in from..structs.len()
+        if structs.get(i).name.eq(&plain) == 1
+            return i
+    -1
 
 # Bytewise `a < b` on strings (the order Rust's `sort` uses for `String`).
 fn str_lt(a: &String, b: &String) -> Int ! alloc

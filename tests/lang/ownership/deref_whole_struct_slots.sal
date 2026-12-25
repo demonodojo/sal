@@ -1,0 +1,34 @@
+# exit: 73
+# `*r = v` of a struct that no reference keeps as a block: a call, a loop, a branch, a clone, and
+# fields that are read before they are replaced.
+struct Pt
+    x: Int
+    y: Int
+
+struct Who
+    name: String
+    at: Pt
+    tags: List[String]
+
+fn who(name: &String, n: Int) -> Who ! alloc
+    tags = List.new[String]()
+    for i in 0..n
+        tags.push("t{i}")
+    Who(name.clone(), Pt(n, n + 1), tags)
+
+fn grow(w: &mut Who) -> Int ! alloc
+    *w = Who(w.name + "!", Pt(w.at.y, 0), List.new[String]())
+    w.name.len()
+
+fn main() -> Int ! alloc
+    w = who(&"ab", 2)
+    a = grow(&mut w)
+    r = &mut w
+    for i in 0..3
+        if i != 1
+            *r = who(&"xyz", i)
+    b = w.name.len() * 10 + w.at.y + w.tags.len()
+    other = who(&"clone", 4)
+    q = &mut w
+    *q = other.clone()
+    a + b + w.name.len() * 5 + w.at.x + other.tags.len() + w.tags.len() - 2

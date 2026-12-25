@@ -283,6 +283,10 @@ void sal_cell_set(int64_t cell, int64_t value);
 void sal_cell_free(int64_t cell);
 /* Writes one slot of an existing struct block and returns the same pointer. */
 int64_t sal_struct_set(int64_t raw, int64_t index, int64_t value);
+/* The address of one slot of a struct block, as a cell. */
+int64_t sal_struct_slot(int64_t raw, int64_t index);
+/* Exchanges the contents of two blocks of the same type (`*r = v`). */
+void sal_block_swap(int64_t dst, int64_t src, int64_t words);
 int64_t sal_struct_new(int64_t n);
 /* Legacy packed kind: 0 Int, 1 Float (bits), 2 Bool, 3 String, 4|n<<4|mask<<12 flat struct. */
 void *sal_list_new_typed(int64_t elem_kind);

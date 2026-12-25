@@ -1,0 +1,21 @@
+# exit: 9
+# The copy of a struct with a list has its own copy of the structs in its fields.
+struct Pt
+    x: Int
+    y: Int
+
+struct Who
+    name: String
+    at: Pt
+    tags: List[String]
+
+fn who(name: &String, n: Int) -> Who ! alloc
+    tags = List.new[String]()
+    for i in 0..n
+        tags.push("t{i}")
+    Who(name.clone(), Pt(n, n + 1), tags)
+
+fn main() -> Int ! alloc
+    other = who(&"clone", 4)
+    w = other.clone()
+    w.name.len() + w.tags.len()

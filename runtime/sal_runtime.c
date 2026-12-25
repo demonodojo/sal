@@ -3817,6 +3817,27 @@ typedef struct {
     int64_t (*val_clone)(int64_t);
 } SalDict;
 
+/* `*r = v` of a value in a block: `r` keeps its block, which takes the contents of the block of
+ * `v`, and that one is left with the old value for the caller to release. `words` is the size of
+ * a struct in words, or 0 a `List`, -1 a `Dict`, -2 a `Bytes`, -3 an `any[P]`. */
+void sal_block_swap(int64_t dst, int64_t src, int64_t words) {
+    if (dst < 4096 || src < 4096 || dst == src) {
+        return;
+    }
+    size_t n = words > 0      ? (size_t)words * sizeof(int64_t)
+               : words == 0   ? sizeof(SalList)
+               : words == -1  ? sizeof(SalDict)
+               : words == -2  ? sizeof(SalBytes)
+                              : sizeof(SalAnyBox);
+    unsigned char *a = (unsigned char *)(uintptr_t)dst;
+    unsigned char *b = (unsigned char *)(uintptr_t)src;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+
 /* String keys (key_kind 3) are borrowed from the caller and copied on insertion. Int keys
  * arrive as the integer itself in the pointer slot. */
 static int sal_dict_str_keys(const SalDict *d) {

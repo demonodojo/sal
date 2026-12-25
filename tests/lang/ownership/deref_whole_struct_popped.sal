@@ -1,0 +1,17 @@
+# exit: 7
+# `*r = v` of a struct that comes in a block of its own: the box goes once its fields move.
+struct Pt
+    x: Int
+    y: Int
+
+struct Who
+    name: String
+    at: Pt
+
+fn main() -> Int ! alloc
+    xs = List.new[Who]()
+    xs.push(Who("xyz".dup(), Pt(3, 4)))
+    w = Who("ab".dup(), Pt(0, 0))
+    r = &mut w
+    *r = xs.pop()
+    w.name.len() + w.at.y

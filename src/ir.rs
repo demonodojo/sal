@@ -548,7 +548,7 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
             d
         };
         let copy = match field_drop(&field.ty, strings, glue, 0) {
-            None => raw,
+            None => copy_flat_block(raw, &field.ty, transparent, strings, &mut counter, &mut ins),
             Some(FieldDrop::Call(release)) => {
                 let func = match release {
                     "sal_free" => "sal_strdup",
@@ -1285,6 +1285,88 @@ fn deref_field_cell<'a>(target: &'a Expr, strings: &StringEnv) -> Option<&'a Exp
     let Expr::Unary { op: UnOp::Deref, expr, .. } = target else { return None };
     (!matches!(expr.as_ref(), Expr::Ident { .. }) && is_cell_handle(expr, strings))
         .then_some(expr.as_ref())
+}
+
+/// `*r = v` with `r` the address of a block: `r` and the type of the value in it.
+fn deref_block_target<'a>(target: &'a Expr, strings: &StringEnv) -> Option<(&'a Expr, Type)> {
+    let Expr::Unary { op: UnOp::Deref, expr, .. } = target else { return None };
+    let ty = peel_ref_ty(strings.expr_type(expr)?).clone();
+    block_words(&ty, strings).is_some().then_some((expr.as_ref(), ty))
+}
+
+/// The size of the block of a `ty`, as `sal_block_swap` takes it: the fields of a struct, or the
+/// code of a container.
+fn block_words(ty: &Type, strings: &StringEnv) -> Option<i64> {
+    if let Type::Named { name, args, .. } | Type::Qualified { name, args, .. } = ty {
+        match (name.as_str(), args.len()) {
+            ("List", 1) => return Some(0),
+            ("Dict", 2) => return Some(-1),
+            ("Bytes", 0) => return Some(-2),
+            ("any", 1) => return Some(-3),
+            _ => {}
+        }
+    }
+    if strings.enum_name_for_type(ty).is_some() {
+        return None;
+    }
+    let sd = strings.structs.get(&strings.struct_name_for_type(ty)?)?;
+    (sd.fields.len() > 1).then_some(sd.fields.len() as i64)
+}
+
+/// A call that returns a block its caller owns: the element `pop` takes out of a list, or the
+/// payload taken out of an enum (the ones `scalarize` keeps in `copies`).
+fn hands_block_over(e: &Expr) -> bool {
+    let Expr::Call { func, .. } = e else { return false };
+    matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_pop" | "enum_take"))
+}
+
+/// The fields of the struct value `v`, which is moved: `v` may be a block of its own (`xs.pop()`),
+/// so its box goes, and those of the structs in its fields. `scalarize` drops the releases of a
+/// value in slots.
+fn take_fields(v: &str, sn: &str, strings: &StringEnv, counter: &mut u32, instructions: &mut Vec<IrInst>) -> Vec<String> {
+    let types: Vec<Type> = strings.structs[sn].fields.iter().map(|f| f.ty.clone()).collect();
+    let mut fields = extract_fields(v, sn, types.len(), counter, instructions);
+    for (field, ty) in fields.iter_mut().zip(&types) {
+        if let Some(inner) = crate::scalarize::agg_struct(ty, &strings.structs) {
+            let parts = take_fields(field, &inner, strings, counter, instructions);
+            *counter += 1;
+            *field = format!("t{counter}");
+            instructions.push(IrInst::Aggregate { dest: field.clone(), struct_name: inner, fields: parts });
+        }
+    }
+    instructions.push(IrInst::Call { dest: None, func: "sal_struct_free_box".into(), args: vec![v.to_string()] });
+    fields
+}
+
+/// Writes the whole value `v` in the block `place` and releases the value it replaces. A struct
+/// that `scalarize` may keep in slots goes field by field, as `p.f = v`; the rest exchange their
+/// blocks.
+fn store_block(place: &str, v: &str, ty: &Type, strings: &StringEnv, counter: &mut u32, instructions: &mut Vec<IrInst>) {
+    let konst = |value: i64, counter: &mut u32, instructions: &mut Vec<IrInst>| {
+        *counter += 1;
+        let dest = format!("t{counter}");
+        instructions.push(IrInst::ConstInt { dest: dest.clone(), value });
+        dest
+    };
+    if let Some(sn) = crate::scalarize::agg_struct(ty, &strings.structs) {
+        let sd = strings.structs[&sn].clone();
+        let fields = take_fields(v, &sn, strings, counter, instructions);
+        emit_user_drop(place, &sd, counter, instructions);
+        for (i, field) in fields.into_iter().enumerate() {
+            *counter += 1;
+            let old = format!("t{counter}");
+            instructions.push(IrInst::Extract { dest: old.clone(), base: place.to_string(), struct_name: sn.clone(), field_index: i as u32 });
+            emit_owned_value_drop(&old, &sd.fields[i].ty, strings, counter, instructions);
+            emit_flat_block_drop(&old, &sd.fields[i].ty, false, strings, instructions);
+            let index = konst(i as i64, counter, instructions);
+            instructions.push(IrInst::Call { dest: None, func: "sal_struct_set".into(), args: vec![place.to_string(), index, field] });
+        }
+        return;
+    }
+    let words = konst(block_words(ty, strings).unwrap_or(0), counter, instructions);
+    instructions.push(IrInst::Call { dest: None, func: "sal_block_swap".into(), args: vec![place.to_string(), v.to_string(), words] });
+    emit_owned_value_drop(v, ty, strings, counter, instructions);
+    emit_flat_block_drop(v, ty, false, strings, instructions);
 }
 
 /// `name` was rebound to `value`: a cell parameter writes it through to the caller.
@@ -3361,6 +3443,25 @@ fn nested_flat_block(ty: &Type, owner_transparent: bool, glue: Glue, depth: u32,
         && strings.structs.get(name).is_some_and(|d| d.type_params.is_empty() && !is_transparent_struct(d))
 }
 
+/// The copy of a field that owns nothing: a struct in a block of its own gets a new block with its
+/// fields, since `drop.<S>` of each holder releases one.
+fn copy_flat_block(raw: String, ty: &Type, owner_transparent: bool, strings: &StringEnv, counter: &mut u32, ins: &mut Vec<IrInst>) -> String {
+    let glue = Glue { nested: true, containers: true };
+    let Type::Named { name, .. } = ty else { return raw };
+    if !nested_flat_block(ty, owner_transparent, glue, 0, strings) {
+        return raw;
+    }
+    let types: Vec<Type> = strings.structs[name].fields.iter().map(|f| f.ty.clone()).collect();
+    let mut fields = extract_fields(&raw, name, types.len(), counter, ins);
+    for (field, ty) in fields.iter_mut().zip(&types) {
+        *field = copy_flat_block(std::mem::take(field), ty, false, strings, counter, ins);
+    }
+    *counter += 1;
+    let dest = format!("t{counter}");
+    ins.push(IrInst::Aggregate { dest: dest.clone(), struct_name: name.clone(), fields });
+    dest
+}
+
 /// Does a struct hold anything its glue releases, directly or in a nested struct?
 fn struct_has_heap(def: &crate::ast::StructDef, strings: &StringEnv, glue: Glue, depth: u32) -> bool {
     // A `frame` owns nothing: its constructor lends its columns (SPEC «Memoria»).
@@ -3558,6 +3659,8 @@ fn collect_assigned_stmt(st: &Stmt, strings: &StringEnv, names: &mut HashSet<Str
                 Expr::Ident { name, .. } => {
                     names.insert(name.clone());
                 }
+                // `*r = v` of a block writes the block: `r` keeps its name.
+                Expr::Unary { op: UnOp::Deref, .. } if deref_block_target(target, strings).is_some() => {}
                 Expr::Unary { op: UnOp::Deref, expr, .. } => {
                     if let Expr::Ident { name, .. } = expr.as_ref() {
                         names.insert(name.clone());
@@ -3998,6 +4101,16 @@ fn lower_stmt(
                 }
                 cell_write_back(&name, &v, instructions);
                 env.insert(name, v);
+            } else if let Some((expr, ty)) = deref_block_target(target, strings) {
+                let v = lower_expr(value, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+                let v = match copy_value_struct(&ty, strings) {
+                    // `*r = xs.get(0)`: the block is still the list's, and a `Copy` struct is
+                    // read out of it. `xs.pop()` hands its block over.
+                    Some((sn, n)) if !hands_block_over(value) => copy_struct_fields(&v, &sn, n, counter, instructions),
+                    _ => copy_flat_struct_ident("", value, v, strings, counter, instructions),
+                };
+                let place = lower_expr(expr, instructions, env, counter, regions, tensors, dim_params, fn_names, host_literals, strings);
+                store_block(&place, &v, &ty, strings, counter, instructions);
             } else {
                 lower_expr(
                     value,

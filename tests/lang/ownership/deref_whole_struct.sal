@@ -1,0 +1,49 @@
+# exit: 92
+# `*r = v` of a whole struct: with fields of its own, `Copy`, nested, and read from itself.
+struct P
+    n: Int
+    m: Int
+
+struct Named
+    name: String
+    pt: P
+
+struct Holder['a]
+    r: &'a mut Named
+    k: Int
+
+fn swap(p: &mut P) -> Int
+    *p = P(p.m, p.n)
+    p.n
+
+fn rename(p: &mut Named, name: &String) -> Int ! alloc
+    *p = Named(name.clone(), P(p.pt.m, 7))
+    0
+
+fn make(n: Int) -> P
+    P(n, n + 1)
+
+fn main() -> Int ! alloc
+    k = P(1, 2)
+    a = swap(&mut k)
+    q = &mut k
+    *q = make(10)
+    q.m = 20
+    other = P(4, 5)
+    b = k.n + k.m
+    r = &mut k
+    *r = other
+    other.n = 30
+    c = k.n * 2 + other.n - 20
+    who = Named("ann".dup(), P(1, 2))
+    rename(&mut who, &"robert")
+    d = who.name.len() + who.pt.n + who.pt.m
+    h = Holder(&mut who, 1)
+    *h.r = Named("li".dup(), P(3, 4))
+    pt = &mut who.pt
+    *pt = P(5, 6)
+    e = who.name.len() + who.pt.n + who.pt.m
+    xs = List.new[Named]()
+    xs.push(Named("x".dup(), P(0, 0)))
+    *xs.get_mut(0) = Named("four".dup(), P(1, 1))
+    a + b + c + d + e + xs.get(0).name.len() + xs.get(0).pt.n + 9
