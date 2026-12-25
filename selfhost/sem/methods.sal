@@ -164,7 +164,8 @@ fn prepare_methods(tp: TProgram, ndots: Int, errs: &mut List[String]) -> TProgra
 
 fn methods_resolve_fresh(tp: TProgram) -> TProgram ! alloc
     n = mr_reindex_fns(&tp.fns)
-    methods_resolve(tp, &mut ic_build(&tp, n, 1))
+    c = ic_build(&tp, n, 1)
+    methods_resolve(tp, &mut c)
 
 # Copied protocol bodies and inlined callbacks can originate in different modules. Give every
 # remaining dotted call its own id in this program before inference records its resolution.

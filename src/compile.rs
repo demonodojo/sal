@@ -126,6 +126,7 @@ fn compile_program_at(
     // temporaries) are then in the body the borrow checker publishes, and the lowering inserts
     // only releases.
     crate::ir::set_struct_drops(&strings_for_attrs);
+    let written = crate::borrowck::check_written_loans(program, &infer_out);
     let desugared = crate::drops::desugar_moves(
         program,
         &strings_for_attrs.types,
@@ -135,6 +136,7 @@ fn compile_program_at(
     );
     let program = &desugared;
     check_borrows(program, &infer_out)?;
+    written?;
     check_devices(program)?;
 
     let strings_env = StringEnv::from_program(program).with_infer(&infer_out);
@@ -202,6 +204,7 @@ fn compile_file_with_imports(
     // The types are inferred once, before the move desugaring: the desugared body reuses the
     // spans of the expressions it replaces, and re-inferring it would lose their types.
     let mut infers = Vec::with_capacity(graph.order.len());
+    let mut written = Vec::with_capacity(graph.order.len());
     for i in 0..graph.order.len() {
         // Local functions are already in the current program; borrow only the other modules'
         // definitions instead of cloning every imported FnDef and its AST for each module.
@@ -217,6 +220,7 @@ fn compile_file_with_imports(
         let strings = StringEnv::from_module_graph(&progs).with_infer(&infer_m);
         drop(progs);
         crate::ir::set_struct_drops(&strings);
+        written.push(crate::borrowck::check_written_loans(&graph.order[i].program, &infer_m));
         let desugared = crate::drops::desugar_moves(
             &graph.order[i].program,
             &strings.types,
@@ -229,10 +233,9 @@ fn compile_file_with_imports(
         graph.order[i].program = desugared;
         infers.push(infer_m);
     }
-    for (i, m) in graph.order.iter().enumerate() {
-        if let Err(d) = check_module_semantics_with_infer(m, &graph, &infers[i]) {
-            return Err(d);
-        }
+    for ((i, m), loans) in graph.order.iter().enumerate().zip(written) {
+        check_module_semantics_with_infer(m, &graph, &infers[i])?;
+        loans?;
     }
 
     let root = graph

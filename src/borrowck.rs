@@ -292,6 +292,12 @@ pub fn check_borrows(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
     crate::ownership::check_arena_params(&modded, infer)
 }
 
+/// The loans of `prog` as written, before `drops::desugar_moves`: `f(&mut c, &g(&mut c))` becomes
+/// `t = g(&mut c)` and `f(&mut c, &t)`, where the two loans of `c` no longer overlap.
+pub fn check_written_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
+    crate::ownership::with_checked_moves(prog, || check_loans(prog, infer))
+}
+
 /// Loans: two that overlap, or one that outlives its referent, are `E_BORROW`.
 fn check_loans(prog: &Program, infer: &InferOutput) -> DiagResult<()> {
     let structs = collect_structs(prog);
@@ -1394,9 +1400,9 @@ impl Cx<'_> {
                     });
                 self.walk_expr(scrutinee, if moves { Use::Move } else { Use::Read }, limit);
                 let held = self.sources(scrutinee).shared;
-                self.groups.push(arms.iter().map(|a| a.body.span()).collect());
+                self.groups.push(arms.iter().map(arm_extent).collect());
                 for arm in arms {
-                    self.push(arm.body.span().end.max(limit));
+                    self.push(arm_extent(arm).end.max(limit));
                     let mut names = Vec::new();
                     pattern_names(&arm.pattern, &mut names);
                     for n in names {
@@ -1590,6 +1596,13 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
         }
         Pattern::Wild(_) | Pattern::Int(..) | Pattern::Str(..) | Pattern::Regex(..) | Pattern::Symbol(..) => {}
     }
+}
+
+/// An arm from its pattern to the last thing its body evaluates: the span of a binary expression is
+/// the one of its operator.
+fn arm_extent(arm: &MatchArm) -> Span {
+    let end = arm.body.span().end.max(crate::mapping_access::extent_end(&arm.body));
+    Span { end, ..arm.span }
 }
 
 fn stmt_end(st: &Stmt) -> u32 {

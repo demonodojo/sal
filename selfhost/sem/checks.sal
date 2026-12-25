@@ -14,6 +14,12 @@ fn check_program(tp: &TProgram) -> Result[Int, String] ! alloc
     none = List.new[TProgram]()
     check_program_in(tp, &none, &List.new[String]())
 
+# The loans and moves of `tp` as written, before the move desugaring: `f(&mut c, &g(&mut c))`
+# becomes `t = g(&mut c)` and `f(&mut c, &t)`, where the two loans of `c` no longer overlap
+# (`check_written_loans` in src/borrowck.rs). An error of an earlier pass goes first.
+fn check_written_loans(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
+    result_coded(check_borrows(tp, progs), &"E_BORROW")
+
 # `progs`: every program of the module graph (empty when single-file). `callables`: the fns the module
 # can call, its own and the imported ones.
 fn check_program_in(tp: &TProgram, progs: &List[TProgram], callables: &List[String]) -> Result[Int, String] ! alloc

@@ -263,6 +263,17 @@ fn emit_ir_single_file(src: &String) -> Result[String, String] ! io, alloc
     else
         emit_ir_cached(&mut tp, &pre)
 
+# The checks see the desugared body that the drops pass lowers (`desugar_moves`), and the borrow
+# checker the written one too.
+fn check_desugared_single(tp: &mut TProgram) -> Result[Int, String] ! alloc
+    written = check_written_loans(tp, &List.new[TProgram]())
+    drops_desugar_single(tp)
+    checked = check_program(tp)
+    if result_is_err(&checked) == 1
+        checked
+    else
+        written
+
 fn emit_ir_cached(tp: &mut TProgram, pre: &String) -> Result[String, String] ! io, alloc
     dir = cache_dir()
     _m = dir.mkdir()
@@ -274,9 +285,7 @@ fn emit_ir_cached(tp: &mut TProgram, pre: &String) -> Result[String, String] ! i
         _w = write_file(metapath, "hit=1\n")
         result_ok_str(cached)
     else
-        # The checks see the desugared body that the drops pass lowers (`desugar_moves`).
-        drops_desugar_single(tp)
-        checked = check_program(tp)
+        checked = check_desugared_single(tp)
         if result_is_err(&checked) == 1
             result_pass_err_string(&checked)
         else
@@ -348,8 +357,7 @@ fn emit_keep_text(tp: &TProgram, text: &String) -> String ! alloc
 # The C text of `tp`, or the error of the first semantic check it fails (an effect its
 # signature does not declare, a moved value...).
 fn emit_c_checked(tp: &mut TProgram) -> Result[String, String] ! alloc
-    drops_desugar_single(tp)
-    checked = check_program(tp)
+    checked = check_desugared_single(tp)
     if result_is_err(&checked) == 1
         result_pass_err_string(&checked)
     else
@@ -396,8 +404,7 @@ fn emit_c_for_single(src: &String, source_path: &String, out_path: &String) -> R
         emit_c_parsed_file(&mut tp, source_path, out_path)
 
 fn emit_c_parsed_file(tp: &mut TProgram, source_path: &String, out_path: &String) -> Result[String, String] ! io, alloc
-    drops_desugar_single(tp)
-    checked = check_program(tp)
+    checked = check_desugared_single(tp)
     if result_is_err(&checked) == 1
         result_pass_err_string(&checked)
     elsif str_len(source_path) == 0
@@ -467,8 +474,13 @@ fn emit_c_from_path(source_path: &String, out_path: &String) -> Result[String, S
         result_pass_err_string(&g)
     else
         _w = dep_warnings_graph(&graph)
+        written = check_written_loans_graph(&graph, 0)
         drops_desugar_graph(&mut graph)
-        chk = check_all_modules(&graph, &proot)
+        checked = check_all_modules(&graph, &proot)
+        chk = if result_is_err(&checked) == 1
+            checked
+        else
+            written
         if result_is_err(&chk) == 1
             result_pass_err_string(&chk)
         else

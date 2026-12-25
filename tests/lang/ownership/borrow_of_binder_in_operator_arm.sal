@@ -1,0 +1,17 @@
+# exit: 1
+enum X
+    A(String)
+    B(Int)
+
+fn size(s: &String) -> Int
+    s.len()
+
+fn f(x: X) -> Int ! alloc
+    # The loan of `s` ends inside its arm, on the right of the operator.
+    n = match x
+        A(s) => 0 - 2 + size(&s)
+        B(k) => k
+    n
+
+fn main() -> Int ! alloc
+    f(A("abc"))

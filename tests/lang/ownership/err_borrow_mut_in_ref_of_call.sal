@@ -1,0 +1,14 @@
+# error: E_BORROW
+struct C
+    n: Int
+
+fn g(c: &mut C) -> String ! alloc
+    c.n = c.n + 1
+    "x"
+
+fn line(c: &mut C, s: &String) -> Int
+    c.n + s.len()
+
+fn main() -> Int ! alloc
+    c = C(1)
+    line(&mut c, &g(&mut c))

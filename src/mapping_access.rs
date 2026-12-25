@@ -510,7 +510,7 @@ fn write(target: &Expr, value: Expr, selection: Selection, types: &ExprTypes, en
 }
 
 /// Where an expression ends in the source. The span of a binary operation is its operator.
-fn extent_end(e: &Expr) -> u32 {
+pub(crate) fn extent_end(e: &Expr) -> u32 {
     let own = e.span().end;
     match e {
         Expr::Call { func, args, .. } => args.iter().map(extent_end).fold(own.max(extent_end(func)), u32::max),

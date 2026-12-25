@@ -759,6 +759,17 @@ fn extern_fn_arity(order: &Graph, mi: Int, callables: &List[String]) -> ModuleEx
 fn check_all_modules(order: &Graph, proot: &String) -> Result[Int, String] ! io, alloc
     check_all_modules_order(order, 0, list_len(&order.mods), proot)
 
+# `check_written_loans` of every module, before `drops_desugar_graph`.
+fn check_written_loans_graph(order: &Graph, i: Int) -> Result[Int, String] ! alloc
+    if i >= order.progs.len()
+        result_ok(0)
+    else
+        step = check_written_loans(&check_graph_type_view(&order.progs.get(i), &order.progs), &order.progs)
+        if result_is_err(&step) == 1
+            step
+        else
+            check_written_loans_graph(order, i + 1)
+
 fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Result[Int, String] ! io, alloc
     if i >= n
         result_ok(0)

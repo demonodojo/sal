@@ -1,0 +1,13 @@
+# error: E_MOVED
+struct P
+    s: String
+
+fn mk(p: &P) -> String ! alloc
+    p.s.clone()
+
+fn take(p: P, s: &String) -> Int
+    p.s.len() + s.len()
+
+fn main() -> Int ! alloc
+    p = P("abc")
+    take(p, &mk(&p))

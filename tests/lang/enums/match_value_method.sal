@@ -1,0 +1,19 @@
+# exit: 3
+enum X
+    A(String)
+    B(Int)
+
+fn pick(s: &String) -> &String
+    s
+
+fn own(s: &String) -> String ! alloc
+    s.clone()
+
+fn f(x: &X) -> Int ! alloc
+    e = match x
+        A(s) => own(&s)
+        _ => ""
+    e.len()
+
+fn main() -> Int ! alloc
+    f(&A("abc"))

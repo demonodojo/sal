@@ -712,7 +712,8 @@ fn cir_float_text(cc: &mut Cc, a: &String, d: &String) -> String ! alloc
     elsif cir_is_num(a) == 1
         a.dup()
     else
-        cc_line(&mut cc, &("  int64_t " + d + "_sb = " + cir_op(&mut cc, a) + "; double " + d + "_sv; __builtin_memcpy(&" + d + "_sv, &" + d + "_sb, 8);\n"))
+        word = cir_op(&mut cc, a)
+        cc_line(&mut cc, &("  int64_t " + d + "_sb = " + word + "; double " + d + "_sv; __builtin_memcpy(&" + d + "_sv, &" + d + "_sb, 8);\n"))
         d + "_sv"
 
 # `neg` over a tensor: the runtime kernel writes a fresh buffer of `len` floats.

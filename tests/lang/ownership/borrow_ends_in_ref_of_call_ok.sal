@@ -1,0 +1,14 @@
+# exit: 3
+struct C
+    n: Int
+
+fn g(c: &mut C) -> String ! alloc
+    c.n = c.n + 1
+    "x"
+
+fn line(s: &String, c: &mut C) -> Int
+    c.n + s.len()
+
+fn main() -> Int ! alloc
+    c = C(1)
+    line(&g(&mut c), &mut c)
