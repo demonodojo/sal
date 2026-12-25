@@ -595,6 +595,13 @@ fn bind_push_c(cx: &mut Cx, b: Int, c: Int) -> Int ! alloc
     bind_mut(cx, b).conc.push(c)
     0
 
+# Forgets the axes of `b`: a tensor assigned again brings its own.
+fn bind_clear_dims(cx: &mut Cx, b: Int) -> Int ! alloc
+    r = bind_mut(cx, b)
+    r.dims = List.new[Int]()
+    r.conc = List.new[Int]()
+    0
+
 # Appends one dimension: declared extent `d`, concrete `c`.
 fn bind_push_dim(cx: &mut Cx, b: Int, d: Int, c: Int) -> Int ! alloc
     bind_mut(cx, b).push_dim(d, c)
@@ -752,6 +759,8 @@ fn str_contains_tensor(ty: &String) -> Int ! alloc
 fn parse_tensor_type(ty: &String, b: &mut Bind) -> Int ! alloc
     b.tensor = 0
     b.ndims = 0
+    b.dims = List.new[Int]()
+    b.conc = List.new[Int]()
     b.elem = 4
     if str_contains_tensor(ty) == 0
         0

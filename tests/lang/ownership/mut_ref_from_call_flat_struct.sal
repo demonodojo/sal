@@ -1,0 +1,13 @@
+# exit: 12
+struct P
+    n: Int
+    m: Int
+
+fn pick(p: &mut P) -> &mut P
+    p
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    r = pick(&mut p)
+    r.n = 10
+    p.n + p.m

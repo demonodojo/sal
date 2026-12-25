@@ -1,0 +1,22 @@
+# exit: 33
+struct P
+    n: Int
+    xs: List[Int]
+
+fn pick(p: &mut P) -> &mut P
+    p
+
+fn main() -> Int ! alloc
+    p = P(0, List.new[Int]())
+    i = 0
+    while i < 3
+        r = pick(&mut p)
+        r.n = r.n + 10
+        if i == 1
+            u = &mut p
+            u.xs = List.new[Int]()
+        else
+            p.xs.push(i)
+        p.xs.push(i)
+        i = i + 1
+    p.n + p.xs.len()

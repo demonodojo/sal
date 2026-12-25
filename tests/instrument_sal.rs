@@ -239,6 +239,35 @@ fn instrument_strict_tensor_call_distinguishes_borrow_and_move() {
     assert!(!stderr.contains("LEAK") && !stderr.contains("DOUBLE_FREE"), "{stderr}");
 }
 
+/// Tensors that change hands: moved by `to`, returned by a user fn, handed over by one branch or
+/// one turn of a loop. LeakSanitizer does not see these leaks: the registry of places of the
+/// runtime keeps the buffers reachable.
+#[test]
+fn instrument_strict_tensors_that_change_hands_are_freed() {
+    let names = [
+        "param_moved_by_to",
+        "param_moved_by_to_returned",
+        "to_in_branch",
+        "fn_result_in_branches",
+        "fn_result_in_loop",
+        "fn_result_before_return",
+        "moved_on_one_path",
+        "loop_moves_on_one_path",
+        "loop_returns_early",
+        "local_handed_by_branch",
+        "literal_assigned_again",
+    ];
+    for name in names {
+        let path = root().join(format!("tests/lang/tensors/tensor_{name}.sal"));
+        let src = std::fs::read_to_string(&path).expect("read");
+        let exit = src.lines().next().and_then(|l| l.strip_prefix("# exit: ")).and_then(|n| n.parse().ok()).expect("exit header");
+        let out = run_strict(&src, name);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(exit), "{name}: {stderr}");
+        assert!(!stderr.contains("LEAK"), "{name}: {stderr}");
+    }
+}
+
 /// `to gpu load(..)` moves the loaded block to the gpu heap (the compiler does not know its
 /// size; the runtime does), and an elementwise op (`relu`) keeps its result on the place of
 /// its input: every bounds check of the gpu matmuls finds its block on the gpu.

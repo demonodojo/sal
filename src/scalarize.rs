@@ -371,6 +371,9 @@ struct Scope {
     /// Locals that live in a carrier box while a nested body borrows them `&mut`: local ->
     /// (struct, box). See `Pass::pin`.
     pinned: HashMap<String, (String, String)>,
+    /// A struct read from a field of a scalarised one: value -> (container, first slot in it).
+    /// A write through a `&mut` of the field (`t = &mut q.p`) is a write of the container.
+    parents: HashMap<String, (String, usize)>,
 }
 
 /// A local pinned for one nested instruction: its struct, its box, and whether this
@@ -389,6 +392,8 @@ struct Pass<'a> {
     fresh: u32,
     /// SSA name of a string constant.
     strs: HashMap<String, String>,
+    /// Value of an integer constant (the field index of `sal_struct_set`).
+    ints: HashMap<String, i64>,
     /// `sal_desc_copy` of a struct (`S...`): the box is freed after its fields move out.
     copies: HashSet<String>,
     /// Values the fn rebuilds by writing a field (`c.f = v`), with their struct (`rebuilt_values`).
@@ -443,6 +448,7 @@ fn scalarize_fn(
         ret: sig.ret.clone(),
         fresh: 0,
         strs: HashMap::new(),
+        ints: HashMap::new(),
         copies: HashSet::new(),
         rebuilt: rebuilt_values(&f.instructions),
         released: HashSet::new(),
@@ -589,9 +595,24 @@ impl<'a> Pass<'a> {
 
     /// The arguments the calls of `insts` (nested bodies included) pass to an `&mut` parameter
     /// that takes a box, in order of first use.
-    fn mut_borrowed(&self, insts: &[IrInst], found: &mut Vec<String>) {
+    ///
+    /// A field stored in place (`r = &mut p`, `r.f = v`: `sal_struct_set`) counts too, with the
+    /// structs that contain the one it writes. `parents` maps a field read to its container.
+    fn mut_borrowed(&self, insts: &[IrInst], parents: &mut HashMap<String, String>, found: &mut Vec<String>) {
         for inst in insts {
             match inst {
+                IrInst::Extract { dest, base, .. } => {
+                    parents.insert(dest.clone(), base.clone());
+                }
+                IrInst::Call { func, args, .. } if func == "sal_struct_set" => {
+                    let mut at = args.first();
+                    while let Some(a) = at {
+                        if !found.contains(a) {
+                            found.push(a.clone());
+                        }
+                        at = parents.get(a);
+                    }
+                }
                 IrInst::Call { func, args, .. } => {
                     let Some(sig) = self.sigs.get(func) else { continue };
                     for (i, a) in args.iter().enumerate() {
@@ -602,20 +623,20 @@ impl<'a> Pass<'a> {
                     }
                 }
                 IrInst::If { then_body, else_body, .. } => {
-                    self.mut_borrowed(then_body, found);
-                    self.mut_borrowed(else_body, found);
+                    self.mut_borrowed(then_body, parents, found);
+                    self.mut_borrowed(else_body, parents, found);
                 }
                 IrInst::While { cond_insts, body, .. } => {
-                    self.mut_borrowed(cond_insts, found);
-                    self.mut_borrowed(body, found);
+                    self.mut_borrowed(cond_insts, parents, found);
+                    self.mut_borrowed(body, parents, found);
                 }
                 IrInst::Switch { arms, default_body, .. } => {
                     for arm in arms {
-                        self.mut_borrowed(&arm.body, found);
+                        self.mut_borrowed(&arm.body, parents, found);
                     }
-                    self.mut_borrowed(default_body, found);
+                    self.mut_borrowed(default_body, parents, found);
                 }
-                IrInst::KernelGrid { body, .. } => self.mut_borrowed(body, found),
+                IrInst::KernelGrid { body, .. } => self.mut_borrowed(body, parents, found),
                 _ => {}
             }
         }
@@ -628,7 +649,8 @@ impl<'a> Pass<'a> {
     /// would be lost at the join (the next iteration, the code after the branch).
     fn pin(&mut self, inst: &IrInst, scope: &mut Scope, out: &mut Vec<IrInst>) -> Vec<Pin> {
         let mut names = Vec::new();
-        self.mut_borrowed(std::slice::from_ref(inst), &mut names);
+        let mut parents = scope.parents.iter().map(|(k, (p, _))| (k.clone(), p.clone())).collect();
+        self.mut_borrowed(std::slice::from_ref(inst), &mut parents, &mut names);
         let mut pins = Vec::new();
         for local in names {
             let Some(v) = scope.vals.get(&local).cloned() else { continue };
@@ -641,6 +663,66 @@ impl<'a> Pass<'a> {
             pins.push(Pin { local, struct_name: v.name, handle, owner: true });
         }
         pins
+    }
+
+    /// `sal_struct_set(name, index, value)` of a scalarised struct: the field takes its new slots,
+    /// in `name` and in every struct that contains it. A pinned one lives in its box, which takes
+    /// them too.
+    fn set_field(&mut self, name: &str, index: &str, value: &str, scope: &mut Scope, out: &mut Vec<IrInst>) {
+        let kinds = self.field_kinds(&scope.vals[name].name);
+        let index = self.ints.get(index).map_or(0, |i| *i as usize);
+        let width = |k: &Option<String>| k.as_ref().map_or(1, |inner| slot_count(inner, self.structs));
+        let mut at: usize = kinds[..index].iter().map(width).sum();
+        let new = match &kinds[index] {
+            Some(inner) => self.slots_of_moved(value, inner, scope, out),
+            None => vec![self.plain(value, scope, out)],
+        };
+        let mut cur = Some(name.to_string());
+        while let Some(name) = cur {
+            let Some(v) = scope.vals.get_mut(&name) else { break };
+            v.slots[at..at + new.len()].clone_from_slice(&new);
+            scope.boxed.remove(&name);
+            if let Some((sn, handle)) = scope.pinned.get(&name).cloned() {
+                self.store_slots(&handle, &sn, at, &new, out);
+            }
+            cur = scope.parents.get(&name).map(|(container, first)| {
+                at += first;
+                container.clone()
+            });
+        }
+    }
+
+    /// Writes `new` into the box of a `sn`, from its slot `at` on (nested structs are boxes).
+    fn store_slots(&mut self, handle: &str, sn: &str, at: usize, new: &[String], out: &mut Vec<IrInst>) {
+        let mut first = 0usize;
+        for (i, k) in self.field_kinds(sn).iter().enumerate() {
+            let n = k.as_ref().map_or(1, |inner| slot_count(inner, self.structs));
+            let (from, to) = (at.max(first), (at + new.len()).min(first + n));
+            if from < to {
+                let part = &new[from - at..to - at];
+                let d = self.fresh();
+                match k {
+                    Some(inner) => {
+                        out.push(IrInst::Extract {
+                            dest: d.clone(),
+                            base: handle.to_string(),
+                            struct_name: sn.to_string(),
+                            field_index: i as u32,
+                        });
+                        self.store_slots(&d, inner, from - first, part, out);
+                    }
+                    None => {
+                        out.push(IrInst::ConstInt { dest: d.clone(), value: i as i64 });
+                        out.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_struct_set".into(),
+                            args: vec![handle.to_string(), d, part[0].clone()],
+                        });
+                    }
+                }
+            }
+            first += n;
+        }
     }
 
     /// Reads a pinned local back from its box into fresh slots of `scope`.
@@ -685,7 +767,11 @@ impl<'a> Pass<'a> {
 
     fn inst(&mut self, inst: &IrInst, scope: &mut Scope, out: &mut Vec<IrInst>) {
         match inst {
-            IrInst::ConstInt { .. } | IrInst::ConstFloat { .. } | IrInst::ConstSymbol { .. } | IrInst::Drop { .. } => out.push(inst.clone()),
+            IrInst::ConstInt { dest, value } => {
+                self.ints.insert(dest.clone(), *value);
+                out.push(inst.clone());
+            }
+            IrInst::ConstFloat { .. } | IrInst::ConstSymbol { .. } | IrInst::Drop { .. } => out.push(inst.clone()),
             IrInst::ConstString { dest, value } => {
                 self.strs.insert(dest.clone(), value.clone());
                 out.push(inst.clone());
@@ -831,6 +917,7 @@ impl<'a> Pass<'a> {
                         match &kinds[idx] {
                             Some(inner) => {
                                 let n = slot_count(inner, self.structs);
+                                scope.parents.insert(dest.clone(), (base.clone(), at));
                                 scope.vals.insert(
                                     dest.clone(),
                                     Val {
@@ -866,6 +953,9 @@ impl<'a> Pass<'a> {
                 scope.vals.insert(local.clone(), Val { name: sn.clone(), slots });
                 scope.boxed.remove(&local);
                 self.free_carrier(&sn, &handle, fresh_box, out);
+            }
+            IrInst::Call { func, args, .. } if func == "sal_struct_set" && args.len() == 3 && scope.vals.contains_key(&args[0]) => {
+                self.set_field(&args[0], &args[1], &args[2], scope, out);
             }
             IrInst::Call { dest, func, args } => self.call(dest, func, args, scope, out),
             IrInst::AnyBox { dest, vtable, payload, drop_slot } => {

@@ -1,0 +1,17 @@
+# exit: 3
+fn mk(k: Float) -> Tensor[F32, 1, 2] on cpu ! alloc
+    tensor[[1.0, k]]
+
+fn f(c: Int) -> Int ! alloc
+    a = if c == 1
+        mk(2.0)
+    else
+        mk(0.0) * 3.0
+    b = argmax(a, 2)
+    if c == 1
+        b + argmax(mk(5.0), 2)
+    else
+        b
+
+fn main() -> Int ! alloc
+    f(1) + f(0) + f(1) - 1

@@ -1,0 +1,21 @@
+# exit: 23
+struct P
+    n: Int
+    m: Int
+
+struct Q
+    p: P
+    name: String
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    r = &mut p
+    r.n = 10
+    r.m = r.m + 1
+    q = Q(P(1, 1), d"a")
+    s = &mut q
+    s.name = d"bcd"
+    s.p.n = 4
+    t = &mut q.p
+    t.m = 3
+    p.n + p.m + q.p.n + q.p.m + q.name.len()

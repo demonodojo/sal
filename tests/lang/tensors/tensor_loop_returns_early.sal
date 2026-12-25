@@ -1,0 +1,13 @@
+# exit: 4
+fn f(k: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    i = 0
+    while i < 5
+        if i == k
+            return i + argmax(a, 2)
+        a = a * 2.0
+        i = i + 1
+    argmax(a, 2)
+
+fn main() -> Int ! alloc
+    f(2) + f(9)

@@ -1,0 +1,12 @@
+# exit: 12
+fn f(c: Int) -> Int ! alloc, gpu
+    a = tensor[[1.0, 2.0]]
+    if c == 1
+        g = to gpu a
+        h = to cpu g
+        argmax(h, 2) + 1
+    else
+        argmax(a, 2) + 3
+
+fn main() -> Int ! alloc, gpu
+    f(1) + f(0) + f(0) + f(1)

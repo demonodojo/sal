@@ -18,7 +18,8 @@
 # `kinds` maps it to its field kinds, each followed by `;` and the whole after a `#` (a kind is
 # the struct a field is scalarised as, or "": `field_kinds`); `sigs` maps a fn to its signature
 # (`sc_sig_text`). The rest is the state of the function being rewritten: `ret` the struct it
-# returns, `fresh` the counter of `sv` names, `strs` the string constants, `copies` the fresh
+# returns, `fresh` the counter of `sv` names, `strs` the string constants, `ints` the
+# integer ones (the field index of `sal_struct_set`), `copies` the fresh
 # heap copies of a struct (freed once their fields move into slots), `released` the copies
 # `slots_of_moved` already freed, and `carriers` the `any` boxes holding a scalarised local
 # (`any box -> local|struct|carrier|fresh`).
@@ -44,6 +45,7 @@ struct Scalarize
     ret: String
     fresh: Int
     strs: HT
+    ints: HT
     copies: HT
     released: HT
     carriers: HT
@@ -63,7 +65,7 @@ static Scalarize.new(structs: &List[TStruct], fns: &List[TFn]) -> Scalarize ! al
             ks = "#".dup() + sc_field_kinds(structs, &sd)
             kinds.put(&sd.name, &ks)
         i = i + 1
-    sc = Scalarize(aggs, kinds, HT.new(fns.len() + 8), "", 0, HT.new(8), HT.new(8), HT.new(8), HT.new(8))
+    sc = Scalarize(aggs, kinds, HT.new(fns.len() + 8), "", 0, HT.new(8), HT.new(8), HT.new(8), HT.new(8), HT.new(8))
     j = 0
     while j < fns.len()
         f = fns.get(j)
@@ -184,6 +186,7 @@ method Scalarize.run(&mut self, name: &String, params: &List[String], insts: &Li
     self.ret = sc_sig_ret(&sig)
     self.fresh = 0
     self.strs = HT.new(8)
+    self.ints = HT.new(8)
     self.copies = HT.new(8)
     self.released = HT.new(8)
     self.carriers = HT.new(8)
@@ -300,18 +303,29 @@ method Scalarize.unbox(&mut self, handle: &String, sn: &String, out: &mut List[I
     slots
 
 # The arguments the calls of `insts` (nested bodies included) pass to an `&mut` parameter that
-# takes a box, in order of first use.
-method Scalarize.mut_borrowed(&self, insts: &List[Inst], found: &mut List[String]) -> Int ! alloc
+# takes a box, in order of first use. A field stored in place (`r = &mut p`, `r.f = v`:
+# `sal_struct_set`) counts too, with the structs that contain the one it writes: `parents` maps
+# a field read to its container (`container|slot`).
+method Scalarize.mut_borrowed(&self, insts: &List[Inst], parents: &mut HT, found: &mut List[String]) -> Int ! alloc
     i = 0
     while i < insts.len()
         inst = insts.get(i)
-        self.mut_borrowed_one(&inst, found)
+        self.mut_borrowed_one(&inst, parents, found)
         i = i + 1
     0
 
-method Scalarize.mut_borrowed_one(&self, inst: &Inst, found: &mut List[String]) -> Int ! alloc
+method Scalarize.mut_borrowed_one(&self, inst: &Inst, parents: &mut HT, found: &mut List[String]) -> Int ! alloc
     k = inst.kind
-    if k == II_CALL()
+    if k == II_EXTRACT()
+        parents.put(&inst.dest, &(inst.s1 + "|0"))
+    elsif k == II_CALL() && inst.s1.eq("sal_struct_set") == 1
+        at = sc_nth(&inst.strs, 0)
+        while at.len() > 0
+            if sc_in(found, &at) == 0
+                found.push(at.clone())
+            at = sc_nth(&sc_split(&parents.get(&at), 124), 0)
+        0
+    elsif k == II_CALL()
         sig = self.sigs.get(&inst.s1)
         if sig.len() > 0
             params = sc_sig_params(&sig)
@@ -326,15 +340,15 @@ method Scalarize.mut_borrowed_one(&self, inst: &Inst, found: &mut List[String]) 
                 j = j + 1
         0
     elsif k == II_IF() || k == II_WHILE()
-        self.mut_borrowed(&inst.b1, found)
-        self.mut_borrowed(&inst.b2, found)
+        self.mut_borrowed(&inst.b1, parents, found)
+        self.mut_borrowed(&inst.b2, parents, found)
     elsif k == II_SWITCH()
         r = 0
         while r < inst.rows.len()
             arm = inst.rows.get(r)
-            self.mut_borrowed(&arm.b1, found)
+            self.mut_borrowed(&arm.b1, parents, found)
             r = r + 1
-        self.mut_borrowed(&inst.b1, found)
+        self.mut_borrowed(&inst.b1, parents, found)
     else
         0
 
@@ -344,7 +358,8 @@ method Scalarize.mut_borrowed_one(&self, inst: &Inst, found: &mut List[String]) 
 # `local|struct|box|owner` (owner 1 when this instruction made the box).
 method Scalarize.pin(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List[Inst]) -> List[String] ! alloc
     names = List.new[String]()
-    self.mut_borrowed_one(inst, &mut names)
+    parents = sc_ht_copy(&scope.parents)
+    self.mut_borrowed_one(inst, &mut parents, &mut names)
     pins = List.new[String]()
     i = 0
     while i < names.len()
@@ -363,6 +378,85 @@ method Scalarize.pin(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut List
                 pins.push(local.dup() + "|" + pv + "|1")
         i = i + 1
     pins
+
+# `sal_struct_set(name, index, value)` of a scalarised struct: the field takes its new slots, in
+# `name` and in every struct that contains it. A pinned one lives in its box, which takes them too.
+method Scalarize.set_field(&mut self, args: &List[String], scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
+    cur = args.get(0).clone()
+    index = sc_num(&self.ints.get(args.get(1)))
+    kinds = self.field_kinds(&sc_val_struct(&scope.vals.get(&cur)))
+    at = 0
+    i = 0
+    while i < index
+        at = at + self.kind_width(kinds.get(i))
+        i = i + 1
+    kd = kinds.get(index).clone()
+    fresh = List.new[String]()
+    if kd.len() > 0
+        part = self.slots_of_moved(args.get(2), &kd, scope, out)
+        sc_extend(&mut fresh, &part)
+    else
+        fresh.push(self.plain(args.get(2), scope, out))
+    while scope.has_val(&cur) == 1
+        v = scope.vals.get(&cur)
+        sn = sc_val_struct(&v)
+        slots = sc_val_slots(&v)
+        j = 0
+        while j < fresh.len()
+            slots.set(at + j, fresh.get(j).clone())
+            j = j + 1
+        scope.vals.put(&cur, &sc_val(&sn, &slots))
+        scope.boxed.put(&cur, &"")
+        pn = scope.pinned.get(&cur)
+        if pn.len() > 0
+            self.store_slots(sc_split(&pn, 124).get(1), &sn, at, &fresh, out)
+        up = sc_split(&scope.parents.get(&cur), 124)
+        cur = sc_nth(&up, 0)
+        if up.len() > 1
+            at = at + sc_num(up.get(1))
+    0
+
+# Slots of a field of kind `k` (`field_kinds`).
+method Scalarize.kind_width(&self, k: &String) -> Int ! alloc
+    if k.len() > 0
+        self.slot_count(k)
+    else
+        1
+
+# Writes `fresh` into the box of a `sn`, from its slot `at` on (nested structs are boxes).
+method Scalarize.store_slots(&mut self, handle: &String, sn: &String, at: Int, fresh: &List[String], out: &mut List[Inst]) -> Int ! alloc
+    kinds = self.field_kinds(sn)
+    first = 0
+    i = 0
+    while i < kinds.len()
+        k = kinds.get(i)
+        n = self.kind_width(k)
+        start = if at > first
+            at
+        else
+            first
+        end = if at + fresh.len() < first + n
+            at + fresh.len()
+        else
+            first + n
+        if start < end
+            d = self.new_name()
+            if k.len() > 0
+                out.push(sc_mk(II_EXTRACT(), &d, handle, sn, i, List.new[String]()))
+                part = sc_sub(fresh, start - at, end - start)
+                self.store_slots(&d, k, start - first, &part, out)
+                0
+            else
+                out.push(sc_mk(II_CI(), &d, &"", &"", i, List.new[String]()))
+                words = List.new[String]()
+                words.push(handle.clone())
+                words.push(d)
+                words.push(fresh.get(start - at).clone())
+                out.push(ir_call_s(&"", &"sal_struct_set", &words, 0))
+                0
+        first = first + n
+        i = i + 1
+    0
 
 # Reads a pinned local back from its box into fresh slots of `scope`.
 method Scalarize.reload(&mut self, local: &String, sn: &String, handle: &String, scope: &mut ScScope, out: &mut List[Inst]) -> Int ! alloc
@@ -418,6 +512,10 @@ method Scalarize.rewrite(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut 
         self.strs.put(&inst.dest, &inst.s1)
         out.push(inst.clone())
         0
+    elsif k == II_CI()
+        self.ints.put(&inst.dest, &inst.n1.to_str())
+        out.push(inst.clone())
+        0
     elsif k == II_BIN()
         ni = inst.clone()
         ni.s2 = self.plain(&inst.s2, scope, out)
@@ -452,6 +550,8 @@ method Scalarize.rewrite(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut 
     elsif k == II_CALL()
         if self.is_carrier_release(inst) == 1
             self.carrier_release(inst, scope, out)
+        elsif inst.s1.eq("sal_struct_set") == 1 && scope.has_val(&sc_nth(&inst.strs, 0)) == 1
+            self.set_field(&inst.strs, scope, out)
         else
             self.call(inst, scope, out)
     elsif k == II_ANYBOX()
@@ -522,6 +622,7 @@ method Scalarize.extract(&mut self, inst: &Inst, scope: &mut ScScope, out: &mut 
                 part = sc_sub(&slots, at, n)
                 pv = sc_val(&kd, &part)
                 scope.vals.put(&inst.dest, &pv)
+                scope.parents.put(&inst.dest, &(inst.s1 + "|" + at.to_str()))
             else
                 s = sc_nth(&slots, at)
                 out.push(ir_bin_s(&inst.dest, &"add", &s, &"0"))
@@ -1255,6 +1356,15 @@ fn sc_sub(xs: &List[String], at: Int, n: Int) -> List[String] ! alloc
         out.push(sc_nth(xs, i))
         i = i + 1
     out
+
+# The value of a decimal written by `to_str` (not negative).
+fn sc_num(s: &String) -> Int
+    n = 0
+    i = 0
+    while i < s.len()
+        n = n * 10 + s.char(i) - 48
+        i = i + 1
+    n
 
 fn sc_extend(out: &mut List[String], xs: &List[String]) -> Unit ! alloc
     i = 0

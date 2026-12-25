@@ -1,0 +1,15 @@
+# exit: 9
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    r = &mut p
+    r.n = 3
+    r = &mut q
+    r.n = 3
+    r = &mut p
+    r.m = 1
+    p.n + p.m + q.n + q.m

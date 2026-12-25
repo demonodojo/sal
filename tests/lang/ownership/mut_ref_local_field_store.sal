@@ -1,0 +1,17 @@
+# exit: 12
+struct P
+    n: Int
+    xs: List[Int]
+
+fn pick(p: &mut P) -> &mut P
+    p
+
+fn main() -> Int ! alloc
+    p = P(1, List.new[Int]())
+    r = &mut p
+    ys = List.new[Int]()
+    ys.push(5)
+    ys.push(6)
+    r.xs = ys
+    r.n = 10
+    p.n + p.xs.len()

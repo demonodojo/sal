@@ -3276,6 +3276,7 @@ fn inherit_tensor(cx: &mut Cx, name: Int, v: Int) -> Int ! alloc
             bind_set_elem(cx, bb, bind_elem(cx, src))
             bind_set_ndims(cx, bb, bind_ndims(cx, src))
             bind_set_place(cx, bb, bind_place(cx, src))
+            bind_clear_dims(cx, bb)
             i = 0
             while i < bind_dims_len(cx, src)
                 bind_push_d(cx, bb, bind_dim(cx, src, i))
@@ -3294,6 +3295,7 @@ fn bind_tensor_lit(cx: &mut Cx, name: Int, nr: Int, nc: Int) -> Int ! alloc
     else
         bind_set_tensor(cx, bb, 1)
         bind_set_ndims(cx, bb, 2)
+        bind_clear_dims(cx, bb)
         bind_push_dim(cx, bb, nr, nr)
         bind_push_dim(cx, bb, nc, nc)
 
@@ -3418,12 +3420,23 @@ fn lambda_push(cx: &mut Cx, name: &String, param: &String, body: &Expr) -> Int !
     _p = cx.lams.push(Lam(name.dup(), param.dup(), tc_expr(body)))
     0
 
-# A local bound to `list_get` aliases the element's block: a field store writes that block.
+# A local bound to `list_get` aliases the element's block, and one bound to `&mut p` the block of
+# `p`: a field store writes that block, as in Rust.
 fn mark_box_place(cx: &mut Cx, name: &String, value: &Expr) -> Int ! alloc
-    key = "box:" + name
-    match value
-        XCall(fname, args, targs, xp) => tenv_bind(&mut cx.env, &key, &box_mark(is_list_get(&fname)))
-        _ => tenv_bind(&mut cx.env, &key, &"")
+    mark = match value
+        XCall(fname, args, targs, xp) => box_mark(is_list_get(&fname))
+        XUnary(op, inner) => box_mark(op.eq("refmut") * is_block_struct(cx, &inner))
+        XIdent(from) => box_mark(is_box_place(cx, &from))
+        _ => ""
+    tenv_bind(&mut cx.env, &("box:" + name), &mark)
+
+# `e` is a struct in a block: not a one-field one, which is its field.
+fn is_block_struct(cx: &Cx, e: &Expr) -> Int ! alloc
+    ty = ty_deref(&texpr_type(&cx.env, e))
+    if tt_is_cell(&cx.env.structs, &ty) == 1
+        0
+    else
+        tt_struct_find(&cx.env.structs, &ty) >= 0
 
 fn box_mark(flag: Int) -> String ! alloc
     if flag == 1

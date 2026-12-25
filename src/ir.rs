@@ -1759,7 +1759,7 @@ fn lower_fn(
     let mut host_literals: Vec<IrHostLiteral> = Vec::new();
     let mut strings = base.clone();
     strings.seed_params(&f.params);
-    BOX_PLACE.with(|b| *b.borrow_mut() = box_places(f));
+    BOX_PLACE.with(|b| *b.borrow_mut() = box_places(f, &strings));
     MUT_REF_PLACE.with(|m| {
         *m.borrow_mut() = f
             .params
@@ -2122,59 +2122,70 @@ fn call_shares_alias(init: &Expr, strings: &StringEnv, alias: &HashSet<String>) 
     })
 }
 
-/// Locals bound to `list_get`: field stores write that block.
-fn box_places(f: &FnDef) -> HashSet<String> {
-    fn expr(e: &Expr, out: &mut HashSet<String>) {
+/// Locals bound to `list_get` or to a `&mut` of a struct (`r = &mut p`, `r = f(&mut p)`): field
+/// stores write that block, the referent's, as in Rust.
+fn box_places(f: &FnDef, strings: &StringEnv) -> HashSet<String> {
+    fn expr(e: &Expr, strings: &StringEnv, out: &mut HashSet<String>) {
         match e {
             Expr::If { then_block, elsifs, else_block, .. } => {
-                block(then_block, out);
+                block(then_block, strings, out);
                 for a in elsifs {
-                    block(&a.body, out);
+                    block(&a.body, strings, out);
                 }
                 if let Some(b) = else_block {
-                    block(b, out);
+                    block(b, strings, out);
                 }
             }
             Expr::Match { arms, .. } => {
                 for a in arms {
-                    expr(&a.body, out);
+                    expr(&a.body, strings, out);
                 }
             }
-            Expr::Block(b) | Expr::On { body: b, .. } => block(b, out),
+            Expr::Block(b) | Expr::On { body: b, .. } => block(b, strings, out),
             _ => {}
         }
     }
-    fn is_get(e: &Expr) -> bool {
+    fn is_get(e: &Expr, strings: &StringEnv) -> bool {
+        let span = e.span();
+        if let Some(Type::Ref { mutable: true, inner, .. }) = strings.types.get(&(span.start, span.end)) {
+            let lends_block = strings
+                .struct_name_for_type(inner)
+                .and_then(|sn| strings.structs.get(&sn))
+                .is_some_and(|sd| !is_transparent_struct(sd));
+            if lends_block {
+                return true;
+            }
+        }
         matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "list_get" | "list_option_get_ref" | "list_option_get_mut")))
     }
-    fn block(b: &Block, out: &mut HashSet<String>) {
+    fn block(b: &Block, strings: &StringEnv, out: &mut HashSet<String>) {
         for st in &b.stmts {
             match st {
                 Stmt::Let { name, init, .. } => {
-                    if is_get(init) {
+                    if is_get(init, strings) {
                         out.insert(name.clone());
                     }
-                    expr(init, out);
+                    expr(init, strings, out);
                 }
                 Stmt::Assign { target: Expr::Ident { name, .. }, value, .. } => {
-                    if is_get(value) {
+                    if is_get(value, strings) {
                         out.insert(name.clone());
                     } else {
                         out.remove(name);
                     }
-                    expr(value, out);
+                    expr(value, strings, out);
                 }
-                Stmt::While { body, .. } => block(body, out),
-                Stmt::Expr(e) => expr(e, out),
+                Stmt::While { body, .. } => block(body, strings, out),
+                Stmt::Expr(e) => expr(e, strings, out),
                 _ => {}
             }
         }
         if let Some(t) = &b.tail {
-            expr(t, out);
+            expr(t, strings, out);
         }
     }
     let mut out = HashSet::new();
-    block(&f.body, &mut out);
+    block(&f.body, strings, &mut out);
     out
 }
 fn list_alias_locals(f: &FnDef, strings: &StringEnv) -> HashSet<String> {

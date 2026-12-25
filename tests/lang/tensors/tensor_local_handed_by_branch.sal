@@ -1,0 +1,14 @@
+# exit: 9
+fn f(c: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    b = a * 3.0
+    d = if c == 1
+        b
+    elsif c == 2
+        a
+    else
+        tensor[[9.0, 1.0]]
+    argmax(d, 2) + 2
+
+fn main() -> Int ! alloc
+    f(1) + f(0) + f(2) + 1

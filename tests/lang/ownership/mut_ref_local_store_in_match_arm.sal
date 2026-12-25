@@ -1,0 +1,20 @@
+# exit: 15
+struct P
+    n: Int
+    m: Int
+
+fn set(b: Int) -> Int ! alloc
+    p = P(1, 1)
+    match b
+        1 =>
+            r = &mut p
+            r.n = 5
+            if r.m == 1
+                return p.n + 1
+        _ =>
+            r = &mut p
+            r.m = 8
+    p.n + p.m
+
+fn main() -> Int ! alloc
+    set(1) + set(0)

@@ -1,0 +1,17 @@
+# exit: 5
+fn eat(t: Tensor[F32, 1, 2] on cpu) -> Int ! alloc
+    argmax(t, 2)
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    i = 0
+    n = 0
+    while i < 4
+        if i % 2 == 0
+            n = n + eat(a)
+            a = tensor[[1.0, 3.0]]
+        else
+            a = a * 2.0
+        n = n + 0
+        i = i + 1
+    n + argmax(a, 2) + 2

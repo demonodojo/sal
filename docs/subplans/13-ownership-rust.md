@@ -258,6 +258,8 @@ Sin cambio de runtime (`sal_arena_enter` / `sal_arena_leave`, páginas de 64 KiB
 
 En el arranque, el desazucarado de movimientos (`drops::desugar_moves`: `Hoist` y `enum_take`) corre una vez por módulo tras `infer_program` y antes de las comprobaciones, así que `check_borrows` ve el cuerpo que baja el pase de drops.
 
+**Escribir un campo por una referencia guardada (2026-12-25).** Con `r = &mut p` o `r = f(&mut p)` y `p` un struct de varios campos, `r.f = v` reconstruía el valor de `r` en vez de escribir el de `p`: `p` no cambiaba y, con un campo con heap, quedaba apuntando a lo ya liberado. Ahora `r` cuenta como bloque (`box_places` en `src/ir.rs`, `mark_box_place` en `selfhost/ir/fuse.sal`) y baja a `sal_struct_set`. Si `p` vive en ranuras, `scalarize` actualiza las suyas y las de los structs que lo contienen (`set_field`), y un `if`/`while`/`match` que escribe así lo fija antes en su caja (`mut_borrowed`, `pin`). Tests: `mut_ref_local_*store*.sal`, `mut_ref_from_call_*.sal`, `mut_ref_of_list_element_field_store.sal`. Pendiente en los dos: una referencia elegida por un `if` (`r = if c` con `&mut p` y `&mut q` en las ramas) a un struct en ranuras escribe en una copia.
+
 **Préstamos del programa escrito (2026-12-25).** El desazucarado saca `&g(&mut c)` a un local antes de la sentencia, así que `f(&mut c, &g(&mut c))` pasaba `check_borrows` aunque los dos préstamos de `c` se solapan, y `f(p, &g(&p))` aunque `p` ya se ha movido. Los préstamos y los movimientos se comprueban ahora también sobre el programa sin desazucarar (`check_written_loans`, en `src/borrowck.rs` y `selfhost/sem/checks.sal`); un error de un pase anterior sale primero.
 
 ### Selfhost: puesto del desazucarado

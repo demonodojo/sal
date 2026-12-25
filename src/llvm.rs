@@ -1331,14 +1331,17 @@ fn join_arms(
         let owns = |k: usize, given: &[HashSet<String>]| {
             ptr_of(k).filter(|p| {
                 let mine = arms[k].owned.contains(p) && (by_ir || !scope.owned.contains(p));
-                !given[k].contains(p) && (mine || returned[k])
+                // The IR releases the local `values[j][k]` where it is not moved, and here it is:
+                // a path hands a buffer of its own only for a result that owns it.
+                let moved = !arms[k].owned.contains(p) && te.ir_freed.contains(&values[j][k]);
+                !given[k].contains(p) && (mine || returned[k] || moved)
             })
         };
-        let any = (0..arms.len()).any(|k| owns(k, &given).is_some());
+        let any = (0..arms.len()).any(|k| owns(k, &given).is_some_and(|p| arms[k].owned.contains(&p)));
         for k in 0..arms.len() {
-            if let Some(p) = owns(k, &given) {
+            if let Some(p) = owns(k, &given).filter(|p| any || arms[k].owned.contains(p)) {
                 given[k].insert(p);
-            } else if any && !by_ir && !values[j][k].chars().all(|c| c.is_ascii_digit()) {
+            } else if any && !by_ir && !te.ir_freed.contains(&values[j][k]) && !values[j][k].chars().all(|c| c.is_ascii_digit()) {
                 *te.uid += 1;
                 let cp = format!("tcp_{}", te.uid);
                 emit_tensor_copy(te.opts, &cp, &values[j][k], &mut text[k]);
@@ -1419,6 +1422,40 @@ fn free_before_return(te: &TensorEmitCtx<'_>, value: &str, s: &mut String) {
 fn escape_tensor(te: &mut TensorEmitCtx<'_>, name: &str) {
     if let Some(p) = te.ptrs.get(name) {
         te.owned.retain(|x| x != p);
+    }
+}
+
+/// A runtime function that reads the tensors it is given; any other keeps them (`sal_list_push`).
+fn lends_tensors(func: &str) -> bool {
+    func == "sal_where" || func.starts_with("sal_print") || func.starts_with("sal_tensor_")
+}
+
+/// The tensor a user fn handed back in `dest` is this fn's to free, unless the IR releases it.
+fn own_returned_tensor(te: &mut TensorEmitCtx<'_>, func: &str, dest: Option<&str>) {
+    let returns_one = te.opts.fn_sigs.get(func).is_some_and(|g| g.ret_tensor);
+    if let (true, Some(d)) = (returns_one, dest) {
+        if let (false, Some(p)) = (te.ir_freed.contains(d), te.ptrs.get(d)) {
+            te.owned.push(p.clone());
+        }
+    }
+}
+
+/// The buffer of `dest` is not this emitter's to free when the IR releases that name: it knows
+/// the paths that move it.
+fn leave_to_ir(te: &mut TensorEmitCtx<'_>, dest: Option<&str>) {
+    if let Some(d) = dest.filter(|d| te.ir_freed.contains(*d)) {
+        escape_tensor(te, d);
+    }
+}
+
+/// `to` moves its operand: once its block is copied to the other place, the fn that owned it frees
+/// it. No name keeps the old pointer.
+fn free_moved_source(te: &mut TensorEmitCtx<'_>, from: &str, p: &str, s: &mut String) {
+    let ir_owns = te.ptrs.iter().any(|(n, q)| q == p && te.ir_freed.contains(n));
+    if ir_owns || fn_owns_buffer(te.f, &te.opts.fn_sigs, te.ptrs, te.owned, from, p) {
+        emit_free(te.opts, p, s);
+        te.owned.retain(|x| x != p);
+        te.ptrs.retain(|_, q| q != p);
     }
 }
 
@@ -2875,6 +2912,12 @@ fn emit_host_tensor_fn(
                     );
                     // Both counters name values (`pret_N`): neither goes back.
                     uid = uid.max(tmp);
+                    let returns_one = opts.fn_sigs.get(func).is_some_and(|g| g.ret_tensor);
+                    if let (true, Some(d)) = (returns_one, dest) {
+                        if let (false, Some(p)) = (tensor_drops.contains(d), ptrs.get(d)) {
+                            owned.push(p.clone());
+                        }
+                    }
                 }
             }
             IrInst::TensorRebind { dest, src } => {
@@ -5853,18 +5896,39 @@ fn alias_live_tensors(
     }
 }
 
+/// The IR releases `name` in `body`, on a path that goes on to the next turn.
+fn ir_frees_in_turn(body: &[IrInst], name: &str) -> bool {
+    !inst_list_ends_with_return(body)
+        && body.iter().any(|inst| match inst {
+            IrInst::Call { func, args, .. } => func == "sal_tensor_free" && args.first().is_some_and(|a| a == name),
+            IrInst::If { then_body, else_body, .. } => ir_frees_in_turn(then_body, name) || ir_frees_in_turn(else_body, name),
+            IrInst::Switch { arms, default_body, .. } => {
+                arms.iter().any(|a| ir_frees_in_turn(&a.body, name)) || ir_frees_in_turn(default_body, name)
+            }
+            IrInst::While { body, .. } => ir_frees_in_turn(body, name),
+            _ => false,
+        })
+}
+
 /// The tensors a loop replaces (`a = a * 2.0`) belong to it: each turn frees the one it got.
-/// One the IR releases stays the IR's. Gives the carried variable and the pointer of its value.
-fn open_loop_tensors(te: &mut TensorEmitCtx<'_>, carried: &[crate::ir::WhileCarry]) -> Vec<(usize, String)> {
+/// The last value of one the IR releases after the loop is the IR's, and so are all of them when
+/// the IR releases it in the body too (a turn may move it). Gives the carried variable and the pointer of its value.
+fn open_loop_tensors(
+    te: &mut TensorEmitCtx<'_>,
+    carried: &[crate::ir::WhileCarry],
+    body: &[IrInst],
+) -> Vec<(usize, String)> {
     let mut vars = Vec::new();
     for (j, c) in carried.iter().enumerate() {
         if !te.tensor_names.contains(&c.dest) || c.updated == c.dest {
             continue;
         }
-        if te.ir_freed.contains(&c.dest) {
+        let by_ir = te.ir_freed.contains(&c.dest);
+        if by_ir {
             // The IR frees the variable: what it starts with moves in.
             escape_tensor(te, &c.incoming);
-        } else {
+        }
+        if !by_ir || !ir_frees_in_turn(body, &c.dest) {
             *te.uid += 1;
             let p = format!("lp_{}", te.uid);
             te.ptrs.insert(c.dest.clone(), p.clone());
@@ -5926,8 +5990,12 @@ fn end_loop(
     restore_scope(te, before);
     for (j, _) in vars {
         let c = &carried[*j];
-        let given = te.ptrs.get(&c.incoming).is_some_and(|q| is_returned_tensor(te, q, &c.incoming));
-        if !given && !c.incoming.chars().all(|ch| ch.is_ascii_digit()) {
+        if te.ir_freed.contains(&c.dest) {
+            continue;
+        }
+        let given = te.ptrs.get(&c.incoming).filter(|q| is_returned_tensor(te, q, &c.incoming)).cloned();
+        te.owned.retain(|p| given.as_ref() != Some(p));
+        if given.is_none() && !c.incoming.chars().all(|ch| ch.is_ascii_digit()) {
             *te.uid += 1;
             let cp = format!("tcp_{}", te.uid);
             emit_tensor_copy(te.opts, &cp, &c.incoming, pre);
@@ -5936,7 +6004,9 @@ fn end_loop(
     }
     for (j, p) in vars {
         te.ptrs.insert(carried[*j].dest.clone(), p.clone());
-        te.owned.push(p.clone());
+        if !te.ir_freed.contains(&carried[*j].dest) {
+            te.owned.push(p.clone());
+        }
     }
 }
 
@@ -6596,10 +6666,11 @@ fn emit_inst_list(
             IrInst::Call { dest, func, args } => {
                 if let Some(te) = tensor.as_deref_mut() {
                     if emit_tensor_call(te, func, args, dest.as_deref(), str_globals, s) {
+                        leave_to_ir(te, dest.as_deref());
                         i += 1;
                         continue;
                     }
-                    if !user_fns.contains_key(func) {
+                    if !user_fns.contains_key(func) && !lends_tensors(func) {
                         args.iter().for_each(|a| escape_tensor(te, a));
                     }
                 }
@@ -6683,6 +6754,7 @@ fn emit_inst_list(
                         Some(te.ptrs),
                         Some(te.uid),
                     );
+                    own_returned_tensor(te, func, dest.as_deref());
                 } else {
                     emit_runtime_or_user_call(
                         dest.as_deref(),
@@ -6731,6 +6803,7 @@ fn emit_inst_list(
                                     "  call void @sal_instrument_alloc(ptr %{dst}, i64 {nbytes}, i32 {place_i}, ptr @.site.access)\n"
                                 ));
                             }
+                            free_moved_source(te, from, &p, s);
                             te.ptrs.insert(dest.clone(), dst.clone());
                             te.buf_bytes.insert(dest.clone(), nbytes);
                             te.owned.push(dst);
@@ -6927,7 +7000,7 @@ fn emit_inst_list(
                 let end_l = format!("we{id}");
                 let pred = cur_block.clone();
                 let mut before = tensor.as_deref().map(open_scope);
-                let vars = tensor.as_deref_mut().map(|te| open_loop_tensors(te, carried)).unwrap_or_default();
+                let vars = tensor.as_deref_mut().map(|te| open_loop_tensors(te, carried, body)).unwrap_or_default();
                 if let (Some(te), Some(before)) = (tensor.as_deref(), before.as_mut()) {
                     before.owned.retain(|p| te.owned.contains(p));
                 }
@@ -7004,6 +7077,13 @@ fn emit_inst_list(
                 *cur_block = end_l;
             }
             IrInst::Return { .. } | IrInst::If { .. } => unreachable!("handled above"),
+        }
+        if let Some(te) = tensor.as_deref_mut() {
+            match inst {
+                IrInst::TensorBin { dest, .. } | IrInst::TensorBroadcast { dest, .. } | IrInst::TensorUnary { dest, .. }
+                | IrInst::PlaceCopy { dest, .. } | IrInst::TensorRebind { dest, .. } => leave_to_ir(te, Some(dest)),
+                _ => {}
+            }
         }
         i += 1;
     }

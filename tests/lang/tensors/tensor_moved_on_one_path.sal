@@ -1,0 +1,16 @@
+# exit: 22
+fn eat(t: Tensor[F32, 1, 2] on cpu) -> Int ! alloc
+    argmax(t, 2)
+
+fn f(c: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    b = a * 2.0
+    n = 0
+    if c == 1
+        n = eat(b) + 2
+    if n > 100
+        n = 0
+    n + 8
+
+fn main() -> Int ! alloc
+    f(1) + f(0) + f(1) - 8

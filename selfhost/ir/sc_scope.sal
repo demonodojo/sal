@@ -1,16 +1,19 @@
 # The scalarised view of one body (`Scope` in src/scalarize.rs). `vals` maps an IR name to the
 # struct it holds and its slots (`S:a,b`, see `sc_val`); `boxed` maps it to the heap form made for
 # it; `pinned` maps a local to the carrier box it lives in while a nested body borrows it `&mut`
-# (`S|box`). A missing entry, or one set to "", is absent.
+# (`S|box`); `parents` maps a struct read from a field of a scalarised one to its container and
+# its first slot there (`container|slot`): a write through a `&mut` of the field writes the
+# container. A missing entry, or one set to "", is absent.
 import "../ast/thash.sal"
 
 struct ScScope
     vals: HT
     boxed: HT
     pinned: HT
+    parents: HT
 
 static ScScope.new() -> ScScope ! alloc
-    ScScope(HT.new(16), HT.new(8), HT.new(8))
+    ScScope(HT.new(16), HT.new(8), HT.new(8), HT.new(8))
 
 # `name` holds a scalarised value.
 method ScScope.has_val(&self, name: &String) -> Int ! alloc
@@ -24,7 +27,7 @@ method ScScope.has_box(&self, name: &String) -> Int ! alloc
 
 # A copy whose tables the original does not see (a branch scope).
 method ScScope.copy(&self) -> ScScope ! alloc
-    ScScope(sc_ht_copy(&self.vals), sc_ht_copy(&self.boxed), sc_ht_copy(&self.pinned))
+    ScScope(sc_ht_copy(&self.vals), sc_ht_copy(&self.boxed), sc_ht_copy(&self.pinned), sc_ht_copy(&self.parents))
 
 fn sc_ht_copy(t: &HT) -> HT ! alloc
     fill = List.new[Int]()

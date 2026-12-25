@@ -1,0 +1,8 @@
+# exit: 1
+fn f(x: Tensor[F32, 1, 2] on cpu) -> Int ! alloc, gpu
+    y = to gpu x
+    z = to cpu y
+    argmax(z, 2)
+
+fn main() -> Int ! alloc, gpu
+    f(tensor[[1.0, 2.0]])
