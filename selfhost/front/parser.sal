@@ -954,59 +954,59 @@ fn skip_brackets_depth(depth: Int, k: Int) -> Int ! alloc
     else
         depth
 
-fn parse_tensor_rows(pr: &mut Parser, nrows: Int, ncols: Int, data: List[String]) -> Expr ! alloc
+# `$tensor_cells(literal, i, e, …)`: the cell `i` of the literal, 0 in it, takes the value of `e`. The
+# passes see each `e` as the argument of a call.
+fn parse_tensor_lit(pr: &mut Parser) -> Expr ! alloc
+    data = List.new[String]()
+    cells = List.new[Expr]()
+    lit = parse_tensor_rows(pr, 0, 0, &mut data, &mut cells)
+    if cells.len() == 0
+        return lit
+    args = List.new[Expr]()
+    args.push(lit)
+    for c in cells
+        args.push(c)
+    XCall("$tensor_cells", args, "", 0)
+
+fn parse_tensor_rows(pr: &mut Parser, nrows: Int, ncols: Int, data: &mut List[String], cells: &mut List[Expr]) -> Expr ! alloc
     _s = p_skip_group_nls(pr)
     if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
         _a = p_advance(pr)
         _e = p_enter_group(pr)
-        rowc = parse_tensor_cells(pr, 0, &mut data)
+        rowc = parse_tensor_cells(pr, 0, data, cells)
         if p_accept(pr, TK_RBRACK()) == 0
             p_first_err(pr, "parse error: expected ]")
         _l = p_leave_group(pr)
         _n = p_skip_group_nls(pr)
         _c = p_accept(pr, TK_COMMA())
-        nc = ncols
-        if ncols == 0
-            nc = rowc
-        else
-            nc = ncols
-        parse_tensor_rows(pr, nrows + 1, nc, data)
+        if nrows > 0 && rowc != ncols
+            p_first_err(pr, "E_SHAPE: the rows of a tensor literal have the same length: one has " + ncols.to_str() + " cells, another " + rowc.to_str())
+        parse_tensor_rows(pr, nrows + 1, rowc, data, cells)
     else
         if tok_kind(pr, p_peek(pr)) != TK_RBRACK()
             p_first_err(pr, "parse error: expected [ for row")
-        XTensor(nrows, ncols, data)
+        XTensor(nrows, ncols, data.clone())
 
-# The cells of a row, each a number with its sign. Any other cell is an error: skipping it would
-# shift the ones that follow.
-fn parse_tensor_cells(pr: &mut Parser, rowc: Int, data: &mut List[String]) -> Int ! alloc
+# The cells of a row: a number with its sign goes into `data`; any other expression leaves a 0
+# there and goes into `cells` after its index.
+fn parse_tensor_cells(pr: &mut Parser, rowc: Int, data: &mut List[String], cells: &mut List[Expr]) -> Int ! alloc
     p_skip_group_nls(pr)
     if tok_kind(pr, p_peek(pr)) == TK_RBRACK() || p_has_err(pr) == 1
         rowc
     else
-        cell = tensor_cell(&parse_expr(pr))
+        e = parse_expr(pr)
+        cell = tensor_cell(&e)
         if cell.len() == 0
-            p_first_err(pr, "E_TYPE: a cell of a tensor literal is a number")
-        data.push(cell)
+            cells.push(XInt(data.len()))
+            cells.push(e)
+            data.push("0.0")
+        else
+            data.push(cell)
         p_skip_group_nls(pr)
         if p_accept(pr, TK_COMMA()) == 1
-            parse_tensor_cells(pr, rowc + 1, data)
+            parse_tensor_cells(pr, rowc + 1, data, cells)
         else
             rowc + 1
-
-# The text of a cell as a C float without its suffix (`-2.0`; the Int `3` is `3.0`), or "".
-fn tensor_cell(e: &Expr) -> String ! alloc
-    match e
-        XFloat(_bits, txt) => txt.clone()
-        XInt(v) => v.to_str() + ".0"
-        XUnary(op, inner) =>
-            text = tensor_cell(&inner)
-            if op.eq("neg") == 0 || text.len() == 0
-                ""
-            elsif text.char(0) == 45
-                text.slice(1, text.len())
-            else
-                "-" + text
-        _ => ""
 
 fn or_place(place: &String, fallback: &String) -> String ! alloc
     if str_len(place) == 0
@@ -1497,7 +1497,7 @@ fn parse_ident_primary(pr: &mut Parser) -> Expr ! alloc
             _a = p_advance(pr)
             _g = p_enter_group(pr)
             _n = p_skip_group_nls(pr)
-            te = parse_tensor_rows(pr, 0, 0, list_new[String]())
+            te = parse_tensor_lit(pr)
             _n2 = p_skip_group_nls(pr)
             _b = p_accept(pr, TK_RBRACK())
             _h = p_leave_group(pr)

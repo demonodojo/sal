@@ -310,6 +310,9 @@ pub struct FusedRegion {
     #[serde(default)]
     pub peak_symbolic: BTreeMap<String, String>,
     pub fused: bool,
+    /// Results of the `matmul` calls of this region, which run on its place.
+    #[serde(default)]
+    pub matmuls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -4110,19 +4113,37 @@ fn tensor_lit_shape(e: &Expr) -> Option<(u64, u64)> {
     Some((nrows, ncols))
 }
 
-fn tensor_lit_data(e: &Expr) -> Option<(u64, u64, Vec<f32>)> {
-    let Expr::TensorLit { rows, .. } = e else {
-        return None;
-    };
+/// The rows, columns and cells of a literal; a cell that is no constant is 0 (`sal_tensor_set`
+/// stores it).
+fn tensor_lit_data(rows: &[Vec<Expr>]) -> (u64, u64, Vec<f32>) {
     let nrows = rows.len() as u64;
     let ncols = rows.first().map(|r| r.len() as u64).unwrap_or(0);
     let mut data = Vec::with_capacity((nrows * ncols) as usize);
     for row in rows {
         for cell in row {
-            data.push(expr_as_f32(cell)?);
+            data.push(expr_as_f32(cell).unwrap_or(0.0));
         }
     }
-    Some((nrows, ncols, data))
+    (nrows, ncols, data)
+}
+
+/// The scalar `v` of `e` as the bits of an f64: an `Int` that is no constant is converted.
+fn scalar_as_float(
+    v: String,
+    e: &Expr,
+    strings: &StringEnv,
+    instructions: &mut Vec<IrInst>,
+    counter: &mut u32,
+) -> String {
+    if !matches!(strings.expr_type(e).map(peel_ref_ty), Some(Type::Named { name, .. }) if name == "Int")
+        || expr_as_f32(e).is_some()
+    {
+        return v;
+    }
+    *counter += 1;
+    let dest = format!("t{counter}");
+    instructions.push(IrInst::Call { dest: Some(dest.clone()), func: "sal_int_to_float".into(), args: vec![v] });
+    dest
 }
 
 fn expr_as_f32(e: &Expr) -> Option<f32> {
@@ -4790,10 +4811,33 @@ fn lower_expr_inner(
             });
             dest
         }
-        Expr::TensorLit { .. } => {
+        Expr::TensorLit { rows: cells, .. } => {
+            // The cells that are no constant run first, in order; the literal holds 0 in their place.
+            let mut computed: Vec<(usize, String)> = Vec::new();
+            for (i, cell) in cells.iter().flatten().enumerate() {
+                if expr_as_f32(cell).is_none() {
+                    let v = lower_expr_simple(cell, instructions, env, counter, tensors, fn_names, host_literals, strings);
+                    computed.push((i, scalar_as_float(v, cell, strings, instructions, counter)));
+                }
+            }
             *counter += 1;
             let dest = format!("t{counter}");
-            if let Some((rows, cols, data)) = tensor_lit_data(e) {
+            // The literal is allocated here: one in a loop is a new tensor each turn.
+            instructions.push(IrInst::Call {
+                dest: Some(dest.clone()),
+                func: "sal_tensor_lit".into(),
+                args: vec![],
+            });
+            for (i, v) in computed {
+                let at = push_const_dim(i as u64, instructions, counter);
+                instructions.push(IrInst::Call {
+                    dest: None,
+                    func: "sal_tensor_set".into(),
+                    args: vec![dest.clone(), at, v],
+                });
+            }
+            {
+                let (rows, cols, data) = tensor_lit_data(cells);
                 host_literals.push(IrHostLiteral {
                     ir_name: dest.clone(),
                     rows,
@@ -4954,12 +4998,21 @@ fn lower_expr_inner(
             let r = lower_expr_simple(right, instructions, env, counter, tensors, fn_names, host_literals, strings);
             *counter += 1;
             let dest = format!("t{counter}");
+            // `relu(a) * 2.0`: a call is a tensor by its type.
+            for (e, ssa) in [(left, &l), (right, &r)] {
+                if tensor_info_for_ssa(ssa, env, tensors).is_none() {
+                    if let Some(info) = strings.expr_type(e).and_then(tensor_info_from_type) {
+                        tensors.insert(ssa.clone(), info);
+                    }
+                }
+            }
             if let Some(tb) = try_tensor_bin(
                 op,
                 &l,
                 left,
                 &r,
                 right,
+                strings,
                 dest.clone(),
                 tensors,
                 env,
@@ -5045,7 +5098,9 @@ fn lower_expr_inner(
             }
             *counter += 1;
             let dest = format!("t{counter}");
-            if let Some(info) = tensor_info_for_ssa(&inner, env, tensors) {
+            if let Some(info) = tensor_info_for_ssa(&inner, env, tensors)
+                .or_else(|| strings.expr_type(expr).and_then(tensor_info_from_type))
+            {
                 let len = tensor_len_operand(&info, &inner, dim_params, instructions, counter);
                 let place = tensor_place_name(&info, env);
                 let op_s = match op {
@@ -6195,11 +6250,15 @@ fn lower_expr_inner(
                 peak_bytes,
                 peak_symbolic,
                 fused,
+                matmuls: vec![],
             });
+            let region = regions.len() - 1;
+            let first = instructions.len();
 
             if let Some(FusedOp::Matmul { lhs, rhs, .. }) = ops
                 .iter()
                 .find(|o| matches!(o, FusedOp::Matmul { .. }))
+                .filter(|_| body.stmts.is_empty() && body.tail.as_deref().is_some_and(is_fused_matmul))
             {
                 let (m, k, n) = emit_matmul_dim_args(
                     lhs,
@@ -6218,6 +6277,7 @@ fn lower_expr_inner(
                     func: mm_func,
                     args: vec![lhs.clone(), rhs.clone(), m, k, n],
                 });
+                regions[region].matmuls.push(dest.clone());
                 // The region's value is a tensor, as `matmul` outside `on`: `c - k` after
                 // `c = on cpu …` is a tensor op.
                 let out_info = match (
@@ -6261,7 +6321,7 @@ fn lower_expr_inner(
                     &mut on_strings,
                 );
             }
-            if let Some(t) = &body.tail {
+            let value = if let Some(t) = &body.tail {
                 lower_expr(
                     t,
                     instructions,
@@ -6282,7 +6342,15 @@ fn lower_expr_inner(
                     value: 0,
                 });
                 dest
+            };
+            for inst in &instructions[first..] {
+                if let IrInst::Call { dest: Some(d), func, .. } = inst {
+                    if func.starts_with("sal_matmul") {
+                        regions[region].matmuls.push(d.clone());
+                    }
+                }
             }
+            value
         }
         Expr::To { place, expr, .. } => {
             let src = lower_expr_simple(expr, instructions, env, counter, tensors, fn_names, host_literals, strings);
@@ -6334,7 +6402,7 @@ fn lower_expr_inner(
                     &mut then_body,
                     &mut then_env,
                     counter,
-                    &mut Vec::new(),
+                    regions,
                     tensors,
                     dim_params,
                     fn_names,
@@ -6354,7 +6422,7 @@ fn lower_expr_inner(
                     &mut then_body,
                     &mut then_env,
                     counter,
-                    &mut Vec::new(),
+                    regions,
                     tensors,
                     dim_params,
                     fn_names,
@@ -6386,7 +6454,7 @@ fn lower_expr_inner(
                         &mut else_body,
                         &mut else_env,
                         counter,
-                        &mut Vec::new(),
+                        regions,
                         tensors,
                         dim_params,
                         fn_names,
@@ -6406,7 +6474,7 @@ fn lower_expr_inner(
                         &mut else_body,
                         &mut else_env,
                         counter,
-                        &mut Vec::new(),
+                        regions,
                         tensors,
                         dim_params,
                         fn_names,
@@ -8080,6 +8148,7 @@ fn try_tensor_bin(
     left: &Expr,
     r_ssa: &str,
     right: &Expr,
+    strings: &StringEnv,
     dest: String,
     tensors: &mut HashMap<String, TensorInfo>,
     env: &HashMap<String, String>,
@@ -8087,20 +8156,24 @@ fn try_tensor_bin(
     instructions: &mut Vec<IrInst>,
     counter: &mut u32,
 ) -> Option<String> {
-    if !expr_has_tensor(left, env, tensors) && !expr_has_tensor(right, env, tensors) {
+    let is_tensor = |e: &Expr| {
+        expr_has_tensor(e, env, tensors) || matches!(strings.expr_type(e).map(peel_ref_ty), Some(Type::Tensor { .. }))
+    };
+    let (left_tensor, right_tensor) = (is_tensor(left), is_tensor(right));
+    if !left_tensor && !right_tensor {
         return None;
     }
-    let (tensor_side, other_ssa, tensor_expr) = if expr_has_tensor(left, env, tensors) {
-        (l_ssa, r_ssa, left)
+    let (tensor_side, other_ssa) = if left_tensor {
+        (l_ssa, r_ssa)
     } else {
-        (r_ssa, l_ssa, right)
+        (r_ssa, l_ssa)
     };
     let info = tensor_info_for_ssa(tensor_side, env, tensors)?;
     let len = tensor_len_operand(&info, tensor_side, dim_params, instructions, counter);
     let place = tensor_place_name(&info, env);
     // `scalar op tensor`: the kernel takes the scalar on the right, so swap the
     // operands (flipping order comparisons) or rewrite `s - t` as `-t + s`.
-    let scalar_left = !expr_has_tensor(left, env, tensors);
+    let scalar_left = !left_tensor;
     let mut op = op.clone();
     let mut sub_neg: Option<String> = None;
     if scalar_left {
@@ -8152,22 +8225,19 @@ fn try_tensor_bin(
         BinOp::Ge => "ge",
         BinOp::And | BinOp::Or => unreachable!("`&&` and `||` are lowered as `if`"),
     };
-    let right_scalar = !expr_has_tensor(
-        if std::ptr::eq(tensor_expr, left) {
-            right
-        } else {
-            left
-        },
-        env,
-        tensors,
-    );
+    let right_scalar = !(left_tensor && right_tensor);
+    let right_ssa = if right_scalar {
+        scalar_as_float(other_ssa.to_string(), if scalar_left { left } else { right }, strings, instructions, counter)
+    } else {
+        other_ssa.to_string()
+    };
     instructions.push(IrInst::TensorBin {
         dest: dest.clone(),
         op: op_s.into(),
         elem: info.elem,
         place,
         left: l_ssa.to_string(),
-        right: other_ssa.to_string(),
+        right: right_ssa,
         len,
         right_scalar,
     });
@@ -8245,7 +8315,7 @@ fn collect_fused_ops(
                 _ => return,
             };
             match fname {
-                "relu" | "map" | "silu" => {
+                "relu" | "map" => {
                     if let Some(FusedOp::Matmul { dest, .. }) = ops.last() {
                         let mm_dest = dest.clone();
                         ops.push(FusedOp::MapEpilogue {
@@ -8277,6 +8347,21 @@ fn collect_fused_ops(
             // Callback body is not expanded; map epilogue is keyed off the call name.
         }
         _ => {}
+    }
+}
+
+/// `matmul(a, b)` or `relu(matmul(a, b))` of two names: the only bodies of `on` that are one kernel.
+fn is_fused_matmul(e: &Expr) -> bool {
+    let Expr::Call { func, args, .. } = e else { return false };
+    match func.as_ref() {
+        Expr::Ident { name, .. } if name == "matmul" => {
+            args.len() == 2 && args.iter().all(|a| matches!(a, Expr::Ident { .. }))
+        }
+        Expr::Ident { name, .. } if name == "relu" => {
+            matches!(args.as_slice(), [m @ Expr::Call { func, .. }]
+                if matches!(func.as_ref(), Expr::Ident { name, .. } if name == "matmul") && is_fused_matmul(m))
+        }
+        _ => false,
     }
 }
 

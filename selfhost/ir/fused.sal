@@ -49,18 +49,12 @@ fn collect_fused_args(args: &List[Expr], cx: &Cx, ops: &mut List[FOp], i: Int, n
         _a = collect_fused(&list_get(args, i), cx, ops)
         collect_fused_args(args, cx, ops, i + 1, n)
 
-fn fused_rhs_is_scalar(right: &Expr) -> Int ! alloc
-    match right
-        XInt(v) => 1
-        XFloat(bits, txt) => 1
-        _ => 0
-
 fn fused_arg_name(cx: &Cx, a: &Expr) -> String ! alloc
     match a
         XIdent(name) =>
             h = cx_lookup(cx, str_own(&name))
             if h == 0
-                "tmp".dup()
+                name.dup()
             else
                 str_from_int(h).clone()
         _ => "tmp".dup()
@@ -77,16 +71,21 @@ fn fused_op_is_matmul(op: &FOp) -> Int ! alloc
     else
         0
 
+# An operator over a tensor is a column op of the region; one over two scalars is not in it.
 fn collect_fused_binary(cx: &Cx, ops: &mut List[FOp], op: &String, left: &Expr, right: &Expr) -> Int ! alloc
+    left_tensor = expr_is_tensor(cx, left)
+    right_tensor = expr_is_tensor(cx, right)
+    if left_tensor + right_tensor == 0
+        return 0
     lhs = fused_arg_name(cx, left)
     rhs = fused_arg_name(cx, right)
-    idx = ops.len()
-    dest = "col_" + int_to_str(idx)
-    scal = ""
-    if fused_rhs_is_scalar(right) == 1
-        scal = "tmp".dup()
+    dest = "col_" + ops.len().to_str()
+    scal = if left_tensor == 0
+        lhs.dup()
+    elsif right_tensor == 0
+        rhs.dup()
     else
-        scal = "".dup()
+        "".dup()
     ops.push(fo_column(op, &lhs, &rhs, &dest, &scal))
     0
 
@@ -176,7 +175,7 @@ fn peak_softmax(cx: &Cx, op: &FOp, acc: &Peak) -> Peak ! alloc
 fn peak_column(cx: &Cx, op: &FOp, acc: &Peak) -> Peak ! alloc
     lhs = cx_find_any(cx, &op.b)
     if lhs == 0 || bind_is_tensor(cx, lhs) == 0
-        acc.add_sym(&"column_bin(tmp):symbolic")
+        acc.add_sym(&("column_bin(" + op.b + "):symbolic"))
     else
         pa = peak_tensor_piece(cx, lhs, &"col")
         if pa.exact == 1
@@ -187,9 +186,9 @@ fn peak_matmul(cx: &Cx, op: &FOp, acc: &Peak) -> Peak ! alloc
     l = cx_find_any(cx, &op.a)
     w = cx_find_any(cx, &op.b)
     if l == 0 || w == 0
-        acc.copy()
+        acc.add_sym(&("matmul(" + op.a + "," + op.b + "):symbolic"))
     elsif bind_is_tensor(cx, l) == 0 || bind_is_tensor(cx, w) == 0
-        acc.copy()
+        acc.add_sym(&("matmul(" + op.a + "," + op.b + "):symbolic"))
     else
         a1 = acc.add(&peak_tensor_piece(cx, l, &"act"))
         a2 = a1.add(&peak_tensor_piece(cx, w, &"w"))

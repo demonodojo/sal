@@ -1,0 +1,13 @@
+# exit: 42
+fn f(x: &Tensor[F32, ?, 2] on cpu, c: Int) -> Int ! alloc
+    if c == 1
+        return argmax(x + x, 4)
+    i = 0
+    while i < 2
+        y = relu(x) * 2.0
+        i = i + argmax(y, 4)
+    i
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0], [7.0, 4.0]]
+    f(&a, 1) * 20 + f(&a, 0)

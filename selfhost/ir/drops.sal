@@ -1056,6 +1056,8 @@ fn dr_fresh_bin(op: &String, e: &Expr) -> Int ! alloc
 fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
     if name.eq("enum_take") == 1
         dr_tk_kind_of(targs)
+    elsif name.eq("$tensor_cells") == 1
+        10
     elsif name.eq("enum_copy") == 1
         # `x.clone()` of an enum: a new box, not the receiver's (SPEC «Memoria»).
         5
@@ -7825,7 +7827,7 @@ fn dr_to_tensor_kind(c: &DC, e: &Expr) -> Int ! alloc
         XTensor(nr, nc, data) => 10
         XTo(place, inner) => dr_to_tensor_kind(c, &inner)
         XCall(name, args, targs, xp) =>
-            if map_get_str(c.variants, &("rett:" + name)) == 1
+            if name.eq("$tensor_cells") == 1 || map_get_str(c.variants, &("rett:" + name)) == 1
                 10
             else
                 0

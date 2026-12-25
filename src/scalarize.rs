@@ -43,6 +43,8 @@ pub struct FnSig {
     /// Per parameter: the shape of a tensor (also behind `&` / `&mut`). A callee reads the
     /// length of a `?` axis and the place of an `on p` from the buffer it is handed.
     pub tensor_params: Vec<Option<TensorParamSig>>,
+    /// The fn returns a tensor of its own (not a `&T`).
+    pub ret_tensor: bool,
 }
 
 /// The declared shape of a tensor parameter.
@@ -294,6 +296,7 @@ pub fn fn_sig(f: &FnDef, structs: &HashMap<String, StructDef>) -> FnSig {
             .collect(),
         tensor_by_value: f.params.iter().map(|p| matches!(p.ty, Type::Tensor { .. })).collect(),
         tensor_params: f.params.iter().map(|p| tensor_param_sig(&p.name, &p.ty)).collect(),
+        ret_tensor: matches!(f.ret, Type::Tensor { .. }),
     }
 }
 
@@ -431,6 +434,7 @@ fn scalarize_fn(
             word_list_params: Vec::new(),
             tensor_by_value: vec![false; f.params.len()],
             tensor_params: vec![None; f.params.len()],
+            ret_tensor: false,
         },
     };
     let mut p = Pass {

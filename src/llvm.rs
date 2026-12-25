@@ -1007,8 +1007,9 @@ pub fn emit_llvm_with_externs(
     }
 
     for f in &m.functions {
+        let tensors = &fn_tensors(f, opts, tensors);
         if f.name == "main" {
-            if fn_has_matmul(f) || fn_has_load(f) || fn_has_tensor_call(f) {
+            if is_straight_line(f) && (fn_has_matmul(f) || fn_has_load(f) || fn_has_tensor_call(f)) {
                 emit_host_tensor_fn(
                     f,
                     opts,
@@ -1023,7 +1024,7 @@ pub fn emit_llvm_with_externs(
             }
         } else if fn_is_fused_matmul_stub(f) {
             emit_matmul_fn(f, &mut s);
-        } else if fn_has_matmul(f) || fn_has_load(f) || fn_has_tensor_call(f) {
+        } else if is_straight_line(f) && (fn_has_matmul(f) || fn_has_load(f) || fn_has_tensor_call(f)) {
             emit_host_tensor_fn(
                 f,
                 opts,
@@ -1177,6 +1178,7 @@ fn insts_have_tensor_ops(insts: &[IrInst]) -> bool {
             | IrInst::PlaceCopy { .. } => {
                 return true;
             }
+            IrInst::Call { func, .. } if is_tensor_call(func) => return true,
             IrInst::If {
                 then_body,
                 else_body,
@@ -1224,95 +1226,358 @@ fn fn_has_tensor_ops(f: &IrFunction) -> bool {
     insts_have_tensor_ops(&f.instructions)
 }
 
+/// What the emitter knows of the buffers of a fn besides their pointers.
+#[derive(Default)]
+struct BufInfo {
+    ssa_elems: HashMap<String, u64>,
+    /// Element counts known only at run time (a `?` axis): the LLVM operand that holds them.
+    ssa_rt_elems: HashMap<String, String>,
+    /// The place (0 cpu, 1 gpu, 2 tpu) of each buffer this fn allocates off the cpu: an
+    /// elementwise op's result goes where its input lives.
+    buf_place: HashMap<String, Pl>,
+    region_open: HashMap<Pl, bool>,
+}
+
 struct TensorEmitCtx<'a> {
+    f: &'a IrFunction,
     opts: &'a LlvmOptions,
+    tensors: &'a HashMap<String, HostTensor>,
     ptrs: &'a mut HashMap<String, String>,
     buf_bytes: &'a mut HashMap<String, u64>,
+    /// The buffers this fn has to free, all of which dominate the point of emission.
     owned: &'a mut Vec<String>,
     consts: &'a HashMap<String, i64>,
     floats: &'a HashMap<String, f64>,
     uid: &'a mut u32,
+    info: &'a mut BufInfo,
+    /// A straight-line body puts the results of its matmuls in a region.
+    regions: bool,
+    /// The names the IR releases (`sal_tensor_free`, `Drop`): not this emitter's to free.
+    ir_freed: &'a HashSet<String>,
+    /// The IR values that are tensors ([`tensor_value_names`]).
+    tensor_names: &'a HashSet<String>,
 }
 
-fn collect_tensor_ptr_names(insts: &[IrInst], out: &mut HashSet<String>) {
+/// The buffers known before a branch or the body of a loop: what is allocated in it neither
+/// dominates nor outlives what follows.
+struct TensorScope {
+    ptrs: HashMap<String, String>,
+    owned: Vec<String>,
+    ssa_elems: HashMap<String, u64>,
+    ssa_rt_elems: HashMap<String, String>,
+}
+
+fn open_scope(te: &TensorEmitCtx<'_>) -> TensorScope {
+    TensorScope {
+        ptrs: te.ptrs.clone(),
+        owned: te.owned.clone(),
+        ssa_elems: te.info.ssa_elems.clone(),
+        ssa_rt_elems: te.info.ssa_rt_elems.clone(),
+    }
+}
+
+fn restore_scope(te: &mut TensorEmitCtx<'_>, scope: &TensorScope) {
+    *te.ptrs = scope.ptrs.clone();
+    *te.owned = scope.owned.clone();
+    te.info.ssa_elems = scope.ssa_elems.clone();
+    te.info.ssa_rt_elems = scope.ssa_rt_elems.clone();
+}
+
+/// A path that reaches the join of an `if` or a `match`, or the next turn of a loop.
+struct TensorArm {
+    /// Where the text that ends the path goes: before its `br`.
+    at: usize,
+    ptrs: HashMap<String, String>,
+    owned: Vec<String>,
+}
+
+fn end_arm(te: &TensorEmitCtx<'_>, s: &str) -> TensorArm {
+    TensorArm { at: s.len(), ptrs: te.ptrs.clone(), owned: te.owned.clone() }
+}
+
+/// Joins the paths of an `if` or a `match`. `values[j][k]` is the name path `k` gives to the
+/// result `dests[j]`; the operand it becomes when a path hands a copy is returned in its place.
+/// A tensor result has one owner after the join: a path that gives one that was there before (the
+/// IR does not tell a move from a loan) copies it when another path hands a buffer of its own. What a path allocated and keeps to itself is freed at its end,
+/// as is what another path gave away.
+fn join_arms(
+    te: &mut TensorEmitCtx<'_>,
+    scope: &TensorScope,
+    arms: Vec<TensorArm>,
+    dests: &[String],
+    values: &[Vec<String>],
+    s: &mut String,
+) -> Vec<Vec<Option<String>>> {
+    let mut copies: Vec<Vec<Option<String>>> = vec![vec![None; arms.len()]; dests.len()];
+    let mut text: Vec<String> = vec![String::new(); arms.len()];
+    let mut given: Vec<HashSet<String>> = vec![HashSet::new(); arms.len()];
+    let mut owned_dests: Vec<String> = Vec::new();
+    for (j, dest) in dests.iter().enumerate() {
+        if !te.tensor_names.contains(dest) {
+            continue;
+        }
+        let ptr_of = |k: usize| arms[k].ptrs.get(&values[j][k]).cloned();
+        let by_ir = te.ir_freed.contains(dest);
+        let returned: Vec<bool> =
+            (0..arms.len()).map(|k| ptr_of(k).is_some_and(|p| is_returned_tensor(te, &p, &values[j][k]))).collect();
+        let owns = |k: usize, given: &[HashSet<String>]| {
+            ptr_of(k).filter(|p| {
+                let mine = arms[k].owned.contains(p) && (by_ir || !scope.owned.contains(p));
+                !given[k].contains(p) && (mine || returned[k])
+            })
+        };
+        let any = (0..arms.len()).any(|k| owns(k, &given).is_some());
+        for k in 0..arms.len() {
+            if let Some(p) = owns(k, &given) {
+                given[k].insert(p);
+            } else if any && !by_ir && !values[j][k].chars().all(|c| c.is_ascii_digit()) {
+                *te.uid += 1;
+                let cp = format!("tcp_{}", te.uid);
+                emit_tensor_copy(te.opts, &cp, &values[j][k], &mut text[k]);
+                copies[j][k] = Some(format!("%{cp}_i"));
+            }
+        }
+        if any && !by_ir {
+            owned_dests.push(dest.clone());
+        }
+    }
+    // An outer buffer one path gave away is gone after the join: the others free it.
+    let lost = |k: usize| -> HashSet<String> {
+        scope.owned.iter().filter(|p| !arms[k].owned.contains(p) || given[k].contains(*p)).cloned().collect()
+    };
+    let all_lost: HashSet<String> = (0..arms.len()).flat_map(lost).collect();
+    for (k, arm) in arms.iter().enumerate() {
+        let mine = lost(k);
+        for p in &arm.owned {
+            let outer = scope.owned.contains(p);
+            if !given[k].contains(p) && if outer { all_lost.contains(p) && !mine.contains(p) } else { true } {
+                emit_free(te.opts, p, &mut text[k]);
+            }
+        }
+    }
+    for (k, arm) in arms.iter().enumerate().rev() {
+        s.insert_str(arm.at, &text[k]);
+    }
+    restore_scope(te, scope);
+    te.owned.retain(|p| !all_lost.contains(p));
+    for d in owned_dests {
+        *te.uid += 1;
+        let p = format!("tj_{}", te.uid);
+        te.ptrs.insert(d, p.clone());
+        te.owned.push(p);
+    }
+    copies
+}
+
+/// The tensors a join handed over, as pointers (after its `phi`s).
+fn emit_joined_ptrs(te: &TensorEmitCtx<'_>, dests: &[String], s: &mut String) {
+    for d in dests {
+        if let Some(p) = te.ptrs.get(d).filter(|p| p.starts_with("tj_")) {
+            s.push_str(&format!("  %{p} = inttoptr i64 %{d} to ptr\n"));
+        }
+    }
+}
+
+/// A tensor a user fn handed back and no release of the IR names.
+fn is_returned_tensor(te: &TensorEmitCtx<'_>, p: &str, name: &str) -> bool {
+    p.starts_with("pret_") && te.tensor_names.contains(name) && !te.ir_freed.contains(name)
+}
+
+/// `%{cp}_i`: the handle of a copy of the tensor `name`, on the same place.
+fn emit_tensor_copy(opts: &LlvmOptions, cp: &str, name: &str, s: &mut String) {
+    s.push_str(&format!("  %{cp}_p = inttoptr i64 %{name} to ptr\n"));
+    s.push_str(&format!("  %{cp}_n = call i64 @sal_place_size(ptr %{cp}_p)\n"));
+    s.push_str(&format!("  %{cp}_w = call i32 @sal_place_of(ptr %{cp}_p)\n"));
+    s.push_str(&format!("  %{cp} = call ptr @sal_place_copy(ptr %{cp}_p, i64 %{cp}_n, i32 %{cp}_w)\n"));
+    if opts.instrument {
+        s.push_str(&format!(
+            "  call void @sal_instrument_alloc(ptr %{cp}, i64 %{cp}_n, i32 %{cp}_w, ptr @.site.access)\n"
+        ));
+    }
+    s.push_str(&format!("  %{cp}_i = ptrtoint ptr %{cp} to i64\n"));
+}
+
+/// The buffers this fn owns, freed before it returns `value`.
+fn free_before_return(te: &TensorEmitCtx<'_>, value: &str, s: &mut String) {
+    let kept = te.ptrs.get(value);
+    for p in te.owned.iter() {
+        if Some(p) != kept {
+            emit_free(te.opts, p, s);
+        }
+    }
+}
+
+/// `name` moves into a value the drop glue releases (a struct, a list, an enum…).
+fn escape_tensor(te: &mut TensorEmitCtx<'_>, name: &str) {
+    if let Some(p) = te.ptrs.get(name) {
+        te.owned.retain(|x| x != p);
+    }
+}
+
+/// The pointer of the tensor `name`: a value with no buffer of this fn behind it (a field, an
+/// element, a `phi`) is its handle.
+fn ensure_tensor_ptr(te: &mut TensorEmitCtx<'_>, name: &str, s: &mut String) {
+    if name.is_empty() || te.ptrs.contains_key(name) || name.chars().all(|c| c.is_ascii_digit()) {
+        return;
+    }
+    *te.uid += 1;
+    let p = format!("hp_{}", te.uid);
+    s.push_str(&format!("  %{p} = inttoptr i64 %{name} to ptr\n"));
+    te.ptrs.insert(name.to_string(), p);
+}
+
+/// The arguments of a tensor call that are buffers. Empty: `func` is no tensor call.
+fn tensor_call_buffers(func: &str) -> &'static [usize] {
+    match func {
+        "sal_softmax" | "sal_softmax_f32" | "sal_softmax_axis_f32" | "sal_silu" | "sal_silu_f32" | "sal_rope"
+        | "sal_relu" | "sal_reduce" | "sal_tensor_elems" | "sal_argmax" | "sal_argmax_axis_f32"
+        | "sal_transpose_f32" | "sal_tensor_set" => &[0],
+        "sal_matmul_f32" | "sal_matmul" | "sal_matmul_f16" | "sal_matmul_bf16" | "sal_rms_norm" => &[0, 1],
+        "sal_tensor_write_row_f32" | "sal_tensor_write_rows_f32" => &[0, 2],
+        "sal_attention_f32" | "sal_qmatmul_f32" => &[0, 1, 2],
+        _ => &[],
+    }
+}
+
+fn is_tensor_call(func: &str) -> bool {
+    !tensor_call_buffers(func).is_empty() || matches!(func, "sal_load" | "sal_load_f32" | "sal_tensor_lit")
+}
+
+/// The IR values of `f` that are tensors: the results of the tensor ops, what a user fn that
+/// returns one gives, the parameters declared so, and the results of the `if`, `match` and loops
+/// that carry one.
+fn tensor_value_names(f: &IrFunction, opts: &LlvmOptions) -> HashSet<String> {
+    let mut names: HashSet<String> = f.host_literals.iter().map(|l| l.ir_name.clone()).collect();
+    if let Some(sig) = opts.fn_sigs.get(&f.name) {
+        names.extend(sig.tensor_params.iter().flatten().map(|t| t.name.clone()));
+    }
+    loop {
+        let before = names.len();
+        add_tensor_names(&f.instructions, opts, &mut names);
+        if names.len() == before {
+            return names;
+        }
+    }
+}
+
+fn add_tensor_names(insts: &[IrInst], opts: &LlvmOptions, names: &mut HashSet<String>) {
     for inst in insts {
         match inst {
-            // A tensor the fn hands back (`fn make() -> Tensor[..]` with a literal tail).
-            IrInst::Return { value } => {
-                out.insert(value.clone());
+            IrInst::TensorBin { dest, .. } | IrInst::TensorUnary { dest, .. } | IrInst::PlaceCopy { dest, .. }
+            | IrInst::TensorRebind { dest, .. } => {
+                names.insert(dest.clone());
             }
-            IrInst::TensorBin { dest, left, right, .. } => {
-                out.insert(dest.clone());
-                out.insert(left.clone());
-                out.insert(right.clone());
-            }
-            IrInst::TensorUnary { dest, input, .. } => {
-                out.insert(dest.clone());
-                out.insert(input.clone());
-            }
-            IrInst::Call { args, .. } => {
-                for a in args {
-                    out.insert(a.clone());
+            IrInst::Call { dest: Some(d), func, .. } => {
+                let scalar = matches!(func.as_str(), "sal_tensor_elems" | "sal_argmax" | "sal_argmax_axis_f32");
+                if (is_tensor_call(func) && !scalar) || opts.fn_sigs.get(func).is_some_and(|g| g.ret_tensor) {
+                    names.insert(d.clone());
                 }
             }
-            IrInst::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                collect_tensor_ptr_names(then_body, out);
-                collect_tensor_ptr_names(else_body, out);
-            }
-            IrInst::While {
-                cond_insts,
-                body,
-                ..
-            } => {
-                collect_tensor_ptr_names(cond_insts, out);
-                collect_tensor_ptr_names(body, out);
-            }
-            IrInst::Switch {
-                arms,
-                default_body,
-                ..
-            } => {
-                for arm in arms {
-                    collect_tensor_ptr_names(&arm.body, out);
+            IrInst::If { then_body, else_body, then_val, else_val, dest, carried, .. } => {
+                add_tensor_names(then_body, opts, names);
+                add_tensor_names(else_body, opts, names);
+                if names.contains(then_val) || names.contains(else_val) {
+                    names.insert(dest.clone());
                 }
-                collect_tensor_ptr_names(default_body, out);
+                for c in carried {
+                    if names.contains(&c.then_val) || names.contains(&c.else_val) {
+                        names.insert(c.dest.clone());
+                    }
+                }
             }
-            IrInst::KernelGrid { body, .. } => collect_tensor_ptr_names(body, out),
-            IrInst::PlaceCopy { from, dest, .. } => {
-                out.insert(from.clone());
-                out.insert(dest.clone());
+            IrInst::While { cond_insts, body, carried, .. } => {
+                for c in carried {
+                    if names.contains(&c.incoming) || names.contains(&c.updated) {
+                        names.insert(c.dest.clone());
+                    }
+                }
+                add_tensor_names(cond_insts, opts, names);
+                add_tensor_names(body, opts, names);
             }
-            IrInst::TensorRebind { dest, src } => {
-                out.insert(dest.clone());
-                out.insert(src.clone());
+            IrInst::Switch { arms, default_body, default_val, dest, .. } => {
+                for a in arms {
+                    add_tensor_names(&a.body, opts, names);
+                }
+                add_tensor_names(default_body, opts, names);
+                if names.contains(default_val) || arms.iter().any(|a| names.contains(&a.value)) {
+                    names.insert(dest.clone());
+                }
             }
             _ => {}
         }
     }
 }
 
-fn emit_materialize_host_tensor(
-    opts: &LlvmOptions,
-    name: &str,
-    t: &HostTensor,
-    s: &mut String,
-    ptrs: &mut HashMap<String, String>,
-    owned: &mut Vec<String>,
-    uid: &mut u32,
-    tensor_drops: &HashSet<String>,
-) {
-    if ptrs.contains_key(name) {
-        return;
+/// The straight-line emitter ([`emit_host_tensor_fn`]) knows no branch, loop nor composite value:
+/// a fn with one goes through the general emitter.
+fn is_straight_line(f: &IrFunction) -> bool {
+    let last = f.instructions.len().saturating_sub(1);
+    f.instructions.iter().enumerate().all(|(i, inst)| match inst {
+        IrInst::Return { .. } => i == last,
+        IrInst::If { .. } | IrInst::While { .. } | IrInst::Switch { .. } | IrInst::Aggregate { .. }
+        | IrInst::Extract { .. } | IrInst::EnumMake { .. } | IrInst::EnumTag { .. } | IrInst::EnumField { .. } => false,
+        _ => true,
+    })
+}
+
+/// The shapes and literals of `f` alone: `t1` and a parameter `x` name other tensors in the
+/// other fns.
+fn fn_tensors(f: &IrFunction, opts: &LlvmOptions, all: &HashMap<String, HostTensor>) -> HashMap<String, HostTensor> {
+    let mut own: HashMap<String, HostTensor> =
+        all.iter().filter(|(_, t)| t.owner_fn == f.name).map(|(k, t)| (k.clone(), t.clone())).collect();
+    let mk = |name: &str, rows: u64, cols: u64, data: Vec<f32>| HostTensor {
+        owner_fn: f.name.clone(),
+        ir_name: name.to_string(),
+        rows,
+        cols,
+        data,
+    };
+    for tp in opts.fn_sigs.get(&f.name).iter().flat_map(|g| g.tensor_params.iter().flatten()) {
+        let dim = |i: usize| tp.dims[i].unwrap_or(0);
+        match tp.dims.len() {
+            0 => {}
+            1 if tp.dims[0].is_none() => {}
+            1 => {
+                own.insert(tp.name.clone(), mk(&tp.name, 1, dim(0), Vec::new()));
+            }
+            n if tp.dims[n - 2].is_none() && tp.dims[n - 1].is_none() => {}
+            n => {
+                own.insert(tp.name.clone(), mk(&tp.name, dim(n - 2), dim(n - 1), Vec::new()));
+            }
+        }
     }
+    for l in &f.host_literals {
+        own.insert(l.ir_name.clone(), mk(&l.ir_name, l.rows, l.cols, l.data.clone()));
+    }
+    own
+}
+
+/// The number of elements of the buffer behind `name`: a constant, an operand, or what the
+/// runtime recorded of its block.
+fn tensor_len_op(te: &mut TensorEmitCtx<'_>, name: &str, s: &mut String) -> (u64, Option<String>) {
+    let known = te.info.ssa_elems.get(name).copied()
+        .unwrap_or_else(|| te.tensors.get(name).map(|t| t.rows.saturating_mul(t.cols)).unwrap_or(0));
+    if known > 0 {
+        return (known, Some(known.to_string()));
+    }
+    if let Some(op) = te.info.ssa_rt_elems.get(name) {
+        return (0, Some(op.clone()));
+    }
+    let Some(p) = te.ptrs.get(name).cloned() else { return (0, None) };
+    *te.uid += 1;
+    let n = format!("tlen_{}", te.uid);
+    s.push_str(&format!("  %{n}_b = call i64 @sal_place_size(ptr %{p})\n"));
+    s.push_str(&format!("  %{n} = sdiv i64 %{n}_b, 4\n"));
+    (0, Some(format!("%{n}")))
+}
+
+/// A literal, allocated and filled where the IR has it.
+fn emit_materialize_host_tensor(te: &mut TensorEmitCtx<'_>, name: &str, t: &HostTensor, s: &mut String) {
     let elems = t.rows.saturating_mul(t.cols).max(1);
+    *te.uid += 1;
+    let ptr = format!("buf_{}", te.uid);
     let nbytes = elems.saturating_mul(4);
-    *uid += 1;
-    let ptr = format!("buf_{uid}");
-    emit_alloc(opts, &ptr, nbytes, "alloc", s);
+    emit_alloc(te.opts, &ptr, nbytes, "alloc", s);
     for (i, &v) in t.data.iter().enumerate() {
         s.push_str(&format!(
             "  %{ptr}_gep{i} = getelementptr float, ptr %{ptr}, i64 {i}\n"
@@ -1322,60 +1587,27 @@ fn emit_materialize_host_tensor(
             fmt_float(v)
         ));
     }
-    ptrs.insert(name.to_string(), ptr.clone());
+    te.ptrs.insert(name.to_string(), ptr.clone());
+    te.buf_bytes.insert(name.to_string(), nbytes);
     s.push_str(&format!("  %{name} = ptrtoint ptr %{ptr} to i64\n"));
-    if !tensor_drops.contains(name) {
-        owned.push(ptr);
+    if !te.ir_freed.contains(name) {
+        te.owned.push(ptr);
     }
 }
 
-fn fn_needs_tensor_emit(f: &IrFunction, tensors: &HashMap<String, HostTensor>) -> bool {
-    if fn_has_tensor_ops(f) {
-        return true;
-    }
-    let mut needed = HashSet::new();
-    collect_tensor_ptr_names(&f.instructions, &mut needed);
-    tensors
-        .iter()
-        .any(|(k, t)| !t.data.is_empty() && needed.contains(k))
+/// `name` is a literal of `f`.
+fn tensor_names_literal(f: &IrFunction, name: &str) -> bool {
+    f.host_literals.iter().any(|l| l.ir_name == name)
 }
 
 fn seed_tensor_ptrs_for_fn(
     f: &IrFunction,
     tensors: &HashMap<String, HostTensor>,
-    opts: &LlvmOptions,
     s: &mut String,
     ptrs: &mut HashMap<String, String>,
-    buf_bytes: &mut HashMap<String, u64>,
-    owned: &mut Vec<String>,
     uid: &mut u32,
     consts: &mut HashMap<String, i64>,
 ) {
-    let _ = buf_bytes;
-    let mut needed = HashSet::new();
-    collect_tensor_ptr_names(&f.instructions, &mut needed);
-    for p in &f.params {
-        needed.insert(p.clone());
-    }
-    for name in &needed {
-        if let Some(t) = tensors.get(name) {
-            if t.owner_fn != f.name {
-                continue;
-            }
-            if !t.data.is_empty() {
-                emit_materialize_host_tensor(
-                    opts,
-                    name,
-                    t,
-                    s,
-                    ptrs,
-                    owned,
-                    uid,
-                    &HashSet::new(),
-                );
-            }
-        }
-    }
     for p in &f.params {
         // The hidden buffer of a struct return is a `ptr` already (`param_decl`).
         if p == "sret" {
@@ -1404,49 +1636,14 @@ fn seed_tensor_ptrs_for_fn(
     }
 }
 
-fn region_place_for_matmul(f: &IrFunction, matmul_ordinal: usize) -> String {
-    let mut n = 0usize;
-    for r in &f.regions {
-        if r.ops.iter().any(|o| matches!(o, FusedOp::Matmul { .. })) {
-            if n == matmul_ordinal {
-                return r.place.clone();
-            }
-            n += 1;
-        }
-    }
-    "cpu".into()
+/// The `on` region the matmul with result `dest` belongs to.
+fn region_of_matmul<'f>(f: &'f IrFunction, dest: Option<&str>) -> Option<&'f crate::ir::FusedRegion> {
+    f.regions.iter().find(|r| r.matmuls.iter().any(|m| Some(m.as_str()) == dest))
 }
 
-fn region_has_relu_epilogue(f: &IrFunction, matmul_ordinal: usize) -> bool {
-    let mut n = 0usize;
-    for r in &f.regions {
-        if r.ops.iter().any(|o| matches!(o, FusedOp::Matmul { .. })) {
-            if n == matmul_ordinal {
-                return r.ops.iter().any(|o| {
-                    matches!(
-                        o,
-                        FusedOp::MapEpilogue { op, .. }
-                            if op == "relu" || op == "map" || op == "silu"
-                    )
-                });
-            }
-            n += 1;
-        }
-    }
-    false
-}
-
-fn region_peak_for_matmul(f: &IrFunction, matmul_ordinal: usize) -> u64 {
-    let mut n = 0usize;
-    for r in &f.regions {
-        if r.ops.iter().any(|o| matches!(o, FusedOp::Matmul { .. })) {
-            if n == matmul_ordinal {
-                return r.peak_bytes.get(r.place.as_str()).copied().unwrap_or(0);
-            }
-            n += 1;
-        }
-    }
-    0
+fn region_has_relu_epilogue(r: &crate::ir::FusedRegion) -> bool {
+    r.matmuls.len() == 1
+        && matches!(r.ops.as_slice(), [FusedOp::Matmul { .. }, FusedOp::MapEpilogue { op, .. }] if op == "relu")
 }
 
 fn is_matmul_runtime(func: &str) -> bool {
@@ -1492,6 +1689,53 @@ fn const_int_map(f: &IrFunction) -> HashMap<String, i64> {
         }
     }
     m
+}
+
+/// The integer and float constants of `f`, those of its branches and loops included.
+fn all_consts(f: &IrFunction) -> (HashMap<String, i64>, HashMap<String, f64>) {
+    fn go(insts: &[IrInst], ints: &mut HashMap<String, i64>, floats: &mut HashMap<String, f64>) {
+        for inst in insts {
+            match inst {
+                IrInst::ConstInt { dest, value } => {
+                    ints.insert(dest.clone(), *value);
+                }
+                IrInst::ConstFloat { dest, value } => {
+                    floats.insert(dest.clone(), *value);
+                }
+                IrInst::If { then_body, else_body, .. } => {
+                    go(then_body, ints, floats);
+                    go(else_body, ints, floats);
+                }
+                IrInst::While { cond_insts, body, .. } => {
+                    go(cond_insts, ints, floats);
+                    go(body, ints, floats);
+                }
+                IrInst::Switch { arms, default_body, .. } => {
+                    arms.iter().for_each(|a| go(&a.body, ints, floats));
+                    go(default_body, ints, floats);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut ints, mut floats) = (HashMap::new(), HashMap::new());
+    go(&f.instructions, &mut ints, &mut floats);
+    (ints, floats)
+}
+
+/// Some instruction of `insts` allocates or reads a tensor buffer.
+fn insts_use_buffers(insts: &[IrInst]) -> bool {
+    insts.iter().any(|inst| match inst {
+        IrInst::TensorBin { .. } | IrInst::TensorUnary { .. } | IrInst::PlaceCopy { .. } => true,
+        IrInst::Call { func, .. } => is_tensor_call(func),
+        IrInst::If { then_body, else_body, .. } => insts_use_buffers(then_body) || insts_use_buffers(else_body),
+        IrInst::While { cond_insts, body, .. } => insts_use_buffers(cond_insts) || insts_use_buffers(body),
+        IrInst::Switch { arms, default_body, .. } => {
+            arms.iter().any(|a| insts_use_buffers(&a.body)) || insts_use_buffers(default_body)
+        }
+        IrInst::KernelGrid { body, .. } => insts_use_buffers(body),
+        _ => false,
+    })
 }
 
 fn const_float_map(f: &IrFunction) -> HashMap<String, f64> {
@@ -1586,6 +1830,628 @@ enum HostFnEntry {
     User,
 }
 
+/// The tensor calls of the IR (`sal_matmul_f32`, `sal_relu`, `sal_argmax`…), over the buffers
+/// `te` tracks. `false`: `func` is none of them.
+fn emit_tensor_call(
+    te: &mut TensorEmitCtx<'_>,
+    func: &str,
+    args: &[String],
+    dest: Option<&str>,
+    str_globals: &HashMap<String, StrLitGlobal>,
+    s: &mut String,
+) -> bool {
+    for i in tensor_call_buffers(func) {
+        if let Some(a) = args.get(*i) {
+            ensure_tensor_ptr(te, a, s);
+        }
+    }
+    if func == "sal_tensor_lit" {
+        if let (Some(d), Some(t)) = (dest, dest.and_then(|d| te.tensors.get(d))) {
+            emit_materialize_host_tensor(te, d, t, s);
+        }
+        return true;
+    }
+    if func == "sal_tensor_set" && args.len() == 3 {
+        let p = tensor_ptr_operand(&args[0], te.ptrs);
+        *te.uid += 1;
+        let c = format!("cell_{}", te.uid);
+        s.push_str(&format!("  %{c} = getelementptr float, ptr {p}, i64 {}
+", i64_operand(&args[1], te.consts)));
+        s.push_str(&format!("  %{c}_d = bitcast i64 {} to double
+", i64_operand(&args[2], te.consts)));
+        s.push_str(&format!("  %{c}_f = fptrunc double %{c}_d to float
+  store float %{c}_f, ptr %{c}
+"));
+        return true;
+    }
+    // Elements of the first operand: 0 and an operand when only the run time knows them.
+    let (elems, elems_op) = match func {
+        "sal_softmax" | "sal_softmax_f32" | "sal_silu" | "sal_silu_f32" | "sal_relu" | "sal_rms_norm" | "sal_reduce" => {
+            args.first().map(|a| tensor_len_op(te, a, s)).unwrap_or((0, None))
+        }
+        _ => (0, None),
+    };
+    let (f, opts, tensors, consts) = (te.f, te.opts, te.tensors, te.consts);
+    let regions = te.regions;
+    let (ptrs, owned, uid, info) = (&mut *te.ptrs, &mut *te.owned, &mut *te.uid, &mut *te.info);
+    if func == "sal_load" || func == "sal_load_f32" {
+        emit_load(dest, args, opts, str_globals, ptrs, owned, uid, s);
+    } else if is_matmul_runtime(func) {
+        let region = region_of_matmul(f, dest);
+        let place = region.map(|r| r.place.clone()).unwrap_or_else(|| "cpu".into());
+        let place_i = place_to_i32(&place);
+        let peak = region.and_then(|r| r.peak_bytes.get(r.place.as_str()).copied()).unwrap_or(0);
+        if regions && peak > 0 && !info.region_open.get(&place_i).copied().unwrap_or(false) {
+            s.push_str(&format!(
+                "  call void @sal_region_begin(i64 {}, i64 {peak})\n",
+                place_i.i64()
+            ));
+            info.region_open.insert(place_i, true);
+        }
+        let relu = region.is_some_and(region_has_relu_epilogue);
+        let lhs = args.first().map(String::as_str).unwrap_or("");
+        let rhs = args.get(1).map(String::as_str).unwrap_or("");
+        let dims = resolve_matmul_mnk(args, consts, f, tensors).or_else(|| {
+            // Last-resort smoke: 2×2 when both buffers hold 4 floats.
+            let a = tensors.get(lhs)?;
+            let b = tensors.get(rhs)?;
+            if a.data.len() == 4 && b.data.len() == 4 {
+                Some((
+                    DimOperand::Imm(2),
+                    DimOperand::Imm(2),
+                    DimOperand::Imm(2),
+                ))
+            } else {
+                None
+            }
+        });
+        if let Some((m, k, n)) = dims {
+            let a_ptr = ptrs
+                .get(lhs)
+                .cloned()
+                .unwrap_or_else(|| "null".into());
+            let b_ptr = ptrs
+                .get(rhs)
+                .cloned()
+                .unwrap_or_else(|| "null".into());
+            *uid += 1;
+            let out = format!("out_{uid}");
+            // Same numeric kernel on cpu/gpu/tpu; allocate on the region's place heap.
+            if !place_i.is_cpu() {
+                s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
+            }
+            match (&m, &n) {
+                (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
+                    let out_elems = mv.saturating_mul(*nv);
+                    let out_bytes = out_elems.saturating_mul(4);
+                    emit_alloc_place(opts, &out, out_bytes, place_i, "matmul", s);
+                }
+                _ => {
+                    let m_op = dim_llvm_op(&m);
+                    let n_op = dim_llvm_op(&n);
+                    s.push_str(&format!(
+                        "  %{out}_elems = mul i64 {m_op}, {n_op}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %{out}_bytes = mul i64 %{out}_elems, 4\n"
+                    ));
+                    if opts.instrument {
+                        s.push_str(&format!(
+                            "  %{out} = call ptr @sal_instrument_malloc(i64 %{out}_bytes, i32 {place_i}, ptr @.site.matmul)\n"
+                        ));
+                    } else {
+                        s.push_str(&format!(
+                            "  %{out} = call ptr @sal_place_malloc(i64 %{out}_bytes, i32 {place_i})\n"
+                        ));
+                    }
+                }
+            }
+            owned.push(out.clone());
+            info.buf_place.insert(out.clone(), place_i);
+            if opts.instrument {
+                emit_instrument_matmul_ptrs(
+                    &a_ptr, &b_ptr, &m, &k, &n, place_i, s,
+                );
+            }
+            let a_op = if a_ptr == "null" {
+                "null".into()
+            } else {
+                format!("%{a_ptr}")
+            };
+            let b_op = if b_ptr == "null" {
+                "null".into()
+            } else {
+                format!("%{b_ptr}")
+            };
+            let m_op = dim_llvm_op(&m);
+            let k_op = dim_llvm_op(&k);
+            let n_op = dim_llvm_op(&n);
+            let mm_fn = if func == "sal_matmul_f16" {
+                "sal_matmul_f16"
+            } else if func == "sal_matmul_bf16" {
+                "sal_matmul_bf16"
+            } else {
+                "sal_matmul_f32"
+            };
+            s.push_str(&format!(
+                "  call void @{mm_fn}(ptr {a_op}, ptr {b_op}, ptr %{out}, i64 {m_op}, i64 {k_op}, i64 {n_op})\n"
+            ));
+            if opts.instrument {
+                match (&m, &n) {
+                    (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
+                        let out_elems = mv.saturating_mul(*nv);
+                        s.push_str(&format!(
+                            "  call void @sal_instrument_check_f32(ptr %{out}, i64 {out_elems}, ptr @.site.matmul)\n"
+                        ));
+                    }
+                    _ => {
+                        s.push_str(&format!(
+                            "  call void @sal_instrument_check_f32(ptr %{out}, i64 %{out}_elems, ptr @.site.matmul)\n"
+                        ));
+                    }
+                }
+            }
+            // Fused relu epilogue: in-place; unroll only for concrete extents.
+            if relu {
+                if let (DimOperand::Imm(mv), DimOperand::Imm(nv)) = (&m, &n) {
+                    let out_elems = mv.saturating_mul(*nv);
+                    for i in 0..out_elems {
+                        s.push_str(&format!(
+                            "  %{out}_rgep{i} = getelementptr float, ptr %{out}, i64 {i}\n"
+                        ));
+                        s.push_str(&format!(
+                            "  %{out}_rv{i} = load float, ptr %{out}_rgep{i}\n"
+                        ));
+                        s.push_str(&format!(
+                            "  %{out}_rc{i} = fcmp olt float %{out}_rv{i}, 0.0\n"
+                        ));
+                        s.push_str(&format!(
+                            "  %{out}_rr{i} = select i1 %{out}_rc{i}, float 0.0, float %{out}_rv{i}\n"
+                        ));
+                        s.push_str(&format!(
+                            "  store float %{out}_rr{i}, ptr %{out}_rgep{i}\n"
+                        ));
+                    }
+                } else {
+                    s.push_str(
+                        "  ; relu epilogue skipped for dynamic out extent (no host loop)\n",
+                    );
+                }
+            }
+            if let Some(d) = dest {
+                // The value of a matmul is its buffer, like any other tensor.
+                s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+                ptrs.insert(d.to_string(), out.clone());
+            }
+            let out_elems = match (&m, &n) {
+                (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
+                    DimOperand::Imm(mv.saturating_mul(*nv))
+                }
+                _ => DimOperand::Runtime(format!("{out}_elems")),
+            };
+            match (dest, &out_elems) {
+                (Some(d), DimOperand::Imm(ne)) => {
+                    info.ssa_elems.insert(d.to_string(), *ne);
+                }
+                (Some(d), DimOperand::Runtime(ne)) => {
+                    info.ssa_rt_elems.insert(d.to_string(), format!("%{ne}"));
+                }
+                _ => {}
+            }
+        } else {
+            s.push_str(
+                "  ; matmul dims unknown (no IR lengths / host shapes); skipped\n",
+            );
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+    } else if func == "sal_softmax" || func == "sal_softmax_f32" {
+        if let Some(input) = args.first() {
+            let n = elems;
+            let n_op = elems_op.unwrap_or_else(|| "0".into());
+            if let Some(p) = ptrs.get(input).cloned() {
+                if n_op != "0" {
+                    s.push_str(&format!(
+                        "  call void @sal_softmax_f32(ptr %{p}, i64 {n_op})\n"
+                    ));
+                    if opts.instrument {
+                        s.push_str(&format!(
+                            "  call void @sal_instrument_check_f32(ptr %{p}, i64 {n_op}, ptr @.site.softmax)\n"
+                        ));
+                    }
+                }
+                if let Some(d) = dest {
+                    ptrs.insert(d.to_string(), p.clone());
+                    if n > 0 {
+                        info.ssa_elems.insert(d.to_string(), n);
+                    }
+                    s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
+                }
+            } else if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+    } else if func == "sal_transpose_f32" && args.len() == 3 {
+        let rows = i64_operand(&args[1], consts);
+        let cols = i64_operand(&args[2], consts);
+        let src = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        *uid += 1;
+        let out = format!("tr_{uid}");
+        let place_i = place_of_arg(ptrs, &info.buf_place, &args[0]);
+        info.buf_place.insert(out.clone(), place_i);
+        s.push_str(&format!("  %{out}_n = mul i64 {rows}, {cols}\n"));
+        s.push_str(&format!("  %{out}_b = mul i64 %{out}_n, 4\n"));
+        s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
+        s.push_str(&format!(
+            "  call void @sal_transpose_f32(ptr %{out}, ptr {src}, i64 {rows}, i64 {cols})\n"
+        ));
+        // `transpose(t)` moves `t` (`is_move_fn` in src/ownership.rs) and this
+        // backend copies: the input this fn owns is released here, once.
+        if let Some(p) = ptrs.get(&args[0]).cloned() {
+            if fn_owns_buffer(f, &opts.fn_sigs, ptrs, owned, &args[0], &p) {
+                emit_free(opts, &p, s);
+                owned.retain(|x| x != &p);
+                ptrs.retain(|_, x| x != &p);
+            }
+        }
+        owned.push(out.clone());
+        if let Some(d) = dest {
+            ptrs.insert(d.to_string(), out.clone());
+            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+        }
+    } else if func == "sal_softmax_axis_f32" && args.len() >= 2 {
+        let input = args[0].as_str();
+        let axis = i64_operand(&args[1], consts);
+        if let Some(p) = ptrs.get(input).cloned() {
+            // IR carries the axis index; the kernel wants (rows, row length).
+            let (outer, axis_len) = match tensors.get(input) {
+                Some(t) if t.cols > 0 => (t.rows.max(1) as i64, t.cols as i64),
+                _ => (info.ssa_elems.get(input).copied().unwrap_or(1) as i64, 0),
+            };
+            let axis_len_op = if axis_len > 0 { axis_len.to_string() } else { axis.clone() };
+            s.push_str(&format!(
+                "  call void @sal_softmax_axis_f32(ptr %{p}, i64 {outer}, i64 {axis_len_op})\n"
+            ));
+            if let Some(d) = dest {
+                ptrs.insert(d.to_string(), p.clone());
+                s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
+            }
+        }
+    } else if func == "sal_tensor_write_row_f32" && args.len() >= 4 {
+        let cache = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let seq = i64_operand(&args[1], consts);
+        let row = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let row_elems = i64_operand(&args[3], consts);
+        s.push_str(&format!(
+            "  call void @sal_tensor_write_row_f32(ptr {cache}, i64 {seq}, ptr {row}, i64 {row_elems})\n"
+        ));
+    } else if func == "sal_tensor_write_rows_f32" && args.len() >= 5 {
+        let cache = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let seq = i64_operand(&args[1], consts);
+        let block = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let n_rows = i64_operand(&args[3], consts);
+        let row_elems = i64_operand(&args[4], consts);
+        s.push_str(&format!(
+            "  call void @sal_tensor_write_rows_f32(ptr {cache}, i64 {seq}, ptr {block}, i64 {n_rows}, i64 {row_elems})\n"
+        ));
+    } else if func == "sal_rope" && args.len() >= 4 {
+        let input = args[0].as_str();
+        let seq = i64_operand(&args[1], consts);
+        let dim = i64_operand(&args[2], consts);
+        let pos = i64_operand(&args[3], consts);
+        if let Some(p) = ptrs.get(input).cloned() {
+            s.push_str(&format!(
+                "  call void @sal_rope_f32(ptr %{p}, i64 {seq}, i64 {dim}, i64 {pos})\n"
+            ));
+            if let Some(d) = dest {
+                ptrs.insert(d.to_string(), p.clone());
+                s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
+            }
+        } else if let Some(d) = dest {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        }
+    } else if (func == "sal_silu" || func == "sal_silu_f32") && !args.is_empty() {
+        let input = args[0].as_str();
+        let len = elems;
+        *uid += 1;
+        let out = format!("silu_{uid}");
+        let place_i = place_of_arg(ptrs, &info.buf_place, input);
+        // A length only known at run time (a `?` axis) comes as an operand.
+        let len_op = elems_op;
+        if let Some(len_op) = len_op {
+            emit_len_alloc(opts, &out, len, &len_op, place_i, "silu", s);
+            info.buf_place.insert(out.clone(), place_i);
+            owned.push(out.clone());
+            let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+            s.push_str(&format!(
+                "  call void @sal_silu_f32(ptr %{out}, ptr {in_ptr}, i64 {len_op})\n"
+            ));
+            if let Some(d) = dest {
+                ptrs.insert(d.to_string(), out.clone());
+                record_len(&mut info.ssa_elems, &mut info.ssa_rt_elems, d, len, &len_op);
+                s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+            }
+        } else {
+            s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+    } else if (func == "sal_relu" || func == "sal_rms_norm") && !args.is_empty() {
+        let input = args[0].as_str();
+        let len = elems;
+        *uid += 1;
+        let out = format!("elt_{uid}");
+        let place_i = place_of_arg(ptrs, &info.buf_place, input);
+        // A length only known at run time (a `?` axis) comes as an operand.
+        let len_op = elems_op;
+        if let Some(len_op) = len_op {
+            emit_len_alloc(opts, &out, len, &len_op, place_i, "elt", s);
+            info.buf_place.insert(out.clone(), place_i);
+            owned.push(out.clone());
+            let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+            if func == "sal_relu" {
+                s.push_str(&format!(
+                    "  call void @sal_relu_f32(ptr %{out}, ptr {in_ptr}, i64 {len_op})\n"
+                ));
+            } else {
+                let w_ptr = args
+                    .get(1)
+                    .and_then(|w| ptrs.get(w))
+                    .map(|p| format!("%{p}"))
+                    .unwrap_or_else(|| "null".into());
+                s.push_str(&format!(
+                    "  call void @sal_rms_norm_f32(ptr %{out}, ptr {in_ptr}, ptr {w_ptr}, i64 {len_op}, double 0x3EE4F8B588E368F1)\n"
+                ));
+            }
+            if let Some(d) = dest {
+                ptrs.insert(d.to_string(), out.clone());
+                record_len(&mut info.ssa_elems, &mut info.ssa_rt_elems, d, len, &len_op);
+                s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+            }
+        } else {
+            s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
+            if let Some(d) = dest {
+                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            }
+        }
+    } else if func == "sal_reduce" && !args.is_empty() {
+        let input = args[0].as_str();
+        let shape = tensors.get(input).map(|t| (t.rows, t.cols));
+        let total = elems;
+        // (outer, axis_len, inner) of the reduced axis; no axis folds everything.
+        let axis = args.get(1).and_then(|a| consts.get(a)).copied();
+        let dims = match (axis, shape) {
+            (None, _) => Some((1, elems_op.clone().unwrap_or_default(), 1)),
+            (Some(0), Some((r, c))) if c > 0 => Some((1, r.to_string(), c)),
+            (Some(1), Some((r, c))) if c > 0 => Some((r, c.to_string(), 1)),
+            _ => None,
+        };
+        *uid += 1;
+        let out = format!("red_{uid}");
+        match dims {
+            Some((outer, axis_len, inner)) if total > 0 || (outer * inner == 1 && !axis_len.is_empty()) => {
+                let n = outer.saturating_mul(inner);
+                let place_i = place_of_arg(ptrs, &info.buf_place, input);
+                info.buf_place.insert(out.clone(), place_i);
+                emit_alloc_place(opts, &out, n.saturating_mul(4), place_i, "red", s);
+                owned.push(out.clone());
+                let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+                s.push_str(&format!(
+                    "  call void @sal_reduce_strided_f32(ptr {in_ptr}, ptr %{out}, i64 {outer}, i64 {axis_len}, i64 {inner})\n"
+                ));
+                if let Some(d) = dest {
+                    ptrs.insert(d.to_string(), out.clone());
+                    info.ssa_elems.insert(d.to_string(), n);
+                    s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+                }
+            }
+            _ => {
+                s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
+                if let Some(d) = dest {
+                    s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+                }
+            }
+        }
+    } else if func == "sal_attention_f32" && args.len() >= 8 {
+        let q = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let k = ptrs.get(&args[1]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let v = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let seq = i64_operand(&args[3], consts);
+        let heads = i64_operand(&args[4], consts);
+        let kv = i64_operand(&args[5], consts);
+        let hd = i64_operand(&args[6], consts);
+        let causal = i64_operand(&args[7], consts);
+        *uid += 1;
+        let out = format!("attn_{uid}");
+        let elems = format!("({seq}*{heads}*{hd})");
+        s.push_str(&format!(
+            "  %{out}_bytes = mul i64 {seq}, {heads}\n  %{out}_b2 = mul i64 %{out}_bytes, {hd}\n  %{out}_b3 = mul i64 %{out}_b2, 4\n"
+        ));
+        let place_i = place_of_arg(ptrs, &info.buf_place, &args[0]);
+        info.buf_place.insert(out.clone(), place_i);
+        s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b3"), place_i));
+        owned.push(out.clone());
+        s.push_str(&format!(
+            "  call void @sal_attention_f32(ptr %{out}, ptr {q}, ptr {k}, ptr {v}, i64 {seq}, i64 {heads}, i64 {kv}, i64 {hd}, i64 {causal})\n"
+        ));
+        if let Some(d) = dest {
+            ptrs.insert(d.to_string(), out.clone());
+            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+        }
+        let _ = elems;
+    } else if func == "sal_qmatmul_f32" && args.len() >= 7 {
+        let a_ptr = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let w_ptr = ptrs.get(&args[1]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let sc_ptr = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
+        let group = i64_operand(&args[3], consts);
+        let m = i64_operand(&args[4], consts);
+        let k = i64_operand(&args[5], consts);
+        let n = i64_operand(&args[6], consts);
+        *uid += 1;
+        let out = format!("qmm_{uid}");
+        s.push_str(&format!(
+            "  %{out}_elems = mul i64 {m}, {n}\n  %{out}_bytes = mul i64 %{out}_elems, 4\n"
+        ));
+        let place_i = place_of_arg(ptrs, &info.buf_place, &args[0]);
+        info.buf_place.insert(out.clone(), place_i);
+        s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_bytes"), place_i));
+        owned.push(out.clone());
+        s.push_str(&format!(
+            "  call void @sal_qmatmul_f32(ptr {a_ptr}, ptr {w_ptr}, ptr {sc_ptr}, ptr %{out}, i64 {m}, i64 {k}, i64 {n}, i64 {group})\n"
+        ));
+        if let Some(d) = dest {
+            ptrs.insert(d.to_string(), out.clone());
+            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
+        }
+    } else if func == "sal_tensor_elems" && !args.is_empty() {
+        // Elements of a buffer whose `?` axis only the runtime knows: its recorded
+        // size over the bytes of one element (0 when the runtime does not know it).
+        if let Some(d) = dest {
+            let eb = args.get(1).map(|a| i64_operand(a, consts)).unwrap_or_else(|| "4".into());
+            match ptrs.get(&args[0]) {
+                Some(p) => {
+                    s.push_str(&format!("  %{d}_sz = call i64 @sal_place_size(ptr %{p})\n"));
+                    s.push_str(&format!("  %{d}_q = sdiv i64 %{d}_sz, {eb}\n"));
+                    s.push_str(&format!("  %{d}_ok = icmp sgt i64 %{d}_sz, 0\n"));
+                    s.push_str(&format!("  %{d} = select i1 %{d}_ok, i64 %{d}_q, i64 0\n"));
+                }
+                None => s.push_str(&format!("  %{d} = add i64 0, 0\n")),
+            }
+        }
+    } else if (func == "sal_argmax_axis_f32" || func == "sal_argmax") && !args.is_empty() {
+        let p = ptrs.get(&args[0]).map(|x| format!("%{x}")).unwrap_or_else(|| "null".into());
+        let len = args.get(1).map(|a| i64_operand(a, consts)).unwrap_or_else(|| "1".into());
+        if let Some(d) = dest {
+            s.push_str(&format!(
+                "  %{d} = call i64 @sal_argmax_axis_f32(ptr {p}, i64 {len})\n"
+            ));
+        }
+    } else if func == "sal_place_launches" {
+        let pl = args.first().map(|a| i64_operand(a, consts)).unwrap_or_else(|| "0".into());
+        if let Some(d) = dest {
+            s.push_str(&format!(
+                "  %{d} = call i64 @sal_place_launches(i64 {pl})\n"
+            ));
+        } else {
+            s.push_str(&format!("  call i64 @sal_place_launches(i64 {pl})\n"));
+        }
+    } else if func == "sal_index" {
+        // `index(collection, i)` — IR has no List lengths yet; with
+        // `--instrument` probe a small constant bound before the stub access.
+        let idx = args.get(1).map(String::as_str).unwrap_or("0");
+        let idx_op = if idx.chars().all(|c| c.is_ascii_digit()) {
+            idx.to_string()
+        } else if let Some(v) = consts.get(idx) {
+            format!("{v}")
+        } else {
+            format!("%{idx}")
+        };
+        if opts.instrument {
+            s.push_str(&format!(
+                "  call void @sal_instrument_check_index(i64 {idx_op}, i64 1, ptr @.site.index)\n"
+            ));
+        }
+        if let Some(d) = dest {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        }
+    } else if let (true, Some(p)) = (func == "sal_tensor_free", args.first().and_then(|a| ptrs.get(a)).cloned()) {
+        // The IR releases a buffer this fn tracks (`xg = to gpu x` at scope end): it
+        // leaves `owned`, as with `Drop`, so the exit does not free it again.
+        emit_free(opts, &p, s);
+        owned.retain(|x| x != &p);
+        if let Some(d) = dest {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+/// The places and `?` axes of the tensor parameters of `f`, read from the buffers it is handed.
+fn emit_tensor_params(
+    f: &IrFunction,
+    opts: &LlvmOptions,
+    is_user: bool,
+    ptrs: &HashMap<String, String>,
+    info: &mut BufInfo,
+    consts: &HashMap<String, i64>,
+    s: &mut String,
+) {
+    // A body generic over `on p` runs where its arguments are: each place parameter is read
+    // from the buffer of the first tensor argument on it, and every tensor argument records its
+    // place, so a result goes where its input lives.
+    GENERIC_PLACES.with(|g| g.borrow_mut().clear());
+    let tensor_params: Vec<crate::scalarize::TensorParamSig> = opts
+        .fn_sigs
+        .get(&f.name)
+        .map(|g| g.tensor_params.iter().flatten().cloned().collect())
+        .unwrap_or_default();
+    if is_user {
+        for tp in &tensor_params {
+            let Some(ptr) = ptrs.get(&tp.name).cloned() else {
+                continue;
+            };
+            let pl = match tp.generic_place.then_some(&tp.place) {
+                Some(name) => {
+                    let known = GENERIC_PLACES.with(|g| g.borrow().get(name).copied());
+                    let i = known.unwrap_or_else(|| {
+                        GENERIC_PLACES.with(|g| {
+                            let mut g = g.borrow_mut();
+                            let i = g.len() as u8;
+                            g.insert(name.clone(), i);
+                            i
+                        })
+                    });
+                    if known.is_none() {
+                        s.push_str(&format!(
+                            "  %place_g{i} = call i32 @sal_place_of(ptr %{ptr})\n"
+                        ));
+                        s.push_str(&format!(
+                            "  %place_g{i}_64 = sext i32 %place_g{i} to i64\n"
+                        ));
+                    }
+                    Pl::Dyn(i)
+                }
+                None => place_to_i32(&tp.place),
+            };
+            info.buf_place.insert(ptr, pl);
+        }
+    }
+    // Dim params are names (`x_d0`), not ConstInt temps. The fused stub aliases
+    // them to %m/%k/%n; the host body still has to define the SSA before use. A `?` axis of a
+    // tensor parameter is the length of the buffer it was handed over the other axes.
+    for dp in &f.dim_params {
+        if consts.contains_key(dp) {
+            continue;
+        }
+        // (buffer, bytes of one row, elements of one row, parameter) of a parameter with one `?`.
+        let from_buf = dp.rsplit_once("_d").and_then(|(name, axis)| {
+            let axis: usize = axis.parse().ok()?;
+            let tp = tensor_params.iter().find(|t| t.name == name)?;
+            if tp.dims.iter().filter(|d| d.is_none()).count() != 1 || tp.dims.get(axis)?.is_some() {
+                return None;
+            }
+            let per_row: u64 = tp.dims.iter().flatten().product();
+            Some((ptrs.get(name)?.clone(), (per_row * tp.elem_bytes).max(1), per_row, name))
+        });
+        match from_buf {
+            Some((ptr, row_bytes, per_row, name)) if is_user => {
+                s.push_str(&format!("  %{dp}_sz = call i64 @sal_place_size(ptr %{ptr})\n"));
+                s.push_str(&format!("  %{dp}_q = sdiv i64 %{dp}_sz, {row_bytes}\n"));
+                s.push_str(&format!("  %{dp}_ok = icmp sgt i64 %{dp}_sz, 0\n"));
+                s.push_str(&format!("  %{dp} = select i1 %{dp}_ok, i64 %{dp}_q, i64 0\n"));
+                // The parameter's element count, for an elementwise op on it.
+                s.push_str(&format!("  %{dp}_n = mul i64 %{dp}, {per_row}\n"));
+                info.ssa_rt_elems.insert(name.to_string(), format!("%{dp}_n"));
+            }
+            _ => s.push_str(&format!("  %{dp} = add i64 0, 0\n")),
+        }
+    }
+}
+
 fn emit_host_tensor_fn(
     f: &IrFunction,
     opts: &LlvmOptions,
@@ -1622,62 +2488,24 @@ fn emit_host_tensor_fn(
     // Materialise host tensors referenced by this function's matmul/load.
     let mut ptrs: HashMap<String, String> = HashMap::new();
     let mut buf_bytes: HashMap<String, u64> = HashMap::new();
-    let mut ssa_elems: HashMap<String, u64> = HashMap::new();
-    // Element counts known only at run time (a `?` axis): the LLVM operand that holds them.
-    let mut ssa_rt_elems: HashMap<String, String> = HashMap::new();
+    let mut info = BufInfo::default();
     let mut owned: Vec<String> = Vec::new();
-    // The place (0 cpu, 1 gpu, 2 tpu) of each buffer this fn allocates off the cpu: an
-    // elementwise op's result goes where its input lives.
-    let mut buf_place: HashMap<String, Pl> = HashMap::new();
     let mut uid = 0u32;
     let mut consts_seed = const_int_map(f);
     if matches!(entry, HostFnEntry::User) {
         seed_tensor_ptrs_for_fn(
             f,
             tensors,
-            opts,
             s,
             &mut ptrs,
-            &mut buf_bytes,
-            &mut owned,
             &mut uid,
             &mut consts_seed,
         );
     }
 
-    // Pre-allocate host tensors that feed matmul/load or place_copy.
     let mut tensor_drops: HashSet<String> = HashSet::new();
-    for inst in &f.instructions {
-        if let IrInst::Call { func, args, .. } = inst {
-            if func == "sal_tensor_free" {
-                if let Some(a) = args.first() {
-                    tensor_drops.insert(a.clone());
-                }
-            }
-        }
-    }
-    for lit in &f.host_literals {
-        if lit.data.is_empty() {
-            continue;
-        }
-        let ht = HostTensor {
-            owner_fn: f.name.clone(),
-            ir_name: lit.ir_name.clone(),
-            rows: lit.rows,
-            cols: lit.cols,
-            data: lit.data.clone(),
-        };
-        emit_materialize_host_tensor(
-            opts,
-            &lit.ir_name,
-            &ht,
-            s,
-            &mut ptrs,
-            &mut owned,
-            &mut uid,
-            &tensor_drops,
-        );
-    }
+    collect_tensor_frees(&f.instructions, &mut tensor_drops);
+    let tensor_names = tensor_value_names(f, opts);
     let mut needed: Vec<String> = Vec::new();
     for inst in &f.instructions {
         match inst {
@@ -1745,7 +2573,7 @@ fn emit_host_tensor_fn(
         HostFnEntry::User => f.name.as_str(),
     };
     for (name, t) in tensors {
-        if t.owner_fn == owner && !needed.contains(name) {
+        if t.data.is_empty() && t.owner_fn == owner && !needed.contains(name) {
             needed.push(name.clone());
         }
     }
@@ -1753,7 +2581,8 @@ fn emit_host_tensor_fn(
         if ptrs.contains_key(name) {
             continue;
         }
-        if let Some(t) = tensors.get(name) {
+        // A literal is allocated where the IR has it (`sal_tensor_lit`).
+        if let Some(t) = tensors.get(name).filter(|t| t.data.is_empty() && !tensor_names_literal(f, name)) {
             if t.owner_fn != owner {
                 continue;
             }
@@ -1761,22 +2590,8 @@ fn emit_host_tensor_fn(
             let nbytes = t.rows.saturating_mul(t.cols).saturating_mul(4);
             let ptr = format!("buf_{uid}");
             emit_alloc(opts, &ptr, nbytes, "alloc", s);
-            if !t.data.is_empty() {
-                for (i, &v) in t.data.iter().enumerate() {
-                    s.push_str(&format!(
-                        "  %{ptr}_gep{i} = getelementptr float, ptr %{ptr}, i64 {i}\n"
-                    ));
-                    s.push_str(&format!(
-                        "  store float {}, ptr %{ptr}_gep{i}\n",
-                        fmt_float(v)
-                    ));
-                }
-            }
             ptrs.insert(name.clone(), ptr.clone());
             buf_bytes.insert(name.clone(), nbytes);
-            if !t.data.is_empty() {
-                s.push_str(&format!("  %{name} = ptrtoint ptr %{ptr} to i64\n"));
-            }
             if !tensor_drops.contains(name) {
                 owned.push(ptr);
             }
@@ -1786,8 +2601,6 @@ fn emit_host_tensor_fn(
     let mut ret = "0".to_string();
     // Buffer handed back to the caller: it must outlive this function.
     let mut returned: Option<String> = None;
-    let mut matmul_ordinal = 0usize;
-    let mut region_open: HashMap<Pl, bool> = HashMap::new();
     let host_i64: HashSet<String> = f
         .host_literals
         .iter()
@@ -1795,76 +2608,7 @@ fn emit_host_tensor_fn(
         .collect();
     let consts = const_int_map(f);
     let floats = const_float_map(f);
-    // A body generic over `on p` runs where its arguments are: each place parameter is read
-    // from the buffer of the first tensor argument on it, and every tensor argument records its
-    // place, so a result goes where its input lives.
-    GENERIC_PLACES.with(|g| g.borrow_mut().clear());
-    let tensor_params: Vec<crate::scalarize::TensorParamSig> = opts
-        .fn_sigs
-        .get(&f.name)
-        .map(|g| g.tensor_params.iter().flatten().cloned().collect())
-        .unwrap_or_default();
-    if matches!(entry, HostFnEntry::User) {
-        for tp in &tensor_params {
-            let Some(ptr) = ptrs.get(&tp.name).cloned() else {
-                continue;
-            };
-            let pl = match tp.generic_place.then_some(&tp.place) {
-                Some(name) => {
-                    let known = GENERIC_PLACES.with(|g| g.borrow().get(name).copied());
-                    let i = known.unwrap_or_else(|| {
-                        GENERIC_PLACES.with(|g| {
-                            let mut g = g.borrow_mut();
-                            let i = g.len() as u8;
-                            g.insert(name.clone(), i);
-                            i
-                        })
-                    });
-                    if known.is_none() {
-                        s.push_str(&format!(
-                            "  %place_g{i} = call i32 @sal_place_of(ptr %{ptr})\n"
-                        ));
-                        s.push_str(&format!(
-                            "  %place_g{i}_64 = sext i32 %place_g{i} to i64\n"
-                        ));
-                    }
-                    Pl::Dyn(i)
-                }
-                None => place_to_i32(&tp.place),
-            };
-            buf_place.insert(ptr, pl);
-        }
-    }
-    // Dim params are names (`x_d0`), not ConstInt temps. The fused stub aliases
-    // them to %m/%k/%n; the host body still has to define the SSA before use. A `?` axis of a
-    // tensor parameter is the length of the buffer it was handed over the other axes.
-    for dp in &f.dim_params {
-        if consts.contains_key(dp) {
-            continue;
-        }
-        // (buffer, bytes of one row, elements of one row, parameter) of a parameter with one `?`.
-        let from_buf = dp.rsplit_once("_d").and_then(|(name, axis)| {
-            let axis: usize = axis.parse().ok()?;
-            let tp = tensor_params.iter().find(|t| t.name == name)?;
-            if tp.dims.iter().filter(|d| d.is_none()).count() != 1 || tp.dims.get(axis)?.is_some() {
-                return None;
-            }
-            let per_row: u64 = tp.dims.iter().flatten().product();
-            Some((ptrs.get(name)?.clone(), (per_row * tp.elem_bytes).max(1), per_row, name))
-        });
-        match from_buf {
-            Some((ptr, row_bytes, per_row, name)) if matches!(entry, HostFnEntry::User) => {
-                s.push_str(&format!("  %{dp}_sz = call i64 @sal_place_size(ptr %{ptr})\n"));
-                s.push_str(&format!("  %{dp}_q = sdiv i64 %{dp}_sz, {row_bytes}\n"));
-                s.push_str(&format!("  %{dp}_ok = icmp sgt i64 %{dp}_sz, 0\n"));
-                s.push_str(&format!("  %{dp} = select i1 %{dp}_ok, i64 %{dp}_q, i64 0\n"));
-                // The parameter's element count, for an elementwise op on it.
-                s.push_str(&format!("  %{dp}_n = mul i64 %{dp}, {per_row}\n"));
-                ssa_rt_elems.insert(name.to_string(), format!("%{dp}_n"));
-            }
-            _ => s.push_str(&format!("  %{dp} = add i64 0, 0\n")),
-        }
-    }
+    emit_tensor_params(f, opts, matches!(entry, HostFnEntry::User), &ptrs, &mut info, &consts, s);
 
     for inst in &f.instructions {
         match inst {
@@ -1965,7 +2709,7 @@ fn emit_host_tensor_fn(
                     *elem,
                 );
                 if let Some(n) = consts.get(len.as_str()).filter(|n| **n > 0) {
-                    ssa_elems.insert(dest.clone(), *n as u64);
+                    info.ssa_elems.insert(dest.clone(), *n as u64);
                 }
             }
             IrInst::TensorUnary {
@@ -1992,7 +2736,7 @@ fn emit_host_tensor_fn(
                     *elem,
                 );
                 if let Some(n) = consts.get(len.as_str()).filter(|n| **n > 0) {
-                    ssa_elems.insert(dest.clone(), *n as u64);
+                    info.ssa_elems.insert(dest.clone(), *n as u64);
                 }
             }
             IrInst::Return { value } => {
@@ -2020,522 +2764,24 @@ fn emit_host_tensor_fn(
                         format!("%{a}")
                     };
                     s.push_str(&format!("  call i64 @sal_print_i64(i64 {arg})\n"));
-                } else if func == "sal_load" || func == "sal_load_f32" {
-                    emit_load(dest.as_deref(), args, opts, str_globals, &mut ptrs, &mut owned, &mut uid, s);
-                } else if is_matmul_runtime(func) {
-                    let place = region_place_for_matmul(f, matmul_ordinal);
-                    let place_i = place_to_i32(&place);
-                    let peak = region_peak_for_matmul(f, matmul_ordinal);
-                    if peak > 0 && !region_open.get(&place_i).copied().unwrap_or(false) {
-                        s.push_str(&format!(
-                            "  call void @sal_region_begin(i64 {}, i64 {peak})\n",
-                            place_i.i64()
-                        ));
-                        region_open.insert(place_i, true);
-                    }
-                    let relu = region_has_relu_epilogue(f, matmul_ordinal);
-                    let lhs = args.first().map(String::as_str).unwrap_or("");
-                    let rhs = args.get(1).map(String::as_str).unwrap_or("");
-                    let dims = resolve_matmul_mnk(args, &consts, f, tensors).or_else(|| {
-                        // Last-resort smoke: 2×2 when both buffers hold 4 floats.
-                        let a = tensors.get(lhs)?;
-                        let b = tensors.get(rhs)?;
-                        if a.data.len() == 4 && b.data.len() == 4 {
-                            Some((
-                                DimOperand::Imm(2),
-                                DimOperand::Imm(2),
-                                DimOperand::Imm(2),
-                            ))
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some((m, k, n)) = dims {
-                        let a_ptr = ptrs
-                            .get(lhs)
-                            .cloned()
-                            .unwrap_or_else(|| "null".into());
-                        let b_ptr = ptrs
-                            .get(rhs)
-                            .cloned()
-                            .unwrap_or_else(|| "null".into());
-                        uid += 1;
-                        let out = format!("out_{uid}");
-                        // Same numeric kernel on cpu/gpu/tpu; allocate on the region's place heap.
-                        if !place_i.is_cpu() {
-                            s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
-                        }
-                        match (&m, &n) {
-                            (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
-                                let out_elems = mv.saturating_mul(*nv);
-                                let out_bytes = out_elems.saturating_mul(4);
-                                emit_alloc_place(opts, &out, out_bytes, place_i, "matmul", s);
-                            }
-                            _ => {
-                                let m_op = dim_llvm_op(&m);
-                                let n_op = dim_llvm_op(&n);
-                                s.push_str(&format!(
-                                    "  %{out}_elems = mul i64 {m_op}, {n_op}\n"
-                                ));
-                                s.push_str(&format!(
-                                    "  %{out}_bytes = mul i64 %{out}_elems, 4\n"
-                                ));
-                                if opts.instrument {
-                                    s.push_str(&format!(
-                                        "  %{out} = call ptr @sal_instrument_malloc(i64 %{out}_bytes, i32 {place_i}, ptr @.site.matmul)\n"
-                                    ));
-                                } else {
-                                    s.push_str(&format!(
-                                        "  %{out} = call ptr @sal_place_malloc(i64 %{out}_bytes, i32 {place_i})\n"
-                                    ));
-                                }
-                            }
-                        }
-                        owned.push(out.clone());
-                        buf_place.insert(out.clone(), place_i);
-                        if opts.instrument {
-                            emit_instrument_matmul_ptrs(
-                                &a_ptr, &b_ptr, &m, &k, &n, place_i, s,
-                            );
-                        }
-                        let a_op = if a_ptr == "null" {
-                            "null".into()
-                        } else {
-                            format!("%{a_ptr}")
-                        };
-                        let b_op = if b_ptr == "null" {
-                            "null".into()
-                        } else {
-                            format!("%{b_ptr}")
-                        };
-                        let m_op = dim_llvm_op(&m);
-                        let k_op = dim_llvm_op(&k);
-                        let n_op = dim_llvm_op(&n);
-                        let mm_fn = if func == "sal_matmul_f16" {
-                            "sal_matmul_f16"
-                        } else if func == "sal_matmul_bf16" {
-                            "sal_matmul_bf16"
-                        } else {
-                            "sal_matmul_f32"
-                        };
-                        s.push_str(&format!(
-                            "  call void @{mm_fn}(ptr {a_op}, ptr {b_op}, ptr %{out}, i64 {m_op}, i64 {k_op}, i64 {n_op})\n"
-                        ));
-                        if opts.instrument {
-                            match (&m, &n) {
-                                (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
-                                    let out_elems = mv.saturating_mul(*nv);
-                                    s.push_str(&format!(
-                                        "  call void @sal_instrument_check_f32(ptr %{out}, i64 {out_elems}, ptr @.site.matmul)\n"
-                                    ));
-                                }
-                                _ => {
-                                    s.push_str(&format!(
-                                        "  call void @sal_instrument_check_f32(ptr %{out}, i64 %{out}_elems, ptr @.site.matmul)\n"
-                                    ));
-                                }
-                            }
-                        }
-                        // Fused relu epilogue: in-place; unroll only for concrete extents.
-                        if relu {
-                            if let (DimOperand::Imm(mv), DimOperand::Imm(nv)) = (&m, &n) {
-                                let out_elems = mv.saturating_mul(*nv);
-                                for i in 0..out_elems {
-                                    s.push_str(&format!(
-                                        "  %{out}_rgep{i} = getelementptr float, ptr %{out}, i64 {i}\n"
-                                    ));
-                                    s.push_str(&format!(
-                                        "  %{out}_rv{i} = load float, ptr %{out}_rgep{i}\n"
-                                    ));
-                                    s.push_str(&format!(
-                                        "  %{out}_rc{i} = fcmp olt float %{out}_rv{i}, 0.0\n"
-                                    ));
-                                    s.push_str(&format!(
-                                        "  %{out}_rr{i} = select i1 %{out}_rc{i}, float 0.0, float %{out}_rv{i}\n"
-                                    ));
-                                    s.push_str(&format!(
-                                        "  store float %{out}_rr{i}, ptr %{out}_rgep{i}\n"
-                                    ));
-                                }
-                            } else {
-                                s.push_str(
-                                    "  ; relu epilogue skipped for dynamic out extent (no host loop)\n",
-                                );
-                            }
-                        }
-                        if let Some(d) = dest {
-                            // The value of a matmul is its buffer, like any other tensor.
-                            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                            ptrs.insert(d.clone(), out.clone());
-                        }
-                        let out_elems = match (&m, &n) {
-                            (DimOperand::Imm(mv), DimOperand::Imm(nv)) => {
-                                DimOperand::Imm(mv.saturating_mul(*nv))
-                            }
-                            _ => DimOperand::Runtime(format!("{out}_elems")),
-                        };
-                        match (dest.as_ref(), &out_elems) {
-                            (Some(d), DimOperand::Imm(ne)) => {
-                                ssa_elems.insert(d.clone(), *ne);
-                            }
-                            (Some(d), DimOperand::Runtime(ne)) => {
-                                ssa_rt_elems.insert(d.clone(), format!("%{ne}"));
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        s.push_str(
-                            "  ; matmul dims unknown (no IR lengths / host shapes); skipped\n",
-                        );
-                        if let Some(d) = dest {
-                            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                        }
-                    }
-                    matmul_ordinal += 1;
-                } else if func == "sal_softmax" || func == "sal_softmax_f32" {
-                    if let Some(input) = args.first() {
-                        let n = ssa_elems.get(input).copied().unwrap_or_else(|| {
-                            tensors
-                                .get(input)
-                                .map(|t| t.rows.saturating_mul(t.cols))
-                                .unwrap_or(0)
-                        });
-                        if let Some(p) = ptrs.get(input).cloned() {
-                            if n > 0 {
-                                s.push_str(&format!(
-                                    "  call void @sal_softmax_f32(ptr %{p}, i64 {n})\n"
-                                ));
-                                if opts.instrument {
-                                    s.push_str(&format!(
-                                        "  call void @sal_instrument_check_f32(ptr %{p}, i64 {n}, ptr @.site.softmax)\n"
-                                    ));
-                                }
-                            }
-                            if let Some(d) = dest {
-                                ptrs.insert(d.clone(), p.clone());
-                                if n > 0 {
-                                    ssa_elems.insert(d.clone(), n);
-                                }
-                                s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
-                            }
-                        } else if let Some(d) = dest {
-                            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                        }
-                    }
-                } else if func == "sal_transpose_f32" && args.len() == 3 {
-                    let rows = i64_operand(&args[1], &consts);
-                    let cols = i64_operand(&args[2], &consts);
-                    let src = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    uid += 1;
-                    let out = format!("tr_{uid}");
-                    let place_i = place_of_arg(&ptrs, &buf_place, &args[0]);
-                    buf_place.insert(out.clone(), place_i);
-                    s.push_str(&format!("  %{out}_n = mul i64 {rows}, {cols}\n"));
-                    s.push_str(&format!("  %{out}_b = mul i64 %{out}_n, 4\n"));
-                    s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b"), place_i));
-                    s.push_str(&format!(
-                        "  call void @sal_transpose_f32(ptr %{out}, ptr {src}, i64 {rows}, i64 {cols})\n"
-                    ));
-                    // `transpose(t)` moves `t` (`is_move_fn` in src/ownership.rs) and this
-                    // backend copies: the input this fn owns is released here, once.
-                    if let Some(p) = ptrs.get(&args[0]).cloned() {
-                        if fn_owns_buffer(f, &opts.fn_sigs, &ptrs, &owned, &args[0], &p) {
-                            emit_free(opts, &p, s);
-                            owned.retain(|x| x != &p);
-                            ptrs.retain(|_, x| x != &p);
-                        }
-                    }
-                    owned.push(out.clone());
-                    if let Some(d) = dest {
-                        ptrs.insert(d.clone(), out.clone());
-                        s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                    }
-                } else if func == "sal_softmax_axis_f32" && args.len() >= 2 {
-                    let input = args[0].as_str();
-                    let axis = i64_operand(&args[1], &consts);
-                    if let Some(p) = ptrs.get(input).cloned() {
-                        // IR carries the axis index; the kernel wants (rows, row length).
-                        let (outer, axis_len) = match tensors.get(input) {
-                            Some(t) if t.cols > 0 => (t.rows.max(1) as i64, t.cols as i64),
-                            _ => (ssa_elems.get(input).copied().unwrap_or(1) as i64, 0),
-                        };
-                        let axis_len_op = if axis_len > 0 { axis_len.to_string() } else { axis.clone() };
-                        s.push_str(&format!(
-                            "  call void @sal_softmax_axis_f32(ptr %{p}, i64 {outer}, i64 {axis_len_op})\n"
-                        ));
-                        if let Some(d) = dest {
-                            ptrs.insert(d.clone(), p.clone());
-                            s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
-                        }
-                    }
-                } else if func == "sal_tensor_write_row_f32" && args.len() >= 4 {
-                    let cache = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let seq = i64_operand(&args[1], &consts);
-                    let row = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let row_elems = i64_operand(&args[3], &consts);
-                    s.push_str(&format!(
-                        "  call void @sal_tensor_write_row_f32(ptr {cache}, i64 {seq}, ptr {row}, i64 {row_elems})\n"
-                    ));
-                } else if func == "sal_tensor_write_rows_f32" && args.len() >= 5 {
-                    let cache = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let seq = i64_operand(&args[1], &consts);
-                    let block = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let n_rows = i64_operand(&args[3], &consts);
-                    let row_elems = i64_operand(&args[4], &consts);
-                    s.push_str(&format!(
-                        "  call void @sal_tensor_write_rows_f32(ptr {cache}, i64 {seq}, ptr {block}, i64 {n_rows}, i64 {row_elems})\n"
-                    ));
-                } else if func == "sal_rope" && args.len() >= 4 {
-                    let input = args[0].as_str();
-                    let seq = i64_operand(&args[1], &consts);
-                    let dim = i64_operand(&args[2], &consts);
-                    let pos = i64_operand(&args[3], &consts);
-                    if let Some(p) = ptrs.get(input).cloned() {
-                        s.push_str(&format!(
-                            "  call void @sal_rope_f32(ptr %{p}, i64 {seq}, i64 {dim}, i64 {pos})\n"
-                        ));
-                        if let Some(d) = dest {
-                            ptrs.insert(d.clone(), p.clone());
-                            s.push_str(&format!("  %{d} = ptrtoint ptr %{p} to i64\n"));
-                        }
-                    } else if let Some(d) = dest {
-                        s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                    }
-                } else if (func == "sal_silu" || func == "sal_silu_f32") && !args.is_empty() {
-                    let input = args[0].as_str();
-                    let len = ssa_elems.get(input).copied().unwrap_or_else(|| {
-                        tensors
-                            .get(input)
-                            .map(|t| t.rows.saturating_mul(t.cols))
-                            .unwrap_or(0)
-                    });
-                    uid += 1;
-                    let out = format!("silu_{uid}");
-                    let place_i = place_of_arg(&ptrs, &buf_place, input);
-                    // A length only known at run time (a `?` axis) comes as an operand.
-                    let len_op = if len > 0 {
-                        Some(len.to_string())
-                    } else {
-                        ssa_rt_elems.get(input).cloned()
+                } else if {
+                    let mut te = TensorEmitCtx {
+                        f,
+                        opts,
+                        tensors,
+                        ptrs: &mut ptrs,
+                        buf_bytes: &mut buf_bytes,
+                        owned: &mut owned,
+                        consts: &consts,
+                        floats: &floats,
+                        uid: &mut uid,
+                        info: &mut info,
+                        regions: true,
+                        ir_freed: &tensor_drops,
+                        tensor_names: &tensor_names,
                     };
-                    if let Some(len_op) = len_op {
-                        emit_len_alloc(opts, &out, len, &len_op, place_i, "silu", s);
-                        buf_place.insert(out.clone(), place_i);
-                        owned.push(out.clone());
-                        let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                        s.push_str(&format!(
-                            "  call void @sal_silu_f32(ptr %{out}, ptr {in_ptr}, i64 {len_op})\n"
-                        ));
-                        if let Some(d) = dest {
-                            ptrs.insert(d.clone(), out.clone());
-                            record_len(&mut ssa_elems, &mut ssa_rt_elems, d, len, &len_op);
-                            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                        }
-                    } else {
-                        s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
-                        if let Some(d) = dest {
-                            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                        }
-                    }
-                } else if (func == "sal_relu" || func == "sal_rms_norm") && !args.is_empty() {
-                    let input = args[0].as_str();
-                    let len = ssa_elems.get(input).copied().unwrap_or_else(|| {
-                        tensors
-                            .get(input)
-                            .map(|t| t.rows.saturating_mul(t.cols))
-                            .unwrap_or(0)
-                    });
-                    uid += 1;
-                    let out = format!("elt_{uid}");
-                    let place_i = place_of_arg(&ptrs, &buf_place, input);
-                    // A length only known at run time (a `?` axis) comes as an operand.
-                    let len_op = if len > 0 {
-                        Some(len.to_string())
-                    } else {
-                        ssa_rt_elems.get(input).cloned()
-                    };
-                    if let Some(len_op) = len_op {
-                        emit_len_alloc(opts, &out, len, &len_op, place_i, "elt", s);
-                        buf_place.insert(out.clone(), place_i);
-                        owned.push(out.clone());
-                        let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                        if func == "sal_relu" {
-                            s.push_str(&format!(
-                                "  call void @sal_relu_f32(ptr %{out}, ptr {in_ptr}, i64 {len_op})\n"
-                            ));
-                        } else {
-                            let w_ptr = args
-                                .get(1)
-                                .and_then(|w| ptrs.get(w))
-                                .map(|p| format!("%{p}"))
-                                .unwrap_or_else(|| "null".into());
-                            s.push_str(&format!(
-                                "  call void @sal_rms_norm_f32(ptr %{out}, ptr {in_ptr}, ptr {w_ptr}, i64 {len_op}, double 0x3EE4F8B588E368F1)\n"
-                            ));
-                        }
-                        if let Some(d) = dest {
-                            ptrs.insert(d.clone(), out.clone());
-                            record_len(&mut ssa_elems, &mut ssa_rt_elems, d, len, &len_op);
-                            s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                        }
-                    } else {
-                        s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
-                        if let Some(d) = dest {
-                            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                        }
-                    }
-                } else if func == "sal_reduce" && !args.is_empty() {
-                    let input = args[0].as_str();
-                    let shape = tensors.get(input).map(|t| (t.rows, t.cols));
-                    let total = ssa_elems
-                        .get(input)
-                        .copied()
-                        .or_else(|| shape.map(|(r, c)| r.saturating_mul(c)))
-                        .unwrap_or(0);
-                    // (outer, axis_len, inner) of the reduced axis; no axis folds everything.
-                    let axis = args.get(1).and_then(|a| consts.get(a)).copied();
-                    let dims = match (axis, shape) {
-                        (None, _) => Some((1, total, 1)),
-                        (Some(0), Some((r, c))) if c > 0 => Some((1, r, c)),
-                        (Some(1), Some((r, c))) if c > 0 => Some((r, c, 1)),
-                        _ => None,
-                    };
-                    uid += 1;
-                    let out = format!("red_{uid}");
-                    match dims {
-                        Some((outer, axis_len, inner)) if total > 0 => {
-                            let n = outer.saturating_mul(inner);
-                            let place_i = place_of_arg(&ptrs, &buf_place, input);
-                            buf_place.insert(out.clone(), place_i);
-                            emit_alloc_place(opts, &out, n.saturating_mul(4), place_i, "red", s);
-                            owned.push(out.clone());
-                            let in_ptr = ptrs.get(input).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                            s.push_str(&format!(
-                                "  call void @sal_reduce_strided_f32(ptr {in_ptr}, ptr %{out}, i64 {outer}, i64 {axis_len}, i64 {inner})\n"
-                            ));
-                            if let Some(d) = dest {
-                                ptrs.insert(d.clone(), out.clone());
-                                ssa_elems.insert(d.clone(), n);
-                                s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                            }
-                        }
-                        _ => {
-                            s.push_str("  call void @sal_panic(ptr @sal_tensor_shape_unknown)\n");
-                            if let Some(d) = dest {
-                                s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                            }
-                        }
-                    }
-                } else if func == "sal_attention_f32" && args.len() >= 8 {
-                    let q = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let k = ptrs.get(&args[1]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let v = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let seq = i64_operand(&args[3], &consts);
-                    let heads = i64_operand(&args[4], &consts);
-                    let kv = i64_operand(&args[5], &consts);
-                    let hd = i64_operand(&args[6], &consts);
-                    let causal = i64_operand(&args[7], &consts);
-                    uid += 1;
-                    let out = format!("attn_{uid}");
-                    let elems = format!("({seq}*{heads}*{hd})");
-                    s.push_str(&format!(
-                        "  %{out}_bytes = mul i64 {seq}, {heads}\n  %{out}_b2 = mul i64 %{out}_bytes, {hd}\n  %{out}_b3 = mul i64 %{out}_b2, 4\n"
-                    ));
-                    let place_i = place_of_arg(&ptrs, &buf_place, &args[0]);
-                    buf_place.insert(out.clone(), place_i);
-                    s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_b3"), place_i));
-                    owned.push(out.clone());
-                    s.push_str(&format!(
-                        "  call void @sal_attention_f32(ptr %{out}, ptr {q}, ptr {k}, ptr {v}, i64 {seq}, i64 {heads}, i64 {kv}, i64 {hd}, i64 {causal})\n"
-                    ));
-                    if let Some(d) = dest {
-                        ptrs.insert(d.clone(), out.clone());
-                        s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                    }
-                    let _ = elems;
-                } else if func == "sal_qmatmul_f32" && args.len() >= 7 {
-                    let a_ptr = ptrs.get(&args[0]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let w_ptr = ptrs.get(&args[1]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let sc_ptr = ptrs.get(&args[2]).map(|p| format!("%{p}")).unwrap_or_else(|| "null".into());
-                    let group = i64_operand(&args[3], &consts);
-                    let m = i64_operand(&args[4], &consts);
-                    let k = i64_operand(&args[5], &consts);
-                    let n = i64_operand(&args[6], &consts);
-                    uid += 1;
-                    let out = format!("qmm_{uid}");
-                    s.push_str(&format!(
-                        "  %{out}_elems = mul i64 {m}, {n}\n  %{out}_bytes = mul i64 %{out}_elems, 4\n"
-                    ));
-                    let place_i = place_of_arg(&ptrs, &buf_place, &args[0]);
-                    buf_place.insert(out.clone(), place_i);
-                    s.push_str(&tensor_malloc(opts, &out, &format!("%{out}_bytes"), place_i));
-                    owned.push(out.clone());
-                    s.push_str(&format!(
-                        "  call void @sal_qmatmul_f32(ptr {a_ptr}, ptr {w_ptr}, ptr {sc_ptr}, ptr %{out}, i64 {m}, i64 {k}, i64 {n}, i64 {group})\n"
-                    ));
-                    if let Some(d) = dest {
-                        ptrs.insert(d.clone(), out.clone());
-                        s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
-                    }
-                } else if func == "sal_tensor_elems" && !args.is_empty() {
-                    // Elements of a buffer whose `?` axis only the runtime knows: its recorded
-                    // size over the bytes of one element (0 when the runtime does not know it).
-                    if let Some(d) = dest {
-                        let eb = args.get(1).map(|a| i64_operand(a, &consts)).unwrap_or_else(|| "4".into());
-                        match ptrs.get(&args[0]) {
-                            Some(p) => {
-                                s.push_str(&format!("  %{d}_sz = call i64 @sal_place_size(ptr %{p})\n"));
-                                s.push_str(&format!("  %{d}_q = sdiv i64 %{d}_sz, {eb}\n"));
-                                s.push_str(&format!("  %{d}_ok = icmp sgt i64 %{d}_sz, 0\n"));
-                                s.push_str(&format!("  %{d} = select i1 %{d}_ok, i64 %{d}_q, i64 0\n"));
-                            }
-                            None => s.push_str(&format!("  %{d} = add i64 0, 0\n")),
-                        }
-                    }
-                } else if (func == "sal_argmax_axis_f32" || func == "sal_argmax") && !args.is_empty() {
-                    let p = ptrs.get(&args[0]).map(|x| format!("%{x}")).unwrap_or_else(|| "null".into());
-                    let len = args.get(1).map(|a| i64_operand(a, &consts)).unwrap_or_else(|| "1".into());
-                    if let Some(d) = dest {
-                        s.push_str(&format!(
-                            "  %{d} = call i64 @sal_argmax_axis_f32(ptr {p}, i64 {len})\n"
-                        ));
-                    }
-                } else if func == "sal_place_launches" {
-                    let pl = args.first().map(|a| i64_operand(a, &consts)).unwrap_or_else(|| "0".into());
-                    if let Some(d) = dest {
-                        s.push_str(&format!(
-                            "  %{d} = call i64 @sal_place_launches(i64 {pl})\n"
-                        ));
-                    } else {
-                        s.push_str(&format!("  call i64 @sal_place_launches(i64 {pl})\n"));
-                    }
-                } else if func == "sal_index" {
-                    // `index(collection, i)` — IR has no List lengths yet; with
-                    // `--instrument` probe a small constant bound before the stub access.
-                    let idx = args.get(1).map(String::as_str).unwrap_or("0");
-                    let idx_op = if idx.chars().all(|c| c.is_ascii_digit()) {
-                        idx.to_string()
-                    } else if let Some(v) = consts.get(idx) {
-                        format!("{v}")
-                    } else {
-                        format!("%{idx}")
-                    };
-                    if opts.instrument {
-                        s.push_str(&format!(
-                            "  call void @sal_instrument_check_index(i64 {idx_op}, i64 1, ptr @.site.index)\n"
-                        ));
-                    }
-                    if let Some(d) = dest {
-                        s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                    }
-                } else if let (true, Some(p)) = (func == "sal_tensor_free", args.first().and_then(|a| ptrs.get(a)).cloned()) {
-                    // The IR releases a buffer this fn tracks (`xg = to gpu x` at scope end): it
-                    // leaves `owned`, as with `Drop`, so the exit does not free it again.
-                    emit_free(opts, &p, s);
-                    owned.retain(|x| x != &p);
-                    if let Some(d) = dest {
-                        s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                    }
+                    emit_tensor_call(&mut te, func, args, dest.as_deref(), str_globals, s)
+                } {
                 } else {
                     release_moved_tensor_args(func, args, &opts.fn_sigs, &ptrs, &mut owned);
                     let mut tmp = uid;
@@ -2559,8 +2805,8 @@ fn emit_host_tensor_fn(
             IrInst::TensorRebind { dest, src } => {
                 if let Some(p) = ptrs.get(src).cloned() {
                     ptrs.insert(dest.clone(), p.clone());
-                    if let Some(n) = ssa_elems.get(src).copied() {
-                        ssa_elems.insert(dest.clone(), n);
+                    if let Some(n) = info.ssa_elems.get(src).copied() {
+                        info.ssa_elems.insert(dest.clone(), n);
                     }
                     s.push_str(&format!("  %{dest} = ptrtoint ptr %{p} to i64\n"));
                 } else {
@@ -2610,7 +2856,7 @@ fn emit_host_tensor_fn(
                         s.push_str(&format!("  %{dest} = ptrtoint ptr %{dst} to i64\n"));
                         ptrs.insert(dest.clone(), dst.clone());
                         buf_bytes.insert(dest.clone(), nbytes);
-                        buf_place.insert(dst.clone(), place_i);
+                        info.buf_place.insert(dst.clone(), place_i);
                         owned.push(dst);
                     } else {
                         uid += 1;
@@ -2621,7 +2867,7 @@ fn emit_host_tensor_fn(
                         emit_place_move(opts, &p, &dst, place_i, s);
                         s.push_str(&format!("  %{dest} = ptrtoint ptr %{dst} to i64\n"));
                         take_moved_tensor(&mut ptrs, &mut owned, &p, dest, &dst);
-                        buf_place.insert(dst, place_i);
+                        info.buf_place.insert(dst, place_i);
                     }
                 } else {
                     s.push_str(&format!(
@@ -2713,7 +2959,7 @@ fn emit_host_tensor_fn(
 
     // A fused region dies with the fn: a result allocated in it is copied to the place heap
     // before the region ends.
-    if matches!(entry, HostFnEntry::User) && !region_open.is_empty() {
+    if matches!(entry, HostFnEntry::User) && !info.region_open.is_empty() {
         if let Some(p) = returned.as_deref() {
             s.push_str(&format!("  %ret_esc = call ptr @sal_region_escape(ptr %{p})\n"));
             s.push_str("  %ret_esc_i = ptrtoint ptr %ret_esc to i64\n");
@@ -2731,7 +2977,7 @@ fn emit_host_tensor_fn(
         emit_free(opts, p, s);
     }
 
-    for pl in region_open.keys() {
+    for pl in info.region_open.keys() {
         s.push_str(&format!("  call void @sal_region_end(i64 {})\n", pl.i64()));
     }
 
@@ -5510,6 +5756,115 @@ fn emit_repeated_append(
     true
 }
 
+fn restore_opt(tensor: &mut Option<&mut TensorEmitCtx<'_>>, scope: &Option<TensorScope>) {
+    if let (Some(te), Some(scope)) = (tensor.as_deref_mut(), scope) {
+        restore_scope(te, scope);
+    }
+}
+
+/// The tensors `alias_live_branch` names again keep the buffer they had in the branch.
+fn alias_live_tensors(
+    tensor: &mut Option<&mut TensorEmitCtx<'_>>,
+    val: &str,
+    dest: &str,
+    carried: &[crate::ir::IfCarry],
+    pick: impl Fn(&crate::ir::IfCarry) -> &str,
+) {
+    let Some(te) = tensor.as_deref_mut() else { return };
+    for (v, d) in std::iter::once((val, dest)).chain(carried.iter().map(|c| (pick(c), c.dest.as_str()))) {
+        if let (true, Some(p)) = (te.tensor_names.contains(d), te.ptrs.get(v).cloned()) {
+            te.ptrs.insert(d.to_string(), p);
+        }
+    }
+}
+
+/// The tensors a loop replaces (`a = a * 2.0`) belong to it: each turn frees the one it got.
+/// One the IR releases stays the IR's. Gives the carried variable and the pointer of its value.
+fn open_loop_tensors(te: &mut TensorEmitCtx<'_>, carried: &[crate::ir::WhileCarry]) -> Vec<(usize, String)> {
+    let mut vars = Vec::new();
+    for (j, c) in carried.iter().enumerate() {
+        if !te.tensor_names.contains(&c.dest) || c.updated == c.dest {
+            continue;
+        }
+        if te.ir_freed.contains(&c.dest) {
+            // The IR frees the variable: what it starts with moves in.
+            escape_tensor(te, &c.incoming);
+        } else {
+            *te.uid += 1;
+            let p = format!("lp_{}", te.uid);
+            te.ptrs.insert(c.dest.clone(), p.clone());
+            te.owned.push(p.clone());
+            vars.push((j, p));
+        }
+    }
+    vars
+}
+
+/// The end of a turn: the next one gets the new values (copies of what the loop does not own),
+/// and the old ones and the temporaries of the turn are freed.
+fn end_turn(
+    te: &mut TensorEmitCtx<'_>,
+    turn: &TensorScope,
+    vars: &[(usize, String)],
+    carried: &[crate::ir::WhileCarry],
+    updated: &mut [String],
+    s: &mut String,
+) {
+    let mut given: HashSet<String> = HashSet::new();
+    for (j, c) in carried.iter().enumerate().filter(|(_, c)| te.tensor_names.contains(&c.dest)) {
+        let own = te
+            .ptrs
+            .get(&c.updated)
+            .filter(|p| {
+                let unchanged = vars.iter().any(|(v, lp)| *v == j && lp == *p);
+                let mine = te.owned.contains(p)
+                    && (unchanged || te.ir_freed.contains(&c.dest) || !turn.owned.contains(p));
+                !given.contains(*p) && (mine || is_returned_tensor(te, p, &c.updated))
+            })
+            .cloned();
+        if let Some(p) = own {
+            given.insert(p);
+        } else if vars.iter().any(|(v, _)| *v == j) {
+            *te.uid += 1;
+            let cp = format!("tcp_{}", te.uid);
+            emit_tensor_copy(te.opts, &cp, &c.updated, s);
+            updated[j] = format!("%{cp}_i");
+        }
+    }
+    for p in te.owned.iter().filter(|p| !given.contains(*p)) {
+        if !turn.owned.contains(p) || vars.iter().any(|(_, v)| v == p) {
+            emit_free(te.opts, p, s);
+        }
+    }
+}
+
+/// After the loop: its variables own their last value. They started with a copy, as what they got
+/// may be a loan.
+fn end_loop(
+    te: &mut TensorEmitCtx<'_>,
+    before: &TensorScope,
+    vars: &[(usize, String)],
+    carried: &[crate::ir::WhileCarry],
+    incoming: &mut [String],
+    pre: &mut String,
+) {
+    restore_scope(te, before);
+    for (j, _) in vars {
+        let c = &carried[*j];
+        let given = te.ptrs.get(&c.incoming).is_some_and(|q| is_returned_tensor(te, q, &c.incoming));
+        if !given && !c.incoming.chars().all(|ch| ch.is_ascii_digit()) {
+            *te.uid += 1;
+            let cp = format!("tcp_{}", te.uid);
+            emit_tensor_copy(te.opts, &cp, &c.incoming, pre);
+            incoming[*j] = format!("%{cp}_i");
+        }
+    }
+    for (j, p) in vars {
+        te.ptrs.insert(carried[*j].dest.clone(), p.clone());
+        te.owned.push(p.clone());
+    }
+}
+
 fn emit_inst_list(
     instructions: &[IrInst],
     str_globals: &HashMap<String, StrLitGlobal>,
@@ -5526,6 +5881,9 @@ fn emit_inst_list(
     while i < instructions.len() {
         if let IrInst::Return { value } = &instructions[i] {
             ret = i64_operand(value, &consts);
+            if let Some(te) = tensor.as_deref() {
+                free_before_return(te, value, s);
+            }
             s.push_str(&format!("  ret i64 {ret}\n"));
             return (ret, cur_block.clone(), true);
         }
@@ -5544,6 +5902,7 @@ fn emit_inst_list(
             let else_body = insts_through_return(else_body);
             let then_term = inst_list_ends_with_return(then_body);
             let else_term = inst_list_ends_with_return(else_body);
+            let scope = tensor.as_deref().map(open_scope);
             if !suffix.is_empty() && then_term && !else_term {
                 *label_id += 1;
                 let id = *label_id;
@@ -5566,6 +5925,7 @@ fn emit_inst_list(
                     &mut then_block,
                     tensor.as_deref_mut(),
                 );
+                restore_opt(&mut tensor, &scope);
                 s.push_str(&format!("{else_l}:\n"));
                 *cur_block = else_l;
                 let (_, _, _) = emit_inst_list(
@@ -5579,6 +5939,7 @@ fn emit_inst_list(
                     tensor.as_deref_mut(),
                 );
                 alias_live_branch(s, else_body, else_val, dest, carried, |c| &c.else_val);
+                alias_live_tensors(&mut tensor, else_val, dest, carried, |c| &c.else_val);
                 return emit_inst_list(
                     suffix,
                     str_globals,
@@ -5612,6 +5973,7 @@ fn emit_inst_list(
                     &mut else_block,
                     tensor.as_deref_mut(),
                 );
+                restore_opt(&mut tensor, &scope);
                 s.push_str(&format!("{then_l}:\n"));
                 *cur_block = then_l;
                 let (_, _, _) = emit_inst_list(
@@ -5625,6 +5987,7 @@ fn emit_inst_list(
                     tensor.as_deref_mut(),
                 );
                 alias_live_branch(s, then_body, then_val, dest, carried, |c| &c.then_val);
+                alias_live_tensors(&mut tensor, then_val, dest, carried, |c| &c.then_val);
                 return emit_inst_list(
                     suffix,
                     str_globals,
@@ -5658,6 +6021,7 @@ fn emit_inst_list(
                     &mut then_block,
                     tensor.as_deref_mut(),
                 );
+                restore_opt(&mut tensor, &scope);
                 s.push_str(&format!("{else_l}:\n"));
                 let mut else_block = else_l;
                 emit_inst_list(
@@ -5672,7 +6036,10 @@ fn emit_inst_list(
                 );
                 return (ret, cur_block.clone(), true);
             }
-            if if_arms_speculatable(then_body, else_body) {
+            let joins_tensor = tensor.as_deref().is_some_and(|te| {
+                te.tensor_names.contains(dest) || carried.iter().any(|c| te.tensor_names.contains(&c.dest))
+            });
+            if !joins_tensor && if_arms_speculatable(then_body, else_body) {
                 // Both arms are a few pure operations (`a || b`, `if c then n = n + 1`): run
                 // both and pick with `select`, so a data-dependent test is not a branch and
                 // the loop around it can still be vectorized.
@@ -5747,6 +6114,11 @@ fn emit_inst_list(
             } else {
                 format!("%{then_val}")
             };
+            let mut arms: Vec<TensorArm> = Vec::new();
+            if let (Some(te), false) = (tensor.as_deref(), tt) {
+                arms.push(end_arm(te, s));
+            }
+            restore_opt(&mut tensor, &scope);
             if !tt {
                 s.push_str(&format!("  br label %{join_l}\n"));
             }
@@ -5770,23 +6142,56 @@ fn emit_inst_list(
             } else {
                 format!("%{else_val}")
             };
+            if let (Some(te), false) = (tensor.as_deref(), et) {
+                arms.push(end_arm(te, s));
+            }
             if !et {
                 s.push_str(&format!("  br label %{join_l}\n"));
             }
+            let dests: Vec<String> = std::iter::once(dest).chain(carried.iter().map(|c| &c.dest)).cloned().collect();
+            let mut handed: HashMap<(bool, usize), String> = HashMap::new();
+            if let (Some(te), Some(scope)) = (tensor.as_deref_mut(), &scope) {
+                let live: Vec<bool> = [(true, tt), (false, et)].iter().filter(|(_, term)| !term).map(|(k, _)| *k).collect();
+                let values: Vec<Vec<String>> = (0..dests.len())
+                    .map(|j| {
+                        live.iter()
+                            .map(|is_then| match (j, is_then) {
+                                (0, true) => then_val.clone(),
+                                (0, false) => else_val.clone(),
+                                (_, true) => carried[j - 1].then_val.clone(),
+                                (_, false) => carried[j - 1].else_val.clone(),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                for (j, row) in join_arms(te, scope, arms, &dests, &values, s).into_iter().enumerate() {
+                    for (k, op) in row.into_iter().enumerate() {
+                        if let Some(op) = op {
+                            handed.insert((live[k], j), op);
+                        }
+                    }
+                }
+            }
+            let tv = handed.get(&(true, 0)).cloned().unwrap_or(tv);
+            let ev = handed.get(&(false, 0)).cloned().unwrap_or(ev);
             if !tt && !et {
                 s.push_str(&format!("{join_l}:\n"));
                 s.push_str(&format!(
                     "  %{dest} = phi i64 [ {tv}, %{then_block} ], [ {ev}, %{else_block} ]\n"
                 ));
-                for carry in carried {
-                    let ct = if then_consts.contains_key(&carry.then_val)
+                for (j, carry) in carried.iter().enumerate() {
+                    let ct = if let Some(op) = handed.get(&(true, j + 1)) {
+                        op.clone()
+                    } else if then_consts.contains_key(&carry.then_val)
                         || carry.then_val.chars().all(|c| c.is_ascii_digit())
                     {
                         i64_operand(&carry.then_val, &then_consts)
                     } else {
                         format!("%{}", carry.then_val)
                     };
-                    let ce = if else_consts.contains_key(&carry.else_val)
+                    let ce = if let Some(op) = handed.get(&(false, j + 1)) {
+                        op.clone()
+                    } else if else_consts.contains_key(&carry.else_val)
                         || carry.else_val.chars().all(|c| c.is_ascii_digit())
                     {
                         i64_operand(&carry.else_val, &else_consts)
@@ -5804,8 +6209,10 @@ fn emit_inst_list(
                 s.push_str(&format!(
                     "  %{dest} = phi i64 [ {ev}, %{else_block} ]\n"
                 ));
-                for carry in carried {
-                    let ce = if else_consts.contains_key(&carry.else_val)
+                for (j, carry) in carried.iter().enumerate() {
+                    let ce = if let Some(op) = handed.get(&(false, j + 1)) {
+                        op.clone()
+                    } else if else_consts.contains_key(&carry.else_val)
                         || carry.else_val.chars().all(|c| c.is_ascii_digit())
                     {
                         i64_operand(&carry.else_val, &else_consts)
@@ -5823,8 +6230,10 @@ fn emit_inst_list(
                 s.push_str(&format!(
                     "  %{dest} = phi i64 [ {tv}, %{then_block} ]\n"
                 ));
-                for carry in carried {
-                    let ct = if then_consts.contains_key(&carry.then_val)
+                for (j, carry) in carried.iter().enumerate() {
+                    let ct = if let Some(op) = handed.get(&(true, j + 1)) {
+                        op.clone()
+                    } else if then_consts.contains_key(&carry.then_val)
                         || carry.then_val.chars().all(|c| c.is_ascii_digit())
                     {
                         i64_operand(&carry.then_val, &then_consts)
@@ -5838,10 +6247,25 @@ fn emit_inst_list(
                 }
                 *cur_block = join_l;
             }
+            if let (Some(te), false) = (tensor.as_deref(), tt && et) {
+                emit_joined_ptrs(te, &dests, s);
+            }
             i += 1;
             continue;
         }
         let inst = &instructions[i];
+        if let Some(te) = tensor.as_deref_mut() {
+            match inst {
+                IrInst::Aggregate { fields, .. } => fields.iter().for_each(|a| escape_tensor(te, a)),
+                IrInst::EnumMake { payload, .. } => payload.iter().for_each(|a| escape_tensor(te, a)),
+                IrInst::SretStore { values } => values.iter().for_each(|a| escape_tensor(te, a)),
+                IrInst::AnyBox { payload, .. } => escape_tensor(te, payload),
+                IrInst::CallSret { func, args, .. } => {
+                    release_moved_tensor_args(func, args, &te.opts.fn_sigs, te.ptrs, te.owned);
+                }
+                _ => {}
+            }
+        }
         match inst {
             IrInst::ConstInt { dest, value } => {
                 s.push_str(&format!("  %{dest} = add i64 0, {value}\n"));
@@ -6000,6 +6424,10 @@ fn emit_inst_list(
                 right_scalar,
             } => {
                 if let Some(te) = tensor.as_deref_mut() {
+                    ensure_tensor_ptr(te, left, s);
+                    if !*right_scalar {
+                        ensure_tensor_ptr(te, right, s);
+                    }
                     emit_one_tensor_bin(
                         te.opts,
                         s,
@@ -6029,6 +6457,7 @@ fn emit_inst_list(
                 len,
             } => {
                 if let Some(te) = tensor.as_deref_mut() {
+                    ensure_tensor_ptr(te, input, s);
                     emit_one_tensor_unary(
                         te.opts,
                         s,
@@ -6081,6 +6510,15 @@ fn emit_inst_list(
                 }
             }
             IrInst::Call { dest, func, args } => {
+                if let Some(te) = tensor.as_deref_mut() {
+                    if emit_tensor_call(te, func, args, dest.as_deref(), str_globals, s) {
+                        i += 1;
+                        continue;
+                    }
+                    if !user_fns.contains_key(func) {
+                        args.iter().for_each(|a| escape_tensor(te, a));
+                    }
+                }
                 let fused_push = func == "sal_list_push"
                     && args
                         .get(1)
@@ -6146,12 +6584,6 @@ fn emit_inst_list(
                             );
                         }
                     }
-                } else if func == "sal_matmul_f32" || func == "sal_matmul" || func == "sal_load"
-                    || func == "sal_load_f32" || func == "sal_softmax" || func == "sal_softmax_f32"
-                {
-                    if let Some(d) = dest {
-                        s.push_str(&format!("  %{d} = add i64 0, 0\n"));
-                    }
                 } else if let Some(te) = tensor.as_deref_mut() {
                     release_moved_tensor_args(func, args, &te.opts.fn_sigs, te.ptrs, te.owned);
                     emit_runtime_or_user_call(
@@ -6189,6 +6621,7 @@ fn emit_inst_list(
                 to_place,
             } => {
                 if let Some(te) = tensor.as_deref_mut() {
+                    ensure_tensor_ptr(te, from, s);
                     let place_i = place_to_i32(to_place);
                     let mut nbytes = te
                         .buf_bytes
@@ -6235,6 +6668,7 @@ fn emit_inst_list(
             }
             IrInst::TensorRebind { dest, src } => {
                 if let Some(te) = tensor.as_deref_mut() {
+                    ensure_tensor_ptr(te, src, s);
                     if let Some(p) = te.ptrs.get(src).cloned() {
                         te.ptrs.insert(dest.clone(), p.clone());
                         s.push_str(&format!("  %{dest} = ptrtoint ptr %{p} to i64\n"));
@@ -6243,7 +6677,39 @@ fn emit_inst_list(
                     }
                 }
             }
-            IrInst::Drop { .. } | IrInst::KernelGrid { .. } => {}
+            IrInst::Drop { name } => {
+                if let Some(te) = tensor.as_deref_mut() {
+                    if let Some(p) = te.ptrs.get(name).cloned() {
+                        emit_free(te.opts, &p, s);
+                        te.owned.retain(|x| x != &p);
+                    }
+                }
+            }
+            IrInst::KernelGrid {
+                place,
+                index_names,
+                bounds,
+                body,
+                tail,
+                dest,
+            } => {
+                let place_i = place_to_i32(place);
+                if !place_i.is_cpu() {
+                    s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
+                }
+                let kconsts = consts.clone();
+                emit_kernel_grid_body(
+                    s,
+                    tmp,
+                    index_names,
+                    bounds,
+                    body,
+                    tail,
+                    dest,
+                    &kconsts,
+                    str_globals,
+                );
+            }
             IrInst::Switch {
                 scrut,
                 arms,
@@ -6265,6 +6731,9 @@ fn emit_inst_list(
                 }
                 s.push_str("  ]\n");
                 let mut incoming: Vec<(String, String)> = Vec::new();
+                let scope = tensor.as_deref().map(open_scope);
+                let mut ends: Vec<TensorArm> = Vec::new();
+                let mut values: Vec<String> = Vec::new();
                 for (i, arm) in arms.iter().enumerate() {
                     let lab = format!("sw{id}_{i}");
                     s.push_str(&format!("{lab}:\n"));
@@ -6281,6 +6750,11 @@ fn emit_inst_list(
                     );
                     // An arm that returns does not reach the join: no edge, no phi entry
                     // (its value is never defined).
+                    if let (Some(te), false) = (tensor.as_deref(), term) {
+                        ends.push(end_arm(te, s));
+                        values.push(arm.value.clone());
+                    }
+                    restore_opt(&mut tensor, &scope);
                     if term {
                         continue;
                     }
@@ -6307,6 +6781,11 @@ fn emit_inst_list(
                     &mut def_block,
                     tensor.as_deref_mut(),
                 );
+                if let (Some(te), false) = (tensor.as_deref(), def_term) {
+                    ends.push(end_arm(te, s));
+                    values.push(default_val.clone());
+                }
+                restore_opt(&mut tensor, &scope);
                 if !def_term {
                     let def_consts = const_int_map_from(default_body);
                     let dv = if def_consts.contains_key(default_val)
@@ -6318,6 +6797,15 @@ fn emit_inst_list(
                     };
                     s.push_str(&format!("  br label %{join}\n"));
                     incoming.push((dv, def_block));
+                }
+                let dests = [dest.clone()];
+                if let (Some(te), Some(scope), false) = (tensor.as_deref_mut(), &scope, ends.is_empty()) {
+                    let copies = join_arms(te, scope, ends, &dests, &[values], s);
+                    for (k, op) in copies.into_iter().flatten().enumerate() {
+                        if let Some(op) = op {
+                            incoming[k].0 = op;
+                        }
+                    }
                 }
                 s.push_str(&format!("{join}:\n"));
                 if incoming.is_empty() {
@@ -6331,6 +6819,9 @@ fn emit_inst_list(
                         .collect::<Vec<_>>()
                         .join(", ");
                     s.push_str(&format!("  %{dest} = phi i64 {phi}\n"));
+                    if let Some(te) = tensor.as_deref() {
+                        emit_joined_ptrs(te, &dests, s);
+                    }
                 }
                 *cur_block = join;
             }
@@ -6351,16 +6842,16 @@ fn emit_inst_list(
                 let latch = format!("wl{id}");
                 let end_l = format!("we{id}");
                 let pred = cur_block.clone();
+                let mut before = tensor.as_deref().map(open_scope);
+                let vars = tensor.as_deref_mut().map(|te| open_loop_tensors(te, carried)).unwrap_or_default();
+                if let (Some(te), Some(before)) = (tensor.as_deref(), before.as_mut()) {
+                    before.owned.retain(|p| te.owned.contains(p));
+                }
+                let turn = tensor.as_deref().map(open_scope);
+                let pre_at = s.len();
                 s.push_str(&format!("  br label %{head}\n"));
                 s.push_str(&format!("{head}:\n"));
-                for carry in carried {
-                    let inc = i64_operand(&carry.incoming, &HashMap::new());
-                    let upd = i64_operand(&carry.updated, &HashMap::new());
-                    s.push_str(&format!(
-                        "  %{} = phi i64 [ {inc}, %{pred} ], [ {upd}, %{latch} ]\n",
-                        carry.dest
-                    ));
-                }
+                let phi_at = s.len();
                 let mut head_block = head.clone();
                 emit_inst_list(
                     cond_insts,
@@ -6372,6 +6863,12 @@ fn emit_inst_list(
                     &mut head_block,
                     tensor.as_deref_mut(),
                 );
+                if let (Some(te), Some(turn)) = (tensor.as_deref_mut(), &turn) {
+                    for p in te.owned.iter().filter(|p| !turn.owned.contains(p)) {
+                        emit_free(te.opts, p, s);
+                    }
+                    restore_scope(te, turn);
+                }
                 let cconsts = const_int_map_from(cond_insts);
                 let c = i64_operand(cond, &cconsts);
                 s.push_str(&format!("  %whc{id} = icmp ne i64 {c}, 0\n"));
@@ -6391,12 +6888,35 @@ fn emit_inst_list(
                     &mut body_block,
                     tensor.as_deref_mut(),
                 );
+                let mut updated: Vec<String> =
+                    carried.iter().map(|c| i64_operand(&c.updated, &HashMap::new())).collect();
+                let mut incoming: Vec<String> =
+                    carried.iter().map(|c| i64_operand(&c.incoming, &HashMap::new())).collect();
+                if let (Some(te), Some(turn), false) = (tensor.as_deref_mut(), &turn, body_term) {
+                    end_turn(te, turn, &vars, carried, &mut updated, s);
+                }
                 if !body_term {
                     s.push_str(&format!("  br label %{latch}\n"));
                 }
                 s.push_str(&format!("{latch}:\n"));
                 s.push_str(&format!("  br label %{head}\n"));
                 s.push_str(&format!("{end_l}:\n"));
+                let mut pre = String::new();
+                if let (Some(te), Some(before)) = (tensor.as_deref_mut(), &before) {
+                    end_loop(te, before, &vars, carried, &mut incoming, &mut pre);
+                }
+                let mut phis = String::new();
+                for (j, carry) in carried.iter().enumerate() {
+                    phis.push_str(&format!(
+                        "  %{} = phi i64 [ {}, %{pred} ], [ {}, %{latch} ]\n",
+                        carry.dest, incoming[j], updated[j]
+                    ));
+                }
+                for (j, p) in &vars {
+                    phis.push_str(&format!("  %{p} = inttoptr i64 %{} to ptr\n", carried[*j].dest));
+                }
+                s.insert_str(phi_at, &phis);
+                s.insert_str(pre_at, &pre);
                 *cur_block = end_l;
             }
             IrInst::Return { .. } | IrInst::If { .. } => unreachable!("handled above"),
@@ -6625,27 +7145,37 @@ fn emit_general_fn(
     s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     emit_layout_scope(struct_defs, || {
-        let mut consts = const_int_map(f);
-        let floats = const_float_map(f);
+        let (mut consts, floats) = all_consts(f);
         let mut ptrs = HashMap::new();
         let mut buf_bytes = HashMap::new();
         let mut owned = Vec::new();
         let mut uid = 0u32;
-        if fn_needs_tensor_emit(f, tensors) {
+        let mut info = BufInfo::default();
+        let buffers = insts_use_buffers(&f.instructions);
+        let mut ir_freed = HashSet::new();
+        collect_tensor_frees(&f.instructions, &mut ir_freed);
+        let tensor_names = if buffers { tensor_value_names(f, opts) } else { HashSet::new() };
+        if fn_has_tensor_ops(f) {
             seed_tensor_ptrs_for_fn(
                 f,
                 tensors,
-                opts,
                 s,
                 &mut ptrs,
-                &mut buf_bytes,
-                &mut owned,
                 &mut uid,
                 &mut consts,
             );
         }
+        if buffers {
+            emit_tensor_params(f, opts, true, &ptrs, &mut info, &consts, s);
+        }
         let mut tctx = if fn_has_tensor_ops(f) {
             Some(TensorEmitCtx {
+                f,
+                tensors,
+                info: &mut info,
+                regions: false,
+                ir_freed: &ir_freed,
+                tensor_names: &tensor_names,
                 opts,
                 ptrs: &mut ptrs,
                 buf_bytes: &mut buf_bytes,
@@ -6662,7 +7192,7 @@ fn emit_general_fn(
         let mut cur_block = "sal.entry".to_string();
         if let Some(IrInst::Return { value }) = f.instructions.last() {
             let prefix = &f.instructions[..f.instructions.len() - 1];
-            if tctx.is_some() && !is_tail_return(prefix, value, user_fns) {
+            if buffers {
                 // A tensor fn releases the buffers it allocated for its temporaries (`v * 2.0` of
                 // `v * 2.0 + v`) before it returns, as `emit_host_tensor_fn` does.
                 let (_, _, term) = emit_inst_list(
@@ -6675,9 +7205,10 @@ fn emit_general_fn(
                     &mut cur_block,
                     tctx.as_mut(),
                 );
-                drop(tctx);
                 if !term {
-                    free_fn_temporaries(f, prefix, value, opts, &ptrs, &owned, s);
+                    if let Some(te) = &tctx {
+                        free_before_return(te, value, s);
+                    }
                     let op = i64_operand(value, &const_int_map_from(prefix));
                     s.push_str(&format!("  ret i64 {op}\n"));
                 }
@@ -6911,30 +7442,36 @@ fn emit_main_general(
     if opts.instrument {
         s.push_str("  call void @sal_instrument_init()\n");
     }
-    let mut consts = const_int_map(f);
-    let floats = const_float_map(f);
+    let (mut consts, floats) = all_consts(f);
+    let mut info = BufInfo::default();
+    let mut ir_freed = HashSet::new();
+    collect_tensor_frees(&f.instructions, &mut ir_freed);
     let mut ptrs = HashMap::new();
     let mut buf_bytes = HashMap::new();
     let mut owned = Vec::new();
     let mut uid = 0u32;
     // A literal passed straight to a call has no tensor instruction. Keep the
     // context that tracks its buffer so release_moved_tensor_args sees the call.
-    let needs_tensor_emit = fn_needs_tensor_emit(f, tensors);
+    let needs_tensor_emit = fn_has_tensor_ops(f);
+    let tensor_names = if needs_tensor_emit { tensor_value_names(f, opts) } else { HashSet::new() };
     if needs_tensor_emit {
         seed_tensor_ptrs_for_fn(
             f,
             tensors,
-            opts,
             s,
             &mut ptrs,
-            &mut buf_bytes,
-            &mut owned,
             &mut uid,
             &mut consts,
         );
     }
     let mut tctx = if needs_tensor_emit {
         Some(TensorEmitCtx {
+            f,
+            tensors,
+            info: &mut info,
+            regions: false,
+            ir_freed: &ir_freed,
+            tensor_names: &tensor_names,
             opts,
             ptrs: &mut ptrs,
             buf_bytes: &mut buf_bytes,
@@ -6961,9 +7498,8 @@ fn emit_main_general(
             &mut cur_block,
             tctx.as_mut(),
         );
-        drop(tctx);
-        if !term {
-            free_main_buffers(f, opts, &ptrs, &owned, s);
+        if let (Some(te), false) = (&tctx, term) {
+            free_before_return(te, value, s);
         }
         if opts.instrument {
             s.push_str("  call void @sal_instrument_shutdown()\n");
@@ -6983,91 +7519,6 @@ fn emit_main_general(
     FUSED_AGG.with(|m| m.borrow_mut().clear());
     KNOWN_LISTS.with(|m| m.borrow_mut().clear());
     s.push_str("}\n");
-}
-
-/// The buffers `main` allocated for tensor results (`u = -t`, `t + t`) that nothing released:
-/// freed before it returns, as `emit_host_tensor_fn` does. A buffer the IR already frees
-/// (`sal_tensor_free`, `Drop`) is left alone.
-fn free_main_buffers(f: &IrFunction, opts: &LlvmOptions, ptrs: &HashMap<String, String>, owned: &[String], s: &mut String) {
-    let mut freed: HashSet<String> = HashSet::new();
-    collect_tensor_frees(&f.instructions, &mut freed);
-    let freed: HashSet<&String> = freed.iter().filter_map(|n| ptrs.get(n)).collect();
-    for p in owned {
-        if !freed.contains(p) {
-            emit_free(opts, p, s);
-        }
-    }
-}
-
-/// The body ends in the `if` or the user call whose value it returns: `emit_value_as_return`
-/// turns it into a tail.
-fn is_tail_return(body: &[IrInst], val: &str, user_fns: &HashMap<String, &IrFunction>) -> bool {
-    match body.last() {
-        Some(IrInst::If { dest, .. }) => dest == val,
-        Some(IrInst::Call { dest: Some(d), func, .. }) => d == val && user_fns.contains_key(func),
-        _ => false,
-    }
-}
-
-/// The buffers a tensor fn allocated at its top level for temporaries, released before it
-/// returns `val`. Kept: the returned buffer, one the IR releases (`sal_tensor_free`, `Drop`), and
-/// one passed to a call (the callee may keep it). A buffer of a branch does not dominate the
-/// return, so only the top-level results count.
-fn free_fn_temporaries(
-    f: &IrFunction,
-    top: &[IrInst],
-    val: &str,
-    opts: &LlvmOptions,
-    ptrs: &HashMap<String, String>,
-    owned: &[String],
-    s: &mut String,
-) {
-    let mut keep: HashSet<String> = HashSet::new();
-    collect_tensor_frees(&f.instructions, &mut keep);
-    collect_call_args(&f.instructions, &mut keep);
-    keep.insert(val.to_string());
-    let keep: HashSet<&String> = keep.iter().filter_map(|n| ptrs.get(n)).collect();
-    let top: HashSet<&String> = top
-        .iter()
-        .filter_map(|i| match i {
-            IrInst::TensorBin { dest, .. } | IrInst::TensorUnary { dest, .. } | IrInst::PlaceCopy { dest, .. } => ptrs.get(dest),
-            _ => None,
-        })
-        .collect();
-    for p in owned {
-        if top.contains(p) && !keep.contains(p) {
-            emit_free(opts, p, s);
-        }
-    }
-}
-
-/// Every name passed to a call (other than `sal_tensor_free`) or returned, in any block.
-fn collect_call_args(insts: &[IrInst], out: &mut HashSet<String>) {
-    for inst in insts {
-        match inst {
-            IrInst::Call { func, args, .. } if func != "sal_tensor_free" => out.extend(args.iter().cloned()),
-            IrInst::Return { value } => {
-                out.insert(value.clone());
-            }
-            IrInst::If { then_body, else_body, then_val, else_val, .. } => {
-                out.insert(then_val.clone());
-                out.insert(else_val.clone());
-                collect_call_args(then_body, out);
-                collect_call_args(else_body, out);
-            }
-            IrInst::While { cond_insts, body, .. } => {
-                collect_call_args(cond_insts, out);
-                collect_call_args(body, out);
-            }
-            IrInst::Switch { arms, default_body, .. } => {
-                for arm in arms {
-                    collect_call_args(&arm.body, out);
-                }
-                collect_call_args(default_body, out);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn collect_tensor_frees(insts: &[IrInst], out: &mut HashSet<String>) {
@@ -7267,6 +7718,9 @@ fn emit_one_tensor_bin(
     } else {
         tensor_ptr_operand(right, ptrs)
     };
+    // A scalar that is no constant travels as the bits of its f64.
+    let at_run_time = right_scalar && !floats.contains_key(right) && !consts.contains_key(right)
+        && !right.chars().all(|c| c.is_ascii_digit());
     let scalar_v = if right_scalar {
         floats
             .get(right)
@@ -7277,7 +7731,12 @@ fn emit_one_tensor_bin(
         0.0
     };
     let scalar_i = if right_scalar { 1 } else { 0 };
-    let scalar_lit = fmt_double(scalar_v);
+    let scalar_lit = if at_run_time {
+        s.push_str(&format!("  %{out}_sv = bitcast i64 %{right} to double\n"));
+        format!("%{out}_sv")
+    } else {
+        fmt_double(scalar_v)
+    };
     let opcode = tensor_bin_op_code(op);
     if is_tensor_cmp_op(op) {
         s.push_str(&format!(

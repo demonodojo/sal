@@ -1,0 +1,9 @@
+# exit: 41
+fn main() -> Int ! alloc
+    m = tensor[[0.0, 1.0], [1.0, 0.0]]
+    v = tensor[[1.0, 2.0]]
+    i = 0
+    while i < 3
+        v = matmul(v, m)
+        i = i + 1
+    argmax(v, 2) + 41

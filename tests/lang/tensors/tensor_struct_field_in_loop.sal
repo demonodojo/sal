@@ -1,0 +1,17 @@
+# exit: 6
+struct Box2
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn mk(k: Float) -> Box2 ! alloc
+    a = tensor[[k, 2.0]]
+    Box2(a * 3.0, 5)
+
+fn main() -> Int ! alloc
+    i = 0
+    s = 0
+    while i < 2
+        b = mk(1.0)
+        s = argmax(&b.t, 2) + b.n
+        i = i + 1
+    s

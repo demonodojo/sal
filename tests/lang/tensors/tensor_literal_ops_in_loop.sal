@@ -1,0 +1,10 @@
+# exit: 3
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        a = tensor[[1.0, 2.0]] * 2.0
+        b = a - 1.0
+        n = n + argmax(b, 2)
+        i = i + 1
+    n

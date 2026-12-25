@@ -1309,15 +1309,27 @@ Expr::Int { .. } => Type::Named {
             let ncols = rows.first().map(|r| r.len() as u64).unwrap_or(0);
             for row in rows {
                 for c in row {
-                    check_expr(c, env, ctx, types, entries)?;
+                    let ty = check_expr(c, env, ctx, types, entries)?;
+                    if !matches!(&ty, Type::Named { name, args, .. } if args.is_empty() && (name == "Int" || name == "Float")) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            "a cell of a tensor literal is a number",
+                            c.span(),
+                        )]);
+                    }
+                }
+                if row.len() as u64 != ncols {
+                    return Err(vec![Diagnostic::new(
+                        ErrorCode::EShape,
+                        format!("the rows of a tensor literal have the same length: one has {ncols} cells, another {}", row.len()),
+                        *span,
+                    )]);
                 }
             }
             let dims = if nrows == 0 {
                 vec![]
-            } else if rows.iter().all(|r| r.len() as u64 == ncols) {
-                vec![Dim::Static(nrows), Dim::Static(ncols)]
             } else {
-                vec![Dim::Static(nrows)]
+                vec![Dim::Static(nrows), Dim::Static(ncols)]
             };
             Type::Tensor {
                 elem: TensorElem::F32,

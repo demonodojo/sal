@@ -1,0 +1,7 @@
+# exit: 9
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    i = tensor[[-1.0, 0.0], [0.0, -1.0]]
+    r = on cpu
+        matmul(matmul(a, i), i) * -1.0
+    argmax(r, 2) + 9

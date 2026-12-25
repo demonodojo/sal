@@ -121,6 +121,8 @@ struct Region
     peak: Int
     peak_sym: String
     ops: List[FOp]
+    # The results of the `matmul` calls of the region, which run on its place.
+    matmuls: List[String]
 
 # A tensor literal `[name, element texts]`.
 struct Lit
@@ -951,6 +953,13 @@ fn expr_is_tensor(cx: &Cx, e: &Expr) -> Int ! alloc
         XIdent(name) => ident_is_tensor(cx, str_own(&name))
         XBin(op, l, r) => bin_is_tensor(cx, &l, &r)
         _ => 0
+
+# The same for an expression already lowered to `ssa`: a call is one by the shape of its result.
+fn value_is_tensor(cx: &Cx, e: &Expr, ssa: Int) -> Int ! alloc
+    if expr_is_tensor(cx, e) == 1 || find_tensor(cx, ssa) != 0
+        1
+    else
+        0
 
 fn bin_is_tensor(cx: &Cx, l: &Expr, r: &Expr) -> Int ! alloc
     if expr_is_tensor(cx, l) == 1

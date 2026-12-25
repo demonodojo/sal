@@ -1,0 +1,10 @@
+# exit: 7
+fn g(x: &Tensor[F32, 1, 2] on cpu) -> Int ! alloc
+    argmax(x, 2)
+
+fn main() -> Int ! alloc
+    i = 0
+    while i < 7
+        a = tensor[[1.0, 2.0]]
+        i = i + g(&a)
+    i

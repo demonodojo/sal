@@ -17,7 +17,7 @@ use std::process::Command;
 
 const AREAS: &[&str] = &[
     "drops", "ownership", "collections", "structs", "enums", "strings", "methods", "generics", "threads",
-    "protocols", "reflect", "drop_impl", "mapping",
+    "protocols", "reflect", "drop_impl", "mapping", "tensors",
 ];
 
 fn root() -> PathBuf {

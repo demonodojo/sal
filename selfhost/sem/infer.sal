@@ -2638,6 +2638,8 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_dot_condition_checked(c, args, at)
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
+    elsif name.eq("$tensor_cells") == 1
+        infer_tensor_cells(c, args)
     elsif name.eq("$comprehension_empty") == 1
         comprehension_empty_type(c, &"")
     elsif name.eq("$comprehension_put") == 1
@@ -4865,6 +4867,16 @@ fn infer_expr_go(c: &mut IC, e: &Expr) -> String ! alloc
         XLambdaBlock(param, body) => infer_lambda_block(c, &param, &body)
         XMatch(scrut, arms) => infer_match(c, &scrut, &arms)
         _ => "Unknown"
+
+# A tensor literal with cells that are no constant (`parse_tensor_lit`).
+fn infer_tensor_cells(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    i = 2
+    while i < args.len()
+        ty = infer_expr(c, &args.get(i))
+        if ty_is(&ty, &"Int") + ty_is(&ty, &"Float") + ty_is(&ty, &"Unknown") == 0
+            ic_fail(c, &"E_TYPE: a cell of a tensor literal is a number")
+        i = i + 2
+    infer_expr(c, &args.get(0))
 
 fn infer_tensor_lit(nr: Int, nc: Int) -> String ! alloc
     "Tensor[F32, " + nr.to_str() + ", " + nc.to_str() + "] on cpu"

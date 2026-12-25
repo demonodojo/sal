@@ -154,13 +154,59 @@ fn lower_str_lit(cx: &mut Cx, s: &String) -> Int ! alloc
     ir_push(cx, ir_cs(d, str_own(&text)))
     d
 
+# The literal is allocated where it is written: one in a loop is a new tensor each turn. The call
+# carries the texts of its cells for the C emitter (`s5`).
 fn lower_tensor_lit(cx: &mut Cx, data: &List[String]) -> Int ! alloc
     d = fresh(cx)
+    call = ir_call(d, "sal_tensor_lit".to_int(), vec_new(), 1)
+    texts = ""
+    for cell in data
+        sep = if texts.len() == 0
+            ""
+        else
+            ","
+        texts = texts + sep + cell
+    call.s5 = texts
+    ir_push(cx, call)
     parts = List.new[String]()
     strs_list(data, 0, data.len(), &mut parts)
     lits = cx_literals(cx)
     lits.push(Lit(ir_s(d), parts))
     d
+
+# `$tensor_cells(literal, i, e, …)` (`parse_tensor_lit`): the cells that are no constant run first, in
+# order, and are stored in the literal.
+fn lower_tensor_cells(cx: &mut Cx, args: &List[Expr]) -> Int ! alloc
+    vals = List.new[Int]()
+    i = 2
+    while i < args.len()
+        e = args.get(i)
+        v = lower_expr(cx, &e)
+        vals.push(scalar_as_float(cx, v, &e))
+        i = i + 2
+    d = lower_expr(cx, &args.get(0))
+    i = 0
+    while i < vals.len()
+        at = lower_expr(cx, &args.get(2 * i + 1))
+        cargs = vec_new()
+        vec_push(cargs, d)
+        vec_push(cargs, at)
+        vec_push(cargs, vals.get(i))
+        ir_push(cx, ir_call(0, "sal_tensor_set".to_int(), cargs, 0))
+        i = i + 1
+    d
+
+# The scalar `v` of `e` as the bits of an f64: an `Int` that is no constant is converted. The
+# types here leave out most `Int`s, and name every `Float` (`tbinary_ir_op`).
+fn scalar_as_float(cx: &mut Cx, v: Int, e: &Expr) -> Int ! alloc
+    if tensor_cell(e).len() > 0 || tt_is_float(&ty_deref(&texpr_type(&cx.env, e))) == 1
+        v
+    else
+        d = fresh(cx)
+        cargs = vec_new()
+        vec_push(cargs, v)
+        ir_push(cx, ir_call(d, "sal_int_to_float".to_int(), cargs, 1))
+        d
 
 fn strs_list(xs: &List[String], i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
     if i >= n
@@ -202,11 +248,23 @@ fn lower_binary_plain(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> In
     l = lower_expr(cx, left)
     r = lower_expr(cx, right)
     d = fresh(cx)
+    register_tensor_value(cx, left, l)
+    register_tensor_value(cx, right, r)
     if try_lower_tensor_bin(cx, op, left, right, l, r, d) == 1
         d
     else
         ir_push(cx, ir_bin(d, tbinary_ir_op(&cx.env, op, left, right), l, r))
         d
+
+# `relu(a) * 2.0`: a call is a tensor by its type.
+fn register_tensor_value(cx: &mut Cx, e: &Expr, ssa: Int) -> Int ! alloc
+    if find_tensor(cx, ssa) == 0 && ty_is_tensor(&texpr_type(&cx.env, e)) == 1
+        b = cx_new_bind(cx, ssa, ssa)
+        bind_parse_type(cx, b, &ty_deref(&texpr_type(&cx.env, e)))
+    0
+
+fn ty_is_tensor(ty: &String) -> Int ! alloc
+    ty_deref(ty).index_of("Tensor") == 0
 
 # IR name of a binary op: `fadd` for Float operands, `add` otherwise.
 fn tbinary_ir_op(env: &TEnv, op: &String, left: &Expr, right: &Expr) -> Int ! alloc
@@ -247,7 +305,8 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
 
 fn lower_unary_op(cx: &mut Cx, op: &String, operand: &Expr, inner: Int) -> Int ! alloc
     d = fresh(cx)
-    if str_eq(op, "neg") + expr_is_tensor(cx, operand) == 2
+    register_tensor_value(cx, operand, inner)
+    if str_eq(op, "neg") + value_is_tensor(cx, operand, inner) == 2
         lower_tensor_neg(cx, operand, inner, d)
     else
         uop = unary_ir_op(&cx.env, op, operand)
@@ -389,25 +448,8 @@ fn lower_to(cx: &mut Cx, place: &String, inner: &Expr) -> Int ! alloc
 
 fn collect_on_ops(body: &TBlock, cx: &Cx) -> List[FOp] ! alloc
     ops = List.new[FOp]()
-    collect_on_tail(&body.tail, cx, &mut ops)
+    collect_fused(&body.tail, cx, &mut ops)
     ops
-
-# A binary tail is a column expression: its operators fuse in evaluation order.
-fn collect_on_tail(tail: &Expr, cx: &Cx, ops: &mut List[FOp]) -> Int ! alloc
-    match tail
-        XNone => 0
-        XBin(op, l, r) => collect_column_bins(tail, cx, ops)
-        _ => collect_fused(tail, cx, ops)
-
-fn collect_column_bins(e: &Expr, cx: &Cx, ops: &mut List[FOp]) -> Int ! alloc
-    match e
-        XBin(op, l, r) => collect_column_walk(cx, ops, &op, &l, &r)
-        _ => 0
-
-fn collect_column_walk(cx: &Cx, ops: &mut List[FOp], op: &String, l: &Expr, r: &Expr) -> Int ! alloc
-    _l = collect_column_bins(l, cx, ops)
-    _r = collect_column_bins(r, cx, ops)
-    collect_fused_binary(cx, ops, op, l, r)
 
 fn fused_flag(has_ep: Int, has_mm: Int, has_col: Int, nops: Int) -> Int ! alloc
     if has_ep == 1
@@ -427,10 +469,11 @@ fn lower_on(cx: &mut Cx, place: &String, body: &TBlock) -> Int ! alloc
     has_mm = ops_has_kind(&ops, FO_MATMUL())
     has_col = ops_has_kind(&ops, FO_COLUMN())
     fused = fused_flag(has_ep, has_mm, has_col, ops.len())
-    reg = Region(place.dup(), fused, 0, 0, 0, "", ops)
+    reg = Region(place.dup(), fused, 0, 0, 0, "", ops, List.new[String]())
     estimate_peak(&mut reg, cx)
-    if has_col == 0 && has_mm == 1
+    if has_mm == 1 && body.stmts.len() == 0 && is_fused_matmul(&body.tail) == 1
         d = lower_on_matmul(cx, &reg.ops)
+        reg.matmuls.push(ir_s(d))
         ep = epilogue_op_name(&reg.ops)
         _r = cx_regions(cx).push(reg)
         if has_ep == 1
@@ -440,8 +483,34 @@ fn lower_on(cx: &mut Cx, place: &String, body: &TBlock) -> Int ! alloc
         else
             d
     else
+        at = cx_regions(cx).len()
         _r = cx_regions(cx).push(reg)
-        lower_block_value(cx, body)
+        first = cx_insts(cx).len()
+        v = lower_block_value(cx, body)
+        i = first
+        while i < cx_insts(cx).len()
+            inst = cx_insts(cx).get(i)
+            if inst.kind == II_CALL() && inst.n1 == 1 && inst.s1.index_of("sal_matmul") == 0
+                cx_regions(cx).get_mut(at).matmuls.push(inst.dest.dup())
+            i = i + 1
+        v
+
+# `matmul(a, b)` or `relu(matmul(a, b))` of two names: the only bodies of `on` that are one kernel.
+fn is_fused_matmul(e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, _, _) =>
+            if name.eq("matmul") == 1 && args.len() == 2
+                dx_is_ident(&args.get(0)) * dx_is_ident(&args.get(1))
+            elsif name.eq("relu") == 1 && args.len() == 1 && dx_call_is(&args.get(0), &"matmul") == 1
+                is_fused_matmul(&args.get(0))
+            else
+                0
+        _ => 0
+
+fn dx_call_is(e: &Expr, name: &String) -> Int ! alloc
+    match e
+        XCall(callee, _, _, _) => callee.eq(name)
+        _ => 0
 
 fn ops_has_kind(ops: &List[FOp], kind: Int) -> Int ! alloc
     i = 0
@@ -717,7 +786,9 @@ fn lower_container_new(cx: &mut Cx, name: &String, txt: &String, d: Int, nkinds:
     d
 
 fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
-    if name.eq("thread_spawn") == 1 && args.len() == 1
+    if name.eq("$tensor_cells") == 1
+        lower_tensor_cells(cx, args)
+    elsif name.eq("thread_spawn") == 1 && args.len() == 1
         lower_thread_spawn(cx, &args.get(0), args, targs)
     elsif name.eq("chan_new") == 1
         lower_chan_new(cx, targs)
@@ -4564,8 +4635,8 @@ fn lower_fn_tail(cx: &mut Cx, tail: &Expr) -> Int ! alloc
         _ => lower_expr(cx, tail)
 
 fn try_lower_tensor_bin(cx: &mut Cx, op: &String, left_e: &Expr, right_e: &Expr, l: Int, r: Int, d: Int) -> Int ! alloc
-    if expr_is_tensor(cx, left_e) == 0
-        if expr_is_tensor(cx, right_e) == 0
+    if value_is_tensor(cx, left_e, l) == 0
+        if value_is_tensor(cx, right_e, r) == 0
             0
         else
             scalar_left_tensor_bin(cx, op, r, l, right_e, left_e, d)
@@ -4583,7 +4654,7 @@ fn scalar_left_tensor_bin(cx: &mut Cx, op: &String, tensor_ssa: Int, scalar_ssa:
         neg = fresh(cx)
         ir_push(cx, ir_tun(neg, (&"neg").to_int(), elem, place, tensor_ssa, len))
         register_tensor_ssa(cx, neg, b)
-        ir_push(cx, ir_tbin(d, (&"add").to_int(), elem, place, neg, scalar_ssa, len, 1))
+        ir_push(cx, ir_tbin(d, (&"add").to_int(), elem, place, neg, scalar_as_float(cx, scalar_ssa, scalar_e), len, 1))
         register_tensor_ssa(cx, d, b)
         1
     elsif str_eq(op, "lt") == 1
@@ -4662,11 +4733,13 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
     else
         len = tensor_len_operand(cx, b, tensor_ssa)
         scalar = 0
-        if expr_is_tensor(cx, other_e) == 0
+        other = other_ssa
+        if value_is_tensor(cx, other_e, other_ssa) == 0
             scalar = 1
+            other = scalar_as_float(cx, other_ssa, other_e)
         place = bind_place(cx, b)
         elem = bind_elem(cx, b)
-        ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other_ssa, len, scalar))
+        ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other, len, scalar))
         src = b
         register_tensor_ssa(cx, d, src)
         1

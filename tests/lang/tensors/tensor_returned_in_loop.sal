@@ -1,0 +1,12 @@
+# exit: 41
+fn mk() -> Tensor[F32, 1, 2] on cpu ! alloc
+    tensor[[1.0, 2.0]]
+
+fn main() -> Int ! alloc
+    i = 0
+    n = 0
+    while i < 3
+        a = mk()
+        n = argmax(a, 2)
+        i = i + 1
+    n + 40

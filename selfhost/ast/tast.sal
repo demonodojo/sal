@@ -543,3 +543,18 @@ fn t_dot_call_candidate(args: &List[Expr]) -> Int ! alloc
             return 1
         i = i + 1
     0
+
+# The text of a cell as a C float without its suffix (`-2.0`; the Int `3` is `3.0`), or "".
+fn tensor_cell(e: &Expr) -> String ! alloc
+    match e
+        XFloat(_bits, txt) => txt.clone()
+        XInt(v) => v.to_str() + ".0"
+        XUnary(op, inner) =>
+            text = tensor_cell(&inner)
+            if op.eq("neg") == 0 || text.len() == 0
+                ""
+            elsif text.char(0) == 45
+                text.slice(1, text.len())
+            else
+                "-" + text
+        _ => ""

@@ -1,0 +1,10 @@
+# exit: 41
+fn f(c: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    if c == 1
+        a = a * -1.0
+    b = a
+    argmax(b, 2)
+
+fn main() -> Int ! alloc
+    f(1) * 5 + f(0) + 40

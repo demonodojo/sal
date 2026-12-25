@@ -1,0 +1,14 @@
+# exit: 3
+fn f(k: Float) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    i = 0
+    while i < 10
+        a = a * k
+        t = a - 5.0
+        if i == 3
+            return i
+        i = i + argmax(t, 2)
+    0
+
+fn main() -> Int ! alloc
+    f(1.5)

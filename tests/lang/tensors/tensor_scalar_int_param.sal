@@ -1,0 +1,7 @@
+# exit: 7
+fn f(x: &Tensor[F32, 1, 2] on cpu, k: Int) -> Int ! alloc
+    argmax(x * k, 2)
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    f(&a, 3) * 7

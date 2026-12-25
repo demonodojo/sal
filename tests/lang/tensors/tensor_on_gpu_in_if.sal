@@ -1,0 +1,15 @@
+# exit: 11
+fn f(c: Int) -> Int ! alloc, gpu
+    a = tensor[[1.0, 2.0]]
+    i = tensor[[1.0, 0.0], [0.0, 1.0]]
+    let ag: Tensor[F32, 1, 2] on gpu = to gpu a
+    let ig: Tensor[F32, 2, 2] on gpu = to gpu i
+    if c == 1
+        r = on gpu
+            relu(matmul(ag, ig))
+        argmax(r, 2)
+    else
+        10
+
+fn main() -> Int ! alloc, gpu
+    f(1) + f(0)

@@ -167,7 +167,11 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     args = inst.strs.clone()
     ops = List.new[String]()
     cir_ops(&mut cc, &args, &mut ops)
-    if fname.index_of("sal_dict_nested_") == 0
+    if fname.eq("sal_tensor_lit") == 1
+        cir_tensor_lit(&mut cc, &dest, &sc_split(&inst.s5, 44))
+    elsif fname.eq("sal_tensor_set") == 1
+        cir_tensor_set(&mut cc, &ops)
+    elsif fname.index_of("sal_dict_nested_") == 0
         cir_dict_nested(&mut cc, &dest, inst.n1, &fname, &ops)
     elsif inst.n1 == 0
         if fname.eq("sal_enum_set_struct_glue") == 1
@@ -486,7 +490,7 @@ fn cir_matmul(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
     m = cir_arg(ops, 2)
     k = cir_arg(ops, 3)
     n = cir_arg(ops, 4)
-    cir_enter_place(&mut cc, &cir_arg(ops, 0))
+    cir_enter_place(&mut cc, dest, &cir_arg(ops, 0))
     cc_line(&mut cc, &("  " + d + " = " + cir_tn_alloc(&("(" + m + ") * (" + n + ")")) + ";\n"))
     argv = List.new[String]()
     argv.push(cir_arg(ops, 0))
@@ -500,8 +504,8 @@ fn cir_matmul(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
 
 # A matmul in an `on gpu` / `on tpu` region is a launch there (`sal_on_enter`, as the bootstrap
 # counts it); in a generic `on p` the place is the one its left operand records.
-fn cir_enter_place(cc: &mut Cc, lhs: &String) -> Int ! alloc
-    rp = cir_matmul_place(&cc.places, lhs)
+fn cir_enter_place(cc: &mut Cc, dest: &String, lhs: &String) -> Int ! alloc
+    rp = cir_matmul_place(&cc.places, dest)
     code = cir_place_code(&rp)
     if rp.len() == 0
         0
@@ -517,7 +521,7 @@ fn cir_place_code(p: &String) -> Int ! alloc
         "tpu" => 2
         _ => 0
 
-# `,lhs=place,` for the matmuls (`FOp.kind` 0, `FO_MATMUL`) of the regions off the host.
+# `,result=place,` for the matmuls of the regions off the host.
 fn cir_region_places(rs: &List[Region]) -> String ! alloc
     out = ","
     i = 0
@@ -525,17 +529,15 @@ fn cir_region_places(rs: &List[Region]) -> String ! alloc
         r = rs.get(i)
         if r.place.len() > 0 && r.place.eq("cpu") == 0
             j = 0
-            while j < r.ops.len()
-                op = r.ops.get(j)
-                if op.kind == 0
-                    out = out + op.a + "=" + r.place + ","
+            while j < r.matmuls.len()
+                out = out + r.matmuls.get(j) + "=" + r.place + ","
                 j = j + 1
         i = i + 1
     out
 
-# The place recorded for the matmul whose left operand is `lhs`, or "" when it runs on the host.
-fn cir_matmul_place(map: &String, lhs: &String) -> String ! alloc
-    key = "," + lhs + "="
+# The place recorded for the matmul with result `dest`, or "" when it runs on the host.
+fn cir_matmul_place(map: &String, dest: &String) -> String ! alloc
+    key = "," + dest + "="
     at = cir_find_text(map, &key, 0)
     if at < 0
         return ""
@@ -648,7 +650,7 @@ fn cir_tbin(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     sval = "0"
     rarg = right
     if scalar == 1
-        sval = cir_float_text(&mut cc, &inst.s4)
+        sval = cir_float_text(&mut cc, &inst.s4, &d)
         rarg = "0"
     code = cir_tbin_code(&op)
     is_cmp = cir_tbin_is_cmp(&op)
@@ -671,16 +673,20 @@ fn cir_rt_dbl(cc: &mut Cc, name: &String, ops: &List[String]) -> String ! alloc
     cc_line(&mut cc, &("  extern void R_" + cir_cname(name) + "(int, void *, void *, void *, int64_t, int, double) __asm__(\"" + name + "\");\n"))
     "R_" + cir_cname(name) + "((int)" + arg_at(ops, 0) + ", (void *)(uintptr_t)" + arg_at(ops, 1) + ", (void *)(uintptr_t)" + arg_at(ops, 2) + ", (void *)(uintptr_t)" + arg_at(ops, 3) + ", " + arg_at(ops, 4) + ", " + arg_at(ops, 5) + ", " + arg_at(ops, 6) + ")"
 
-# The text of the float constant `a`, else of its integer constant, else "0".
-fn cir_float_text(cc: &mut Cc, a: &String) -> String ! alloc
+# The text of the float constant `a`, else of its integer constant, else the double whose bits `a`
+# holds, read into a C local of its own (`<d>_sv`).
+fn cir_float_text(cc: &mut Cc, a: &String, d: &String) -> String ! alloc
     t = cc.floats.get(a)
     c = cc.consts.get(a)
     if t.len() > 0
         t
     elsif c.len() > 0
         c
+    elsif cir_is_num(a) == 1
+        a.dup()
     else
-        "0"
+        cc_line(&mut cc, &("  int64_t " + d + "_sb = " + cir_op(&mut cc, a) + "; double " + d + "_sv; __builtin_memcpy(&" + d + "_sv, &" + d + "_sb, 8);\n"))
+        d + "_sv"
 
 # `neg` over a tensor: the runtime kernel writes a fresh buffer of `len` floats.
 fn cir_tun(cc: &mut Cc, inst: &Inst) -> Int ! alloc
@@ -1071,7 +1077,6 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: I
         insts = sc.run(&f.name, &orig, &irf.insts)
         cir_collect(&mut cc, &insts)
         cir_collect_lits(&mut cc, &irf.lits)
-        cir_literals(&mut cc, &irf.lits, 0, irf.lits.len())
         cir_insts(&mut cc, &insts, 0, insts.len())
         acc = cir_decl_locals(&mut cc, &pnames, header)
         nlines = cc.lines.len()
@@ -1123,7 +1128,6 @@ fn cir_glue(irf: &IrFn, user: &List[String], pool: &mut LitPool) -> String ! all
     cir_seed_params(&mut cc, &pnames)
     cir_collect(&mut cc, &irf.insts)
     cir_collect_lits(&mut cc, &irf.lits)
-    cir_literals(&mut cc, &irf.lits, 0, irf.lits.len())
     cir_insts(&mut cc, &irf.insts, 0, irf.insts.len())
     proto = "int64_t " + c + "(int64_t v) __asm__(\"" + irf.name + "\");\n"
     header = proto + "int64_t " + c + "(int64_t v) {\n"
@@ -1204,6 +1208,7 @@ fn cir_is_tensor_fn(insts: &List[Inst]) -> Int ! alloc
 fn cir_tensor_call(f: &String) -> Int ! alloc
     match f
         "sal_load" => 1
+        "sal_tensor_lit" => 1
         "sal_matmul_f32" => 1
         "sal_rope" => 1
         "sal_silu" => 1
@@ -1224,16 +1229,14 @@ fn cir_collect_lits(cc: &mut Cc, lits: &List[Lit]) -> Int ! alloc
         idx = idx + 1
     0
 
-# Literal tensors are allocated up front, in source order.
-fn cir_literals(cc: &mut Cc, lits: &List[Lit], i: Int, n: Int) -> Int ! alloc
-    idx = i
-    while idx < n
-        lit = lits.get(idx)
-        acc = "  " + lit.name + " = (int64_t)(uintptr_t)sal_tn_alloc(" + lit.data.len().to_str() + ");\n"
-        cc_line(&mut cc, &acc)
-        cir_lit_cells(&mut cc, &lit.name, &lit.data, 0, lit.data.len())
-        idx = idx + 1
-    0
+# A tensor literal is a new buffer each time it runs.
+fn cir_tensor_lit(cc: &mut Cc, dest: &String, cells: &List[String]) -> Int ! alloc
+    cc_line(&mut cc, &("  " + dest + " = (int64_t)(uintptr_t)sal_tn_alloc(" + cells.len().to_str() + ");\n"))
+    cir_lit_cells(&mut cc, dest, cells, 0, cells.len())
+
+# `t[i] = v`, a cell of a literal that is no constant: `v` holds the bits of a double.
+fn cir_tensor_set(cc: &mut Cc, ops: &List[String]) -> Int ! alloc
+    cc_line(&mut cc, &("  { int64_t __b = " + cir_arg(ops, 2) + "; double __v; __builtin_memcpy(&__v, &__b, 8); ((float *)(uintptr_t)" + cir_arg(ops, 0) + ")[" + cir_arg(ops, 1) + "] = (float)__v; }\n"))
 
 fn cir_lit_cells(cc: &mut Cc, name: &String, data: &List[String], i: Int, n: Int) -> Int ! alloc
     idx = i

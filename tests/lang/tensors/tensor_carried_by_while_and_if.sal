@@ -1,0 +1,12 @@
+# exit: 7
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    i = 0
+    while i < 3
+        a = a * 2.0
+        i = i + 1
+    b = if i == 3
+        a + 1.0
+    else
+        a - 1.0
+    argmax(b, 2) * 7
