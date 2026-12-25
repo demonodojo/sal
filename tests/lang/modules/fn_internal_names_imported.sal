@@ -1,0 +1,6 @@
+# exit: 25
+# A module may export a name the compiler uses inside: bare and qualified calls reach it.
+import "mods/internal_names.sal"
+
+fn main() -> Int
+    index(3, 4) + internal_names.list_free(5) + twice(4)

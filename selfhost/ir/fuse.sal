@@ -4397,7 +4397,7 @@ fn drop_locals(cx: &mut Cx, fr: &FRC, names: Int, moved: Int, i: Int, n: Int) ->
 fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
     if assigned_has(moved, nm, 0, vec_len(moved)) == 1
         0
-    elsif fr_has(&fr.al, &str_from_int(nm)) == 1
+    elsif fr_has(&fr.al, &str_from_int(nm)) + fr_has(&fr.cl, &str_from_int(nm)) > 0
         0
     else
         b = cx_find(cx, nm)

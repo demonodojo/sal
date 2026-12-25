@@ -1,24 +1,30 @@
-# `let` that shadows, for the C of the AST path. That path keeps one C variable per local name
-# (`emit_c_fn_body` declares the names `collect_assigns_block` finds), so a `let x` that shadows a
-# visible `x` (an outer local, a parameter, an earlier `x` of the same block) would overwrite it.
-# SPEC «Bloque»: `let` binds until the end of its block, and the outer `x` keeps its value. Before
-# emitting a fn, `shadow_rename` gives each such `let` a C name of its own, `x__sN`, and renames
-# its uses up to the end of its block. Names bound inside (a parameter of a lambda, a binding of a
-# `match` arm, a later `let`) hide the renaming where they are visible. The IR path does not need
-# this: its locals are SSA values.
+# `let` that shadows (SPEC «Bloque»): each one gets a name of its own. Mirror of `src/shadow.rs`.
 #
-# `sc` holds the scopes as (name, C name) pairs; `marks` the length of `sc` at each open block;
-# `k` the counter of fresh names.
+# The passes after this one know a local by its name in the function: what is moved, what is
+# released, the struct it holds. A `let q` (or a `match` binder) in a block where another `q` is
+# visible is another variable, so mixing them released the outer value with the inner scope. This
+# pass renames the inner one to `q$N` (no identifier of the source holds a `$`), up to the end of
+# its block, right after the parse and its rewrites, before any type is known. `err_plain`
+# (`pkg/result.sal`) writes the source name again. A name bound by a first assignment is a binding
+# of the block that holds it; the parameters of a lambda keep their names. A call `f(x)` names a
+# local only when that local holds a lambda: `let size = size(x)` calls the function.
+#
+# The C of the AST path runs it again before a fn (`emit_c_fn_body`): that path keeps one C
+# variable per name, and a specialized lambda may have brought a `let` of its own.
+#
+# `sc` holds the scopes as (name, new name) pairs; `lam` whether each holds a lambda; `marks` the
+# length of `sc` at each open block; `k` the counter of new names.
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 
 struct Shadow
     sc: List[String]
+    lam: List[Int]
     marks: List[Int]
     k: Int
 
 static Shadow.new(params: &List[TParam]) -> Shadow ! alloc
-    sh = Shadow(List.new[String](), List.new[Int](), 0)
+    sh = Shadow(List.new[String](), List.new[Int](), List.new[Int](), 0)
     i = 0
     while i < params.len()
         sh.bind(&params.get(i).name, &params.get(i).name)
@@ -28,9 +34,37 @@ static Shadow.new(params: &List[TParam]) -> Shadow ! alloc
 method Shadow.bind(&mut self, name: &String, cname: &String) -> Int ! alloc
     self.sc.push(name.dup())
     self.sc.push(cname.dup())
+    self.lam.push(0)
     0
 
-# The C name of `name`: the innermost binding, `name` itself when there is none.
+# Binds a new variable `name`, renamed when it hides a visible one: its new name.
+method Shadow.declare(&mut self, name: &String) -> String ! alloc
+    link = if self.bound(name) == 1
+        self.k = self.k + 1
+        name + "$" + self.k.to_str()
+    else
+        name.dup()
+    self.bind(name, &link)
+    link
+
+# The name a call to `name` has: a local's only when it holds a lambda.
+method Shadow.call_name(&self, name: &String) -> String ! alloc
+    # `x.f(..)` is still one name: its receiver is `x`.
+    dot = name.index_of(".")
+    if dot > 0
+        return self.lookup(&name.slice(0, dot)) + name.slice(dot, name.len())
+    at = 0 - 1
+    i = self.lam.len() - 1
+    while i >= 0 && at < 0
+        if self.sc.get(2 * i).eq(name) == 1
+            at = i
+        i = i - 1
+    if at >= 0 && self.lam.get(at) == 1
+        self.sc.get(2 * at + 1).dup()
+    else
+        name.dup()
+
+# The new name of `name`: the innermost binding, `name` itself when there is none.
 method Shadow.lookup(&self, name: &String) -> String ! alloc
     found = ""
     i = self.sc.len() - 2
@@ -60,6 +94,8 @@ method Shadow.close(&mut self) -> Int ! alloc
     at = self.marks.pop()
     while self.sc.len() > at
         self.sc.pop()
+        self.sc.pop()
+        self.lam.pop()
     0
 
 method Shadow.block(&mut self, b: &TBlock) -> TBlock ! alloc
@@ -78,16 +114,24 @@ method Shadow.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
     target = self.expr(&st.target)
     name = st.name.dup()
     if st.kind == 1 && st.is_let == 1
-        if self.bound(&st.name) == 1
-            self.k = self.k + 1
-            name = st.name + "__s" + self.k.to_str()
-        self.bind(&st.name, &name)
+        name = self.declare(&st.name)
+        self.note_lambda(&st.expr)
     elsif st.kind == 1
         if self.bound(&st.name) == 1
             name = self.lookup(&st.name)
         else
-            _b = self.bind(&st.name, &st.name)
+            self.bind(&st.name, &st.name)
+            self.note_lambda(&st.expr)
     TStmt(st.kind, name, value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id)
+
+# The last binding holds `e`.
+method Shadow.note_lambda(&mut self, e: &Expr) -> Unit
+    held = match e
+        XLambda(_p, _b) => 1
+        XLambdaBlock(_p, _b) => 1
+        _ => 0
+    if held == 1
+        self.lam.set(self.lam.len() - 1, 1)
 
 method Shadow.exprs(&mut self, xs: &List[Expr]) -> List[Expr] ! alloc
     out = List.new[Expr]()
@@ -101,11 +145,11 @@ method Shadow.expr(&mut self, e: &Expr) -> Expr ! alloc
     match e
         XIdent(name) => XIdent(self.lookup(&name))
         XBin(op, l, r) => XBin(op.dup(), self.expr(&l), self.expr(&r))
-        XCall(name, args, targs, xp) => XCall(self.lookup(&name), self.exprs(&args), targs.dup(), xp)
+        XCall(name, args, targs, xp) => XCall(self.call_name(&name), self.exprs(&args), targs.dup(), xp)
         XTo(place, inner) => XTo(place.dup(), self.expr(&inner))
         XOn(place, body, kern, idx) => XOn(place.dup(), self.block(&body), kern, idx)
         XBlock(body) => XBlock(self.block(&body))
-        XIf(cond, then_b, else_b, has_else, elsifs) => XIf(self.expr(&cond), self.block(&then_b), self.block(&else_b), has_else, self.elsifs(&elsifs))
+        XIf(cond, then_b, else_b, has_else, elsifs) => self.if_expr(&cond, &then_b, &else_b, has_else, &elsifs)
         XWhile(cond, body) => XWhile(self.expr(&cond), self.block(&body))
         XField(base, field) => XField(self.expr(&base), field.dup())
         XLambda(params, body) =>
@@ -125,6 +169,13 @@ method Shadow.expr(&mut self, e: &Expr) -> Expr ! alloc
         XTry(inner) => XTry(self.expr(&inner))
         _ => tc_expr(e)
 
+# The blocks in the order they are written: the counter of new names is the bootstrap's.
+method Shadow.if_expr(&mut self, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_else: Int, elsifs: &List[TElsif]) -> Expr ! alloc
+    c = self.expr(cond)
+    t = self.block(then_b)
+    ei = self.elsifs(elsifs)
+    XIf(c, t, self.block(else_b), has_else, ei)
+
 method Shadow.elsifs(&mut self, xs: &List[TElsif]) -> List[TElsif] ! alloc
     out = List.new[TElsif]()
     i = 0
@@ -140,23 +191,29 @@ method Shadow.arms(&mut self, xs: &List[TArm]) -> List[TArm] ! alloc
     while i < xs.len()
         a = xs.get(i)
         self.open()
-        self.bind_pat(&a.pat)
-        body = self.expr(&a.body)
-        suite = self.block(&a.suite)
+        pat = self.pattern(&a.pat)
+        # With a suite, the value is its tail (`tarm_value`).
+        if a.has_suite == 1
+            out.push(TArm(pat, tc_expr(&a.body), self.block(&a.suite), 1))
+        else
+            out.push(TArm(pat, self.expr(&a.body), tc_block(&a.suite), 0))
         self.close()
-        out.push(TArm(a.pat.clone(), body, suite, a.has_suite))
         i = i + 1
     out
 
-# The names a pattern binds stand for themselves in its arm.
-method Shadow.bind_pat(&mut self, p: &TPat) -> Int ! alloc
-    if p.kind == 1
-        self.bind(&p.name, &p.name)
+# The binders of a pattern. A variant without payload is a name too (`None`), and is never the name
+# of a visible local.
+method Shadow.pattern(&mut self, p: &TPat) -> TPat ! alloc
+    name = if p.kind == 1 && p.name.len() > 0 && (p.name.char(0) < 65 || p.name.char(0) > 90)
+        self.declare(&p.name)
+    else
+        p.name.dup()
+    args = List.new[TPat]()
     i = 0
     while i < p.args.len()
-        self.bind_pat(&p.args.get(i))
+        args.push(self.pattern(&p.args.get(i)))
         i = i + 1
-    0
+    TPat(p.kind, p.ival, name, p.qual.dup(), args)
 
 # `a` or `a, b`: each parameter stands for itself in the lambda.
 method Shadow.bind_params(&mut self, params: &String) -> Int ! alloc
@@ -177,3 +234,15 @@ method Shadow.bind_params(&mut self, params: &String) -> Int ! alloc
 fn shadow_rename(body: &TBlock, params: &List[TParam]) -> TBlock ! alloc
     sh = Shadow.new(params)
     sh.block(body)
+
+# Renames in every fn of a module. A body where nothing shadows stays as it was.
+fn rename_shadowed(fns: &mut List[TFn]) -> Int ! alloc
+    i = 0
+    while i < fns.len()
+        f = fns.get_mut(i)
+        sh = Shadow.new(&f.params)
+        body = sh.block(&f.body)
+        if sh.k > 0
+            f.body = body
+        i = i + 1
+    0

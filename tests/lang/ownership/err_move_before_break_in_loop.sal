@@ -1,0 +1,25 @@
+# error: E_MOVED
+# The path that does not break moves `q` again in the next iteration.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    q = mk()
+    s = 0
+    i = 0
+    while i < 5
+        s = eat(q)
+        if i == n
+            break
+        i = i + 1
+    s
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

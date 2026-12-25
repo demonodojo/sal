@@ -187,9 +187,7 @@ Cerrado el 2026-12-24 (tests en `tests/lang/{drops,ownership,structs}`):
 - Los structs temporales de una condición `elsif` y del lado derecho de `&&`/`||` se sueltan al acabar esa condición o rama (`temp_struct_in_condition`). LSan solo lo ve dentro de un bucle: fuera, el puntero sigue en la pila; mira la IR.
 - Orden: ligar un temporal delante de la sentencia no puede adelantar su efecto a un operando anterior. `Hoist::keep_order` (`src/eval_order.rs`) / `dr_keep_order` (`selfhost/ir/eval_seen.sal`) ligan también ese operando; un ligado nuevo del `Hoist` tiene que pasar por ahí.
 
-Fugas abiertas:
-- sobrescribir en un bucle un struct que solo algunos caminos mueven (`q = mk(); … q = mk(); eat(q)`) no suelta el valor anterior;
-- un `for k` dentro de otro `for k` (mismo nombre, anidados) no suelta los elementos.
+No hay fugas abiertas conocidas en esta lista (2026-12-25). Un local que oculta a otro llega a los pases con nombre propio (`q$N`, `src/shadow.rs`); un struct religado que solo algunos caminos mueven se suelta tras su bandera (`rebound_structs`).
 
 ## Verificar
 

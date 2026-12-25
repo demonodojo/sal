@@ -1,0 +1,26 @@
+# exit: 4
+# `return q` in the loop moves the current value; the other iterations release the one they replace.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> P ! alloc
+    q = mk()
+    i = 0
+    while i < 3
+        if i == n
+            return q
+        q = mk()
+        i = i + 1
+    q
+
+fn main() -> Int ! alloc
+    a = go(1)
+    b = go(9)
+    a.a.len() + b.a.len()

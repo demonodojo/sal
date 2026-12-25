@@ -1026,6 +1026,7 @@ fn bk_visit_if(c: &mut BK, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_el
     s = bk_clock(c)
     _b = bk_block(c, then_b, 0, mode)
     bk_branch(c, mode, gid, s)
+    ran = c.fl.snap()
     c.fl.join_into(&mut acc)
     c.fl.restore(&before)
     _e = bk_elsifs(c, elsifs, 0, list_len(elsifs), mode, gid, &mut acc)
@@ -1035,6 +1036,8 @@ fn bk_visit_if(c: &mut BK, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_el
         bk_branch(c, mode, gid, s2)
     c.fl.join_into(&mut acc)
     c.fl.restore(&acc)
+    if has_else == 0 && elsifs.len() == 0 && mf_is_flag_clear(cond) == 1
+        c.fl.guard_exit(&ran)
     0
 
 # A new group of sibling branches (`groups` in src/borrowck.rs).
@@ -1430,6 +1433,8 @@ fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     elsif st.kind == 1
         r = bk_stmt_bind(c, st, mode)
         c.fl.bind(&st.name)
+        if st.is_let == 0 && mf_is_break_flag(&st.name) == 1 && mf_is_int(&st.expr, 1) == 1
+            c.fl.break_loop()
         r
     elsif st.kind == 3
         r = bk_stmt_field(c, st, mode)

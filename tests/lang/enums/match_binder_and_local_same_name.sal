@@ -1,0 +1,33 @@
+# exit: 1
+# A pattern binder and the locals of sibling arms with the same name, of an enum and of a struct.
+struct P
+    a: String
+    b: String
+
+enum E
+    A(String, E)
+    B(String, P)
+    D(E)
+    C
+
+struct T
+    k: Int
+
+fn dupp(p: &P) -> P ! alloc
+    P(p.a.dup(), p.b.dup())
+
+fn go(e: &E) -> E ! alloc
+    match e
+        D(inner) => go(&inner)
+        A(s, x) =>
+            inner = go(&x)
+            A(s.dup(), inner)
+        B(s, x) =>
+            inner = dupp(&x)
+            B(s.dup(), inner)
+        C => C
+
+fn main() -> Int ! alloc
+    match go(&A("x".dup(), C))
+        A(s, e) => s.len()
+        _ => 0

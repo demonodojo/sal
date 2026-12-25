@@ -1,0 +1,22 @@
+# error: E_MOVED
+# The inner `q` moves twice; the outer one is another variable.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    let q = mk()
+    s = 0
+    if n == 1
+        let q = mk()
+        s = eat(q) + eat(q)
+    s
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

@@ -1,0 +1,26 @@
+# exit: 5
+# A clone carried by a loop and moved into another struct leaves no empty box behind.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+struct Q
+    p: P
+    n: Int
+
+fn main() -> Int ! alloc
+    r = Q(mk(), 1)
+    q = r.p.clone()
+    i = 0
+    while i < 3
+        if i >= 1
+            r = Q(q, i)
+            q = mk()
+        i = i + 1
+    r.n + q.a.len() + 1

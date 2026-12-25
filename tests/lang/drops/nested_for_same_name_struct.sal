@@ -1,0 +1,24 @@
+# exit: 9
+# The inner `k` is another variable: each loop releases its own elements.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn main() -> Int ! alloc
+    s = 0
+    xs = List.new[P]()
+    xs.push(mk())
+    xs.push(mk())
+    for k in xs
+        ys = List.new[P]()
+        ys.push(mk())
+        for k in ys
+            s = s + k.a.len()
+        s = s + k.b.len()
+    s + 3

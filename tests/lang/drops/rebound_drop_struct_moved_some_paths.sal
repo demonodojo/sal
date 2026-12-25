@@ -1,0 +1,28 @@
+# exit: 4
+# The same with a struct that implements `Drop`.
+struct P
+    a: String
+    b: String
+
+method P.drop(&mut self) -> Int
+    0
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    q = mk()
+    s = 2
+    i = 0
+    while i < 3
+        if i == n
+            s = eat(q)
+        q = mk()
+        i = i + 1
+    s
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

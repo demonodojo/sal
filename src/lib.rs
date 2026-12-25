@@ -38,6 +38,7 @@ pub mod parser;
 pub mod qualify;
 pub mod rust_link;
 pub mod scalarize;
+pub mod shadow;
 pub mod span;
 pub mod specialize;
 pub mod som_export;

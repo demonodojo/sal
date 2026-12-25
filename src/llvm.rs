@@ -2500,7 +2500,7 @@ fn emit_host_tensor_fn(
                             "  %{d} = call i64 @sal_argmax_axis_f32(ptr {p}, i64 {len})\n"
                         ));
                     }
-                } else if func == "sal_place_launches" || func == "place_launches" {
+                } else if func == "sal_place_launches" {
                     let pl = args.first().map(|a| i64_operand(a, &consts)).unwrap_or_else(|| "0".into());
                     if let Some(d) = dest {
                         s.push_str(&format!(
@@ -2509,7 +2509,7 @@ fn emit_host_tensor_fn(
                     } else {
                         s.push_str(&format!("  call i64 @sal_place_launches(i64 {pl})\n"));
                     }
-                } else if func == "sal_index" || func == "index" {
+                } else if func == "sal_index" {
                     // `index(collection, i)` — IR has no List lengths yet; with
                     // `--instrument` probe a small constant bound before the stub access.
                     let idx = args.get(1).map(String::as_str).unwrap_or("0");
@@ -5107,7 +5107,7 @@ fn emit_runtime_or_user_call(
                 s.push_str(&format!("  %{d} = ptrtoint ptr %{out} to i64\n"));
             }
         }
-        "sal_index" | "index" => {
+        "sal_index" => {
             let idx = args.get(1).map(String::as_str).unwrap_or("0");
             let idx_op = i64_operand(idx, consts);
             s.push_str(&format!(

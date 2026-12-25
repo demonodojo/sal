@@ -563,7 +563,8 @@ impl Hoist {
                         let lent = lends_to_user_fn(&callee, i) && user_owned_temp(&a);
                         // `Path.new(s).parent()`: a struct with glue a user fn hands over, lent
                         // the same way, is bound to a typed temporary the struct tail releases.
-                        if lends_to_user_fn(&callee, i) {
+                        // `mk().clone()` reads its receiver the same way.
+                        if lends_to_user_fn(&callee, i) || callee == "struct_clone" {
                             if let Some(sn) = user_struct_temp(&a) {
                                 self.n += 1;
                                 let name = format!("__tmp_{}_{}", self.fn_name, self.n);
@@ -1313,6 +1314,11 @@ fn fn_facts<'a>(f: &FnDef, variants: &'a Variants, ro: &'a ReadOnly) -> Facts<'a
         moved: crate::borrowck::published_moved_locals(&f.name).unwrap_or_default(),
         cond_moved: crate::borrowck::published_cond_moved(&f.name),
         exit_live: crate::borrowck::published_exit_live(&f.name),
+        rebound_structs: rebound_structs(
+            f,
+            &crate::borrowck::published_moved_locals(&f.name).unwrap_or_default(),
+            &crate::borrowck::published_exit_live(&f.name),
+        ),
         renaming: false,
         elided: HashSet::new(),
         branch_depth: 0,
@@ -1649,6 +1655,8 @@ struct Facts<'a> {
     cond_moved: HashSet<String>,
     /// Locals some way out of their scope leaves not moved for sure (`move_flow`).
     exit_live: HashSet<String>,
+    /// See `rebound_structs`.
+    rebound_structs: HashSet<String>,
     /// Inside `u = v` (`is_rename`): `u` takes the release of `v` from its entry in `live`, so `v`
     /// is not elided.
     renaming: bool,
@@ -1742,7 +1750,7 @@ fn arg(a: &Expr, mov: ArgMove, f: &mut Facts) {
             let published = f.pub_moves.contains(&(name.clone(), sp.start, sp.end));
             // A local the borrow checker says leaves its scope moved on some paths only keeps its
             // release behind a flag cleared at this move (`cond_moved`), as Rust elaborates it.
-            let flagged = published && f.lambda == 0 && f.cond_moved.contains(name);
+            let flagged = published && f.lambda == 0 && (f.cond_moved.contains(name) || f.rebound_structs.contains(name));
             if flagged && ((f.hard_move > 0 && !f.tail_move && !branch_move) || f.tail_move && is_struct_value(a) || f.cur.is_none() || f.bind_depth.get(name).is_some_and(|d| *d != f.loop_depth)) {
                 f.soft.insert(name.clone());
                 f.branch_moved.insert(name.clone());
@@ -2752,6 +2760,33 @@ fn any_locals(body: &Block) -> HashSet<String> {
     out
 }
 
+/// Struct locals bound more than once, always to a struct the fn makes (a constructor, a user fn,
+/// `x.clone()`), that some statement moves and that some way out of their scope, or some new value,
+/// finds still owned (`exit_live`): they are released behind a flag that each move clears, at each
+/// new value and at the end of the scope, as Rust's drop flags. The others stay with the lowering
+/// (`reassign_struct_drop`): never moved, or moved for sure before each new value.
+fn rebound_structs(f: &FnDef, moved: &HashSet<String>, exit_live: &HashSet<String>) -> HashSet<String> {
+    let mut inits = HashMap::new();
+    binding_inits(&f.body, &mut inits);
+    let made = |e: &Expr| -> Option<&'static str> {
+        let Expr::Call { func, .. } = e else { return None };
+        let Expr::Ident { name, .. } = func.as_ref() else { return None };
+        let maker = name == "struct_clone" || STRUCT_NAMES.with(|s| s.borrow().contains(name)) || USER_FNS.with(|u| u.borrow().contains(name));
+        if maker { type_at(e).and_then(|t| struct_glue_release(&t)) } else { None }
+    };
+    inits
+        .into_iter()
+        .filter(|(name, es)| {
+            es.len() > 1
+                && moved.contains(name)
+                && exit_live.contains(name)
+                && !f.params.iter().any(|p| p.name == *name)
+                && made(es[0]).is_some_and(|k| es.iter().all(|e| made(e) == Some(k)))
+        })
+        .map(|(n, _)| n)
+        .collect()
+}
+
 fn rebound_locals(f: &FnDef) -> HashSet<String> {
     let mut inits = HashMap::new();
     binding_inits(&f.body, &mut inits);
@@ -3048,6 +3083,9 @@ impl Ctx<'_> {
 impl Ctx<'_> {
     /// The release function for a droppable local, if `name = init` declares one.
     fn candidate(&self, name: &str, ty: &Option<Type>, init: &Expr) -> Option<(&'static str, bool)> {
+        if self.facts.rebound_structs.contains(name) {
+            return self.struct_glue_candidate(name, ty, init);
+        }
         // `t = s` moves an owned local into `t`: `t` is the new owner of what `s` released (its
         // flag is cleared by that move, so `s` no longer releases it).
         if let Expr::Ident { name: src, .. } = init {
@@ -3248,17 +3286,17 @@ impl Ctx<'_> {
             let ok = (!moved || soft)
                 && !self.facts.escaped.contains(name)
                 && !self.params.contains(name)
-                && self.binds_once(name);
+                && (self.binds_once(name) || self.facts.rebound_structs.contains(name));
             return ok.then_some((kind, soft));
         }
         // Every move is keyed (none `escaped`): each clears the flag, so the release behind it
         // never runs on a path that moved the value.
         let ok = moved
             && self.facts.soft.contains(name)
-            && self.facts.branch_moved.contains(name)
+            && (self.facts.branch_moved.contains(name) || self.facts.rebound_structs.contains(name))
             && !self.facts.escaped.contains(name)
             && !self.params.contains(name)
-            && self.binds_once(name);
+            && (self.binds_once(name) || self.facts.rebound_structs.contains(name));
         ok.then_some((kind, true))
     }
 
@@ -3792,6 +3830,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
     let mut copy_locals = HashMap::new();
     struct_copy_locals(&f.body, &elems, &mut copy_locals);
     mark_box_shell_calls(&f.body, &copy_locals, &mut facts);
+    let facts_structs = facts.rebound_structs.clone();
     let mut cx = Ctx {
         facts,
         // A reference parameter owns nothing: `s = s + "x"` with `s: &String` binds `s` to a new
@@ -3809,7 +3848,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         owned_elems: HashMap::new(),
         popped: HashSet::new(),
         shell_freed: HashSet::new(),
-        rebound: rebound_locals(f),
+        rebound: rebound_locals(f).into_iter().chain(facts_structs).collect(),
         any_locals: any_locals(&f.body),
         mixed: HashMap::new(),
         owned_structs: owned_struct_locals(f),

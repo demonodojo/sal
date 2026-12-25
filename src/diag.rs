@@ -52,7 +52,7 @@ impl Diagnostic {
     pub fn new(code: ErrorCode, message: impl Into<String>, span: Span) -> Self {
         Self {
             code,
-            message: message.into(),
+            message: crate::shadow::plain(message.into()),
             span,
             hint: None,
         }

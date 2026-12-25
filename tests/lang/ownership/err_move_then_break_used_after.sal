@@ -1,0 +1,25 @@
+# error: E_MOVED
+# The `break` leaves with `q` moved: a use after the loop is a use of a moved value.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    q = mk()
+    s = 0
+    i = 0
+    while i < 5
+        if i == n
+            s = eat(q)
+            break
+        i = i + 1
+    s + eat(q)
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

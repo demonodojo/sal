@@ -5,12 +5,17 @@
 # `if` / `match` and the right of `&&` / `||` join with a union, a `return` ends its path, and a
 # binding or an assignment initializes its place again.
 #
-# A `while` has no `break` here (the parser rewrites it), so its fixed point is one iteration: a
+# A `while` has no `break` here (the parser rewrites it with a flag, `__brkN`), so its fixed point is one iteration: a
 # use in the condition or the body of a place that the iteration has not initialized before it on
 # that path is exposed, and an exposed place that the back edge brings moved is `E_MOVED`, as
 # the second iteration of Rust's dataflow finds it.
 #
-# A state snapshot is a list of strings: "m:<place>" a moved place, "u:<place>" a place moved on
+# The paths that set the flag of a `break` run nothing more of the loop, although the rewritten body
+# joins them: a place moved on those paths only is marked (`broke`, with the depth of its loop), and
+# is no `E_MOVED` until the loop ends (`breaks_leave` in src/move_flow.rs). The releases go by the
+# rewritten body, so the marks do not count for `cond` nor `exit_live`.
+#
+# A state snapshot is a list of strings: "b:<depth>:<place>" such a mark, "m:<place>" a moved place, "u:<place>" a place moved on
 # every path (`must`, which the join intersects), "f:<depth>:<place>" a place initialized in the
 # current iteration of the loop at that depth, and "dead".
 #
@@ -59,9 +64,11 @@ struct MoveFlow
     # Those that hold only on the first iteration of the loop at depth `d` if its back edge brings
     # the local moved, as "<d>:<key>|<name>".
     owned_loop: List[String]
+    # The moved places that only a path that left the loop at depth `d` by `break` moved, as "<d>:<place>".
+    broke: List[String]
 
 static MoveFlow.new(enums: &List[TEnum], structs: &List[TStruct]) -> MoveFlow ! alloc
-    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
+    MoveFlow(enums.clone(), structs.clone(), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), 0, 0, 0, 0, 0, List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String](), List.new[String]())
 
 # Starts the check walk of a fn.
 method MoveFlow.start(&mut self) -> Int ! alloc
@@ -77,6 +84,7 @@ method MoveFlow.start(&mut self) -> Int ! alloc
     mf_clear(&mut self.exit_live)
     mf_clear(&mut self.owned_at)
     mf_clear(&mut self.owned_loop)
+    mf_clear(&mut self.broke)
     self.dead = 0
     self.lam = 0
     self.fbase = 0
@@ -266,7 +274,7 @@ method MoveFlow.live(&self) -> Int ! alloc
 # enclosing loop whose iteration has not initialized it yet.
 method MoveFlow.use_place(&mut self, place: &String) -> Int ! alloc
     if self.live() == 1 && self.dead == 0 && self.fbase == 0 && place.len() > 0
-        if mf_overlaps_any(&self.moved, place) == 1
+        if mf_overlaps_any(&self.moved_here(), place) == 1
             self.err.push("E_MOVED: use of moved value `" + place.dup() + "`")
         d = 1
         while d <= self.depth
@@ -275,8 +283,49 @@ method MoveFlow.use_place(&mut self, place: &String) -> Int ! alloc
             d = d + 1
     0
 
+# The moved places, without those only a `break` path moved.
+method MoveFlow.moved_here(&self) -> List[String] ! alloc
+    out = List.new[String]()
+    i = 0
+    while i < self.moved.len()
+        if mf_broke_at(&self.broke, &self.moved.get(i)) < 0
+            out.push(self.moved.get(i).clone())
+        i = i + 1
+    out
+
+# `__brkN = 1`: the path leaves the loop, with what it has moved.
+method MoveFlow.break_loop(&mut self) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0
+        here = self.moved_here()
+        i = 0
+        while i < here.len()
+            self.broke.push(self.depth.to_str() + ":" + here.get(i))
+            i = i + 1
+    0
+
+# After `if __brkN == 0` (no `else`), whose block ended in the state `ran`: the other path is one
+# that left the loop, so what only it has moved is marked.
+method MoveFlow.guard_exit(&mut self, ran: &List[String]) -> Int ! alloc
+    if self.live() == 1 && self.dead == 0
+        here = self.moved_here()
+        i = 0
+        while i < here.len()
+            m = here.get(i)
+            if mf_index(ran, &"dead") >= 0 || mf_index(ran, &("m:" + m)) < 0 || mf_marked(ran, &m) == 1
+                self.broke.push(self.depth.to_str() + ":" + m)
+            i = i + 1
+    0
+
+method MoveFlow.unmark(&mut self, place: &String) -> Int ! alloc
+    at = mf_broke_at(&self.broke, place)
+    while at >= 0
+        self.broke = mf_without(&self.broke, &self.broke.get(at).clone())
+        at = mf_broke_at(&self.broke, place)
+    0
+
 method MoveFlow.move_place(&mut self, place: &String) -> Int ! alloc
     if self.live() == 1 && self.dead == 0 && place.len() > 0
+        self.unmark(place)
         if mf_index(&self.moved, place) < 0
             self.moved.push(place.clone())
         if mf_index(&self.must, place) < 0
@@ -288,8 +337,10 @@ method MoveFlow.move_place(&mut self, place: &String) -> Int ! alloc
 # (`enum_take` takes the payload), as the run of src/borrowck.rs that publishes the moves reads
 # the scrutinee: it counts for `cond` and `exit_live` as not moved.
 method MoveFlow.move_place_pat(&mut self, place: &String) -> Int ! alloc
-    if self.live() == 1 && self.dead == 0 && place.len() > 0 && mf_index(&self.moved, place) < 0
-        self.moved.push(place.clone())
+    if self.live() == 1 && self.dead == 0 && place.len() > 0
+        self.unmark(place)
+        if mf_index(&self.moved, place) < 0
+            self.moved.push(place.clone())
     0
 
 # `place` holds a value again, and so does every field of it.
@@ -304,6 +355,7 @@ method MoveFlow.init(&mut self, place: &String) -> Int ! alloc
                 kept.push(m.clone())
             i = i + 1
         self.moved = kept
+        self.broke = mf_broke_without(&self.broke, place)
         kept_must = List.new[String]()
         j = 0
         while j < self.must.len()
@@ -342,6 +394,10 @@ method MoveFlow.snap(&self) -> List[String] ! alloc
     while j < self.fresh.len()
         out.push("f:" + self.fresh.get(j))
         j = j + 1
+    b = 0
+    while b < self.broke.len()
+        out.push("b:" + self.broke.get(b))
+        b = b + 1
     out
 
 method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
@@ -349,6 +405,7 @@ method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
         mf_clear(&mut self.moved)
         mf_clear(&mut self.must)
         mf_clear(&mut self.fresh)
+        mf_clear(&mut self.broke)
         self.dead = 0
         i = 0
         while i < s.len()
@@ -359,6 +416,8 @@ method MoveFlow.restore(&mut self, s: &List[String]) -> Int ! alloc
                 self.moved.push(e.slice(2, e.len()))
             elsif mf_starts(&e, &"u:") == 1
                 self.must.push(e.slice(2, e.len()))
+            elsif mf_starts(&e, &"b:") == 1
+                self.broke.push(e.slice(2, e.len()))
             else
                 self.fresh.push(e.slice(2, e.len()))
             i = i + 1
@@ -392,6 +451,9 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
         d = self.depth
         pre = d.to_str() + ":"
         back = self.moved.clone()
+        # What the back edge brings: a path that left by `break` does not take it.
+        again = self.moved_here()
+        marks = self.broke.clone()
         back_must = self.must.clone()
         alive = 1 - self.dead
         if alive == 1
@@ -400,7 +462,7 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
                 x = self.exposed.get(i)
                 if mf_starts(&x, &pre) == 1
                     p = x.slice(pre.len(), x.len())
-                    if mf_overlaps_any(&back, &p) == 1
+                    if mf_overlaps_any(&again, &p) == 1
                         self.err.push("E_MOVED: use of moved value `" + p + "`")
                 i = i + 1
         self.owned_after_back(&back, alive)
@@ -408,8 +470,13 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
         if alive == 1
             j = 0
             while j < back.len()
+                at = mf_broke_at(&marks, &back.get(j))
                 if mf_index(&self.moved, &back.get(j)) < 0
                     self.moved.push(back.get(j).clone())
+                    if at >= 0
+                        self.broke.push(marks.get(at).clone())
+                elsif at < 0
+                    self.unmark(&back.get(j))
                 j = j + 1
             # Moved on every path out of the loop: on the first exit and on the back edge.
             kept = List.new[String]()
@@ -419,6 +486,7 @@ method MoveFlow.loop_exit(&mut self, after_cond: &List[String]) -> Int ! alloc
                     kept.push(self.must.get(k).clone())
                 k = k + 1
             self.must = kept
+        self.broke = mf_without_depth(&self.broke, &pre)
         self.exposed = mf_without_depth(&self.exposed, &pre)
         self.fresh = mf_without_depth(&self.fresh, &pre)
         self.depth = d - 1
@@ -557,16 +625,88 @@ fn mf_join(a: &List[String], b: &List[String]) -> List[String] ! alloc
         i = 0
         while i < a.len()
             e = a.get(i)
-            if mf_starts(&e, &"m:") == 1 || mf_index(b, &e) >= 0
+            if mf_starts(&e, &"m:") == 1 || mf_index(b, &e) >= 0 || mf_mark_alone(&e, b) == 1
                 out.push(e.clone())
             i = i + 1
         j = 0
         while j < b.len()
             e = b.get(j)
-            if mf_starts(&e, &"m:") == 1 && mf_index(&out, &e) < 0
+            if (mf_starts(&e, &"m:") == 1 || mf_mark_alone(&e, a) == 1) && mf_index(&out, &e) < 0
                 out.push(e.clone())
             j = j + 1
         out
+
+# The index in `broke` of the mark of `place`, or -1.
+fn mf_broke_at(broke: &List[String], place: &String) -> Int ! alloc
+    out = 0 - 1
+    i = 0
+    while i < broke.len() && out < 0
+        x = broke.get(i)
+        if x.slice(x.index_of(":") + 1, x.len()).eq(place) == 1
+            out = i
+        i = i + 1
+    out
+
+# The snapshot `s` marks `place`.
+fn mf_marked(s: &List[String], place: &String) -> Int ! alloc
+    out = 0
+    i = 0
+    while i < s.len()
+        e = s.get(i)
+        if mf_starts(&e, &"b:") == 1 && e.slice(e.index_from(":", 2) + 1, e.len()).eq(place) == 1
+            out = 1
+        i = i + 1
+    out
+
+# `broke` without the marks of `place` and of its fields.
+fn mf_broke_without(broke: &List[String], place: &String) -> List[String] ! alloc
+    pre = place.dup() + "."
+    out = List.new[String]()
+    i = 0
+    while i < broke.len()
+        x = broke.get(i)
+        p = x.slice(x.index_of(":") + 1, x.len())
+        if p.eq(place) == 0 && mf_starts(&p, &pre) == 0
+            out.push(x.clone())
+        i = i + 1
+    out
+
+# A mark "b:<depth>:<place>" of a place the snapshot `o` has not moved: it holds after the join.
+fn mf_mark_alone(e: &String, o: &List[String]) -> Int ! alloc
+    if mf_starts(e, &"b:") == 0
+        0
+    elsif mf_index(o, &("m:" + e.slice(e.index_from(":", 2) + 1, e.len()))) >= 0
+        0
+    else
+        1
+
+# `__brkN`, the flag `loops.sal` gives a loop with a `break`.
+fn mf_is_break_flag(name: &String) -> Int ! alloc
+    if name.len() > 5 && mf_starts(name, &"__brk") == 1 && name.char(5) >= 48 && name.char(5) <= 57
+        1
+    else
+        0
+
+# `__brkN == 0`.
+fn mf_is_flag_clear(e: &Expr) -> Int ! alloc
+    match e
+        XBin(op, l, r) =>
+            if op.eq("eq") == 1 && mf_is_int(&r, 0) == 1
+                match l
+                    XIdent(name) => mf_is_break_flag(&name)
+                    _ => 0
+            else
+                0
+        _ => 0
+
+fn mf_is_int(e: &Expr, v: Int) -> Int
+    match e
+        XInt(n) =>
+            if n == v
+                1
+            else
+                0
+        _ => 0
 
 fn mf_without(xs: &List[String], name: &String) -> List[String] ! alloc
     out = List.new[String]()

@@ -40,12 +40,15 @@ struct FRC
     md: Int
     sv: List[String]
     al: List[String]
+    # Locals bound to a clone the drops pass releases: the glue skips them too, but they own their
+    # value, so what is built from one is no alias.
+    cl: List[String]
     sm: List[String]
     bparams: List[String]
     fsum: Int
 
 fn fr_new(env: &TEnv, enums: &List[TEnum], md: Int, params: &List[TParam], fsum: Int) -> FRC ! alloc
-    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, List.new[String](), List.new[String](), List.new[String](), FRC.borrowed_params(params), fsum)
+    FRC(tstructs_copy(&env.structs), enums.clone(), env.names.clone(), env.tys.clone(), md, List.new[String](), List.new[String](), List.new[String](), List.new[String](), FRC.borrowed_params(params), fsum)
 
 # Names of parameters whose mode is not take. Each name is dup'd, so freeing this list does not
 # free the function the caller still owns.
@@ -90,7 +93,7 @@ method FRC.alias_call(&mut self, name: &String, fname: &String, args: &List[Expr
         if desc_struct_text(&self.structs, &self.enums, &sn, 0).len() == 0 || copy_value_struct_t(&self.structs, &sn) == 1
             0
         else
-            fr_add(&mut self.al, name)
+            fr_add(&mut self.cl, name)
     elsif self.ctor_alias(fname, args) == 1
         fr_add(&mut self.al, name)
     elsif self.call_shares(name, fname, args) == 1

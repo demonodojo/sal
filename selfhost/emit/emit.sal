@@ -22,7 +22,7 @@ import irtext
 import cenv
 import lit_pool
 import tcstate
-import shadow
+import "../front/shadow.sal"
 import cir
 import cbuiltin
 import cextern
@@ -311,9 +311,17 @@ fn emit_ir_imported_file(source_path: String, src: &String) -> Result[String, St
                 _w3 = write_file(metapath, "hit=0\n")
                 result_ok_str(body)
 
+# 1 when `src` may define a fn named as one of the compiler's (`is_internal_name`): it takes the
+# way of a module graph, which gives it a link name of its own.
+fn src_names_internal_fn(src: &String) -> Int ! alloc
+    if src.contains("fn sal_") + src.contains("_free") + src.contains("fn index") + src.contains("fn list_pop_drop") + src.contains("fn list_new_owned") > 0
+        1
+    else
+        0
+
 fn emit_ir_for_file(source_path: String, src: &String) -> Result[String, String] ! io, alloc
     if str_len(source_path) > 0
-        if str_contains(src, "import") == 1
+        if str_contains(src, "import") + src_names_internal_fn(src) > 0
             emit_ir_imported_file(source_path, src)
         else
             emit_ir_single_file(src)
@@ -351,7 +359,7 @@ fn emit_c_from_prog_result(src: &String) -> Result[String, String] ! alloc
 
 fn emit_c_for_file(source_path: &String, src: &String, out_path: &String) -> Result[String, String] ! io, alloc
     if str_len(source_path) > 0
-        if str_contains(src, "import") == 1
+        if str_contains(src, "import") + src_names_internal_fn(src) > 0
             # The module graph parses the file itself and resolves its methods over all modules.
             emit_c_from_path(source_path, out_path)
         else

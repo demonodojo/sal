@@ -8,6 +8,7 @@ import inline_for
 import threads
 import drop_call
 import for_loops
+import shadow
 import "../sem/methods.sal"
 import "../sem/protocols.sal"
 import "../sem/specialize.sal"
@@ -2897,9 +2898,9 @@ fn parse_program_deferred_post(tp: TProgram, src: &String, errs: &mut List[Strin
     if list_len(errs) > 0
         tp
     elsif str_contains(src, "break") == 1
-        parse_program_check(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs, ndots)
+        parse_program_check(desugar_shadow(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs), errs, ndots)
     else
-        parse_program_check(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs, ndots)
+        parse_program_check(desugar_shadow(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs), errs, ndots)
 
 # `inline for` and `x.[f]` unrolled (`inline_for.sal`), before `desugar_break`.
 fn desugar_inline(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgram ! alloc
@@ -2928,6 +2929,12 @@ fn desugar_spawn(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgra
         desugar_drop(desugar_thread_spawn(tp, errs), src, errs)
     else
         desugar_drop(tp, src, errs)
+
+# Each `let` that shadows gets a name of its own (`shadow.sal`), after every other rewrite.
+fn desugar_shadow(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
+    if errs.len() == 0
+        rename_shadowed(&mut tp.fns)
+    tp
 
 # `drop(x)` → `__sal_drop(x)` (`drop_call.sal`), and the module gets the generic fn.
 fn desugar_drop(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgram ! alloc
@@ -2986,9 +2993,9 @@ fn parse_program_post(tp: TProgram, src: &String, errs: &mut List[String], flags
     if list_len(errs) > 0
         tp
     elsif str_contains(src, "break") == 1
-        parse_program_methods(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs, ndots)
+        parse_program_methods(desugar_shadow(desugar_spawn(desugar_break(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), errs), src, errs), errs), errs, ndots)
     else
-        parse_program_methods(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs, ndots)
+        parse_program_methods(desugar_shadow(desugar_spawn(desugar_for_loops(desugar_inline(tp, src, errs), src, errs), src, errs), errs), errs, ndots)
 
 fn parse_program_methods(tp: TProgram, errs: &mut List[String], ndots: Int) -> TProgram ! alloc
     if list_len(errs) > 0

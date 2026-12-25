@@ -1,0 +1,14 @@
+# exit: 34
+# Names the compiler uses inside are ordinary names for a program (SPEC «Módulos»).
+fn index(a: Int, b: Int) -> Int
+    a + b
+
+fn struct_free(a: Int) -> Int
+    a * 2
+
+fn sal_str_len(a: Int) -> Int
+    a + 10
+
+fn main() -> Int ! alloc
+    s = "abc".dup()
+    index(3, 4) + struct_free(5) + sal_str_len(4) + s.len()

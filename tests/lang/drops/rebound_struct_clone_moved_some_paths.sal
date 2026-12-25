@@ -1,0 +1,26 @@
+# exit: 10
+# The same when every value is a clone.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    s = 0
+    i = 0
+    base = mk()
+    q = base.clone()
+    while i < 4
+        q = base.clone()
+        if i > n
+            s = s + eat(q)
+        i = i + 1
+    s
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

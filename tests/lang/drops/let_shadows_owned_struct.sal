@@ -1,0 +1,22 @@
+# exit: 22
+# A `let q` in an inner block releases its own value at the end of that block, not the outer `q`.
+struct P
+    a: String
+    b: String
+
+fn mk(s: &String) -> P ! alloc
+    P(s.dup(), "c".dup())
+
+fn main() -> Int ! alloc
+    s = 0
+    i = 0
+    while i < 2
+        let q = mk(&"abcd")
+        j = 0
+        while j < 3
+            let q = mk(&"xy")
+            s = s + q.a.len()
+            j = j + 1
+        s = s + q.a.len() + 1
+        i = i + 1
+    s

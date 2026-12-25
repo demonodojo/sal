@@ -35,7 +35,7 @@ pub fn qualify_module_graph(graph: &mut ModuleGraph) -> Result<(), Vec<Diagnosti
         check_flat_import_export_clashes(m, graph)?;
     }
 
-    let scopes = call_scopes(graph);
+    let scopes = call_scopes(graph, &export_links);
     // Compute against the original graph, before any definition is renamed.
     let protocol_links = graph.order.iter().map(|m| visible_protocol_links(m, graph, &export_links))
         .collect::<Result<Vec<_>, _>>()?;
@@ -80,6 +80,20 @@ fn needs_qualify(graph: &ModuleGraph) -> bool {
     !compute_clashing_names(graph).is_empty()
 }
 
+/// A fn with the name of an operation the compiler itself writes in the program (a release) or
+/// links (`sal_…`): it gets a link name of its own, as a clash between modules does.
+fn is_internal_name(f: &FnDef) -> bool {
+    if f.is_extern() {
+        return false;
+    }
+    f.name.starts_with("sal_")
+        || matches!(
+            f.name.as_str(),
+            "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free" | "list_free" | "dict_free"
+                | "bytes_free" | "list_pop_drop" | "list_new_owned" | "index"
+        )
+}
+
 fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
     let mut counts: HashMap<String, u32> = HashMap::new();
     // The type table's `Option`/`Result` are one type however many modules carry a copy.
@@ -98,6 +112,12 @@ fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
         .filter(|(_, c)| *c > 1)
         .map(|(n, _)| n)
         .collect();
+    for module in &graph.order {
+        clashes.extend(module.program.items.iter().filter_map(|i| match i {
+            Item::Fn(f) if is_internal_name(f) => Some(f.name.clone()),
+            _ => None,
+        }));
+    }
     // A method `T__m` follows its type: if `T` is renamed `modid__T`, the
     // method has to become `modid__T__m` so that `p.m()` still finds it.
     for module in &graph.order {
@@ -587,7 +607,8 @@ fn modid_from_path(path: &Path, project_root: &Path) -> String {
     if s.ends_with(".sal") {
         s.truncate(s.len() - 4);
     }
-    s = s.replace('.', "_");
+    // A link name is an identifier (the C of the selfhost): any other byte of the path is `_`.
+    s = s.bytes().map(|b| if b.is_ascii_alphanumeric() { b as char } else { '_' }).collect();
     if s.is_empty() {
         "root".to_string()
     } else {
@@ -753,6 +774,8 @@ pub(crate) struct CallScope {
     pub known: HashSet<String>,
     /// Names bound locally in this module (params, lets, lambda params): a call to one is a value.
     pub bound: HashSet<String>,
+    /// Link name of each flat-imported fn that has an internal name (`is_internal_name`).
+    pub internal: HashMap<String, String>,
 }
 
 fn resolve_export_link(
@@ -1289,8 +1312,11 @@ fn qualify_expr(expr: &mut Expr, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnos
             args,
             ..
         } => {
-            if let Expr::Ident { name, span } = &**func {
+            if let Expr::Ident { name, span } = &mut **func {
                 check_call_visible(name, *span, ctx)?;
+                if let Some(link) = ctx.scope.internal.get(name).filter(|_| !ctx.scope.bound.contains(name)) {
+                    *name = link.clone();
+                }
             }
             qualify_expr(func, ctx)?;
             for a in type_args {
@@ -1436,7 +1462,16 @@ fn qualify_pattern(pat: &mut Pattern, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Di
 }
 
 /// The call scope of every module of the graph (in `graph.order`), computed before any rename.
-fn call_scopes(graph: &ModuleGraph) -> Vec<CallScope> {
+fn call_scopes(graph: &ModuleGraph, export_links: &HashMap<PathBuf, HashMap<String, String>>) -> Vec<CallScope> {
+    let internal: HashSet<String> = graph
+        .order
+        .iter()
+        .flat_map(|m| m.program.items.iter())
+        .filter_map(|i| match i {
+            Item::Fn(f) if is_internal_name(f) => Some(f.name.clone()),
+            _ => None,
+        })
+        .collect();
     let own: HashMap<PathBuf, HashSet<String>> = graph
         .order
         .iter()
@@ -1465,6 +1500,14 @@ fn call_scopes(graph: &ModuleGraph) -> Vec<CallScope> {
                 visible,
                 known: known.clone(),
                 bound: bound_names_of(&m.program),
+                internal: internal
+                    .iter()
+                    .filter(|n| !own[&path_key(&m.path)].contains(*n))
+                    .filter_map(|n| {
+                        let dep = seen.iter().find(|k| own.get(*k).is_some_and(|names| names.contains(n)))?;
+                        Some((n.clone(), export_links.get(dep)?.get(n)?.clone()))
+                    })
+                    .collect(),
             }
         })
         .collect()

@@ -1,0 +1,14 @@
+# exit: 12
+# The inner `k` is another variable: the outer one is still whole after the inner loop.
+fn main() -> Int ! alloc
+    s = 0
+    xs = List.new[String]()
+    xs.push("a".dup())
+    xs.push("bb".dup())
+    for k in xs
+        ys = List.new[String]()
+        ys.push("ccc".dup())
+        for k in ys
+            s = s + k.len()
+        s = s + k.len()
+    s + 3

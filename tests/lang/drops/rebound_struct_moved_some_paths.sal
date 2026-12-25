@@ -1,0 +1,28 @@
+# exit: 4
+# A struct bound again in a loop that only some paths move: each new value releases the one it
+# replaces unless it was moved.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn go(n: Int) -> Int ! alloc
+    s = 0
+    i = 0
+    q = mk()
+    while i < 4
+        if i == n
+            s = s + eat(q)
+            q = mk()
+        elsif i == 3
+            q = P("xyz".dup(), "w".dup())
+        i = i + 1
+    s
+
+fn main() -> Int ! alloc
+    go(1) + go(0)

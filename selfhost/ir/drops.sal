@@ -158,6 +158,9 @@ struct DC
     rbn: NM
     # The variables of several `for` loops, one after the other (`dr_loop_elems`).
     loops: NM
+    # Struct locals bound more than once, always to a struct the fn makes, that some way out of their
+    # scope finds still owned: name -> the kind of its glue (`rebound_structs` in src/drops.rs).
+    rbst: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -204,7 +207,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -1842,7 +1845,19 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
     tail_move = dr_cell(c, 10) == 1
     # A struct is left to the glue of the lowering: `dr_clear_moved` frees its box, which the tail
     # still has to read.
-    if (dr_cell(c, 4) > 0 && !tail_move || tail_move && dr_struct_named(c, name).len() > 0) && dr_branch_move(c, name) == 0
+    if dr_flagged_move(c, name) == 1
+        c.take(name)
+        site = if dr_cell(c, 1) != 0
+            dr_cell(c, 1)
+        else
+            dr_cell(c, 5)
+        dr_soft(c, site, name)
+        nm_put(&mut c.branch_moved, name, 1)
+        if mov == 3 && nm_get(&c.taken, name) == 0
+            nm_put(&mut c.box_shell, name, 1)
+        else
+            0
+    elsif (dr_cell(c, 4) > 0 && !tail_move || tail_move && dr_is_struct_local(c, name)) && dr_branch_move(c, name) == 0
         c.take(name)
         nm_put(&mut c.soft, name, 0)
         dr_escape(c, name)
@@ -1881,6 +1896,22 @@ fn dr_arg_escape(c: &mut DC, name: &String, mov: Int) -> Int ! alloc
     else
         c.take(name)
         dr_escape(c, name)
+
+# A published move of a local moved on some paths only (`@cond`), or of a rebound struct (`rbst`),
+# that would otherwise take its release away (in a loop below its binding, in a tail): the local
+# keeps its release, behind the flag this move clears (`flagged` in `arg`, src/drops.rs).
+fn dr_flagged_move(c: &DC, name: &String) -> Int ! alloc
+    published = dr_cell(c, 12) == 1 && dr_cell(c, 15) == 0 && nm_get(&c.pubm, &(name + "@" + dr_cell(c, 13).to_str())) != 0
+    if !published || nm_get(&c.pubm, &(name + "@cond")) == 0 && nm_get(&c.rbst, name) == 0
+        0
+    elsif dr_cell(c, 1) == 0 || nm_get(&c.born, name) != dr_cell(c, 3) + 1
+        1
+    elsif dr_cell(c, 10) == 1 && dr_is_struct_local(c, name)
+        1
+    elsif dr_cell(c, 10) != 1 && dr_cell(c, 4) > 0 && dr_branch_move(c, name) == 0
+        1
+    else
+        0
 
 # The move of `name` being walked is published, outside a lambda and a rename (`u = v`), and
 # `check_borrows` says every way out of its scope leaves it moved (no `<name>@live`).
@@ -2076,7 +2107,7 @@ fn dr_move_at(c: &mut DC, a: &Expr, pre: &String, mov: Int) -> Int ! alloc
                 dr_cell(c, 14) != 0 || deeper || dr_same_move(c, &name) == 1
             # A local the borrow checker says leaves its scope moved on some paths only keeps its
             # release behind a flag cleared at this move (`cond_moved` in src/drops.rs).
-            route = !normal && nm_get(&c.pubm, &(name + "@cond")) != 0
+            route = !normal && (nm_get(&c.pubm, &(name + "@cond")) != 0 || nm_get(&c.rbst, &name) != 0)
             if nm_get(&c.cvals, &name) != 0 || !published || dr_cell(c, 15) > 0
                 0
             elsif dr_elided(c, &name)
@@ -3100,6 +3131,8 @@ fn dr_rebound(c: &DC, name: &String) -> Int ! alloc
         1
     elsif nm_get(&c.rbn, name) < 2
         0
+    elsif nm_get(&c.rbst, name) != 0
+        1
     else
         k = nm_get(&c.rbk, name)
         if k == 0
@@ -3437,6 +3470,97 @@ fn dr_any_locals_arms(arms: &List[TArm], out: &mut NM) -> Int ! alloc
         i = i + 1
     0
 
+# Struct locals bound more than once, always to a struct the fn makes (a constructor, a user fn,
+# `x.clone()`), that some statement moves and that some way out of their scope, or some new value,
+# finds still owned: released behind a flag at each new value and at the end of the scope
+# (`rebound_structs` in src/drops.rs).
+fn dr_rebound_structs(c: &mut DC, body: &TBlock) -> Int ! alloc
+    sts = nm_new()
+    kinds = nm_new()
+    count = nm_new()
+    dr_made_block(c, body, &mut sts, &mut kinds, &mut count)
+    i = 0
+    while i < count.names.len()
+        name = count.names.get(i)
+        moved = nm_get(&c.pubm, &(name + "@*")) != 0 && nm_get(&c.pubm, &(name + "@live")) != 0
+        if count.vals.get(i) > 1 && nm_get(&kinds, name) != 99 && moved && param_named(&c.ps, name, 0, c.ps.len()) == 0
+            nm_put(&mut c.rbst, name, nm_get(&kinds, name))
+        i = i + 1
+    0
+
+fn dr_made_block(c: &DC, b: &TBlock, sts: &mut NM, kinds: &mut NM, count: &mut NM) -> Int ! alloc
+    i = 0
+    while i < b.stmts.len()
+        st = b.stmts.get(i)
+        if st.kind == 1 && (st.is_let == 1 || dr_acc(c, &st.name, &st.expr) == 0)
+            k = dr_made_struct(c, &st.expr, sts)
+            old = nm_get(kinds, &st.name)
+            if k == 0 || old != 0 && old != k
+                nm_put(kinds, &st.name, 99)
+            else
+                nm_put(kinds, &st.name, k)
+            nm_put(count, &st.name, nm_get(count, &st.name) + 1)
+            nm_put(sts, &st.name, str_own(&dr_made_name(c, &st.expr, sts)))
+        dr_made_expr(c, &st.expr, sts, kinds, count)
+        i = i + 1
+    dr_made_expr(c, &b.tail, sts, kinds, count)
+
+fn dr_made_expr(c: &DC, e: &Expr, sts: &mut NM, kinds: &mut NM, count: &mut NM) -> Int ! alloc
+    match e
+        XBlock(b) => dr_made_block(c, &b, sts, kinds, count)
+        XOn(place, b, kern, idx) => dr_made_block(c, &b, sts, kinds, count)
+        XWhile(cond, b) => dr_made_block(c, &b, sts, kinds, count)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_made_block(c, &then_b, sts, kinds, count)
+            i = 0
+            while i < elsifs.len()
+                dr_made_block(c, &elsifs.get(i).body, sts, kinds, count)
+                i = i + 1
+            dr_made_block(c, &else_b, sts, kinds, count)
+        XMatch(scrut, arms) =>
+            i = 0
+            while i < arms.len()
+                a = arms.get(i)
+                if a.has_suite == 1
+                    dr_made_block(c, &a.suite, sts, kinds, count)
+                else
+                    dr_made_expr(c, &a.body, sts, kinds, count)
+                i = i + 1
+            0
+        _ => 0
+
+# The glue kind of the struct `e` makes (a constructor, a user fn, `x.clone()`), or 0.
+fn dr_made_struct(c: &DC, e: &Expr, sts: &NM) -> Int ! alloc
+    match e
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("struct_clone") == 1
+                map_get_str(c.variants, &("dropkind:" + dr_made_name(c, e, sts)))
+            else
+                map_get_str(c.variants, &("dropkind:" + callee)) + map_get_str(c.variants, &("dropfn:" + callee))
+        _ => 0
+
+# The name of the struct `e` is, or "". `sts` has the struct of each local bound so far.
+fn dr_made_name(c: &DC, e: &Expr, sts: &NM) -> String ! alloc
+    match e
+        XIdent(name) =>
+            pty = ty_deref(&dr_param_ty(&c.ps, &name, 0, c.ps.len()))
+            if nm_get(sts, &name) != 0
+                str_from_int(nm_get(sts, &name)).clone()
+            elsif pty.len() > 0
+                pty
+            else
+                dr_struct_named(c, &name)
+        XField(base, fld) => dr_field_struct(c, &dr_made_name(c, &base, sts), &fld)
+        XUnary(op, inner) => dr_made_name(c, &inner, sts)
+        XCall(callee, args, targs, xp) =>
+            if callee.eq("struct_clone") == 1 && args.len() == 1
+                dr_made_name(c, &args.get(0), sts)
+            elsif callee.eq("list_get") + callee.eq("list_pop") == 1 && nm_get(&c.lists, &dr_ref_root(&args.get(0))) != 0
+                str_from_int(nm_get(&c.lists, &dr_ref_root(&args.get(0)))).clone()
+            else
+                dr_init_struct(c, e)
+        _ => ""
+
 # `r = if … r0 … else f(..)`: every branch hands over a value of one kind that the fn owns, so `r`
 # owns it. The release kind of that value, or 0 (`hands_owned` in src/drops.rs).
 fn dr_if_hands(c: &DC, init: &Expr) -> Int ! alloc
@@ -3565,7 +3689,7 @@ fn dx_clone_desc(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
     else
         match args.get(0)
             XIdent(p) => dx_ident_desc(c, &p)
-            XField(base, fld) => dx_struct_desc(c, &dr_value_struct(c, &args.get(0)))
+            XField(base, fld) => dx_struct_desc(c, &dr_made_name(c, &args.get(0), &c.cst))
             XCall(n2, a2, t2, x2) =>
                 if n2.eq("list_get") == 1 && dx_list_elem_copy(c, &a2) == 0
                     dx_struct_copy_call(c, &n2, &a2)
@@ -3593,7 +3717,7 @@ fn dx_ident_desc(c: &DC, name: &String) -> Int ! alloc
     if pty.len() > 0
         dx_struct_desc(c, &pty)
     else
-        dx_struct_desc(c, &dr_struct_named(c, name))
+        dx_struct_desc(c, &dr_made_name(c, &XIdent(name.dup()), &c.cst))
 
 # The descriptor handle of the struct `sn` (0 for none, for no struct, or for a `Copy` struct in
 # slots, whose copy has no box: `cagg:`).
@@ -4260,7 +4384,10 @@ fn dr_xform_bind(c: &mut DC, st: &mut TStmt, out: &mut List[TStmt]) -> Int ! all
     if dx_is_call_named(&st.expr, &"list_pop") == 1
         nm_put(&mut c.popped, &st.name, 1)
     dr_note_owned_list(c, &st.name, &st.expr)
-    ordinary = dr_bind_candidate(c, st)
+    ordinary = if nm_get(&c.rbst, &st.name) != 0
+        0
+    else
+        dr_bind_candidate(c, st)
     cand = if ordinary == 0
         dr_branch_struct_kind(c, &st.name, &st.ty, &st.expr)
     else
@@ -4440,6 +4567,9 @@ fn dr_dict_value_kind(c: &DC, args: &List[Expr]) -> Int ! alloc
 # A struct moved by a branch is released by its per-type glue on the other paths.
 # Kinds above 10 are handles of the glue symbol; the existing numbered runtime kinds stay closed.
 fn dr_branch_struct_kind(c: &DC, name: &String, ty: &String, init: &Expr) -> Int ! alloc
+    rebound = nm_get(&c.rbst, name)
+    if rebound != 0 && nm_get(&c.esc, name) == 0
+        return rebound
     dk = dr_drop_impl_kind(c, ty, init)
     # Every move is keyed (none escapes): each clears the flag (`struct_glue_candidate`).
     if dk != 0
@@ -4872,6 +5002,7 @@ fn dr_facts(params: &List[TParam], body: &TBlock, variants: Int, ro: Int, lists:
     n = c.ps.len()
     _s = dr_seed_params(&mut c, 0, n)
     dr_binder_structs(variants, params, body, &mut c.bst)
+    dr_rebound_structs(&mut c, body)
     dr_set(&mut c, 11, dr_block_has_return(body))
     _w = dr_block(&mut c, body)
     _t = c.take_tail(&body.tail)
@@ -5103,6 +5234,9 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
             a0
         # The result of `x.m()` on `any[P]` read by a container builtin (`x.fields().len()`).
         hoist = if dr_reads_container_arg(callee, i) == 1 && dr_any_temp(h, &a) == 1
+            1
+        elsif callee.eq("struct_clone") == 1 && dr_user_struct_temp(h.vm, &a) == 1
+            # `mk().clone()`: the struct copied from is dropped after the statement too.
             1
         elsif dr_lends_to_user_fn(h.vm, callee, i) == 1 && dr_user_owned_temp(h.vm, &a) + dr_user_struct_temp(h.vm, &a) > 0
             # `Opt.of(3).get()`, `Path.new(s).parent()`: a value (or a struct with glue) a user fn
@@ -5540,15 +5674,28 @@ fn dr_lists_new(m: &mut NM, name: &String, fname: &String, targs: &String, varia
         else
             nm_put(m, name, str_own(&s))
 
-# A `while` body is scanned too (as `Stmt::While` is in src/drops.rs).
+# Every body is scanned: a list is declared in a loop, a branch or an arm as well.
 fn dr_lists_expr(m: &mut NM, e: &Expr, variants: Int) -> Int ! alloc
     match e
         XBlock(body) => dr_lists_block(m, &body, variants)
         XWhile(cond, body) => dr_lists_block(m, &body, variants)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            dr_lists_block(m, &then_b, variants)
+            for el in &elsifs
+                dr_lists_block(m, &el.body, variants)
+            dr_lists_block(m, &else_b, variants)
+        XMatch(scrut, arms) =>
+            for a in &arms
+                if a.has_suite == 1
+                    dr_lists_block(m, &a.suite, variants)
+                else
+                    dr_lists_expr(m, &a.body, variants)
+            0
         _ => 0
 
 fn dr_lists_block(m: &mut NM, b: &TBlock, variants: Int) -> Int ! alloc
-    dr_lists_stmts(m, &b.stmts, 0, list_len(&b.stmts), variants)
+    dr_lists_stmts(m, &b.stmts, 0, b.stmts.len(), variants)
+    dr_lists_expr(m, &b.tail, variants)
 
 fn dr_is_elem_read(e: &Expr) -> Int ! alloc
     match e

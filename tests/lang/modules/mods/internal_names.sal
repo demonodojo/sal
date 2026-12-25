@@ -1,0 +1,8 @@
+fn index(a: Int, b: Int) -> Int
+    a + b
+
+fn list_free(a: Int) -> Int
+    a * 2
+
+fn twice(a: Int) -> Int
+    index(a, a)

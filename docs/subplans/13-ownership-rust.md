@@ -295,7 +295,14 @@ Cerrado en los dos compiladores, con la IR idéntica:
 - `xs.clone().len()`, `d.copy().keys()`: el contenedor nuevo es un temporal de la sentencia (`is_new_container`; `drops/temporary_copies_read`).
 - Un struct y un `String` (o una lista, un enum…) con el mismo nombre en dos bloques: cada bloque suelta el suyo. `released_locals` solo apunta ya los structs (`free_call`; `drops/same_name_struct_and_string`).
 
-Queda: sobrescribir en un bucle un struct que solo algunos caminos mueven no suelta el valor anterior, y un `for k` dentro de otro `for k` no suelta los elementos.
+**Estado (2026-12-25): sombra, `break` y struct religado, en los dos compiladores.**
+
+- **Un nombre por variable.** Los pases conocen un local por su nombre en la función, así que un `let q` (o el ligador de un `match`, o la variable de un `for`) que ocultaba otro `q` mezclaba los dos: el ámbito interior soltaba el valor de fuera. `rename_shadowed` (`src/shadow.rs`, `selfhost/front/shadow.sal`) renombra el interior a `q$N` tras el parse y sus reescrituras; los diagnósticos escriben el nombre del fuente (`shadow::plain`, `err_plain`).
+- **`break` sale del bucle para `E_MOVED`.** `break` llega reescrito a la bandera `__brkN`. `move_flow` trata `__brkN = 1` como la salida: lo que se movió antes no vuelve por el borde de atrás. Solo cambia el diagnóstico; las sueltas siguen el cuerpo reescrito.
+- **Struct religado que solo algunos caminos mueven** (`rebound_structs` en `src/drops.rs`, `dr_rebound_structs` en `drops.sal`): si todas sus ligaduras son un constructor, una fn o un `clone()`, algún uso lo mueve y alguna salida lo encuentra vivo (`exit_live`), se suelta tras una bandera en cada valor nuevo y al final del ámbito.
+- **Cajas perdidas.** `mk().clone()` suelta el temporal que copia, y la copia de un struct en registros pasa a registros en el acto (`src/scalarize.rs`): llevada por un bucle y movida a otro struct dejaba la caja vacía. En el selfhost, un struct construido con un clon ya no cuenta como alias (`FRC.cl`).
+
+Tests: `tests/lang/drops/{rebound_*,nested_for_same_name_*,let_shadows_owned_struct,clone_of_temporary_struct,struct_clone_moved_into_struct_in_loop}.sal`, `tests/lang/ownership/*break*.sal`, `err_move_shadowed_local.sal`.
 
 ## Verificación
 

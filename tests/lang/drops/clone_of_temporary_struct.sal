@@ -1,0 +1,18 @@
+# exit: 2
+# `mk().clone()` releases the temporary it copies.
+struct P
+    a: String
+    b: String
+
+fn mk() -> P ! alloc
+    P("ab".dup(), "c".dup())
+
+fn eat(p: P) -> Int
+    p.a.len()
+
+fn main() -> Int ! alloc
+    s = 0
+    for i in 0..2
+        q = mk().clone()
+        s = s + q.b.len()
+    s

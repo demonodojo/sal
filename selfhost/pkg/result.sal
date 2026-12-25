@@ -51,7 +51,28 @@ fn result_coded(r: Result[Int, String], code: &String) -> Result[Int, String] ! 
         Err(e) => Err(diag_coded(&e, code))
 
 fn result_format_err[T](r: &Result[T, String]) -> String ! alloc
-    "Err(" + result_err_text(r) + ")\n"
+    "Err(" + err_plain(&result_err_text(r)) + ")\n"
+
+# `text` with each `q$N` (`front/shadow.sal`) as the source writes it, `q`.
+fn err_plain(text: &String) -> String ! alloc
+    out = ""
+    from = 0
+    at = text.index_from("$", 0)
+    while at >= 0
+        stop = at + 1
+        while stop < text.len() && text.char(stop) >= 48 && text.char(stop) <= 57
+            stop = stop + 1
+        if at > 0 && stop > at + 1 && err_name_char(text.char(at - 1)) == 1
+            out = out + text.slice(from, at)
+            from = stop
+        at = text.index_from("$", stop)
+    out + text.slice(from, text.len())
+
+fn err_name_char(c: Int) -> Int
+    if c == 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        1
+    else
+        0
 
 # The error of `r` as a result with another `Ok` type, to hand it on.
 fn result_pass_err_string[T](r: &Result[T, String]) -> Result[String, String] ! alloc

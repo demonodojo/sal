@@ -211,7 +211,7 @@ Cada uno es una construcción nueva con su propio cambio de SPEC.
 | Por valor | `selfhost/front/for_loops.sal`, `selfhost/front/parser.sal`, `selfhost/pkg/modules.sal`, `selfhost/emit/emit.sal` | fase 2: `for_resolve` al final de `parse_program_resolve_methods`; `for_resolve_graph` tras `monomorphize_graph` |
 | Préstamos | `selfhost/sem/borrowck.sal` | fase 0; préstamo ensanchado hasta `we + 1`; fase 2: solo si hay un uso dentro; `list_reverse` muta |
 | Drops | `selfhost/ir/drops.sal`, `selfhost/sem/ownership.sal`, `selfhost/ast/ttypes.sal` | fase 2: `dr_note_owned_list`, `sdicts`; `list_reverse` presta |
-| IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/emit/shadow.sal` (nuevo), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`) |
+| IR / C | `selfhost/ir/fuse.sal`, `selfhost/ir/ir.sal`, `selfhost/front/shadow.sal` (renombra tras el parse desde 2026-12-25; ver `13-ownership-rust.md`), `selfhost/emit/emit.sal` | `let` que oculta (`cx_bind_let`, `kill_new_binds`) |
 | Fase 3 (`Dict`) | `selfhost/front/parser.sal`, `selfhost/front/for_loops.sal`, `selfhost/sem/infer.sal`, `selfhost/ast/ttypes.sal`, `selfhost/sem/borrowck.sal`, `selfhost/ir/drops.sal`, `selfhost/ir/ir.sal` | `for k, v in` en `ty`; `fl_items_base`, banderas `"2"`/`"3"`, `fl_sub_dict`, `fl_dict_next`; `infer_t_dict_iter`; el cursor como `list_get`; `runtime_name` `$dict_iter_x` → `sal_dict_iter_x` |
 
 ## Tests

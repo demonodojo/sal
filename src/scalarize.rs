@@ -1071,6 +1071,7 @@ impl<'a> Pass<'a> {
                 func: func.to_string(),
                 args: args.clone(),
             });
+            let copied = shallow_struct.clone().filter(|_| func == "sal_desc_copy");
             if shallow {
                 if let Some(name) = shallow_name {
                     scope.boxed.remove(&name);
@@ -1083,7 +1084,11 @@ impl<'a> Pass<'a> {
             }
             // The clone of a struct that lives in slots goes into slots at once, and its box goes:
             // a later field write rebuilds the value from the slots and would leave the box behind.
-            if let (Some(d), Some(sn)) = (dest, func.strip_prefix("clone.")) {
+            // So does its `sal_desc_copy`: a loop that carries the box forgets that it is a copy.
+            let clone_of = func.strip_prefix("clone.").or_else(|| {
+                copied.as_deref().filter(|_| dest.as_ref().is_some_and(|d| self.copies.contains(d)))
+            });
+            if let (Some(d), Some(sn)) = (dest, clone_of) {
                 let named = Type::Named { name: sn.to_string(), args: vec![], span: Default::default() };
                 if agg_struct(&named, self.structs).as_deref() == Some(sn) {
                     let slots = self.unbox(d, sn, out);

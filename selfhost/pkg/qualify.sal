@@ -77,11 +77,23 @@ fn modid_from_path(path: &String, proot: &String) -> String ! alloc
             s = s
     else
         s = s
-    s2 = str_replace_chr(&s, 46, &"_")
-    if str_len(s2) == 0
+    if s.len() == 0
         "root"
     else
-        s2
+        modid_ident(&s)
+
+# A link name is an identifier (the C of `sal -o`): any other byte of the path is `_`.
+fn modid_ident(s: &String) -> String ! alloc
+    out = ""
+    from = 0
+    i = 0
+    while i < s.len()
+        b = s.char(i)
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95)
+            out = out + s.slice(from, i) + "_"
+            from = i + 1
+        i = i + 1
+    out + s.slice(from, s.len())
 
 fn modid_rel_path(path: &String, proot: &String, n: Int, pl: Int) -> String ! alloc
     if pl == 0
@@ -137,8 +149,42 @@ fn const_defined(cs: &List[TConst], name: &String, i: Int, n: Int) -> Int ! allo
 fn name_is_clashing(order: &Graph, n: Int, name: &String) -> Int ! alloc
     if name_clash_count(order, n, name) > 1
         1
+    elsif is_internal_name(name) == 1
+        internal_fn_defined(order, n, name)
     else
         0
+
+# The name of an operation the compiler itself writes in the program (a release) or links
+# (`sal_…`): a fn called so gets a link name of its own, as a clash between modules does
+# (`is_internal_name` in src/qualify.rs).
+fn is_internal_name(name: &String) -> Int ! alloc
+    if name.index_of("sal_") == 0
+        1
+    else
+        match name
+            "enum_free" => 1
+            "struct_free" => 1
+            "struct_free_box" => 1
+            "tensor_free" => 1
+            "any_free" => 1
+            "list_free" => 1
+            "dict_free" => 1
+            "bytes_free" => 1
+            "list_pop_drop" => 1
+            "list_new_owned" => 1
+            "index" => 1
+            _ => 0
+
+# 1 when some module writes the fn `name` in sal (an `extern fn` keeps its symbol).
+fn internal_fn_defined(order: &Graph, n: Int, name: &String) -> Int ! alloc
+    found = 0
+    i = 0
+    while i < n && found == 0
+        k = tt_fn_index(&order.progs.get(i).fns, name, 0)
+        if k >= 0 && order.progs.get(i).fns.get(k).extern_sym.len() == 0
+            found = 1
+        i = i + 1
+    found
 
 fn graph_has_any_clash(order: &Graph, n: Int) -> Int ! alloc
     graph_has_any_clash_go(order, 0, n)
@@ -616,8 +662,13 @@ fn qx_call_name(nm: &String, ctx: &QualCtx, links: &List[Link]) -> String ! allo
     dot = qual_dot(nm)
     if dot < 0
         renamed = rename_lookup(&ctx.renames, nm)
-        if renamed.len() != 0
+        # A flat-imported fn with an internal name goes by its link name.
+        linked = if renamed.len() == 0 && is_internal_name(nm) == 1
+            resolve_flat_item(ctx, links, nm)
+        else
             renamed
+        if linked.len() != 0
+            linked
         else
             nm.dup()
     else

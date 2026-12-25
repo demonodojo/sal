@@ -91,6 +91,10 @@ impl State {
 
 struct Flow<'a> {
     uses: &'a Uses,
+    /// Follow the flag of a rewritten `break` (`__brkN`, `loops.rs`) as the `break` it was:
+    /// `__brkN = 1` leaves the loop, and `if __brkN == 0` always runs. The releases go by the
+    /// rewritten body, whose paths all reach the end of each block, so `exits` does not.
+    breaks_leave: bool,
     st: State,
     /// The states that leave the innermost loops by `break`.
     breaks: Vec<State>,
@@ -130,18 +134,31 @@ pub(crate) struct Exits {
 
 /// The `E_MOVED` diagnostics of `f`, given the uses the borrow checker recorded.
 pub(crate) fn check(f: &FnDef, uses: &Uses) -> Vec<Diagnostic> {
-    run(f, uses).diags
+    run(f, uses, true).diags
 }
 
 /// How the locals of `f` leave their scopes.
 pub(crate) fn exits(f: &FnDef, uses: &Uses) -> Exits {
-    let fl = run(f, uses);
+    let fl = run(f, uses, false);
     Exits { cond_moved: fl.cond_moved, exit_live: fl.exit_live, owned_at: fl.owned_at }
 }
 
-fn run<'a>(f: &FnDef, uses: &'a Uses) -> Flow<'a> {
+/// The flag `loops.rs` gives a loop with a `break`.
+fn is_break_flag(name: &str) -> bool {
+    name.strip_prefix("__brk").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// `__brkN == 0`.
+fn is_flag_clear(e: &Expr) -> bool {
+    matches!(e, Expr::Binary { op: BinOp::Eq, left, right, .. }
+        if matches!(left.as_ref(), Expr::Ident { name, .. } if is_break_flag(name))
+            && matches!(right.as_ref(), Expr::Int { value: 0, .. }))
+}
+
+fn run<'a>(f: &FnDef, uses: &'a Uses, breaks_leave: bool) -> Flow<'a> {
     let mut fl = Flow {
         uses,
+        breaks_leave,
         st: State::default(),
         breaks: Vec::new(),
         diags: Vec::new(),
@@ -302,6 +319,15 @@ impl Flow<'_> {
                 self.expr(init);
                 self.bind(name);
             }
+            Stmt::Assign { target: Expr::Ident { name, .. }, value: Expr::Int { value: 1, .. }, .. }
+                if self.breaks_leave && is_break_flag(name) =>
+            {
+                let s = self.st.clone();
+                if let Some(b) = self.breaks.last_mut() {
+                    b.join(&s);
+                }
+                self.st.dead = true;
+            }
             Stmt::Assign { target, value, .. } => {
                 self.expr(value);
                 match target {
@@ -342,7 +368,8 @@ impl Flow<'_> {
                     self.cursor = cursor.clone();
                     self.st = entry.clone();
                     self.expr(cond);
-                    exit = self.st.clone();
+                    // The flag is clear at the test: the loop ends by its `break`s alone.
+                    exit = if self.breaks_leave && is_flag_clear(cond) { State::dead() } else { self.st.clone() };
                     self.breaks.push(State::dead());
                     self.block(body);
                     let brk = self.breaks.pop().unwrap_or_default();
@@ -416,6 +443,9 @@ impl Flow<'_> {
                 } else {
                     self.expr(right);
                 }
+            }
+            Expr::If { cond, then_block, else_block: None, .. } if self.breaks_leave && is_flag_clear(cond) => {
+                self.block(then_block);
             }
             Expr::If { cond, then_block, elsifs, else_block, .. } => {
                 self.expr(cond);
