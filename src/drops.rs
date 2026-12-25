@@ -145,6 +145,7 @@ fn popped_container(e: &Expr) -> Option<&'static str> {
         Type::Named { name, args, .. } if name == "List" && args.len() == 1 => Some("list_free"),
         Type::Named { name, args, .. } if name == "Dict" && args.len() == 2 => Some("dict_free"),
         Type::Named { name, args, .. } if name == "Bytes" && args.is_empty() => Some("bytes_free"),
+        Type::Tensor { .. } => Some("tensor_free"),
         _ => None,
     }
 }
@@ -4760,6 +4761,7 @@ fn taken_kind(e: &Expr) -> Option<&'static str> {
             }
             _ => None,
         },
+        Type::Tensor { .. } => Some("tensor_free"),
         _ => None,
     }
 }
@@ -5115,6 +5117,7 @@ fn owned_part(t: &Type) -> bool {
             matches!(name.as_str(), "String" | "List" | "Dict" | "Bytes") || is_ownable_enum(name) || !args.is_empty() || is_struct_type(t)
         }
         Type::Qualified { .. } => is_struct_type(t),
+        Type::Tensor { .. } => true,
         _ => false,
     }
 }

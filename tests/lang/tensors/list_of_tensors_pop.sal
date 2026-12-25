@@ -1,0 +1,7 @@
+# exit: 2
+# `pop` hands the tensor over.
+fn main() -> Int ! alloc
+    xs = List.new[Tensor[F32, 1, 3] on cpu]()
+    xs.push(tensor[[1.0, 5.0, 9.0]])
+    t = xs.pop()
+    argmax(&t, 3) + xs.len()

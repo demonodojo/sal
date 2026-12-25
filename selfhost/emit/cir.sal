@@ -337,10 +337,15 @@ fn cir_enum_struct_glue_call(cc: &mut Cc, fname: &String, args: &List[String]) -
     cc_line(&mut cc, &("  " + _r + ";\n"))
 
 # A glue symbol (`drop.<T>`, `drop.elem.<T>`, `clone.<T>`, `sal_list_free_elem`) as C: declared
-# with its asm label, so the reference resolves to the definition emitted later.
+# with its asm label, so the reference resolves to the definition emitted later. A tensor handle
+# of the C path points past its header: its glue is the one of the C prelude.
 fn cir_glue_symbol(cc: &mut Cc, name: &String) -> String ! alloc
-    cir_decl(&mut cc, name)
-    "R_" + cir_cname(name)
+    match name
+        "sal_tensor_drop_glue" => "sal_tn_drop_glue"
+        "sal_tensor_clone_val" => "sal_tn_clone_glue"
+        _ =>
+            cir_decl(&mut cc, name)
+            "R_" + cir_cname(name)
 
 fn cir_call_free(cc: &mut Cc, fname: &String, ops: &List[String]) -> Int ! alloc
     _r = cir_call_expr(&mut cc, fname, ops)

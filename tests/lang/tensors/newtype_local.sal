@@ -1,0 +1,9 @@
+# exit: 2
+# The tensor moves into the struct.
+struct R
+    val: Tensor[F32, 1, 3] on cpu
+
+fn main() -> Int ! alloc
+    t = tensor[[1.0, 5.0, 9.0]]
+    r = R(t)
+    argmax(r.val, 3)

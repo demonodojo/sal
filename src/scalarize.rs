@@ -303,9 +303,20 @@ pub fn fn_sig(f: &FnDef, structs: &HashMap<String, StructDef>) -> FnSig {
             .filter(|p| is_word_list_type(&p.ty))
             .map(|p| p.name.clone())
             .collect(),
-        tensor_by_value: f.params.iter().map(|p| matches!(p.ty, Type::Tensor { .. })).collect(),
+        tensor_by_value: f.params.iter().map(|p| is_tensor_value(&p.ty, structs)).collect(),
         tensor_params: f.params.iter().map(|p| tensor_param_sig(&p.name, &p.ty)).collect(),
         ret_tensor: matches!(f.ret, Type::Tensor { .. }),
+    }
+}
+
+/// A tensor, or a struct whose only field is one: the struct is that buffer.
+fn is_tensor_value(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
+    match ty {
+        Type::Tensor { .. } => true,
+        Type::Named { name, .. } => {
+            structs.get(name).is_some_and(|d| d.fields.len() == 1 && is_tensor_value(&d.fields[0].ty, structs))
+        }
+        _ => false,
     }
 }
 

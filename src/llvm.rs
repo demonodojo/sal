@@ -874,6 +874,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare i64 @sal_dict_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_dict_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_bytes_drop_glue(i64)\n");
+    s.push_str("declare i64 @sal_tensor_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_bytes_clone_glue(i64)\n");
     s.push_str("declare i64 @sal_list_drop_glue(i64)\n");
     s.push_str("declare i64 @sal_list_clone_glue(i64)\n");
@@ -3140,7 +3141,8 @@ fn take_moved_tensor(
 }
 
 /// A tensor passed by value to a user fn moves into it (SPEC «Memoria»): the callee releases
-/// it, so this fn no longer frees that buffer at exit.
+/// it, so this fn no longer frees that buffer at exit. The same goes for the glue that drops it
+/// and for a runtime function that keeps it (`sal_list_push`).
 fn release_moved_tensor_args(
     func: &str,
     args: &[String],
@@ -3148,10 +3150,13 @@ fn release_moved_tensor_args(
     ptrs: &HashMap<String, String>,
     owned: &mut Vec<String>,
 ) {
-    let Some(sig) = sigs.get(func) else { return };
-    for (a, _) in args.iter().zip(&sig.tensor_by_value).filter(|(_, by_value)| **by_value) {
-        if let Some(p) = ptrs.get(a) {
-            owned.retain(|x| x != p);
+    let kept = func.starts_with("drop.") || (func.starts_with("sal_") && !lends_tensors(func));
+    let by_value = sigs.get(func).map(|sig| sig.tensor_by_value.as_slice()).unwrap_or(&[]);
+    for (i, a) in args.iter().enumerate() {
+        if kept || by_value.get(i) == Some(&true) {
+            if let Some(p) = ptrs.get(a) {
+                owned.retain(|x| x != p);
+            }
         }
     }
 }
@@ -7689,7 +7694,10 @@ fn emit_main_general(
 fn collect_tensor_frees(insts: &[IrInst], out: &mut HashSet<String>) {
     for inst in insts {
         match inst {
-            IrInst::Call { func, args, .. } if func == "sal_tensor_free" => out.extend(args.first().cloned()),
+            // The glue of a struct whose only field is a tensor takes the tensor itself.
+            IrInst::Call { func, args, .. } if func == "sal_tensor_free" || func.starts_with("drop.") => {
+                out.extend(args.first().cloned())
+            }
             IrInst::Drop { name } => {
                 out.insert(name.clone());
             }

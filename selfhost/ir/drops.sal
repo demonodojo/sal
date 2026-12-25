@@ -6835,7 +6835,10 @@ fn dr_tk_kind_of(targs: &String) -> Int ! alloc
 # reads the first, the lowering the second.
 fn dr_tk_targs(vm: Int, variant: &String, i: Int, sv: Int) -> String ! alloc
     k = dr_tk_field_kind(vm, variant, i, sv)
-    if k == 8
+    if k == 10
+        # One character, as the other kinds: `dr_tk_kind_of` reads `:` as 10.
+        ":"
+    elsif k == 8
         "8:" + str_from_int(map_get_str(vm, &("vfd:" + variant + ":" + i.to_str())))
     else
         k.to_str()
@@ -6863,8 +6866,18 @@ fn dr_tk_ty_kind(vm: Int, ty: &String) -> Int ! alloc
         0
     elsif t.eq("String") == 1
         1
+    elsif ty_base(&t).eq("Tensor") == 1
+        10
     else
         dr_ret_kind(vm, &t)
+
+# The kind of a type argument in three bits: a tensor (10) travels as 6 (`dr_tk_field_kind`).
+fn dr_tk_arg_kind(vm: Int, ty: &String) -> Int ! alloc
+    k = dr_tk_ty_kind(vm, ty)
+    if k == 10
+        6
+    else
+        k
 
 # The release kinds of the type arguments of `ty`, three bits each (argument `j` at `8^j`).
 fn dr_tk_args_packed(vm: Int, ty: &String, j: Int, mul: Int, acc: Int) -> Int ! alloc
@@ -6875,7 +6888,7 @@ fn dr_tk_args_packed(vm: Int, ty: &String, j: Int, mul: Int, acc: Int) -> Int ! 
         if arg.len() == 0
             acc
         else
-            dr_tk_args_packed(vm, ty, j + 1, mul * 8, acc + mul * dr_tk_ty_kind(vm, &arg))
+            dr_tk_args_packed(vm, ty, j + 1, mul * 8, acc + mul * dr_tk_arg_kind(vm, &arg))
 
 # The enum values the fn owns (`owned_enum_locals`): name -> `1 + 2·known + 4·packed`. A by-value
 # parameter of an enum type knows its type arguments; a local knows them when always bound to
@@ -7025,6 +7038,8 @@ fn dr_tk_popped_container(vm: Int, e: &Expr, tys: &NM) -> Int ! alloc
         "4"
     elsif b.eq("Bytes") == 1
         "3"
+    elsif b.eq("Tensor") == 1
+        ":"
     else
         ""
     if kind.len() > 0
@@ -7114,7 +7129,7 @@ fn dr_tk_runtime_option(vm: Int, name: &String, args: &List[Expr], tys: &NM) -> 
     if arg.len() == 0
         1
     else
-        3 + 4 * dr_tk_ty_kind(vm, &arg)
+        3 + 4 * dr_tk_arg_kind(vm, &arg)
 
 fn dr_tk_call_class(vm: Int, name: &String, mode: Int) -> Int ! alloc
     rec = map_get_str(vm, name)
@@ -7533,7 +7548,7 @@ fn dr_bs_part(vm: Int, e: &Expr, s: &String) -> Int ! alloc
             tys = nm_new()
             nm_put(&mut tys, &s.slice(0, at), str_own(&s.slice(at + 1, s.len())))
             t = dr_ty_text(vm, e, &tys, &tys)
-            if t.len() == 0 || t.char(0) == 38 || ty_base(&t).eq("Tensor") == 1
+            if t.len() == 0 || t.char(0) == 38
                 0
             else
                 1 - dr_copy_scalar(&t)
@@ -7733,7 +7748,11 @@ fn dr_tk_field_kind(vm: Int, variant: &String, i: Int, sv: Int) -> Int ! alloc
     elsif (sv / 2) % 2 == 0
         0
     else
-        (sv / 4 / dr_pow8(j - 1)) % 8
+        k = (sv / 4 / dr_pow8(j - 1)) % 8
+        if k == 6
+            10
+        else
+            k
 
 fn dr_pow8(n: Int) -> Int
     if n <= 0

@@ -5423,6 +5423,12 @@ void sal_tensor_free(int64_t handle) {
     sal_place_free((void *)(intptr_t)handle);
 }
 
+/* The glue of a tensor in a `List` or an enum payload (its copy is `sal_tensor_clone_val`). */
+int64_t sal_tensor_drop_glue(int64_t handle) {
+    sal_tensor_free(handle);
+    return 0;
+}
+
 void sal_place_free(void *p) {
     if (!p) {
         return;

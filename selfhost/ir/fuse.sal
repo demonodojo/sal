@@ -1638,7 +1638,7 @@ fn enum_owned_mask(cx: &Cx, vname: &String, args: &List[Expr], i: Int, n: Int, s
 fn enum_owned_kind(cx: &Cx, vname: &String, i: Int, a: &Expr) -> Int ! alloc
     ty = payload_field_text(cx, vname, i, a)
     base = ty_base(&ty)
-    if base.eq("List") + base.eq("Dict") + base.eq("Bytes") > 0 || field_struct_glue(cx, &ty).len() > 0
+    if base.eq("List") + base.eq("Dict") + base.eq("Bytes") + base.eq("Tensor") > 0 || field_struct_glue(cx, &ty).len() > 0
         3
     elsif ty_any_protocol(&ty).len() > 0
         3
@@ -1680,8 +1680,11 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
     if en < 0
         return d""
     ft = trim_spaces(variant_field_text(&cx.enums.get(en).variants, vname, i, 0))
+    own_ty = trim_spaces(texpr_type(&cx.env, a))
     if tparam_index(&cx.enums.get(en).tparams, &ft, 0) < 0
         ft
+    elsif ty_base(&own_ty).eq("Tensor") == 1
+        own_ty
     elsif dx_is_ident(a) + pft_struct_ctor(cx, a) + pft_taken(a) + pft_heap_struct(cx, a) + pft_owned_field(cx, a) == 0 && ty_holds_drop(&cx.env.structs, &cx.enums, &trim_spaces(texpr_type(&cx.env, a)), 0) == 0 && copy_value_struct_t(&cx.env.structs, &trim_spaces(texpr_type(&cx.env, a))) == 0
         # Besides a local, a field moved out of its struct (`Some(w.k)`), a constructor of a struct (a new box, `Err(P(..))`) or a payload taken
         # out of another enum (`enum_take`), only a value of a struct that holds something to
@@ -1697,7 +1700,7 @@ fn payload_field_text(cx: &Cx, vname: &String, i: Int, a: &Expr) -> String ! all
                 XIdent(n) => tenv_type(&cx.env, &("vty:" + n))
                 XCall(name, args, targs, xp) => pft_taken_type(cx, &args, &ft, en)
                 _ => d""
-        if at.len() == 0 || ascii_upper(at.char(0)) == 0 || at.eq("Unknown") == 1 || ty_base(&at).eq("Tensor") == 1
+        if at.len() == 0 || ascii_upper(at.char(0)) == 0 || at.eq("Unknown") == 1
             ft
         else
             at
@@ -1835,6 +1838,9 @@ fn enum_set_struct_glues(cx: &mut Cx, vname: &String, args: &List[Expr], dest: I
         elsif ty_base(&fty).eq("Bytes") == 1
             # A `Bytes` payload is the box's to release and to copy (`Raw(b)`).
             enum_set_glue(cx, dest, i, "sal_bytes_drop_glue".to_int(), "sal_bytes_clone_glue".to_int())
+        elsif ty_base(&fty).eq("Tensor") == 1
+            # A tensor payload is the box's too.
+            enum_set_glue(cx, dest, i, "sal_tensor_drop_glue".to_int(), "sal_tensor_clone_val".to_int())
         elsif ty.len() > 0
             enum_set_glue(cx, dest, i, str_own(&("drop." + ty)), str_own(&("clone." + ty)))
         elsif words > 0
@@ -5333,6 +5339,9 @@ fn lower_list_new_drop(cx: &mut Cx, txt: &String, d: Int) -> Int ! alloc
     elsif has_open == 1 && ty_base(txt).eq("Dict") == 1
         list_set_drop_call(cx, d, &"sal_dict_drop_glue")
         list_set_clone_glue_call(cx, d, &"sal_dict_clone_glue")
+    elsif ty_base(txt).eq("Tensor") == 1
+        list_set_drop_call(cx, d, &"sal_tensor_drop_glue")
+        list_set_clone_glue_call(cx, d, &"sal_tensor_clone_val")
     elsif has_open == 0 && ty_base(txt).eq("Bytes") == 1
         list_set_drop_call(cx, d, &"sal_bytes_drop_glue")
         list_set_clone_glue_call(cx, d, &"sal_bytes_clone_glue")
@@ -5920,7 +5929,8 @@ fn graph_variant_keys_t(m: Int, structs: &List[TStruct], enums: &List[TEnum], i:
 
 # `vfk:<variant>:<k>`: how field `k` is released when a `match` moves it out (`taken_kind` in
 # src/drops.rs): 1 `String`, 2 `List`, 3 `Bytes`, 4 `Dict`, 5 an enum, 8 a struct that owns a
-# `String` or an enum (`struct_free` under its descriptor, which `vfd:<variant>:<k>` holds). A type
+# `String` or an enum (`struct_free` under its descriptor, which `vfd:<variant>:<k>` holds), 10 a
+# tensor. A type
 # parameter has none here (`gvf:` and the scrutinee's type say it). `vst:<variant>:<k>` is the
 # declared type of the field, for the binders that hold a struct (`dr_binder_structs`).
 fn graph_variant_field_kinds(m: Int, structs: &List[TStruct], enums: &List[TEnum], vs: &List[TVariant], tps: &List[String], i: Int) -> Int ! alloc
@@ -5961,6 +5971,8 @@ fn field_take_kind(enums: &List[TEnum], t: &String) -> Int ! alloc
         3
     elsif base.eq("Dict") == 1
         4
+    elsif base.eq("Tensor") == 1
+        10
     elsif enum_named_t(enums, &base, 0, enums.len()) == 1
         5
     else

@@ -1,0 +1,11 @@
+# exit: 2
+# A fn hands the struct over.
+struct R
+    val: Tensor[F32, 1, 3] on cpu
+
+fn mk() -> R ! alloc
+    R(tensor[[1.0, 5.0, 9.0]])
+
+fn main() -> Int ! alloc
+    r = mk()
+    argmax(r.val, 3)

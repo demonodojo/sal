@@ -1,0 +1,11 @@
+# exit: 2
+# The callee releases the struct it takes by value.
+struct R
+    val: Tensor[F32, 1, 3] on cpu
+
+fn best(r: R) -> Int
+    argmax(r.val, 3)
+
+fn main() -> Int ! alloc
+    r = R(tensor[[1.0, 5.0, 9.0]])
+    best(r)

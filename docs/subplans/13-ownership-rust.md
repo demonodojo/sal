@@ -333,6 +333,13 @@ Tests: `tests/lang/drops/match_name_moves_scrutinee.sal`, `tests/lang/control_fl
 
 Tests: `tests/lang/ownership/{ref_choice_*,err_ref_choice_*}.sal`. Pendiente en el selfhost: leer un local `Copy` prestado con `&mut` (`r = &mut b; c = b; *r = 7`) se acepta y debe ser `E_BORROW`.
 
+**Estado (2026-12-25): tensores dentro de otro valor, en los dos compiladores.**
+
+- **Un struct cuyo único campo es un tensor es ese buffer**, y el emisor de `src/llvm.rs` lo soltaba además de su glue: doble free en `r = R(tensor[[…]])`. `drop.<S>`, la fn que lo toma por valor (`FnSig::tensor_by_value`) y la función del runtime que se lo queda (`sal_list_push`) cuentan ahora como su salida.
+- **`List[Tensor]` y un payload tensor** no soltaban nada. Llevan la glue `sal_tensor_drop_glue` / `sal_tensor_clone_val`, como `Bytes`; `xs.pop()` y el brazo que mueve el payload lo entregan con `tensor_free` (clase 10 en el selfhost). En el C del selfhost la glue es `sal_tn_*_glue`, porque el asa pasa la cabecera.
+
+Tests: `tests/lang/tensors/{newtype_*,list_of_tensors*,enum_payload_*,option_of_tensor}.sal`, y sus fugas en `instrument_strict_tensors_that_change_hands_are_freed`.
+
 ## Verificación
 
 | Se tocó | Comando |

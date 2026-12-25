@@ -5617,8 +5617,11 @@ fn lower_expr_inner(
                             args: vec![dest.clone(), "sal_list_free_elem".into()],
                         });
                     }
-                    if fname == "list_new" && ((name == "Dict" && args.len() == 2) || (name == "Bytes" && args.is_empty())) {
-                        let (drop, clone) = if name == "Dict" {
+                    let tensor = matches!(elem_ty, Type::Tensor { .. });
+                    if fname == "list_new" && (tensor || (name == "Dict" && args.len() == 2) || (name == "Bytes" && args.is_empty())) {
+                        let (drop, clone) = if tensor {
+                            ("sal_tensor_drop_glue", "sal_tensor_clone_val")
+                        } else if name == "Dict" {
                             ("sal_dict_drop_glue", "sal_dict_clone_glue")
                         } else {
                             ("sal_bytes_drop_glue", "sal_bytes_clone_glue")
@@ -5901,6 +5904,16 @@ fn lower_expr_inner(
                             dest: None,
                             func: "sal_enum_set_struct_glue".into(),
                             args: vec![dest.clone(), index, "sal_bytes_drop_glue".into(), "sal_bytes_clone_glue".into()],
+                        });
+                    } else if matches!(field, Type::Tensor { .. }) {
+                        // A tensor payload is the box's too.
+                        *counter += 1;
+                        let index = format!("t{counter}");
+                        instructions.push(IrInst::ConstInt { dest: index.clone(), value: i as i64 });
+                        instructions.push(IrInst::Call {
+                            dest: None,
+                            func: "sal_enum_set_struct_glue".into(),
+                            args: vec![dest.clone(), index, "sal_tensor_drop_glue".into(), "sal_tensor_clone_val".into()],
                         });
                     } else if matches!(field, Type::Named { name, .. } if name == "any") {
                         *counter += 1;
@@ -6871,6 +6884,7 @@ fn payload_field_type(a: &Expr, edef: &crate::ast::EnumDef, declared: Option<&Ty
         {
             Some(t.clone())
         }
+        Some(t @ Type::Tensor { .. }) => Some(t.clone()),
         _ => Some(declared.clone()),
     }
 }
@@ -6908,7 +6922,8 @@ fn enum_owned_mask(
             Some(crate::ast::Type::Named { name, args: ta, .. })
                 if name == "String" && ta.is_empty()
         );
-        let kind = if matches!(field_ty, Some(crate::ast::Type::Named { name, .. }) if name == "List" || name == "Dict" || name == "any" || name == "Bytes")
+        let kind = if matches!(field_ty, Some(crate::ast::Type::Tensor { .. }))
+            || matches!(field_ty, Some(crate::ast::Type::Named { name, .. }) if name == "List" || name == "Dict" || name == "any" || name == "Bytes")
             || field_ty.is_some_and(|ty| enum_struct_glue_type(ty, strings).is_some())
             || field_ty.is_some_and(|ty| enum_struct_flat_fields(ty, strings).is_some())
         {

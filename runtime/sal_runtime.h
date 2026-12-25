@@ -225,6 +225,7 @@ int64_t sal_dict_clone_val(int64_t v);
 int64_t sal_dict_drop_glue(int64_t raw);
 int64_t sal_dict_clone_glue(int64_t raw);
 int64_t sal_bytes_drop_glue(int64_t raw);
+int64_t sal_tensor_drop_glue(int64_t handle);
 int64_t sal_bytes_clone_glue(int64_t raw);
 int64_t sal_list_drop_glue(int64_t raw);
 int64_t sal_list_clone_glue(int64_t raw);
