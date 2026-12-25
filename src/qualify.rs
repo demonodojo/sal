@@ -118,13 +118,14 @@ fn is_internal_name(name: &str) -> bool {
 }
 
 /// The prelude declares the builtins under their own names: those declarations are the builtins.
-fn is_prelude(modid: &str) -> bool {
-    modid == "std__prelude" || modid.ends_with("__std__prelude")
+/// `key` is the canonical path: a module may import it as `../prelude.sal`.
+fn is_prelude(key: &Path) -> bool {
+    key.ends_with("std/prelude.sal")
 }
 
 /// A fn of `module` that takes the place of a builtin for the modules that see it.
-fn is_internal_fn(f: &FnDef, module: &LoadedModule, graph: &ModuleGraph) -> bool {
-    !f.is_extern() && is_internal_name(&f.name) && !is_prelude(&modid_from_path(&module.path, &graph.project_root))
+fn is_internal_fn(f: &FnDef, module: &LoadedModule) -> bool {
+    !f.is_extern() && is_internal_name(&f.name) && !is_prelude(&path_key(&module.path))
 }
 
 /// The call a rewrite before this pass writes (`for`, `parallel`, `Thread.spawn`): it is the
@@ -158,7 +159,7 @@ fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
         .collect();
     for module in &graph.order {
         clashes.extend(module.program.items.iter().filter_map(|i| match i {
-            Item::Fn(f) if is_internal_fn(f, module, graph) => Some(f.name.clone()),
+            Item::Fn(f) if is_internal_fn(f, module) => Some(f.name.clone()),
             _ => None,
         }));
     }
@@ -661,8 +662,8 @@ fn modid_from_path(path: &Path, project_root: &Path) -> String {
 }
 
 
-fn fn_link_name(modid: &str, name: &str, clashing: bool) -> String {
-    link_name(modid, name, clashing && !(is_prelude(modid) && is_internal_name(name)))
+fn fn_link_name(key: &Path, modid: &str, name: &str, clashing: bool) -> String {
+    link_name(modid, name, clashing && !(is_prelude(key) && is_internal_name(name)))
 }
 
 fn link_name(modid: &str, name: &str, clashing: bool) -> String {
@@ -706,7 +707,7 @@ fn build_export_links(
                 Item::Enum(e) => (e.name.clone(), link_name(&modid, &e.name, clashes.contains(&e.name))),
                 Item::Frame(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
                 Item::Protocol(p) => (p.name.clone(), protocol_link_name(&modid, &p.name, clashes.contains(&p.name))),
-                Item::Fn(f) => (f.name.clone(), fn_link_name(&modid, &f.name, clashes.contains(&f.name))),
+                Item::Fn(f) => (f.name.clone(), fn_link_name(&key, &modid, &f.name, clashes.contains(&f.name))),
                 Item::Const(c) => (c.name.clone(), link_name(&modid, &c.name, clashes.contains(&c.name))),
                 Item::Import(_) | Item::Impl(_) => continue,
             };
@@ -1005,8 +1006,8 @@ fn rename_clashing_defs(
     let mut renames: HashMap<String, String> = HashMap::new();
     for item in &mut prog.items {
         match item {
-            Item::Fn(f) if clashes.contains(&f.name) && !(is_prelude(&modid) && is_internal_name(&f.name)) => {
-                let new = fn_link_name(&modid, &f.name, true);
+            Item::Fn(f) if clashes.contains(&f.name) && !(is_prelude(&path_key(path)) && is_internal_name(&f.name)) => {
+                let new = link_name(&modid, &f.name, true);
                 renames.insert(f.name.clone(), new.clone());
                 f.name = new;
             }
@@ -1518,7 +1519,7 @@ fn call_scopes(graph: &ModuleGraph, export_links: &HashMap<PathBuf, HashMap<Stri
         .iter()
         .flat_map(|m| m.program.items.iter().map(move |i| (m, i)))
         .filter_map(|(m, i)| match i {
-            Item::Fn(f) if is_internal_fn(f, m, graph) => Some(f.name.clone()),
+            Item::Fn(f) if is_internal_fn(f, m) => Some(f.name.clone()),
             _ => None,
         })
         .collect();

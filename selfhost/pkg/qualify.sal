@@ -165,19 +165,18 @@ fn is_internal_name(name: &String) -> Int ! alloc
         " any_free argc argmax argv attention bytes_clone bytes_copy bytes_fill bytes_fill_u32 bytes_free bytes_get_i64 bytes_get_u16 bytes_get_u32 bytes_get_u8 bytes_leak bytes_len bytes_new bytes_ptr bytes_set_i64 bytes_set_u16 bytes_set_u32 bytes_set_u8 bytes_to_str bytes_view bytes_view_mem chan_close chan_free chan_new chan_recv chan_send char_to_str clang clang_obj clone_copy copy_file copy_self dict_at dict_at_mut dict_borrow_raw dict_borrow_slot dict_clear dict_clear_entries dict_clone dict_contains_key dict_free dict_free_values dict_get dict_get_or dict_has dict_index dict_iter_end dict_iter_key dict_iter_next dict_iter_value dict_keys dict_last_key dict_len dict_nested_at dict_nested_index dict_nested_put dict_new dict_pop dict_pop_or dict_put dict_remove dict_setdefault dict_update dict_values enum_box_id enum_copy enum_free enum_free_shell enum_owns enum_set enum_take eprint_str exec_capture exec_compile f64_bits_to_str float_abs float_ceil float_cos float_exp float_floor float_log float_pow float_sin float_sqrt float_tan float_to_int free gated_copy_self gated_exec_compile gated_print_str getenv image_new index int_to_float int_to_str ir_text lex_src link_objs list_box_id list_clone list_free list_free_shell list_free_strings list_get list_get_mut list_len list_new list_new_owned list_option_get_mut list_option_get_ref list_pop list_pop_drop list_push list_push_share list_reverse list_set load map map_free map_free_owned map_get map_new map_put matmul mkdir_p mutex_enter mutex_free mutex_leave mutex_new now_ns panic path_readable place_launches print print_str qmatmul read_file realpath reduce regex_valid relu reshape rms_norm rope select_str sem_acquire sem_free sem_new sem_release sem_try_acquire silu softmax str_append str_append_n str_as_int str_bytes str_bytes_copy str_char str_concat str_concat_n str_contains str_eq str_from_int str_hash str_index_from str_index_of str_into_raw str_len str_share str_skip str_slice str_to_f64_bits strdup struct_clone struct_free struct_free_box symbol_from symbol_name syscall tensor_append tensor_free thread_free thread_join thread_spawn tmp_path transpose vec_free vec_get vec_len vec_new vec_push vec_set write_file write_png ".contains(" " + name + " ")
 
 # The prelude declares the builtins under their own names: those declarations are the builtins.
-fn is_prelude_modid(modid: &String) -> Int ! alloc
-    suffix = "__std__prelude"
-    n = modid.len()
-    if modid.eq("std__prelude") == 1
-        1
-    elsif n >= suffix.len()
-        modid.slice(n - suffix.len(), n).eq(&suffix)
+# `key` is the canonical path: a module may import it as `../prelude.sal`.
+fn is_prelude_key(key: &String) -> Int ! alloc
+    suffix = "/std/prelude.sal"
+    n = key.len()
+    if n >= suffix.len()
+        key.slice(n - suffix.len(), n).eq(&suffix)
     else
         0
 
 # The link name of a fn: its own name unless it clashes or takes the place of a builtin.
-fn fn_link_name(modid: &String, name: &String, clash: Int) -> String ! alloc
-    if clash == 1 && is_internal_name(name) == 1 && is_prelude_modid(modid) == 1
+fn fn_link_name(key: &String, modid: &String, name: &String, clash: Int) -> String ! alloc
+    if clash == 1 && is_internal_name(name) == 1 && is_prelude_key(key) == 1
         name.dup()
     else
         link_name(modid, name, clash)
@@ -207,7 +206,7 @@ fn internal_fn_defined(order: &Graph, n: Int, name: &String) -> Int ! alloc
     i = 0
     while i < n && found == 0
         k = tt_fn_index(&order.progs.get(i).fns, name, 0)
-        if k >= 0 && order.progs.get(i).fns.get(k).extern_sym.len() == 0 && is_prelude_modid(&modid_from_path(&mod_path_at(order, i), &"")) == 0
+        if k >= 0 && order.progs.get(i).fns.get(k).extern_sym.len() == 0 && is_prelude_key(&mod_key_at(order, i)) == 0
             found = 1
         i = i + 1
     found
@@ -338,7 +337,7 @@ fn push_fn_links_go(order: &Graph, n: Int, key: &String, mid: &String, fns: &Lis
     else
         nm = &list_get(fns, i).name
         clash = name_is_clashing(order, n, &nm)
-        lk = fn_link_name(mid, &nm, clash)
+        lk = fn_link_name(key, mid, &nm, clash)
         links2 = links_push(links, key, &nm, &lk)
         push_fn_links_go(order, n, key, mid, fns, i + 1, fn_n, links2)
 
@@ -1287,9 +1286,9 @@ fn clash_note(order: &Graph, n: Int, name: &String, clash: &mut List[String]) ->
     0
 
 # name -> link name for the clashing definitions of one module.
-fn local_renames(tp: &TProgram, clash: &List[String], modid: &String) -> List[Rename] ! alloc
+fn local_renames(tp: &TProgram, clash: &List[String], key: &String, modid: &String) -> List[Rename] ! alloc
     r = List.new[Rename]()
-    r = local_renames_fns(&tp.fns, 0, list_len(&tp.fns), clash, modid, r)
+    r = local_renames_fns(&tp.fns, 0, list_len(&tp.fns), clash, key, modid, r)
     r = local_renames_structs(&tp.structs, 0, list_len(&tp.structs), clash, modid, r)
     r = local_renames_consts(&tp.consts, 0, list_len(&tp.consts), clash, modid, r)
     r = local_renames_protocols(&tp.protocols, 0, list_len(&tp.protocols), clash, modid, r)
@@ -1335,17 +1334,17 @@ fn local_renames_methods(fns: &List[TFn], i: Int, n: Int, r: List[Rename]) -> Li
         else
             local_renames_methods(fns, i + 1, n, r)
 
-fn local_renames_fns(fns: &List[TFn], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
+fn local_renames_fns(fns: &List[TFn], i: Int, n: Int, clash: &List[String], key: &String, modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n
         r
     else
         nm = &list_get(fns, i).name
-        link = fn_link_name(modid, &nm, list_has_str(clash, &nm))
+        link = fn_link_name(key, modid, &nm, list_has_str(clash, &nm))
         if link.eq(&nm) == 0
             r2 = rename_put(r, &nm, &link)
-            local_renames_fns(fns, i + 1, n, clash, modid, r2)
+            local_renames_fns(fns, i + 1, n, clash, key, modid, r2)
         else
-            local_renames_fns(fns, i + 1, n, clash, modid, r)
+            local_renames_fns(fns, i + 1, n, clash, key, modid, r)
 
 fn local_renames_structs(sts: &List[TStruct], i: Int, n: Int, clash: &List[String], modid: &String, r: List[Rename]) -> List[Rename] ! alloc
     if i >= n
@@ -1376,7 +1375,7 @@ fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[L
         alias_dep_keys(&base, &tp.aliases, &mut deps)
         flat = List.new[String]()
         _fl = flat_keys(order, mi, proot, &mut flat)
-        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mid), List.new[String](), own, deps, flat, List.new[String]())
+        ctx = QualCtx(base.explicit.clone(), base.implicit.clone(), local_renames(&tp, clash, &mod_key_at(order, mi), &mid), List.new[String](), own, deps, flat, List.new[String]())
         _q = qualify_typed(order, mi, &mut ctx, links)
         if ctx.errs.len() > 0
             result_err_int(&ctx.errs.get(0))
