@@ -116,6 +116,7 @@ fn compile_program_at(
             Default::default())]);
     }
     let infer_out = infer_program(program)?;
+    crate::ref_choice::note_program(program, &infer_out);
     let strings_for_attrs = StringEnv::from_program(program).with_infer(&infer_out);
     crate::attrs::check_layout_structs(program)?;
     crate::attrs::check_stack_lets(program, &strings_for_attrs)?;
@@ -203,6 +204,7 @@ fn compile_file_with_imports(
     crate::borrowck::set_extern_structs(crate::modules::graph_structs(&graph));
     // The types are inferred once, before the move desugaring: the desugared body reuses the
     // spans of the expressions it replaces, and re-inferring it would lose their types.
+    crate::ref_choice::note_graph(&graph, opts.toolchain.target);
     let mut infers = Vec::with_capacity(graph.order.len());
     let mut written = Vec::with_capacity(graph.order.len());
     for i in 0..graph.order.len() {
@@ -913,6 +915,7 @@ pub fn bootstrap_ir_text(
     crate::borrowck::set_extern_sigs(crate::modules::graph_sigs(&graph));
     crate::borrowck::set_extern_enums(crate::modules::graph_enums(&graph));
     crate::borrowck::set_extern_structs(crate::modules::graph_structs(&graph));
+    crate::ref_choice::note_graph(&graph, target);
     let infer_out = infer_module(root_mod, &graph, target)?;
     let graph_progs: Vec<&Program> = graph.order.iter().map(|m| &m.program).collect();
     let strings = StringEnv::from_module_graph(&graph_progs).with_infer(&infer_out);

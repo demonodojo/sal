@@ -1,0 +1,15 @@
+# exit: 7
+# The write goes to the struct that the `if` chose.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    r = if p.n == 1
+        &mut p
+    else
+        &mut q
+    r.n = 6
+    p.n + p.m

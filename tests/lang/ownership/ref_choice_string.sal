@@ -1,0 +1,11 @@
+# exit: 9
+# The String that `*r = v` replaces is released once.
+fn main() -> Int ! alloc
+    a = "uno".dup()
+    b = "dos".dup()
+    r = if a.len() == 4
+        &mut a
+    else
+        &mut b
+    *r = "cuatro".dup()
+    a.len() + b.len()

@@ -1,0 +1,12 @@
+# error: E_BORROW
+# The loans of every arm are held.
+fn main() -> Int
+    a = 1
+    b = 2
+    r = match a
+        1 => &mut b
+        _ => &mut a
+    s = &mut b
+    *r = 7
+    *s = 8
+    a + b

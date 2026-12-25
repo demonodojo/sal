@@ -1,0 +1,19 @@
+# exit: 7
+# Also through a `match` on an enum.
+struct P
+    n: Int
+    m: Int
+
+enum E
+    A
+    B
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    e = A
+    r = match e
+        A => &mut p
+        B => &mut q
+    r.n = 6
+    p.n + p.m

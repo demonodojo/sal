@@ -1,0 +1,12 @@
+# error: E_BORROW
+# `b` is lent through `r` until `*r = 7`.
+fn main() -> Int
+    a = 1
+    b = 2
+    r = if a == 2
+        &mut b
+    else
+        &mut a
+    b = 5
+    *r = 7
+    a + b

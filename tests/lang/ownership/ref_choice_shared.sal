@@ -1,0 +1,12 @@
+# exit: 8
+# A `&` chosen by an `if` ends its loan at its last use.
+fn main() -> Int ! alloc
+    a = "uno".dup()
+    b = "dieces".dup()
+    r = if a.len() == 9
+        &a
+    else
+        &b
+    n = r.len()
+    a = "ab".dup()
+    n + a.len()

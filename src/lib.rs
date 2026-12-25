@@ -19,6 +19,7 @@ pub mod fuse;
 pub mod incremental;
 pub mod install;
 pub mod interp;
+pub mod ref_choice;
 pub mod reflect;
 pub mod inline_for;
 pub mod loops;

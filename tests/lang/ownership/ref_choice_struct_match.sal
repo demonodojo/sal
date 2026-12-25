@@ -1,0 +1,15 @@
+# exit: 7
+# Also through a `match` on an Int.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    k = p.n
+    r = match k
+        1 => &mut p
+        _ => &mut q
+    r.n = 6
+    p.n + p.m

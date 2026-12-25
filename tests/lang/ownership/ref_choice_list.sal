@@ -1,0 +1,13 @@
+# exit: 5
+# `push` through the chosen reference.
+fn main() -> Int ! alloc
+    a = List.new[Int]()
+    b = List.new[Int]()
+    b.push(1)
+    r = if a.len() == 0
+        &mut a
+    else
+        &mut b
+    r.push(3)
+    r.push(4)
+    a.len() * 2 + b.len()

@@ -1,0 +1,12 @@
+# exit: 14
+# The cell chosen by a `match`.
+fn main() -> Int
+    a = 1
+    b = 2
+    k = 3
+    r = match k
+        1 => &mut a
+        3 => &mut b
+        _ => &mut k
+    *r = *r + 8
+    a + b + k

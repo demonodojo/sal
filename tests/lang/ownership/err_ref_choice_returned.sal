@@ -1,0 +1,15 @@
+# error: E_BORROW
+# The reference may lend the local `b`.
+fn pick['a](a: &'a mut Int, c: Int) -> &'a mut Int
+    b = 2
+    r = if c == 1
+        a
+    else
+        &mut b
+    r
+
+fn main() -> Int
+    x = 1
+    r = pick(&mut x, 1)
+    *r = 7
+    x

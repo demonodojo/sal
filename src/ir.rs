@@ -370,6 +370,9 @@ pub fn lower_program_with_callables(
     callable_fns: &HashMap<String, ()>,
 ) -> IrModule {
     let infer = crate::infer::infer_program(prog).ok();
+    if let Some(out) = &infer {
+        crate::ref_choice::note_program(prog, out);
+    }
     let strings = match &infer {
         Some(out) => StringEnv::from_program(prog).with_infer(out),
         None => StringEnv::from_program(prog),
@@ -1361,6 +1364,74 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
                 matches!(&fd.ty, Type::Ref { mutable: true, inner, .. }
                     if crate::scalarize::is_cell_type(inner, &strings.structs))
             }),
+        // `r = if c { &mut a } else { &mut b }`: the cell of the one the branch chose.
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            tail_is_cell_handle(then_block, strings)
+                || elsifs.iter().any(|x| tail_is_cell_handle(&x.body, strings))
+                || else_block.as_ref().is_some_and(|b| tail_is_cell_handle(b, strings))
+        }
+        Expr::Match { arms, .. } => arms.iter().any(|a| leaf_is_cell_handle(&a.body, strings)),
+        Expr::Block(b) => tail_is_cell_handle(b, strings),
+        _ => false,
+    }
+}
+
+fn tail_is_cell_handle(b: &Block, strings: &StringEnv) -> bool {
+    b.tail.as_ref().is_some_and(|t| leaf_is_cell_handle(t, strings))
+}
+
+/// What a branch is worth: a handle, or a `&mut` parameter that is a cell.
+fn leaf_is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
+    cell_param_alias(e).is_some() || is_cell_handle(e, strings)
+}
+
+/// `if c { a } else { &mut b }` with `a` a cell parameter: naming `a` would read its value, so
+/// each branch lends it again (`&mut a` is its cell). None when no branch names one.
+fn lend_cell_params(e: &Expr) -> Option<Expr> {
+    fn tail(b: &mut Block) -> bool {
+        b.tail.as_mut().is_some_and(|t| leaf(t))
+    }
+    fn leaf(e: &mut Expr) -> bool {
+        if cell_param_alias(e).is_some() {
+            let span = e.span();
+            let name = std::mem::replace(e, Expr::Int { value: 0, span });
+            *e = Expr::Unary { op: UnOp::RefMut, expr: Box::new(name), span };
+            return true;
+        }
+        branches(e)
+    }
+    fn branches(e: &mut Expr) -> bool {
+        match e {
+            Expr::If { then_block, elsifs, else_block, .. } => {
+                let mut hit = tail(then_block);
+                for x in elsifs {
+                    hit |= tail(&mut x.body);
+                }
+                hit | else_block.as_mut().is_some_and(tail)
+            }
+            Expr::Match { arms, .. } => arms.iter_mut().fold(false, |hit, a| leaf(&mut a.body) | hit),
+            Expr::Block(b) => tail(b),
+            _ => false,
+        }
+    }
+    if !names_cell_param(e) {
+        return None;
+    }
+    let mut out = e.clone();
+    branches(&mut out).then_some(out)
+}
+
+/// Whether a branch of `e` is worth a cell parameter (`lend_cell_params`), without copying it.
+fn names_cell_param(e: &Expr) -> bool {
+    let tail = |b: &Block| b.tail.as_ref().is_some_and(|t| cell_param_alias(t).is_some() || names_cell_param(t));
+    match e {
+        Expr::If { then_block, elsifs, else_block, .. } => {
+            tail(then_block) || elsifs.iter().any(|x| tail(&x.body)) || else_block.as_ref().is_some_and(tail)
+        }
+        Expr::Match { arms, .. } => {
+            arms.iter().any(|a| cell_param_alias(&a.body).is_some() || names_cell_param(&a.body))
+        }
+        Expr::Block(b) => tail(b),
         _ => false,
     }
 }
@@ -4776,8 +4847,9 @@ fn lower_expr(
             }
         }
     }
+    let lent = lend_cell_params(e);
     let v = lower_expr_inner(
-        e,
+        lent.as_ref().unwrap_or(e),
         instructions,
         env,
         counter,

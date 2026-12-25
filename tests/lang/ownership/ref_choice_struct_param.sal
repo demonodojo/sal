@@ -1,0 +1,19 @@
+# exit: 13
+# One of the branches is a `&mut` parameter.
+struct P
+    n: Int
+    m: Int
+
+fn set(a: &mut P, c: Int) -> Int ! alloc
+    b = P(5, 5)
+    r = if c == 1
+        a
+    else
+        &mut b
+    r.n = 7
+    b.n
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    s = set(&mut p, 1)
+    p.n + p.m + s

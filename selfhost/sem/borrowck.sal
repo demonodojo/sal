@@ -45,6 +45,9 @@ struct BKScopes
     sc_key: List[Int]
     sc_place: List[String]
     sc_depth: List[Int]
+    # Owned locals of the blocks already walked: a branch that lends one of its own
+    # (`r = if c { z = 5; &mut z } …`) leaves a reference to a value that is gone.
+    gone: List[String]
 
 struct BKBranches
     g_id: List[Int]
@@ -126,7 +129,7 @@ fn bk_scopes_new() -> BKScopes ! alloc
     keys = List.new[Int]()
     places = List.new[String]()
     depths = List.new[Int]()
-    BKScopes(owners, types, starts, ends, keys, places, depths)
+    BKScopes(owners, types, starts, ends, keys, places, depths, List.new[String]())
 
 fn bk_branches_new() -> BKBranches ! alloc
     ids = List.new[Int]()
@@ -1420,9 +1423,18 @@ fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     _t = bk_tail(c, &b.tail, fn_tail, mode)
     bk_leave_id(c, saved)
     c.fl.block_exit()
+    bk_note_gone(c)
     if mode == 0
         bk_keep_threads(c, b, c.scopes.scope_o.get(c.scopes.scope_o.len() - 1))
     bk_pop(c)
+
+fn bk_note_gone(c: &mut BK) -> Int ! alloc
+    for i in c.scopes.scope_o.get(c.scopes.scope_o.len() - 1)..c.owners.o_name.len()
+        name = c.owners.o_name.get(i)
+        ty = tenv_type(&c.env, &name)
+        if c.owners.o_kind.get(i) == 0 && tg_is_ref(&ty) == 0
+            c.scopes.gone.push(name.dup())
+    0
 
 fn bk_tail(c: &mut BK, e: &Expr, fn_tail: Int, mode: Int) -> Int ! alloc
     match e
@@ -1530,6 +1542,8 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
             bk_loan_key(c, &mplace, 1 - bk_is_get_ref(c, st), epos, bk_ne_get(c, epos), epos)
             ty = bk_bound_ty(c, st)
             bk_bind(c, &st.name, &ty, 2, &mplace, epos)
+    elsif bk_chooses_ref(&st.expr) == 1
+        bk_bind_choice(c, st, mode)
     else
         if mode != 0 && st.is_let == 0
             origin = bk_ref_copy_place(c, &st.expr)
@@ -1538,6 +1552,71 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         _v = bk_visit(c, &st.expr, bk_move_mode(mode))
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 0, &"", 0)
+
+# Whether a branch of `e` is worth a reference: `r = if c { &mut p } else { &mut q }`.
+fn bk_chooses_ref(e: &Expr) -> Int ! alloc
+    match e
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            for i in 0..elsifs.len()
+                if bk_leaf_ref(&elsifs.get(i).body.tail) == 1
+                    return 1
+            if bk_leaf_ref(&then_b.tail) == 1
+                1
+            else
+                bk_leaf_ref(&else_b.tail)
+        XMatch(scrut, arms) =>
+            for i in 0..arms.len()
+                if bk_leaf_ref(&tarm_value(&arms.get(i))) == 1
+                    return 1
+            0
+        XBlock(body) => bk_leaf_ref(&body.tail)
+        _ => 0
+
+fn bk_leaf_ref(e: &Expr) -> Int ! alloc
+    bk_is_ref_expr(e) + bk_chooses_ref(e)
+
+# The name bound to the choice holds a loan of every place a branch lends (`sources` in
+# src/borrowck.rs). They start when the branches have joined: no branch sees its sibling's.
+fn bk_bind_choice(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
+    epos = bk_visit(c, &st.expr, bk_move_mode(mode))
+    place = if mode == 0
+        bk_ne_set(c, epos, epos)
+        ""
+    else
+        bk_choice_loans(c, st, &st.expr, epos)
+    ty = bk_bound_ty(c, st)
+    bk_bind(c, &st.name, &ty, 2, &place, epos)
+
+# The loans of the branches of `e`; returns the place of one, a local's rather than a
+# parameter's: it is the one that cannot leave the fn.
+fn bk_choice_loans(c: &mut BK, st: &TStmt, e: &Expr, key: Int) -> String ! alloc
+    match e
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            place = bk_choice_loans(c, st, &then_b.tail, key)
+            for i in 0..elsifs.len()
+                place = bk_local_place(c, place, bk_choice_loans(c, st, &elsifs.get(i).body.tail, key))
+            bk_local_place(c, place, bk_choice_loans(c, st, &else_b.tail, key))
+        XMatch(scrut, arms) =>
+            place = ""
+            for i in 0..arms.len()
+                place = bk_local_place(c, place, bk_choice_loans(c, st, &tarm_value(&arms.get(i)), key))
+            place
+        XBlock(body) => bk_choice_loans(c, st, &body.tail, key)
+        _ =>
+            place = bk_ref_place(e)
+            if place.len() > 0
+                root = bk_root(&place)
+                if bk_idx(c, &root) < 0 && tt_index_of(&c.scopes.gone, &root, 0, c.scopes.gone.len()) >= 0 && bk_used_after(c, key, bk_clock(c)) == 1
+                    bk_fail(c, &("E_BORROW: `" + place + "` does not live long enough: a reference to it is used after its scope"))
+                bk_note_scoped_ref(c, st, &place)
+                bk_loan_key(c, &place, bk_ref_mut(e), bk_clock(c) + 1, bk_ne_get(c, key), key)
+            place
+
+fn bk_local_place(c: &BK, a: String, b: String) -> String ! alloc
+    if a.len() == 0 || b.len() > 0 && bk_root_param(c, &a) == 1
+        b
+    else
+        a
 
 fn bk_bind_ref(c: &mut BK, st: &TStmt, place: &String, epos: Int, mode: Int) -> Int ! alloc
     if mode == 0
@@ -1886,6 +1965,7 @@ fn bk_clear_fn(c: &mut BK) -> Int ! alloc
     bk_clear_int(&mut c.scopes.sc_key)
     _scope_places = bk_clear_str(&mut c.scopes.sc_place)
     bk_clear_int(&mut c.scopes.sc_depth)
+    bk_clear_str(&mut c.scopes.gone)
     _g = bk_clear_int(&mut c.events.ne_at)
     _h = bk_clear_int(&mut c.events.ne_end)
     _i = bk_clear_str(&mut c.owners.o_name)
@@ -1978,6 +2058,8 @@ fn bk_conf_pair(c: &mut BK, i: Int, j: Int) -> Int ! alloc
     pj = list_get(&c.loans.l_place, j)
     if bk_overlaps(&pi, &pj) == 0
         0
+    elsif bk_same_choice(c, i, j) == 1
+        0
     elsif bk_ranges(list_get(&c.loans.l_start, i), list_get(&c.loans.l_end, i), list_get(&c.loans.l_start, j), list_get(&c.loans.l_end, j)) == 0
         0
     elsif list_get(&c.loans.l_mut, i) + list_get(&c.loans.l_mut, j) == 0
@@ -1986,6 +2068,13 @@ fn bk_conf_pair(c: &mut BK, i: Int, j: Int) -> Int ! alloc
         0
     else
         bk_fail(c, &("E_BORROW: `" + bk_shorter(&pi, &pj) + "` is already borrowed"))
+
+# Two branches of one `if` or `match` that lend the same place (`bk_bind_choice`): only one ran.
+fn bk_same_choice(c: &BK, i: Int, j: Int) -> Int ! alloc
+    if c.loans.l_key.get(i) >= 0 && c.loans.l_key.get(i) == c.loans.l_key.get(j) && c.loans.l_start.get(i) == c.loans.l_start.get(j)
+        1
+    else
+        0
 
 fn bk_shorter(a: &String, b: &String) -> String ! alloc
     if str_len(a) <= str_len(b)

@@ -1,0 +1,14 @@
+# exit: 11
+# A struct of one Int field is that Int.
+struct W
+    v: Int
+
+fn main() -> Int ! alloc
+    a = W(1)
+    b = W(2)
+    r = if a.v == 1
+        &mut a
+    else
+        &mut b
+    r.v = 9
+    a.v + b.v

@@ -1,0 +1,11 @@
+# error: E_BORROW
+# `z` ends with its branch.
+fn main() -> Int
+    a = 1
+    r = if a == 2
+        z = 5
+        &mut z
+    else
+        &mut a
+    *r = 7
+    a

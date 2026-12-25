@@ -782,13 +782,23 @@ fn texpr_type(env: &TEnv, e: &Expr) -> String ! alloc
         XMatch(scrut, arms) => tt_match_type(env, &arms)
         _ => ""
 
-# A `match` is a `Float` when the value of an arm is one; the names its patterns bind are not
+# A `match` is a `Float` when the value of an arm is one, and a `&mut T` when one borrows a place; the names its patterns bind are not
 # in `env`, so any other type is unknown here.
 fn tt_match_type(env: &TEnv, arms: &List[TArm]) -> String ! alloc
     for arm in arms
-        if tt_is_float(&texpr_type(env, &tarm_value(arm))) == 1
+        v = tarm_value(arm)
+        t = texpr_type(env, &v)
+        if tt_is_float(&t) == 1
             return "Float"
+        if tt_is_ref_mut_expr(&v) == 1 && t.len() > 0
+            return t
     ""
+
+# `&mut place`: the place is a name of the fn, or a binder that `env` does not have.
+fn tt_is_ref_mut_expr(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, inner) => op.eq("refmut")
+        _ => 0
 
 fn texpr_is_string(env: &TEnv, e: &Expr) -> Int ! alloc
     tt_is_string(&texpr_type(env, e))

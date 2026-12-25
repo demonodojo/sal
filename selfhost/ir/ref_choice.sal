@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# The structs whose `&mut` a program chooses with an `if` or a `match`
+# (`r = if c { &mut p } else { &mut q }`): `r` is the address of one of them, so they stay heap
+# blocks (`TStruct.stays`), as the ones a fn returns by reference (src/ref_choice.rs).
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "../ast/ttypes.sal"
+import stradd
+import desc
+
+struct RefChoice
+    env: TEnv
+    enums: List[TEnum]
+    # 0: only looks for a choice (`hits`); 1: types the places too (`found`).
+    typed: Int
+    hits: Int
+    found: List[String]
+
+method RefChoice.fn_def(&mut self, f: &TFn) -> Int ! alloc
+    self.typed = 0
+    self.hits = 0
+    self.block(&f.body)
+    if self.hits > 0
+        self.typed = 1
+        tenv_truncate(&mut self.env, 0)
+        sa_params(&mut self.env, &self.enums, &f.params, 0, f.params.len())
+        self.block(&f.body)
+    0
+
+method RefChoice.block(&mut self, b: &TBlock) -> Int ! alloc
+    for i in 0..b.stmts.len()
+        st = b.stmts.get(i)
+        self.expr(&st.target)
+        self.expr(&st.expr)
+        if self.typed == 1 && st.kind == 1
+            ct = sa_ctor_type(&self.env, &self.enums, &st.expr)
+            ty = if st.ty.len() > 0
+                st.ty.dup()
+            elsif ct.len() == 0
+                sa_value_type(&self.env, &st.expr)
+            else
+                ct
+            tenv_bind(&mut self.env, &st.name, &ty)
+    self.expr(&b.tail)
+
+method RefChoice.expr(&mut self, e: &Expr) -> Int ! alloc
+    match e
+        XBin(op, l, r) => self.expr(&l) + self.expr(&r)
+        XCall(name, args, targs, xp) => self.exprs(&args)
+        XTo(place, inner) => self.expr(&inner)
+        XOn(place, body, kern, idx) => self.block(&body)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            self.expr(&cond)
+            self.block(&then_b)
+            self.leaf(&then_b.tail)
+            for i in 0..elsifs.len()
+                self.expr(&elsifs.get(i).cond)
+                self.block(&elsifs.get(i).body)
+                self.leaf(&elsifs.get(i).body.tail)
+            self.block(&else_b)
+            self.leaf(&else_b.tail)
+        XWhile(cond, body) => self.expr(&cond) + self.block(&body)
+        XField(base, field) => self.expr(&base)
+        XUnary(op, inner) => self.expr(&inner)
+        XMatch(scrut, arms) => self.arms(&scrut, &arms)
+        XTry(inner) => self.expr(&inner)
+        XBlock(body) => self.block(&body)
+        XLambda(param, body) => self.expr(&body)
+        XLambdaBlock(param, body) => self.block(&body)
+        _ => 0
+
+method RefChoice.exprs(&mut self, xs: &List[Expr]) -> Int ! alloc
+    for i in 0..xs.len()
+        self.expr(&xs.get(i))
+    0
+
+method RefChoice.arms(&mut self, scrut: &Expr, xs: &List[TArm]) -> Int ! alloc
+    self.expr(scrut)
+    byref = sa_is_ref_scrut(&self.env, scrut)
+    sty = ty_deref(&texpr_type(&self.env, scrut))
+    for i in 0..xs.len()
+        a = xs.get(i)
+        if self.typed == 1
+            sa_arm_pattern(&mut self.env, &self.enums, byref, &sty, &a.pat)
+        if a.has_suite == 1
+            self.block(&a.suite)
+            self.leaf(&a.suite.tail)
+        else
+            self.expr(&a.body)
+            self.leaf(&a.body)
+    0
+
+# `e` is what a branch is worth: `&mut place` is a choice of the struct of `place`.
+method RefChoice.leaf(&mut self, e: &Expr) -> Int ! alloc
+    match e
+        XBlock(body) => self.leaf(&body.tail)
+        XUnary(op, inner) =>
+            if op.eq("refmut") == 1
+                self.hits = self.hits + 1
+                if self.typed == 1
+                    self.found.push(trim_type_piece(&ty_deref(&texpr_type(&self.env, &inner))))
+            0
+        _ => 0
+
+method RefChoice.fns(&mut self, fns: &List[TFn]) -> Int ! alloc
+    for i in 0..fns.len()
+        self.fn_def(&fns.get(i))
+    0
+
+# Marks in `env` the structs found.
+method RefChoice.mark(&self, env: &mut TEnv) -> Int ! alloc
+    for i in 0..self.found.len()
+        si = tt_struct_find(&env.structs, &self.found.get(i))
+        if si >= 0
+            env.structs.get_mut(si).stays = 1
+    0
+
+static RefChoice.start(env: &TEnv, enums: List[TEnum]) -> RefChoice ! alloc
+    RefChoice(tenv_clone(env), enums, 0, 0, List.new[String]())
+
+# The environment of a single-file program, with the structs it chooses by reference marked.
+fn tenv_lowering(tp: &TProgram) -> TEnv ! alloc
+    env = tenv_new(tp)
+    rc = RefChoice.start(&env, tp.enums.clone())
+    rc.fns(&tp.fns)
+    rc.mark(&mut env)
+    env

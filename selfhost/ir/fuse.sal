@@ -13,6 +13,7 @@ import "../sem/borrowck.sal"
 import "../sem/protocols.sal"
 import stradd
 import block_copy
+import ref_choice
 import fused
 import desc
 import frc
@@ -117,7 +118,11 @@ fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
         XIdent(name) => lower_ident(cx, str_own(&name))
         XLambda(param, body) => fresh(cx)
         XTry(inner) => lower_try(cx, &inner)
-        XMatch(scrut, arms) => lower_match(cx, &scrut, &arms)
+        XMatch(scrut, arms) =>
+            if names_cell_param(cx, e) == 1
+                lower_expr(cx, &lend_leaf(cx, e))
+            else
+                lower_match(cx, &scrut, &arms)
         XBin(op, l, r) => lower_binary(cx, &op, &l, &r)
         XTensor(nr, nc, data) => lower_tensor_lit(cx, nr, nc, &data)
         XTo(place, inner) => lower_to(cx, &place, &inner)
@@ -125,7 +130,11 @@ fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
         XCall(name, args, targs, xp) => lower_call(cx, &name, &args, &targs)
         XField(base, field) => lower_field_moved(cx, e, &base, &field)
         XBlock(body) => lower_block_value(cx, &body)
-        XIf(cond, then_b, else_b, has_else, elsifs) => lower_if(cx, &cond, &then_b, &else_b, &elsifs)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            if names_cell_param(cx, e) == 1
+                lower_expr(cx, &lend_leaf(cx, e))
+            else
+                lower_if(cx, &cond, &then_b, &else_b, &elsifs)
         XWhile(cond, body) => lower_while(cx, &cond, &body)
         XUnary(op, inner) => lower_unary(cx, &op, &inner)
         _ => fresh(cx)
@@ -3791,10 +3800,72 @@ fn local_cells_free(cx: &mut Cx) -> Int ! alloc
 fn is_cell_ref_name(cx: &Cx, name: &String) -> Int ! alloc
     tenv_type(&cx.env, &("refcell:" + name)).eq("cell")
 
+fn arms_cell_handle(cx: &Cx, arms: &List[TArm]) -> Int ! alloc
+    for i in 0..arms.len()
+        if leaf_cell_handle(cx, &tarm_value(&arms.get(i))) == 1
+            return 1
+    0
+
+fn elsifs_cell_handle(cx: &Cx, elsifs: &List[TElsif]) -> Int ! alloc
+    for i in 0..elsifs.len()
+        if leaf_cell_handle(cx, &elsifs.get(i).body.tail) == 1
+            return 1
+    0
+
+# What a branch is worth: a handle, or a `&mut` parameter that is a cell.
+fn leaf_cell_handle(cx: &Cx, e: &Expr) -> Int ! alloc
+    max_int(names_cell_param(cx, e), is_cell_handle(cx, e))
+
+# Whether `e`, or a branch of it, is worth a cell parameter: naming it would read its value, so
+# `lend_leaf` lends it again (`&mut a` is its cell).
+fn names_cell_param(cx: &Cx, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => cx_is_cell(cx, &name)
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            for i in 0..elsifs.len()
+                if names_cell_param(cx, &elsifs.get(i).body.tail) == 1
+                    return 1
+            max_int(names_cell_param(cx, &then_b.tail), names_cell_param(cx, &else_b.tail))
+        XMatch(scrut, arms) =>
+            for i in 0..arms.len()
+                if names_cell_param(cx, &tarm_value(&arms.get(i))) == 1
+                    return 1
+            0
+        XBlock(body) => names_cell_param(cx, &body.tail)
+        _ => 0
+
+fn lend_leaf(cx: &Cx, e: &Expr) -> Expr ! alloc
+    match e
+        XIdent(name) =>
+            if cx_is_cell(cx, &name) == 1
+                XUnary("refmut", e.clone())
+            else
+                e.clone()
+        XIf(cond, then_b, else_b, has_else, elsifs) =>
+            out = List.new[TElsif]()
+            for i in 0..elsifs.len()
+                out.push(TElsif(elsifs.get(i).cond.clone(), lend_block(cx, &elsifs.get(i).body)))
+            XIf(cond.clone(), lend_block(cx, &then_b), lend_block(cx, &else_b), has_else, out)
+        XMatch(scrut, arms) =>
+            out = List.new[TArm]()
+            for i in 0..arms.len()
+                a = arms.get(i)
+                out.push(TArm(a.pat.clone(), lend_leaf(cx, &a.body), lend_block(cx, &a.suite), a.has_suite))
+            XMatch(scrut.clone(), out)
+        XBlock(body) => XBlock(lend_block(cx, &body))
+        _ => e.clone()
+
+fn lend_block(cx: &Cx, b: &TBlock) -> TBlock ! alloc
+    TBlock(b.stmts.clone(), lend_leaf(cx, &b.tail), b.id)
+
 fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     match expr
         XIdent(name) => is_cell_ref_name(cx, &name)
         XField(base, field) => tt_is_cell_param(&cx.env.structs, &texpr_type(&cx.env, expr))
+        # `r = if c { &mut a } else { &mut b }`: the cell of the one the branch chose.
+        XIf(cond, then_b, else_b, has_else, elsifs) => max_int(elsifs_cell_handle(cx, &elsifs), max_int(leaf_cell_handle(cx, &then_b.tail), leaf_cell_handle(cx, &else_b.tail)))
+        XMatch(scrut, arms) => arms_cell_handle(cx, &arms)
+        XBlock(body) => leaf_cell_handle(cx, &body.tail)
         XUnary(op, inner) =>
             if op.eq("refmut") == 1
                 cell_reborrow_place(cx, &inner)
@@ -4912,7 +4983,7 @@ fn drops_desugar_program(tp: &mut TProgram, env: &TEnv, em: &List[TEnum], seen: 
 
 # The move desugaring of a single-file program, with the facts `lower_program_with_callables` uses.
 fn drops_desugar_single(tp: &mut TProgram) -> Int ! alloc
-    env = tenv_new(tp)
+    env = tenv_lowering(tp)
     em = tp.enums.clone()
     fns = tp.fns.clone()
     drops_desugar_program(tp, &env, &em, &fns)
@@ -4937,7 +5008,7 @@ fn fuse_structs(own: &List[TStruct], graph: &List[TStruct]) -> List[TStruct] ! a
 
 # Lowers a module whose own structs and fn results are the only ones in scope.
 fn lower_program_with_callables(tp: &mut TProgram, extra: &List[String]) -> List[IrFn] ! alloc
-    env = tenv_new(tp)
+    env = tenv_lowering(tp)
     ir = lower_program_typed(tp, extra, &env, &tp.enums, &tp.fns)
     ir
 

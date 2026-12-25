@@ -1,0 +1,16 @@
+# exit: 7
+# The write is inside another block.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    r = if p.n == 1
+        &mut p
+    else
+        &mut q
+    if r.m == 1
+        r.n = 6
+    p.n + p.m

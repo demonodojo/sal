@@ -1,0 +1,19 @@
+# exit: 8
+# A struct that owns a String: the old one is released once.
+struct P
+    n: Int
+    m: Int
+
+struct N
+    s: String
+    k: Int
+
+fn main() -> Int ! alloc
+    a = N("uno".dup(), 1)
+    b = N("dos".dup(), 2)
+    r = if a.k == 1
+        &mut a
+    else
+        &mut b
+    r.s = "cinco".dup()
+    a.s.len() + b.s.len()

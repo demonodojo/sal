@@ -123,6 +123,9 @@ struct Cx<'a> {
     groups: Vec<Vec<Span>>,
     /// Blocks that end in a `return` (the block, the offset of the `return`).
     diverge: Vec<(Span, u32)>,
+    /// Owned locals of the blocks already walked: a branch that lends one of its own
+    /// (`r = if c { z = 5; &mut z } …`) leaves a reference to a value that is gone.
+    gone: HashSet<String>,
 }
 
 thread_local! {
@@ -517,6 +520,7 @@ fn run_fn<'a>(
         hi: 0,
         groups: Vec::new(),
         diverge: Vec::new(),
+        gone: HashSet::new(),
     };
     cx.ret_refs = cx.ref_carrying(&f.ret);
     for p in &f.params {
@@ -592,6 +596,11 @@ impl Cx<'_> {
 
     fn root_binding(&self, place: &str) -> Option<&Binding> {
         self.lookup(place.split('.').next().unwrap_or(place))
+    }
+
+    /// The root of `place` was a local of a block that has ended.
+    fn is_gone(&self, place: &str) -> bool {
+        self.root_binding(place).is_none() && self.gone.contains(place.split('.').next().unwrap_or(place))
     }
 
     fn push(&mut self, end: u32) {
@@ -741,6 +750,10 @@ impl Cx<'_> {
                         new: vec![(p, matches!(op, UnOp::RefMut), e.span())],
                         shared: Vec::new(),
                     },
+                    None if self.is_gone(&p) => Src {
+                        new: vec![(p, matches!(op, UnOp::RefMut), e.span())],
+                        shared: Vec::new(),
+                    },
                     None => Src::default(),
                 },
                 None => self.sources(expr),
@@ -864,11 +877,11 @@ impl Cx<'_> {
     fn mint(&mut self, src: Src, end: u32) -> Vec<usize> {
         let mut ids = src.shared;
         for (place, mutable, span) in src.new {
-            let referent_end = self
-                .root_binding(&place)
-                .filter(|b| !b.param_ref && !is_ref(&b.ty))
-                .map(|b| b.scope_end)
-                .unwrap_or(u32::MAX);
+            let referent_end = match self.root_binding(&place) {
+                Some(b) if !b.param_ref && !is_ref(&b.ty) => b.scope_end,
+                None if self.is_gone(&place) => end.max(span.end),
+                _ => u32::MAX,
+            };
             self.loans.push(Loan {
                 place,
                 mutable,
@@ -992,6 +1005,10 @@ impl Cx<'_> {
             }
         }
         self.keep_threads_to_drop(b);
+        if let Some(scope) = self.scopes.last() {
+            let owned = scope.vars.iter().filter(|(_, v)| !v.param_ref && !is_ref(&v.ty));
+            self.gone.extend(owned.map(|(k, _)| k.clone()));
+        }
         self.pop();
     }
 
@@ -1512,8 +1529,17 @@ impl Cx<'_> {
         true
     }
 
+    /// `at` is in a branch of an `if` or a `match` whose sibling makes the loan
+    /// (`if c { &mut b } else { &mut b }`): the paths through `at` never made it.
+    fn sibling_branch(&self, loan: &Loan, at: u32) -> bool {
+        self.groups.iter().any(|g| {
+            let of = |x: u32| g.iter().position(|sp| x >= sp.start && x <= sp.end);
+            matches!((of(loan.start), of(at)), (Some(i), Some(j)) if i != j)
+        })
+    }
+
     fn live_after(&self, loan: &Loan, at: u32) -> bool {
-        at >= loan.start && loan.uses.iter().any(|u| *u > at && self.reachable(at, *u, loan.start))
+        at >= loan.start && !self.sibling_branch(loan, at) && loan.uses.iter().any(|u| *u > at && self.reachable(at, *u, loan.start))
     }
 
     fn finish(&mut self) {

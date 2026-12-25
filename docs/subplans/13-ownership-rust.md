@@ -325,6 +325,14 @@ Tests: `tests/lang/drops/match_name_moves_scrutinee.sal`, `tests/lang/control_fl
 
 **Estado (2026-12-25): un `&T` no vale por un `T`, también en el selfhost.** `ty_compat_refs` (`selfhost/sem/infer.sal`) igualaba los dos en ambos sentidos: `take(&s)`, `Name(&s)`, `xs.push(&s)` o devolver un `&String` como `String` compilaban, y el valor se soltaba dos veces. Ahora es `E_TYPE`, como en el arranque; sigue sin decidirse el sentido contrario (un `T` donde se pide `&T`), porque el selfhost tipa el elemento de `list_get` como `T`. En el mismo cambio, el parser del selfhost da `E_PARSE` ante lo que sigue a un item en su línea (antes se lo saltaba) y un directorio no es un módulo. `read_file` de un directorio devuelve `""`. Tests: `ownership/err_ref_to_owned_*`, `modules/err_import_{unquoted_path,trailing_text,directory}`, `strings/read_file_directory`.
 
+**Estado (2026-12-25): una referencia elegida con `if` o `match`, en los dos compiladores.** `r = if c { &mut p } else { &mut q }` escribía en una copia.
+
+- **Structs.** Los que un `if` o un `match` elige con `&mut` no van en ranuras, como los que una fn devuelve por referencia (`stays_block`): `src/ref_choice.rs` (`selfhost/ir/ref_choice.sal`) los busca en todo el grafo antes de bajar ningún módulo, porque la forma de un struct es la misma en todos.
+- **Tipos sin bloque** (`Int`, `String`, newtypes…): `r` guarda la celda elegida (`is_cell_handle`), y la rama que nombra un parámetro `&mut` presta su celda en vez de leerla (`lend_cell_params` / `lend_leaf`).
+- **Préstamos.** `r` retiene los de todas las ramas. Una rama no ve los de su hermana (`sibling_branch`): dos ramas pueden prestar el mismo lugar, o una escribir lo que presta la otra. Prestar un local de la propia rama es `E_BORROW` si la referencia se usa después (`gone`). El selfhost no registraba ninguno de estos préstamos (`bk_bind_choice`).
+
+Tests: `tests/lang/ownership/{ref_choice_*,err_ref_choice_*}.sal`. Pendiente en el selfhost: leer un local `Copy` prestado con `&mut` (`r = &mut b; c = b; *r = 7`) se acepta y debe ser `E_BORROW`.
+
 ## Verificación
 
 | Se tocó | Comando |

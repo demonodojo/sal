@@ -1,0 +1,16 @@
+# exit: 21
+# A `&mut Int` parameter or a local.
+fn set(a: &mut Int, c: Int) -> Int
+    b = 5
+    r = if c == 1
+        a
+    else
+        &mut b
+    *r = 7
+    b
+
+fn main() -> Int
+    p = 1
+    s = set(&mut p, 1)
+    t = set(&mut p, 0)
+    p + s + t + 2

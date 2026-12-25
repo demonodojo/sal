@@ -29,6 +29,7 @@ import cextern
 import "../ir/desc.sal"
 import "../ir/frc.sal"
 import "../ir/stradd.sal"
+import "../ir/ref_choice.sal"
 import "../ir/extern_fns.sal"
 import "../ir/scalarize.sal"
 import "../pkg/rust_link.sal"
@@ -111,6 +112,11 @@ fn tenv_for_graph(order: &Graph) -> TEnv ! alloc
     graph_impl_structs(&mut all, &order.progs, 0)
     env = TEnv(List.new[String](), List.new[String](), tstructs_marked(&all, &refret), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
     tenv_graph_fill(&mut env, order, 0, order.progs.len())
+    # The layout of a struct is the same in every module, whichever one chooses it by reference.
+    rc = RefChoice.start(&env, graph_enums_t(order))
+    for i in 0..order.progs.len()
+        rc.fns(&order.progs.get(i).fns)
+    rc.mark(&mut env)
     env
 
 # Every module's structs, and the structs their fns return by reference.
@@ -2067,7 +2073,7 @@ fn emit_c_from_ast(tp: &mut TProgram) -> String ! alloc
     _f = ce_prepare_one(tp)
     user = List.new[String]()
     collect_fn_names_t(&tp.fns, &mut user)
-    env = tenv_new(tp)
+    env = tenv_lowering(tp)
     empty_enums = list_new[TEnum]()
     syms = List.new[String]()
     externs = ModuleExterns.new()

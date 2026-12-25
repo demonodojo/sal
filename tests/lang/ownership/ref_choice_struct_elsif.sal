@@ -1,0 +1,18 @@
+# exit: 10
+# Also through an `elsif`.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    s = P(3, 3)
+    r = if p.n == 2
+        &mut p
+    elsif q.n == 2
+        &mut q
+    else
+        &mut s
+    r.n = 6
+    p.n + q.n + s.n

@@ -1,0 +1,16 @@
+# exit: 12
+# Two `&mut Int` parameters chosen by a `match`.
+fn f(a: &mut Int, b: &mut Int, c: Int) -> Unit
+    r = match c
+        1 => a
+        2 =>
+            z = 1
+            b
+        _ => b
+    *r = *r + 9
+
+fn main() -> Int
+    x = 1
+    y = 2
+    f(&mut x, &mut y, 2)
+    x + y

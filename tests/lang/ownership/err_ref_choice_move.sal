@@ -1,0 +1,16 @@
+# error: E_BORROW
+# `b` cannot move while `r` may lend it.
+struct P
+    n: Int
+    s: String
+
+fn main() -> Int ! alloc
+    a = P(1, "a".dup())
+    b = P(2, "b".dup())
+    r = if a.n == 2
+        &mut b
+    else
+        &mut a
+    c = b
+    r.n = 7
+    c.n

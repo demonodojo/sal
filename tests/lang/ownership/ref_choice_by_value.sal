@@ -1,0 +1,20 @@
+# exit: 9
+# Without `&mut` the `if` gives a copy: `p` keeps its value.
+struct P
+    n: Int
+    m: Int
+
+method P.bump(&mut self) -> Int
+    self.n = self.n + 3
+    self.n
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    r = if p.n == 1
+        p
+    else
+        q
+    r.bump()
+    r.n = r.n + 1
+    r.n + p.n + q.n + 1

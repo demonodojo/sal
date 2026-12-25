@@ -202,6 +202,15 @@ thread_local! {
     /// under it: these structs stay heap blocks (see `held_by_ref`).
     static REF_RETURNED: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+    /// Structs whose `&mut` an `if` or a `match` chooses (`ref_choice`): the write goes through
+    /// the address of the chosen one, so they stay heap blocks too.
+    static REF_CHOSEN: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Sets the structs `ref_choice` found, for the program or module graph being compiled.
+pub fn set_ref_chosen(names: std::collections::HashSet<String>) {
+    REF_CHOSEN.with(|r| *r.borrow_mut() = names);
 }
 
 /// Records the structs the functions of `progs` return by reference. Must run before any
@@ -253,7 +262,7 @@ pub fn stays_block(name: &str, structs: &HashMap<String, StructDef>) -> bool {
 /// block: its address must stay the one place that holds the value, since a scalarised
 /// copy in registers would never see the writes made through the stored reference.
 fn held_by_ref(name: &str, structs: &HashMap<String, StructDef>) -> bool {
-    if REF_RETURNED.with(|r| r.borrow().contains(name)) {
+    if REF_RETURNED.with(|r| r.borrow().contains(name)) || REF_CHOSEN.with(|r| r.borrow().contains(name)) {
         return true;
     }
     structs.values().any(|d| {

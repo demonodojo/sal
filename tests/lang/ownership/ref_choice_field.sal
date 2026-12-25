@@ -1,0 +1,19 @@
+# exit: 15
+# The chosen place is a field of a struct.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn main() -> Int ! alloc
+    a = O(P(1, 1), 1)
+    b = P(2, 2)
+    r = if a.k == 1
+        &mut a.p
+    else
+        &mut b
+    r.n = 9
+    a.p.n + a.p.m + a.k + b.n + b.m

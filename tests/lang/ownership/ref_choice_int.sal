@@ -1,0 +1,11 @@
+# exit: 11
+# An Int has no block: its cell is chosen.
+fn main() -> Int
+    a = 1
+    b = 2
+    r = if a == 1
+        &mut a
+    else
+        &mut b
+    *r = 9
+    a + b

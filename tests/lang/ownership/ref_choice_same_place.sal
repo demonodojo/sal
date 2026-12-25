@@ -1,0 +1,14 @@
+# exit: 11
+# Two branches may lend the same place: only one runs.
+fn main() -> Int
+    a = 1
+    b = 2
+    k = 3
+    r = if a == 2
+        &mut b
+    elsif k == 4
+        &mut b
+    else
+        &mut a
+    *r = 6
+    a + b + k

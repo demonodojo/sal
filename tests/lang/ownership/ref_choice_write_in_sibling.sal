@@ -1,0 +1,12 @@
+# exit: 12
+# A branch may write what its sibling lends.
+fn main() -> Int
+    a = 1
+    b = 2
+    r = if a == 2
+        &mut b
+    else
+        b = 5
+        &mut a
+    *r = 7
+    a + b

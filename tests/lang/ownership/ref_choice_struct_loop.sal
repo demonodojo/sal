@@ -1,0 +1,18 @@
+# exit: 8
+# Each turn of the loop chooses again.
+struct P
+    n: Int
+    m: Int
+
+fn main() -> Int ! alloc
+    p = P(1, 1)
+    q = P(2, 2)
+    i = 0
+    while i < 3
+        r = if i == 1
+            &mut p
+        else
+            &mut q
+        r.n = r.n + 1
+        i = i + 1
+    p.n + q.n + q.m
