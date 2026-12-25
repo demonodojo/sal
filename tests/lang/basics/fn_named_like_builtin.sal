@@ -1,0 +1,42 @@
+# exit: 42
+# stdout: abc
+# A builtin's name is an ordinary name for a program (SPEC «Módulos»): what the program writes is
+# its own fn, and a method, a `for`, a literal or a release still reach the builtin.
+fn list_len(a: Int, b: Int) -> Int
+    a * b
+
+fn list_get(a: Int) -> Int
+    a + 1
+
+fn str_concat(a: Int) -> Int
+    a - 1
+
+fn strdup(a: Int) -> Int
+    a
+
+fn free(a: Int) -> Int
+    a + 2
+
+fn dict_put(a: Int) -> Int
+    a
+
+fn list_push(a: Int) -> Int
+    a
+
+fn main() -> Int ! io, alloc, panic
+    xs = List.new[Int]()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    total = 0
+    for x in &xs
+        total = total + x
+    s = "ab".dup() + "c"
+    print(&s)
+    d = {"a": 4}
+    d["b"] = 5
+    total = total + d["a"] + d["b"] + xs.len()
+    ys = List.new[String]()
+    ys.push(s.clone())
+    ys.push(s)
+    total + ys.len() + list_len(2, 3) + list_get(4) + str_concat(1) + strdup(3) + free(4) + dict_put(1) + list_push(1)

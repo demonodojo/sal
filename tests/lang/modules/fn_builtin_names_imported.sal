@@ -1,0 +1,12 @@
+# exit: 25
+# An imported fn named as a builtin is the one the module sees, flat or qualified.
+import "mods/builtin_names.sal"
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(5)
+    xs.push(1)
+    total = 0
+    for x in &xs
+        total = total + x
+    total + now_ns(3, 4) + builtin_names.list_len(3) + count(&xs) + xs.len()

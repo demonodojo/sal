@@ -80,18 +80,62 @@ fn needs_qualify(graph: &ModuleGraph) -> bool {
     !compute_clashing_names(graph).is_empty()
 }
 
-/// A fn with the name of an operation the compiler itself writes in the program (a release) or
-/// links (`sal_…`): it gets a link name of its own, as a clash between modules does.
-fn is_internal_name(f: &FnDef) -> bool {
-    if f.is_extern() {
-        return false;
+/// The builtins a program or the compiler calls by name. `is_internal_name` in
+/// `selfhost/pkg/qualify.sal` has the same text (`internal_names_match_the_selfhost`).
+const INTERNAL_NAMES: &str = " \
+    any_free argc argmax argv attention bytes_clone bytes_copy bytes_fill bytes_fill_u32 \
+    bytes_free bytes_get_i64 bytes_get_u16 bytes_get_u32 bytes_get_u8 bytes_leak bytes_len \
+    bytes_new bytes_ptr bytes_set_i64 bytes_set_u16 bytes_set_u32 bytes_set_u8 bytes_to_str \
+    bytes_view bytes_view_mem chan_close chan_free chan_new chan_recv chan_send char_to_str \
+    clang clang_obj clone_copy copy_file copy_self dict_at dict_at_mut dict_borrow_raw \
+    dict_borrow_slot dict_clear dict_clear_entries dict_clone dict_contains_key dict_free \
+    dict_free_values dict_get dict_get_or dict_has dict_index dict_iter_end dict_iter_key \
+    dict_iter_next dict_iter_value dict_keys dict_last_key dict_len dict_nested_at \
+    dict_nested_index dict_nested_put dict_new dict_pop dict_pop_or dict_put dict_remove \
+    dict_setdefault dict_update dict_values enum_box_id enum_copy enum_free enum_free_shell \
+    enum_owns enum_set enum_take eprint_str exec_capture exec_compile f64_bits_to_str float_abs \
+    float_ceil float_cos float_exp float_floor float_log float_pow float_sin float_sqrt \
+    float_tan float_to_int free gated_copy_self gated_exec_compile gated_print_str getenv \
+    image_new index int_to_float int_to_str ir_text lex_src link_objs list_box_id list_clone \
+    list_free list_free_shell list_free_strings list_get list_get_mut list_len list_new \
+    list_new_owned list_option_get_mut list_option_get_ref list_pop list_pop_drop list_push \
+    list_push_share list_reverse list_set load map map_free map_free_owned map_get map_new \
+    map_put matmul mkdir_p mutex_enter mutex_free mutex_leave mutex_new now_ns panic \
+    path_readable place_launches print print_str qmatmul read_file realpath reduce regex_valid \
+    relu reshape rms_norm rope select_str sem_acquire sem_free sem_new sem_release \
+    sem_try_acquire silu softmax str_append str_append_n str_as_int str_bytes str_bytes_copy \
+    str_char str_concat str_concat_n str_contains str_eq str_from_int str_hash str_index_from \
+    str_index_of str_into_raw str_len str_share str_skip str_slice str_to_f64_bits strdup \
+    struct_clone struct_free struct_free_box symbol_from symbol_name syscall tensor_append \
+    tensor_free thread_free thread_join thread_spawn tmp_path transpose vec_free vec_get vec_len \
+    vec_new vec_push vec_set write_file write_png ";
+
+/// The name of a builtin, or of a runtime symbol (`sal_…`): the compiler itself writes calls to
+/// it (a method `xs.len()`, a release) after this pass. A fn called so gets a link name of its
+/// own, as a clash between modules does.
+fn is_internal_name(name: &str) -> bool {
+    name.starts_with("sal_") || INTERNAL_NAMES.contains(&format!(" {name} "))
+}
+
+/// The prelude declares the builtins under their own names: those declarations are the builtins.
+fn is_prelude(modid: &str) -> bool {
+    modid == "std__prelude" || modid.ends_with("__std__prelude")
+}
+
+/// A fn of `module` that takes the place of a builtin for the modules that see it.
+fn is_internal_fn(f: &FnDef, module: &LoadedModule, graph: &ModuleGraph) -> bool {
+    !f.is_extern() && is_internal_name(&f.name) && !is_prelude(&modid_from_path(&module.path, &graph.project_root))
+}
+
+/// The call a rewrite before this pass writes (`for`, `parallel`, `Thread.spawn`): it is the
+/// builtin's whatever the module defines. The rewrites name their locals `__for…` and `__par…`.
+fn is_rewrite_call(name: &str, args: &[Expr]) -> bool {
+    match (name, args.first()) {
+        ("list_len" | "list_get", Some(Expr::Ident { name, .. })) => name.starts_with("__for"),
+        ("thread_join", Some(Expr::Ident { name, .. })) => name.starts_with("__par"),
+        ("thread_spawn", Some(Expr::Call { .. })) => args.len() == 1,
+        _ => false,
     }
-    f.name.starts_with("sal_")
-        || matches!(
-            f.name.as_str(),
-            "enum_free" | "struct_free" | "struct_free_box" | "tensor_free" | "any_free" | "list_free" | "dict_free"
-                | "bytes_free" | "list_pop_drop" | "list_new_owned" | "index"
-        )
 }
 
 fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
@@ -114,7 +158,7 @@ fn compute_clashing_names(graph: &ModuleGraph) -> HashSet<String> {
         .collect();
     for module in &graph.order {
         clashes.extend(module.program.items.iter().filter_map(|i| match i {
-            Item::Fn(f) if is_internal_name(f) => Some(f.name.clone()),
+            Item::Fn(f) if is_internal_fn(f, module, graph) => Some(f.name.clone()),
             _ => None,
         }));
     }
@@ -617,6 +661,10 @@ fn modid_from_path(path: &Path, project_root: &Path) -> String {
 }
 
 
+fn fn_link_name(modid: &str, name: &str, clashing: bool) -> String {
+    link_name(modid, name, clashing && !(is_prelude(modid) && is_internal_name(name)))
+}
+
 fn link_name(modid: &str, name: &str, clashing: bool) -> String {
     if clashing {
         format!("{modid}__{name}")
@@ -658,7 +706,7 @@ fn build_export_links(
                 Item::Enum(e) => (e.name.clone(), link_name(&modid, &e.name, clashes.contains(&e.name))),
                 Item::Frame(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
                 Item::Protocol(p) => (p.name.clone(), protocol_link_name(&modid, &p.name, clashes.contains(&p.name))),
-                Item::Fn(f) => (f.name.clone(), link_name(&modid, &f.name, clashes.contains(&f.name))),
+                Item::Fn(f) => (f.name.clone(), fn_link_name(&modid, &f.name, clashes.contains(&f.name))),
                 Item::Const(c) => (c.name.clone(), link_name(&modid, &c.name, clashes.contains(&c.name))),
                 Item::Import(_) | Item::Impl(_) => continue,
             };
@@ -957,8 +1005,8 @@ fn rename_clashing_defs(
     let mut renames: HashMap<String, String> = HashMap::new();
     for item in &mut prog.items {
         match item {
-            Item::Fn(f) if clashes.contains(&f.name) => {
-                let new = link_name(&modid, &f.name, true);
+            Item::Fn(f) if clashes.contains(&f.name) && !(is_prelude(&modid) && is_internal_name(&f.name)) => {
+                let new = fn_link_name(&modid, &f.name, true);
                 renames.insert(f.name.clone(), new.clone());
                 f.name = new;
             }
@@ -1166,7 +1214,7 @@ fn rename_expr_refs(expr: &mut Expr, renames: &HashMap<String, String>, bound: &
         }
         Expr::Call { func, type_args, args, .. } => {
             if let Expr::Ident { name, .. } = &mut **func {
-                if let Some(n) = renames.get(name.as_str()) {
+                if let Some(n) = renames.get(name.as_str()).filter(|_| !is_rewrite_call(name, args)) {
                     *name = n.clone();
                 }
             } else {
@@ -1314,7 +1362,9 @@ fn qualify_expr(expr: &mut Expr, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnos
         } => {
             if let Expr::Ident { name, span } = &mut **func {
                 check_call_visible(name, *span, ctx)?;
-                if let Some(link) = ctx.scope.internal.get(name).filter(|_| !ctx.scope.bound.contains(name)) {
+                if let Some(link) = ctx.scope.internal.get(name)
+                    .filter(|_| !ctx.scope.bound.contains(name) && !is_rewrite_call(name, args))
+                {
                     *name = link.clone();
                 }
             }
@@ -1466,9 +1516,9 @@ fn call_scopes(graph: &ModuleGraph, export_links: &HashMap<PathBuf, HashMap<Stri
     let internal: HashSet<String> = graph
         .order
         .iter()
-        .flat_map(|m| m.program.items.iter())
-        .filter_map(|i| match i {
-            Item::Fn(f) if is_internal_name(f) => Some(f.name.clone()),
+        .flat_map(|m| m.program.items.iter().map(move |i| (m, i)))
+        .filter_map(|(m, i)| match i {
+            Item::Fn(f) if is_internal_fn(f, m, graph) => Some(f.name.clone()),
             _ => None,
         })
         .collect();
@@ -1494,7 +1544,7 @@ fn call_scopes(graph: &ModuleGraph, export_links: &HashMap<PathBuf, HashMap<Stri
         .iter()
         .map(|m| {
             let mut visible = HashSet::new();
-            let mut seen = HashSet::new();
+            let mut seen = Vec::new();
             flat_visible(graph, &path_key(&m.path), &own, &mut seen, &mut visible);
             CallScope {
                 visible,
@@ -1504,8 +1554,9 @@ fn call_scopes(graph: &ModuleGraph, export_links: &HashMap<PathBuf, HashMap<Stri
                     .iter()
                     .filter(|n| !own[&path_key(&m.path)].contains(*n))
                     .filter_map(|n| {
-                        let dep = seen.iter().find(|k| own.get(*k).is_some_and(|names| names.contains(n)))?;
-                        Some((n.clone(), export_links.get(dep)?.get(n)?.clone()))
+                        // The first module in import order; the prelude's own link is the builtin.
+                        let link = seen.iter().filter_map(|k| export_links.get(k)?.get(n)).find(|l| *l != n)?;
+                        Some((n.clone(), link.clone()))
                     })
                     .collect(),
             }
@@ -1518,12 +1569,13 @@ fn flat_visible(
     graph: &ModuleGraph,
     key: &PathBuf,
     own: &HashMap<PathBuf, HashSet<String>>,
-    seen: &mut HashSet<PathBuf>,
+    seen: &mut Vec<PathBuf>,
     out: &mut HashSet<String>,
 ) {
-    if !seen.insert(key.clone()) {
+    if seen.contains(key) {
         return;
     }
+    seen.push(key.clone());
     if let Some(names) = own.get(key) {
         out.extend(names.iter().cloned());
     }
@@ -1622,6 +1674,16 @@ fn bound_names_of(prog: &Program) -> HashSet<String> {
 #[cfg(test)]
 mod generic_bound_argument_tests {
     use super::*;
+
+    /// Both compilers give a link name of its own to a fn with one of the same names.
+    #[test]
+    fn internal_names_match_the_selfhost() {
+        let sal = include_str!("../selfhost/pkg/qualify.sal");
+        let body = sal.split_once("fn is_internal_name(").expect("is_internal_name").1;
+        let text = body.split_once("\" any_free").expect("the names").1;
+        assert_eq!(format!(" any_free{}", text.split_once('"').expect("closing quote").0), INTERNAL_NAMES);
+    }
+
     #[test]
     fn renaming_preserves_parameters_and_updates_concrete_arguments() {
         let mut p = crate::parser::parse_with_generic_bounds("fn f[T: Mapping[T, Value]](x: T) -> Int\n    0\n").unwrap();

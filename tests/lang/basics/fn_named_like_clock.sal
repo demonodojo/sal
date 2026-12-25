@@ -1,0 +1,10 @@
+# exit: 12
+fn now_ns(a: Int, b: Int) -> Int
+    a + b
+
+fn str_len(a: Int) -> Int
+    a + 1
+
+fn main() -> Int ! alloc
+    s = "abc".dup()
+    now_ns(3, 4) + str_len(1) + s.len()

@@ -311,13 +311,23 @@ fn emit_ir_imported_file(source_path: String, src: &String) -> Result[String, St
                 _w3 = write_file(metapath, "hit=0\n")
                 result_ok_str(body)
 
-# 1 when `src` may define a fn named as one of the compiler's (`is_internal_name`): it takes the
-# way of a module graph, which gives it a link name of its own.
+# 1 when `src` defines a fn named as a builtin (`is_internal_name`): it takes the way of a
+# module graph, which gives it a link name of its own.
 fn src_names_internal_fn(src: &String) -> Int ! alloc
-    if src.contains("fn sal_") + src.contains("_free") + src.contains("fn index") + src.contains("fn list_pop_drop") + src.contains("fn list_new_owned") > 0
-        1
-    else
-        0
+    at = src.index_of("fn ")
+    while at >= 0
+        if at == 0 || src.char(at - 1) == 10
+            if is_internal_name(&src_ident_at(src, at + 3)) == 1
+                return 1
+        at = src.index_from("fn ", at + 3)
+    0
+
+# The name that starts at byte `from` of `src`.
+fn src_ident_at(src: &String, from: Int) -> String ! alloc
+    end = from
+    while end < src.len() && (src.char(end) == 95 || src.char(end) >= 97 && src.char(end) <= 122 || src.char(end) >= 48 && src.char(end) <= 57)
+        end = end + 1
+    src.slice(from, end)
 
 fn emit_ir_for_file(source_path: String, src: &String) -> Result[String, String] ! io, alloc
     if str_len(source_path) > 0

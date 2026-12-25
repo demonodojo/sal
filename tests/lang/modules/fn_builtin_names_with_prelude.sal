@@ -1,0 +1,12 @@
+# exit: 10
+# The prelude declares the builtins: a fn of the program takes the name in its own module only.
+import "std/prelude.sal"
+
+fn list_len(a: Int, b: Int) -> Int
+    a * b
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(5)
+    n = now_ns() * 0 + 3
+    list_len(2, 3) + xs.len() + n

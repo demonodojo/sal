@@ -1,0 +1,17 @@
+# exit: 23
+# `parallel` and `Thread.spawn` reach the builtins whatever the program calls its fns.
+fn thread_join(a: Int) -> Int
+    a + 1
+
+fn thread_spawn(a: Int, b: Int) -> Int
+    a * b
+
+fn work(n: Int) -> Int
+    n * 2
+
+fn main() -> Int ! alloc, io, panic
+    parallel
+        a = work(3)
+        b = work(4)
+    t = Thread.spawn(work, 1)
+    a + b + t.join() + thread_join(0) + thread_spawn(2, 3)

@@ -1,0 +1,8 @@
+# exit: 11
+# Under an alias the module's fn has its qualifier; the bare name is still the builtin.
+import "mods/builtin_names.sal" as b
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(5)
+    list_len(&xs) + b.list_len(4) + b.now_ns(1, 1)

@@ -1,0 +1,8 @@
+fn now_ns(a: Int, b: Int) -> Int
+    a + b
+
+fn list_len(a: Int) -> Int
+    a * 2
+
+fn count(xs: &List[Int]) -> Int
+    xs.len() + list_len(1)
