@@ -108,7 +108,7 @@ const INTERNAL_NAMES: &str = " \
     str_index_of str_into_raw str_len str_share str_skip str_slice str_to_f64_bits strdup \
     struct_clone struct_free struct_free_box symbol_from symbol_name syscall tensor_append \
     tensor_free thread_free thread_join thread_spawn tmp_path transpose vec_free vec_get vec_len \
-    vec_new vec_push vec_set write_file write_png ";
+    vec_new vec_push vec_set where write_file write_png ";
 
 /// The name of a builtin, or of a runtime symbol (`sal_…`): the compiler itself writes calls to
 /// it (a method `xs.len()`, a release) after this pass. A fn called so gets a link name of its

@@ -3996,7 +3996,7 @@ fn infer_argmax(c: &mut IC, tys: &List[String]) -> String ! alloc
 
 fn infer_unary_tensor(tys: &List[String]) -> String ! alloc
     if tys.len() >= 1 && ty_is_tensor(&tys.get(0)) == 1
-        tys.get(0).clone()
+        ty_deref(&tys.get(0))
     else
         "Unknown"
 
@@ -4157,7 +4157,7 @@ fn infer_rms_norm(c: &mut IC, tys: &List[String]) -> String ! alloc
         a = tys.get(0)
         w = tys.get(1)
         _f = infer_rms_shapes(c, &a, &w)
-        a.clone()
+        ty_deref(&a)
     else
         "Unknown"
 
@@ -4230,7 +4230,8 @@ fn infer_tensor_op_ok(op: &String) -> Int ! alloc
         "ge" => 1
         _ => 0
 
-# Checks `a op b` when at least one side is a tensor; returns the base tensor type.
+# Checks `a op b` when at least one side is a tensor; returns the base tensor type. The
+# operands are lent and the result is a new tensor: `&t * 2.0` is a `Tensor`, not a `&Tensor`.
 fn infer_tensor_binary(c: &mut IC, op: &String, lt: &String, rt: &String) -> String ! alloc
     if infer_tensor_op_ok(op) == 0
         _f = ic_fail(c, &"E_TYPE: this operator is not defined on tensors")
@@ -4239,9 +4240,9 @@ fn infer_tensor_binary(c: &mut IC, op: &String, lt: &String, rt: &String) -> Str
     else
         _f = 0
     if ty_is_tensor(lt) == 1
-        lt.dup()
+        ty_deref(lt)
     else
-        rt.dup()
+        ty_deref(rt)
 
 fn infer_tensor_pair(c: &mut IC, lt: &String, rt: &String) -> Int ! alloc
     if infer_same_elem(lt, rt) == 0
@@ -4859,11 +4860,18 @@ fn infer_unary(c: &mut IC, op: &String, inner: &Expr) -> String ! alloc
     match op
         "not" =>
             infer_check_not_tensor(c, &ut)
-            ut
+            infer_unary_result(ut)
         "ref" => infer_ref_of(&ut, 0)
         "refmut" => infer_ref_of(&ut, 1)
         "deref" => ty_peel_ref(&ut)
-        _ => ut
+        _ => infer_unary_result(ut)
+
+# `-x` and `!x` of a lent tensor give a new tensor.
+fn infer_unary_result(ut: String) -> String ! alloc
+    if ty_is_tensor(&ut) == 1
+        ty_deref(&ut)
+    else
+        ut
 
 # `&r` of a reference reborrows its referent: there is no `&&T`. A `&mut` of a shared reference
 # stays shared, so the mismatch shows where `&mut` is expected (src/infer.rs `infer_ref_unary`).

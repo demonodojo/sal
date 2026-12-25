@@ -1,0 +1,7 @@
+# exit: 5
+# `where` is a builtin over frames: a fn of the program with that name is the program's.
+fn where(a: Int, b: Int) -> Int
+    a + b
+
+fn main() -> Int
+    where(2, 3)

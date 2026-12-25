@@ -2552,7 +2552,8 @@ fn emit_host_tensor_fn(
                         Some(&mut ptrs),
                         Some(&mut uid),
                     );
-                    uid = tmp;
+                    // Both counters name values (`pret_N`): neither goes back.
+                    uid = uid.max(tmp);
                 }
             }
             IrInst::TensorRebind { dest, src } => {

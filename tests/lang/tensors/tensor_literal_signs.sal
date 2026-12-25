@@ -1,0 +1,7 @@
+# exit: 11
+# A cell keeps its sign, and an Int cell is a Float: the maxima are at 0, 2 and 3 (0 + 2 * 4 + 3).
+fn main() -> Int ! alloc
+    a = tensor[[1.0, -2.0]]
+    b = tensor[[-3, -5, -1]]
+    c = tensor[[1, 0.5], [(2.0), 3]]
+    argmax(a, 2) + argmax(b, 3) * 4 + argmax(c, 4)

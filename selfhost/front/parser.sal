@@ -960,7 +960,8 @@ fn parse_tensor_rows(pr: &mut Parser, nrows: Int, ncols: Int, data: List[String]
         _a = p_advance(pr)
         _e = p_enter_group(pr)
         rowc = parse_tensor_cells(pr, 0, &mut data)
-        _b = p_accept(pr, TK_RBRACK())
+        if p_accept(pr, TK_RBRACK()) == 0
+            p_first_err(pr, "parse error: expected ]")
         _l = p_leave_group(pr)
         _n = p_skip_group_nls(pr)
         _c = p_accept(pr, TK_COMMA())
@@ -971,29 +972,41 @@ fn parse_tensor_rows(pr: &mut Parser, nrows: Int, ncols: Int, data: List[String]
             nc = ncols
         parse_tensor_rows(pr, nrows + 1, nc, data)
     else
+        if tok_kind(pr, p_peek(pr)) != TK_RBRACK()
+            p_first_err(pr, "parse error: expected [ for row")
         XTensor(nrows, ncols, data)
 
+# The cells of a row, each a number with its sign. Any other cell is an error: skipping it would
+# shift the ones that follow.
 fn parse_tensor_cells(pr: &mut Parser, rowc: Int, data: &mut List[String]) -> Int ! alloc
-    _s = p_skip_group_nls(pr)
-    k = tok_kind(pr, p_peek(pr))
-    if k == TK_RBRACK()
+    p_skip_group_nls(pr)
+    if tok_kind(pr, p_peek(pr)) == TK_RBRACK() || p_has_err(pr) == 1
         rowc
-    elsif k == TK_EOF()
-        rowc
-    elsif k == TK_FLOAT()
-        _d = list_push(data, tok_own(pr, p_peek(pr)))
-        _a = p_advance(pr)
-        parse_tensor_cells(pr, rowc + 1, data)
-    elsif k == TK_INT()
-        _d = list_push(data, int_to_str(tok_ival(pr, p_peek(pr))))
-        _a = p_advance(pr)
-        parse_tensor_cells(pr, rowc + 1, data)
-    elsif k == TK_COMMA()
-        _a = p_advance(pr)
-        parse_tensor_cells(pr, rowc, data)
     else
-        _a = p_advance(pr)
-        parse_tensor_cells(pr, rowc, data)
+        cell = tensor_cell(&parse_expr(pr))
+        if cell.len() == 0
+            p_first_err(pr, "E_TYPE: a cell of a tensor literal is a number")
+        data.push(cell)
+        p_skip_group_nls(pr)
+        if p_accept(pr, TK_COMMA()) == 1
+            parse_tensor_cells(pr, rowc + 1, data)
+        else
+            rowc + 1
+
+# The text of a cell as a C float without its suffix (`-2.0`; the Int `3` is `3.0`), or "".
+fn tensor_cell(e: &Expr) -> String ! alloc
+    match e
+        XFloat(_bits, txt) => txt.clone()
+        XInt(v) => v.to_str() + ".0"
+        XUnary(op, inner) =>
+            text = tensor_cell(&inner)
+            if op.eq("neg") == 0 || text.len() == 0
+                ""
+            elsif text.char(0) == 45
+                text.slice(1, text.len())
+            else
+                "-" + text
+        _ => ""
 
 fn or_place(place: &String, fallback: &String) -> String ! alloc
     if str_len(place) == 0
@@ -1484,16 +1497,11 @@ fn parse_ident_primary(pr: &mut Parser) -> Expr ! alloc
             _a = p_advance(pr)
             _g = p_enter_group(pr)
             _n = p_skip_group_nls(pr)
-            if tok_kind(pr, p_peek(pr)) == TK_LBRACK()
-                te = parse_tensor_rows(pr, 0, 0, list_new[String]())
-                _n2 = p_skip_group_nls(pr)
-                _b = p_accept(pr, TK_RBRACK())
-                _h = p_leave_group(pr)
-                te
-            else
-                _b = p_accept(pr, TK_RBRACK())
-                _h = p_leave_group(pr)
-                XTensor(0, 0, list_new[String]())
+            te = parse_tensor_rows(pr, 0, 0, list_new[String]())
+            _n2 = p_skip_group_nls(pr)
+            _b = p_accept(pr, TK_RBRACK())
+            _h = p_leave_group(pr)
+            te
         else
             parse_ident_or_call(pr, &name)
     else

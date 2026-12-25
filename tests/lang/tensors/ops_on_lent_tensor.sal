@@ -1,0 +1,24 @@
+# exit: 7
+# The operators lend their operands: over a `&Tensor` they give a new `Tensor`, not a `&Tensor`.
+# argmax of [2, 4], [-1, -2], [3, 2], [0, 2], [1, 0] is 1 + 0 + 0 + 1 + 0, plus 5.
+fn double(x: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu
+    x * 2.0
+
+fn negated(x: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu
+    -x
+
+fn from_scalar(x: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu
+    4.0 - x
+
+fn less(x: &Tensor[F32, 1, 2] on cpu, y: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu
+    x * y - x
+
+fn rectified(x: &Tensor[F32, 1, 2] on cpu) -> Tensor[F32, 1, 2] on cpu
+    relu(x)
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    b = tensor[[1.0, 2.0]]
+    c = tensor[[1.0, -2.0]]
+    n = argmax(double(&a), 2) + argmax(negated(&a), 2) + argmax(from_scalar(&a), 2)
+    n + argmax(less(&a, &b), 2) + argmax(rectified(&c), 2) + 5
