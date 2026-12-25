@@ -1,0 +1,8 @@
+# error: E_TYPE
+# A struct has one field of each name.
+struct S
+    x: Int
+    x: Int
+
+fn main() -> Int
+    0

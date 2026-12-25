@@ -1,0 +1,30 @@
+# exit: 19
+# A line that opens with `(` or `-` after an indented block is a statement of its own.
+fn after_if(x: Int) -> Int
+    y = x
+    if x == 1
+        y = 2
+    else
+        y = 3
+    (y + 1) * 2
+
+fn after_match(x: Int) -> Int
+    y = match x
+        1 => 2
+        _ => 0
+    (y + 1)
+
+fn after_while(n: Int) -> Int
+    i = 0
+    while i < n
+        i = i + 1
+    (i * 2)
+
+fn after_minus(x: Int) -> Int
+    y = 0
+    if x == 1
+        y = 5
+    -y + 7
+
+fn main() -> Int
+    after_if(1) + after_match(1) + after_while(4) + after_minus(1)

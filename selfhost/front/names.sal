@@ -1,0 +1,64 @@
+# A name is declared once where it is declared (SPEC «Módulos»): the items of a module, the fields
+# of a struct, the variants of an enum and the parameters of a fn; and no type takes the name of a
+# built-in one. Runs right after the parse. Mirror of `src/names.rs`.
+import "../ast/tast.sal"
+import "../ast/thash.sal"
+
+# The first repeated name, as a message; "" when there is none.
+fn repeated_name(tp: &TProgram) -> String ! alloc
+    items = HT.new(tp.fns.len() + tp.structs.len() + tp.enums.len() + tp.consts.len())
+    for s in &tp.structs
+        fields = List.new[String]()
+        for f in &s.fields
+            fields.push(f.name.dup())
+        msg = item_name(&mut items, &s.name, 1) + repeated_in(&fields, &"field", &s.name)
+        if msg.len() > 0
+            return first_message(&msg)
+    for e in &tp.enums
+        variants = List.new[String]()
+        for v in &e.variants
+            variants.push(v.name.dup())
+        msg = item_name(&mut items, &e.name, 1) + repeated_in(&variants, &"variant", &e.name)
+        if msg.len() > 0
+            return first_message(&msg)
+    for k in &tp.consts
+        msg = item_name(&mut items, &k.name, 0)
+        if msg.len() > 0
+            return first_message(&msg)
+    for f in &tp.fns
+        params = List.new[String]()
+        for p in &f.params
+            params.push(p.name.dup())
+        # The methods of a type are `methods_check_defs`'s: two types share `len`.
+        item = if f.mkind == 0
+            item_name(&mut items, &f.name, 0)
+        else
+            ""
+        msg = item + repeated_in(&params, &"parameter", &f.name)
+        if msg.len() > 0
+            return first_message(&msg)
+    ""
+
+fn first_message(msgs: &String) -> String ! alloc
+    msgs.slice(0, msgs.index_of("\n"))
+
+fn item_name(items: &mut HT, name: &String, is_type: Int) -> String ! alloc
+    if is_type == 1 && is_builtin_type_name(name) == 1
+        return "E_TYPE: `" + name + "` is a built-in type\n"
+    seen = items.get(name)
+    if seen.len() > 0
+        return "E_TYPE: `" + name + "` is defined twice\n"
+    items.put(name, &"1")
+    ""
+
+fn repeated_in(names: &List[String], what: &String, owner: &String) -> String ! alloc
+    seen = HT.new(names.len())
+    for name in names
+        known = seen.get(name)
+        if known.len() > 0 && name.eq("_") == 0
+            return "E_TYPE: `" + owner + "` has two " + what + "s `" + name + "`\n"
+        seen.put(name, &"1")
+    ""
+
+fn is_builtin_type_name(name: &String) -> Int ! alloc
+    " Int Float Bool String Symbol Unit List Dict Bytes Tensor Thread Semaphore Mutex Channel any ".contains(" " + name + " ")

@@ -1,0 +1,10 @@
+# error: E_TYPE
+# A struct is defined once in a module.
+struct A
+    x: Int
+
+struct A
+    y: Int
+
+fn main() -> Int
+    0

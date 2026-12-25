@@ -6,6 +6,7 @@ import "../ast/tshape.sal"
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../ast/tygeneric.sal"
+import "../ast/internal_names.sal"
 
 # One export of a dependency module: which dep, the export name, the link name used in IR/C.
 struct Link
@@ -153,16 +154,6 @@ fn name_is_clashing(order: &Graph, n: Int, name: &String) -> Int ! alloc
         internal_fn_defined(order, n, name)
     else
         0
-
-# The name of a builtin, or of a runtime symbol (`sal_…`): the compiler itself writes calls to it
-# (a method `xs.len()`, a release) after this pass. A fn called so gets a link name of its own,
-# as a clash between modules does. The text is `INTERNAL_NAMES` of src/qualify.rs, whose test
-# `internal_names_match_the_selfhost` compares both.
-fn is_internal_name(name: &String) -> Int ! alloc
-    if name.index_of("sal_") == 0
-        1
-    else
-        " any_free argc argmax argv attention bytes_clone bytes_copy bytes_fill bytes_fill_u32 bytes_free bytes_get_i64 bytes_get_u16 bytes_get_u32 bytes_get_u8 bytes_leak bytes_len bytes_new bytes_ptr bytes_set_i64 bytes_set_u16 bytes_set_u32 bytes_set_u8 bytes_to_str bytes_view bytes_view_mem chan_close chan_free chan_new chan_recv chan_send char_to_str clang clang_obj clone_copy copy_file copy_self dict_at dict_at_mut dict_borrow_raw dict_borrow_slot dict_clear dict_clear_entries dict_clone dict_contains_key dict_free dict_free_values dict_get dict_get_or dict_has dict_index dict_iter_end dict_iter_key dict_iter_next dict_iter_value dict_keys dict_last_key dict_len dict_nested_at dict_nested_index dict_nested_put dict_new dict_pop dict_pop_or dict_put dict_remove dict_setdefault dict_update dict_values enum_box_id enum_copy enum_free enum_free_shell enum_owns enum_set enum_take eprint_str exec_capture exec_compile f64_bits_to_str float_abs float_ceil float_cos float_exp float_floor float_log float_pow float_sin float_sqrt float_tan float_to_int free gated_copy_self gated_exec_compile gated_print_str getenv image_new index int_to_float int_to_str ir_text lex_src link_objs list_box_id list_clone list_free list_free_shell list_free_strings list_get list_get_mut list_len list_new list_new_owned list_option_get_mut list_option_get_ref list_pop list_pop_drop list_push list_push_share list_reverse list_set load map map_free map_free_owned map_get map_new map_put matmul mkdir_p mutex_enter mutex_free mutex_leave mutex_new now_ns panic path_readable place_launches print print_str qmatmul read_file realpath reduce regex_valid relu reshape rms_norm rope select_str sem_acquire sem_free sem_new sem_release sem_try_acquire silu softmax str_append str_append_n str_as_int str_bytes str_bytes_copy str_char str_concat str_concat_n str_contains str_eq str_from_int str_hash str_index_from str_index_of str_into_raw str_len str_share str_skip str_slice str_to_f64_bits strdup struct_clone struct_free struct_free_box symbol_from symbol_name syscall tensor_append tensor_free thread_free thread_join thread_spawn tmp_path transpose vec_free vec_get vec_len vec_new vec_push vec_set write_file write_png ".contains(" " + name + " ")
 
 # The prelude declares the builtins under their own names: those declarations are the builtins.
 # `key` is the canonical path: a module may import it as `../prelude.sal`.

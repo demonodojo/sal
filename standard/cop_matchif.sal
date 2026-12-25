@@ -688,7 +688,8 @@ fn mi_collect_elsifs(src: &String, lex: &Lex, n: Int, if_i: Int, fam: Int, scrut
         return mi_collect_elsifs(src, lex, n, if_i, fam, scrut, lead, start, arms, j)
     if lex.kind(j) == TK_ELSE
         return mi_finish_else(src, lex, n, if_i, scrut, arms, j)
-    return MiPack(1, start, mi_if_end(src, lex, ind, suite_end), scrut, lead, arms)
+    # Without an `else` the `match` would leave values with no arm, which is E_TYPE (SPEC «match»).
+    return mi_fail()
 
 fn mi_finish_else(src: &String, lex: &Lex, n: Int, if_i: Int, scrut: String, arms: List[MiArm], else_i: Int) -> MiPack ! alloc
     ind = mi_skip_to_indent(lex, n, else_i + 1)

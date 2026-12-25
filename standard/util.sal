@@ -7,3 +7,15 @@ fn skip_nl(lex: &Lex, n: Int, i: Int) -> Int ! alloc
         skip_nl(lex, n, i + 1)
     else
         i
+
+# The file defines a fn `name`: a call to it is no call to the builtin of that name.
+fn defines_fn(src: &String, name: &String) -> Int ! alloc
+    head = "fn " + name
+    at = src.index_of(&head)
+    while at >= 0
+        after = at + head.len()
+        opens = after < src.len() && (src.char(after) == 40 || src.char(after) == 91)
+        if opens && (at == 0 || src.char(at - 1) == 10)
+            return 1
+        at = src.index_from(&head, after)
+    0

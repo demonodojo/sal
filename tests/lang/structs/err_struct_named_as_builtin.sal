@@ -1,0 +1,7 @@
+# error: E_TYPE
+# A type does not take the name of a built-in one.
+struct String
+    x: Int
+
+fn main() -> Int
+    0

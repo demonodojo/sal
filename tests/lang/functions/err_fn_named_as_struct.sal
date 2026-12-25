@@ -1,0 +1,10 @@
+# error: E_TYPE
+# A fn and a struct do not share a name.
+struct f
+    x: Int
+
+fn f() -> Int
+    2
+
+fn main() -> Int
+    f()

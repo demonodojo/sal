@@ -225,7 +225,7 @@ debería pasar `standard check`. Reglas actuales:
 | `Style/ConstFn` | `fn`/`method`/`static` en mayúsculas con cuerpo constante → constante de módulo; sus llamadas pierden `()` |
 | `Style/DupString` | `strdup("…")` → `d"…"` |
 | `Style/StringPlus` | `str_concat`/`str_append` → `+` |
-| `Style/MatchIf` | Cadena `if`/`elsif` homogénea → `match` |
+| `Style/MatchIf` | Cadena `if`/`elsif`/`else` homogénea → `match` |
 | `Style/Elsif` | `else` + `if` anidado → `elsif` |
 | `Style/And` | `if` anidado con el mismo `else` → `&&` |
 | `Style/PlusLiteral` | `d"…"` dentro de una suma `+` → literal normal |

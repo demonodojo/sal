@@ -1,4 +1,3 @@
 # error: E_TYPE
-# selfhost-xfail: the selfhost has no builtin table, so it cannot tell an unknown fn from a builtin: the call reaches the linker (undefined reference), not E_TYPE
 fn main() -> Int
     nope(1)

@@ -308,6 +308,15 @@ fn standard_method_skip_is_clean() {
     assert_eq!(check.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&check.stderr));
 }
 
+/// A fn of the file named like a builtin is not the builtin.
+#[test]
+fn standard_own_fn_named_as_builtin_is_clean() {
+    let input = read_fixture("own_builtin_name_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, input);
+}
+
 #[test]
 fn standard_fix_and() {
     let input = read_fixture("and_in.sal");

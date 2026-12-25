@@ -81,7 +81,7 @@ fn needs_qualify(graph: &ModuleGraph) -> bool {
 }
 
 /// The builtins a program or the compiler calls by name. `is_internal_name` in
-/// `selfhost/pkg/qualify.sal` has the same text (`internal_names_match_the_selfhost`).
+/// `selfhost/ast/internal_names.sal` has the same text (`internal_names_match_the_selfhost`).
 const INTERNAL_NAMES: &str = " \
     any_free argc argmax argv attention bytes_clone bytes_copy bytes_fill bytes_fill_u32 \
     bytes_free bytes_get_i64 bytes_get_u16 bytes_get_u32 bytes_get_u8 bytes_leak bytes_len \
@@ -1679,7 +1679,7 @@ mod generic_bound_argument_tests {
     /// Both compilers give a link name of its own to a fn with one of the same names.
     #[test]
     fn internal_names_match_the_selfhost() {
-        let sal = include_str!("../selfhost/pkg/qualify.sal");
+        let sal = include_str!("../selfhost/ast/internal_names.sal");
         let body = sal.split_once("fn is_internal_name(").expect("is_internal_name").1;
         let text = body.split_once("\" any_free").expect("the names").1;
         assert_eq!(format!(" any_free{}", text.split_once('"').expect("closing quote").0), INTERNAL_NAMES);

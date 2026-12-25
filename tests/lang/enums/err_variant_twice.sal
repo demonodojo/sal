@@ -1,0 +1,8 @@
+# error: E_TYPE
+# An enum has one variant of each name.
+enum E
+    A
+    A
+
+fn main() -> Int
+    0

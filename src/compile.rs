@@ -49,6 +49,7 @@ pub struct CompileArtifacts {
 pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let source = crate::reflect::with_reflect(source).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&source)).map_err(|d| vec![d])?;
+    crate::names::check(&program)?;
     crate::interp::expand_interpolation(&mut program);
     crate::inline_for::unroll_inline_for(&mut program)?;
     crate::for_loops::desugar_for(&mut program)?;
@@ -72,6 +73,7 @@ pub fn compile_file(path: &Path, opts: &CompileOptions) -> Result<CompileArtifac
     })?;
     let source = crate::reflect::with_reflect(&source).map_err(|d| vec![d])?;
     let mut program = parse(&crate::interp::with_prelude_enums(&source)).map_err(|d| vec![d])?;
+    crate::names::check(&program)?;
     crate::interp::expand_interpolation(&mut program);
     crate::inline_for::unroll_inline_for(&mut program)?;
     crate::for_loops::desugar_for(&mut program)?;

@@ -1908,6 +1908,13 @@ impl Parser {
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut e = self.parse_primary()?;
         loop {
+            // A dedented expression has consumed the preceding newline.
+            // A leading ( or [ opens the next statement: it is no call and no index.
+            if self.group == 0 && self.pos > 0
+                && matches!(self.tokens[self.pos - 1].kind, TokenKind::Dedent | TokenKind::Newline)
+                && !self.at(TokenKind::Dot) {
+                break;
+            }
             self.skip_group_newlines();
             if self.trailing_lambda_ahead() {
                 let lambda = self.parse_lambda()?;

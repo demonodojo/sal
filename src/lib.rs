@@ -29,6 +29,7 @@ pub mod methods;
 mod mapping_literals;
 mod mapping_access;
 pub mod modules;
+mod names;
 pub mod ir;
 pub mod layout;
 pub mod lexer;

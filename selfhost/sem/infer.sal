@@ -14,6 +14,7 @@ import mapping_literals
 import consteval
 import exhaustive
 import "../ast/tygeneric.sal"
+import "../ast/internal_names.sal"
 
 # `env` binds names to type texts; `err` is empty or holds the first message; `ret` and `allow`
 # are one-slot cells (the fn's declared return type and whether `return` is allowed); `sigs`
@@ -53,6 +54,8 @@ struct IC
     # Each `for x in xs` still unresolved (`__forN_v`), as "fn\tlocal\ttype": `for_resolve`
     # (`for_loops.sal`) rewrites the loop by it.
     fors: List[String]
+    # The fns a module with imports can call; empty when the caller does not know them.
+    callable: HT
 
 fn ic_new(tp: &TProgram) -> IC ! alloc
     ic_build(tp, 0, 0)
@@ -82,7 +85,7 @@ fn ic_build_vals(tp: &TProgram, nres: Int, rec: Int, vals: List[CVal]) -> IC ! a
     infer_names_enums(&mut names, &mut arity, &mut vtab, &mut tnames, &tp.enums, 0, (&tp.enums).len())
     infer_type_names_structs(&mut tnames, &tp.structs, 0, (&tp.structs).len())
     imports = (&tp.imports).len()
-    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String]())
+    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String](), HT.new(8))
 
 fn ic_cell_str() -> List[String] ! alloc
     xs = List.new[String]()
@@ -2686,11 +2689,28 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         # `Self.m(..)` in a provided body where `m` is not a static of the protocol.
         ic_fail(c, &("E_TYPE: `Self` names no static `" + name + "` of the protocol"))
         "Unknown"
+    elsif infer_no_such_fn(c, name) == 1
+        ic_fail(c, &("E_TYPE: unknown function `" + name + "`"))
+        "Unknown"
     else
         infer_builtin_args(c, args, at, dot_skip, tys)
         # The arguments may hold calls of their own: the offset of this one comes back.
         c.xp.set(0, at)
         infer_builtin_call(c, name, args, tys, targs)
+
+# `name` is no fn, struct, variant nor builtin (`is_runtime_builtin` in src/infer.rs). A name with
+# `$`, `.` or `__` comes from a rewrite or from the qualification of a module.
+fn infer_no_such_fn(c: &IC, name: &String) -> Int ! alloc
+    if name.contains("$") + name.contains(".") + name.contains("__") > 0
+        0
+    elsif is_internal_name(name) == 1 || ic_get(&c.names, name) != 0 || ic_get(&c.arity, name) != 0
+        0
+    elsif tt_struct_find(&c.env.structs, name) >= 0 || infer_imported_variant(c, name) == 1
+        0
+    elsif c.has_imports > 0 && c.callable.fill.get(0) == 0
+        0
+    else
+        ic_get(&c.callable, name) == 0
 
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
@@ -5659,12 +5679,14 @@ fn infer_program(tp: &TProgram) -> Result[Int, String] ! alloc
         list_free(vals)
         result_err_int(&err)
     else
-        infer_with_vals(tp, vals)
+        infer_with_vals(tp, vals, &List.new[String]())
 
 # `vals` already holds the constants visible in `tp` (its own and, when the caller
-# evaluated the graph, the imported ones).
-fn infer_with_vals(tp: &TProgram, vals: List[CVal]) -> Result[Int, String] ! alloc
+# evaluated the graph, the imported ones). `callables` are the fns it can call, when it has imports.
+fn infer_with_vals(tp: &TProgram, vals: List[CVal], callables: &List[String]) -> Result[Int, String] ! alloc
     c = ic_build_vals(tp, 0, 0, vals)
+    for f in callables
+        c.callable.put(f, &"1")
     checked = infer_protocol_bodies(&mut c, 0, tp.protocols.len())
     r = if result_is_err(&checked) == 1
         checked

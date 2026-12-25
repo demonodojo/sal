@@ -1,0 +1,7 @@
+# error: E_TYPE
+# A fn has one parameter of each name.
+fn f(a: Int, a: Int) -> Int
+    a
+
+fn main() -> Int
+    f(1, 2)

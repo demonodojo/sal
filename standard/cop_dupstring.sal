@@ -5,6 +5,8 @@ import util
 CODE_DUP = "Style/DupString"
 
 fn cop_dupstring(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
+    if defines_fn(src, &"strdup") == 1
+        return 0
     n = lex.len()
     cop_dup_go(src, lex, offs, 0, n)
 

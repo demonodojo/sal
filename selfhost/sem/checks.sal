@@ -12,10 +12,11 @@ import consteval
 # Ok(0), or Err(message) for the first violation in `prog`.
 fn check_program(tp: &TProgram) -> Result[Int, String] ! alloc
     none = List.new[TProgram]()
-    check_program_in(tp, &none)
+    check_program_in(tp, &none, &List.new[String]())
 
-# `progs`: every program of the module graph (empty when single-file).
-fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String] ! alloc
+# `progs`: every program of the module graph (empty when single-file). `callables`: the fns the module
+# can call, its own and the imported ones.
+fn check_program_in(tp: &TProgram, progs: &List[TProgram], callables: &List[String]) -> Result[Int, String] ! alloc
     if list_len(progs) == 0
         check_after_infer(tp, progs, infer_program(tp))
     else
@@ -26,9 +27,9 @@ fn check_program_in(tp: &TProgram, progs: &List[TProgram]) -> Result[Int, String
             result_err_int(&diag_coded(&err, &"E_TYPE"))
         elsif tp.impls.len() > 0
             view = check_impl_view(tp, progs)
-            check_after_infer(tp, progs, infer_with_vals(&view, vals))
+            check_after_infer(tp, progs, infer_with_vals(&view, vals, callables))
         else
-            check_after_infer(tp, progs, infer_with_vals(tp, vals))
+            check_after_infer(tp, progs, infer_with_vals(tp, vals, callables))
 
 # Add imported types named by this module's standalone impls to the inference view.
 fn check_impl_view(tp: &TProgram, progs: &List[TProgram]) -> TProgram ! alloc

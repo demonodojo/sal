@@ -171,13 +171,13 @@ Cada fase pasa los tests de su pase (tabla de AGENTS.md), `memory_asan` desde la
 
 ## Huecos anteriores encontrados (fuera de este subplan)
 
-Con tipos sin `Drop` siguen como estaban, porque el selfhost los baja igual y cambiarlos rompe la paridad; se cierran aparte, en los dos compiladores:
+Todos cerrados (comprobado con ASan y LSan en los dos compiladores el 2026-12-25):
 
-- `Some(P(1, s))` con el constructor dentro no suelta el struct del payload (`payload_field_type` solo mira un `Ident`).
-- Un `let` anotado de tipo distinto de `String` (`let xs: List[Int] = …`) no se suelta.
+- ~~`Some(P(1, s))` con el constructor dentro no suelta el struct del payload.~~
+- ~~Un `let` anotado de tipo distinto de `String` (`let xs: List[Int] = …`) no se suelta.~~
 - ~~El fallo de `try` no suelta los locales vivos.~~ Cerrado en el subplan 13 (2026-12-17): suelta lo que un `return` en ese punto, también lo movido a un argumento de una llamada que no corre.
-- Un `Dict[K, V]` con `V` un struct sin descriptor (con una `List`, por ejemplo) no suelta sus valores.
-- `1.to_str()`: el lexer toma `1.` como FLOAT; `1.5.to_str()` sí funciona.
+- ~~Un `Dict[K, V]` con `V` un struct sin descriptor (con una `List`, por ejemplo) no suelta sus valores.~~
+- `1.to_str()` no es un fallo: `1.` es un `FLOAT` (SPEC, terminales del lexer); se escribe `(1).to_str()`.
 
 ## Comprobaciones en el selfhost (fase 3, primera parte)
 

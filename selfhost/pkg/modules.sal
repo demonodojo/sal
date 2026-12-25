@@ -769,7 +769,12 @@ fn check_all_modules_order(order: &Graph, i: Int, n: Int, proot: &String) -> Res
         else
             tp = list_get(&order.progs, i)
             view = check_graph_type_view(&tp, &order.progs)
-            fx = check_program_in(&view, &order.progs)
+            callables = List.new[String]()
+            seen = callable_fn_names(order, i, proot, &mut callables)
+            fx = if result_is_err(&seen) == 1
+                seen
+            else
+                check_program_in(&view, &order.progs, &callables)
             if result_is_err(&fx) == 1
                 fx
             else
@@ -788,16 +793,6 @@ fn check_graph_type_view(tp: &TProgram, progs: &List[TProgram]) -> TProgram ! al
         _e = union_enums(&mut enums, &dep.enums, 0, dep.enums.len())
         i = i + 1
     TProgram(tp.fns.clone(), tp.imports.clone(), structs, tp.aliases.clone(), graph_view_enums(&enums, &tp.enums), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
-
-fn check_all_effects(order: &Graph, i: Int, n: Int) -> Result[Int, String] ! alloc
-    if i >= n
-        result_ok(0)
-    else
-        fx = check_program_in(&list_get(&order.progs, i), &order.progs)
-        if result_is_err(&fx) == 1
-            fx
-        else
-            check_all_effects(order, i + 1, n)
 
 fn graph_source_digest(order: &Graph) -> String ! io, alloc
     graph_source_digest_go(order, 0, list_len(&order.mods), "")

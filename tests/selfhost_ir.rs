@@ -2105,6 +2105,7 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/control_flow/match_name_takes_rest.sal",
     "tests/lang/control_flow/match_unit_variant_assigns.sal",
     "tests/lang/control_flow/match_local_ctor_unit.sal",
+    "tests/lang/control_flow/paren_line_after_block.sal",
     "tests/lang/drops/match_name_moves_scrutinee.sal",
     "tests/lang/ownership/get_mut_lends_element.sal",
     "tests/lang/ownership/match_lent_element_payload.sal",

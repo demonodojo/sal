@@ -1,0 +1,15 @@
+fn str_len(n: Int) -> Int
+    n + 1
+
+fn list_len[T](x: &T) -> Int
+    3
+
+fn strdup(s: String) -> Int
+    s.len()
+
+fn str_concat(a: Int, b: Int) -> Int
+    a * b
+
+fn main() -> Int
+    x = strdup("ab")
+    str_len(x) + list_len(&x) + str_concat(2, 3)

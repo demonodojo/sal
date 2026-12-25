@@ -214,6 +214,8 @@ fn chain_append_lines(src: &String, lex: &Lex, n: Int, i: Int, var: &String, par
                         chain_append_lines(src, lex, n, ti, var, parts, end2)
 
 fn cop_stringplus(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
+    if defines_fn(src, &"str_concat") + defines_fn(src, &"str_append") > 0
+        return 0
     n = lex.len()
     cop_plus_assign_go(src, lex, offs, 0, n)
     cop_plus_call_go(src, lex, offs, 0, n)

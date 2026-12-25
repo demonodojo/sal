@@ -1,5 +1,6 @@
 import lexer
 import patch
+import util
 
 struct Spec
     mode: Int
@@ -682,6 +683,8 @@ fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> 
         return off_skip()
     fix = build_fix(src, &spec, call)
     if fix.len() == 0
+        return off_skip()
+    if defines_fn(src, &name) == 1
         return off_skip()
     msg = method_msg(&name, &spec)
     off_new(CODE_METHOD, msg, lex.start(i), call.rparen + 1, 1, fix)

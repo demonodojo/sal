@@ -9,6 +9,7 @@ import threads
 import drop_call
 import for_loops
 import shadow
+import names
 import "../sem/methods.sal"
 import "../sem/protocols.sal"
 import "../sem/specialize.sal"
@@ -2940,7 +2941,12 @@ fn desugar_spawn(tp: TProgram, src: &String, errs: &mut List[String]) -> TProgra
 # Each `let` that shadows gets a name of its own (`shadow.sal`), after every other rewrite.
 fn desugar_shadow(tp: TProgram, errs: &mut List[String]) -> TProgram ! alloc
     if errs.len() == 0
-        rename_shadowed(&mut tp.fns)
+        repeated = repeated_name(&tp)
+        if repeated.len() > 0
+            errs.push(repeated)
+            0
+        else
+            rename_shadowed(&mut tp.fns)
     tp
 
 # `drop(x)` → `__sal_drop(x)` (`drop_call.sal`), and the module gets the generic fn.
