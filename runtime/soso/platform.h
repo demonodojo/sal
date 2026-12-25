@@ -10,6 +10,7 @@
 #define SEEK_END 2
 #define R_OK 4
 #define PATH_MAX 4096
+#define LONG_MAX __LONG_MAX__
 typedef struct { int64_t fd; int error; } FILE;
 extern FILE *sal_os_stdout, *sal_os_stderr;
 #define stdout sal_os_stdout

@@ -213,3 +213,18 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(&sal_os_tls_set),
     assert!(result.status.success(), "SDK ABI header: {}",
         String::from_utf8_lossy(&result.stderr));
 }
+
+/// The runtime as the Soso SDK compiles it (`scripts/sal-sdk.sh` in the soso repo): without
+/// libc headers, so a name that only linux declares fails here and not in the SDK build.
+#[test]
+fn soso_runtime_compiles_freestanding() {
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    for part in ["sal_runtime.c", "kernels.c", "soso/format.c", "soso/memory.c"] {
+        let result = std::process::Command::new("clang")
+            .args(["--target=x86_64-unknown-none-elf", "-DSAL_SOSO", "-ffreestanding", "-fno-builtin", "-mno-red-zone", "-fsyntax-only"])
+            .arg(runtime.join(part))
+            .output()
+            .expect("clang is required for the Soso runtime test");
+        assert!(result.status.success(), "{part}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
