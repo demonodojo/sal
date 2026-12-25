@@ -391,6 +391,7 @@ fn dv_expr_go(c: &mut DevC, e: &Expr) -> String ! alloc
         XIf(cond, then_b, else_b, has_else, elsifs) => dv_if(c, &cond, &then_b, &else_b, &elsifs)
         XWhile(cond, body) => dv_while(c, &cond, &body)
         XLambda(param, body) => dv_lambda(c, &param, &body)
+        XLambdaBlock(_, _) => "Unknown"
         XMatch(scrut, arms) => dv_match(c, &scrut, &arms)
 
 # `:nombre` is `__symbol("nombre")`: a `Symbol`, which lives on cpu like a `String`.

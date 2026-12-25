@@ -1,0 +1,46 @@
+# exit: 18
+# `other => e` takes the scrutinee as a `let` would: it moves an owned value, and the arms that do
+# not take it release it (SPEC «match», «Memoria»).
+enum Shape
+    Dot
+    Name(String)
+
+struct P
+    s: Shape
+
+fn len(s: &Shape) -> Int
+    match s
+        Dot => 0
+        Name(n) => n.len()
+
+# `other` is read only: its arm releases it, and the other arm releases `s`.
+fn read(s: Shape) -> Int
+    match s
+        Dot => 1
+        other => len(&other)
+
+fn field(p: P) -> Int
+    match p.s
+        Dot => 1
+        other => len(&other)
+
+fn keep(s: Shape) -> Shape ! alloc
+    match s
+        Dot => Name("abc".dup())
+        other => other
+
+fn mk(n: Int) -> Shape ! alloc
+    if n == 0
+        Dot
+    else
+        Name("abc".dup())
+
+fn made(n: Int) -> Shape ! alloc
+    match mk(n)
+        Dot => Name("xyz".dup())
+        other => other
+
+fn main() -> Int ! alloc
+    a = read(Dot) + read(Name("abc".dup())) + field(P(Dot)) + field(P(Name("de".dup())))
+    b = len(&keep(Dot)) + len(&keep(Name("vwxyz".dup())))
+    a + b + len(&made(0)) + len(&made(1)) - 3

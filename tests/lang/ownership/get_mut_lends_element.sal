@@ -1,0 +1,20 @@
+# exit: 9
+# `get_mut` lends `&mut T`, also of a `Copy` element.
+struct P
+    n: Int
+    s: String
+
+fn bump(p: &mut P) -> Int
+    p.n = p.n + 1
+    0
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(3, "abc".dup()))
+    bump(xs.get_mut(0))
+    q = xs.get_mut(0)
+    q.n = q.n + 2
+    ns = List.new[Int]()
+    ns.push(4)
+    *ns.get_mut(0) = 3
+    xs.get(0).n + ns.get(0)

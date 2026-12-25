@@ -1,0 +1,11 @@
+# error: E_TYPE
+# A `match` covers every variant, as in Rust (SPEC «match»).
+enum Shape
+    Dot
+    Line(Int)
+    Box(Int, Int)
+
+fn main() -> Int
+    match Line(3)
+        Dot => 0
+        Line(n) => n

@@ -1,0 +1,165 @@
+# A `match` covers every value of its scrutinee, as in Rust (SPEC «match»). Mirror of
+# src/exhaustive.rs: the arms are a matrix of patterns, one column per value still to look at. A
+# column of an enum is split by variant; any other type needs an arm that always matches.
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "../ast/tygeneric.sal"
+
+# A value no arm matches, as text; "" when every value has its arm.
+fn match_missing(enums: &List[TEnum], arms: &List[TArm], ty: &String) -> String ! alloc
+    if arms.len() > 0
+        if arms.get(arms.len() - 1).pat.kind == 0
+            return ""
+    rows = List.new[List[TPat]]()
+    for a in &arms
+        row = List.new[TPat]()
+        row.push(a.pat.clone())
+        rows.push(row)
+    cols = List.new[String]()
+    cols.push(ty.dup())
+    out = List.new[String]()
+    if ex_missing(enums, &rows, &cols, &mut out) == 1
+        out.get(0).dup()
+    else
+        ""
+
+# 1 when some value matches no row; `out` gets one text per column.
+fn ex_missing(enums: &List[TEnum], rows: &List[List[TPat]], cols: &List[String], out: &mut List[String]) -> Int ! alloc
+    if cols.len() == 0
+        return rows.len() == 0
+    ei = ex_enum(enums, rows, &cols.get(0))
+    if ex_has_variant(enums, ei, rows) == 0
+        # No arm looks at the variant here: what is left are the rows that take any value.
+        rest = List.new[List[TPat]]()
+        for r in &rows
+            if ex_is_any(enums, ei, &r.get(0)) == 1
+                rest.push(ex_pats_from(r, 1))
+        out.push("_")
+        return ex_missing(enums, &rest, &ex_tys_from(cols, 1), out)
+    if ei < 0
+        # A variant of an enum this module does not know: nothing to compare with.
+        return 0
+    vi = 0
+    while vi < enums.get(ei).variants.len()
+        if ex_missing_variant(enums, ei, vi, rows, cols, out) == 1
+            return 1
+        vi = vi + 1
+    0
+
+fn ex_missing_variant(enums: &List[TEnum], ei: Int, vi: Int, rows: &List[List[TPat]], cols: &List[String], out: &mut List[String]) -> Int ! alloc
+    e = &enums.get(ei)
+    v = &e.variants.get(vi)
+    n = v.fields.len()
+    sub = List.new[List[TPat]]()
+    for r in &rows
+        p = &r.get(0)
+        if ex_is_any(enums, ei, p) == 1 || ex_short(&p.name).eq(&v.name) == 1
+            row = List.new[TPat]()
+            i = 0
+            while i < n
+                if p.kind == 3 && i < p.args.len()
+                    row.push(p.args.get(i).clone())
+                else
+                    row.push(TPat(0, 0, "", "", List.new[TPat]()))
+                i = i + 1
+            i = 1
+            while i < r.len()
+                row.push(r.get(i).clone())
+                i = i + 1
+            sub.push(row)
+    tys = List.new[String]()
+    vals = tg_args(&ty_deref(&cols.get(0)))
+    for f in &v.fields
+        if vals.len() == e.tparams.len()
+            tys.push(tg_subst(f, &e.tparams, &vals))
+        else
+            tys.push(f.dup())
+    i = 1
+    while i < cols.len()
+        tys.push(cols.get(i).dup())
+        i = i + 1
+    found = List.new[String]()
+    if ex_missing(enums, &sub, &tys, &mut found) == 0
+        return 0
+    text = v.name.dup()
+    i = 0
+    while i < n
+        sep = if i == 0
+            "("
+        else
+            ", "
+        text = text + sep + found.get(i)
+        i = i + 1
+    if n > 0
+        text = text + ")"
+    out.push(text)
+    while i < found.len()
+        out.push(found.get(i).dup())
+        i = i + 1
+    1
+
+# The enum of a column: the one its type names, or else the one that has a variant the rows name.
+# -1 when there is none.
+fn ex_enum(enums: &List[TEnum], rows: &List[List[TPat]], ty: &String) -> Int ! alloc
+    base = ty_base(&ty_deref(ty))
+    i = 0
+    while i < enums.len()
+        if enums.get(i).name.eq(&base) == 1
+            return i
+        i = i + 1
+    for r in &rows
+        if r.get(0).kind == 3
+            i = 0
+            while i < enums.len()
+                if ex_variant_of(&enums.get(i), &r.get(0).name) == 1
+                    return i
+                i = i + 1
+    -1
+
+fn ex_variant_of(e: &TEnum, name: &String) -> Int ! alloc
+    short = ex_short(name)
+    for v in &e.variants
+        if v.name.eq(&short) == 1
+            return 1
+    0
+
+# 1 for `_` and for a name that is no variant of the enum.
+fn ex_is_any(enums: &List[TEnum], ei: Int, p: &TPat) -> Int ! alloc
+    if p.kind == 0
+        1
+    elsif p.kind == 1 && ei >= 0
+        ex_variant_of(&enums.get(ei), &p.name) == 0
+    else
+        p.kind == 1
+
+fn ex_has_variant(enums: &List[TEnum], ei: Int, rows: &List[List[TPat]]) -> Int ! alloc
+    for r in &rows
+        k = r.get(0).kind
+        if k == 3 || k == 1 && ex_is_any(enums, ei, &r.get(0)) == 0
+            return 1
+    0
+
+# `mod__Variant` is the `Variant` of an enum renamed by a clash.
+fn ex_short(name: &String) -> String ! alloc
+    from = 0
+    at = name.index_of("__")
+    while at >= 0
+        from = at + 2
+        at = name.index_from("__", from)
+    name.slice(from, name.len())
+
+fn ex_pats_from(ps: &List[TPat], from: Int) -> List[TPat] ! alloc
+    out = List.new[TPat]()
+    i = from
+    while i < ps.len()
+        out.push(ps.get(i).clone())
+        i = i + 1
+    out
+
+fn ex_tys_from(ts: &List[String], from: Int) -> List[String] ! alloc
+    out = List.new[String]()
+    i = from
+    while i < ts.len()
+        out.push(ts.get(i).dup())
+        i = i + 1
+    out

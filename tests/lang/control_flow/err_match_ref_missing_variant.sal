@@ -1,0 +1,13 @@
+# error: E_TYPE
+enum Tree[T]
+    Leaf
+    Node(T, Tree[T], Tree[T])
+
+fn size(t: &Tree[Int]) -> Int
+    match t
+        Node(_, Leaf, Leaf) => 1
+        Node(_, l, Leaf) => 1 + size(l)
+        Leaf => 0
+
+fn main() -> Int ! alloc
+    size(&Node(1, Leaf, Leaf))

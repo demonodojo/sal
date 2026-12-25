@@ -1,0 +1,36 @@
+# exit: 47
+# Every variant, a name, `_`, and nested patterns that cover their field between them.
+enum C
+    A
+    B
+
+enum P
+    Two(C, C)
+    One(Int)
+
+enum Tree[T]
+    Leaf
+    Node(T, Tree[T], Tree[T])
+
+fn pair(p: &P) -> Int
+    match p
+        Two(A, A) => 1
+        Two(B, _) => 2
+        Two(_, B) => 3
+        One(7) => 4
+        One(n) => n
+
+fn size(t: &Tree[Int]) -> Int
+    match t
+        Leaf => 0
+        Node(_, Leaf, r) => 1 + size(&r)
+        Node(_, Node(_, a, b), r) => 2 + size(&a) + size(&b) + size(&r)
+
+fn name(n: Int) -> Int
+    match n
+        1 => 10
+        other => other
+
+fn main() -> Int ! alloc
+    t = Node(1, Node(2, Leaf, Leaf), Node(3, Leaf, Leaf))
+    pair(&Two(A, A)) + pair(&Two(B, B)) + pair(&Two(A, B)) + pair(&One(7)) + pair(&One(20)) + size(&t) + name(1) + name(4)

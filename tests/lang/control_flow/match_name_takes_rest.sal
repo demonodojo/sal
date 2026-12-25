@@ -1,0 +1,46 @@
+# exit: 0
+# stdout: 7 30 8 5 12 2 9 rest one
+# A name that is no variant binds the scrutinee and matches whatever is left (SPEC «match»).
+enum Shape
+    Dot
+    Line(Int)
+    Box(Int, Int)
+
+fn area(s: &Shape) -> Int
+    match s
+        Dot => 0
+        Line(n) => n
+        Box(w, h) => w * h
+
+fn first(n: Int) -> Int
+    match n
+        1 => 30
+        other => other
+
+fn only(n: Int) -> Int
+    match n
+        other => other + 1
+
+fn rest(s: &Shape) -> Int
+    match s
+        Dot => 5
+        other => area(other)
+
+# The arms after the name are not reached.
+fn shadowed(s: &Shape) -> Int
+    match s
+        Line(_) => 2
+        other => 9
+        Dot => 1
+
+fn text(s: String) -> String ! alloc
+    match s
+        "a" => "one".dup()
+        other => other
+
+fn main() -> Int ! alloc, io
+    a = first(7).to_str() + " " + first(1).to_str() + " " + only(7).to_str()
+    b = rest(&Dot).to_str() + " " + rest(&Box(3, 4)).to_str()
+    c = shadowed(&Line(1)).to_str() + " " + shadowed(&Dot).to_str()
+    print(a + " " + b + " " + c + " " + text("rest".dup()) + " " + text("a".dup()))
+    0

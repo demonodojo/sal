@@ -1,0 +1,12 @@
+# error: E_BORROW
+# A payload that is not `Copy` does not move out of a reference.
+fn take(s: String) -> Int
+    s.len()
+
+fn f(o: &Option[String]) -> Int
+    match o
+        Some(s) => take(s)
+        None => 0
+
+fn main() -> Int ! alloc
+    f(&Some("abc".dup()))

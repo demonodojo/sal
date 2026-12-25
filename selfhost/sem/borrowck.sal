@@ -82,6 +82,8 @@ struct BK
     types: BKTypes
     refs: BKRefs
     fl: MoveFlow
+    # The names the open `match` arms bind to an owned payload behind a reference.
+    lent: List[String]
 
 # Build each typed state record separately. Keeping nested List.new expressions out of
 # the outer BK constructor prevents stage-1 generated argument temporaries from aliasing
@@ -171,7 +173,7 @@ fn bk_new(tp: &TProgram) -> BK ! alloc
     types = bk_types_new(tp)
     refs = bk_refs_new()
     flow = MoveFlow.new(&tp.enums, &tp.structs)
-    BK(env, err, loans, moves, events, owners, scopes, branches, cells, types, refs, flow)
+    BK(env, err, loans, moves, events, owners, scopes, branches, cells, types, refs, flow, List.new[String]())
 
 fn bk_clock(c: &BK) -> Int ! alloc
     list_get(&c.cells, 0)
@@ -906,11 +908,16 @@ fn bk_visit_ident(c: &mut BK, name: &String, mode: Int, pos: Int) -> Int ! alloc
         bk_note(c, name, pos)
     elsif mode == 2
         c.fl.use_place(name)
+        if tt_index_of(&c.lent, name, 0, c.lent.len()) >= 0
+            # SPEC «Memoria»: a non-`Copy` payload does not move out of a reference.
+            bk_fail(c, &("E_BORROW: cannot move `" + name + "` out of a reference: use `.clone()`"))
         bk_maybe_move(c, name, pos)
     else
         c.fl.use_place(name)
 
 fn bk_visit_unary(c: &mut BK, op: &String, inner: &Expr, mode: Int) -> Int ! alloc
+    if op.eq("refmut") == 1 && mode != 0 && bk_place(inner).len() > 0 && bk_behind_shared(c, inner) == 1
+        bk_fail(c, &("E_BORROW: cannot borrow `" + bk_place(inner) + "` as `&mut` through a `&` reference"))
     # Only a use by value moves out of the reference: `*r + "x"` and `(*r).len()` read it.
     if str_eq(op, &"deref") == 1
         if mode == 2
@@ -1092,7 +1099,10 @@ fn bk_visit_match(c: &mut BK, scrut: &Expr, arms: &List[TArm], mode: Int) -> Int
     _a = bk_visit(c, scrut, bk_child(mode))
     place = bk_place(scrut)
     sty = bk_scrut_ty(c, scrut, arms)
-    bty = sty.dup()
+    bty = if own_ty_is_ref(&sty) == 0 && sty.len() > 0 && bk_behind_ref(c, scrut) == 1
+        "&" + sty
+    else
+        sty.dup()
     if place.len() == 0 || sty.len() == 0 || own_ty_is_ref(&sty) == 1 || bk_copy(c, &sty) == 1
         sty = ""
     before = c.fl.snap()
@@ -1134,7 +1144,12 @@ fn bk_arms(c: &mut BK, arms: &List[TArm], i: Int, n: Int, mode: Int, gid: Int, p
         mark = tenv_len(&c.env)
         if c.cells.get(3) == 1
             bk_type_binders(c, &arm.pat, bty)
+        lent = c.lent.len()
+        if own_ty_is_ref(bty) == 1
+            bk_lent_binders(c, &arm.pat, &ty_deref(bty))
         _a = bk_arm(c, &arm, mode)
+        while c.lent.len() > lent
+            c.lent.pop()
         tenv_truncate(&mut c.env, mark)
         bk_branch(c, mode, gid, s)
         c.fl.exit_pattern(&arm.pat)
@@ -1162,6 +1177,22 @@ fn bk_type_binders(c: &mut BK, p: &TPat, ty: &String) -> Int ! alloc
                 tenv_bind(&mut c.env, &a.name, &bt)
             elsif a.kind == 3
                 bk_type_binders(c, &a, &bt)
+    0
+
+# The names of `p` that hold a payload that is not `Copy`, of a value of type `sty` behind a reference.
+fn bk_lent_binders(c: &mut BK, p: &TPat, sty: &String) -> Int ! alloc
+    if p.kind != 3
+        return 0
+    for i in 0..p.args.len()
+        a = p.args.get(i)
+        ft = tt_variant_field_type(&c.fl.enums, sty, &own_last_seg(&p.name), i)
+        if ft.len() == 0 || own_ty_is_ref(&ft) == 1 || bk_copy(c, &ft) == 1
+            ()
+        elsif a.kind == 1
+            c.lent.push(a.name.dup())
+        else
+            bk_lent_binders(c, a, &ft)
+            ()
     0
 
 fn bk_arm(c: &mut BK, arm: &TArm, mode: Int) -> Int ! alloc

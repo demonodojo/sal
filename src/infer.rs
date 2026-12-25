@@ -1366,6 +1366,7 @@ Expr::Int { .. } => Type::Named {
                     arm_spans.push(arm.body.span());
                 }
             }
+            crate::exhaustive::check(arms, &scrut_ty, types, *span)?;
             // Every arm that gives a value gives the `match`'s type (`&String` is not `String`).
             if let Some(first) = arm_tys.first() {
                 for (ty, sp) in arm_tys.iter().zip(&arm_spans).skip(1) {
@@ -6230,7 +6231,7 @@ fn is_string_type(t: &Type) -> bool {
     is_string_type_raw(peel_refs(t))
 }
 
-fn peel_refs(ty: &Type) -> &Type {
+pub(crate) fn peel_refs(ty: &Type) -> &Type {
     match ty {
         Type::Ref { inner, .. } => peel_refs(inner),
         other => other,

@@ -79,13 +79,36 @@ impl Shadow {
 
     fn block(&mut self, b: &mut Block) {
         let open = self.scope.len();
-        for st in &mut b.stmts {
-            self.stmt(st);
+        for mut st in std::mem::take(&mut b.stmts) {
+            let value = match &mut st {
+                Stmt::Let { init: v, .. } | Stmt::Assign { value: v, .. } | Stmt::Expr(v) | Stmt::Return { value: Some(v), .. } => Some(v),
+                _ => None,
+            };
+            if let Some(v) = value {
+                self.lift_scrutinee(v, &mut b.stmts);
+            }
+            self.stmt(&mut st);
+            b.stmts.push(st);
         }
         if let Some(t) = &mut b.tail {
+            self.lift_scrutinee(t, &mut b.stmts);
             self.expr(t);
         }
         self.scope.truncate(open);
+    }
+
+    /// `match f()` with an arm `other => e`: the value gets a local, so that arm takes it from there
+    /// (`name_takes_scrutinee`) and any other arm releases it.
+    fn lift_scrutinee(&mut self, e: &mut Expr, out: &mut Vec<Stmt>) {
+        let Expr::Match { scrutinee, arms, .. } = e else { return };
+        if matches!(scrutinee.as_ref(), Expr::Ident { .. }) || !arms.iter().any(|a| names_scrutinee(&a.pattern)) {
+            return;
+        }
+        self.next += 1;
+        let (name, span) = (format!("match${}", self.next), scrutinee.span());
+        let mut init = std::mem::replace(scrutinee.as_mut(), Expr::Ident { name: name.clone(), span });
+        self.expr(&mut init);
+        out.push(Stmt::Let { name, ty: None, init, frozen: false, stack: false, span });
     }
 
     fn stmt(&mut self, st: &mut Stmt) {
@@ -181,6 +204,7 @@ impl Shadow {
             Expr::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
                 for a in arms {
+                    name_takes_scrutinee(scrutinee, a);
                     let open = self.scope.len();
                     self.pattern(&mut a.pattern);
                     self.expr(&mut a.body);
@@ -214,6 +238,39 @@ impl Shadow {
             _ => {}
         }
     }
+}
+
+/// A name that is no variant (a variant starts with an upper case letter).
+fn names_scrutinee(p: &Pattern) -> bool {
+    matches!(p, Pattern::Ident(name, _) if !name.starts_with(char::is_uppercase))
+}
+
+/// `match s` with an arm `other => e`: the name is another variable that takes what `s` holds, as
+/// in Rust (it moves an owned value, copies a `Copy` one, lends a `&T`), so the arm is
+/// `_ => { let other = s; e }`.
+fn name_takes_scrutinee(scrutinee: &Expr, arm: &mut MatchArm) {
+    let Expr::Ident { name: from, .. } = scrutinee else { return };
+    let Pattern::Ident(name, span) = &arm.pattern else { return };
+    if !names_scrutinee(&arm.pattern) {
+        return;
+    }
+    let span = *span;
+    let bind = Stmt::Let {
+        name: name.clone(),
+        ty: None,
+        init: Expr::Ident { name: from.clone(), span },
+        frozen: false,
+        stack: false,
+        span,
+    };
+    arm.pattern = Pattern::Wild(span);
+    if let Expr::Block(b) = &mut arm.body {
+        b.stmts.insert(0, bind);
+        return;
+    }
+    let at = arm.body.span();
+    let body = std::mem::replace(&mut arm.body, Expr::Unit { span: at });
+    arm.body = Expr::Block(Block { stmts: vec![bind], tail: Some(Box::new(body)), span: at });
 }
 
 #[cfg(test)]

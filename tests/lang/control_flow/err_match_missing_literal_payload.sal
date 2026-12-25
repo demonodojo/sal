@@ -1,0 +1,10 @@
+# error: E_TYPE
+# A literal inside a variant covers only that value.
+enum Shape
+    Dot
+    Line(Int)
+
+fn main() -> Int
+    match Line(3)
+        Dot => 0
+        Line(3) => 1

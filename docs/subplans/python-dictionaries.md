@@ -2010,5 +2010,6 @@ Open, and marked:
   builtins to tell an unknown name from a runtime call. Failing every name that matches nothing
   would also reject the runtime calls that the selfhost and the preludes make (`str_to_f64_bits`,
   `dict_pop`, `str_as_int`…). These are three tests, marked `selfhost-xfail`.
-- Soso: not built here, because there is no SDK (`/lib/sal`). The dictionary runtime is the same C
-  as on Linux, with no `SAL_SOSO` branch.
+- Soso: checked by hand on 2026-12-25, not in CI. 14 dictionary and collection programs, `TreeMap`
+  included, built with an SDK made from this runtime, run in QEMU with the expected results. The SDK
+  is built by `scripts/sal-sdk.sh` of the soso repo; `/lib/sal` is only its path inside soso.

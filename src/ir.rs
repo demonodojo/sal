@@ -7416,6 +7416,15 @@ fn moves_flagged_field(e: &Expr, env: &HashMap<String, String>) -> bool {
     found.get()
 }
 
+/// `_`, or a name that no enum has as a variant.
+fn match_arm_takes_rest(pat: &Pattern, strings: &StringEnv) -> bool {
+    match pat {
+        Pattern::Wild(_) => true,
+        Pattern::Ident(name, _) => find_variant_in_enums(name, &strings.enums).is_none(),
+        _ => false,
+    }
+}
+
 fn lower_match_switch(
     scrut: String,
     scrut_ty: Option<Type>,
@@ -7435,8 +7444,12 @@ fn lower_match_switch(
     let mut default_val = "0".to_string();
     for arm in arms {
         match &arm.pattern {
-            Pattern::Wild(_) => {
+            // `_` and a name that is no variant take what is left: no later arm is reached.
+            Pattern::Wild(_) | Pattern::Ident(_, _) if match_arm_takes_rest(&arm.pattern, strings) => {
                 let mut arm_env = env.clone();
+                if let Pattern::Ident(name, _) = &arm.pattern {
+                    arm_env.insert(name.clone(), scrut.clone());
+                }
                 default_val = lower_arm_body(
                     &arm.body,
                     &mut default_body,
@@ -7449,8 +7462,9 @@ fn lower_match_switch(
                     host_literals,
                     strings,
                 );
+                break;
             }
-            Pattern::Ident(vname, _) if find_variant_in_enums(vname, &strings.enums).is_some() => {
+            Pattern::Ident(vname, _) => {
                 let (edef, vdef) = find_variant_in_enums(vname, &strings.enums).unwrap();
                 let tag = enum_variant_tag(edef, vdef);
                 let mut arm_env = env.clone();
@@ -7468,27 +7482,6 @@ fn lower_match_switch(
                     strings,
                 );
                 switch_arms.push(SwitchArm { tag, body, value });
-            }
-            Pattern::Ident(_, _) => {
-                let mut arm_env = env.clone();
-                let mut body = Vec::new();
-                let value = lower_arm_body(
-                    &arm.body,
-                    &mut body,
-                    &mut arm_env,
-                    counter,
-                    regions,
-                    tensors,
-                    dim_params,
-                    fn_names,
-                    host_literals,
-                    strings,
-                );
-                switch_arms.push(SwitchArm {
-                    tag: 0,
-                    body,
-                    value,
-                });
             }
             Pattern::Variant { name, args, .. } => {
                 let tag = match find_variant_in_enums(name, &strings.enums) {
@@ -7722,10 +7715,14 @@ fn match_arm_cond(
                     edef.variants
                         .iter()
                         .find(|v| v.name == *name && v.fields.is_empty())
-                        .map(|_| ())
+                        .map(|v| enum_variant_tag(edef, v))
                 }),
                 _ => None,
             };
+            // Only the first variant without payload is the value 0: any other has its tag.
+            if enum_unit.is_some_and(|tag| tag != 0) {
+                return (nested_pattern_cond(scrut, pat, counter, instructions, strings), env);
+            }
             if enum_unit.is_some() {
                 *counter += 1;
                 let dest = format!("t{counter}");

@@ -12,6 +12,7 @@ import protocols
 import provided_copy
 import mapping_literals
 import consteval
+import exhaustive
 import "../ast/tygeneric.sal"
 
 # `env` binds names to type texts; `err` is empty or holds the first message; `ret` and `allow`
@@ -282,9 +283,8 @@ fn ty_is_tensor(t: &String) -> Int ! alloc
 # `a` is the value, `b` what is expected (src/infer.rs `types_compatible`): the same type
 # structurally, `Unknown` matching anything, `&mut T` reborrowing as `&T` but not the other way
 # round, a bare generic name matching any of its instances, and `Box[String]` its instance
-# `Box__String`. One divergence: the self-host types a list element read (`list_get`) as the
-# value `T` where the bootstrap lends `&T`, so a value where a reference is expected is not
-# decided here (the `&T`/`T` clash of `if` and `match` arms is `ty_ref_owned_clash`).
+# `Box__String`. One divergence: a value `T` where a `&T` is expected is not decided here (the
+# clash of `if` and `match` arms is `ty_ref_owned_clash`); a `&T` for an owned `T` is an error.
 fn ty_compat(a: &String, b: &String) -> Int ! alloc
     ta = ts_trim(a)
     tb = ts_trim(b)
@@ -1034,7 +1034,11 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
         _f = ic_fail(c, &("`" + base + "` holds `any[P]`: it has no `clone`"))
         "Unknown"
     elsif bi.len() > 0
-        infer_recv_call(c, rty, &bi, args, id, kind)
+        r = infer_recv_call(c, rty, &bi, args, id, kind)
+        if base.eq("List") + fld.eq("get_mut") == 2
+            infer_get_mut_ty(&r)
+        else
+            r
     elsif si == 0
         _f = ic_fail(c, &("type `" + base + "` has no method `" + fld + "`"))
         "Unknown"
@@ -1043,6 +1047,13 @@ fn infer_instance_nominal(c: &mut IC, rty: &String, base: &String, fld: &String,
         "Unknown"
     else
         infer_recv_call(c, rty, &mangled, args, id, kind)
+
+# `xs.get_mut(i)` lends the element as `&mut T`, also a `Copy` one (`infer_list_get` in src/infer.rs).
+fn infer_get_mut_ty(r: &String) -> String ! alloc
+    if r.len() == 0 || r.eq("Unknown") == 1 || ty_is_mut_ref(r) == 1
+        r.dup()
+    else
+        "&mut " + ty_deref(r)
 
 # `x.clone()` on a struct or enum of the program is the copy builtin of its kind (`x.clone()` is a
 # deep copy, SPEC «Memoria»); the other builtin types are in `mth_builtin`.
@@ -3579,12 +3590,10 @@ fn infer_builtin_call(c: &mut IC, name: &String, args: &List[Expr], tys: &List[S
     if name.eq("print") == 1 && ty_is(&ty_deref(&infer_t_arg(tys, 0)), &"Symbol") == 1
         # A Symbol is not a String: its name comes from `.to_str()` (subplan 19).
         ic_fail(c, &"print takes a String or a number, not a Symbol; use `.to_str()`")
-    match name
-        "list_push" => infer_stored_get(c, args, tys, 1)
-        "list_set" => infer_stored_get(c, args, tys, 2)
-        _ => 0
     t = infer_typed_builtin(c, name, tys, targs)
-    if t.len() > 0
+    if t.len() > 0 && name.eq("list_get") == 1
+        infer_lent_elem(c, args, tys, &t)
+    elsif t.len() > 0
         t
     else
         infer_builtin_call_old(c, name, args, tys)
@@ -3659,21 +3668,28 @@ fn infer_no_spaces(t: &String) -> String ! alloc
         i = i + 1
     out + t.slice(at, t.len())
 
-# SPEC «Memoria»: `xs.get(i)` lends a non-`Copy` element (`&T`, `infer_list_get` in src/infer.rs),
-# so the list cannot store it: that takes a `.clone()`.
-fn infer_stored_get(c: &mut IC, args: &List[Expr], tys: &List[String], i: Int) -> Int ! alloc
-    if i >= args.len() || i >= tys.len()
-        0
+# SPEC «Memoria»: `get` lends the element. A `Copy` one is read by value; any other is `&T`, or
+# `&mut T` when the list came as `&mut` (`infer_list_get` in src/infer.rs).
+fn infer_lent_elem(c: &IC, args: &List[Expr], tys: &List[String], elem: &String) -> String ! alloc
+    t = ts_trim(elem)
+    if infer_for_hidden(args) == 1 && infer_t_arg(tys, 0).index_of("&") != 0
+        # `for x in xs` over an owned list, before `for_resolve`: the loop moves each element out.
+        return t
+    get_mut = if args.len() > 0
+        infer_is_ref_mut(&args.get(0))
     else
-        match args.get(i)
-            XCall(gname, gargs, gtargs, gxp) => infer_stored_get_go(c, &gname, &tys.get(i))
-            _ => 0
+        0
+    if t.len() == 0 || t.char(0) == 38 || t.eq("Unknown") == 1 || (get_mut == 0 && infer_is_copy(c, &t, 0) == 1)
+        t
+    elsif get_mut == 1 || ty_is_mut_ref(&infer_t_arg(tys, 0)) == 1
+        "&mut " + t
+    else
+        "&" + t
 
-fn infer_stored_get_go(c: &mut IC, gname: &String, elem: &String) -> Int ! alloc
-    if gname.eq("list_get") == 1 && ts_trim(elem).slice(0, 1).eq("&") == 0 && infer_is_copy(c, elem, 0) == 0
-        ic_fail(c, &("list element type mismatch: expected " + ty_msg(elem) + ", found &" + ty_msg(elem)))
-    else
-        0
+fn infer_is_ref_mut(e: &Expr) -> Int ! alloc
+    match e
+        XUnary(op, inner) => op.eq("refmut")
+        _ => 0
 
 # `Int`, `Float`, `Bool`, `Symbol`, `Unit`, an unknown type, or a struct whose fields all are.
 fn infer_is_copy(c: &IC, t: &String, depth: Int) -> Int ! alloc
@@ -4685,20 +4701,6 @@ fn infer_check_rebind(c: &mut IC, name: &String, ty: &String) -> Int ! alloc
         else
             ic_fail(c, &("cannot assign " + ty_msg(ty) + " to `" + name + "`, which holds " + ty_msg(&old)))
 
-# The type `e` gives as a reference: `xs.get(i)` lends `&T` when `T` is not `Copy`, although this
-# typer gives it the element type (`list_get` in src/infer.rs).
-fn infer_lent_ty(c: &IC, e: &Expr, ty: &String) -> String ! alloc
-    match e
-        XCall(name, args, targs, xp) => infer_lent_call_ty(c, &name, ty)
-        _ => ty.clone()
-
-fn infer_lent_call_ty(c: &IC, name: &String, ty: &String) -> String ! alloc
-    t = ts_trim(ty)
-    if name.eq("list_get") == 0 || t.slice(0, 1).eq("&") == 1 || infer_is_copy(c, &t, 0) == 1
-        ty.clone()
-    else
-        "&" + t
-
 # A local that holds a value of its own does not take a reference later (`owned_then_ref` in
 # `src/infer.rs`): `v = s.clone()` then `v = xs.get(i)` is `E_TYPE`, as in Rust.
 fn infer_owned_then_ref(old: &String, ty: &String) -> Int ! alloc
@@ -4929,6 +4931,12 @@ fn infer_match(c: &mut IC, scrut: &Expr, arms: &List[TArm]) -> String ! alloc
     sty = infer_expr(c, scrut)
     first = List.new[String]()
     infer_match_arms(c, arms, 0, arms.len(), &sty, &mut first)
+    if ic_failed(c) == 0
+        value = match_missing(&c.enums, arms, &sty)
+        if value.eq("_") == 1
+            ic_fail(c, &"`match` does not cover every value: add a `_` arm")
+        elsif value.len() > 0
+            ic_fail(c, &("`match` does not cover `" + value + "`: add that arm or `_`"))
     "Unknown"
 
 # Every arm that gives a value gives the type of the first one (`Expr::Match` in src/infer.rs).
@@ -5319,7 +5327,7 @@ fn infer_field_root_value(c: &mut IC, e: &Expr, depth: Int) -> Int ! alloc
     if depth == 0 || ic_failed(c) == 1
         0
     elsif root_is_get_mut(e) == 1
-        # `xs.get_mut(i)` lends the element; this pass types it as the element, not `&mut T`.
+        # `xs.get_mut(i)` lends the element as `&mut T`.
         0
     else
         rt = infer_expr(c, e)
@@ -5394,7 +5402,7 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
             rty = infer_rebind_ty(&st.expr, &ty)
             # A `let` is a binding of its own: it shadows, it does not reassign (SPEC «Bloque»).
             if st.is_let == 0
-                infer_check_rebind(c, &st.name, &infer_lent_ty(c, &st.expr, &rty))
+                infer_check_rebind(c, &st.name, &rty)
             _b = tenv_bind(&mut c.env, &st.name, &rty)
             0
 

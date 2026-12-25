@@ -1,0 +1,12 @@
+# error: E_TYPE
+# The same with a struct element.
+struct P
+    s: String
+
+fn eat(p: P) -> Int
+    p.s.len()
+
+fn main() -> Int ! alloc
+    ps = List.new[P]()
+    ps.push(P("q".dup()))
+    eat(ps.get(0)) + ps.len()

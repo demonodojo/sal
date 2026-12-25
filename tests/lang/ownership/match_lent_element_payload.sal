@@ -1,0 +1,27 @@
+# exit: 11
+# A lent element and the payloads read through it.
+enum Tok
+    Word(String, Int)
+    Pair(Tok, Tok)
+    End
+
+fn size(t: &Tok) -> Int ! alloc
+    match t
+        Word(s, n) =>
+            c = s.clone()
+            c.len() + n
+        Pair(a, b) => size(&a) + size(&b)
+        End => 0
+
+fn name(t: &Tok) -> String ! alloc
+    match t
+        Word(s, _) => s.dup()
+        _ => ""
+
+fn main() -> Int ! alloc
+    xs = List.new[Tok]()
+    xs.push(Pair(Word("ab".dup(), 1), Word("c".dup(), 2)))
+    xs.push(Word("xyz".dup(), 0))
+    match xs.get(1)
+        Word(s, n) => s.len() + n + size(xs.get(0)) + name(xs.get(1)).len() - 1
+        _ => 0

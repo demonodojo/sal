@@ -1,0 +1,15 @@
+# error: E_BORROW
+# `get_mut` needs a list that came as `&mut`.
+struct P
+    n: Int
+    s: String
+
+fn f(xs: &List[P]) -> Int
+    p = xs.get_mut(0)
+    p.n = 3
+    0
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    xs.push(P(3, "abc".dup()))
+    f(&xs)

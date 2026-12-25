@@ -5718,6 +5718,7 @@ fn dr_is_fresh_enum_call(vm: Int, e: &Expr) -> Int ! alloc
                 1
             else
                 map_get_str(vm, &("retk:" + name)) == 5
+        _ => 0
 
 # `x.get_field(k)` with `x: &any[P]` and the method declared to return an enum: the box it hands
 # over is the caller's (`any_call_kind` in src/drops.rs).

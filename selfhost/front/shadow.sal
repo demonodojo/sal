@@ -13,7 +13,8 @@
 # variable per name, and a specialized lambda may have brought a `let` of its own.
 #
 # `sc` holds the scopes as (name, new name) pairs; `lam` whether each holds a lambda; `marks` the
-# length of `sc` at each open block; `k` the counter of new names.
+# length of `sc` at each open block; `k` the counter of new names; `bound_arms` how many arms got the
+# `let` of their name (`arm_binds_scrutinee`).
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 
@@ -22,9 +23,10 @@ struct Shadow
     lam: List[Int]
     marks: List[Int]
     k: Int
+    bound_arms: Int
 
 static Shadow.new(params: &List[TParam]) -> Shadow ! alloc
-    sh = Shadow(List.new[String](), List.new[Int](), List.new[Int](), 0)
+    sh = Shadow(List.new[String](), List.new[Int](), List.new[Int](), 0, 0)
     i = 0
     while i < params.len()
         sh.bind(&params.get(i).name, &params.get(i).name)
@@ -103,11 +105,29 @@ method Shadow.block(&mut self, b: &TBlock) -> TBlock ! alloc
     out = List.new[TStmt]()
     i = 0
     while i < b.stmts.len()
-        out.push(self.stmt(&b.stmts.get(i)))
+        st = b.stmts.get(i).clone()
+        st.expr = self.lift_scrutinee(&st.expr, &mut out)
+        out.push(self.stmt(&st))
         i = i + 1
-    tail = self.expr(&b.tail)
+    last = self.lift_scrutinee(&b.tail, &mut out)
+    tail = self.expr(&last)
     self.close()
     TBlock(out, tail, b.id)
+
+# `match f()` with an arm `other => e`: the value gets a local, so that arm takes it from there
+# (`arm_binds_scrutinee`) and any other arm releases it.
+method Shadow.lift_scrutinee(&mut self, e: &Expr, out: &mut List[TStmt]) -> Expr ! alloc
+    match e
+        XMatch(scrut, arms) =>
+            if expr_is_local(&scrut) == 1 || arms_name_scrutinee(&arms) == 0
+                e.clone()
+            else
+                self.k = self.k + 1
+                name = "match$" + self.k.to_str()
+                init = self.expr(&scrut)
+                out.push(TStmt(1, name.dup(), init, "", 1, XNone, 0, 0, 0))
+                XMatch(XIdent(name), arms.clone())
+        _ => e.clone()
 
 method Shadow.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
     value = self.expr(&st.expr)
@@ -165,7 +185,7 @@ method Shadow.expr(&mut self, e: &Expr) -> Expr ! alloc
             self.close()
             XLambdaBlock(params.dup(), inner)
         XUnary(op, inner) => XUnary(op.dup(), self.expr(&inner))
-        XMatch(scrut, arms) => XMatch(self.expr(&scrut), self.arms(&arms))
+        XMatch(scrut, arms) => self.match_expr(&scrut, &arms)
         XTry(inner) => XTry(self.expr(&inner))
         _ => tc_expr(e)
 
@@ -184,6 +204,17 @@ method Shadow.elsifs(&mut self, xs: &List[TElsif]) -> List[TElsif] ! alloc
         out.push(TElsif(self.expr(&a.cond), self.block(&a.body)))
         i = i + 1
     out
+
+method Shadow.match_expr(&mut self, scrut: &Expr, arms: &List[TArm]) -> Expr ! alloc
+    s = self.expr(scrut)
+    taken = List.new[TArm]()
+    for a in arms
+        if expr_is_local(&s) == 1 && arm_names_scrutinee(a) == 1
+            self.bound_arms = self.bound_arms + 1
+            taken.push(arm_binds_scrutinee(&s, a))
+        else
+            taken.push(a.clone())
+    XMatch(s, self.arms(&taken))
 
 method Shadow.arms(&mut self, xs: &List[TArm]) -> List[TArm] ! alloc
     out = List.new[TArm]()
@@ -230,6 +261,37 @@ method Shadow.bind_params(&mut self, params: &String) -> Int ! alloc
         at = stop + 1
     0
 
+# A name that is no variant (a variant starts with an upper case letter).
+fn arm_names_scrutinee(arm: &TArm) -> Int
+    if arm.pat.kind == 1 && arm.pat.name.len() > 0 && (arm.pat.name.char(0) < 65 || arm.pat.name.char(0) > 90)
+        1
+    else
+        0
+
+fn expr_is_local(e: &Expr) -> Int
+    match e
+        XIdent(_) => 1
+        _ => 0
+
+fn arms_name_scrutinee(arms: &List[TArm]) -> Int
+    for a in arms
+        if arm_names_scrutinee(a) == 1
+            return 1
+    0
+
+# The name is another variable that takes what the scrutinee `s` holds, as in Rust (it moves an
+# owned value, copies a `Copy` one, lends a `&T`): the arm is `_ => { let other = s; e }`.
+fn arm_binds_scrutinee(scrut: &Expr, arm: &TArm) -> TArm ! alloc
+    stmts = List.new[TStmt]()
+    stmts.push(TStmt(1, arm.pat.name.dup(), scrut.clone(), "", 1, XNone, 0, 0, 0))
+    for st in &arm.suite.stmts
+        stmts.push(st.clone())
+    tail = if arm.has_suite == 1
+        arm.suite.tail.clone()
+    else
+        arm.body.clone()
+    TArm(TPat(0, 0, "", "", List.new[TPat]()), XNone, TBlock(stmts, tail, arm.suite.id), 1)
+
 # The body of `tf` with each shadowing `let` renamed (see the top of the file).
 fn shadow_rename(body: &TBlock, params: &List[TParam]) -> TBlock ! alloc
     sh = Shadow.new(params)
@@ -242,7 +304,7 @@ fn rename_shadowed(fns: &mut List[TFn]) -> Int ! alloc
         f = fns.get_mut(i)
         sh = Shadow.new(&f.params)
         body = sh.block(&f.body)
-        if sh.k > 0
+        if sh.k + sh.bound_arms > 0
             f.body = body
         i = i + 1
     0

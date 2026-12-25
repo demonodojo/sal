@@ -1,0 +1,14 @@
+# error: E_TYPE
+# The same with a list element.
+fn lst() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup() + "b")
+    xs
+
+fn main() -> Int ! alloc
+    xss = List.new[List[String]]()
+    xss.push(lst())
+    eat(xss.get(0)) + xss.len()
+
+fn eat(xs: List[String]) -> Int
+    xs.len()

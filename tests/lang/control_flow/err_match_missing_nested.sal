@@ -1,0 +1,14 @@
+# error: E_TYPE
+# `Some(Line(_))` has no arm.
+enum Shape
+    Dot
+    Line(Int)
+
+enum Maybe
+    None
+    Some(Shape)
+
+fn main() -> Int
+    match Some(Line(3))
+        Some(Dot) => 1
+        None => 0

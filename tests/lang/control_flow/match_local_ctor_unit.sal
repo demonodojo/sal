@@ -1,0 +1,23 @@
+# exit: 11
+# `Dot` tests its variant also when the scrutinee is a local bound to a constructor.
+enum Shape
+    Dot
+    Name(String)
+
+fn len(s: &Shape) -> Int
+    match s
+        Dot => 0
+        Name(n) => n.len()
+
+fn main() -> Int ! alloc
+    s = Name("a".dup())
+    n = match s
+        Dot => 2
+        other =>
+            t = other
+            len(&t)
+    u = Dot
+    m = match u
+        Dot => 10
+        other => len(&other)
+    n + m

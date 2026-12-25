@@ -1,0 +1,23 @@
+# exit: 123
+# An arm that assigns a name of the enclosing scope still tests its own variant.
+enum C
+    A
+    B
+    D
+
+fn f(c: C) -> Int
+    x = 0
+    match c
+        A =>
+            x = 1
+            0
+        B =>
+            x = 2
+            0
+        D =>
+            x = 3
+            0
+    x
+
+fn main() -> Int
+    f(A) * 100 + f(B) * 10 + f(D)

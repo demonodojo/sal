@@ -1,0 +1,14 @@
+# error: E_TYPE
+# A local bound to `xs.get(0)` holds a loan, not the element.
+fn take(s: String) -> Int
+    s.len()
+
+fn lst() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup() + "b")
+    xs
+
+fn main() -> Int ! alloc
+    xs = lst()
+    y = xs.get(0)
+    take(y) + xs.len()

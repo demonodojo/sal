@@ -10,6 +10,8 @@ pub mod device;
 pub mod diag;
 pub mod drops;
 pub mod effects;
+/// `match` covers every value of its scrutinee.
+mod exhaustive;
 pub mod eval_order;
 pub mod fmt;
 pub mod fuse;

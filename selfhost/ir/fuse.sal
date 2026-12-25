@@ -1891,8 +1891,10 @@ fn match_arm_cond(cx: &mut Cx, scrut: Int, pat: &TPat) -> Int ! alloc
         _p = ir_push(cx, ir_call(d, str_own(&fname), args, 1))
         d
     elsif k == 1 && match_unit_variant(cx, &pat.name) == 1
-        # A unit variant of the scrutinee's enum (`None` of a `match &r` over an option) is the tag 0 value
-        # (`match_arm_cond` in src/ir.rs).
+        # A unit variant of the scrutinee's enum (`None` of a `match &r` over an option): the first one is
+        # the value 0, any other has its tag (`match_arm_cond` in src/ir.rs).
+        if switch_pattern_tag(cx, pat) != 0
+            return nested_pattern_cond(cx, scrut, pat)
         d = fresh(cx)
         _p = ir_push(cx, ir_bin(d, "eq".to_int(), scrut, str_own(&"0")))
         d
@@ -1980,7 +1982,11 @@ fn args_refutable(cx: &Cx, args: &List[TPat], i: Int) -> Int ! alloc
 # `name` is a variant without fields of the enum the scrutinee has (`match:ty`, references peeled).
 fn match_unit_variant(cx: &Cx, name: &String) -> Int ! alloc
     t = ty_base(&ty_deref(&tenv_type(&cx.env, &"match:ty")))
-    match_unit_in(&cx.enums, &t, name, 0)
+    if t.len() == 0
+        # The type is not known here (`s = Name(x)`): inference has checked that the variant is its own.
+        pattern_unit_variant(cx, name)
+    else
+        match_unit_in(&cx.enums, &t, name, 0)
 
 fn match_unit_in(enums: &List[TEnum], t: &String, name: &String, i: Int) -> Int ! alloc
     if i >= enums.len()
@@ -2036,6 +2042,10 @@ fn lower_switch_arms(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int, n: Int,
         _i = cx_begin_body(cx)
         tag = switch_pattern_tag(cx, &pat)
         bind_variant_payloads(cx, scrut, &tenv_type(&cx.env, &"match:ty"), &pat.name, &pat.args, 0, (&pat.args).len(), k)
+        # `_` and a name that is no variant take what is left: no later arm is reached.
+        rest = k == 0 || k == 1 && variant_rec(cx, &pat.name) == 0
+        if rest && k == 1
+            cx_bind(cx, str_own(&pat.name), scrut)
         val = if arm.has_suite == 1
             lower_if_branch(cx, &arm.suite)
         else
@@ -2044,10 +2054,10 @@ fn lower_switch_arms(cx: &mut Cx, scrut: Int, arms: &List[TArm], i: Int, n: Int,
         _k = kill_new_binds(cx, n0)
         restore_binds(cx, snap, n0)
         tenv_truncate(&mut cx.env, slen)
-        if k == 0
+        if rest
             dflt.set(0, body)
             dv.set(0, val)
-            lower_switch_arms(cx, scrut, arms, i + 1, n, n0, snap, slen, sw, dflt, dv)
+            0
         else
             sw.push(ir_arm(tag, body, val))
             lower_switch_arms(cx, scrut, arms, i + 1, n, n0, snap, slen, sw, dflt, dv)

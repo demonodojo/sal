@@ -1,0 +1,13 @@
+# error: E_TYPE
+# `xs.get(0)` lends `&String`: an owned parameter does not take it (SPEC «Memoria»).
+fn take(s: String) -> Int
+    s.len()
+
+fn lst() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup() + "b")
+    xs
+
+fn main() -> Int ! alloc
+    xs = lst()
+    take(xs.get(0)) + xs.len()

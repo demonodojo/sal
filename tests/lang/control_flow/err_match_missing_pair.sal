@@ -1,0 +1,13 @@
+# error: E_TYPE
+# `Two(B, A)` has no arm: each payload field is looked at with the others.
+enum C
+    A
+    B
+
+enum P
+    Two(C, C)
+
+fn main() -> Int
+    match Two(A, B)
+        Two(A, _) => 1
+        Two(_, B) => 2

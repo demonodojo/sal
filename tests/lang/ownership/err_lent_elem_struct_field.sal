@@ -1,0 +1,14 @@
+# error: E_TYPE
+# A lent element is no owned field.
+struct P
+    s: String
+
+fn lst() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup() + "b")
+    xs
+
+fn main() -> Int ! alloc
+    xs = lst()
+    p = P(xs.get(0))
+    p.s.len() + xs.len()

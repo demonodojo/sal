@@ -1,0 +1,13 @@
+# error: E_TYPE
+# A lent element is no owned result.
+fn lst() -> List[String] ! alloc
+    xs = List.new[String]()
+    xs.push("a".dup() + "b")
+    xs
+
+fn first(xs: &List[String]) -> String
+    xs.get(0)
+
+fn main() -> Int ! alloc
+    xs = lst()
+    first(&xs).len() + xs.len()

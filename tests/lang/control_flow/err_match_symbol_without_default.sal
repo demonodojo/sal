@@ -1,0 +1,6 @@
+# error: E_TYPE
+fn main() -> Int
+    s = :ok
+    match s
+        :ok => 1
+        :bad => 2
