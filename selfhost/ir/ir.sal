@@ -78,7 +78,7 @@ II_CSYM = 21
 # `ir_*` builders can return `Inst` without an import cycle.
 # `kind` is an `II_*` code. Slots by kind (handle slot in brackets):
 #   CI dest n1=value | CS dest s1=text | BIN dest s1=op s2=left s3=right | CF dest n1=bits s1=text
-#   TBIN dest s1=op n1=elem s2=place s3=left s4=right s5=len n2=scalar | CALL dest s1=func strs=args n1=has_dest
+#   TBIN dest s1=op n1=elem s2=place s3=left s4=right s5=len n2=scalar shape=the axes of both sides (`ir_tbcast`) | CALL dest s1=func strs=args n1=has_dest
 #   PLACE dest s1=from s2=to | RET s1=value | DROP s1=name
 #   IF dest s1=cond b1=then b2=else s2=then_val s3=else_val rows=carried(dest,s1,s2)
 #   WHILE b1=cond_insts s1=cond b2=body rows=carried(dest,s1,s2) | AGG dest s1=struct strs=fields
@@ -370,6 +370,14 @@ fn ir_bin(dest: Int, op: Int, left: Int, right: Int) -> Inst ! alloc
 
 fn ir_cf(dest: Int, bits: Int, txt: Int) -> Inst ! alloc
     ir_mk(II_CF(), ir_s(dest), ir_s(txt), "".dup(), "".dup(), "".dup(), "".dup(), bits, 0, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())
+
+# `TensorBroadcast`: two tensors whose shapes are not known to be the same. `shape` holds the axes
+# of `left` and then those of `right`, aligned at the end and filled with 1 (-1 is a `?`).
+fn ir_tbcast(dest: Int, op: Int, elem: Int, place: Int, left: Int, right: Int, shape: List[Int]) -> Inst ! alloc
+    inst = ir_tbin(dest, op, elem, place, left, right, 0, 0)
+    inst.s5 = ""
+    inst.shape = shape
+    inst
 
 fn ir_tbin(dest: Int, op: Int, elem: Int, place: Int, left: Int, right: Int, len: Int, scalar: Int) -> Inst ! alloc
     ir_mk(II_TBIN(), ir_s(dest), ir_s(op), ir_s(place), ir_s(left), ir_s(right), ir_s(len), elem, scalar, 0, ir_no_strs(), ir_no_insts(), ir_no_insts(), ir_no_insts())

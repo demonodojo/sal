@@ -103,6 +103,38 @@ fn ts_join(parts: &List[String], lo: Int, hi: Int, acc: String) -> String ! allo
     else
         ts_join(parts, lo + 1, hi, (acc + ", " + parts.get(lo)))
 
+# The type of `a op b` for two tensors: the axes aligned at the end, a 1 taking the other's and a
+# `?` with a length staying `?` (`tensor_broadcast_shapes` in src/infer.rs).
+fn ts_broadcast(ta: &String, tb: &String) -> String ! alloc
+    pa = ts_split(ta)
+    pb = ts_split(tb)
+    na = pa.len() - 1
+    nb = pb.len() - 1
+    rank = if na > nb
+        na
+    else
+        nb
+    out = "Tensor[" + pa.get(0)
+    k = rank
+    while k > 0
+        da = if k > na
+            "1"
+        else
+            pa.get(na - k + 1).clone()
+        db = if k > nb
+            "1"
+        else
+            pb.get(nb - k + 1).clone()
+        d = if da.eq("1") == 1
+            db
+        elsif db.eq("1") == 1 || da.eq(&db) == 1
+            da
+        else
+            "?"
+        out = out + ", " + d
+        k = k - 1
+    out + "] on " + ts_place(ta)
+
 # Text `Tensor[F32, M, N] on cpu` of the `a @ b` result, or "" when a shape has no rank-2 literal form.
 fn ts_matmul_text(ta: &String, tb: &String) -> String ! alloc
     pa = ts_split(ta)

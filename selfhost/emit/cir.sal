@@ -640,7 +640,29 @@ fn cir_attention(cc: &mut Cc, dest: &String, ops: &List[String]) -> Int ! alloc
     _r = cir_rt(&mut cc, &"sal_attention_f32", &argv)
     cc_line(&mut cc, &("  if (" + guard + ") " + _r + ";\n"))
 
+# Two tensors of different shapes: the runtime pairs the axes (`emit_one_tensor_broadcast` in
+# src/llvm.rs).
+fn cir_tbcast(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    d = inst.dest.clone()
+    left = cir_op(&mut cc, &inst.s3)
+    right = cir_op(&mut cc, &inst.s4)
+    elem_sz = if cir_tbin_is_cmp(&inst.s1) == 1
+        "1"
+    else
+        "4"
+    shapes = sal_tn_len_text(&left) + ", " + sal_tn_len_text(&right) + ", (int64_t)" + (inst.shape.len() / 2).to_str()
+    i = 0
+    while i < inst.shape.len()
+        shapes = shapes + ", (int64_t)" + inst.shape.get(i).to_str()
+        i = i + 1
+    cc_line(&mut cc, &"  extern int64_t sal_tensor_bcast_len(int64_t, int64_t, int64_t, ...);\n")
+    cc_line(&mut cc, &"  extern void sal_tensor_bcast_f32(int64_t, void *, const float *, const float *, int64_t, int64_t, int64_t, ...);\n")
+    cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc_bytes(sal_tensor_bcast_len(" + shapes + "), " + elem_sz + ");\n"))
+    cc_line(&mut cc, &("  sal_tensor_bcast_f32(" + cir_tbin_code(&inst.s1).to_str() + ", (void *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + left + ", (const float *)(uintptr_t)" + right + ", " + shapes + ");\n"))
+
 fn cir_tbin(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    if inst.shape.len() > 0
+        return cir_tbcast(&mut cc, inst)
     op = inst.s1.clone()
     d = inst.dest.clone()
     len = cir_op(&mut cc, &inst.s5)
@@ -693,6 +715,10 @@ fn cir_tun(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     d = inst.dest.clone()
     input = cir_op(&mut cc, &inst.s3)
     len = cir_op(&mut cc, &inst.s5)
+    if inst.s1.eq("not") == 1
+        cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc_bytes(" + len + ", 1);\n"))
+        cc_line(&mut cc, &"  extern void sal_tensor_not_i8(int8_t *, const int8_t *, int64_t);\n")
+        return cc_line(&mut cc, &("  sal_tensor_not_i8((int8_t *)(uintptr_t)" + d + ", (const int8_t *)(uintptr_t)" + input + ", " + len + ");\n"))
     cc_line(&mut cc, &("  " + d + " = (int64_t)(uintptr_t)sal_tn_alloc(" + len + ");\n"))
     cc_line(&mut cc, &"  extern void sal_tensor_neg_f32(float *, const float *, int64_t);\n")
     cc_line(&mut cc, &("  sal_tensor_neg_f32((float *)(uintptr_t)" + d + ", (const float *)(uintptr_t)" + input + ", " + len + ");\n"))

@@ -118,7 +118,7 @@ fn lower_expr(cx: &mut Cx, e: &Expr) -> Int ! alloc
         XTry(inner) => lower_try(cx, &inner)
         XMatch(scrut, arms) => lower_match(cx, &scrut, &arms)
         XBin(op, l, r) => lower_binary(cx, &op, &l, &r)
-        XTensor(nr, nc, data) => lower_tensor_lit(cx, &data)
+        XTensor(nr, nc, data) => lower_tensor_lit(cx, nr, nc, &data)
         XTo(place, inner) => lower_to(cx, &place, &inner)
         XOn(place, body, is_kern, has_index) => lower_on(cx, &place, &body)
         XCall(name, args, targs, xp) => lower_call(cx, &name, &args, &targs)
@@ -156,8 +156,12 @@ fn lower_str_lit(cx: &mut Cx, s: &String) -> Int ! alloc
 
 # The literal is allocated where it is written: one in a loop is a new tensor each turn. The call
 # carries the texts of its cells for the C emitter (`s5`).
-fn lower_tensor_lit(cx: &mut Cx, data: &List[String]) -> Int ! alloc
+fn lower_tensor_lit(cx: &mut Cx, nr: Int, nc: Int, data: &List[String]) -> Int ! alloc
     d = fresh(cx)
+    dims = List.new[Int]()
+    dims.push(nr)
+    dims.push(nc)
+    reg_tensor(cx, d, 4, (&"cpu").to_int(), &dims, &dims)
     call = ir_call(d, "sal_tensor_lit".to_int(), vec_new(), 1)
     texts = ""
     for cell in data
@@ -306,19 +310,22 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
 fn lower_unary_op(cx: &mut Cx, op: &String, operand: &Expr, inner: Int) -> Int ! alloc
     d = fresh(cx)
     register_tensor_value(cx, operand, inner)
-    if str_eq(op, "neg") + value_is_tensor(cx, operand, inner) == 2
-        lower_tensor_neg(cx, operand, inner, d)
+    if value_is_tensor(cx, operand, inner) == 1
+        lower_tensor_unary(cx, op, operand, inner, d)
     else
         uop = unary_ir_op(&cx.env, op, operand)
         ir_push(cx, ir_bin(d, uop, inner, (&"0").to_int()))
         d
 
-# `-t` on a tensor is a `TensorUnary` over the operand's own length and place.
-fn lower_tensor_neg(cx: &mut Cx, operand: &Expr, inner: Int, d: Int) -> Int ! alloc
+# `-t` and `!t` on a tensor are a `TensorUnary` over the operand's own length and place; `!t` is
+# a mask of `I8`.
+fn lower_tensor_unary(cx: &mut Cx, op: &String, operand: &Expr, inner: Int, d: Int) -> Int ! alloc
     b = tensor_operand_bind(cx, operand, inner)
     len = tensor_len_operand(cx, b, inner)
-    ir_push(cx, ir_tun(d, (&"neg").to_int(), bind_elem(cx, b), bind_place(cx, b), inner, len))
+    ir_push(cx, ir_tun(d, str_own(op), bind_elem(cx, b), bind_place(cx, b), inner, len))
     register_tensor_ssa(cx, d, b)
+    if op.eq("not") == 1
+        bind_set_elem(cx, find_tensor(cx, d), 1)
     d
 
 fn unary_ir_op(env: &TEnv, op: &String, operand: &Expr) -> Int ! alloc
@@ -1123,6 +1130,12 @@ fn load_literal_emit(cx: &mut Cx, d: Int, s: &String) -> Int ! alloc
     1
 
 fn lower_call_runtime_go(cx: &mut Cx, name: &String, targs: &String, args: &List[Expr], arg_names: Int) -> Int ! alloc
+    if (" matmul reshape transpose softmax relu reduce attention tensor_append rope silu qmatmul rms_norm ").index_of(" " + name + " ") >= 0
+        # `relu(f())`: the shape of an operand that is a call comes from its type.
+        i = 0
+        while i < args.len()
+            register_tensor_value(cx, &args.get(i), vec_get(arg_names, i))
+            i = i + 1
     if str_eq(name, "matmul") == 1 && args.len() >= 2
         lower_matmul_op(cx, arg_names)
     else
@@ -4703,10 +4716,11 @@ fn tensor_len_operand(cx: &mut Cx, b: Int, tensor_ssa: Int) -> Int ! alloc
 
 # Bytes of one element of a tensor binding's element code (0 F32, 1 I8, 2 F16 or BF16).
 fn elem_bytes(code: Int) -> Int ! alloc
-    if code == 0
-        4
-    else
-        code
+    match code
+        1 => 1
+        2 => 2
+        3 => 2
+        _ => 4
 
 # The tensor bind of the operand `tensor_e`: its own when it is a tensor identifier, else the one
 # holding its SSA value.
@@ -4724,6 +4738,69 @@ fn tensor_ident_bind(cx: &Cx, name: &String, tensor_ssa: Int) -> Int ! alloc
     else
         b
 
+# The axes of two operands aligned at the end and filled with 1, or none when they are known to be
+# the same (`broadcast_dims` in src/ir.rs).
+fn broadcast_axes(cx: &Cx, l: Int, r: Int) -> List[Int] ! alloc
+    out = List.new[Int]()
+    if r == 0 || bind_dims_len(cx, l) * bind_dims_len(cx, r) == 0
+        return out
+    nl = bind_dims_len(cx, l)
+    nr = bind_dims_len(cx, r)
+    rank = if nl > nr
+        nl
+    else
+        nr
+    push_axes(cx, l, rank, &mut out)
+    push_axes(cx, r, rank, &mut out)
+    differ = 0
+    i = 0
+    while i < rank
+        if out.get(i) < 0 || out.get(i) != out.get(rank + i)
+            differ = 1
+        i = i + 1
+    if differ == 0
+        out = List.new[Int]()
+    out
+
+fn push_axes(cx: &Cx, b: Int, rank: Int, out: &mut List[Int]) -> Int ! alloc
+    n = bind_dims_len(cx, b)
+    i = n - rank
+    while i < n
+        if i < 0
+            out.push(1)
+        else
+            out.push(bind_conc(cx, b, i))
+        i = i + 1
+    0
+
+fn lower_broadcast(cx: &mut Cx, op: &String, l: Int, left: Int, right: Int, shape: List[Int], d: Int) -> Int ! alloc
+    dims = List.new[Int]()
+    rank = shape.len() / 2
+    i = 0
+    while i < rank
+        dl = shape.get(i)
+        dr = shape.get(rank + i)
+        if dl == 1 || dl < 0 && dr != 1
+            dims.push(dr)
+        else
+            dims.push(dl)
+        i = i + 1
+    elem = bind_elem(cx, l)
+    place = bind_place(cx, l)
+    ir_push(cx, ir_tbcast(d, str_own(op), elem, place, left, right, shape))
+    reg_tensor(cx, d, bin_elem(op, elem), place, &dims, &dims)
+
+# The element of `a op b`: a comparison is a mask of `I8`.
+fn bin_elem(op: &String, elem: Int) -> Int ! alloc
+    match op
+        "eq" => 1
+        "ne" => 1
+        "lt" => 1
+        "le" => 1
+        "gt" => 1
+        "ge" => 1
+        _ => elem
+
 fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa: Int, tensor_e: &Expr, other_e: &Expr, d: Int) -> Int ! alloc
     b = tensor_operand_bind(cx, tensor_e, tensor_ssa)
     if b == 0
@@ -4731,6 +4808,12 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
     elsif bind_is_tensor(cx, b) == 0
         0
     else
+        if value_is_tensor(cx, other_e, other_ssa) == 1 && str_eq(tensor_ssa, other_ssa) == 0
+            rb = tensor_operand_bind(cx, other_e, other_ssa)
+            shape = broadcast_axes(cx, b, rb)
+            if shape.len() > 0
+                lower_broadcast(cx, op, b, tensor_ssa, other_ssa, shape, d)
+                return 1
         len = tensor_len_operand(cx, b, tensor_ssa)
         scalar = 0
         other = other_ssa
@@ -4740,8 +4823,9 @@ fn try_lower_tensor_bin_go(cx: &mut Cx, op: &String, tensor_ssa: Int, other_ssa:
         place = bind_place(cx, b)
         elem = bind_elem(cx, b)
         ir_push(cx, ir_tbin(d, str_own(op), elem, place, tensor_ssa, other, len, scalar))
-        src = b
-        register_tensor_ssa(cx, d, src)
+        dims = bind_dims_list(cx, b)
+        conc = bind_conc_list(cx, b)
+        reg_tensor(cx, d, bin_elem(op, elem), place, &dims, &conc)
         1
 
 # The move desugaring of a module (`drops_desugar_fns`), with the facts the lowering gives the

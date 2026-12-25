@@ -42,6 +42,11 @@ void sal_tensor_neg_f32(float *out, const float *a, int64_t len);
 void sal_tensor_not_i8(int8_t *out, const int8_t *a, int64_t len);
 void sal_tensor_cmp_f32(int op, int8_t *out, const float *a, const float *b, int64_t len,
                         int b_is_scalar, double b_scalar);
+/* `a op b` of two tensors whose shapes may differ. After `rank` come the axes of `a` and those of
+ * `b`, aligned at the end and filled with 1 (-1 is a `?`); the elements of each buffer resolve a `?`. */
+int64_t sal_tensor_bcast_len(int64_t a_elems, int64_t b_elems, int64_t rank, ...);
+void sal_tensor_bcast_f32(int64_t op, void *out, const float *a, const float *b, int64_t a_elems,
+                          int64_t b_elems, int64_t rank, ...);
 int64_t sal_mask_select_count(const int8_t *mask, int64_t len);
 void sal_tensor_select_f32(float *out, const float *in, const int8_t *mask, int64_t len);
 void sal_tensor_select_i8(int8_t *out, const int8_t *in, const int8_t *mask, int64_t len);

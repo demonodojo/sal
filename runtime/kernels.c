@@ -4,6 +4,7 @@
 #include "soso/platform.h"
 #else
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #endif
@@ -198,6 +199,131 @@ void sal_tensor_cmp_f32(int op, int8_t *out, const float *a, const float *b, int
     }
     (void)place;
     tensor_cmp_f32_host(op, out, a, b, len, b_is_scalar, b_scalar);
+}
+
+#define SAL_BCAST_RANK 8
+
+typedef struct {
+    int64_t rank;
+    int64_t a[SAL_BCAST_RANK];
+    int64_t b[SAL_BCAST_RANK];
+    int64_t out[SAL_BCAST_RANK];
+    int64_t len;
+} sal_bcast;
+
+/* The one `?` of a shape is what the buffer holds over its other axes. */
+static void bcast_resolve(int64_t *d, int64_t rank, int64_t elems) {
+    int64_t known = 1;
+    int64_t at = -1;
+    int64_t unknown = 0;
+    for (int64_t i = 0; i < rank; i++) {
+        if (d[i] < 0) {
+            unknown++;
+            at = i;
+        } else {
+            known *= d[i];
+        }
+    }
+    if (unknown == 1 && elems > 0 && known > 0 && elems % known == 0) {
+        d[at] = elems / known;
+    }
+}
+
+static void bcast_shapes(sal_bcast *s, int64_t a_elems, int64_t b_elems, int64_t rank, va_list ap) {
+    if (rank < 1 || rank > SAL_BCAST_RANK) {
+        sal_panic("tensor operation over too many axes");
+    }
+    s->rank = rank;
+    for (int64_t i = 0; i < rank; i++) {
+        s->a[i] = va_arg(ap, int64_t);
+    }
+    for (int64_t i = 0; i < rank; i++) {
+        s->b[i] = va_arg(ap, int64_t);
+    }
+    bcast_resolve(s->a, rank, a_elems);
+    bcast_resolve(s->b, rank, b_elems);
+    int unknown = 0;
+    for (int64_t i = 0; i < rank; i++) {
+        unknown |= s->a[i] < 0 || s->b[i] < 0;
+    }
+    if (unknown) {
+        /* Several `?` in one shape: only two buffers of the same length can be paired. */
+        if (a_elems <= 0 || a_elems != b_elems) {
+            sal_panic("tensor shapes with several `?` axes and different lengths");
+        }
+        s->rank = 1;
+        s->a[0] = a_elems;
+        s->b[0] = a_elems;
+    }
+    s->len = 1;
+    for (int64_t i = 0; i < s->rank; i++) {
+        if (s->a[i] != s->b[i] && s->a[i] != 1 && s->b[i] != 1) {
+            sal_panic("tensor shapes are not broadcast-compatible");
+        }
+        s->out[i] = s->a[i] == 1 ? s->b[i] : s->a[i];
+        s->len *= s->out[i];
+    }
+}
+
+int64_t sal_tensor_bcast_len(int64_t a_elems, int64_t b_elems, int64_t rank, ...) {
+    sal_bcast s;
+    va_list ap;
+    va_start(ap, rank);
+    bcast_shapes(&s, a_elems, b_elems, rank, ap);
+    va_end(ap);
+    return s.len;
+}
+
+void sal_tensor_bcast_f32(int64_t op, void *out, const float *a, const float *b, int64_t a_elems,
+                          int64_t b_elems, int64_t rank, ...) {
+    sal_bcast s;
+    va_list ap;
+    va_start(ap, rank);
+    bcast_shapes(&s, a_elems, b_elems, rank, ap);
+    va_end(ap);
+    int same = 1;
+    for (int64_t i = 0; i < s.rank; i++) {
+        same &= s.a[i] == s.b[i];
+    }
+    if (same) {
+        if (op >= 4) {
+            sal_tensor_cmp_f32((int)op, (int8_t *)out, a, b, s.len, 0, 0.0);
+        } else {
+            sal_tensor_bin_f32((int)op, (float *)out, a, b, s.len, 0, 0.0);
+        }
+        return;
+    }
+    /* An axis of 1 does not advance its operand. */
+    int64_t sa[SAL_BCAST_RANK];
+    int64_t sb[SAL_BCAST_RANK];
+    int64_t at[SAL_BCAST_RANK] = {0};
+    int64_t na = 1;
+    int64_t nb = 1;
+    for (int64_t i = s.rank - 1; i >= 0; i--) {
+        sa[i] = s.a[i] == 1 ? 0 : na;
+        sb[i] = s.b[i] == 1 ? 0 : nb;
+        na *= s.a[i];
+        nb *= s.b[i];
+    }
+    int64_t ia = 0;
+    int64_t ib = 0;
+    for (int64_t i = 0; i < s.len; i++) {
+        if (op >= 4) {
+            tensor_cmp_f32_host((int)op, (int8_t *)out + i, a + ia, b + ib, 1, 0, 0.0);
+        } else {
+            tensor_bin_f32_host((int)op, (float *)out + i, a + ia, b + ib, 1, 0, 0.0);
+        }
+        for (int64_t k = s.rank - 1; k >= 0; k--) {
+            ia += sa[k];
+            ib += sb[k];
+            if (++at[k] < s.out[k]) {
+                break;
+            }
+            ia -= sa[k] * s.out[k];
+            ib -= sb[k] * s.out[k];
+            at[k] = 0;
+        }
+    }
 }
 
 void sal_softmax_f32(float *data, int64_t len) {

@@ -112,8 +112,21 @@ fn emit_tun(inst: &Inst) -> String ! alloc
     elem = emit_elem_name(inst.n1)
     "  TensorUnary { dest: " + ir_q() + inst.dest + ir_q() + ", op: " + ir_q() + inst.s1 + ir_q() + ", elem: " + elem + ", place: " + ir_q() + inst.s2 + ir_q() + ", input: " + ir_q() + inst.s3 + ir_q() + ", len: " + ir_q() + inst.s5 + ir_q() + " }\n"
 
+fn emit_dims(dims: &List[Int], i: Int, n: Int) -> String ! alloc
+    out = ""
+    at = i
+    while at < n
+        if at > i
+            out = out + ", "
+        out = out + dims.get(at).to_str()
+        at = at + 1
+    out
+
 fn emit_tbin(inst: &Inst) -> String ! alloc
     elem = emit_elem_name(inst.n1)
+    if inst.shape.len() > 0
+        rank = inst.shape.len() / 2
+        return "  TensorBroadcast { dest: " + ir_q() + inst.dest + ir_q() + ", op: " + ir_q() + inst.s1 + ir_q() + ", elem: " + elem + ", place: " + ir_q() + inst.s2 + ir_q() + ", left: " + ir_q() + inst.s3 + ir_q() + ", right: " + ir_q() + inst.s4 + ir_q() + ", left_dims: [" + emit_dims(&inst.shape, 0, rank) + "], right_dims: [" + emit_dims(&inst.shape, rank, 2 * rank) + "] }\n"
     sc = emit_tbin_scalar(inst.n2)
     "  TensorBin { dest: " + ir_q() + inst.dest + ir_q() + ", op: " + ir_q() + inst.s1 + ir_q() + ", elem: " + elem + ", place: " + ir_q() + inst.s2 + ir_q() + ", left: " + ir_q() + inst.s3 + ir_q() + ", right: " + ir_q() + inst.s4 + ir_q() + ", len: " + ir_q() + inst.s5 + ir_q() + ", right_scalar: " + sc + " }\n"
 

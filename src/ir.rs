@@ -160,6 +160,18 @@ pub enum IrInst {
         len: String,
         right_scalar: bool,
     },
+    /// `TensorBin` of two tensors whose shapes are not known to be the same: the axes of each one,
+    /// aligned at the end and filled with 1 (-1 is a `?`).
+    TensorBroadcast {
+        dest: String,
+        op: String,
+        elem: TensorElem,
+        place: String,
+        left: String,
+        right: String,
+        left_dims: Vec<i64>,
+        right_dims: Vec<i64>,
+    },
     TensorUnary {
         dest: String,
         op: String,
@@ -8142,6 +8154,47 @@ fn expr_has_tensor(e: &Expr, env: &HashMap<String, String>, tensors: &HashMap<St
     }
 }
 
+/// The axes of two operands aligned at the end, when they are not known to be the same.
+fn broadcast_dims(l: &TensorInfo, r: &TensorInfo) -> Option<(Vec<i64>, Vec<i64>)> {
+    if l.dims.is_empty() || r.dims.is_empty() {
+        return None;
+    }
+    let rank = l.dims.len().max(r.dims.len());
+    let axes = |t: &TensorInfo| {
+        let mut out = vec![1i64; rank - t.dims.len()];
+        out.extend(t.dims.iter().enumerate().map(|(i, d)| match (d, t.concrete.get(i).copied().flatten()) {
+            (Dim::Static(n), _) => *n as i64,
+            (Dim::Dynamic, Some(n)) => n as i64,
+            (Dim::Dynamic, None) => -1,
+        }));
+        out
+    };
+    let (l, r) = (axes(l), axes(r));
+    (l != r || l.contains(&-1)).then_some((l, r))
+}
+
+fn tensor_op_name(op: &BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::Div => "div",
+        BinOp::Mod => "mod",
+        BinOp::Band => "band",
+        BinOp::Bxor => "bxor",
+        BinOp::Bor => "bor",
+        BinOp::Shl => "shl",
+        BinOp::Shr => "shr",
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "lt",
+        BinOp::Le => "le",
+        BinOp::Gt => "gt",
+        BinOp::Ge => "ge",
+        BinOp::And | BinOp::Or => unreachable!("`&&` and `||` are lowered as `if`"),
+    }
+}
+
 fn try_tensor_bin(
     op: &BinOp,
     l_ssa: &str,
@@ -8169,8 +8222,39 @@ fn try_tensor_bin(
         (r_ssa, l_ssa)
     };
     let info = tensor_info_for_ssa(tensor_side, env, tensors)?;
-    let len = tensor_len_operand(&info, tensor_side, dim_params, instructions, counter);
     let place = tensor_place_name(&info, env);
+    if left_tensor && right_tensor && l_ssa != r_ssa {
+        let other = tensor_info_for_ssa(r_ssa, env, tensors);
+        if let Some((left_dims, right_dims)) = other.and_then(|r| broadcast_dims(&info, &r)) {
+            let mut out = info.clone();
+            out.dims = left_dims
+                .iter()
+                .zip(&right_dims)
+                .map(|(&l, &r)| match (l, r) {
+                    (1, d) | (d, 1) => d,
+                    (-1, d) | (d, _) => d,
+                })
+                .map(|d| if d < 0 { Dim::Dynamic } else { Dim::Static(d as u64) })
+                .collect();
+            out.concrete = out.dims.iter().map(|d| if let Dim::Static(n) = d { Some(*n) } else { None }).collect();
+            if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                out.elem = TensorElem::I8;
+            }
+            instructions.push(IrInst::TensorBroadcast {
+                dest: dest.clone(),
+                op: tensor_op_name(op).into(),
+                elem: info.elem,
+                place,
+                left: l_ssa.to_string(),
+                right: r_ssa.to_string(),
+                left_dims,
+                right_dims,
+            });
+            tensors.insert(dest.clone(), out);
+            return Some(dest);
+        }
+    }
+    let len = tensor_len_operand(&info, tensor_side, dim_params, instructions, counter);
     // `scalar op tensor`: the kernel takes the scalar on the right, so swap the
     // operands (flipping order comparisons) or rewrite `s - t` as `-t + s`.
     let scalar_left = !left_tensor;
@@ -8206,25 +8290,7 @@ fn try_tensor_bin(
         (true, Some(neg)) => (neg, l_ssa),
         (true, None) => (r_ssa, l_ssa),
     };
-    let op_s = match op {
-        BinOp::Add => "add",
-        BinOp::Sub => "sub",
-        BinOp::Mul => "mul",
-        BinOp::Div => "div",
-        BinOp::Mod => "mod",
-        BinOp::Band => "band",
-        BinOp::Bxor => "bxor",
-        BinOp::Bor => "bor",
-        BinOp::Shl => "shl",
-        BinOp::Shr => "shr",
-        BinOp::Eq => "eq",
-        BinOp::Ne => "ne",
-        BinOp::Lt => "lt",
-        BinOp::Le => "le",
-        BinOp::Gt => "gt",
-        BinOp::Ge => "ge",
-        BinOp::And | BinOp::Or => unreachable!("`&&` and `||` are lowered as `if`"),
-    };
+    let op_s = tensor_op_name(op);
     let right_scalar = !(left_tensor && right_tensor);
     let right_ssa = if right_scalar {
         scalar_as_float(other_ssa.to_string(), if scalar_left { left } else { right }, strings, instructions, counter)
@@ -8269,25 +8335,7 @@ fn collect_fused_ops(
             collect_fused_ops(left, ops, env, tensors);
             collect_fused_ops(right, ops, env, tensors);
             if expr_has_tensor(left, env, tensors) || expr_has_tensor(right, env, tensors) {
-                let op_s = match op {
-                    BinOp::Add => "add",
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
-                    BinOp::Div => "div",
-                    BinOp::Mod => "mod",
-                    BinOp::Band => "band",
-                    BinOp::Bxor => "bxor",
-                    BinOp::Bor => "bor",
-                    BinOp::Shl => "shl",
-                    BinOp::Shr => "shr",
-                    BinOp::Eq => "eq",
-                    BinOp::Ne => "ne",
-                    BinOp::Lt => "lt",
-                    BinOp::Le => "le",
-                    BinOp::Gt => "gt",
-                    BinOp::Ge => "ge",
-                    BinOp::And | BinOp::Or => unreachable!("`&&` and `||` are lowered as `if`"),
-                };
+                let op_s = tensor_op_name(op);
                 let scalar = if expr_has_tensor(left, env, tensors) {
                     if expr_has_tensor(right, env, tensors) {
                         None

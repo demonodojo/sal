@@ -4258,10 +4258,17 @@ fn infer_tensor_binary(c: &mut IC, op: &String, lt: &String, rt: &String) -> Str
         _f = infer_tensor_pair(c, lt, rt)
     else
         _f = 0
-    if ty_is_tensor(lt) == 1
+    ty = if ty_is_tensor(lt) + ty_is_tensor(rt) == 2
+        ts_broadcast(&ty_deref(lt), &ty_deref(rt))
+    elsif ty_is_tensor(lt) == 1
         ty_deref(lt)
     else
         ty_deref(rt)
+    if op.eq("eq") + op.eq("ne") + op.eq("lt") + op.eq("le") + op.eq("gt") + op.eq("ge") == 0
+        return ty
+    # A comparison gives a mask of `I8` of the same shape.
+    p = ts_split(&ty)
+    ts_join(&p, 1, p.len(), "Tensor[I8") + "] on " + ts_place(&ty)
 
 fn infer_tensor_pair(c: &mut IC, lt: &String, rt: &String) -> Int ! alloc
     if infer_same_elem(lt, rt) == 0

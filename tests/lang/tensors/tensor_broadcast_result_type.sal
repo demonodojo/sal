@@ -1,0 +1,9 @@
+# exit: 4
+fn outer(a: &Tensor[F32, 1, 3] on cpu, b: &Tensor[F32, 2, 1] on cpu) -> Tensor[F32, 2, 3] on cpu ! alloc
+    a * b
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 9.0, 3.0]]
+    b = tensor[[1.0], [2.0]]
+    c = outer(&a, &b) - 1.0
+    argmax(c, 6)

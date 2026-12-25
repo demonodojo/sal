@@ -656,6 +656,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("declare void @sal_region_end(i64)\n");
     s.push_str("declare void @sal_tensor_bin_f32(i32, ptr, ptr, ptr, i64, i32, double)\n");
     s.push_str("declare void @sal_tensor_cmp_f32(i32, ptr, ptr, ptr, i64, i32, double)\n");
+    s.push_str("declare i64 @sal_tensor_bcast_len(i64, i64, i64, ...)\n");
+    s.push_str("declare void @sal_tensor_bcast_f32(i64, ptr, ptr, ptr, i64, i64, i64, ...)\n");
     s.push_str("declare void @sal_tensor_neg_f32(ptr, ptr, i64)\n");
     s.push_str("declare void @sal_tensor_not_i8(ptr, ptr, i64)\n");
     s.push_str("declare i64 @sal_mask_select_count(ptr, i64)\n");
@@ -1173,6 +1175,7 @@ fn insts_have_tensor_ops(insts: &[IrInst]) -> bool {
     for inst in insts {
         match inst {
             IrInst::TensorBin { .. }
+            | IrInst::TensorBroadcast { .. }
             | IrInst::TensorUnary { .. }
             | IrInst::ConstFloat { .. }
             | IrInst::PlaceCopy { .. } => {
@@ -1463,7 +1466,7 @@ fn tensor_value_names(f: &IrFunction, opts: &LlvmOptions) -> HashSet<String> {
 fn add_tensor_names(insts: &[IrInst], opts: &LlvmOptions, names: &mut HashSet<String>) {
     for inst in insts {
         match inst {
-            IrInst::TensorBin { dest, .. } | IrInst::TensorUnary { dest, .. } | IrInst::PlaceCopy { dest, .. }
+            IrInst::TensorBin { dest, .. } | IrInst::TensorBroadcast { dest, .. } | IrInst::TensorUnary { dest, .. } | IrInst::PlaceCopy { dest, .. }
             | IrInst::TensorRebind { dest, .. } => {
                 names.insert(dest.clone());
             }
@@ -1540,7 +1543,8 @@ fn fn_tensors(f: &IrFunction, opts: &LlvmOptions, all: &HashMap<String, HostTens
             1 => {
                 own.insert(tp.name.clone(), mk(&tp.name, 1, dim(0), Vec::new()));
             }
-            n if tp.dims[n - 2].is_none() && tp.dims[n - 1].is_none() => {}
+            // `rows` and `cols` say nothing of the other axes (`ssa_elems`, or the runtime).
+            n if n > 2 || (tp.dims[n - 2].is_none() && tp.dims[n - 1].is_none()) => {}
             n => {
                 own.insert(tp.name.clone(), mk(&tp.name, dim(n - 2), dim(n - 1), Vec::new()));
             }
@@ -1726,7 +1730,7 @@ fn all_consts(f: &IrFunction) -> (HashMap<String, i64>, HashMap<String, f64>) {
 /// Some instruction of `insts` allocates or reads a tensor buffer.
 fn insts_use_buffers(insts: &[IrInst]) -> bool {
     insts.iter().any(|inst| match inst {
-        IrInst::TensorBin { .. } | IrInst::TensorUnary { .. } | IrInst::PlaceCopy { .. } => true,
+        IrInst::TensorBin { .. } | IrInst::TensorBroadcast { .. } | IrInst::TensorUnary { .. } | IrInst::PlaceCopy { .. } => true,
         IrInst::Call { func, .. } => is_tensor_call(func),
         IrInst::If { then_body, else_body, .. } => insts_use_buffers(then_body) || insts_use_buffers(else_body),
         IrInst::While { cond_insts, body, .. } => insts_use_buffers(cond_insts) || insts_use_buffers(body),
@@ -2418,6 +2422,9 @@ fn emit_tensor_params(
                 None => place_to_i32(&tp.place),
             };
             info.buf_place.insert(ptr, pl);
+            if let Some(n) = tp.dims.iter().copied().product::<Option<u64>>().filter(|n| *n > 0) {
+                info.ssa_elems.insert(tp.name.clone(), n);
+            }
         }
     }
     // Dim params are names (`x_d0`), not ConstInt temps. The fused stub aliases
@@ -2535,6 +2542,13 @@ fn emit_host_tensor_fn(
             IrInst::PlaceCopy { from, .. } => {
                 if !needed.contains(from) {
                     needed.push(from.clone());
+                }
+            }
+            IrInst::TensorBroadcast { left, right, .. } => {
+                for a in [left, right] {
+                    if !needed.contains(a) {
+                        needed.push(a.clone());
+                    }
                 }
             }
             IrInst::TensorBin { left, right, right_scalar, .. } => {
@@ -2679,6 +2693,11 @@ fn emit_host_tensor_fn(
                     "not" => s.push_str(&format!("  %{dest} = call i64 @sal_not(i64 {l})\n")),
                     _ => s.push_str(&format!("  %{dest} = add i64 {l}, 0\n")),
                 }
+            }
+            IrInst::TensorBroadcast { .. } => {
+                emit_one_tensor_broadcast(
+                    opts, s, &mut uid, &mut ptrs, &mut buf_bytes, &mut owned, &mut info, inst,
+                );
             }
             IrInst::TensorBin {
                 dest,
@@ -6413,6 +6432,15 @@ fn emit_inst_list(
                 // Scalar floats travel as the i64 bit pattern of the f64.
                 s.push_str(&format!("  %{dest} = add i64 0, {}\n", (*value).to_bits() as i64));
             }
+            IrInst::TensorBroadcast { left, right, .. } => {
+                if let Some(te) = tensor.as_deref_mut() {
+                    ensure_tensor_ptr(te, left, s);
+                    ensure_tensor_ptr(te, right, s);
+                    emit_one_tensor_broadcast(
+                        te.opts, s, te.uid, te.ptrs, te.buf_bytes, te.owned, te.info, inst,
+                    );
+                }
+            }
             IrInst::TensorBin {
                 dest,
                 op,
@@ -7749,6 +7777,63 @@ fn emit_one_tensor_bin(
     }
     ptrs.insert(dest.to_string(), out.clone());
     buf_bytes.insert(dest.to_string(), 0);
+    s.push_str(&format!("  %{dest} = ptrtoint ptr %{out} to i64\n"));
+}
+
+/// `TensorBroadcast`: the runtime pairs the axes, and reads the length of a buffer with a `?`.
+fn emit_one_tensor_broadcast(
+    opts: &LlvmOptions,
+    s: &mut String,
+    uid: &mut u32,
+    ptrs: &mut HashMap<String, String>,
+    buf_bytes: &mut HashMap<String, u64>,
+    owned: &mut Vec<String>,
+    info: &mut BufInfo,
+    inst: &IrInst,
+) {
+    let IrInst::TensorBroadcast { dest, op, elem, place, left, right, left_dims, right_dims } = inst else {
+        return;
+    };
+    if *elem != TensorElem::F32 {
+        s.push_str("  ; tensor bin skipped: only F32 lowered today\n");
+        return;
+    }
+    let place_i = place_to_i32(place);
+    if !place_i.is_cpu() {
+        s.push_str(&format!("  call void @sal_on_enter(i64 {})\n", place_i.i64()));
+    }
+    *uid += 1;
+    let out = format!("tbin_{uid}");
+    let a_op = tensor_ptr_operand(left, ptrs);
+    let b_op = tensor_ptr_operand(right, ptrs);
+    for (side, ptr, dims) in [("a", &a_op, left_dims), ("b", &b_op, right_dims)] {
+        if dims.contains(&-1) {
+            s.push_str(&format!("  %{out}_{side}sz = call i64 @sal_place_size(ptr {ptr})\n"));
+            s.push_str(&format!("  %{out}_{side}n = sdiv i64 %{out}_{side}sz, 4\n"));
+        } else {
+            s.push_str(&format!("  %{out}_{side}n = add i64 0, {}\n", dims.iter().product::<i64>()));
+        }
+    }
+    let axes: String = left_dims.iter().chain(right_dims).map(|d| format!(", i64 {d}")).collect();
+    let shapes = format!("i64 %{out}_an, i64 %{out}_bn, i64 {}{axes}", left_dims.len());
+    s.push_str(&format!("  %{out}_len = call i64 (i64, i64, i64, ...) @sal_tensor_bcast_len({shapes})\n"));
+    let elem_sz = if is_tensor_cmp_op(op) { 1 } else { 4 };
+    s.push_str(&format!("  %{out}_bytes = mul i64 %{out}_len, {elem_sz}\n"));
+    if opts.instrument {
+        s.push_str(&format!(
+            "  %{out} = call ptr @sal_instrument_malloc(i64 %{out}_bytes, i32 {place_i}, ptr @.site.access)\n"
+        ));
+    } else {
+        s.push_str(&format!("  %{out} = call ptr @sal_place_malloc(i64 %{out}_bytes, i32 {place_i})\n"));
+    }
+    owned.push(out.clone());
+    s.push_str(&format!(
+        "  call void (i64, ptr, ptr, ptr, i64, i64, i64, ...) @sal_tensor_bcast_f32(i64 {}, ptr %{out}, ptr {a_op}, ptr {b_op}, {shapes})\n",
+        tensor_bin_op_code(op)
+    ));
+    ptrs.insert(dest.clone(), out.clone());
+    buf_bytes.insert(dest.clone(), 0);
+    info.ssa_rt_elems.insert(dest.clone(), format!("%{out}_len"));
     s.push_str(&format!("  %{dest} = ptrtoint ptr %{out} to i64\n"));
 }
 

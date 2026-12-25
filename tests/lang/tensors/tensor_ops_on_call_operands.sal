@@ -1,0 +1,9 @@
+# exit: 5
+fn mk() -> Tensor[F32, 2, 2] on cpu ! alloc
+    tensor[[1.0, 2.0], [3.0, 4.0]]
+
+fn main() -> Int ! alloc
+    b = silu(mk()) + tensor[[9.0, 1.0]]
+    r = reshape(relu(mk()), 1, 4) * -1.0
+    c = transpose(mk()) - tensor[[0.0], [5.0]]
+    argmax(b, 4) + argmax(r, 4) + argmax(c, 4) + 2

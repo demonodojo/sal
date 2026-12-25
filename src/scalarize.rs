@@ -729,6 +729,16 @@ impl<'a> Pass<'a> {
                     right_scalar: *right_scalar,
                 });
             }
+            IrInst::TensorBroadcast { left, right, .. } => {
+                let l = self.plain(left, scope, out);
+                let r = self.plain(right, scope, out);
+                let mut inst = inst.clone();
+                if let IrInst::TensorBroadcast { left, right, .. } = &mut inst {
+                    *left = l;
+                    *right = r;
+                }
+                out.push(inst);
+            }
             IrInst::TensorUnary { dest, op, elem, place, input, len } => {
                 let i = self.plain(input, scope, out);
                 out.push(IrInst::TensorUnary {
