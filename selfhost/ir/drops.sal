@@ -3569,7 +3569,9 @@ fn dr_made_name(c: &DC, e: &Expr, sts: &NM) -> String ! alloc
         XField(base, fld) => dr_field_struct(c, &dr_made_name(c, &base, sts), &fld)
         XUnary(op, inner) => dr_made_name(c, &inner, sts)
         XCall(callee, args, targs, xp) =>
-            if callee.eq("struct_clone") == 1 && args.len() == 1
+            if callee.eq("struct_clone") == 1 && copy_mark_struct(&targs).len() > 0
+                copy_mark_struct(&targs)
+            elsif callee.eq("struct_clone") == 1 && args.len() == 1
                 dr_made_name(c, &args.get(0), sts)
             else
                 dr_init_struct(c, e)
@@ -3718,17 +3720,19 @@ fn dx_struct_copy(c: &DC, e: &Expr) -> Int ! alloc
     # `list_get` borrows. A released struct box is `list_pop` (see `dx_owned_struct_desc`) or the
     # fresh box of `x.clone()`.
     match e
-        XCall(name, args, targs, xp) => dx_clone_desc(c, &name, &args) + dr_tk_desc(e)
+        XCall(name, args, targs, xp) => dx_clone_desc(c, &name, &args, &targs) + dr_tk_desc(e)
         _ => 0
 
 # `x.clone()` of a describable struct: the descriptor handle of the fresh box, 0 otherwise.
 # The pass has no types: it knows the struct of a parameter, of a local or a field whose struct
 # it follows (`dr_value_struct`), and of an element of a struct list.
-fn dx_clone_desc(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
+fn dx_clone_desc(c: &DC, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
     if name.eq("struct_clone") == 0
         0
     elsif args.len() == 0
         0
+    elsif copy_mark_struct(targs).len() > 0
+        dx_struct_desc(c, &copy_mark_struct(targs))
     else
         match args.get(0)
             XIdent(p) => dx_ident_desc(c, &p)
@@ -5262,6 +5266,10 @@ fn dr_hoist_args(h: &mut HC, args: &mut List[Expr], i: Int, n: Int, callee: &Str
         # The result of `x.m()` on `any[P]` read by a container builtin (`x.fields().len()`).
         hoist = if dr_reads_container_arg(callee, i) == 1 && dr_any_temp(h, &a) == 1
             1
+        elsif map_get_str(h.vm, &("ufn:" + callee)) != 0 && dr_block_temp(h.vm, &a) == 1
+            # `g(mk())` with a `Copy` struct in a block: the callee borrows it (`BlockCopy`), so
+            # the temporary is the caller's too.
+            1
         elsif callee.eq("struct_clone") == 1 && dr_user_struct_temp(h.vm, &a) == 1
             # `mk().clone()`: the struct copied from is dropped after the statement too.
             1
@@ -5440,7 +5448,18 @@ fn dr_user_owned_temp(vm: Int, e: &Expr) -> Int ! alloc
 # is a struct with drop glue (`user_struct_temp` in src/drops.rs).
 fn dr_user_struct_temp(vm: Int, e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => map_get_str(vm, &("dropfn:" + name)) + map_get_str(vm, &("dropkind:" + name)) != 0
+        XCall(name, args, targs, xp) => map_get_str(vm, &("dropfn:" + name)) + map_get_str(vm, &("dropkind:" + name)) + dr_block_temp(vm, e) != 0
+        _ => 0
+
+# A call whose value is a `Copy` struct in a block (`block_value_keys` in block_copy.sal): it has
+# no glue, only its block.
+fn dr_block_temp(vm: Int, e: &Expr) -> Int ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("struct_clone") == 1
+                copy_mark_struct(&targs).len() > 0
+            else
+                map_get_str(vm, &("blockval:" + name))
         _ => 0
 
 fn dr_ret_owned(vm: Int, name: &String) -> Int ! alloc

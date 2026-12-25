@@ -250,7 +250,7 @@ fn scan_stmt(st: &Stmt, used: &mut EffectsUsed, strings: &mut StringEnv) {
 
 fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
     match e {
-        Expr::Call { func, args, .. } => {
+        Expr::Call { func, type_args, args, .. } => {
             if let Expr::Ident { name, .. } = func.as_ref() {
                 if let Some(effs) = used.callees.get(name.as_str()).cloned() {
                     for e in effs {
@@ -264,6 +264,7 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                     }
                 }
                 match name.as_str() {
+                    "struct_clone" if crate::block_copy::is_implicit(type_args) => {}
                     "load" | "read_file" | "path_readable" => {
                         used.io = true;
                         used.alloc = true;

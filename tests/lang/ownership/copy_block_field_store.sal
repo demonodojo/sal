@@ -1,0 +1,18 @@
+# exit: 7
+# A `Copy` struct that a fn returns by reference stays in a block: a field store writes it in place.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    p.n = 4
+    p.n = 5
+    p.n + p.m

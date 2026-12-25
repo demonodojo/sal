@@ -40,8 +40,8 @@ struct FRC
     md: Int
     sv: List[String]
     al: List[String]
-    # Locals bound to a clone the drops pass releases: the glue skips them too, but they own their
-    # value, so what is built from one is no alias.
+    # Locals bound to a clone, which the drops pass may release (then the glue skips them too,
+    # `drops_released`): they own their value, so what is built from one is no alias.
     cl: List[String]
     sm: List[String]
     bparams: List[String]

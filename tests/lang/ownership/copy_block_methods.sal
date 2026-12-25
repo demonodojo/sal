@@ -1,0 +1,29 @@
+# exit: 10
+# Methods over a copy, and over a temporary.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn mk() -> P ! alloc
+    P(1, 2)
+
+method P.bump(&mut self) -> Int
+    self.n = self.n + 1
+    self.n
+
+method P.sum(self) -> Int
+    self.n + self.m
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    q = p
+    q.bump()
+    q.bump()
+    p.sum() + q.sum() + mk().n + mk().sum() - 2

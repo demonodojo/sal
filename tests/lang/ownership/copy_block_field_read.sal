@@ -1,0 +1,17 @@
+# exit: 3
+# `p = o.p` copies the struct: `p` and `o` each release their own.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    o = O(P(1, 2), 3)
+    p = o.p
+    p.n + p.m

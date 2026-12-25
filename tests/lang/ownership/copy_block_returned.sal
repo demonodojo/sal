@@ -1,0 +1,25 @@
+# exit: 7
+# A struct returned from a field, on two paths, is a copy.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn g(o: &O, c: Int) -> P ! alloc
+    q = o.p
+    if c == 1
+        return q
+    q.n = 5
+    q
+
+fn main() -> Int ! alloc
+    o = O(P(1, 2), 3)
+    a = g(&o, 1)
+    b = g(&o, 0)
+    a.n + b.n + o.p.n

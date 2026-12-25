@@ -1,0 +1,19 @@
+# exit: 7
+# Writing the copy of a field leaves the field alone.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    o = O(P(1, 2), 3)
+    p = o.p
+    p.n = 4
+    p.n = 5
+    p.n + p.m + o.p.n - 1

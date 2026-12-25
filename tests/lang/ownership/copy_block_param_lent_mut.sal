@@ -1,0 +1,24 @@
+# exit: 6
+# A parameter lent with `&mut` is a copy too.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn add(p: &mut P) -> Int
+    p.n = p.n + 1
+    p.n
+
+fn twice(p: P) -> Int
+    add(&mut p)
+    add(&mut p)
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    twice(p) + p.n + p.m

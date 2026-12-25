@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod attrs;
+pub mod block_copy;
 pub mod borrowck;
 pub mod move_flow;
 pub mod compile;

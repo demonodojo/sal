@@ -1,0 +1,21 @@
+# exit: 8
+# A parameter that the body writes is a copy, and copying is no `alloc` of the fn.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn set(p: P) -> Int
+    p.n = 4
+    p.n = 5
+    p.n
+
+fn main() -> Int ! alloc
+    p = P(1, 2)
+    set(p) + p.n + p.m

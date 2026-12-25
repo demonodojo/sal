@@ -1,0 +1,30 @@
+# exit: 9
+# A list owns copies of what is pushed.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    xs = List.new[P]()
+    i = 0
+    while i < 3
+        p = P(i, 1)
+        q = p
+        q.n = q.n + 1
+        xs.push(q)
+        xs.push(p)
+        i = i + 1
+    t = 0
+    i = 0
+    while i < xs.len()
+        p = *xs.get(i)
+        t = t + p.n
+        i = i + 1
+    t

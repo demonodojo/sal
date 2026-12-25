@@ -1,0 +1,25 @@
+# exit: 9
+# The value of an `if` is copied from it.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn mk() -> P ! alloc
+    P(1, 2)
+
+fn main() -> Int ! alloc
+    c = 1
+    p = if c == 1
+        P(1, 2)
+    else
+        mk()
+    q = p
+    p.n = 5
+    p.n + q.n + p.m + 1

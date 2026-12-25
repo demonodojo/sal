@@ -2832,7 +2832,13 @@ fn emit_owned_value_drop(
 /// release the new one (`nested_flat_block`, as `free_struct_strings` does at scope end).
 fn emit_flat_block_drop(ssa: &str, ty: &Type, owner_transparent: bool, strings: &StringEnv, instructions: &mut Vec<IrInst>) {
     let glue = Glue { nested: true, containers: true };
-    if field_drop(ty, strings, glue, 0).is_none() && nested_flat_block(ty, owner_transparent, glue, 0, strings) {
+    let no_glue = match field_drop(ty, strings, glue, 0) {
+        None => true,
+        // A struct that stays a block (`stays_block`) with nothing inside to release.
+        Some(FieldDrop::Struct(sd)) => !struct_glue_has(&sd.name, strings),
+        Some(FieldDrop::Call(_)) => false,
+    };
+    if no_glue && nested_flat_block(ty, owner_transparent, glue, 0, strings) {
         instructions.push(IrInst::Call {
             dest: None,
             func: "sal_struct_free_box".into(),
@@ -7170,13 +7176,13 @@ fn written_in_place(name: &str, strings: &StringEnv) -> bool {
         || strings.struct_types.get(name).is_some_and(|sn| owned_block_struct(sn, strings))
 }
 
-/// A struct of two or more fields that is moved (it owns heap) and that `scalarize` keeps in its
-/// block (`agg_struct`).
+/// A struct of two or more fields that `scalarize` keeps in its block (`agg_struct`) and whose
+/// names own it: it is moved (it owns heap), or each use by value copies it (`block_copy`).
 fn owned_block_struct(sn: &str, strings: &StringEnv) -> bool {
     let named = Type::Named { name: sn.to_string(), args: vec![], span: Default::default() };
     strings.structs.get(sn).is_some_and(|sd| !is_transparent_struct(sd))
         && crate::scalarize::agg_struct(&named, &strings.structs).is_none()
-        && struct_glue_has(sn, strings)
+        && (struct_glue_has(sn, strings) || crate::block_copy::is_copy_block(sn, &strings.structs))
 }
 
 /// The local at the root of a field chain `root.f1.….fk`.

@@ -1,0 +1,19 @@
+# exit: 11
+# `o.p = q` copies `q` and releases the old value of the field.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    o = O(P(1, 2), 3)
+    q = P(4, 4)
+    o.p = q
+    q.n = 5
+    o.p.n + o.k + o.p.m

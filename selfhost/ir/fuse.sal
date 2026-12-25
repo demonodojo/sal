@@ -12,6 +12,7 @@ import "../sem/move_flow.sal"
 import "../sem/borrowck.sal"
 import "../sem/protocols.sal"
 import stradd
+import block_copy
 import fused
 import desc
 import frc
@@ -2394,6 +2395,8 @@ fn vs_value_struct(cx: &Cx, e: &Expr, vs: &VS) -> String ! alloc
             if name.eq("enum_take") == 1
                 # The payload an arm took out of a box: the drops pass names its struct.
                 taken_struct_type_targs(&name, &targs)
+            elsif copy_mark_struct(&targs).len() > 0
+                copy_mark_struct(&targs)
             else
                 vs_call_struct(cx, &name, &args, vs)
         XIdent(src) => vs.get(&src)
@@ -3465,15 +3468,15 @@ fn is_box_place(cx: &Cx, name: &String) -> Int ! alloc
         else
             owned_block_struct(cx, &ty)
 
-# A struct of two or more fields that is moved (it owns heap) and that `scalarize` keeps in its
-# block: a new block with the field replaced would leave the old one with no owner.
+# A struct of two or more fields that `scalarize` keeps in its block and whose names own it: it is
+# moved (it owns heap), or each use by value copies it (`BlockCopy`). A new block with the field replaced would leave the old one with no owner.
 fn owned_block_struct(cx: &Cx, ty: &String) -> Int ! alloc
     structs = &cx.env.structs
     si = tt_struct_find(structs, ty)
     if si < 0 || structs.get(si).fields.len() < 2 || any_agg_struct(structs, ty, 0) == 1
         0
     else
-        struct_enum_glue_t(structs, &cx.enums, ty)
+        struct_enum_glue_t(structs, &cx.enums, ty) + BlockCopy.is_block(structs, ty) > 0
 
 # `p.f = v`, as the bootstrap: a one-field struct is the field itself; multi-field values are
 # heap boxes written in place (`sal_struct_set`), dropping the previous field (Rust).
@@ -4009,7 +4012,11 @@ fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
     if (&fn_name).len() == 0
         0
     elsif str_eq(&fn_name, "struct") == 1
-        drop_glue_call(cx, &trim_type_piece(ty), ssa)
+        # A struct that stays a block with nothing inside to release has no glue.
+        if struct_enum_glue_t(&cx.env.structs, &cx.enums, &trim_type_piece(ty)) == 1
+            drop_glue_call(cx, &trim_type_piece(ty), ssa)
+        else
+            0
     else
         args = vec_new()
         vec_push(args, ssa)
@@ -4019,7 +4026,12 @@ fn lower_field_drop_old(cx: &mut Cx, ty: &String, ssa: Int) -> Int ! alloc
 # The block of a nested multi-field struct without heap fields that an overwrite replaces: it
 # has no glue, so `lower_field_drop_old` leaves it (`emit_flat_block_drop` in src/ir.rs).
 fn lower_field_drop_flat(cx: &mut Cx, ty: &String, ssa: Int, owner_one: Int) -> Int ! alloc
-    if owner_one == 1 || drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0).len() > 0
+    fn_name = drop_field_fn(&cx.env.structs, &cx.enums, ty, 3, 0)
+    glue = if fn_name.eq("struct") == 1
+        struct_enum_glue_t(&cx.env.structs, &cx.enums, &trim_type_piece(ty))
+    else
+        fn_name.len()
+    if owner_one == 1 || glue > 0
         0
     elsif nested_flat_block_t(&cx.env.structs, ty, 3, 0) == 0
         0
@@ -4521,7 +4533,9 @@ fn drop_locals(cx: &mut Cx, fr: &FRC, names: Int, moved: Int, i: Int, n: Int) ->
 fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
     if assigned_has(moved, nm, 0, vec_len(moved)) == 1
         0
-    elsif fr_has(&fr.al, &str_from_int(nm)) + fr_has(&fr.cl, &str_from_int(nm)) > 0
+    elsif fr_has(&fr.al, &str_from_int(nm)) == 1
+        0
+    elsif fr_has(&fr.cl, &str_from_int(nm)) == 1 && drops_released(cx, nm) == 1
         0
     else
         b = cx_find(cx, nm)
@@ -4539,6 +4553,14 @@ fn drop_local_one(cx: &mut Cx, fr: &FRC, moved: Int, nm: Int) -> Int ! alloc
                 drop_struct_fields(cx, base, &sd, drop_glue_bits(fr, nm), fr, &str_from_int(nm))
         else
             0
+
+# The drops pass releases the local `nm` itself (`released_locals` in src/drops.rs).
+fn drops_released(cx: &Cx, nm: Int) -> Int ! alloc
+    if cx.fn_self.len() == 0
+        return 1
+    released = vec_new()
+    rl_block(&cx.fn_self.get(0).body, released, 0)
+    assigned_has(released, nm, 0, vec_len(released))
 
 # 1 when the local `nm` is not read whole, not handed on and has no moved field.
 fn drop_local_clean(fr: &FRC, nm: Int) -> Int ! alloc
@@ -4879,8 +4901,11 @@ fn drops_desugar_program(tp: &mut TProgram, env: &TEnv, em: &List[TEnum], seen: 
     sa_enums_push(&mut sa_enums, em, 0, em.len())
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
     stradd_fns(&tp.fns, env, &sa_enums, 0, tp.fns.len())
+    block_copies(&mut tp.fns, env, &sa_enums, seen)
     denv = drop_env_t(tp, &env.structs, em, seen)
     n = tp.fns.len()
+    block_value_keys(vec_get(denv, 0), &env.structs, &tp.fns)
+    block_value_keys(vec_get(denv, 0), &env.structs, seen)
     drops_desugar_fns(&mut tp.fns, vec_get(denv, 0), 0, n)
     stradd_unmark_fns(&tp.fns, 0, n)
     drop_env_free(denv)

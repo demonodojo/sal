@@ -1,0 +1,17 @@
+# exit: 5
+# A field given to a constructor is copied.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    o = O(P(1, 2), 3)
+    u = O(o.p, 4)
+    u.p.n + u.k

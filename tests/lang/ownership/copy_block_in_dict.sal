@@ -1,0 +1,20 @@
+# exit: 9
+# A dict owns copies of what is put.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    d = Dict.new[String, P]()
+    p = P(1, 2)
+    d.put("a", p)
+    p.n = 5
+    d.put("b", p)
+    p.n + p.m + d.len()

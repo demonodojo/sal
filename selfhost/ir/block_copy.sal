@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# The copies of a `Copy` struct that lives in a block (`src/block_copy.rs`; SPEC «Memoria»: a
+# `Copy` value is copied where it is used by value). Such a struct (`TStruct.stays`) is not kept in
+# registers, so `q = o.p` would name the block of `o` and both would release it: each use by value
+# is written as a copy (`struct_clone`). A user fn borrows its by-value arguments, so a call copies
+# nothing, and a parameter that the body writes is copied on entry.
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "../ast/ttypes.sal"
+import stradd
+import desc
+
+struct BlockCopy
+    env: TEnv
+    enums: List[TEnum]
+    # The names of the graph's fns.
+    fns: List[String]
+    # The fn being walked returns a block struct by value.
+    by_value: Int
+    # The parameters of the fn that its body writes.
+    written: List[String]
+
+# `ty` is, by value, a `Copy` struct of two or more fields that lives in a heap block.
+static BlockCopy.is_block(structs: &List[TStruct], ty: &String) -> Int ! alloc
+    t = trim_type_piece(ty)
+    si = tt_struct_find(structs, &t)
+    if si < 0 || structs.get(si).tparams.len() > 0 || structs.get(si).fields.len() < 2
+        0
+    elsif structs.get(si).is_frame == 1 || any_agg_struct(structs, &t, 0) == 1
+        0
+    else
+        ty_is_copy_t(structs, &t, 0)
+
+static BlockCopy.any_block(structs: &List[TStruct]) -> Int ! alloc
+    for i in 0..structs.len()
+        if BlockCopy.is_block(structs, &structs.get(i).name) == 1
+            return 1
+    0
+
+method BlockCopy.block_type(&self, ty: &String) -> Int ! alloc
+    BlockCopy.is_block(&self.env.structs, ty)
+
+method BlockCopy.fn_def(&mut self, f: &mut TFn) -> Int ! alloc
+    tenv_truncate(&mut self.env, 0)
+    sa_params(&mut self.env, &self.enums, &f.params, 0, f.params.len())
+    self.by_value = self.block_type(&f.ret)
+    self.written = List.new[String]()
+    nb = self.block(&f.body, self.by_value)
+    copies = List.new[TStmt]()
+    for i in 0..f.params.len()
+        name = f.params.get(i).name.dup()
+        if tt_name_in(&name, &self.written, 0, self.written.len()) == 1 && self.block_type(&f.params.get(i).ty) == 1
+            arg = name + "__arg"
+            copies.push(TStmt(1, name.dup(), bc_clone_of(XIdent(arg.dup()), &trim_type_piece(&f.params.get(i).ty)), f.params.get(i).ty.dup(), 1, XNone, 0, 0, 0))
+            f.params.get_mut(i).name = arg
+    if copies.len() > 0
+        tc_stmts(&nb.stmts, 0, nb.stmts.len(), &mut copies)
+        nb.stmts = copies
+    f.body = nb
+    0
+
+method BlockCopy.block(&mut self, b: &TBlock, val: Int) -> TBlock ! alloc
+    mark = tenv_len(&self.env)
+    out = List.new[TStmt]()
+    for i in 0..b.stmts.len()
+        out.push(self.stmt(&b.stmts.get(i)))
+    tail = self.expr(&b.tail, val)
+    tenv_truncate(&mut self.env, mark)
+    TBlock(out, tail, b.id)
+
+# Statements: kind 0 = expression, 1 = binding, 2 = return, 3 = assignment to a field.
+method BlockCopy.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
+    val = match st.kind
+        1 => 1 - tt_is_ref(&trim_spaces(st.ty.dup()))
+        2 => self.by_value
+        3 => 1
+        _ => 0
+    if st.kind == 1
+        if st.is_let == 0
+            self.written.push(st.name.dup())
+    elsif st.kind == 3
+        self.written.push(bc_root(&st.target))
+    target = self.expr(&st.target, 0)
+    e = self.expr(&st.expr, val)
+    if st.kind == 1
+        ct = sa_ctor_type(&self.env, &self.enums, &st.expr)
+        ty = if ct.len() == 0
+            sa_value_type(&self.env, &st.expr)
+        else
+            ct
+        tenv_bind(&mut self.env, &st.name, &ty)
+    TStmt(st.kind, st.name.dup(), e, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id)
+
+# `e` with its copies; with `val` 1 it stands where a value is taken, so a place of a block struct
+# becomes its copy.
+method BlockCopy.expr(&mut self, e: &Expr, val: Int) -> Expr ! alloc
+    match e
+        XIdent(name) => self.place(tc_expr(e), val)
+        XField(base, field) => self.place(XField(self.expr(&base, 0), field.dup()), val)
+        XUnary(op, inner) => self.unary(&op, &inner, val)
+        XBin(op, l, r) => XBin(op.dup(), self.expr(&l, 0), self.expr(&r, 0))
+        XCall(name, args, targs, xp) => XCall(name.dup(), self.args(&name, &args), self.clone_mark(&name, &args, &targs), xp)
+        XTo(place, inner) => XTo(place.dup(), self.expr(&inner, 0))
+        XOn(place, body, kern, idx) => XOn(place.dup(), self.block(&body, 0), kern, idx)
+        XIf(cond, then_b, else_b, has_else, elsifs) => XIf(self.expr(&cond, 0), self.block(&then_b, val), self.block(&else_b, val * has_else), has_else, self.arms_if(&elsifs, val))
+        XWhile(cond, body) => XWhile(self.expr(&cond, 0), self.block(&body, 0))
+        XMatch(scrut, arms) => self.arms(&scrut, &arms, val)
+        XTry(inner) => XTry(self.expr(&inner, 0))
+        XBlock(body) => XBlock(self.block(&body, val))
+        _ => tc_expr(e)
+
+method BlockCopy.unary(&mut self, op: &String, inner: &Expr, val: Int) -> Expr ! alloc
+    if op.eq("refmut") == 1
+        self.written.push(bc_root(inner))
+    e = XUnary(op.dup(), self.expr(inner, 0))
+    if op.eq("deref") == 1
+        self.place(e, val)
+    else
+        e
+
+method BlockCopy.place(&self, e: Expr, val: Int) -> Expr ! alloc
+    ty = trim_type_piece(&texpr_type(&self.env, &e))
+    if val == 1 && self.block_type(&ty) == 1
+        bc_clone_of(e, &ty)
+    else
+        e
+
+method BlockCopy.args(&mut self, callee: &String, xs: &List[Expr]) -> List[Expr] ! alloc
+    val = if tt_name_in(callee, &self.fns, 0, self.fns.len()) == 1
+        0
+    else
+        bc_keeps_args(callee)
+    out = List.new[Expr]()
+    for i in 0..xs.len()
+        out.push(self.expr(&xs.get(i), val))
+    out
+
+# `$block:P` on a written `x.clone()` of a block struct (`copy_mark_struct`).
+method BlockCopy.clone_mark(&self, callee: &String, args: &List[Expr], targs: &String) -> String ! alloc
+    if callee.eq("struct_clone") == 1 && targs.len() == 0 && args.len() == 1
+        ty = trim_type_piece(&ty_deref(&texpr_type(&self.env, &args.get(0))))
+        if self.block_type(&ty) == 1
+            return "$block:" + ty
+    targs.dup()
+
+method BlockCopy.arms_if(&mut self, xs: &List[TElsif], val: Int) -> List[TElsif] ! alloc
+    out = List.new[TElsif]()
+    for i in 0..xs.len()
+        cond = self.expr(&xs.get(i).cond, 0)
+        out.push(TElsif(cond, self.block(&xs.get(i).body, val)))
+    out
+
+method BlockCopy.arms(&mut self, scrut: &Expr, xs: &List[TArm], val: Int) -> Expr ! alloc
+    ns = self.expr(scrut, 0)
+    byref = sa_is_ref_scrut(&self.env, scrut)
+    sty = ty_deref(&texpr_type(&self.env, scrut))
+    out = List.new[TArm]()
+    for i in 0..xs.len()
+        a = xs.get(i)
+        mark = tenv_len(&self.env)
+        sa_arm_pattern(&mut self.env, &self.enums, byref, &sty, &a.pat)
+        body = self.expr(&a.body, val)
+        suite = self.block(&a.suite, val)
+        tenv_truncate(&mut self.env, mark)
+        out.push(TArm(tc_pat(&a.pat), body, suite, a.has_suite))
+    XMatch(ns, out)
+
+# Writes the copies in the fns of a module; `seen` is every fn of the graph.
+fn block_copies(fns: &mut List[TFn], env: &TEnv, enums: &List[TEnum], seen: &List[TFn]) -> Int ! alloc
+    if BlockCopy.any_block(&env.structs) == 0
+        return 0
+    names = List.new[String]()
+    for i in 0..fns.len()
+        names.push(fns.get(i).name.dup())
+    for i in 0..seen.len()
+        names.push(seen.get(i).name.dup())
+    bc = BlockCopy(tenv_clone(env), enums.clone(), names, 0, List.new[String]())
+    for i in 0..fns.len()
+        if fns.get(i).extern_sym.len() == 0
+            bc.fn_def(fns.get_mut(i))
+    0
+
+# `blockval:name` for every constructor and fn whose value is a block struct (`dr_block_temp`).
+fn block_value_keys(m: Int, structs: &List[TStruct], fns: &List[TFn]) -> Int ! alloc
+    if BlockCopy.any_block(structs) == 0
+        return 0
+    for i in 0..structs.len()
+        if BlockCopy.is_block(structs, &structs.get(i).name) == 1
+            map_put(m, str_own(&("blockval:" + structs.get(i).name)), 1)
+    for i in 0..fns.len()
+        if BlockCopy.is_block(structs, &fns.get(i).ret) == 1
+            map_put(m, str_own(&("blockval:" + fns.get(i).name)), 1)
+    0
+
+# The copy this pass writes. The program did not ask for it, so its type argument marks it as no
+# `alloc` of the fn that holds it (`is_implicit` in src/block_copy.rs, `fx_scan_call`).
+fn bc_clone_of(e: Expr, sn: &String) -> Expr ! alloc
+    args = List.new[Expr]()
+    args.push(e)
+    XCall("struct_clone", args, "$copy:" + sn, 0)
+
+# A struct or variant constructor, or a builtin that stores its argument.
+fn bc_keeps_args(callee: &String) -> Int ! alloc
+    match callee
+        "list_push" => 1
+        "list_set" => 1
+        "dict_put" => 1
+        "dict_get_or" => 1
+        "dict_pop_or" => 1
+        "dict_setdefault" => 1
+        "chan_send" => 1
+        "mutex_new" => 1
+        _ => bc_is_ctor(callee)
+
+# The last `__` segment of a constructor's name starts with an upper-case letter.
+fn bc_is_ctor(callee: &String) -> Int ! alloc
+    from = 0
+    for i in 0..callee.len()
+        if i + 1 < callee.len() && callee.char(i) == 95 && callee.char(i + 1) == 95
+            from = i + 2
+    if from < callee.len() && callee.char(from) >= 65 && callee.char(from) <= 90
+        1
+    else
+        0
+
+fn bc_root(e: &Expr) -> String ! alloc
+    match e
+        XIdent(name) => name.dup()
+        XField(base, field) => bc_root(&base)
+        _ => ""

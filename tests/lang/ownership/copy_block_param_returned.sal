@@ -1,0 +1,20 @@
+# exit: 3
+# A parameter handed back is a copy of the argument.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn g(p: P) -> P ! alloc
+    p
+
+fn main() -> Int ! alloc
+    a = P(1, 2)
+    p = g(a)
+    p.n + a.m

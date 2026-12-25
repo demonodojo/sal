@@ -220,7 +220,10 @@ fn fx_scan_elsifs(arms: &List[TElsif], i: Int, n: Int, used: &mut Fx, env: &mut 
 fn fx_scan_call(name: &String, args: &List[Expr], targs: &String, used: &mut Fx, env: &mut TEnv) -> Int ! alloc
     # A drain (`mapping_drain` in mapping_literals.sal) pops keys from the Dict's own snapshot:
     # they are always there, so that `dict_pop` cannot panic.
+    # A copy that `BlockCopy` wrote is not the program's `alloc` (`is_implicit` in src/block_copy.rs).
     _a = if name.eq("dict_pop") == 1 && fx_drain_source(args) == 1
+        0
+    elsif name.eq("struct_clone") == 1 && targs.index_of("$copy:") == 0
         0
     else
         fx_call(name, used)

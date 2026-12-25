@@ -1,0 +1,21 @@
+# exit: 6
+# A temporary passed by value is released after the call.
+struct P
+    n: Int
+    m: Int
+
+struct O
+    p: P
+    k: Int
+
+fn me(p: &P) -> &P
+    p
+
+fn mk() -> P ! alloc
+    P(1, 2)
+
+fn g(p: P) -> Int
+    p.n + p.m
+
+fn main() -> Int ! alloc
+    g(P(1, 2)) + g(mk())

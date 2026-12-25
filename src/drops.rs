@@ -420,10 +420,18 @@ fn user_struct_temp(e: &Expr) -> Option<String> {
     let Expr::Call { func, .. } = e else { return None };
     let Expr::Ident { name, .. } = func.as_ref() else { return None };
     let ctor = GLUE_STRUCTS.with(|g| g.borrow().contains(name));
+    let ty = type_at(e)?;
+    if let Type::Named { name: sn, .. } = &ty {
+        // A `Copy` struct in a block has no glue, only its block.
+        let made = name == sn || name == "struct_clone" || USER_FNS.with(|f| f.borrow().contains(name));
+        if made && crate::block_copy::is_block(&ty) {
+            return Some(sn.clone());
+        }
+    }
     if !ctor && !USER_FNS.with(|f| f.borrow().contains(name)) {
         return None;
     }
-    match type_at(e)? {
+    match ty {
         Type::Named { name: ty, args, .. } if args.is_empty() && GLUE_STRUCTS.with(|g| g.borrow().contains(&ty)) => Some(ty),
         _ => None,
     }
@@ -563,7 +571,12 @@ impl Hoist {
                         // `Path.new(s).parent()`: a struct with glue a user fn hands over, lent
                         // the same way, is bound to a typed temporary the struct tail releases.
                         // `mk().clone()` reads its receiver the same way.
-                        if lends_to_user_fn(&callee, i) || callee == "struct_clone" {
+                        // `g(mk())` with a `Copy` struct in a block: the callee borrows it
+                        // (`block_copy`), so the temporary is the caller's too.
+                        let lent_block = !is_place(&a)
+                            && USER_FNS.with(|f| f.borrow().contains(&callee))
+                            && type_at(&a).is_some_and(|t| crate::block_copy::is_block(&t));
+                        if lent_block || lends_to_user_fn(&callee, i) || callee == "struct_clone" {
                             if let Some(sn) = user_struct_temp(&a) {
                                 self.n += 1;
                                 let name = format!("__tmp_{}_{}", self.fn_name, self.n);
@@ -1093,6 +1106,7 @@ pub fn desugar_moves(
 ) -> Program {
     let (variants, defs) = prepare_env(prog, types, structs, enums, callees);
     let mut hoisted = prog.clone();
+    crate::block_copy::copy_blocks(&mut hoisted, types, structs, callees);
     for item in &mut hoisted.items {
         if let Item::Fn(f) = item {
             let elems = list_elem_structs(f);
