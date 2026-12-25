@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# The tensors a fn owns and the IR does not release on every path (`x + 1.0` in
+# `argmax(x + 1.0, 3)`), which its C frees (`TensorEmitCtx::owned` in src/llvm.rs). One that stays
+# in the block that makes it is freed at the end of the block. One that is the value of a branch,
+# goes round a loop, is returned, or leaves only on some path is written down when it is made
+# (`sal_tn_keep`) and crossed out where it is moved, stored or released (`sal_tn_forget`): the fn
+# frees what is left at its exits, except what it returns.
+import "../ir/ir.sal"
+import "../ir/scalarize.sal"
+import "../ast/thash.sal"
+
+struct TensorTemps
+    # The names that hold a new buffer, or a parameter that takes a tensor by value.
+    made: HT
+    # The names that share a buffer (a branch and its value, `reshape`): name -> another of them.
+    up: HT
+    # By the name that stands for each set: the block that makes it, whether something takes it,
+    # and whether it is written down.
+    home: HT
+    gone: HT
+    wide: HT
+    # A fn of the program -> a `-` for each word it takes by value.
+    takers: HT
+    given: List[String]
+    blocks: Int
+
+static TensorTemps.new() -> TensorTemps ! alloc
+    TensorTemps(HT.new(16), HT.new(8), HT.new(8), HT.new(8), HT.new(8), HT.new(8), List.new[String](), 0)
+
+# The whole body of the fn `f` of the program.
+method TensorTemps.fn_body(&mut self, f: &TFn, insts: &List[Inst], sc: &Scalarize) -> Int ! alloc
+    for i in 0..f.params.len()
+        ty = ts_trim(&f.params.get(i).ty)
+        if tt_is_ref(&ty) == 0 && ty_base(&ty).eq("Tensor") == 1
+            self.makes(&f.params.get(i).name, 0)
+            self.given.push(f.params.get(i).name.clone())
+    self.scan(insts, 0, sc)
+    for i in 0..self.given.len()
+        p = self.given.get(i).clone()
+        if self.gone.get(&self.root(&p)).len() == 0
+            self.mark_wide(&p)
+    0
+
+method TensorTemps.scan(&mut self, insts: &List[Inst], block: Int, sc: &Scalarize) -> Int ! alloc
+    for i in 0..insts.len()
+        self.inst(&insts.get(i), block, sc)
+    0
+
+# A nested list of instructions: a block of its own.
+method TensorTemps.nested(&mut self, insts: &List[Inst], sc: &Scalarize) -> Int ! alloc
+    self.blocks = self.blocks + 1
+    id = self.blocks
+    self.scan(insts, id, sc)
+
+method TensorTemps.inst(&mut self, inst: &Inst, block: Int, sc: &Scalarize) -> Int ! alloc
+    k = inst.kind
+    if k == II_TBIN() || k == II_TUN()
+        self.makes(&inst.dest, block)
+    elsif k == II_PLACE()
+        # `to` moves its operand, and the C copies it.
+        self.makes(&inst.dest, block)
+        self.mark_wide(&inst.s1)
+    elsif k == II_REBIND()
+        self.join(&inst.dest, &inst.s1)
+    elsif k == II_IF()
+        self.passes(&inst.dest, &inst.s2)
+        self.passes(&inst.dest, &inst.s3)
+        self.nested(&inst.b1, sc)
+        self.nested(&inst.b2, sc)
+        self.carried(&inst.rows)
+    elsif k == II_WHILE()
+        self.nested(&inst.b1, sc)
+        self.nested(&inst.b2, sc)
+        self.carried(&inst.rows)
+    elsif k == II_SWITCH()
+        self.passes(&inst.dest, &inst.s2)
+        self.nested(&inst.b1, sc)
+        for i in 0..inst.rows.len()
+            self.passes(&inst.dest, &inst.rows.get(i).s1)
+            self.nested(&inst.rows.get(i).b1, sc)
+        0
+    elsif k == II_RET()
+        self.mark_wide(&inst.s1)
+    else
+        if k == II_CALL() || k == II_CSRET
+            self.learn(&inst.s1, sc)
+        names = self.takes(inst)
+        for i in 0..names.len()
+            self.mark_gone(&names.get(i), block)
+        if k == II_CALL() && inst.n1 == 1 && tt_makes_tensor(&inst.s1) + sc.tensor_rets.get(&inst.s1).len() > 0
+            self.makes(&inst.dest, block)
+        0
+    0
+
+method TensorTemps.carried(&mut self, rows: &List[Inst]) -> Int ! alloc
+    for i in 0..rows.len()
+        self.passes(&rows.get(i).dest, &rows.get(i).s1)
+        self.passes(&rows.get(i).dest, &rows.get(i).s2)
+    0
+
+# Which words the fn `name` of the program takes by value: a struct goes in as its slots, and the
+# `?` axes travel after the parameters.
+method TensorTemps.learn(&mut self, name: &String, sc: &Scalarize) -> Int ! alloc
+    sig = sc.sigs.get(name)
+    if sig.len() > 0 && self.takers.get(name).len() == 0
+        params = sc_sig_params(&sig)
+        flags = sc_sig_flags(&sig)
+        words = ".".dup()
+        for i in 0..flags.len()
+            sn = sc_nth(&params, i)
+            n = if sn.len() > 0
+                sc.slot_count(&sn)
+            else
+                1
+            mark = if flags.char(i) == 45
+                "-"
+            else
+                "&"
+            for j in 0..n
+                words = words + mark
+        self.takers.put(name, &words)
+    0
+
+# The names `inst` moves, stores or releases.
+method TensorTemps.takes(&self, inst: &Inst) -> List[String] ! alloc
+    out = List.new[String]()
+    k = inst.kind
+    if k == II_CALL() || k == II_CSRET
+        words = self.takers.get(&inst.s1)
+        if words.len() > 0
+            for i in 0..inst.strs.len()
+                if i + 1 < words.len() && words.char(i + 1) == 45
+                    out.push(inst.strs.get(i).clone())
+        elsif tt_makes_tensor(&inst.s1) + tt_reads_tensor(&inst.s1) == 0
+            tt_add_all(&mut out, &inst.strs)
+    elsif k == II_AGG() || k == II_EMAKE() || k == II_SRETST || k == II_ANYCALL()
+        tt_add_all(&mut out, &inst.strs)
+    elsif k == II_ANYBOX()
+        out.push(inst.s2.clone())
+    out
+
+method TensorTemps.makes(&mut self, name: &String, block: Int) -> Int ! alloc
+    if name.len() > 0
+        self.made.put(name, &"1")
+        self.home.put(&self.root(name), &block.to_str())
+    0
+
+# Something in `block` takes `name`: in another block than its own, only some path does.
+method TensorTemps.mark_gone(&mut self, name: &String, block: Int) -> Int ! alloc
+    if name.len() > 0
+        r = self.root(name)
+        self.gone.put(&r, &"1")
+        if self.home.get(&r).eq(&block.to_str()) == 0
+            self.wide.put(&r, &"1")
+    0
+
+method TensorTemps.mark_wide(&mut self, name: &String) -> Int ! alloc
+    if name.len() > 0
+        self.wide.put(&self.root(name), &"1")
+    0
+
+# The name that stands for the buffer of `name`.
+method TensorTemps.root(&self, name: &String) -> String ! alloc
+    at = name.dup()
+    while self.up.get(&at).len() > 0
+        at = self.up.get(&at)
+    at
+
+# `a` and `b` are the same buffer.
+method TensorTemps.join(&mut self, a: &String, b: &String) -> Int ! alloc
+    ra = self.root(a)
+    rb = self.root(b)
+    if a.len() > 0 && b.len() > 0 && ra.eq(&rb) == 0
+        self.up.put(&ra, &rb)
+        if self.gone.get(&ra).len() > 0
+            self.gone.put(&rb, &"1")
+        if self.wide.get(&ra).len() > 0
+            self.wide.put(&rb, &"1")
+        block = self.home.get(&ra)
+        if block.len() > 0 && self.home.get(&rb).len() == 0
+            self.home.put(&rb, &block)
+    0
+
+# `src` is what a branch or a turn of a loop gives to `dest`.
+method TensorTemps.passes(&mut self, dest: &String, src: &String) -> Int ! alloc
+    if dest.len() > 0 && src.len() > 0 && tt_is_name(src) == 1
+        self.join(dest, src)
+        self.mark_wide(dest)
+    0
+
+# How the buffer `name` makes is freed: 0 not here, 1 at the end of its block, 2 at the exits of
+# the fn.
+method TensorTemps.way(&self, name: &String) -> Int ! alloc
+    if name.len() == 0 || self.made.get(name).len() == 0
+        return 0
+    r = self.root(name)
+    if self.wide.get(&r).len() > 0
+        2
+    elsif self.gone.get(&r).len() > 0
+        0
+    else
+        1
+
+# Whether `name` may be a buffer the fn wrote down.
+method TensorTemps.tracked(&self, name: &String) -> Int ! alloc
+    r = self.root(name)
+    if self.home.get(&r).len() > 0 && self.wide.get(&r).len() > 0
+        1
+    else
+        0
+
+# Whether the fn writes any tensor down.
+method TensorTemps.keeps(&self) -> Int ! alloc
+    for i in 0..self.made.keys.len()
+        k = self.made.keys.get(i).clone()
+        if self.way(&k) == 2
+            return 1
+    0
+
+fn tt_add_all(out: &mut List[String], names: &List[String]) -> Int ! alloc
+    for i in 0..names.len()
+        out.push(names.get(i).clone())
+    0
+
+fn tt_is_name(s: &String) -> Int ! alloc
+    if s.char(0) == 45 || s.char(0) >= 48 && s.char(0) <= 57
+        0
+    else
+        1
+
+# The runtime calls whose result is a new buffer.
+fn tt_makes_tensor(f: &String) -> Int ! alloc
+    match f
+        "sal_load" => 1
+        "sal_tensor_lit" => 1
+        "sal_tensor_clone_val" => 1
+        "sal_matmul_f32" => 1
+        "sal_rope" => 1
+        "sal_silu" => 1
+        "sal_relu" => 1
+        "sal_rms_norm" => 1
+        "sal_softmax" => 1
+        "sal_transpose_f32" => 1
+        "sal_transpose_dims_f32" => 1
+        "sal_softmax_axis_f32" => 1
+        "sal_reduce" => 1
+        "sal_attention_f32" => 1
+        _ => 0
+
+# The ones that only read the tensors they are given.
+fn tt_reads_tensor(f: &String) -> Int ! alloc
+    match f
+        "sal_argmax" => 1
+        "sal_tensor_elems" => 1
+        "sal_tensor_set" => 1
+        "sal_print" => 1
+        "sal_where" => 1
+        _ => 0

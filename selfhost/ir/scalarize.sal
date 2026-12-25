@@ -49,6 +49,8 @@ struct Scalarize
     copies: HT
     released: HT
     carriers: HT
+    # The fns that return a tensor by value.
+    tensor_rets: HT
 
 # The tables of a module: `structs` are the graph's, `fns` the graph's functions (the first one
 # of a name wins, as `sigs_for_programs`).
@@ -65,7 +67,7 @@ static Scalarize.new(structs: &List[TStruct], fns: &List[TFn]) -> Scalarize ! al
             ks = "#".dup() + sc_field_kinds(structs, &sd)
             kinds.put(&sd.name, &ks)
         i = i + 1
-    sc = Scalarize(aggs, kinds, HT.new(fns.len() + 8), "", 0, HT.new(8), HT.new(8), HT.new(8), HT.new(8), HT.new(8))
+    sc = Scalarize(aggs, kinds, HT.new(fns.len() + 8), "", 0, HT.new(8), HT.new(8), HT.new(8), HT.new(8), HT.new(8), HT.new(8))
     j = 0
     while j < fns.len()
         f = fns.get(j)
@@ -73,6 +75,8 @@ static Scalarize.new(structs: &List[TStruct], fns: &List[TFn]) -> Scalarize ! al
         if have.len() == 0
             text = sc.sig_text(f)
             sc.sigs.put(&f.name, &text)
+            if ty_base(&ts_trim(&f.ret)).eq("Tensor") == 1
+                sc.tensor_rets.put(&f.name, &"1")
         j = j + 1
     sc
 
@@ -1240,7 +1244,7 @@ fn sc_agg_named(structs: &List[TStruct], name: &String, depth: Int) -> String ! 
         i = 0
         while i < sd.fields.len()
             fty = ts_trim(&sd.fields.get(i).ty)
-            if fty.contains("Tensor") == 1
+            if ty_names_tensor(&fty) == 1
                 ok = 0
             elsif fty.len() > 0 && fty.char(0) != 38 && tt_find_byte(&fty, 91, 0) < 0
                 fi = tt_struct_find(structs, &fty)

@@ -104,6 +104,27 @@ fn ty_deref(t: &String) -> String ! alloc
     i = ty_deref_skip(t, 0, n)
     trim_spaces(t.slice(i, n))
 
+# Whether the type is a tensor or a reference to one: `Tensor[F32, 3] on cpu`, not `TensorStats`.
+fn ty_is_tensor(t: &String) -> Int ! alloc
+    if ty_base(&ty_deref(t)).eq("Tensor") == 1 || ty_deref(t).index_of("Tensor on ") == 0
+        1
+    else
+        0
+
+# Whether the type names a tensor at any depth (`List[Tensor[F32, 3]]`).
+fn ty_names_tensor(t: &String) -> Int ! alloc
+    word = 0
+    for i in 0..t.len()
+        c = t.char(i)
+        inside = c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122
+        if !inside
+            word = i + 1
+        elsif i == word + 5 && t.slice(word, i + 1).eq("Tensor")
+            end = i + 1
+            if end == t.len() || t.char(end) == 91 || t.char(end) == 93 || t.char(end) == 32 || t.char(end) == 44
+                return 1
+    0
+
 # `&mut T` / `&'a mut T`: an exclusive reference (not `&T`, not a plain type).
 fn ty_is_mut_ref(t: &String) -> Int ! alloc
     n = t.len()

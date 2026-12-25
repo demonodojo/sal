@@ -1,0 +1,50 @@
+# exit: 25
+# A tensor that leaves on some paths only: into a list, into a struct, out of a loop, or never.
+struct Holder
+    t: Tensor[F32, 1, 2] on cpu
+    k: Int
+
+fn eat(t: Tensor[F32, 1, 2] on cpu) -> Int ! alloc
+    argmax(t, 2)
+
+fn stored(c: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]] * 2.0
+    n = 0
+    if c == 1
+        h = Holder(a, 3)
+        n = h.k + argmax(h.t, 2)
+    n
+
+fn listed(c: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]] * 2.0
+    xs = List.new[Tensor[F32, 1, 2] on cpu]()
+    if c == 1
+        xs.push(a)
+    xs.len()
+
+fn param(t: Tensor[F32, 1, 2] on cpu, c: Int) -> Int ! alloc
+    if c == 0
+        return 5
+    if c == 1
+        return eat(t)
+    argmax(t + 1.0, 2) + 1
+
+fn pick(t: Tensor[F32, 1, 2] on cpu, c: Int) -> Tensor[F32, 1, 2] on cpu ! alloc
+    if c == 0
+        return t * 3.0
+    t
+
+fn looped(n: Int) -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    for i in 0..n
+        b = a * 2.0
+        if i == 2
+            return eat(b) + 1
+        a = b + 1.0
+    argmax(a, 2)
+
+fn main() -> Int ! alloc
+    s = stored(0) + stored(1) + listed(0) + listed(1)
+    p = param(tensor[[1.0, 2.0]], 0) + param(tensor[[1.0, 2.0]], 1) + param(tensor[[1.0, 2.0]], 2)
+    q = argmax(pick(tensor[[1.0, 2.0]], 0), 2) + argmax(pick(tensor[[1.0, 2.0]], 1), 2)
+    s + p + q + looped(2) + looped(9) * 2 + looped(0) * 5

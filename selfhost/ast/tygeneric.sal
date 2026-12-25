@@ -112,7 +112,7 @@ fn tg_bind_args(da: &List[String], aa: &List[String], i: Int, n: Int, tps: &List
 fn tg_concrete(t: &String) -> Int ! alloc
     if t.len() == 0
         0
-    elsif t.contains("Unknown") + t.contains("Tensor") + t.contains("fn ") + t.contains("fn(") > 0
+    elsif t.contains("Unknown") + ty_names_tensor(t) + t.contains("fn ") + t.contains("fn(") > 0
         0
     else
         1

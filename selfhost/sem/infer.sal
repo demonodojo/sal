@@ -277,12 +277,6 @@ fn ty_is_scalar(t: &String) -> Int ! alloc
     else
         0
 
-fn ty_is_tensor(t: &String) -> Int ! alloc
-    if t.len() == 0
-        0
-    else
-        ts_trim(t).contains("Tensor")
-
 # `a` is the value, `b` what is expected (src/infer.rs `types_compatible`): the same type
 # structurally, `Unknown` matching anything, `&mut T` reborrowing as `&T` but not the other way
 # round, a bare generic name matching any of its instances, and `Box[String]` its instance

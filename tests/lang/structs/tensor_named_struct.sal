@@ -1,0 +1,40 @@
+# exit: 12
+# A type whose name starts with `Tensor` is not a tensor: it is a struct like any other, by value,
+# lent, in a list and as a field.
+struct TensorStats
+    names: List[String]
+    count: Int
+
+enum TensorKind
+    TensorNone
+    TensorSome(Int)
+
+struct Box
+    stats: TensorStats
+    kind: TensorKind
+
+static TensorStats.new() -> TensorStats ! alloc
+    TensorStats(List.new[String](), 0)
+
+method TensorStats.add(&mut self, name: &String) -> Int ! alloc
+    self.names.push(name.clone())
+    self.count = self.count + 1
+    self.count
+
+fn total(s: TensorStats) -> Int
+    s.count + s.names.len()
+
+fn size(k: &TensorKind) -> Int
+    match k
+        TensorNone => 0
+        TensorSome(n) => *n
+
+fn main() -> Int ! alloc
+    s = TensorStats.new()
+    s.add(&"a")
+    s.add(&"b")
+    xs = List.new[TensorStats]()
+    xs.push(TensorStats.new())
+    b = Box(TensorStats.new(), TensorSome(6))
+    b.stats.add(&"c")
+    total(s) + xs.len() + b.stats.count + size(&b.kind)

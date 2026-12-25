@@ -2347,6 +2347,8 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/tensors/enum_payload_lent.sal",
     "tests/lang/tensors/enum_payload_moved.sal",
     "tests/lang/tensors/option_of_tensor.sal",
+    "tests/lang/tensors/tensor_owned_on_some_paths.sal",
+    "tests/lang/structs/tensor_named_struct.sal",
     // A `Symbol` field keeps the struct descriptor; a `Copy` struct from another module passed
     // by value is not moved; a fn whose tail is a slot (`get_mut`) keeps its `&mut` argument in a cell.
     "tests/lang/drops/drop_clone_then_method.sal",
@@ -4098,4 +4100,80 @@ fn selfhost_cross_module_http_response_any_dispatch() {
     let run = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert_eq!(run.status.code(), Some(42), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
+/// The C the selfhost writes frees every tensor buffer it makes, once, also the ones no name owns
+/// (`selfhost/emit/tensor_temps.sal`). `clang` is a wrapper that builds with ASan and links
+/// `tests/support/tensor_count.c`, which prints `TNLEAK` when the counts differ.
+#[test]
+fn selfhost_c_frees_every_tensor() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage1 = compile_selfhost(false);
+    let dir = std::env::temp_dir().join(format!("sal-tensor-count-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let clang = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|p| p.join("clang"))
+        .find(|p| p.is_file())
+        .expect("clang in PATH");
+    let count = dir.join("count.o");
+    let built = Command::new(&clang)
+        .args(["-fsanitize=address", "-c"])
+        .arg(root().join("tests/support/tensor_count.c"))
+        .arg("-o")
+        .arg(&count)
+        .status()
+        .expect("clang");
+    assert!(built.success(), "tensor_count.c does not compile");
+    let wrapper = dir.join("clang");
+    let wraps = ["sal_place_malloc", "sal_place_free", "sal_tensor_free", "sal_tensor_clone_val"]
+        .map(|f| format!("-Wl,--wrap={f}"))
+        .join(" ");
+    let real = clang.display();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -c ] && exec '{real}' -fsanitize=address \"$@\"; done\nexec '{real}' -fsanitize=address \"$@\" '{}' {wraps}\n",
+            count.display()
+        ),
+    )
+    .expect("wrapper");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+
+    let mut files: Vec<PathBuf> = fs::read_dir(root().join("tests/lang/tensors"))
+        .expect("tests/lang/tensors")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sal"))
+        .filter(|p| {
+            let src = fs::read_to_string(p).expect("read");
+            !src.lines()
+                .take_while(|l| l.starts_with('#'))
+                .any(|l| ["# error:", "# xfail:", "# selfhost-xfail:"].iter().any(|k| l.starts_with(k)))
+        })
+        .collect();
+    files.sort();
+    assert!(files.len() > 100, "only {} programs", files.len());
+    let failures: Vec<String> = par_map(&files, |file| {
+        let name = file.file_stem().unwrap().to_string_lossy().to_string();
+        let out = dir.join(&name);
+        let mut cmd = Command::new(&stage1);
+        cmd.arg(file).arg("-o").arg(&out);
+        cmd.env("SAL_SELFHOST_CACHE", unique_cache_dir("tensor-count"));
+        cmd.env("PATH", &path);
+        cmd.current_dir(root());
+        let built = stage1_output(cmd);
+        if !built.status.success() || !out.is_file() {
+            return Some(format!("{name}: build: {}", String::from_utf8_lossy(&built.stderr)));
+        }
+        let run = Command::new(&out).current_dir(root()).output().expect("run");
+        let err = String::from_utf8_lossy(&run.stderr);
+        let bad = ["TNLEAK", "ERROR: AddressSanitizer", "ERROR: LeakSanitizer"];
+        bad.iter().any(|b| err.contains(b)).then(|| format!("{name}: {err}"))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{} programs:\n{}", failures.len(), failures.join("\n"));
 }

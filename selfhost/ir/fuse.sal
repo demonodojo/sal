@@ -277,9 +277,6 @@ fn register_tensor_value(cx: &mut Cx, e: &Expr, ssa: Int) -> Int ! alloc
         bind_parse_type(cx, b, &ty_deref(&texpr_type(&cx.env, e)))
     0
 
-fn ty_is_tensor(ty: &String) -> Int ! alloc
-    ty_deref(ty).index_of("Tensor") == 0
-
 # IR name of a binary op: `fadd` for Float operands, `add` otherwise.
 fn tbinary_ir_op(env: &TEnv, op: &String, left: &Expr, right: &Expr) -> Int ! alloc
     if tt_is_float(&texpr_type(env, left)) + tt_is_float(&texpr_type(env, right)) > 0

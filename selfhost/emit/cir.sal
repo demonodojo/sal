@@ -4,6 +4,7 @@ import "../ir/ir.sal"
 import "../ir/scalarize.sal"
 import cenv
 import lit_pool
+import tensor_temps
 import "../ir/tensorops.sal"
 import "../pkg/qualify.sal"
 
@@ -21,6 +22,10 @@ struct Cc
     nid0: Int
     places: String
     syms: List[String]
+    # The tensors no name owns, and the ones the open blocks have made so far.
+    temps: TensorTemps
+    live: List[String]
+    keeps: Int
 
 # ---- IR -> C (functions that touch tensors) ----
 # `lits` are the string literals this function asked for, in order; `cir_commit_lits` declares
@@ -28,7 +33,7 @@ struct Cc
 # `consts` and `floats` map an IR name to the text of its integer or float constant, and `fills`
 # marks the names an integer constant set (`print` shows them as integers).
 fn cc_new(pool: &LitPool, user: &List[String], is_main: Int) -> Cc ! alloc
-    Cc(List.new[String](), user.clone(), List.new[String](), HT.new(16), HT.new(16), List.new[String](), 0, is_main, HT.new(16), pool.nid, "", List.new[String]())
+    Cc(List.new[String](), user.clone(), List.new[String](), HT.new(16), HT.new(16), List.new[String](), 0, is_main, HT.new(16), pool.nid, "", List.new[String](), TensorTemps.new(), List.new[String](), 0)
 
 fn cc_line(cc: &mut Cc, s: &String) -> Int ! alloc
     kept = s.dup()
@@ -765,10 +770,51 @@ fn cir_tbin_is_cmp(op: &String) -> Int ! alloc
         0
 
 fn cir_insts(cc: &mut Cc, insts: &List[Inst], i: Int, n: Int) -> Int ! alloc
-    idx = i
-    while idx < n
-        cir_inst(&mut cc, &insts.get(idx))
-        idx = idx + 1
+    outer = cc.live.len()
+    done = 0
+    for idx in i..n
+        inst = insts.get(idx)
+        if cc.keeps == 1
+            cir_forget_taken(&mut cc, &inst)
+        cir_inst(&mut cc, &inst)
+        if inst.kind == II_RET()
+            done = 1
+        way = cc.temps.way(&inst.dest)
+        if way == 1
+            cc.live.push(inst.dest.dup())
+        elsif way == 2
+            cir_keep_tensor(&mut cc, &inst.dest)
+    # `cir_ret` has freed them on the path that returns.
+    if done == 0
+        cir_free_temps(&mut cc, outer)
+    while cc.live.len() > outer
+        cc.live.pop()
+    0
+
+# Writes down a tensor that the fn frees at its exits (`TensorTemps`).
+fn cir_keep_tensor(cc: &mut Cc, name: &String) -> Int ! alloc
+    cc_line(&mut cc, &("  sal_tn_keep(&__tp, &__tn, " + name + ");\n"))
+
+# Crosses out the tensors that `inst` moves, stores or releases.
+fn cir_forget_taken(cc: &mut Cc, inst: &Inst) -> Int ! alloc
+    names = cc.temps.takes(inst)
+    for i in 0..names.len()
+        if cc.temps.tracked(&names.get(i)) == 1
+            cc_line(&mut cc, &("  sal_tn_forget(__tp, &__tn, " + names.get(i) + ");\n"))
+    0
+
+# At an exit that returns `val`.
+fn cir_sweep(cc: &mut Cc, val: &String) -> Int ! alloc
+    if cc.keeps == 1
+        cc_line(&mut cc, &("  sal_tn_sweep(__tp, __tn, " + val + ");\n"))
+    else
+        0
+
+# Frees the tensors made since `from` that stay in their block.
+fn cir_free_temps(cc: &mut Cc, from: Int) -> Int ! alloc
+    for i in from..cc.live.len()
+        line = "  sal_tn_drop_glue(" + cc.live.get(i) + ");\n"
+        cc_line(&mut cc, &line)
     0
 
 fn cir_inst(cc: &mut Cc, inst: &Inst) -> Int ! alloc
@@ -901,6 +947,8 @@ fn cir_agg(cc: &mut Cc, inst: &Inst) -> Int ! alloc
 
 fn cir_ret(cc: &mut Cc, v: &String) -> Int ! alloc
     val = cir_op(&mut cc, v)
+    cir_free_temps(&mut cc, 0)
+    cir_sweep(&mut cc, &val)
     if cc.is_main == 1
         cc_line(&mut cc, &("  return (int)(" + val + ");\n"))
     else
@@ -1123,6 +1171,14 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: I
         orig = tparam_names_list(&f.params)
         insts = sc.run(&f.name, &orig, &irf.insts)
         cir_collect(&mut cc, &insts)
+        cc.temps.fn_body(f, &insts, sc)
+        cc.keeps = cc.temps.keeps()
+        if cc.keeps == 1
+            cc_line(&mut cc, &"  int64_t *__tp = 0, __tn = 0;\n")
+            for i in 0..cc.temps.given.len()
+                p = cc.temps.given.get(i).clone()
+                if cc.temps.way(&p) == 2
+                    cir_keep_tensor(&mut cc, &p)
         cir_collect_lits(&mut cc, &irf.lits)
         cir_insts(&mut cc, &insts, 0, insts.len())
         acc = cir_decl_locals(&mut cc, &pnames, header)
