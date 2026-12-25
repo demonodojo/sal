@@ -1734,6 +1734,20 @@ fn bind_pattern(
                     *span,
                 )]);
             };
+            // A struct or a built-in type is no enum either. An enum this module does not know
+            // (reached through an import alias) is not decided here.
+            if types.structs.contains_key(enum_name)
+                || matches!(
+                    enum_name.as_str(),
+                    "List" | "Dict" | "Bytes" | "Thread" | "Semaphore" | "Mutex" | "Channel"
+                )
+            {
+                return Err(vec![Diagnostic::new(
+                    ErrorCode::EType,
+                    format!("cannot match variant `{variant}` on `{enum_name}`, which is not an enum"),
+                    *span,
+                )]);
+            }
             let Some(edef) = types.enum_named(enum_name, qual.is_some()) else {
                 // An alias-only enum is known from the imported function signature, but its
                 // variants are not in the caller's unqualified pattern namespace.

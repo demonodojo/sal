@@ -1,0 +1,35 @@
+# exit: 7
+# The copy of the variable of a `for`.
+enum Ex
+    Leaf(String)
+    Two(Ex, Ex)
+
+struct St
+    kind: Int
+    expr: Ex
+
+struct Sh
+    k: Int
+
+method Sh.lift(&mut self, e: &Ex, out: &mut List[St]) -> Ex ! alloc
+    self.k = self.k + 1
+    e.clone()
+
+method Sh.stmt(&self, s: &St) -> St ! alloc
+    St(s.kind, s.expr.clone())
+
+method Sh.block(&mut self, b: &List[St]) -> List[St] ! alloc
+    out = List.new[St]()
+    for x in b
+        st = x.clone()
+        st.expr = self.lift(&st.expr, &mut out)
+        out.push(self.stmt(&st))
+    out
+
+fn main() -> Int ! alloc
+    a = List.new[St]()
+    a.push(St(1, Leaf("ab".dup())))
+    a.push(St(2, Two(Leaf("x".dup()), Leaf("y".dup()))))
+    sh = Sh(0)
+    b = sh.block(&a)
+    b.len() + 5

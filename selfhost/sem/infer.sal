@@ -2689,7 +2689,7 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         # `Self.m(..)` in a provided body where `m` is not a static of the protocol.
         ic_fail(c, &("E_TYPE: `Self` names no static `" + name + "` of the protocol"))
         "Unknown"
-    elsif infer_no_such_fn(c, name) == 1
+    elsif infer_no_such_fn(c, name) == 1 && infer_swept_callback(c, args) == 0
         ic_fail(c, &("E_TYPE: unknown function `" + name + "`"))
         "Unknown"
     else
@@ -2711,6 +2711,23 @@ fn infer_no_such_fn(c: &IC, name: &String) -> Int ! alloc
         0
     else
         ic_get(&c.callable, name) == 0
+
+# The body of a provided method is checked over `any[P]` after the specialization of lambdas, which
+# removes the fns that take one: the call that hands a lambda or a fn over names a fn that was
+# there. The copy of the body in each type that claims the protocol is checked with its call
+# already specialized.
+fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
+    if c.cur.get(0).eq("__protocol_body") == 0
+        return 0
+    for a in args
+        hands = match a
+            XLambda(_, _) => 1
+            XLambdaBlock(_, _) => 1
+            XIdent(name) => tenv_type(&c.env, &name).len() == 0 && ic_get(&c.names, &name) != 0
+            _ => 0
+        if hands == 1
+            return 1
+    0
 
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
@@ -5047,10 +5064,21 @@ fn infer_match_pat_ok(c: &mut IC, p: &TPat, sty: &String) -> Int ! alloc
     elsif cls == 2
         if pat_kind_bad_on_enum(k) == 1
             ic_fail(c, &"scalar pattern on enum scrutinee")
+        elsif k == 3 && infer_never_enum(c, &ty_deref(sty)) == 1
+            ic_fail(c, &("cannot match variant `" + p.name + "` on " + ty_deref(sty) + ", which is not an enum"))
         else
             0
     else
         0
+
+# A struct, or a built-in type that is no enum. The enum of a type this module does not know
+# (reached through an import alias) is not decided here.
+fn infer_never_enum(c: &IC, ty: &String) -> Int ! alloc
+    base = ty_base(ty)
+    if tt_struct_find(&c.env.structs, &base) >= 0
+        1
+    else
+        " List Dict Bytes Tensor Thread Semaphore Mutex Channel ".contains(" " + base + " ")
 
 fn infer_tail_expr(c: &mut IC, b: &TBlock) -> Int ! alloc
     match b.tail

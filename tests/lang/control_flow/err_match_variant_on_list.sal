@@ -1,0 +1,10 @@
+# error: E_TYPE
+struct St
+    kind: Int
+    name: String
+
+fn main() -> Int ! alloc
+    s = List.new[Int]()
+    match s
+        Some(p) => 1
+        None => 0

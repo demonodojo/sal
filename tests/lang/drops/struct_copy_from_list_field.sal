@@ -1,0 +1,21 @@
+# exit: 2
+# The copy of an element of the list in a field of a lent struct.
+struct St
+    kind: Int
+    name: String
+
+struct Bag
+    xs: List[St]
+
+fn use_it(s: &St) -> Int
+    s.kind
+
+fn run(b: &Bag) -> Int ! alloc
+    st = b.xs.get(0).clone()
+    st.name = "zz".dup()
+    use_it(&st)
+
+fn main() -> Int ! alloc
+    a = List.new[St]()
+    a.push(St(2, "q".dup()))
+    run(&Bag(a))

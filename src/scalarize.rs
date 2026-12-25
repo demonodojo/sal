@@ -388,6 +388,8 @@ struct Pass<'a> {
     strs: HashMap<String, String>,
     /// `sal_desc_copy` of a struct (`S...`): the box is freed after its fields move out.
     copies: HashSet<String>,
+    /// Values the fn rebuilds by writing a field (`c.f = v`), with their struct (`rebuilt_values`).
+    rebuilt: HashMap<String, String>,
     /// Copies whose box `slots_of_moved` already released: a later `sal_struct_free_box` of the
     /// same name (the box pass after a call that took it) is dropped.
     released: HashSet<String>,
@@ -438,6 +440,7 @@ fn scalarize_fn(
         fresh: 0,
         strs: HashMap::new(),
         copies: HashSet::new(),
+        rebuilt: rebuilt_values(&f.instructions),
         released: HashSet::new(),
         any_carriers: HashMap::new(),
     };
@@ -1085,9 +1088,14 @@ impl<'a> Pass<'a> {
             // The clone of a struct that lives in slots goes into slots at once, and its box goes:
             // a later field write rebuilds the value from the slots and would leave the box behind.
             // So does its `sal_desc_copy`: a loop that carries the box forgets that it is a copy.
-            let clone_of = func.strip_prefix("clone.").or_else(|| {
-                copied.as_deref().filter(|_| dest.as_ref().is_some_and(|d| self.copies.contains(d)))
-            });
+            // The same holds for any other box of its own (the copy of a boxed value, an element
+            // popped, a payload taken) with a field written.
+            let own = dest.as_ref().filter(|d| self.copies.contains(*d));
+            let rebuilt = own.and_then(|d| self.rebuilt.get(d).cloned());
+            let clone_of = func
+                .strip_prefix("clone.")
+                .or(copied.as_deref().filter(|_| own.is_some()))
+                .or(rebuilt.as_deref());
             if let (Some(d), Some(sn)) = (dest, clone_of) {
                 let named = Type::Named { name: sn.to_string(), args: vec![], span: Default::default() };
                 if agg_struct(&named, self.structs).as_deref() == Some(sn) {
@@ -1455,6 +1463,43 @@ impl<'a> Pass<'a> {
 /// yet (so the box `plain_in_body` makes is the arm's own), of the same struct as the other arms.
 /// An arm that ends in `Return`, and the empty default of an exhaustive `match`, never reach the
 /// merge.
+/// The values an `Aggregate` of their own struct takes some field from: the lowering of a field
+/// write, which leaves the box of the old value behind.
+fn rebuilt_values(insts: &[IrInst]) -> HashMap<String, String> {
+    fn go(insts: &[IrInst], fields_of: &mut HashMap<String, (String, String)>, found: &mut HashMap<String, String>) {
+        for inst in insts {
+            match inst {
+                IrInst::Extract { dest, base, struct_name, .. } => {
+                    fields_of.insert(dest.clone(), (base.clone(), struct_name.clone()));
+                }
+                IrInst::Aggregate { struct_name, fields, .. } => {
+                    for (base, sn) in fields.iter().filter_map(|f| fields_of.get(f)) {
+                        if sn == struct_name {
+                            found.insert(base.clone(), sn.clone());
+                        }
+                    }
+                }
+                IrInst::If { then_body, else_body, .. } => {
+                    go(then_body, fields_of, found);
+                    go(else_body, fields_of, found);
+                }
+                IrInst::While { cond_insts, body, .. } => {
+                    go(cond_insts, fields_of, found);
+                    go(body, fields_of, found);
+                }
+                IrInst::Switch { arms, default_body, .. } => {
+                    arms.iter().for_each(|a| go(&a.body, fields_of, found));
+                    go(default_body, fields_of, found);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    go(insts, &mut HashMap::new(), &mut found);
+    found
+}
+
 /// Removes the top-level `sal_struct_free_box(value)` of an arm: the box goes with the value.
 fn drop_shell_release(body: &mut Vec<IrInst>, value: &str) {
     body.retain(|i| {

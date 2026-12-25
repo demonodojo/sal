@@ -161,6 +161,9 @@ struct DC
     # Struct locals bound more than once, always to a struct the fn makes, that some way out of their
     # scope finds still owned: name -> the kind of its glue (`rebound_structs` in src/drops.rs).
     rbst: NM
+    # Locals bound to another list (`ys = xs`, the hidden list of a `for x in xs`): name -> handle of
+    # the struct its elements are, or 0 (`dr_list_elem_struct`).
+    elst: NM
 
 # An owned copy of the parameter list: the `TFn` it comes from keeps its own.
 fn tparams_copy(xs: &List[TParam]) -> List[TParam] ! alloc
@@ -207,7 +210,7 @@ fn dr_new(variants: Int, ro: Int, lists: NM, ps: &List[TParam], scalars: List[St
     cells.push(0)
     cells.push(0)
     cells.push(0)
-    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
+    DC(nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), lists, nm_new(), nm_new(), List.new[String](), List.new[Int](), List.new[String](), List.new[String](), List.new[String](), cells, variants, ro, tparams_copy(ps), scalars, copy_ok, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), pst, nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new(), nm_new())
 
 # The local `DC` is dropped at the end of its scope, which releases these lists.
 # Freeing them here as well is a double free.
@@ -2925,6 +2928,15 @@ fn dr_stmt_bind(c: &mut DC, st: &TStmt) -> Int ! alloc
     dr_note_taken(c, &st.name, &st.expr)
     cs = str_own(&dr_init_struct(c, &st.expr))
     nm_put(&mut c.cst, &st.name, cs)
+    elem = match st.expr
+        XIdent(_) => dr_list_elem_struct(c, &st.expr)
+        XField(_, _) => dr_list_elem_struct(c, &st.expr)
+        XUnary(_, _) => dr_list_elem_struct(c, &st.expr)
+        _ => ""
+    if elem.len() > 0
+        nm_put(&mut c.elst, &st.name, str_own(&elem))
+    elsif nm_get(&c.elst, &st.name) != 0
+        nm_put(&mut c.elst, &st.name, 0)
     dr_note_copy_payload(c, &st.name, &st.expr)
     dr_note_local_type(c, &st.name, &st.expr)
     _v = dr_note_copy_local(c, &st.name, &st.expr)
@@ -2967,6 +2979,8 @@ fn dr_init_struct(c: &DC, e: &Expr) -> String ! alloc
                     callee.dup()
                 elsif map_get_str(c.variants, &("rets:" + callee)) != 0
                     str_from_int(map_get_str(c.variants, &("rets:" + callee))).clone()
+                elsif callee.eq("list_get") + callee.eq("list_pop") > 0 && args.len() > 0
+                    dr_list_elem_struct(c, &args.get(0))
                 else
                     d""
             XIdent(src) =>
@@ -3555,11 +3569,38 @@ fn dr_made_name(c: &DC, e: &Expr, sts: &NM) -> String ! alloc
         XCall(callee, args, targs, xp) =>
             if callee.eq("struct_clone") == 1 && args.len() == 1
                 dr_made_name(c, &args.get(0), sts)
-            elsif callee.eq("list_get") + callee.eq("list_pop") == 1 && nm_get(&c.lists, &dr_ref_root(&args.get(0))) != 0
-                str_from_int(nm_get(&c.lists, &dr_ref_root(&args.get(0)))).clone()
             else
                 dr_init_struct(c, e)
         _ => ""
+
+# The struct of the elements of the list `xs` is (a local, a parameter or the field of a struct the
+# pass follows), or "".
+fn dr_list_elem_struct(c: &DC, xs: &Expr) -> String ! alloc
+    match xs
+        XIdent(name) =>
+            h = if nm_get(&c.lists, &name) != 0
+                nm_get(&c.lists, &name)
+            else
+                nm_get(&c.elst, &name)
+            if h != 0
+                str_from_int(h).clone()
+            else
+                dr_struct_name_in(c, &tt_list_elem(&dr_param_ty(&c.ps, &name, 0, c.ps.len())))
+        XField(base, fld) =>
+            h = map_get_str(c.variants, &("fty:" + dr_made_name(c, &base, &c.cst) + "." + fld))
+            if h != 0
+                dr_struct_name_in(c, &tt_list_elem(&str_from_int(h)))
+            else
+                ""
+        XUnary(_, inner) => dr_list_elem_struct(c, &inner)
+        _ => ""
+
+# `t` when it is a struct of the program, or "".
+fn dr_struct_name_in(c: &DC, t: &String) -> String ! alloc
+    if t.len() > 0 && map_get_str(c.variants, &("sname:" + t)) == 1
+        t.dup()
+    else
+        ""
 
 # `r = if … r0 … else f(..)`: every branch hands over a value of one kind that the fn owns, so `r`
 # owns it. The release kind of that value, or 0 (`hands_owned` in src/drops.rs).
@@ -3702,15 +3743,7 @@ fn dx_list_elem_copy(c: &DC, args: &List[Expr]) -> Int ! alloc
     if args.len() == 0
         0
     else
-        first = args.get(0)
-        if dx_is_ident(&first) == 0
-            0
-        else
-            s = nm_get(&c.lists, &dx_ident(&first))
-            if s == 0
-                0
-            else
-                map_get_str(c.variants, &("cagg:" + str_from_int(s)))
+        map_get_str(c.variants, &("cagg:" + dr_list_elem_struct(c, &args.get(0))))
 
 fn dx_ident_desc(c: &DC, name: &String) -> Int ! alloc
     pty = ty_deref(&dr_param_ty(&c.ps, name, 0, c.ps.len()))
@@ -3743,15 +3776,7 @@ fn dx_struct_copy_call(c: &DC, name: &String, args: &List[Expr]) -> Int ! alloc
     elsif list_len(args) == 0
         0
     else
-        first = list_get(args, 0)
-        if dx_is_ident(&first) == 0
-            0
-        else
-            s = nm_get(&c.lists, &dx_ident(&first))
-            if s == 0
-                0
-            else
-                map_get_str(c.variants, &("desc:" + str_from_int(s)))
+        map_get_str(c.variants, &("desc:" + dr_list_elem_struct(c, &args.get(0))))
 
 # `list_pop` of an owned struct list: the element is a box the local releases
 # with `struct_free` under the list's element descriptor. `list_get` only borrows.

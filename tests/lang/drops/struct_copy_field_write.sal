@@ -1,0 +1,51 @@
+# exit: 25
+# The copy of a lent struct owns its box: writing a field of the copy keeps nothing behind.
+struct In
+    a: String
+    n: Int
+
+struct St
+    kind: Int
+    inn: In
+    name: String
+
+enum Msg
+    Take(St)
+    Nothing
+
+fn len(s: &St) -> Int
+    s.name.len() + s.inn.a.len() + s.inn.n + s.kind
+
+fn mk() -> St ! alloc
+    St(1, In("i".dup(), 1), "a".dup())
+
+fn nested(a: &St) -> Int ! alloc
+    b = a.clone()
+    b.inn.a = "abc".dup()
+    len(&b)
+
+fn branch(a: &St, c: Int) -> Int ! alloc
+    b = a.clone()
+    if c == 1
+        b.name = "xyz".dup()
+    len(&b)
+
+fn popped() -> Int ! alloc
+    xs = List.new[St]()
+    xs.push(mk())
+    b = xs.get(0).clone()
+    b.name = "zz".dup()
+    b.kind = 0
+    len(&b)
+
+fn elem(xs: &List[St]) -> St ! alloc
+    b = xs.get(0).clone()
+    b.kind = 2
+    b
+
+fn main() -> Int ! alloc
+    s = mk()
+    xs = List.new[St]()
+    xs.push(mk())
+    e = elem(&xs)
+    nested(&s) + branch(&s, 1) + branch(&s, 0) + popped() + len(&e) - 0

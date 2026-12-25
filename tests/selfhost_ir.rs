@@ -2377,6 +2377,11 @@ const PARITY_FILES: &[&str] = &[
     "tests/lang/drops/popped_from_returned_lists.sal",
     "tests/lang/drops/temporary_copies_read.sal",
     "tests/lang/drops/drop_for_pop_same_binder_twice.sal",
+    "tests/lang/drops/struct_copy_field_write.sal",
+    "tests/lang/drops/struct_copy_field_write_loop.sal",
+    "tests/lang/drops/struct_copy_field_write_for.sal",
+    "tests/lang/drops/struct_copy_from_list_field.sal",
+    "tests/lang/drops/struct_popped_field_write.sal",
 ];
 
 #[test]
