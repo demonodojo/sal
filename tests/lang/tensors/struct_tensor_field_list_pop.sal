@@ -1,0 +1,12 @@
+# exit: 6
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn main() -> Int ! alloc
+    xs = List.new[B]()
+    xs.push(B(tensor[[1.0, 2.0]], 5))
+    xs.push(B(tensor[[1.0, 2.0]], 5))
+    xs.set(0, B(tensor[[1.0, 3.0]], 5))
+    b = xs.pop()
+    argmax(&b.t, 2) + xs.get(0).n

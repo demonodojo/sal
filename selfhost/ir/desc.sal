@@ -209,6 +209,8 @@ fn drop_field_fn(structs: &List[TStruct], enums: &List[TEnum], ty: &String, g: I
     elsif si >= 0 && tt_struct_has_drop(&structs.get(si)) == 1
         # A field with `Drop` runs it through its own glue (`field_drop` in src/ir.rs).
         "drop." + t
+    elsif base.eq("Tensor") == 1
+        "sal_tensor_free"
     elsif base.eq("any") == 1
         # The box owns its value: `sal_any_free` releases both (`field_drop` in src/ir.rs).
         "sal_any_free"
@@ -262,15 +264,20 @@ fn nested_flat_block_t(structs: &List[TStruct], ty: &String, g: Int, depth: Int)
 
 # Does the struct hold anything the glue releases, directly or in a nested struct?
 fn struct_has_heap_t(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct, depth: Int, g: Int) -> Int ! alloc
-    struct_has_heap_fields(structs, enums, &sd.fields, 0, (&sd.fields).len(), depth, g)
+    struct_has_heap_fields(structs, enums, sd, 0, (&sd.fields).len(), depth, g)
 
-fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], fields: &List[TField], i: Int, n: Int, depth: Int, g: Int) -> Int ! alloc
+fn struct_has_heap_fields(structs: &List[TStruct], enums: &List[TEnum], sd: &TStruct, i: Int, n: Int, depth: Int, g: Int) -> Int ! alloc
     if i >= n
         0
-    elsif drop_field_fn(structs, enums, &fields.get(i).ty, g, depth).len() > 0
+    elsif borrowed_column(sd, &sd.fields.get(i).ty) == 0 && drop_field_fn(structs, enums, &sd.fields.get(i).ty, g, depth).len() > 0
         1
     else
-        struct_has_heap_fields(structs, enums, fields, i + 1, n, depth, g)
+        struct_has_heap_fields(structs, enums, sd, i + 1, n, depth, g)
+
+# A tensor column of a `frame`, which its constructor does not move: the local that owns it
+# releases it (SPEC «Memoria», `borrowed_column` in src/ir.rs).
+fn borrowed_column(sd: &TStruct, ty: &String) -> Int ! alloc
+    sd.is_frame * ty_base(&trim_type_piece(ty)).eq("Tensor")
 
 # A struct passed in registers (`agg_struct` in src/scalarize.rs): no type parameters, not kept
 # as a heap block (`stays`), and two or more fields with neither a tensor nor a struct that stays

@@ -1,0 +1,17 @@
+# exit: 2
+struct W
+    t: Tensor[F32, 1, 2] on cpu
+
+struct O
+    w: W
+    s: String
+
+fn mk() -> O ! alloc
+    O(W(tensor[[1.0, 2.0]]), d"a")
+
+fn main() -> Int ! alloc
+    o = mk()
+    xs = List.new[O]()
+    xs.push(o)
+    xs.push(mk())
+    argmax(&xs.get(0).w.t, 2) + xs.get(1).s.len()

@@ -1,0 +1,21 @@
+# exit: 7
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn mk(k: Int) -> B ! alloc
+    a = tensor[[1.0, 2.0]]
+    if k == 0
+        return B(a, 1)
+    c = to cpu a
+    B(c, k)
+
+fn main() -> Int ! alloc
+    b = mk(0)
+    b = mk(4)
+    r = &mut b
+    r.t = tensor[[0.0, 3.0]]
+    r.n = r.n + 1
+    c = b
+    c.n = c.n + 1
+    argmax(&c.t, 2) + c.n

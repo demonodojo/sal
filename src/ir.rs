@@ -553,6 +553,7 @@ fn struct_clone_fn(name: &str, strings: &StringEnv) -> IrFunction {
                     "sal_enum_free" => "sal_enum_copy",
                     "sal_list_free" => "sal_list_clone_val",
                     "sal_dict_free" => "sal_dict_clone_val",
+                    "sal_tensor_free" => "sal_tensor_clone_val",
                     _ => "",
                 };
                 if func.is_empty() {
@@ -1538,8 +1539,7 @@ fn place_call_args(
             }
             let (root, steps) = field_path_steps(inner, env, strings)?;
             if !cell {
-                let in_block = BOX_PLACE.with(|b| b.borrow().contains(&root))
-                    || MUT_REF_PLACE.with(|m| m.borrow().contains(&root))
+                let in_block = written_in_place(&root, strings)
                     || CELL_PARAMS.with(|c| c.borrow().contains(&root))
                     || steps.iter().any(|s| matches!(s.ty, Type::Ref { .. }));
                 let leaf_struct = steps.last().and_then(|s| struct_of_type(&s.ty, strings)).and_then(|sn| {
@@ -2751,6 +2751,7 @@ fn field_drop<'a>(
     let (name, args) = match ty {
         crate::ast::Type::Named { name, args, .. } | crate::ast::Type::Qualified { name, args, .. } =>
             (name.as_str(), args.as_slice()),
+        crate::ast::Type::Tensor { .. } => return Some(FieldDrop::Call("sal_tensor_free")),
         _ => return None,
     };
     match name {
@@ -2890,6 +2891,9 @@ fn free_struct_strings(
         } else {
             format!("{path_prefix}.{}", field.name)
         };
+        if borrowed_column(sdef, &field.ty) {
+            continue;
+        }
         let Some(action) = field_drop(&field.ty, strings, glue, depth) else {
             // A nested struct of two or more fields with nothing else to release is still a
             // block of its own inside a block (`pos: Punto` of a `Persona`): free it.
@@ -3191,7 +3195,13 @@ fn struct_has_heap(def: &crate::ast::StructDef, strings: &StringEnv, glue: Glue,
         && def
             .fields
             .iter()
-            .any(|f| field_drop(&f.ty, strings, glue, depth).is_some())
+            .any(|f| !borrowed_column(def, &f.ty) && field_drop(&f.ty, strings, glue, depth).is_some())
+}
+
+/// A tensor column of a `frame`, which its constructor does not move: the local that owns it
+/// releases it (SPEC «Memoria»).
+fn borrowed_column(def: &crate::ast::StructDef, ty: &Type) -> bool {
+    def.frame && matches!(ty, Type::Tensor { .. })
 }
 
 /// What a function does with the fields of its struct locals, for the glue.
@@ -3201,7 +3211,7 @@ struct FieldReads {
     /// (a field chain that ends in a struct-typed field and is not itself the
     /// base of another field access).
     struct_valued: HashSet<String>,
-    /// Root local -> dot-paths of `String`, enum, `List`, `Dict` and `Bytes` fields handed out
+    /// Root local -> dot-paths of `String`, enum, `List`, `Dict`, `Bytes` and tensor fields handed out
     /// by value (`return n.name`, `xs = b.xs`): the new owner releases them.
     strings_moved: HashMap<String, HashSet<String>>,
 }
@@ -3229,6 +3239,9 @@ fn field_reads(f: &FnDef, strings: &StringEnv) -> FieldReads {
                 break;
             };
             let last = k + 1 == fields.len();
+            if last && matches!(fd.ty, Type::Tensor { .. }) {
+                out.strings_moved.entry(root.to_string()).or_default().insert(fields.join("."));
+            }
             let crate::ast::Type::Named { name, args, .. } = &fd.ty else {
                 break;
             };
@@ -3346,14 +3359,14 @@ fn merge_if_carries(
 /// The outer locals `body` assigns. A name that a `let` of `body` has already bound is that
 /// binding, not the outer local: assigning it afterwards (in `body` or in a block nested in it)
 /// does not carry it out (SPEC «Bloque»: `let` shadows until the end of its block).
-fn collect_assigned_block(body: &Block, names: &mut HashSet<String>) {
+fn collect_assigned_block(body: &Block, strings: &StringEnv, names: &mut HashSet<String>) {
     let mut shadowed: HashSet<String> = HashSet::new();
     let add = |local: HashSet<String>, shadowed: &HashSet<String>, names: &mut HashSet<String>| {
         names.extend(local.into_iter().filter(|n| !shadowed.contains(n)));
     };
     for st in &body.stmts {
         let mut local = HashSet::new();
-        collect_assigned_stmt(st, &mut local);
+        collect_assigned_stmt(st, strings, &mut local);
         add(local, &shadowed, names);
         if let Stmt::Let { name, .. } = st {
             shadowed.insert(name.clone());
@@ -3361,12 +3374,12 @@ fn collect_assigned_block(body: &Block, names: &mut HashSet<String>) {
     }
     if let Some(tail) = &body.tail {
         let mut local = HashSet::new();
-        collect_assigned_expr(tail, &mut local);
+        collect_assigned_expr(tail, strings, &mut local);
         add(local, &shadowed, names);
     }
 }
 
-fn collect_assigned_stmt(st: &Stmt, names: &mut HashSet<String>) {
+fn collect_assigned_stmt(st: &Stmt, strings: &StringEnv, names: &mut HashSet<String>) {
     match st {
         Stmt::InlineFor { .. } => unreachable!("`inline for` is unrolled before this pass"),
         Stmt::For { .. } => unreachable!("`for` is rewritten before this pass"),
@@ -3385,26 +3398,26 @@ fn collect_assigned_stmt(st: &Stmt, names: &mut HashSet<String>) {
                 Expr::Field { .. } => {
                     // `p.x = v` / `p.a.b = v` rebinds the root local to the rebuilt struct (a
                     // cell parameter writes it through). A block root keeps its name.
-                    if let Some(root) = rebound_field_root(target) {
+                    if let Some(root) = rebound_field_root(target, strings) {
                         names.insert(root.to_string());
                     }
                 }
                 _ => {}
             }
-            collect_assigned_expr(value, names);
+            collect_assigned_expr(value, strings, names);
         }
-        Stmt::Let { init, .. } => collect_assigned_expr(init, names),
-        Stmt::Expr(e) => collect_assigned_expr(e, names),
-        Stmt::Return { value: Some(e), .. } => collect_assigned_expr(e, names),
+        Stmt::Let { init, .. } => collect_assigned_expr(init, strings, names),
+        Stmt::Expr(e) => collect_assigned_expr(e, strings, names),
+        Stmt::Return { value: Some(e), .. } => collect_assigned_expr(e, strings, names),
         Stmt::Return { value: None, .. } => {}
         Stmt::While { cond, body, .. } => {
-            collect_assigned_expr(cond, names);
-            collect_assigned_block(body, names);
+            collect_assigned_expr(cond, strings, names);
+            collect_assigned_block(body, strings, names);
         }
     }
 }
 
-fn collect_assigned_expr(e: &Expr, names: &mut HashSet<String>) {
+fn collect_assigned_expr(e: &Expr, strings: &StringEnv, names: &mut HashSet<String>) {
     match e {
         Expr::If {
             cond,
@@ -3413,27 +3426,27 @@ fn collect_assigned_expr(e: &Expr, names: &mut HashSet<String>) {
             else_block,
             ..
         } => {
-            collect_assigned_expr(cond, names);
-            collect_assigned_block(then_block, names);
+            collect_assigned_expr(cond, strings, names);
+            collect_assigned_block(then_block, strings, names);
             for arm in elsifs {
-                collect_assigned_expr(&arm.cond, names);
-                collect_assigned_block(&arm.body, names);
+                collect_assigned_expr(&arm.cond, strings, names);
+                collect_assigned_block(&arm.body, strings, names);
             }
             if let Some(b) = else_block {
-                collect_assigned_block(b, names);
+                collect_assigned_block(b, strings, names);
             }
         }
-        Expr::On { body, .. } | Expr::Block(body) => collect_assigned_block(body, names),
+        Expr::On { body, .. } | Expr::Block(body) => collect_assigned_block(body, strings, names),
         Expr::Match { scrutinee, arms, .. } => {
-            collect_assigned_expr(scrutinee, names);
+            collect_assigned_expr(scrutinee, strings, names);
             for a in arms {
-                collect_assigned_expr(&a.body, names);
+                collect_assigned_expr(&a.body, strings, names);
             }
         }
         Expr::Call { func, args, .. } => {
-            collect_assigned_expr(func, names);
+            collect_assigned_expr(func, strings, names);
             for a in args {
-                collect_assigned_expr(a, names);
+                collect_assigned_expr(a, strings, names);
             }
             // A cell argument comes back rebound.
             if let Expr::Ident { name: fname, .. } = func.as_ref() {
@@ -3464,7 +3477,7 @@ fn collect_assigned_expr(e: &Expr, names: &mut HashSet<String>) {
                         other => other,
                     };
                     if matches!(inner, Expr::Field { .. }) {
-                        if let Some(root) = rebound_field_root(inner) {
+                        if let Some(root) = rebound_field_root(inner, strings) {
                             names.insert(root.to_string());
                         }
                     }
@@ -3472,11 +3485,11 @@ fn collect_assigned_expr(e: &Expr, names: &mut HashSet<String>) {
             }
         }
         Expr::Binary { left, right, .. } => {
-            collect_assigned_expr(left, names);
-            collect_assigned_expr(right, names);
+            collect_assigned_expr(left, strings, names);
+            collect_assigned_expr(right, strings, names);
         }
         Expr::Unary { expr, .. } | Expr::To { expr, .. } | Expr::Try { expr, .. } => {
-            collect_assigned_expr(expr, names);
+            collect_assigned_expr(expr, strings, names);
         }
         _ => {}
     }
@@ -3652,8 +3665,7 @@ fn lower_stmt(
                                 return false;
                             }
                             if let Some(idx) = struct_field_index(&sdef, field) {
-                                let writes_box = BOX_PLACE.with(|b| b.borrow().contains(name))
-                                    || MUT_REF_PLACE.with(|m| m.borrow().contains(name));
+                                let writes_box = written_in_place(name, strings);
                                 let mut new_val = lower_expr(
                                     value,
                                     instructions,
@@ -3876,7 +3888,7 @@ fn lower_stmt(
         }
         Stmt::While { cond, body, .. } => {
             let mut assigned = HashSet::new();
-            collect_assigned_block(body, &mut assigned);
+            collect_assigned_block(body, strings, &mut assigned);
             let mut names: Vec<String> = assigned
                 .into_iter()
                 .filter(|n| env.contains_key(n))
@@ -7067,8 +7079,7 @@ fn store_field_path(
 ) -> bool {
     let Some((root, steps)) = field_path_steps(target, env, strings) else { return false };
     let root_ssa = env.get(&root).cloned().unwrap_or_else(|| "0".into());
-    let root_box = BOX_PLACE.with(|b| b.borrow().contains(&root))
-        || MUT_REF_PLACE.with(|m| m.borrow().contains(&root));
+    let root_box = written_in_place(&root, strings);
     // Down: `vals[i]` is the i-th container; `inplace[i]`, whether it is a block.
     let mut vals = vec![root_ssa];
     let mut inplace = vec![root_box];
@@ -7144,12 +7155,28 @@ fn store_field_path(
 
 /// The root of a field chain that a write into the chain rebinds: a cell parameter, or a local
 /// that is not a block (a box or `&mut` root is written in place and keeps its name).
-fn rebound_field_root(e: &Expr) -> Option<&str> {
+fn rebound_field_root<'a>(e: &'a Expr, strings: &StringEnv) -> Option<&'a str> {
     let root = field_root_ident(e)?;
     let cell = CELL_PARAMS.with(|c| c.borrow().contains(root));
-    let block = BOX_PLACE.with(|b| b.borrow().contains(root))
-        || MUT_REF_PLACE.with(|m| m.borrow().contains(root));
-    (cell || !block).then_some(root)
+    (cell || !written_in_place(root, strings)).then_some(root)
+}
+
+/// Whether a field store into local `name` writes its block: a borrowed one (`BOX_PLACE`,
+/// `MUT_REF_PLACE`), or that of a struct that is moved and never lives in slots. A new block with
+/// the field replaced would leave the old one with no owner.
+fn written_in_place(name: &str, strings: &StringEnv) -> bool {
+    BOX_PLACE.with(|b| b.borrow().contains(name))
+        || MUT_REF_PLACE.with(|m| m.borrow().contains(name))
+        || strings.struct_types.get(name).is_some_and(|sn| owned_block_struct(sn, strings))
+}
+
+/// A struct of two or more fields that is moved (it owns heap) and that `scalarize` keeps in its
+/// block (`agg_struct`).
+fn owned_block_struct(sn: &str, strings: &StringEnv) -> bool {
+    let named = Type::Named { name: sn.to_string(), args: vec![], span: Default::default() };
+    strings.structs.get(sn).is_some_and(|sd| !is_transparent_struct(sd))
+        && crate::scalarize::agg_struct(&named, &strings.structs).is_none()
+        && struct_glue_has(sn, strings)
 }
 
 /// The local at the root of a field chain `root.f1.….fk`.
@@ -7377,7 +7404,7 @@ fn lower_match_chain(
     }
     // A `Switch` has no carries: an arm that assigns a name of the enclosing scope needs the
     // chain form, whose branches merge their assignments like an `if` does (SPEC «Memoria»).
-    if !arms_assign_outer(arms, env) && match_should_use_switch(arms, scrut_ty.as_ref(), strings) {
+    if !arms_assign_outer(arms, env, strings) && match_should_use_switch(arms, scrut_ty.as_ref(), strings) {
         return lower_match_switch(
             scrut,
             scrut_ty,
@@ -7502,10 +7529,10 @@ fn lower_match_chain_into(
 }
 
 /// True when some arm assigns a name that the enclosing scope already binds.
-fn arms_assign_outer(arms: &[MatchArm], env: &HashMap<String, String>) -> bool {
+fn arms_assign_outer(arms: &[MatchArm], env: &HashMap<String, String>, strings: &StringEnv) -> bool {
     let mut assigned = HashSet::new();
     for arm in arms {
-        collect_assigned_expr(&arm.body, &mut assigned);
+        collect_assigned_expr(&arm.body, strings, &mut assigned);
     }
     assigned.iter().any(|n| env.contains_key(n)) || arms.iter().any(|a| moves_flagged_field(&a.body, env))
 }

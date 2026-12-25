@@ -1,0 +1,15 @@
+# exit: 5
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn eat(b: B) -> Int
+    b.n
+
+fn main() -> Int ! alloc
+    b = B(tensor[[1.0, 2.0]], 5)
+    b.t = tensor[[3.0, 2.0]]
+    if argmax(&b.t, 2) == 0
+        eat(b)
+    else
+        0

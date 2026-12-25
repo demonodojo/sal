@@ -64,8 +64,7 @@ thread_local! {
     /// Names of the user fns (of the program and of the modules it calls). A container one
     /// returns by value is moved to the caller (SPEC «Memoria»): the caller owns and releases it.
     static USER_FNS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
-    /// Frames (a `frame` item, or a struct with a `Tensor` field): their constructor does not
-    /// move its columns (SPEC «Memoria»), so the columns stay their locals' to release.
+    /// The `frame`s: their constructor does not move its columns (SPEC «Memoria»), so the columns stay their locals' to release.
     static FRAMES: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
 }
 
@@ -1037,7 +1036,7 @@ fn prepare_env(
     STRUCT_NAMES.with(|n| *n.borrow_mut() = structs.keys().cloned().collect());
     let frames: HashSet<String> = structs
         .values()
-        .filter(|sd| sd.fields.iter().any(|f| matches!(f.ty, Type::Tensor { .. })))
+        .filter(|sd| sd.frame)
         .map(|sd| sd.name.clone())
         .chain(prog.items.iter().filter_map(|i| if let Item::Frame(f) = i { Some(f.name.clone()) } else { None }))
         .collect();
@@ -3265,6 +3264,7 @@ impl Ctx<'_> {
                 _ if args.is_empty() && is_ownable_enum(&ty) => "enum_free",
                 _ => return None,
             },
+            Type::Tensor { .. } => "tensor_free",
             _ => return None,
         };
         Some((kind, false))

@@ -240,25 +240,36 @@ fn instrument_strict_tensor_call_distinguishes_borrow_and_move() {
 }
 
 /// Tensors that change hands: moved by `to`, returned by a user fn, handed over by one branch or
-/// one turn of a loop. LeakSanitizer does not see these leaks: the registry of places of the
+/// one turn of a loop, or owned by a struct. LeakSanitizer does not see these leaks: the registry of places of the
 /// runtime keeps the buffers reachable.
 #[test]
 fn instrument_strict_tensors_that_change_hands_are_freed() {
     let names = [
-        "param_moved_by_to",
-        "param_moved_by_to_returned",
-        "to_in_branch",
-        "fn_result_in_branches",
-        "fn_result_in_loop",
-        "fn_result_before_return",
-        "moved_on_one_path",
-        "loop_moves_on_one_path",
-        "loop_returns_early",
-        "local_handed_by_branch",
-        "literal_assigned_again",
+        "tensor_param_moved_by_to",
+        "tensor_param_moved_by_to_returned",
+        "tensor_to_in_branch",
+        "tensor_fn_result_in_branches",
+        "tensor_fn_result_in_loop",
+        "tensor_fn_result_before_return",
+        "tensor_moved_on_one_path",
+        "tensor_loop_moves_on_one_path",
+        "tensor_loop_returns_early",
+        "tensor_local_handed_by_branch",
+        "tensor_literal_assigned_again",
+        "struct_tensor_field_clone",
+        "struct_tensor_field_in_option",
+        "struct_tensor_field_list_clone",
+        "struct_tensor_field_list_pop",
+        "struct_tensor_field_moved_in",
+        "struct_tensor_field_moved_out",
+        "struct_tensor_field_nested_in_list",
+        "struct_tensor_field_on_some_path",
+        "struct_tensor_field_reassigned",
+        "struct_tensor_field_replaced",
+        "tensor_struct_field_in_loop",
     ];
     for name in names {
-        let path = root().join(format!("tests/lang/tensors/tensor_{name}.sal"));
+        let path = root().join(format!("tests/lang/tensors/{name}.sal"));
         let src = std::fs::read_to_string(&path).expect("read");
         let exit = src.lines().next().and_then(|l| l.strip_prefix("# exit: ")).and_then(|n| n.parse().ok()).expect("exit header");
         let out = run_strict(&src, name);

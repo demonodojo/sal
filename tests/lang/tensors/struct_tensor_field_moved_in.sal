@@ -1,0 +1,9 @@
+# exit: 6
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    b = B(a, 5)
+    argmax(&b.t, 2) + b.n

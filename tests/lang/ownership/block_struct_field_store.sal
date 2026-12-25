@@ -1,0 +1,18 @@
+# exit: 9
+struct P
+    n: Int
+    s: String
+
+fn me(p: &P) -> &P
+    p
+
+fn main() -> Int ! alloc
+    p = P(1, d"ab")
+    p.n = 3
+    if p.n == 3
+        p.s = d"abc"
+    i = 0
+    while i < 3
+        p.n = p.n + 1
+        i = i + 1
+    me(&p).n + p.s.len()

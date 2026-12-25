@@ -5554,6 +5554,28 @@ void *sal_place_move(void *src, int to_place) {
     return dst;
 }
 
+/* The tensor of a struct that is copied (`clone.<Struct>`): a buffer of its own, on the same
+ * place. */
+int64_t sal_tensor_clone_val(int64_t handle) {
+    void *src = (void *)(intptr_t)handle;
+    if (!src) {
+        return 0;
+    }
+    int64_t n = sal_place_size(src);
+    if (n < 0) {
+        sal_panic("copy of a tensor that does not own its buffer");
+    }
+    int place = sal_place_of(src);
+    void *dst = sal_place_copy(src, n, place);
+    if (!dst) {
+        sal_panic("out of memory copying a tensor");
+    }
+#ifdef SAL_INSTRUMENT
+    sal_instrument_alloc(dst, n, place, "access");
+#endif
+    return (int64_t)(intptr_t)dst;
+}
+
 int sal_place_of(const void *p) {
 #ifdef SAL_INSTRUMENT
     int64_t n = 0;

@@ -178,6 +178,11 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
             cir_enum_struct_glue_call(&mut cc, &fname, &args)
         elsif cir_is_list_glue_call(&fname) == 1
             cir_list_glue_call(&mut cc, &fname, &args)
+        elsif fname.eq("sal_tensor_free") == 1
+            # The tensor of a struct field. Its handle points past the header (`cir_call_dest`).
+            h = cir_arg(&ops, 0)
+            ops.set(0, "(" + h + " ? (" + h + ") - 16 : 0)")
+            cir_call_free(&mut cc, &fname, &ops)
         else
             cir_call_free(&mut cc, &fname, &ops)
     elsif cir_shaped_call(&fname, &inst.shape) == 1
@@ -434,6 +439,11 @@ fn cir_call_dest2(cc: &mut Cc, dest: &String, fname: &String, args: &List[String
         h = cir_arg(ops, 0)
         _r = cir_rtc(&mut cc, &"sal_tensor_free", &("(" + h + ") - 16"))
         cir_set(&mut cc, dest, &("(" + h + " ? " + _r + " : 0)"))
+    elsif fname.eq("sal_tensor_clone_val") == 1
+        # The copy brings the header along.
+        h = cir_arg(ops, 0)
+        _r = cir_rtc(&mut cc, &"sal_tensor_clone_val", &("(" + h + ") - 16"))
+        cir_set(&mut cc, dest, &("(" + h + " ? " + _r + " + 16 : 0)"))
     elsif fname.eq("sal_print") == 1
         cir_print(&mut cc, dest, args, ops)
     elsif fname.eq("sal_syscall") == 1

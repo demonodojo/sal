@@ -1,0 +1,9 @@
+# exit: 1
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn main() -> Int ! alloc
+    a = B(tensor[[1.0, 2.0]], 1)
+    b = a.clone()
+    argmax(&b.t, 2)

@@ -1,0 +1,15 @@
+# exit: 6
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn mk(k: Int) -> Option[B] ! alloc
+    if k == 1
+        Some(B(tensor[[1.0, 2.0]], 5))
+    else
+        None
+
+fn main() -> Int ! alloc
+    match mk(1)
+        Some(b) => argmax(&b.t, 2) + b.n
+        None => 0

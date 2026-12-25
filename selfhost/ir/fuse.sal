@@ -1351,6 +1351,8 @@ fn clone_fn_of(release: &String) -> String ! alloc
         "sal_enum_copy"
     elsif str_eq(release, "sal_dict_free") == 1
         "sal_dict_clone_val"
+    elsif str_eq(release, "sal_tensor_free") == 1
+        "sal_tensor_clone_val"
     else
         "sal_list_clone_val"
 
@@ -3450,13 +3452,28 @@ fn is_list_get(fname: &String) -> Int ! alloc
     else
         0
 
-# A local bound to `list_get`, or a `&mut` parameter: the value lives in a shared heap box.
+# A field store into local `name` writes its block (`written_in_place` in src/ir.rs): one bound to
+# `list_get`, a `&mut`, or a struct that is moved and never lives in slots.
 fn is_box_place(cx: &Cx, name: &String) -> Int ! alloc
     mark = tenv_type(&cx.env, &("box:" + name))
     if str_eq(&mark, "box") == 1
         1
     else
-        ty_is_mut_ref(&tenv_type(&cx.env, name))
+        ty = trim_type_piece(&tenv_type(&cx.env, name))
+        if ty_is_mut_ref(&ty) == 1
+            1
+        else
+            owned_block_struct(cx, &ty)
+
+# A struct of two or more fields that is moved (it owns heap) and that `scalarize` keeps in its
+# block: a new block with the field replaced would leave the old one with no owner.
+fn owned_block_struct(cx: &Cx, ty: &String) -> Int ! alloc
+    structs = &cx.env.structs
+    si = tt_struct_find(structs, ty)
+    if si < 0 || structs.get(si).fields.len() < 2 || any_agg_struct(structs, ty, 0) == 1
+        0
+    else
+        struct_enum_glue_t(structs, &cx.enums, ty)
 
 # `p.f = v`, as the bootstrap: a one-field struct is the field itself; multi-field values are
 # heap boxes written in place (`sal_struct_set`), dropping the previous field (Rust).
@@ -5908,7 +5925,7 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
     else
         sd = sts.get(i)
         struct_field_kinds(m, sts, enums, &sd)
-        if fm_is_frame(&sd) == 1
+        if sd.is_frame == 1
             # `frame:<F>`: its constructor reads its columns (SPEC «Memoria», `is_frame_ctor`).
             map_put(m, str_own(&("frame:" + sd.name)), 1)
         if struct_frees_t(&sd, sts, enums) == 1
@@ -5933,19 +5950,9 @@ fn flat_map_structs_t(m: Int, sts: &List[TStruct], enums: &List[TEnum], i: Int, 
             map_put(m, str_own(&("glue:" + sd.name)), 1)
             flat_map_structs_t(m, sts, enums, i + 1, n)
 
-# A `frame`, or a struct with a `Tensor` field (`FRAMES` in src/drops.rs).
-fn fm_is_frame(sd: &TStruct) -> Int ! alloc
-    found = sd.is_frame
-    k = 0
-    while k < sd.fields.len()
-        if ty_base(&trim_type_piece(&sd.fields.get(k).ty)).eq("Tensor") == 1
-            found = 1
-        k = k + 1
-    found
-
 # For a partial move (`n = p.name`, `moved_field_kind` in src/drops.rs): `sname:<S>` for a struct
 # without type parameters, `fk:<S>.<f>` the release of a field moved out (1 `String`, 2 `List`,
-# 3 `Bytes`, 4 `Dict`, 5 an enum without type arguments), `fst:<S>.<f>` the struct type of a
+# 3 `Bytes`, 4 `Dict`, 5 an enum without type arguments, 10 a tensor), `fst:<S>.<f>` the struct type of a
 # struct field, `fty:<S>.<f>` the type of any field, and `fcp:<S>.<f>` when the field is a Copy scalar (`Int`, `Float`, `Bool`,
 # `Symbol`): reading it aliases nothing on the heap (the bootstrap's `expr_is_copy_scalar`).
 fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TStruct) -> Int ! alloc
@@ -5968,6 +5975,8 @@ fn struct_field_kinds(m: Int, sts: &List[TStruct], enums: &List[TEnum], sd: &TSt
             fk = field_take_kind(enums, &t)
             if fk == 5 && ty_base(&t).len() != t.len()
                 fk = 0
+            if ty_base(&t).eq("Tensor") == 1
+                fk = 10
             if fk > 0
                 map_put(m, str_own(&("fk:" + sd.name + "." + f.name)), fk)
             map_put(m, str_own(&("fty:" + sd.name + "." + f.name)), str_own(&t))

@@ -1,0 +1,24 @@
+# exit: 4
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn pick(c: Int) -> Tensor[F32, 1, 2] on cpu ! alloc
+    b = B(tensor[[1.0, 2.0]], 5)
+    if c == 1
+        return b.t
+    b.t * 2.0
+
+fn main() -> Int ! alloc
+    a = pick(1)
+    b = pick(0)
+    s = 0
+    i = 0
+    while i < 2
+        x = tensor[[4.0, 2.0]]
+        b2 = B(x * 2.0, 1)
+        if i == 1
+            b2.t = tensor[[1.0, 5.0]]
+        s = s + argmax(&b2.t, 2) + b2.n
+        i = i + 1
+    s + argmax(&a, 2) * argmax(&b, 2)

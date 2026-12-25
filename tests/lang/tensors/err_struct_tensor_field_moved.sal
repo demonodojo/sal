@@ -1,0 +1,9 @@
+# error: E_MOVED
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn main() -> Int ! alloc
+    a = tensor[[1.0, 2.0]]
+    b = B(a, 5)
+    argmax(&a, 2) + b.n

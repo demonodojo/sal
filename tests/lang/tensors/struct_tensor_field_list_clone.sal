@@ -1,0 +1,10 @@
+# exit: 1
+struct B
+    t: Tensor[F32, 1, 2] on cpu
+    n: Int
+
+fn main() -> Int ! alloc
+    xs = List.new[B]()
+    xs.push(B(tensor[[1.0, 2.0]], 5))
+    ys = xs.clone()
+    ys.len()

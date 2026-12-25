@@ -562,11 +562,10 @@ impl Cx<'_> {
         !self.sigs.contains_key(n) && is_ctor_name(n, self.structs)
     }
 
-    /// `Rows(v)` of a frame (or of a struct with a `Tensor` field): SPEC «Memoria», the
-    /// constructor of a `frame` does not move its columns.
+    /// `Rows(v)` of a `frame`: its constructor does not move its columns (SPEC «Memoria»).
     fn is_frame_ctor(&self, n: &str) -> bool {
         LOCAL_FRAMES.with(|f| f.borrow().contains(n))
-            || self.structs.get(n).is_some_and(|s| s.fields.iter().any(|f| matches!(f.ty, Type::Tensor { .. })))
+            || self.structs.get(n).is_some_and(|s| s.frame)
     }
 
     fn ref_of(&self, e: &Expr) -> Option<(String, bool)> {
