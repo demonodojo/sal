@@ -994,3 +994,30 @@ fn standard_mapping_index_preserves_operator_eligibility() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(got, want);
 }
+
+#[test]
+fn standard_unusedbinding_reference_index_is_per_item() {
+    let input = "fn first() -> Int ! alloc\n    shared = make()\n    keep = make()\n    print_str(f\"#{keep}\")\n    0\n\nfn second() -> Int ! alloc\n    shared = make()\n    use(shared)\n    0\n";
+    let want = "fn first() -> Int ! alloc\n    make()\n    keep = make()\n    print_str(f\"#{keep}\")\n    0\n\nfn second() -> Int ! alloc\n    shared = make()\n    use(shared)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_unusedbinding_reference_index_many_candidates() {
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for i in 0..128 {
+        input.push_str(&format!("    unused_{i} = make()\n    used_{i} = make()\n    consume(used_{i})\n"));
+        want.push_str(&format!("    make()\n    used_{i} = make()\n    consume(used_{i})\n"));
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}
