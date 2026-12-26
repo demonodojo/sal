@@ -1,0 +1,4 @@
+fn main() -> Int ! alloc
+    d = Dict.new[String, Int]()
+    let e: Dict[String, Int] = Dict.new[String,Int]()
+    d.len() + e.len()
