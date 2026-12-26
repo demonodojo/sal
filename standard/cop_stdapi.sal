@@ -121,7 +121,7 @@ fn stdapi_fix(name: &String, src: &String, call: StdCall) -> String ! alloc
     else
         d""
 
-fn stdapi_consider(src: &String, lex: &Lex, i: Int) -> Off ! alloc
+fn stdapi_consider(src: &String, lex: &Lex, i: Int, defs: &Dict[String, Int]) -> Off ! alloc
     if lex.kind(i) != TK_IDENT
         return std_off_skip()
     if preceded_by_dot(src, lex.start(i)) == 1 || prev_is_fn(src, lex, i) == 1
@@ -129,7 +129,7 @@ fn stdapi_consider(src: &String, lex: &Lex, i: Int) -> Off ! alloc
     name = lex.text(src, i)
     if name.eq("read_fd") + name.eq("close_fd") + name.eq("write_str_fd") + name.eq("getcwd_str") == 0
         return std_off_skip()
-    if defines_fn(src, &name) == 1
+    if name in defs
         return std_off_skip()
     call = std_scan_call(src, lex.end(i), src.len())
     if std_call_ok(call) == 0
@@ -139,16 +139,9 @@ fn stdapi_consider(src: &String, lex: &Lex, i: Int) -> Off ! alloc
         return std_off_skip()
     off_new(CODE_STDAPI, "use the std method API instead of " + name, lex.start(i), call.rparen + 1, 1, fix)
 
-fn cop_stdapi(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
-    cop_stdapi_go(src, lex, offs, 0, lex.len())
-
-fn cop_stdapi_go(src: &String, lex: &Lex, offs: &mut List[Off], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        off = stdapi_consider(src, lex, i)
-        if off.start < 0
-            cop_stdapi_go(src, lex, offs, i + 1, n)
-        else
+fn cop_stdapi(src: &String, lex: &Lex, offs: &mut List[Off], defs: &Dict[String, Int]) -> Int ! alloc
+    for i in 0..lex.len()
+        off = stdapi_consider(src, lex, i, defs)
+        if off.start >= 0
             offs.push(off)
-            cop_stdapi_go(src, lex, offs, i + 1, n)
+    0

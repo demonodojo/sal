@@ -971,3 +971,26 @@ fn standard_constant_dependency_sets_preserve_order_and_fixed_point() {
     assert!(out.status.success());
     assert_eq!(again, want);
 }
+
+#[test]
+fn standard_shared_definition_index_keeps_generic_and_spaced_declarations() {
+    let input = "fn str_len (x: Int) -> Int\n    x\n\nfn read_fd[T](a: T, b: Int, c: Int) -> Int\n    b + c\n\nfn main() -> Int\n    str_len(42)\n    read_fd(1, 2, 3)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_mapping_index_preserves_operator_eligibility() {
+    let mut input = String::from("fn main() -> Int ! alloc\n    other.dict_has(d, \"x\")\n");
+    let mut want = input.clone();
+    for _ in 0..128 {
+        input.push_str("    dict_has(d, \"x\")\n    dict_remove(d, \"y\")\n");
+        want.push_str("    d.has(\"x\")\n    (delete d[\"y\"])\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}

@@ -1,5 +1,6 @@
 import lexer
 import patch
+import util
 import cop_dupstring
 import cop_elsif
 import cop_matchif
@@ -42,8 +43,9 @@ fn run_all_cops(src: &String) -> CopsResult ! alloc
         cop_stringplus(src, &lx, &mut offs)
         cop_plusliteral(src, &lx, &mut offs)
         cop_unusedbinding(src, &lx, &mut offs)
-        cop_method(src, &lx, &mut offs)
-        cop_stdapi(src, &lx, &mut offs)
+        defs = local_fn_names(src, &lx)
+        cop_method(src, &lx, &mut offs, &defs)
+        cop_stdapi(src, &lx, &mut offs, &defs)
         cop_constfn(src, &lx, &mut offs)
         cop_empty_map(src, &lx, &mut offs)
         CopsResult(LEX_OK, offs)

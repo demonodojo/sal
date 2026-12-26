@@ -65,7 +65,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   linear searches. The candidate List still controls the fixed-point and
   diagnostic order; empty eligibility skips the token traversal entirely.
   A 64-element reverse dependency chain exercises the fixed point and
-  idempotence. Benchmark CPU/RSS before declaring a performance gain.
+  idempotence. Method and StdApi share a token-based index of local fn
+  declarations, including generic/extern declarations and whitespace in
+  signatures. Mapping operator eligibility is indexed in one token pass
+  instead of scanning the file per call. Method and StdApi traverse tokens
+  iteratively in their original order. Tests cover shadowing and repeated
+  calls with independent eligibility. Benchmark CPU/RSS before declaring a performance gain.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.
@@ -77,5 +82,5 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Subsequent patch assembly and shared scanning are not yet validated. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Run 51931627644 at 2d316728: area-standard passed 70 tests, including patch assembly and shared scanning. ConstFn sets and symbol indexing are not yet validated. Keep the work items open until
 the corresponding tests pass.
