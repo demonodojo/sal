@@ -897,3 +897,33 @@ fn standard_stdapi_keeps_local_and_qualified_calls() {
     assert!(out.status.success());
     assert_eq!(got, input);
 }
+
+#[test]
+fn standard_assemble_many_patches_in_original_byte_order() {
+    // Mix shortened, lengthened and nested patches, with a multibyte
+    // comment between them. The nested call is fixed on subsequent passes.
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for _ in 0..128 {
+        input.push_str("    strdup(\"a\") # café\n    str_len(str_slice(s, 0, 1))\n    int_to_str(77)\n");
+        want.push_str("    d\"a\" # café\n    s.slice(0, 1).len()\n    (77).to_str()\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}
+
+#[test]
+fn standard_assemble_ranged_patches_with_utf8_and_multiple_passes() {
+    let input = "fn main() -> Int ! alloc\n    strdup(\"outside\") # café\n    str_len(str_slice(s, 0, 1))\n    int_to_str(77)\n    strdup(\"outside\")\n    0\n";
+    let lo = input.find("str_len").unwrap().to_string();
+    let hi = (input.find("int_to_str(77)").unwrap() + "int_to_str(77)".len()).to_string();
+    let (_dir, got, out) = fix_with(input, &["--start", &lo, "--end", &hi]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(got, "fn main() -> Int ! alloc\n    strdup(\"outside\") # café\n    s.slice(0, 1).len()\n    (77).to_str()\n    strdup(\"outside\")\n    0\n");
+}

@@ -51,7 +51,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   and greedy selection use range loops and a scalar edge instead of a
   recursive traversal and a one-element heap List. Preserve tie-breaking,
   ranges and ordering. The repeated-indent fixture exercises 256 sibling
-  blocks. Benchmark CPU/RSS before declaring a performance gain.
+  blocks. Patch application now assembles the selected non-overlapping
+  positive-length spans from the original source in ascending order, with
+  an accumulator and no full-file copy per patch. Zero-length or unusual
+  spans keep the legacy path; range mapping and greedy selection remain
+  unchanged. Regression tests cover many edits, nested fixes, UTF-8 bytes
+  and ranged multipass edits. Benchmark CPU/RSS before declaring a performance gain.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.
