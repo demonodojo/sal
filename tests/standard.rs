@@ -872,3 +872,28 @@ fn standard_map_merge_preserves_trailing_comment() {
     assert!(out.status.success());
     assert_eq!(got, read_fixture("map_merge_comment_out.sal"));
 }
+
+#[test]
+fn standard_lexer_repeated_indent_and_dedent() {
+    // A wide source with a shallow stack used to retain one dead entry per
+    // block. Exercise dedents, a second level, and the final sentinel.
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for _ in 0..256 {
+        input.push_str("    if yes\n        if again\n            strdup(\"x\")\n    noop()\n");
+        want.push_str("    if yes\n        if again\n            d\"x\"\n    noop()\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_stdapi_keeps_local_and_qualified_calls() {
+    let input = "fn read_fd(a: Int, b: Int, c: Int) -> Int\n    a + b + c\n\nfn main() -> Int\n    read_fd(1, 2, 3)\n    other.close_fd(1)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}

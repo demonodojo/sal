@@ -74,16 +74,10 @@ fn apply_all_fixes(src: String, offs: &List[Off]) -> String ! alloc
 
 fn fix_indices(offs: &List[Off]) -> List[Int] ! alloc
     v = List.new[Int]()
-    fix_indices_go(offs, v, 0, offs.len())
-
-fn fix_indices_go(offs: &List[Off], v: List[Int], i: Int, n: Int) -> List[Int] ! alloc
-    if i >= n
-        v
-    elsif offs.get(i).has_fix() == 1
-        v.push(i)
-        fix_indices_go(offs, v, i + 1, n)
-    else
-        fix_indices_go(offs, v, i + 1, n)
+    for i in 0..offs.len()
+        if offs.get(i).has_fix() == 1
+            v.push(i)
+    v
 
 fn sort_idxs(offs: &List[Off], idxs: List[Int], mode: Int) -> List[Int] ! alloc
     n = idxs.len()
@@ -130,24 +124,14 @@ fn idx_before(offs: &List[Off], ia: Int, ib: Int, mode: Int) -> Int ! alloc
 
 fn greedy_take(offs: &List[Off], sorted: &List[Int]) -> List[Int] ! alloc
     out = List.new[Int]()
-    st = List.new[Int]()
-    st.push(0 - 1)
-    greedy_take_go(offs, sorted, &mut out, &mut st, 0, sorted.len())
-    out
-
-fn greedy_take_go(offs: &List[Off], sorted: &List[Int], out: &mut List[Int], st: &mut List[Int], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
+    edge = 0 - 1
+    for i in 0..sorted.len()
         ix = sorted.get(i)
         o = offs.get(ix)
-        s = o.start
-        if s >= st.get(0)
+        if o.start >= edge
             out.push(ix)
-            st.set(0, o.end)
-            greedy_take_go(offs, sorted, out, st, i + 1, n)
-        else
-            greedy_take_go(offs, sorted, out, st, i + 1, n)
+            edge = o.end
+    out
 
 fn apply_right(src: String, offs: &List[Off], idxs: &List[Int], i: Int, n: Int) -> String ! alloc
     if i >= n
@@ -172,21 +156,11 @@ fn apply_ranged_fixes(src: String, offs: &List[Off], lo: Int, hi: Int) -> Ranged
 
 fn fix_indices_in_range(offs: &List[Off], lo: Int, hi: Int) -> List[Int] ! alloc
     v = List.new[Int]()
-    fix_indices_in_range_go(offs, &mut v, lo, hi, 0, offs.len())
-    v
-
-fn fix_indices_in_range_go(offs: &List[Off], v: &mut List[Int], lo: Int, hi: Int, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
+    for i in 0..offs.len()
         o = offs.get(i)
-        if o.has_fix() == 0
-            fix_indices_in_range_go(offs, v, lo, hi, i + 1, n)
-        elsif o.overlaps(lo, hi) == 0
-            fix_indices_in_range_go(offs, v, lo, hi, i + 1, n)
-        else
+        if o.has_fix() == 1 && o.overlaps(lo, hi) == 1
             v.push(i)
-            fix_indices_in_range_go(offs, v, lo, hi, i + 1, n)
+    v
 
 fn shift_before(offs: &List[Off], chosen: &List[Int], pos: Int, i: Int, n: Int, acc: Int) -> Int ! alloc
     if i >= n

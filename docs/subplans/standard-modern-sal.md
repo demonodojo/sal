@@ -12,7 +12,8 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 - [ ] Audit shared tokenization and argument scanning (including Style/StdApi,
   strings, comments and multiline syntax). Style/StdApi now scans all three
   delimiter types, skips quoted strings, refuses comments in rewrites and
-  checks exact arity (including zero-argument getcwd_str). Tests pending.
+  checks exact arity (including zero-argument getcwd_str). StdApi now also
+  skips qualified calls and local definitions.
 - [ ] Prefer idiomatic mapping literals, membership, iteration and comprehensions
   where equivalence can be proven. First rule: Style/EmptyMap rewrites an
   empty Dict constructor only when a same-line let annotation supplies the
@@ -45,7 +46,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.
 - [ ] Evaluate modernizing the linter's own data structures with typed maps,
-  methods and iteration; benchmark before changing hot paths.
+  methods and iteration. First internal changes: lexer indentation uses
+  a real List stack instead of retained tombstones; patch index selection
+  and greedy selection use range loops and a scalar edge instead of a
+  recursive traversal and a one-element heap List. Preserve tie-breaking,
+  ranges and ordering. The repeated-indent fixture exercises 256 sibling
+  blocks. Benchmark CPU/RSS before declaring a performance gain.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.
@@ -57,5 +63,5 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Subsequent changes are not yet validated. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Union/spread and internal modernization are not yet validated. Keep the work items open until
 the corresponding tests pass.
