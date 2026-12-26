@@ -9,7 +9,9 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   First implementation: count braces in the Style/Method argument scanner;
   regression fixtures cover nested literals and the comma in pair iteration.
 - [ ] Audit shared tokenization and argument scanning (including Style/StdApi,
-  strings, comments and multiline syntax).
+  strings, comments and multiline syntax). Style/StdApi now scans all three
+  delimiter types, skips quoted strings, refuses comments in rewrites and
+  checks exact arity (including zero-argument getcwd_str). Tests pending.
 - [ ] Prefer idiomatic mapping literals, membership, iteration and comprehensions
   where equivalence can be proven. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
@@ -27,5 +29,5 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-First change has not been executed locally. Keep the work items open until
+Changes have not been executed locally. Keep the work items open until
 the corresponding tests pass.

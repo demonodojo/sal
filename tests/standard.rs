@@ -622,3 +622,28 @@ fn standard_fix_method_with_mapping_arguments() {
     assert!(out.status.success());
     assert_eq!(again, got);
 }
+
+#[test]
+fn standard_fix_stdapi_nested_arguments() {
+    let input = read_fixture("stdapi_nested_in.sal");
+    let want = read_fixture("stdapi_nested_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_stdapi_skips_wrong_arity_and_comments() {
+    let input = read_fixture("stdapi_nested_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
