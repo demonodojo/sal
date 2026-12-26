@@ -1,0 +1,7 @@
+fn main() -> Int ! alloc
+    let d: Dict[String, Int] = {}
+    d["first"] = 1
+    # keep the barrier
+    d["second"] = 2
+    d["third"] = compute()
+    d.len()

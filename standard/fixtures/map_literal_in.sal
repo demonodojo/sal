@@ -1,0 +1,6 @@
+fn main() -> Int ! alloc, panic
+    let d: Dict[String, Int] = {}
+    d["first"] = 1
+    d["second"] = 2
+    d["first"] = 40
+    d["first"] + d["second"]

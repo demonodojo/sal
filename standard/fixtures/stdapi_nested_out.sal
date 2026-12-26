@@ -1,0 +1,5 @@
+fn main() -> Int ! io, alloc
+    Fd.new(0).write_str("a,b)")
+    Fd.new({a: 0, b: 1}.a).read(buf, 4)
+    Path.cwd()
+    0

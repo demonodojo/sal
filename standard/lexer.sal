@@ -82,38 +82,22 @@ fn indent_stack_new() -> List[Int] ! alloc
     st.push(0)
     st
 
-fn indent_top_at(st: &List[Int], i: Int) -> Int ! alloc
-    if i < 0
+fn indent_top(st: &List[Int]) -> Int ! alloc
+    if st.len() == 0
         0
     else
-        v = st.get(i)
-        if v < 0
-            indent_top_at(st, i - 1)
-        else
-            v
-
-fn indent_top(st: &List[Int]) -> Int ! alloc
-    n = st.len()
-    indent_top_at(st, n - 1)
+        st.get(st.len() - 1)
 
 fn indent_push(st: &mut List[Int], col: Int) -> Int ! alloc
-    _p = st.push(col)
+    st.push(col)
     0
 
-fn indent_tombstone_at(st: &mut List[Int], i: Int) -> Int ! alloc
-    if i < 0
-        0
-    else
-        v = st.get(i)
-        if v < 0
-            indent_tombstone_at(st, i - 1)
-        else
-            _p = st.set(i, 0 - 1)
-            0
-
+# Retain the zero-column sentinel. Active stack length is now proportional
+# to nesting depth rather than the number of blocks seen in the file.
 fn indent_pop(st: &mut List[Int]) -> Int ! alloc
-    n = st.len()
-    indent_tombstone_at(st, n - 1)
+    if st.len() > 1
+        _p = st.pop()
+    0
 
 fn skip_line_comment(src: &String, i: Int, n: Int) -> Int ! alloc
     _n = n

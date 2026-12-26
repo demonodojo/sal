@@ -1,0 +1,99 @@
+name: standard benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'standard/**'
+      - 'benches/standard.py'
+      - '.github/workflows/standard-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standard-benchmark-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    # Experimental comparison for PR #42; baseline has the same style rules.
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/standard-modern-sal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASELINE: 7c576e967900c8ae91de39927cc577fe61705f3b
+      SAL_CARGO_LOCKED: '1'
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Checkout benchmark baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 7c576e967900c8ae91de39927cc577fe61705f3b
+          path: baseline
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Clang and GNU time
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update
+          sudo apt-get install -y clang time
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: candidate
+
+      - name: Build both native linters with one compiler
+        working-directory: candidate
+        run: |
+          cargo build --release --locked --bin sal
+          compiler="$PWD/target/release/sal"
+          "$compiler" build --release standard/main.sal -o "$RUNNER_TEMP/standard-after"
+          cd ../baseline
+          test "$(git rev-parse HEAD)" = "$BASELINE"
+          "$compiler" build --release standard/main.sal -o "$RUNNER_TEMP/standard-before"
+
+      - name: Measure exact-output-equivalent workloads
+        working-directory: candidate
+        run: |
+          mkdir -p target/bench/standard
+          python3 benches/standard.py \
+            --before "$RUNNER_TEMP/standard-before" \
+            --after "$RUNNER_TEMP/standard-after" \
+            --before-rev "$BASELINE" --after-rev "$(git rev-parse HEAD)" \
+            --runs 7 --output target/bench/standard/comparison.json
+
+      - name: Audit standard sources
+        if: always()
+        working-directory: candidate
+        run: |
+          mkdir -p target/bench/standard
+          binary="$RUNNER_TEMP/standard-after"
+          test -x "$binary"
+          status=0
+          : > target/bench/standard/self-check.log
+          for file in standard/*.sal; do
+            printf '\n== %s ==\n' "$file" >> target/bench/standard/self-check.log
+            rc=0
+            "$binary" check "$file" --error-format json >> target/bench/standard/self-check.log 2>&1 || rc=$?
+            printf 'exit=%s\n' "$rc" >> target/bench/standard/self-check.log
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          cat target/bench/standard/self-check.log
+          exit "$status"
+
+      - name: Upload measurements and self-audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standard-benchmark-${{ github.run_id }}
+          path: candidate/target/bench/standard/
+          if-no-files-found: warn

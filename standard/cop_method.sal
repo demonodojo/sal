@@ -19,6 +19,7 @@ struct ScanArgs
     rparen: Int
     ncommas: Int
     first: Int
+    second: Int
     any: Int
 
 struct ParsedCall
@@ -277,70 +278,65 @@ fn bracket_info(src: &String, open_i: Int, n: Int) -> BracketInfo ! alloc
     else
         BracketInfo(1, end_after, arg_count(ncommas, any))
 
-# [rparen, ncommas, first_comma, any], or 0.
+fn bad_scan_args() -> ScanArgs
+    ScanArgs(0, -1, 0, -1, -1, 0)
+
+# Shared by Method, StdApi and MapWrite. Keep byte positions of the
+# first two top-level commas; nested delimiters and quoted strings do not
+# contribute to arity. Reject ambiguous/commented calls rather than fix them.
 fn scan_args(src: &String, open_i: Int, n: Int) -> ScanArgs ! alloc
-    j = open_i
-    depth_p = 0
-    depth_b = 0
+    if open_i >= n || src.char(open_i) != 40
+        return bad_scan_args()
+    closers = List.new[Int]()
+    j = open_i + 1
     ncommas = 0
-    first = 0 - 1
+    first = -1
+    second = -1
     any = 0
-    rparen = 0 - 1
-    go = 1
-    while go == 1
-        if j >= n
-            go = 0
+    while j < n
+        c = src.char(j)
+        if c == 35
+            return bad_scan_args()
+        elsif c == 34
+            end = string_close_end(src, j, n)
+            if end < 0
+                return bad_scan_args()
+            j = end
+            any = 1
         else
-            c = src.char(j)
-            if c == 35
-                j = after_comment(src, j, n)
-            elsif c == 34
-                j = string_end(src, j, n)
+            if c == 40
+                closers.push(41)
                 any = 1
-            elsif is_dstring_at(src, j, n) == 1
-                j = string_end(src, j + 1, n)
-                any = 1
-            elsif c == 40
-                if depth_p >= 1
-                    any = 1
-                depth_p = depth_p + 1
-                j = j + 1
-            elsif c == 41
-                depth_p = depth_p - 1
-                if depth_p == 0
-                    rparen = j
-                    go = 0
-                elsif depth_p < 0
-                    go = 0
-                else
-                    any = 1
-                    j = j + 1
             elsif c == 91
-                depth_b = depth_b + 1
+                closers.push(93)
                 any = 1
-                j = j + 1
-            elsif c == 93
-                if depth_b > 0
-                    depth_b = depth_b - 1
+            elsif c == 123
+                closers.push(125)
                 any = 1
-                j = j + 1
-            elsif c == 44
-                if depth_p == 1 && depth_b == 0
-                    if first < 0
-                        first = j
-                    ncommas = ncommas + 1
-                else
-                    any = 1
-                j = j + 1
-            elsif is_ws(c) == 1
-                j = j + 1
-            else
+            elsif c == 41 || c == 93 || c == 125
+                if closers.len() == 0
+                    if c != 41
+                        return bad_scan_args()
+                    if any == 0 && ncommas != 0
+                        return bad_scan_args()
+                    return ScanArgs(1, j, ncommas, first, second, any)
+                expected = closers.pop()
+                if c != expected
+                    return bad_scan_args()
                 any = 1
-                j = j + 1
-    if rparen < 0
-        ScanArgs(0, 0, 0, 0, 0)
-    else
-        ScanArgs(1, rparen, ncommas, first, any)
+            elsif c == 44 && closers.len() == 0
+                if any == 0
+                    return bad_scan_args()
+                if ncommas == 0
+                    first = j
+                elsif ncommas == 1
+                    second = j
+                ncommas = ncommas + 1
+                any = 0
+            elsif is_ws(c) == 0
+                any = 1
+            j = j + 1
+    bad_scan_args()
 
 # [rparen, open, ncommas, first, any, type_lo, type_hi, type_n]
 fn parse_call(src: &String, name_end: Int, n: Int) -> ParsedCall ! alloc
@@ -663,7 +659,149 @@ fn prev_is_fn(src: &String, lex: &Lex, i: Int) -> Int ! alloc
     else
         lex.text(src, j).eq("fn")
 
-fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> Off ! alloc
+# Membership evaluates the key before the map, unlike the builtin.
+# A literal key and a bare receiver have no observable evaluation effects.
+CODE_MAP_MEMBERSHIP = "Style/MapMembership"
+
+fn membership_literal(s: &String) -> Int ! alloc
+    n = s.len()
+    if n == 0
+        return 0
+    start = 0
+    if s.char(0) == 58
+        if n == 1
+            return 0
+        tail = s.slice(1, n)
+        if is_bare_ident(&tail) == 1
+            return 1
+        start = 1
+    if s.char(start) == 34
+        if string_close_end(s, start, n) == n
+            return 1
+        return 0
+    if start != 0
+        return 0
+    if s.char(0) == 45
+        start = 1
+    if start >= n
+        return 0
+    if is_digit(s.char(start)) == 1 && s.skip(start, 3, 0) == n
+        1
+    else
+        0
+
+fn membership_fix(src: &String, start: Int, call: ParsedCall) -> Off ! alloc
+    recv = clean_span(src, call.open + 1, call.first)
+    if is_bare_ident(&recv) == 0
+        return off_skip()
+    key = clean_span(src, call.first + 1, call.rparen)
+    if membership_literal(&key) == 0
+        return off_skip()
+    end = call.rparen + 1
+    after = skip_spaces(src, end, src.len())
+    neg = 0
+    if start > 0 && src.char(start - 1) == 33
+        neg = 1
+        if after < src.len()
+            c = src.char(after)
+            if c == 46 || c == 40 || c == 91
+                neg = 0
+    if neg == 1
+        off_new(CODE_MAP_MEMBERSHIP, d"use not in for dictionary membership", start - 1, end, 1, "(" + key + " not in " + recv + ")")
+    else
+        off_new(CODE_MAP_MEMBERSHIP, d"use in for dictionary membership", start, end, 1, "(" + key + " in " + recv + ")")
+
+CODE_MAP_DELETE = "Style/MapDelete"
+
+# Compute conservative operator eligibility once, not once per candidate.
+# Only names with a non-call occurrence need to be recorded.
+fn mapping_blocked_names(src: &String, lx: &Lex) -> Dict[String, Int] ! alloc
+    let blocked: Dict[String, Int] = {}
+    for i in 0..lx.len()
+        if lx.kind(i) == TK_IDENT
+            name = lx.text(src, i)
+            if name.eq("dict_has") + name.eq("dict_remove") + name.eq("dict_put") != 0
+                next = skip_spaces(src, lx.end(i), src.len())
+                if prev_is_fn(src, lx, i) == 1 || preceded_by_dot(src, lx.start(i)) == 1 || next >= src.len()
+                    blocked[name] = 1
+                elsif src.char(next) != 40
+                    blocked[name] = 1
+    blocked
+
+fn map_delete_fix(src: &String, start: Int, call: ParsedCall) -> Off ! alloc
+    recv = clean_span(src, call.open + 1, call.first)
+    if is_bare_ident(&recv) == 0
+        return off_skip()
+    key = clean_span(src, call.first + 1, call.rparen)
+    if membership_literal(&key) == 0
+        return off_skip()
+    fix = "(delete " + recv + "[" + key + "])"
+    off_new(CODE_MAP_DELETE, d"use delete for dictionary removal", start, call.rparen + 1, 1, fix)
+
+CODE_MAP_WRITE = "Style/MapWrite"
+
+# Assignments are statements, not arbitrary call expressions. A line
+# inside an open delimiter is not a standalone statement.
+fn map_write_statement(src: &String, start: Int, end: Int) -> Int ! alloc
+    before = start - 1
+    while before >= 0
+        c = src.char(before)
+        if c == 10
+            break
+        if c != 32
+            return 0
+        before = before - 1
+    if start - before <= 1
+        return 0
+    after = end
+    while after < src.len()
+        c = src.char(after)
+        if c == 10 || c == 35
+            break
+        if c != 32 && c != 13
+            return 0
+        after = after + 1
+    i = 0
+    depth = 0
+    while i < start
+        c = src.char(i)
+        if c == 35
+            i = after_comment(src, i, start)
+        elsif c == 34
+            i = string_end(src, i, start)
+        else
+            if c == 40 || c == 91 || c == 123
+                depth = depth + 1
+            elsif c == 41 || c == 93 || c == 125
+                depth = depth - 1
+                if depth < 0
+                    return 0
+            i = i + 1
+    if depth == 0
+        1
+    else
+        0
+
+fn map_write_fix(src: &String, start: Int, call: ParsedCall) -> Off ! alloc
+    if map_write_statement(src, start, call.rparen + 1) == 0
+        return off_skip()
+    recv = clean_span(src, call.open + 1, call.first)
+    if is_bare_ident(&recv) == 0
+        return off_skip()
+    tail = "(" + src.slice(call.first + 1, call.rparen) + ")"
+    args = scan_args(&tail, 0, tail.len())
+    if args.ok == 0 || args.ncommas != 1
+        return off_skip()
+    key = clean_span(&tail, 1, args.first)
+    value = clean_span(&tail, args.first + 1, args.rparen)
+    # A put evaluates key before value; an assignment does the reverse.
+    # Restrict both operands to non-allocating literals in this first cut.
+    if membership_literal(&key) == 0 || membership_literal(&value) == 0
+        return off_skip()
+    fix = recv + "[" + key + "] = " + value
+    off_new(CODE_MAP_WRITE, d"use indexed assignment for dictionary insertion", start, call.rparen + 1, 1, fix)
+
+fn consider(src: &String, lex: &Lex, i: Int, imports: &List[String], defs: &Dict[String, Int], blocked: &Dict[String, Int]) -> Off ! alloc
     if lex.kind(i) != TK_IDENT
         return off_skip()
     if preceded_by_dot(src, lex.start(i)) == 1
@@ -679,30 +817,39 @@ fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> 
         return off_skip()
     if call_matches(&spec, call) == 0
         return off_skip()
+    raw = src.slice(lex.end(i), call.rparen + 1)
+    if strip_comments(&raw).eq(raw) == 0
+        return off_skip()
     if recv_is_module(src, call, imports) == 1
         return off_skip()
+    if name in defs
+        return off_skip()
+    if name.eq("dict_has") == 1 && imports.len() == 0 && name not in blocked
+        membership = membership_fix(src, lex.start(i), call)
+        if membership.start >= 0
+            return membership
+    if name.eq("dict_remove") == 1 && imports.len() == 0 && name not in blocked
+        removal = map_delete_fix(src, lex.start(i), call)
+        if removal.start >= 0
+            return removal
+    if name.eq("dict_put") == 1 && imports.len() == 0 && name not in blocked
+        write = map_write_fix(src, lex.start(i), call)
+        if write.start >= 0
+            return write
     fix = build_fix(src, &spec, call)
     if fix.len() == 0
-        return off_skip()
-    if defines_fn(src, &name) == 1
         return off_skip()
     msg = method_msg(&name, &spec)
     off_new(CODE_METHOD, msg, lex.start(i), call.rparen + 1, 1, fix)
 
-fn cop_method(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
+fn cop_method(src: &String, lex: &Lex, offs: &mut List[Off], defs: &Dict[String, Int]) -> Int ! alloc
     imports = import_names(src)
-    cop_method_go(src, lex, &imports, offs, 0, lex.len())
-
-fn cop_method_go(src: &String, lex: &Lex, imports: &List[String], offs: &mut List[Off], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    else
-        off = consider(src, lex, n, i, imports)
-        if off.start < 0
-            cop_method_go(src, lex, imports, offs, i + 1, n)
-        else
+    blocked = mapping_blocked_names(src, lex)
+    for i in 0..lex.len()
+        off = consider(src, lex, i, &imports, defs, &blocked)
+        if off.start >= 0
             offs.push(off)
-            cop_method_go(src, lex, imports, offs, i + 1, n)
+    0
 
 # A local named like an imported module cannot be the receiver of a method call: `desc.len()`
 # reads as a qualified name and is `E_TYPE` (SPEC «Métodos»). The qualifier a file gets from
