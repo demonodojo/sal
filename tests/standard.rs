@@ -946,3 +946,28 @@ fn standard_shared_argument_scanner_rejects_malformed_calls() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(got, input);
 }
+
+#[test]
+fn standard_constant_dependency_sets_preserve_order_and_fixed_point() {
+    // Declarations are deliberately in reverse dependency order.
+    // The set is only used for membership, never for diagnostic ordering.
+    let mut input = String::from("BASE = 1\n\n");
+    let mut want = input.clone();
+    for i in (0..64).rev() {
+        let dep = if i == 0 {
+            String::from("BASE")
+        } else {
+            format!("C_{}()", i - 1)
+        };
+        input.push_str(&format!("fn C_{i}() -> Int\n    {dep} + 1\n\n"));
+        want.push_str(&format!("C_{i} = {} + 1\n\n", dep.trim_end_matches("()")));
+    }
+    input.push_str("fn main() -> Int\n    C_63() + C_0()\n");
+    want.push_str("fn main() -> Int\n    C_63 + C_0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}

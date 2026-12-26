@@ -21,7 +21,7 @@ CODE_CONST = "Style/ConstFn"
 fn cop_constfn(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
     n = lex.len()
     cs = List.new[Cand]()
-    known = List.new[String]()
+    let known: Dict[String, Int] = {}
     scan_items(src, lex, 0, n, 0, &mut cs, &mut known)
     mark = List.new[Int]()
     zero_marks(&cs, &mut mark)
@@ -117,16 +117,12 @@ fn has_char_go(s: &String, c: Int, i: Int, n: Int) -> Int ! alloc
     else
         has_char_go(s, c, i + 1, n)
 
-fn names_has(names: &List[String], s: &String) -> Int ! alloc
-    names_has_go(names, s, 0, names.len())
-
-fn names_has_go(names: &List[String], s: &String, i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif names.get(i).eq(s) == 1
+# These collections are sets: their values and iteration order are unused.
+fn names_has(names: &Dict[String, Int], s: &String) -> Int ! alloc
+    if s in names
         1
     else
-        names_has_go(names, s, i + 1, n)
+        0
 
 fn kw_kind_of(text: &String) -> Int ! alloc
     match text
@@ -332,14 +328,14 @@ fn cf_string_end_go(s: &String, i: Int, n: Int) -> Int ! alloc
         else
             cf_string_end_go(s, i + 1, n)
 
-fn ce_expr(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_expr(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     j = ce_unary(s, i, n, names)
     if j < 0
         0 - 1
     else
         ce_more(s, j, n, names)
 
-fn ce_more(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_more(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     j = skip_ws(s, i, n)
     op = binop_len(s, j, n)
     if op == 0
@@ -351,7 +347,7 @@ fn ce_more(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
         else
             ce_more(s, k, n, names)
 
-fn ce_unary(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_unary(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     j = skip_ws(s, i, n)
     if j >= n
         0 - 1
@@ -362,7 +358,7 @@ fn ce_unary(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
             33 => ce_unary(s, j + 1, n, names)
             _ => ce_primary(s, j, n, names)
 
-fn ce_primary(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_primary(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     if i >= n
         0 - 1
     else
@@ -378,7 +374,7 @@ fn ce_primary(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
         else
             0 - 1
 
-fn ce_paren(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_paren(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     k = ce_expr(s, i + 1, n, names)
     if k < 0
         0 - 1
@@ -398,7 +394,7 @@ fn ce_number(s: &String, i: Int, n: Int) -> Int ! alloc
     else
         end
 
-fn ce_ident(s: &String, i: Int, n: Int, names: &List[String]) -> Int ! alloc
+fn ce_ident(s: &String, i: Int, n: Int, names: &Dict[String, Int]) -> Int ! alloc
     end = s.skip(i, 2, 0)
     text = s.slice(i, end)
     if text.eq("true") == 1
@@ -427,7 +423,7 @@ fn ce_known_call(s: &String, end: Int, n: Int) -> Int ! alloc
         else
             0 - 1
 
-fn body_is_const(body: &String, names: &List[String]) -> Int ! alloc
+fn body_is_const(body: &String, names: &Dict[String, Int]) -> Int ! alloc
     n = body.len()
     if n == 0
         0
@@ -461,10 +457,10 @@ fn empty_call_end(s: &String, end: Int, n: Int) -> Int ! alloc
         else
             0 - 1
 
-fn fold_body(s: &String, names: &List[String]) -> String ! alloc
+fn fold_body(s: &String, names: &Dict[String, Int]) -> String ! alloc
     fold_go(s, 0, s.len(), names, "")
 
-fn fold_go(s: &String, i: Int, n: Int, names: &List[String], acc: String) -> String ! alloc
+fn fold_go(s: &String, i: Int, n: Int, names: &Dict[String, Int], acc: String) -> String ! alloc
     if i >= n
         acc
     else
@@ -480,7 +476,7 @@ fn fold_go(s: &String, i: Int, n: Int, names: &List[String], acc: String) -> Str
         else
             fold_go(s, i + 1, n, names, (acc + s.slice(i, i + 1)))
 
-fn fold_ident(s: &String, i: Int, n: Int, names: &List[String], acc: String) -> String ! alloc
+fn fold_ident(s: &String, i: Int, n: Int, names: &Dict[String, Int], acc: String) -> String ! alloc
     e = s.skip(i, 2, 0)
     word = s.slice(i, e)
     if is_const_name(&word) == 1 && names_has(names, &word) == 1
@@ -583,17 +579,17 @@ fn has_complex_go(src: &String, lex: &Lex, n: Int, name: &String, at: Int, i: In
     else
         has_complex_go(src, lex, n, name, at, i + 1)
 
-fn fill_eligible(src: &String, cs: &List[Cand], known: &mut List[String], mark: &mut List[Int]) -> Int ! alloc
+fn fill_eligible(src: &String, cs: &List[Cand], known: &mut Dict[String, Int], mark: &mut List[Int]) -> Int ! alloc
     step = fill_pass(src, cs, known, mark)
     if step == 0
         0
     else
         fill_eligible(src, cs, known, mark)
 
-fn fill_pass(src: &String, cs: &List[Cand], known: &mut List[String], mark: &mut List[Int]) -> Int ! alloc
+fn fill_pass(src: &String, cs: &List[Cand], known: &mut Dict[String, Int], mark: &mut List[Int]) -> Int ! alloc
     fill_pass_go(src, cs, known, mark, 0, cs.len(), 0)
 
-fn fill_pass_go(src: &String, cs: &List[Cand], known: &mut List[String], mark: &mut List[Int], i: Int, n: Int, changed: Int) -> Int ! alloc
+fn fill_pass_go(src: &String, cs: &List[Cand], known: &mut Dict[String, Int], mark: &mut List[Int], i: Int, n: Int, changed: Int) -> Int ! alloc
     if i >= n
         changed
     elsif mark.get(i) != 0
@@ -605,13 +601,13 @@ fn fill_pass_go(src: &String, cs: &List[Cand], known: &mut List[String], mark: &
             fill_pass_go(src, cs, known, mark, i + 1, n, changed)
         else
             mark.set(i, 1)
-            known.push(cand_name(src, cs, i))
+            known[cand_name(src, cs, i)] = 1
             fill_pass_go(src, cs, known, mark, i + 1, n, 1)
 
-fn emit_defs(src: &String, offs: &mut List[Off], cs: &List[Cand], mark: &List[Int], known: &List[String]) -> Int ! alloc
+fn emit_defs(src: &String, offs: &mut List[Off], cs: &List[Cand], mark: &List[Int], known: &Dict[String, Int]) -> Int ! alloc
     emit_defs_go(src, offs, cs, mark, known, 0, cs.len())
 
-fn emit_defs_go(src: &String, offs: &mut List[Off], cs: &List[Cand], mark: &List[Int], known: &List[String], i: Int, n: Int) -> Int ! alloc
+fn emit_defs_go(src: &String, offs: &mut List[Off], cs: &List[Cand], mark: &List[Int], known: &Dict[String, Int], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     elsif mark.get(i) != 1
@@ -642,23 +638,26 @@ fn in_def_go(cs: &List[Cand], mark: &List[Int], pos: Int, i: Int, n: Int) -> Int
             in_def_go(cs, mark, pos, i + 1, n)
 
 fn emit_calls(src: &String, lex: &Lex, offs: &mut List[Off], n: Int, cs: &List[Cand], mark: &List[Int]) -> Int ! alloc
-    el = List.new[String]()
+    let el: Dict[String, Int] = {}
     eligible_names(src, cs, mark, &mut el)
-    emit_calls_go(src, lex, offs, n, cs, mark, &el, 0)
+    if el.len() == 0
+        0
+    else
+        emit_calls_go(src, lex, offs, n, cs, mark, &el, 0)
 
-fn eligible_names(src: &String, cs: &List[Cand], mark: &List[Int], el: &mut List[String]) -> Int ! alloc
+fn eligible_names(src: &String, cs: &List[Cand], mark: &List[Int], el: &mut Dict[String, Int]) -> Int ! alloc
     eligible_names_go(src, cs, mark, el, 0, cs.len())
 
-fn eligible_names_go(src: &String, cs: &List[Cand], mark: &List[Int], el: &mut List[String], i: Int, n: Int) -> Int ! alloc
+fn eligible_names_go(src: &String, cs: &List[Cand], mark: &List[Int], el: &mut Dict[String, Int], i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     elsif mark.get(i) != 1
         eligible_names_go(src, cs, mark, el, i + 1, n)
     else
-        el.push(cand_name(src, cs, i))
+        el[cand_name(src, cs, i)] = 1
         eligible_names_go(src, cs, mark, el, i + 1, n)
 
-fn emit_calls_go(src: &String, lex: &Lex, offs: &mut List[Off], n: Int, cs: &List[Cand], mark: &List[Int], el: &List[String], i: Int) -> Int ! alloc
+fn emit_calls_go(src: &String, lex: &Lex, offs: &mut List[Off], n: Int, cs: &List[Cand], mark: &List[Int], el: &Dict[String, Int], i: Int) -> Int ! alloc
     if i >= n
         0
     elsif lex.kind(i) != TK_IDENT
@@ -694,7 +693,7 @@ fn emit_recv_call(src: &String, lex: &Lex, offs: &mut List[Off], name: &String, 
         offs.push(o)
         0
 
-fn scan_items(src: &String, lex: &Lex, i: Int, n: Int, depth: Int, cs: &mut List[Cand], known: &mut List[String]) -> Int ! alloc
+fn scan_items(src: &String, lex: &Lex, i: Int, n: Int, depth: Int, cs: &mut List[Cand], known: &mut Dict[String, Int]) -> Int ! alloc
     if i >= n
         0
     else
@@ -710,7 +709,7 @@ fn scan_items(src: &String, lex: &Lex, i: Int, n: Int, depth: Int, cs: &mut List
         else
             scan_ident(src, lex, i, n, cs, known)
 
-fn scan_ident(src: &String, lex: &Lex, i: Int, n: Int, cs: &mut List[Cand], known: &mut List[String]) -> Int ! alloc
+fn scan_ident(src: &String, lex: &Lex, i: Int, n: Int, cs: &mut List[Cand], known: &mut Dict[String, Int]) -> Int ! alloc
     text = lex.text(src, i)
     kind = kw_kind_of(&text)
     if kind >= 0
@@ -728,13 +727,13 @@ fn scan_ident(src: &String, lex: &Lex, i: Int, n: Int, cs: &mut List[Cand], know
     else
         scan_items(src, lex, i + 1, n, 0, cs, known)
 
-fn note_if_const(src: &String, lex: &Lex, n: Int, i: Int, known: &mut List[String]) -> Int ! alloc
+fn note_if_const(src: &String, lex: &Lex, n: Int, i: Int, known: &mut Dict[String, Int]) -> Int ! alloc
     if at_col0(src, lex, i) == 1
         note_const(src, lex, n, i, known)
     else
         0
 
-fn note_const(src: &String, lex: &Lex, n: Int, i: Int, known: &mut List[String]) -> Int ! alloc
+fn note_const(src: &String, lex: &Lex, n: Int, i: Int, known: &mut Dict[String, Int]) -> Int ! alloc
     if looks_like_const_item(lex, n, i) == 0
         0
     else
@@ -742,7 +741,7 @@ fn note_const(src: &String, lex: &Lex, n: Int, i: Int, known: &mut List[String])
         if names_has(known, &name) == 1
             0
         else
-            known.push(name)
+            known[name] = 1
             0
 
 fn looks_like_const_item(lex: &Lex, n: Int, i: Int) -> Int ! alloc
