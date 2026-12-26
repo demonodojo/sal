@@ -1,0 +1,15 @@
+# exit: 9
+protocol Read
+    method size() -> Int
+    method more(n: Int) -> Int
+        self.size() + n
+
+struct N impl Read
+    name: String
+
+method N.size(&self) -> Int
+    self.name.len()
+
+fn main() -> Int ! alloc
+    n = N(d"abc")
+    n.size() + n.more(3)

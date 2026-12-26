@@ -1,0 +1,11 @@
+# error: E_BORROW
+struct N
+    n: Int
+
+method N.set(n: Int) -> Unit
+    self.n = n
+
+fn main() -> Int
+    x = N(1)
+    x.set(2)
+    x.n

@@ -1,0 +1,21 @@
+# exit: 11
+# Shared by default; repeated calls leave an owned String alive.
+struct N
+    name: String
+    n: Int
+
+method N.size(extra: Int) -> Int
+    self.name.len() + self.n + extra
+
+method N.set(&mut self, n: Int) -> Unit
+    self.n = n
+
+method N.into(self) -> N
+    self
+
+fn main() -> Int ! alloc
+    x = N(d"abc", 1)
+    first = x.size(1)
+    x.set(2)
+    y = x.into()
+    first + y.size(1)

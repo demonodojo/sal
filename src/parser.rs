@@ -431,8 +431,8 @@ impl Parser {
         self.expect(TokenKind::LParen, "expected ( after protocol method name")?;
         self.skip_soft_layout();
         let mut params = Vec::new();
-        let mut self_mode = ParamMode::Inferred;
-        let mut self_ref = 0u8;
+        let mut self_mode = if is_static { ParamMode::Inferred } else { ParamMode::Borrow };
+        let mut self_ref = if is_static { 0u8 } else { 1u8 };
         if is_static {
             // No receiver: every parameter is an ordinary one.
         } else if self.at(TokenKind::Amp) {
@@ -455,6 +455,8 @@ impl Parser {
                 self.skip_soft_layout();
             }
         } else if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "self") {
+            self_mode = ParamMode::Inferred;
+            self_ref = 0;
             let next = self.tokens.get(self.pos + 1).map(|t| t.kind.clone());
             let bare = match &next {
                 Some(TokenKind::Comma) | Some(TokenKind::RParen) => true,
@@ -463,7 +465,7 @@ impl Parser {
             if !bare {
                 return Err(Diagnostic::new(
                     ErrorCode::EParse,
-                    "`self` in a protocol method: write `self`, `self take`, `self borrow` or `self keep`",
+                    "`self` in a protocol method: omit it or write `&self`, `&mut self` or `self`",
                     self.peek().span,
                 ));
             }
@@ -772,8 +774,8 @@ impl Parser {
         self.parse_fn_after_kw_as(false, None)
     }
 
-    /// With `method`, the list may start with the bare `self`, optionally
-    /// followed by `take` or `borrow`; it sets the mode of the implicit `self`.
+    /// With `method`, an omitted receiver is `&self`; explicit `self` moves
+    /// and explicit `&mut self` borrows exclusively.
     /// With `init`, the name is `new`, there is no `->` and the result is `init`.
     fn parse_fn_after_kw_as(&mut self, method: bool, init: Option<&str>) -> Result<FnDef, Diagnostic> {
         let (name, type_params, generic_bounds) = match init {
@@ -787,8 +789,8 @@ impl Parser {
         self.expect(TokenKind::LParen, "expected (")?;
         self.skip_soft_layout();
         let mut params = Vec::new();
-        let mut self_mode = ParamMode::Inferred;
-        let mut self_ref = 0u8;
+        let mut self_mode = if method { ParamMode::Borrow } else { ParamMode::Inferred };
+        let mut self_ref = if method { 1u8 } else { 0u8 };
         if method && self.at(TokenKind::Amp) {
             let sp = self.peek().span;
             self.bump();
@@ -809,6 +811,8 @@ impl Parser {
                 self.skip_soft_layout();
             }
         } else if method && matches!(&self.peek().kind, TokenKind::Ident(n) if n == "self") {
+            self_mode = ParamMode::Inferred;
+            self_ref = 0;
             let next = self.tokens.get(self.pos + 1).map(|t| t.kind.clone());
             let bare = match &next {
                 Some(TokenKind::Comma) | Some(TokenKind::RParen) => true,
@@ -817,7 +821,7 @@ impl Parser {
             if !bare {
                 return Err(Diagnostic::new(
                     ErrorCode::EParse,
-                    "`self` is implicit in a method: write `self`, `self take`, `self borrow` or `self keep`",
+                    "`self` is implicit in a method: omit it or write `&self`, `&mut self` or `self`",
                     self.peek().span,
                 ));
             }
