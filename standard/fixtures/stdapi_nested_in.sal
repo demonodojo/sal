@@ -1,0 +1,5 @@
+fn main() -> Int ! io, alloc
+    write_str_fd(0, "a,b)")
+    read_fd({a: 0, b: 1}.a, buf, 4)
+    getcwd_str()
+    0

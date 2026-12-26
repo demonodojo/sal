@@ -1,0 +1,7 @@
+fn main() -> Int
+    read_fd(0, 0, 0, 0)
+    close_fd()
+    getcwd_str(1)
+    read_fd(0, # keep this comment
+        0, 0)
+    0
