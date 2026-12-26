@@ -60,7 +60,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   an accumulator and no full-file copy per patch. Zero-length or unusual
   spans keep the legacy path; range mapping and greedy selection remain
   unchanged. Regression tests cover many edits, nested fixes, UTF-8 bytes
-  and ranged multipass edits. Benchmark CPU/RSS before declaring a performance gain.
+  and ranged multipass edits. ConstFn now stores known and eligible names
+  in typed Dict[String, Int] sets and uses membership rather than repeated
+  linear searches. The candidate List still controls the fixed-point and
+  diagnostic order; empty eligibility skips the token traversal entirely.
+  A 64-element reverse dependency chain exercises the fixed point and
+  idempotence. Benchmark CPU/RSS before declaring a performance gain.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.
