@@ -119,7 +119,7 @@ fn has_char_go(s: &String, c: Int, i: Int, n: Int) -> Int ! alloc
 
 # These collections are sets: their values and iteration order are unused.
 fn names_has(names: &Dict[String, Int], s: &String) -> Int ! alloc
-    if s in names
+    if name_index_has(names, s)
         1
     else
         0
