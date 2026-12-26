@@ -26,7 +26,10 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   Style/MapWrite converts dict_put to an indexed assignment only for a
   bare receiver and non-allocating literal key/value, as a standalone
   statement outside delimiters. This preserves the reverse evaluation
-  order of assignment versus calls. Other operands keep
+  order of assignment versus calls. Style/MapLiteral combines a typed empty
+  literal and consecutive same-indent literal writes, retaining duplicate
+  keys in source order. Comments, calculated operands, other statements and
+  ambiguous block boundaries stop the rewrite. Other operands keep
   the existing method conversion and its evaluation order. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.
@@ -43,5 +46,5 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-Changes have not been executed locally. CI for e0573f9 was queued (run 51930305689) before the indexed-write change. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Subsequent changes are not yet validated. Keep the work items open until
 the corresponding tests pass.
