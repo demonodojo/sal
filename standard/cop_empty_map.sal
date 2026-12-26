@@ -74,6 +74,92 @@ fn map_literal_collect(src: &String, let_start: Int, start: Int, end: Int, name:
     off_new(CODE_MAP_LITERAL, d"initialize the dictionary with one literal", start, last, 1, "{" + entries + "}")
 
 
+CODE_MAP_COMPREHENSION = "Style/MapComprehension"
+
+fn map_integer_literal(s: &String) -> Int ! alloc
+    if s.len() == 0
+        return 0
+    start = 0
+    if s.char(0) == 45
+        start = 1
+    if start >= s.len()
+        return 0
+    if is_digit(s.char(start)) == 1 && s.skip(start, 3, 0) == s.len()
+        1
+    else
+        0
+
+# Only the induction variable and integer literals, with a small set of
+# arithmetic expressions. No reads of the map, calls, references or effects.
+fn map_comprehension_value(s: &String, name: &String) -> Int ! alloc
+    if s.eq(name) == 1 || map_integer_literal(s) == 1
+        return 1
+    if s.eq(name + " * " + name) == 1
+        return 1
+    if s.eq(name + " + " + name) == 1
+        return 1
+    0
+
+fn map_comprehension_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    head_start = line_end + 1
+    if head_start >= src.len()
+        return off_skip()
+    head_end = map_literal_line_end(src, head_start)
+    prefix = indent + "for "
+    if head_start + prefix.len() >= head_end
+        return off_skip()
+    if src.slice(head_start, head_start + prefix.len()).eq(prefix) == 0
+        return off_skip()
+    head = trim_copy(&src.slice(head_start + prefix.len(), head_end))
+    sep = head.index_of(" in ")
+    if sep <= 0
+        return off_skip()
+    variable = head.slice(0, sep)
+    if is_bare_ident(&variable) == 0 || variable.eq(name) == 1
+        return off_skip()
+    range = head.slice(sep + 4, head.len())
+    dots = range.index_of("..")
+    if dots <= 0
+        return off_skip()
+    if map_integer_literal(&range.slice(0, dots)) == 0 || map_integer_literal(&range.slice(dots + 2, range.len())) == 0
+        return off_skip()
+    body_start = head_end + 1
+    if body_start >= src.len()
+        return off_skip()
+    body_end = map_literal_line_end(src, body_start)
+    body_prefix = indent + "    " + name + "[" + variable + "] = "
+    if body_start + body_prefix.len() >= body_end
+        return off_skip()
+    if src.slice(body_start, body_start + body_prefix.len()).eq(body_prefix) == 0
+        return off_skip()
+    value = trim_copy(&src.slice(body_start + body_prefix.len(), body_end))
+    if map_comprehension_value(&value, &variable) == 0
+        return off_skip()
+    # Do not consume a loop with more than one statement or a comment.
+    # Require a following statement in the initializer's own block.
+    following = body_end + 1
+    if following >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, following)
+    if following + indent.len() >= following_end
+        return off_skip()
+    if src.slice(following, following + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(following + indent.len())
+    if c == 32 || c == 9 || c == 35
+        return off_skip()
+    fix = "{[" + variable + "]: " + value + " for " + variable + " in " + range + "}"
+    off_new(CODE_MAP_COMPREHENSION, d"initialize the dictionary with a range comprehension", start, body_end, 1, fix)
+
 # The annotation supplies the type of {}, unlike an untyped binding.
 # Limit the rewrite to a complete, single-line constructor whose type
 # arguments exactly match the annotation.
@@ -115,6 +201,10 @@ fn empty_map_consider(src: &String, lx: &Lex, i: Int) -> Off ! alloc
     rhs_end = trim_right_at(&line, line.len(), rhs_start)
     rhs = line.slice(rhs_start, rhs_end)
     if rhs.eq("{}") == 1
+        if ty.eq("Dict[Int, Int]") == 1
+            comprehension = map_comprehension_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
+            if comprehension.start >= 0
+                return comprehension
         return map_literal_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
     want = "Dict.new" + ty.slice(4, ty.len()) + "()"
     if rhs.eq(want) == 0

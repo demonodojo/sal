@@ -29,7 +29,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   order of assignment versus calls. Style/MapLiteral combines a typed empty
   literal and consecutive same-indent literal writes, retaining duplicate
   keys in source order. Comments, calculated operands, other statements and
-  ambiguous block boundaries stop the rewrite. Other operands keep
+  ambiguous block boundaries stop the rewrite. Style/MapComprehension
+  recognizes a typed Dict[Int, Int] followed by a single indexed write in
+  a constant integer range loop. Only the induction variable, integer
+  constants, and simple pure arithmetic are supported. Empty ranges and
+  execution equivalence are covered; calls, extra statements and comments
+  stay untouched. Other operands keep
   the existing method conversion and its evaluation order. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.
