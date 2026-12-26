@@ -10,6 +10,9 @@ struct N impl Read
 method N.size(&self) -> Int
     self.name.len()
 
+fn read(n: &any[Read]) -> Int
+    n.more(3)
+
 fn main() -> Int ! alloc
     n = N(d"abc")
-    n.size() + n.more(3)
+    n.size() + read(&n)

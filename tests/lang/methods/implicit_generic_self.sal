@@ -1,0 +1,10 @@
+# exit: 42
+struct Box[T]
+    value: T
+
+method Box.read() -> T
+    self.value
+
+fn main() -> Int
+    b = Box(21)
+    b.read() + b.read()
