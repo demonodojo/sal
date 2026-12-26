@@ -1,4 +1,4 @@
-# Methods: `method T.name(params)` is sugar for `fn T__name(self: T, params)` and `p.name(args)` for
+# Methods: `method T.name(params)` is sugar for `fn T__name(self: &T, params)` and `p.name(args)` for
 # `T__name(p, args)`, `T` being the inferred type of `p`. `static T.name(..)` is `fn T__name(..)`, called as
 # `T.name(args)`; `init T(..)` is `fn T__new(..) -> T`, called as `T.new(args)`. Mirror of `src/methods.rs`.
 #

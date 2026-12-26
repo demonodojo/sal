@@ -1,0 +1,9 @@
+# error: E_PARSE
+struct N
+    n: Int
+
+method N.read(&self n: Int) -> Int
+    self.n + n
+
+fn main() -> Int
+    0

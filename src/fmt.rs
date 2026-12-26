@@ -360,18 +360,12 @@ fn format_protocol(p: &ProtocolDef) -> String {
             out.push(']');
         }
         out.push('(');
-        if m.is_static {
-            // No receiver.
-        } else if m.self_ref == 2 {
-            out.push_str("&mut self");
-        } else if m.self_ref == 1 {
-            out.push_str("&self");
-        } else {
-            out.push_str("self");
-            // Mode words are not source syntax (SPEC «Memoria»): `self` is `self`.
+        let explicit_receiver = !m.is_static && m.self_ref != 1;
+        if explicit_receiver {
+            out.push_str(if m.self_ref == 2 { "&mut self" } else { "self" });
         }
         for (i, param) in m.params.iter().enumerate() {
-            if i > 0 || !m.is_static {
+            if i > 0 || explicit_receiver {
                 out.push_str(", ");
             }
             out.push_str(&param.name);
@@ -450,15 +444,8 @@ fn format_fn(f: &FnDef) -> String {
     }
     s.push('(');
     let mut wrote = false;
-    if f.receiver.is_some() && f.self_ref != 0 {
-        s.push_str(if f.self_ref == 2 { "&mut self" } else { "&self" });
-        wrote = true;
-    } else if f.receiver.is_some() && f.self_mode != ParamMode::Inferred {
-        s.push_str(match f.self_mode {
-            ParamMode::Take => "self take",
-            ParamMode::Keep => "self keep",
-            ParamMode::Borrow | ParamMode::Inferred => "self borrow",
-        });
+    if f.receiver.is_some() && f.method_kind == MethodKind::Method && f.self_ref != 1 {
+        s.push_str(if f.self_ref == 2 { "&mut self" } else { "self" });
         wrote = true;
     }
     for (i, p) in f.params.iter().enumerate() {

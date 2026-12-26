@@ -1,0 +1,11 @@
+# error: E_BORROW
+struct N
+    name: String
+
+method N.into() -> N
+    *self
+
+fn main() -> Int ! alloc
+    x = N(d"abc")
+    y = x.into()
+    y.name.len()

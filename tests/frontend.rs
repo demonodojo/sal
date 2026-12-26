@@ -800,6 +800,7 @@ fn method_item_parses_with_receiver_and_formats_back() {
     assert_eq!(f.name, "sum");
     assert_eq!(f.receiver.as_deref(), Some("P"));
     assert_eq!(f.params.len(), 1, "self is added by desugar, not by the parser");
+    assert_eq!(f.self_ref, 1);
     assert_eq!(format_program(&p), src);
     assert_fmt_idempotent(src);
 }
@@ -823,21 +824,19 @@ fn method_with_type_params_is_e_parse() {
 
 #[test]
 fn method_self_mode_parses_and_formats_back() {
-    // SPEC «Memoria»: `self` moves, `&self` borrows; mode words are not syntax.
-    let src = "struct P\n    x: Int\n\nmethod P.a() -> Int\n    self.x\n\nmethod P.b(&self, k: Int) -> Int\n    self.x + k\n\nmethod P.c(k: Int) -> Int\n    self.x + k\n";
+    // Omitted and explicit shared receivers are identical; ownership remains explicit.
+    let src = "struct P\n    x: Int\n\nmethod P.a() -> Int\n    self.x\n\nmethod P.b(&self, k: Int) -> Int\n    self.x + k\n\nmethod P.c(self) -> Int\n    self.x\n\nmethod P.d(&mut self, k: Int) -> Int\n    self.x + k\n";
     let p = assert_parse(src);
     use sal_compiler::ast::{Item, ParamMode};
-    let modes: Vec<(ParamMode, usize)> = p
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Fn(f) => Some((f.self_mode, f.params.len())),
-            _ => None,
-        })
-        .collect();
-    // The parser leaves `self` to the ownership pass (by value moves; `&self` borrows).
-    assert_eq!(modes, vec![(ParamMode::Inferred, 0), (ParamMode::Borrow, 1), (ParamMode::Inferred, 1)]);
-    assert_eq!(format_program(&p), src);
+    let modes: Vec<(ParamMode, u8, usize)> = p.items.iter().filter_map(|i| match i {
+        Item::Fn(f) => Some((f.self_mode, f.self_ref, f.params.len())),
+        _ => None,
+    }).collect();
+    assert_eq!(modes, vec![(ParamMode::Borrow, 1, 0), (ParamMode::Borrow, 1, 1),
+        (ParamMode::Inferred, 0, 0), (ParamMode::Borrow, 2, 1)]);
+    let formatted = format_program(&p);
+    assert_eq!(formatted, src.replace("P.b(&self, ", "P.b("));
+    assert_eq!(format_program(&assert_parse(&formatted)), formatted);
 }
 
 #[test]
@@ -1078,4 +1077,27 @@ fn dotdot_ends_a_number() {
     let kinds: Vec<_> = toks.iter().map(|t| format!("{:?}", t.kind)).collect();
     assert_eq!(&kinds[..5], ["Int(0)", "DotDot", "Ident(\"n\")", "Float(1.5)", "Eof"]);
     assert!(parse("fn main() -> Int\n    r = 0..3\n    0\n").is_err(), "`..` outside a `for` header");
+}
+
+#[test]
+fn explicit_receiver_requires_a_separator() {
+    for sig in ["&self n: Int", "&mut self n: Int", "self n: Int", "self: P",
+                "self take", "self borrow", "self keep"] {
+        let method = format!("struct P\n    n: Int\n\nmethod P.f({sig}) -> Int\n    0\n");
+        let protocol = format!("protocol P\n    method f({sig}) -> Int\n");
+        for src in [method, protocol] {
+            assert_eq!(parse(&src).expect_err("invalid receiver").code,
+                       sal_compiler::diag::ErrorCode::EParse, "{src}");
+        }
+    }
+}
+
+#[test]
+fn explicit_receiver_accepts_multiline_layout() {
+    let src = "struct P\n    n: Int\n\nmethod P.take(\n    self\n) -> P\n    self\n\nmethod P.read(\n    &self\n    , n: Int\n) -> Int\n    self.n + n\n";
+    let p = assert_parse(src);
+    let canonical = format_program(&p);
+    assert!(canonical.contains("method P.take(self) -> P"));
+    assert!(canonical.contains("method P.read(n: Int) -> Int"));
+    assert_eq!(format_program(&assert_parse(&canonical)), canonical);
 }

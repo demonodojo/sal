@@ -95,10 +95,10 @@ pub enum MethodKind {
 pub struct FnDef {
     pub name: String,
     /// `Some(T)` for `method T.name(...)`: `desugar_method_defs` renames the
-    /// fn to `T__name` and inserts `self: T` as the first parameter.
+    /// fn to `T__name` and inserts the receiver (by default `self: &T`) first.
     #[serde(default)]
     pub receiver: Option<String>,
-    /// `method T.m(self take, …)`: the mode written for the implicit `self`.
+    /// Mode of the receiver: shared by default, explicit value or exclusive borrow.
     #[serde(default)]
     pub self_mode: ParamMode,
     /// `0` by value, `1` for `&self`, `2` for `&mut self`.

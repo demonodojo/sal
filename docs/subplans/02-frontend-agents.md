@@ -82,9 +82,11 @@ Asignación: una línea `expr "=" expr` solo es `Stmt::Assign` si la izquierda e
 
 Un `@` que no es un atributo admitido es `E_PARSE`. `parallel` es una línea de bloque (`Stmt::Parallel`, `schema_version` 9) que `threads.rs` reescribe antes de inferir tipos; en una expresión o como item es `E_PARSE`.
 
+El receptor omitido de `method` (incluido `protocol`) se representa exactamente como `&self`: `self_ref = 1`, `self_mode = Borrow` en el arranque; `parse_self_param` construye `&Tipo` con modo 1 a partir de `parse_method_receiver` en el selfhost. Ambos parsers comparten el análisis de receptor entre los métodos de instancia y de protocolo y exigen coma o cierre tras uno explícito. `self` explícito conserva modo por valor (0); `&mut self` conserva 2. `fn`, `static` e `init` no reciben un parámetro nuevo. No se infiere el modo a partir del cuerpo.
+
 ## Formateador
 
-`sal fmt` imprime el árbol, no el texto original. Una segunda pasada sobre esa salida devuelve los mismos bytes. Imprime lambdas, `struct`, `enum`, `on`, `to`, `tensor`, `borrow` y `take`. No reordena operadores: el árbol izquierdo se imprime izquierdo, así que `1 - 2 - 3` no se reasocia.
+`sal fmt` imprime el árbol, no el texto original. Una segunda pasada sobre esa salida devuelve los mismos bytes. Los métodos y firmas de protocolo imprimen el receptor compartido por omisión; los receptores por valor y exclusivos se imprimen como `self` y `&mut self`, incluso cuando no hay otros argumentos. Imprime lambdas, `struct`, `enum`, `on`, `to`, `tensor`, `borrow` y `take`. No reordena operadores: el árbol izquierdo se imprime izquierdo, así que `1 - 2 - 3` no se reasocia.
 
 El AST no guarda comentarios: el lexer los devuelve aparte (`lex_with_comments`), con su línea, y `format_program_with_comments` los vuelve a poner al formatear. Un comentario va encima del nodo que empieza en la línea siguiente, con la sangría de ese nodo; uno que sigue a código (`x = 1  # nota`) se queda al final de su línea. El `else` no es un nodo del AST, así que su línea se toma del flujo de tokens (`else_lines`) y se empareja con cada `else` emitido, en el mismo orden: un comentario encima del `else` queda encima del `else`, no dentro del bloque. Las firmas de un `protocol` se anclan con su propio `span` (`ProtocolMethod.span`, la línea de `method`/`static`), así que un comentario encima de una firma se queda encima. Un comentario para el que el árbol no da ancla va al final de la salida, con su sangría: no se pierde ninguno.
 
