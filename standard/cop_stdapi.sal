@@ -84,11 +84,10 @@ fn std_arg0(src: &String, call: StdCall) -> String ! alloc
 fn std_arg1(src: &String, call: StdCall) -> String ! alloc
     if call.first < 0
         d""
+    elsif call.second < 0
+        std_trim_slice(src, call.first + 1, call.rparen)
     else
-        if call.second < 0
-            std_trim_slice(src, call.first + 1, call.rparen)
-        else
-            std_trim_slice(src, call.first + 1, call.second)
+        std_trim_slice(src, call.first + 1, call.second)
 
 fn std_arg2(src: &String, call: StdCall) -> String ! alloc
     if call.second < 0
