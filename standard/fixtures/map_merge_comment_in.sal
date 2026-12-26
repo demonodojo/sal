@@ -1,0 +1,5 @@
+fn main() -> Int ! alloc
+    source = {a: 42}
+    let d: Dict[String, Int] = {}
+    d.update(source) # keep
+    d.len()
