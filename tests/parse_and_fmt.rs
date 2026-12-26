@@ -117,7 +117,7 @@ fn fmt_protocol_static_and_self() {
     let src = "protocol Model\n    static build(id: Int, name: String) -> Self ! alloc\n    static zero() -> Self\n        Self.build(0, \"\")\n    method id(&self) -> Int\n";
     let p1 = parse(src).expect("parse protocol statics");
     let formatted = format_program(&p1);
-    assert_eq!(formatted, src);
+    assert_eq!(formatted, src.replace("id(&self)", "id()"));
     assert_eq!(formatted, format_program(&parse(&formatted).expect("reparse")));
     let protocol = p1.items.iter().find_map(|item| match item {
         sal_compiler::ast::Item::Protocol(protocol) => Some(protocol),
@@ -135,7 +135,7 @@ fn fmt_generic_protocol_and_claim() {
     let p = parse(src).expect("parse generic protocol");
     let formatted = format_program(&p);
     assert!(formatted.contains("protocol Value[T]"));
-    assert!(formatted.contains("method map[U](&self, f: fn(T) -> U) -> U"));
+    assert!(formatted.contains("method map[U](f: fn(T) -> U) -> U"));
     assert!(formatted.contains("struct Number impl Value[Int]"));
     assert_eq!(formatted, format_program(&parse(&formatted).expect("reparse")));
 }
@@ -255,4 +255,19 @@ fn fmt_for_pair_header_idempotent() {
     assert_eq!(f1, src);
     let f2 = format_program(&parse(&f1).expect("re-parse for k, v"));
     assert_eq!(f1, f2);
+}
+
+#[test]
+fn protocol_implicit_receiver_is_shared_and_static_has_none() {
+    let src = "protocol P\n    method read() -> Int\n    method add(&self, n: Int) -> Int\n    method write(&mut self, n: Int) -> Int\n    method consume(self) -> Int\n    static zero() -> Int\n";
+    let p = parse(src).expect("parse protocol");
+    let protocol = p.items.iter().find_map(|item| match item {
+        sal_compiler::ast::Item::Protocol(protocol) => Some(protocol),
+        _ => None,
+    }).expect("protocol item");
+    assert_eq!(protocol.methods.iter().map(|m| m.self_ref).collect::<Vec<_>>(), vec![1, 1, 2, 0, 0]);
+    assert!(protocol.methods[4].is_static);
+    let formatted = format_program(&p);
+    assert_eq!(formatted, src.replace("add(&self, ", "add("));
+    assert_eq!(format_program(&parse(&formatted).expect("reparse")), formatted);
 }

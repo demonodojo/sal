@@ -2422,7 +2422,7 @@ fn parse_protocol_method_sig(pr: &mut Parser) -> TProtocolMethod ! alloc
             empty_block()
         TProtocolMethod(mname, tparams, params, ret, fx, self_mode, self_ref, has_body, body, is_static)
 
-# Consumes optional `self` / `self take` / `self borrow`; protocol `params` exclude `self` (mirror bootstrap).
+# Protocol params exclude self: omitted receiver is shared, explicit self is by value.
 fn parse_protocol_self(pr: &mut Parser) -> Int ! alloc
     _s = p_skip_nls(pr)
     t = p_peek(pr)
@@ -2439,11 +2439,11 @@ fn parse_protocol_self(pr: &mut Parser) -> Int ! alloc
             _d = p_accept(pr, TK_COMMA())
         mut + 1
     elsif tok_kind(pr, t) != TK_IDENT()
-        0
+        1
     elsif str_eq(tok_text(pr, t), "self") == 0
-        0
+        1
     elsif parse_self_follows(pr, t + 1) == 0
-        _e = p_set_err(pr, "parse error: `self` in a protocol method: write `self`, `self take` or `self borrow`")
+        _e = p_set_err(pr, "parse error: omit self or write &self, &mut self or self")
         0
     else
         _a = p_advance(pr)
@@ -2602,8 +2602,7 @@ fn parse_method_ret(pr: &mut Parser, mk: Int, recv: &String) -> String ! alloc
     else
         parse_fn_ret(pr)
 
-# A method always takes `self: T` first; the source only spells it to set the mode: `self`, `self take`
-# or `self borrow` (then a comma, or the end of the list).
+# An omitted method receiver is `&self`; only explicit `self` takes ownership.
 fn parse_self_param(pr: &mut Parser, mk: Int, recv: &String, params: &mut List[TParam]) -> Int ! alloc
     if mk != 1
         0
@@ -2613,11 +2612,11 @@ fn parse_self_param(pr: &mut Parser, mk: Int, recv: &String, params: &mut List[T
         if tok_kind(pr, t) == TK_AMP()
             parse_self_ref(pr, recv, params)
         elsif tok_kind(pr, t) != TK_IDENT()
-            parse_self_push(pr, params, recv, 0)
+            parse_self_push_ty(pr, params, "&" + recv + " ", 1)
         elsif str_eq(tok_text(pr, t), "self") == 0
-            parse_self_push(pr, params, recv, 0)
+            parse_self_push_ty(pr, params, "&" + recv + " ", 1)
         elsif parse_self_follows(pr, t + 1) == 0
-            _e = p_set_err(pr, "parse error: `self` is implicit in a method: write `self`, `self take` or `self borrow`")
+            _e = p_set_err(pr, "parse error: omit self or write &self, &mut self or self")
             0
         else
             _a = p_advance(pr)
