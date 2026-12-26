@@ -681,3 +681,38 @@ fn standard_method_keeps_comments_in_mapping_arguments() {
     assert!(out.status.success());
     assert_eq!(got, input);
 }
+
+#[test]
+fn standard_fix_mapping_membership_literals() {
+    let input = read_fixture("membership_in.sal");
+    let want = read_fixture("membership_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("membership operators must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_membership_does_not_reorder_effectful_operands() {
+    let input = read_fixture("membership_effects_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, read_fixture("membership_effects_out.sal"));
+    assert!(!got.contains(" in "));
+}
+
+#[test]
+fn standard_membership_keeps_shadowed_builtin() {
+    let input = "fn dict_has(a: Int, b: Int) -> Bool\n    a == b\n\nfn main() -> Bool\n    d = 2\n    dict_has(d, 1)\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
