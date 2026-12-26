@@ -114,3 +114,11 @@ binaries, alternates measurement order and records elapsed milliseconds and GNU
 time peak RSS in KiB. It excludes wrapper/compiler startup. No performance
 measurement has been executed yet; report samples and machine metadata before
 claiming a speedup.
+
+The experimental `standard benchmark` workflow runs on changes to this PR's
+standard sources or benchmark harness. It checks out the pinned baseline and
+exact candidate head, compiles both native linters with the candidate compiler,
+and uploads the JSON measurements and a self-check log. It measures elapsed
+time, user+system CPU time, and peak RSS. The self-check currently records
+style findings without rewriting files; lexer/tool failures fail the job.
+This is separate from the existing full CI gate and does not relax its tests.
