@@ -927,3 +927,22 @@ fn standard_assemble_ranged_patches_with_utf8_and_multiple_passes() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(got, "fn main() -> Int ! alloc\n    strdup(\"outside\") # café\n    s.slice(0, 1).len()\n    (77).to_str()\n    strdup(\"outside\")\n    0\n");
 }
+
+#[test]
+fn standard_shared_argument_scanner_nested_delimiters() {
+    let input = "fn main() -> Int ! alloc\n    list_push(xs, {a: f(1, [2, 3]), b: \"x,y)]}\"})\n    read_fd(f({a: 1, b: 2}), buf, g(1, 2))\n    0\n";
+    let want = "fn main() -> Int ! alloc\n    xs.push({a: f(1, [2, 3]), b: \"x,y)]}\"})\n    Fd.new(f({a: 1, b: 2})).read(buf, g(1, 2))\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_shared_argument_scanner_rejects_malformed_calls() {
+    // The style lexer is not a full parser. Even invalid source must not
+    // be "fixed" by interpreting a missing argument as a real argument.
+    let input = "fn main() -> Int\n    list_push(xs,)\n    list_push(, v)\n    read_fd(1, , 2)\n    close_fd(1,)\n    list_push(xs, {a: (1}))\n    read_fd({a: [1}, 2], buf, 3)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, input);
+}
