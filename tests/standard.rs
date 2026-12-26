@@ -647,3 +647,37 @@ fn standard_stdapi_skips_wrong_arity_and_comments() {
     assert!(out.status.success());
     assert_eq!(got, input);
 }
+
+#[test]
+fn standard_fix_empty_map_with_explicit_type() {
+    let input = read_fixture("empty_map_in.sal");
+    let want = read_fixture("empty_map_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("typed empty literals must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_empty_map_requires_matching_annotation() {
+    let input = read_fixture("empty_map_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_method_keeps_comments_in_mapping_arguments() {
+    let input = "fn main() -> Int ! alloc\n    list_push(xs, {a: 1, # keep\n        b: 2})\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}

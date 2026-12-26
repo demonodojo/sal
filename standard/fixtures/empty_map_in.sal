@@ -1,0 +1,4 @@
+fn main() -> Int ! alloc
+    let d: Dict[String, Int] = Dict.new[String, Int]() # keep
+    let nested: Dict[Int, Dict[String, Int]] = Dict.new[Int, Dict[String, Int]]()
+    d.len() + nested.len()

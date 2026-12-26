@@ -1,0 +1,59 @@
+import lexer
+import patch
+import cop_method
+
+CODE_EMPTY_MAP = "Style/EmptyMap"
+
+# The annotation supplies the type of {}, unlike an untyped binding.
+# Limit the rewrite to a complete, single-line constructor whose type
+# arguments exactly match the annotation.
+fn empty_map_consider(src: &String, lx: &Lex, i: Int) -> Off ! alloc
+    if lx.kind(i) != TK_IDENT || lx.text(src, i).eq("let") == 0
+        return off_skip()
+    before = lx.start(i) - 1
+    while before >= 0
+        c = src.char(before)
+        if c == 10
+            break
+        if c != 32
+            return off_skip()
+        before = before - 1
+    start = lx.end(i)
+    end = start
+    while end < src.len()
+        c = src.char(end)
+        if c == 10 || c == 35
+            break
+        end = end + 1
+    line = src.slice(start, end)
+    colon = line.index_of(":")
+    eq = line.index_of("=")
+    if colon < 0 || eq <= colon
+        return off_skip()
+    name = trim_copy(&line.slice(0, colon))
+    if is_bare_ident(&name) == 0
+        return off_skip()
+    ty = trim_copy(&line.slice(colon + 1, eq))
+    if ty.len() < 6 || ty.slice(0, 5).eq("Dict[") == 0
+        return off_skip()
+    info = bracket_info(&ty, 4, ty.len())
+    if info.ok == 0 || info.end_after != ty.len() || info.type_n != 2
+        return off_skip()
+    rhs_start = eq + 1
+    while rhs_start < line.len() && is_ws(line.char(rhs_start)) == 1
+        rhs_start = rhs_start + 1
+    rhs_end = trim_right_at(&line, line.len(), rhs_start)
+    rhs = line.slice(rhs_start, rhs_end)
+    want = "Dict.new" + ty.slice(4, ty.len()) + "()"
+    if rhs.eq(want) == 0
+        return off_skip()
+    off_new(CODE_EMPTY_MAP, d"use {} with an explicit Dict annotation", start + rhs_start, start + rhs_end, 1, d"{}")
+
+fn cop_empty_map(src: &String, lx: &Lex, offs: &mut List[Off]) -> Int ! alloc
+    i = 0
+    while i < lx.len()
+        off = empty_map_consider(src, lx, i)
+        if off.start >= 0
+            offs.push(off)
+        i = i + 1
+    0

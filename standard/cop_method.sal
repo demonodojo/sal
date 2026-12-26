@@ -689,6 +689,9 @@ fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> 
         return off_skip()
     if call_matches(&spec, call) == 0
         return off_skip()
+    raw = src.slice(lex.end(i), call.rparen + 1)
+    if strip_comments(&raw).eq(raw) == 0
+        return off_skip()
     if recv_is_module(src, call, imports) == 1
         return off_skip()
     fix = build_fix(src, &spec, call)

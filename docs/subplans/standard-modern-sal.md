@@ -8,12 +8,16 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   spreads, comprehensions, subscripts, membership, union and compound writes.
   First implementation: count braces in the Style/Method argument scanner;
   regression fixtures cover nested literals and the comma in pair iteration.
+  Style/Method now also skips calls containing comments instead of deleting them.
 - [ ] Audit shared tokenization and argument scanning (including Style/StdApi,
   strings, comments and multiline syntax). Style/StdApi now scans all three
   delimiter types, skips quoted strings, refuses comments in rewrites and
   checks exact arity (including zero-argument getcwd_str). Tests pending.
 - [ ] Prefer idiomatic mapping literals, membership, iteration and comprehensions
-  where equivalence can be proven. Preserve get/Option semantics, ownership,
+  where equivalence can be proven. First rule: Style/EmptyMap rewrites an
+  empty Dict constructor only when a same-line let annotation supplies the
+  exact key/value types. Unannotated bindings and different type spellings
+  stay untouched. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.
 - [ ] Evaluate modernizing the linter's own data structures with typed maps,
