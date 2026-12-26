@@ -17,7 +17,7 @@ fn cop_unusedbinding(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! all
 # Only names that occur more than once can keep a candidate binding alive.
 # Count lexical occurrences conservatively, just as the old per-name scan
 # did; this is not a semantic name-resolution pass.
-fn ub_note_name(name: &String, seen: &mut Dict[String, Int], repeated: &mut Dict[String, Int]) -> Unit ! alloc
+fn ub_note_name(name: String, seen: &mut Dict[String, Int], repeated: &mut Dict[String, Int]) -> Unit ! alloc
     if name in seen
         repeated[name] = 1
     else
@@ -34,7 +34,7 @@ fn ub_note_fstring(text: &String, seen: &mut Dict[String, Int], repeated: &mut D
             end = text.skip(start, 2, 0)
             if end > start && end < n && text.char(end) == 125
                 name = text.slice(start, end)
-                ub_note_name(&name, seen, repeated)
+                ub_note_name(name, seen, repeated)
         i = i + 1
 
 fn ub_scan_item(src: &String, lex: &Lex, offs: &mut List[Off], lo: Int, hi: Int, drops: &Dict[String, Int]) -> Unit ! alloc
@@ -44,7 +44,7 @@ fn ub_scan_item(src: &String, lex: &Lex, offs: &mut List[Off], lo: Int, hi: Int,
         k = lex.kind(i)
         if k == TK_IDENT
             name = lex.text(src, i)
-            ub_note_name(&name, &mut seen, &mut repeated)
+            ub_note_name(name, &mut seen, &mut repeated)
         elsif k == TK_FSTRING
             text = lex.text(src, i)
             ub_note_fstring(&text, &mut seen, &mut repeated)
