@@ -1,0 +1,7 @@
+fn main() -> Int ! alloc
+    d.put(key(), value())
+    d.put("a", value())
+    consume(
+        d.put("b", 1)
+    )
+    0
