@@ -1,0 +1,15 @@
+fn main() -> Int ! alloc
+    let a: Dict[Int, Int] = {}
+    for x in 0..3
+        a[x] = compute(x)
+    let b: Dict[Int, Int] = {}
+    for x in 0..3
+        b[x] = x
+        b[0] = 4
+    let c: Dict[Int, Int] = {}
+    for x in 0..3
+        c[x] = x # keep
+    let d: Dict[Int, Int] = {}
+    for x in 0..limit()
+        d[x] = x
+    a.len() + b.len() + c.len() + d.len()
