@@ -41,7 +41,7 @@ def measure(binary, source, expected, work):
     path.write_bytes(source)
     started = time.perf_counter_ns()
     run = subprocess.run(
-        ["/usr/bin/time", "-f", "%M", "-o", str(rss), str(binary), "fix", str(path)],
+        ["/usr/bin/time", "-f", "%M %U %S", "-o", str(rss), str(binary), "fix", str(path)],
         capture_output=True, timeout=180, check=False,
     )
     elapsed = (time.perf_counter_ns() - started) / 1e6
@@ -50,7 +50,8 @@ def measure(binary, source, expected, work):
     result = path.read_bytes()
     if expected is not None and result != expected:
         raise RuntimeError(f"{binary}: unexpected rewrite (sha256={hashlib.sha256(result).hexdigest()})")
-    return {"ms": elapsed, "rss_kb": int(rss.read_text().strip()),
+    peak, user, system = rss.read_text().split()
+    return {"ms": elapsed, "rss_kb": int(peak), "cpu_ms": (float(user) + float(system)) * 1000,
             "sha256": hashlib.sha256(result).hexdigest()}
 
 
@@ -93,6 +94,7 @@ def main():
             case = {"bindings": size * 2, "input_bytes": len(source), "samples": samples}
             for label, rows in samples.items():
                 case[label] = {"median_ms": statistics.median(r["ms"] for r in rows),
+                               "median_cpu_ms": statistics.median(r["cpu_ms"] for r in rows),
                                "median_rss_kb": statistics.median(r["rss_kb"] for r in rows),
                                "peak_rss_kb": max(r["rss_kb"] for r in rows)}
             case["time_ratio"] = case["after"]["median_ms"] / case["before"]["median_ms"]
