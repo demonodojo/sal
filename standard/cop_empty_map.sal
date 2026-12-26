@@ -4,6 +4,76 @@ import cop_method
 
 CODE_EMPTY_MAP = "Style/EmptyMap"
 
+CODE_MAP_LITERAL = "Style/MapLiteral"
+
+# Return the end of one physical line, without its newline.
+fn map_literal_line_end(src: &String, start: Int) -> Int ! alloc
+    end = start
+    while end < src.len() && src.char(end) != 10
+        end = end + 1
+    end
+
+# Only consume a complete same-indent indexed write with literal operands.
+# A comment, a different receiver, a calculated expression, or any other
+# statement is a barrier. Preserve the order, including repeated keys.
+fn map_literal_entry(src: &String, line_start: Int, line_end: Int, indent: &String, name: &String) -> String ! alloc
+    prefix = indent + name + "["
+    open = line_start + prefix.len() - 1
+    if open >= line_end || src.slice(line_start, open + 1).eq(prefix) == 0
+        return d""
+    close = scan_closer(src, open, line_end, 91, 93)
+    if close < 0
+        return d""
+    eq = skip_spaces(src, close + 1, line_end)
+    if eq >= line_end || src.char(eq) != 61
+        return d""
+    key = trim_copy(&src.slice(open + 1, close))
+    value = trim_copy(&src.slice(eq + 1, line_end))
+    if membership_literal(&key) == 0 || membership_literal(&value) == 0
+        return d""
+    "[" + key + "]: " + value
+
+fn map_literal_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    entries = d""
+    count = 0
+    last = end
+    pos = line_end + 1
+    while pos < src.len()
+        next_end = map_literal_line_end(src, pos)
+        entry = map_literal_entry(src, pos, next_end, &indent, name)
+        if entry.len() == 0
+            break
+        if count == 0
+            entries = entry
+        else
+            entries = entries + ", " + entry
+        count = count + 1
+        last = next_end
+        pos = next_end + 1
+    # Keep isolated writes and terminal statements unchanged. A following
+    # statement at the same indentation provides a clear block boundary.
+    if count < 2 || pos >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, pos)
+    if pos + indent.len() >= following_end
+        return off_skip()
+    if src.slice(pos, pos + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(pos + indent.len())
+    if c == 32 || c == 35 || c == 9
+        return off_skip()
+    off_new(CODE_MAP_LITERAL, d"initialize the dictionary with one literal", start, last, 1, "{" + entries + "}")
+
+
 # The annotation supplies the type of {}, unlike an untyped binding.
 # Limit the rewrite to a complete, single-line constructor whose type
 # arguments exactly match the annotation.
@@ -44,6 +114,8 @@ fn empty_map_consider(src: &String, lx: &Lex, i: Int) -> Off ! alloc
         rhs_start = rhs_start + 1
     rhs_end = trim_right_at(&line, line.len(), rhs_start)
     rhs = line.slice(rhs_start, rhs_end)
+    if rhs.eq("{}") == 1
+        return map_literal_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
     want = "Dict.new" + ty.slice(4, ty.len()) + "()"
     if rhs.eq(want) == 0
         return off_skip()

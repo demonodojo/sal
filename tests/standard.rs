@@ -739,7 +739,7 @@ fn standard_fix_mapping_delete_literals() {
 fn standard_mapping_operator_fixtures_preserve_execution() {
     // These are actual SAL programs rather than token-only examples.
     // Compile and run both sides of each rewrite, checking the result by hand.
-    for stem in ["membership", "delete_map", "write_map"] {
+    for stem in ["membership", "delete_map", "write_map", "map_literal"] {
         for suffix in ["in", "out"] {
             let path = root().join("standard/fixtures").join(format!("{stem}_{suffix}.sal"));
             let opts = CompileOptions {
@@ -785,4 +785,30 @@ fn standard_mapping_write_preserves_evaluation_and_expression_context() {
     let (_dir, got, out) = fix_in_temp(&input);
     assert!(out.status.success());
     assert_eq!(got, read_fixture("write_map_effects_out.sal"));
+}
+
+#[test]
+fn standard_fix_mapping_construction_literal() {
+    let input = read_fixture("map_literal_in.sal");
+    let want = read_fixture("map_literal_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("merged mapping literal must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_map_literal_preserves_barriers() {
+    let input = read_fixture("map_literal_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
 }
