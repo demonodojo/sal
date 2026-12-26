@@ -17,7 +17,10 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   where equivalence can be proven. First rule: Style/EmptyMap rewrites an
   empty Dict constructor only when a same-line let annotation supplies the
   exact key/value types. Unannotated bindings and different type spellings
-  stay untouched. Preserve get/Option semantics, ownership,
+  stay untouched. Style/MapMembership converts unqualified dict_has with a
+  bare receiver and literal key to parenthesized in/not in (only in files
+  without imports and without a same-file definition). Other operands keep
+  the existing method conversion and its evaluation order. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.
 - [ ] Evaluate modernizing the linter's own data structures with typed maps,

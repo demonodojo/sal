@@ -1,0 +1,4 @@
+fn main() -> Int ! alloc
+    d.has(key())
+    get_map().has("a")
+    0
