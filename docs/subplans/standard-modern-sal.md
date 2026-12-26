@@ -89,7 +89,7 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Run 51931627644 at 2d316728: area-standard passed 70 tests, including patch assembly and shared scanning. Run 51931957834 at 7c576e96: area-standard passed 73 tests, including ConstFn sets and symbol indexing. Run 51932374339 at d5ac7a91: the Dict/TreeMap generic helper regression passed, but area-standard failed to compile the linter (E_TYPE mapping key type mismatch at cop_unusedbinding.sal:22, borrowed String in indexed write). ub_note_name now takes the already-owned token slice by value, so indexed writes have an owned String key, with no added clone. Revalidation pending. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Run 51931627644 at 2d316728: area-standard passed 70 tests, including patch assembly and shared scanning. Run 51931957834 at 7c576e96: area-standard passed 73 tests, including ConstFn sets and symbol indexing. Run 51932374339 at d5ac7a91: the Dict/TreeMap generic helper regression passed, but area-standard failed to compile the linter (E_TYPE mapping key type mismatch at cop_unusedbinding.sal:22, borrowed String in indexed write). ub_note_name now takes the already-owned token slice by value, so indexed writes have an owned String key, with no added clone. Run 51932671853 at 92cf2a9e: area-standard passed 76 tests, including the owned-key fix, UnusedBinding and generic Mapping helper. Kernels/drops/rest still have the separate runtime linkage failure. Keep the work items open until
 the corresponding tests pass.
 
 ## Reproducible standard benchmark
@@ -111,14 +111,39 @@ python3 benches/standard.py --before /tmp/standard-before --after /tmp/standard-
 
 The runner validates exact output bytes before accepting any sample, warms both
 binaries, alternates measurement order and records elapsed milliseconds and GNU
-time peak RSS in KiB. It excludes wrapper/compiler startup. No performance
-measurement has been executed yet; report samples and machine metadata before
-claiming a speedup.
+time peak RSS in KiB. It excludes wrapper/compiler startup. The first measured result is recorded below.
 
 The experimental `standard benchmark` workflow runs on changes to this PR's
 standard sources or benchmark harness. It checks out the pinned baseline and
 exact candidate head, compiles both native linters with the candidate compiler,
 and uploads the JSON measurements and a self-check log. It measures elapsed
-time, user+system CPU time, and peak RSS. The self-check currently records
-style findings without rewriting files; lexer/tool failures fail the job.
+time, user+system CPU time, and peak RSS. The self-check records diagnostics without rewriting files and now requires
+all standard/*.sal sources to have zero findings.
 This is separate from the existing full CI gate and does not relax its tests.
+
+
+### Measured result (2026-12-26)
+
+Workflow run 51932671892, artifact 17906066815. Baseline
+`7c576e967900c8ae91de39927cc577fe61705f3b`; candidate
+`92cf2a9e3efd327fab2eb94aac748ebb45fce900`. Linux
+7.0.0-1024-azure x86_64, glibc 2.43, seven samples per revision and
+size, release builds with the same compiler, exact output verified.
+CPU model was not reported. Wall and CPU time are medians, RSS is
+the maximum across the seven measurements (KiB).
+
+| Groups | Input bytes | Wall ms before/after | CPU ms before/after | Peak RSS before/after | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 7041 | 18.50 / 5.64 | 10 / <10 | 2668 / 2668 | 3.28x |
+| 256 | 28629 | 226.19 / 17.50 | 220 / 10 | 4940 / 4972 | 12.93x |
+| 1024 | 115485 | 3472.55 / 69.06 | 3460 / 50 | 13472 / 13672 | 50.28x |
+
+The small CPU sample is below GNU time's reporting resolution (0.01 s).
+The largest workload has approximately 1.5% higher peak RSS and 98% lower
+wall time. These are measurements of the synthetic mixed-binding workload,
+not a general guarantee for all source files. Retain Dict indexes; a switch
+to TreeMap has no demonstrated benefit here.
+
+Self-audit at 92cf2a9e: 14/15 source files clean, one Style/Elsif finding
+in std_arg1. The subsequent change applies that correction and makes the
+audit strict. Its validation is pending.

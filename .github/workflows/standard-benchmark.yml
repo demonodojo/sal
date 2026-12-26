@@ -85,7 +85,7 @@ jobs:
             rc=0
             "$binary" check "$file" --error-format json >> target/bench/standard/self-check.log 2>&1 || rc=$?
             printf 'exit=%s\n' "$rc" >> target/bench/standard/self-check.log
-            if [ "$rc" -gt 1 ]; then status=1; fi
+            if [ "$rc" -ne 0 ]; then status=1; fi
           done
           cat target/bench/standard/self-check.log
           exit "$status"
