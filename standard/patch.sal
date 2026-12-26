@@ -60,7 +60,8 @@ fn pick_best_go(offs: &List[Off], i: Int, n: Int, best: Int, best_len: Int, best
             else
                 pick_best_go(offs, i + 1, n, best, best_len, best_start)
 
-# Apply every non-overlapping fix in one pass, rightmost first, so spans stay valid.
+# The greedy selection is already ordered by end offset. Non-overlapping
+# positive-length spans are therefore also in ascending start order.
 fn apply_all_fixes(src: String, offs: &List[Off]) -> String ! alloc
     idxs = fix_indices(offs)
     if idxs.len() == 0
@@ -68,9 +69,7 @@ fn apply_all_fixes(src: String, offs: &List[Off]) -> String ! alloc
     else
         ordered = sort_idxs(offs, idxs, 0)
         chosen = greedy_take(offs, &ordered)
-        right = sort_idxs(offs, chosen, 1)
-        nright = right.len()
-        apply_right(src, offs, &right, 0, nright)
+        apply_chosen(src, offs, &chosen)
 
 fn fix_indices(offs: &List[Off]) -> List[Int] ! alloc
     v = List.new[Int]()
@@ -133,13 +132,37 @@ fn greedy_take(offs: &List[Off], sorted: &List[Int]) -> List[Int] ! alloc
             edge = o.end
     out
 
+# Assemble once from original byte offsets. Keep the legacy ordering for
+# zero-length insertions (including insertions tied with replacements).
+fn apply_chosen(src: String, offs: &List[Off], chosen: &List[Int]) -> String ! alloc
+    if chosen.len() == 0
+        return src
+    edge = 0
+    for i in 0..chosen.len()
+        o = offs.get(chosen.get(i))
+        if o.start < edge || o.end <= o.start || o.end > src.len()
+            right = sort_idxs(offs, chosen.clone(), 1)
+            return apply_right(src, offs, &right, 0, right.len())
+        edge = o.end
+    result = d""
+    edge = 0
+    for i in 0..chosen.len()
+        o = offs.get(chosen.get(i))
+        if edge < o.start
+            result = result + src.slice(edge, o.start)
+        result = result + o.fix
+        edge = o.end
+    if edge < src.len()
+        result = result + src.slice(edge, src.len())
+    result
+
 fn apply_right(src: String, offs: &List[Off], idxs: &List[Int], i: Int, n: Int) -> String ! alloc
     if i >= n
         src
     else
         o = offs.get(idxs.get(i))
         next = patch_one(&src, o.start, o.end, &o.fix)
-        apply_right(next.clone(), offs, idxs, i + 1, n)
+        apply_right(next, offs, idxs, i + 1, n)
 
 # Apply fixes whose span overlaps [lo, hi). The returned span is that range after the edits.
 fn apply_ranged_fixes(src: String, offs: &List[Off], lo: Int, hi: Int) -> RangedText ! alloc
@@ -149,9 +172,7 @@ fn apply_ranged_fixes(src: String, offs: &List[Off], lo: Int, hi: Int) -> Ranged
     else
         ordered = sort_idxs(offs, idxs, 0)
         chosen = greedy_take(offs, &ordered)
-        right = sort_idxs(offs, chosen.clone(), 1)
-        nright = right.len()
-        text = apply_right(src, offs, &right, 0, nright)
+        text = apply_chosen(src, offs, &chosen)
         RangedText(text, map_edge(offs, &chosen, lo, 0), map_edge(offs, &chosen, hi, 1))
 
 fn fix_indices_in_range(offs: &List[Off], lo: Int, hi: Int) -> List[Int] ! alloc
