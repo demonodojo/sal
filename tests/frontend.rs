@@ -1078,3 +1078,26 @@ fn dotdot_ends_a_number() {
     assert_eq!(&kinds[..5], ["Int(0)", "DotDot", "Ident(\"n\")", "Float(1.5)", "Eof"]);
     assert!(parse("fn main() -> Int\n    r = 0..3\n    0\n").is_err(), "`..` outside a `for` header");
 }
+
+#[test]
+fn explicit_receiver_requires_a_separator() {
+    for sig in ["&self n: Int", "&mut self n: Int", "self n: Int", "self: P",
+                "self take", "self borrow", "self keep"] {
+        let method = format!("struct P\n    n: Int\n\nmethod P.f({sig}) -> Int\n    0\n");
+        let protocol = format!("protocol P\n    method f({sig}) -> Int\n");
+        for src in [method, protocol] {
+            assert_eq!(parse(&src).expect_err("invalid receiver").code,
+                       sal_compiler::diag::ErrorCode::EParse, "{src}");
+        }
+    }
+}
+
+#[test]
+fn explicit_receiver_accepts_multiline_layout() {
+    let src = "struct P\n    n: Int\n\nmethod P.take(\n    self\n) -> P\n    self\n\nmethod P.read(\n    &self\n    , n: Int\n) -> Int\n    self.n + n\n";
+    let p = assert_parse(src);
+    let canonical = format_program(&p);
+    assert!(canonical.contains("method P.take(self) -> P"));
+    assert!(canonical.contains("method P.read(n: Int) -> Int"));
+    assert_eq!(format_program(&assert_parse(&canonical)), canonical);
+}

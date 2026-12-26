@@ -2403,7 +2403,7 @@ fn parse_protocol_method_sig(pr: &mut Parser) -> TProtocolMethod ! alloc
         self_ref = if is_static == 1
             0
         else
-            parse_protocol_self(pr)
+            parse_method_receiver(pr)
         self_mode = if self_ref > 0
             1
         else
@@ -2422,34 +2422,39 @@ fn parse_protocol_method_sig(pr: &mut Parser) -> TProtocolMethod ! alloc
             empty_block()
         TProtocolMethod(mname, tparams, params, ret, fx, self_mode, self_ref, has_body, body, is_static)
 
-# Protocol params exclude self: omitted receiver is shared, explicit self is by value.
-fn parse_protocol_self(pr: &mut Parser) -> Int ! alloc
+# Shared grammar for instance methods and protocol methods: 0 = value, 1 = shared, 2 = exclusive.
+fn parse_method_receiver(pr: &mut Parser) -> Int ! alloc
     _s = p_skip_nls(pr)
     t = p_peek(pr)
     if tok_kind(pr, t) == TK_AMP()
         _a = p_advance(pr)
+        _n = p_skip_nls(pr)
         mut = 0
         if tok_kind(pr, p_peek(pr)) == TK_IDENT() && str_eq(tok_text(pr, p_peek(pr)), "mut") == 1
             _b = p_advance(pr)
+            _m = p_skip_nls(pr)
             mut = 1
         if tok_kind(pr, p_peek(pr)) != TK_IDENT() || str_eq(tok_text(pr, p_peek(pr)), "self") == 0
-            _e = p_set_err(pr, "parse error: expected self after &")
+            _e = p_first_err(pr, "parse error: expected self after &")
         else
             _c = p_advance(pr)
-            _d = p_accept(pr, TK_COMMA())
+            _d = parse_receiver_separator(pr)
         mut + 1
-    elsif tok_kind(pr, t) != TK_IDENT()
-        1
-    elsif str_eq(tok_text(pr, t), "self") == 0
-        1
-    elsif parse_self_follows(pr, t + 1) == 0
-        _e = p_set_err(pr, "parse error: omit self or write &self, &mut self or self")
+    elsif tok_kind(pr, t) == TK_IDENT() && str_eq(tok_text(pr, t), "self") == 1
+        _a = p_advance(pr)
+        _d = parse_receiver_separator(pr)
         0
     else
-        _a = p_advance(pr)
-        mode = parse_param_mode(pr)
-        _c = p_accept(pr, TK_COMMA())
-        mode
+        1
+
+fn parse_receiver_separator(pr: &mut Parser) -> Int ! alloc
+    _s = p_skip_nls(pr)
+    if p_accept(pr, TK_COMMA()) == 1
+        p_skip_nls(pr)
+    elsif tok_kind(pr, p_peek(pr)) != TK_RPAREN()
+        p_first_err(pr, "parse error: expected comma or ) after method receiver")
+    else
+        0
 
 # The return type text after `->`; empty (and an error) when there is none.
 fn parse_fn_ret(pr: &mut Parser) -> String ! alloc
@@ -2555,7 +2560,7 @@ fn method_bad() -> TFn ! alloc
     TFn("_bad", list_new[TParam](), empty_block(), "", 0, 0, fx_list_new(), list_new[String](), List.new[TGenericBound](), "", 0, "", "", "")
 
 # `method T.name(self, params) -> R`, `static T.name(params) -> R` and `init T(params) ! fx`: a function
-# `T__name` (`T__new` for `init`, which returns a `T`); a method takes `self: T` first.
+# `T__name` (`T__new` for `init`, which returns a `T`); a method defaults to `self: &T`.
 fn parse_method_item(pr: &mut Parser, mk: Int) -> TFn ! alloc
     _k = p_advance(pr)
     _n = p_note_dot(pr)
@@ -2602,77 +2607,24 @@ fn parse_method_ret(pr: &mut Parser, mk: Int, recv: &String) -> String ! alloc
     else
         parse_fn_ret(pr)
 
-# An omitted method receiver is `&self`; only explicit `self` takes ownership.
+# Instance methods materialize the receiver; protocol signatures store its kind separately.
 fn parse_self_param(pr: &mut Parser, mk: Int, recv: &String, params: &mut List[TParam]) -> Int ! alloc
     if mk != 1
         0
     else
-        _s = p_skip_nls(pr)
-        t = p_peek(pr)
-        if tok_kind(pr, t) == TK_AMP()
-            parse_self_ref(pr, recv, params)
-        elsif tok_kind(pr, t) != TK_IDENT()
-            parse_self_push_ty(pr, params, "&" + recv + " ", 1)
-        elsif str_eq(tok_text(pr, t), "self") == 0
-            parse_self_push_ty(pr, params, "&" + recv + " ", 1)
-        elsif parse_self_follows(pr, t + 1) == 0
-            _e = p_set_err(pr, "parse error: omit self or write &self, &mut self or self")
-            0
-        else
-            _a = p_advance(pr)
-            mode = parse_param_mode(pr)
-            _c = p_accept(pr, TK_COMMA())
-            parse_self_push(pr, params, recv, mode)
-
-# `&self` / `&mut self`: the type carries the reference and the mode is borrow.
-fn parse_self_ref(pr: &mut Parser, recv: &String, params: &mut List[TParam]) -> Int ! alloc
-    _a = p_advance(pr)
-    t = p_peek(pr)
-    mut = 0
-    if tok_kind(pr, t) == TK_IDENT()
-        if str_eq(tok_text(pr, t), "mut") == 1
-            _b = p_advance(pr)
-            mut = 1
-    t2 = p_peek(pr)
-    if tok_kind(pr, t2) != TK_IDENT()
-        _e = p_set_err(pr, "parse error: expected self after &")
-        0
-    elsif str_eq(tok_text(pr, t2), "self") == 0
-        _e = p_set_err(pr, "parse error: expected self after &")
-        0
-    else
-        _c = p_advance(pr)
-        _d = p_accept(pr, TK_COMMA())
-        ty = if mut == 1
+        kind = parse_method_receiver(pr)
+        ty = if kind == 2
             "&mut " + recv + " "
-        else
+        elsif kind == 1
             "&" + recv + " "
-        parse_self_push_ty(pr, params, ty, 1)
-
-fn parse_self_push(pr: &mut Parser, params: &mut List[TParam], recv: &String, mode: Int) -> Int ! alloc
-    parse_self_push_ty(pr, params, (recv + " "), mode)
-
-fn parse_self_push_ty(pr: &mut Parser, params: &mut List[TParam], ty: String, mode: Int) -> Int ! alloc
-    _s = list_push(&mut pr.tyat, 0)
-    _p = list_push(params, TParam("self", ty, mode))
-    0
-
-fn parse_self_follows(pr: &Parser, t: Int) -> Int ! alloc
-    k = tok_kind(pr, t)
-    if k == TK_COMMA()
-        1
-    elsif k == TK_RPAREN()
-        1
-    elsif k == TK_IDENT()
-        if str_eq(tok_text(pr, t), "take") == 1
-            1
-        elsif str_eq(tok_text(pr, t), "borrow") == 1
-            1
-        elsif str_eq(tok_text(pr, t), "keep") == 1
-            1
         else
+            recv + " "
+        mode = if kind == 0
             0
-    else
+        else
+            1
+        _s = list_push(&mut pr.tyat, 0)
+        _p = list_push(params, TParam("self", ty, mode))
         0
 
 fn parse_import_path_dots(pr: &mut Parser, path: &String) -> String ! alloc

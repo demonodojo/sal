@@ -82,7 +82,7 @@ Asignación: una línea `expr "=" expr` solo es `Stmt::Assign` si la izquierda e
 
 Un `@` que no es un atributo admitido es `E_PARSE`. `parallel` es una línea de bloque (`Stmt::Parallel`, `schema_version` 9) que `threads.rs` reescribe antes de inferir tipos; en una expresión o como item es `E_PARSE`.
 
-El receptor omitido de `method` (incluido `protocol`) se representa exactamente como `&self`: `self_ref = 1`, `self_mode = Borrow` en el arranque; `parse_self_param` construye `&Tipo` con modo 1 y `parse_protocol_self` devuelve 1 en el selfhost. `self` explícito conserva modo por valor (0); `&mut self` conserva 2. `fn`, `static` e `init` no reciben un parámetro nuevo. No se infiere el modo a partir del cuerpo.
+El receptor omitido de `method` (incluido `protocol`) se representa exactamente como `&self`: `self_ref = 1`, `self_mode = Borrow` en el arranque; `parse_self_param` construye `&Tipo` con modo 1 a partir de `parse_method_receiver` en el selfhost. Ambos parsers comparten el análisis de receptor entre los métodos de instancia y de protocolo y exigen coma o cierre tras uno explícito. `self` explícito conserva modo por valor (0); `&mut self` conserva 2. `fn`, `static` e `init` no reciben un parámetro nuevo. No se infiere el modo a partir del cuerpo.
 
 ## Formateador
 
