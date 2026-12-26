@@ -1,0 +1,7 @@
+fn main() -> Int ! alloc
+    dict_put(d, key(), value())
+    dict_put(d, "a", value())
+    consume(
+        dict_put(d, "b", 1)
+    )
+    0

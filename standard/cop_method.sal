@@ -751,6 +751,69 @@ fn map_delete_fix(src: &String, start: Int, call: ParsedCall) -> Off ! alloc
     fix = "(delete " + recv + "[" + key + "])"
     off_new(CODE_MAP_DELETE, d"use delete for dictionary removal", start, call.rparen + 1, 1, fix)
 
+CODE_MAP_WRITE = "Style/MapWrite"
+
+# Assignments are statements, not arbitrary call expressions. A line
+# inside an open delimiter is not a standalone statement.
+fn map_write_statement(src: &String, start: Int, end: Int) -> Int ! alloc
+    before = start - 1
+    while before >= 0
+        c = src.char(before)
+        if c == 10
+            break
+        if c != 32
+            return 0
+        before = before - 1
+    if start - before <= 1
+        return 0
+    after = end
+    while after < src.len()
+        c = src.char(after)
+        if c == 10 || c == 35
+            break
+        if c != 32 && c != 13
+            return 0
+        after = after + 1
+    i = 0
+    depth = 0
+    while i < start
+        c = src.char(i)
+        if c == 35
+            i = after_comment(src, i, start)
+        elsif c == 34
+            i = string_end(src, i, start)
+        else
+            if c == 40 || c == 91 || c == 123
+                depth = depth + 1
+            elsif c == 41 || c == 93 || c == 125
+                depth = depth - 1
+                if depth < 0
+                    return 0
+            i = i + 1
+    if depth == 0
+        1
+    else
+        0
+
+fn map_write_fix(src: &String, start: Int, call: ParsedCall) -> Off ! alloc
+    if map_write_statement(src, start, call.rparen + 1) == 0
+        return off_skip()
+    recv = clean_span(src, call.open + 1, call.first)
+    if is_bare_ident(&recv) == 0
+        return off_skip()
+    tail = "(" + src.slice(call.first + 1, call.rparen) + ")"
+    args = scan_args(&tail, 0, tail.len())
+    if args.ok == 0 || args.ncommas != 1
+        return off_skip()
+    key = clean_span(&tail, 1, args.first)
+    value = clean_span(&tail, args.first + 1, args.rparen)
+    # A put evaluates key before value; an assignment does the reverse.
+    # Restrict both operands to non-allocating literals in this first cut.
+    if membership_literal(&key) == 0 || membership_literal(&value) == 0
+        return off_skip()
+    fix = recv + "[" + key + "] = " + value
+    off_new(CODE_MAP_WRITE, d"use indexed assignment for dictionary insertion", start, call.rparen + 1, 1, fix)
+
 fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> Off ! alloc
     if lex.kind(i) != TK_IDENT
         return off_skip()
@@ -782,6 +845,10 @@ fn consider(src: &String, lex: &Lex, n: Int, i: Int, imports: &List[String]) -> 
         removal = map_delete_fix(src, lex.start(i), call)
         if removal.start >= 0
             return removal
+    if name.eq("dict_put") == 1 && mapping_builtin_unshadowed(src, lex, &name, imports) == 1
+        write = map_write_fix(src, lex.start(i), call)
+        if write.start >= 0
+            return write
     fix = build_fix(src, &spec, call)
     if fix.len() == 0
         return off_skip()
