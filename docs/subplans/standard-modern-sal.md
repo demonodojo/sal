@@ -74,8 +74,10 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   occurrences per item with seen/repeated dictionary sets, including raw
   f-string interpolation names, and indexes local Drop declarations once
   per file. It retains the old conservative scope and last-statement checks.
-  Tests cover isolated item scopes and 256 binding candidates. Benchmark
-  CPU/RSS before declaring a performance gain.
+  Tests cover isolated item scopes and 256 binding candidates. ConstFn
+  uses a shared read-only Mapping[String, Int] membership helper; a test
+  instantiates it for Dict and TreeMap. Keep the concrete Dict backend
+  until benchmark evidence supports changing it.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.
@@ -87,5 +89,28 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Run 51931627644 at 2d316728: area-standard passed 70 tests, including patch assembly and shared scanning. ConstFn sets and symbol indexing are not yet validated. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Run 51931627644 at 2d316728: area-standard passed 70 tests, including patch assembly and shared scanning. Run 51931957834 at 7c576e96: area-standard passed 73 tests, including ConstFn sets and symbol indexing. UnusedBinding and the generic helper remain unvalidated. Keep the work items open until
 the corresponding tests pass.
+
+## Reproducible standard benchmark
+
+Use the same compiler and flags on the same host, with separate checkout
+directories. Compare 7c576e96 (all mapping rules and symbol indexing) with the
+final optimization revision; do not compare against the pre-feature baseline
+because the expected fixes differ. Build each native linter directly, e.g.:
+
+```sh
+cargo build --release --locked --bin sal
+target/release/sal build --release standard/main.sal -o /tmp/standard-before
+# In the other checkout, with the same compiler and flags:
+target/release/sal build --release standard/main.sal -o /tmp/standard-after
+python3 benches/standard.py --before /tmp/standard-before --after /tmp/standard-after \
+  --before-rev 7c576e96 --after-rev "$(git rev-parse HEAD)" \
+  --runs 7 --output target/bench/standard/comparison.json
+```
+
+The runner validates exact output bytes before accepting any sample, warms both
+binaries, alternates measurement order and records elapsed milliseconds and GNU
+time peak RSS in KiB. It excludes wrapper/compiler startup. No performance
+measurement has been executed yet; report samples and machine metadata before
+claiming a speedup.

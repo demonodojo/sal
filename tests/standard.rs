@@ -1021,3 +1021,25 @@ fn standard_unusedbinding_reference_index_many_candidates() {
     assert!(out.status.success());
     assert_eq!(again, want);
 }
+
+#[test]
+fn standard_name_index_protocol_supports_dict_and_tree_map() {
+    // Exercise both implementations through the exact generic helper used
+    // by ConstFn, rather than a separate copy of the protocol logic.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("index.sal");
+    let util = root().join("standard/util.sal");
+    let tree = root().join("std/collections/tree_map.sal");
+    let source = format!(
+        "import \"{}\"\nimport \"{}\"\n\nfn main() -> Int ! alloc\n    let d: Dict[String, Int] = {{a: 1}}\n    let t: TreeMap[String, Int] = {{a: 1}}\n    if name_index_has(&d, &\"a\") && name_index_has(&t, &\"a\") && !name_index_has(&t, &\"missing\")\n        42\n    else\n        1\n",
+        util.display(), tree.display()
+    );
+    fs::write(&path, source).expect("write protocol test");
+    let opts = CompileOptions {
+        toolchain: Default::default(), output: None, release: false,
+        instrument: false, device: "cpu".into(), project_root: root(), skip_link: false,
+    };
+    let art = compile_file(&path, &opts).expect("compile generic index");
+    let result = Command::new(art.binary.expect("binary")).output().expect("run index");
+    assert_eq!(result.status.code(), Some(42));
+}

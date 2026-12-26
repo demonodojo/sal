@@ -1,4 +1,5 @@
 import lexer
+import "../std/collections/mapping.sal"
 
 fn skip_nl(lex: &Lex, n: Int, i: Int) -> Int ! alloc
     if i >= n
@@ -33,3 +34,8 @@ fn local_fn_names(src: &String, lx: &Lex) -> Dict[String, Int] ! alloc
                 names[name] = 1
         i = i + 1
     names
+
+# Read-only membership works for either Dict or another Mapping implementation.
+# Keep the protocol boundary independent of a particular indexing strategy.
+fn name_index_has[M: Mapping[String, Int]](names: &M, name: &String) -> Bool
+    names.has(name)
