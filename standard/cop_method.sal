@@ -282,6 +282,7 @@ fn scan_args(src: &String, open_i: Int, n: Int) -> ScanArgs ! alloc
     j = open_i
     depth_p = 0
     depth_b = 0
+    depth_c = 0
     ncommas = 0
     first = 0 - 1
     any = 0
@@ -324,8 +325,17 @@ fn scan_args(src: &String, open_i: Int, n: Int) -> ScanArgs ! alloc
                     depth_b = depth_b - 1
                 any = 1
                 j = j + 1
+            elsif c == 123
+                depth_c = depth_c + 1
+                any = 1
+                j = j + 1
+            elsif c == 125
+                if depth_c > 0
+                    depth_c = depth_c - 1
+                any = 1
+                j = j + 1
             elsif c == 44
-                if depth_p == 1 && depth_b == 0
+                if depth_p == 1 && depth_b == 0 && depth_c == 0
                     if first < 0
                         first = j
                     ncommas = ncommas + 1
