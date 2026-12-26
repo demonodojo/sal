@@ -115,3 +115,70 @@ int main(void) {{
     let out = Command::new(&bin).output().expect("run");
     assert!(out.status.success());
 }
+
+/* The Soso SDK and direct runtime clients must not need kernels.c just to link.
+ * Exercise the new where path without that optional translation unit. */
+#[test]
+fn standalone_runtime_selects_tensor_rows() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let src = tmp.path().join("where_runtime.c");
+    let bin = tmp.path().join("where_runtime");
+    fs::write(
+        &src,
+        r#"
+#include "sal_runtime.h"
+#include <assert.h>
+#include <string.h>
+
+int main(void) {
+    const unsigned char values[] = {1, 2, 3, 4, 5, 6, 7, 8,
+                                    9, 10, 11, 12, 13, 14, 15, 16};
+    const int8_t mask[] = {0, -1, 0, 2};
+    const int8_t empty[] = {0, 0, 0, 0};
+    const int8_t all[] = {1, 1, 1, 1};
+    assert(sal_mask_select_count(mask, 4) == 2);
+    for (int64_t width = 1; width <= 4; width *= 2) {
+        unsigned char *in = sal_place_malloc(4 * width, 0);
+        assert(in != NULL);
+        memcpy(in, values, (size_t)(4 * width));
+        const int8_t *masks[] = {mask, empty, all};
+        const int64_t counts[] = {2, 0, 4};
+        for (int i = 0; i < 3; ++i) {
+            unsigned char *out = (void *)(intptr_t)sal_tensor_select(
+                (int64_t)(intptr_t)in, (int64_t)(intptr_t)masks[i], 4, width);
+            assert(out != NULL && out != in);
+            assert(sal_place_size(out) == counts[i] * width);
+            if (i == 0) {
+                assert(memcmp(out, values + width, (size_t)width) == 0);
+                assert(memcmp(out + width, values + 3 * width, (size_t)width) == 0);
+            } else if (i == 2) {
+                assert(memcmp(out, values, (size_t)(4 * width)) == 0);
+            }
+            assert(memcmp(in, values, (size_t)(4 * width)) == 0);
+            sal_place_free(out);
+        }
+        sal_place_free(in);
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write runtime regression");
+    let built = Command::new("clang")
+        .arg("-I")
+        .arg(root.join("runtime"))
+        .arg(&src)
+        .arg(root.join("runtime/sal_runtime.c"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("clang");
+    assert!(
+        built.status.success(),
+        "standalone runtime linkage: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&bin).output().expect("run where regression");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
