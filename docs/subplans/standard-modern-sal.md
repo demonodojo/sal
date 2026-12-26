@@ -34,7 +34,13 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   a constant integer range loop. Only the induction variable, integer
   constants, and simple pure arithmetic are supported. Empty ranges and
   execution equivalence are covered; calls, extra statements and comments
-  stay untouched. Other operands keep
+  stay untouched. Style/MapUnion converts an immediate standalone update
+  on a freshly declared typed Dict literal into |= with a bare source map.
+  Style/MapSpread folds an uncommented empty initializer and the same call
+  into {...source}; it consumes the source once and keeps its entry order.
+  Tests cover owned strings, duplicate keys, insertion order, comments and
+  unproven receivers. General union expressions are deferred until type and
+  move equivalence can be proven. Other operands keep
   the existing method conversion and its evaluation order. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.

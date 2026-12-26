@@ -1,0 +1,11 @@
+fn main() -> Int ! alloc, panic
+    source = {first: d"one", second: d"two"}
+    let moved: Dict[String, String] = {...source}
+    let target: Dict[String, String] = {first: d"old"}
+    target |= moved
+    ks = target.keys()
+    if ks.get(0).eq("first") == 0
+        return 1
+    if ks.get(1).eq("second") == 0
+        return 2
+    target.first.len() * 10 + target.second.len() * 3 + target.len() + 1

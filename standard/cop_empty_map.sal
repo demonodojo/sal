@@ -160,6 +160,63 @@ fn map_comprehension_collect(src: &String, let_start: Int, start: Int, end: Int,
     fix = "{[" + variable + "]: " + value + " for " + variable + " in " + range + "}"
     off_new(CODE_MAP_COMPREHENSION, d"initialize the dictionary with a range comprehension", start, body_end, 1, fix)
 
+CODE_MAP_UNION = "Style/MapUnion"
+
+CODE_MAP_SPREAD = "Style/MapSpread"
+
+# A same-block, immediately preceding typed literal proves the receiver
+# is a local Dict, not a user-defined update method or an imported module.
+fn map_merge_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    if src.char(start) != 123
+        return off_skip()
+    close = scan_closer(src, start, end, 123, 125)
+    if close != end - 1
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    next_start = line_end + 1
+    if next_start >= src.len()
+        return off_skip()
+    next_end = map_literal_line_end(src, next_start)
+    call_start = next_start + indent.len()
+    prefix = indent + name + ".update("
+    if next_start + prefix.len() >= next_end
+        return off_skip()
+    if src.slice(next_start, next_start + prefix.len()).eq(prefix) == 0
+        return off_skip()
+    open = next_start + prefix.len() - 1
+    rp = scan_closer(src, open, next_end, 40, 41)
+    if rp < 0
+        return off_skip()
+    other = trim_copy(&src.slice(open + 1, rp))
+    if is_bare_ident(&other) == 0 || other.eq(name) == 1
+        return off_skip()
+    if map_write_statement(src, call_start, rp + 1) == 0
+        return off_skip()
+    # Do not remove a statement that might be the value of its block.
+    following = next_end + 1
+    if following >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, following)
+    if following + indent.len() >= following_end
+        return off_skip()
+    if src.slice(following, following + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(following + indent.len())
+    if c == 32 || c == 9 || c == 35
+        return off_skip()
+    if src.slice(start, end).eq("{}") == 1 && trim_copy(&src.slice(rp + 1, next_end)).len() == 0
+        off_new(CODE_MAP_SPREAD, d"initialize the dictionary by moving the source map", start, next_end, 1, "{..." + other + "}")
+    else
+        off_new(CODE_MAP_UNION, d"use |= for dictionary update", call_start, rp + 1, 1, name + " |= " + other)
+
 # The annotation supplies the type of {}, unlike an untyped binding.
 # Limit the rewrite to a complete, single-line constructor whose type
 # arguments exactly match the annotation.
@@ -200,6 +257,10 @@ fn empty_map_consider(src: &String, lx: &Lex, i: Int) -> Off ! alloc
         rhs_start = rhs_start + 1
     rhs_end = trim_right_at(&line, line.len(), rhs_start)
     rhs = line.slice(rhs_start, rhs_end)
+    if rhs.len() > 0 && rhs.char(0) == 123
+        merge = map_merge_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
+        if merge.start >= 0
+            return merge
     if rhs.eq("{}") == 1
         if ty.eq("Dict[Int, Int]") == 1
             comprehension = map_comprehension_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
