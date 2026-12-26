@@ -19,7 +19,10 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   exact key/value types. Unannotated bindings and different type spellings
   stay untouched. Style/MapMembership converts unqualified dict_has with a
   bare receiver and literal key to parenthesized in/not in (only in files
-  without imports and without a same-file definition). Other operands keep
+  without imports or other uses of the builtin name that could shadow it).
+  Style/MapDelete converts the same restricted dict_remove cases to a
+  parenthesized delete expression, preserving the Bool result. Execution
+  regression tests compile and run both input and output fixtures. Other operands keep
   the existing method conversion and its evaluation order. Preserve get/Option semantics, ownership,
   evaluation order, map type, duplicate keys and effects; do not mechanically
   replace get by indexing or owned snapshots by borrowed iteration.

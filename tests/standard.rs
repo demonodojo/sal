@@ -716,3 +716,47 @@ fn standard_membership_keeps_shadowed_builtin() {
     assert!(out.status.success());
     assert_eq!(got, input);
 }
+
+#[test]
+fn standard_fix_mapping_delete_literals() {
+    let input = read_fixture("delete_map_in.sal");
+    let want = read_fixture("delete_map_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("delete expressions must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_mapping_operator_fixtures_preserve_execution() {
+    // These are actual SAL programs rather than token-only examples.
+    // Compile and run both sides of each rewrite, checking the result by hand.
+    for stem in ["membership", "delete_map"] {
+        for suffix in ["in", "out"] {
+            let path = root().join("standard/fixtures").join(format!("{stem}_{suffix}.sal"));
+            let opts = CompileOptions {
+                toolchain: Default::default(),
+                output: None,
+                release: false,
+                instrument: false,
+                device: "cpu".into(),
+                project_root: root(),
+                skip_link: false,
+            };
+            let art = compile_file(&path, &opts).expect("compile mapping fixture");
+            let result = Command::new(art.binary.expect("fixture binary"))
+                .output()
+                .expect("run mapping fixture");
+            assert_eq!(result.status.code(), Some(42), "{path:?}");
+            assert!(result.stdout.is_empty(), "{path:?}");
+        }
+    }
+}
