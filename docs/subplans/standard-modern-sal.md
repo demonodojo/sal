@@ -70,7 +70,12 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   signatures. Mapping operator eligibility is indexed in one token pass
   instead of scanning the file per call. Method and StdApi traverse tokens
   iteratively in their original order. Tests cover shadowing and repeated
-  calls with independent eligibility. Benchmark CPU/RSS before declaring a performance gain.
+  calls with independent eligibility. UnusedBinding indexes lexical name
+  occurrences per item with seen/repeated dictionary sets, including raw
+  f-string interpolation names, and indexes local Drop declarations once
+  per file. It retains the old conservative scope and last-statement checks.
+  Tests cover isolated item scopes and 256 binding candidates. Benchmark
+  CPU/RSS before declaring a performance gain.
 - [ ] Add implicit shared-self style support only after compiler PR #41 lands
   and its syntax is supported by both compilers. Keep mutable and consuming
   receivers explicit.

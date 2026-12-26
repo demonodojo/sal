@@ -5,22 +5,56 @@ import util
 CODE_UNUSED = "Style/UnusedBinding"
 
 fn cop_unusedbinding(src: &String, lex: &Lex, offs: &mut List[Off]) -> Int ! alloc
+    drops = ub_drop_names(src, lex)
+    lo = 0
     n = lex.len()
-    cop_unused_go(src, lex, offs, 0, n)
+    while lo < n
+        hi = ub_item_end(src, lex, n, lo + 1)
+        ub_scan_item(src, lex, offs, lo, hi, &drops)
+        lo = hi
+    0
 
-fn cop_unused_go(src: &String, lex: &Lex, offs: &mut List[Off], i: Int, n: Int) -> Int ! alloc
-    if i >= n
-        0
-    elsif ub_offense_at(src, lex, n, i) == 1
-        start = ub_name_start(src, lex.start(i))
-        end = lex.start(i + 2)
-        msg = d"unused binding: write the call as a statement"
-        fix = d""
-        o = off_new(CODE_UNUSED, msg, start, end, 1, fix)
-        offs.push(o)
-        cop_unused_go(src, lex, offs, i + 1, n)
+# Only names that occur more than once can keep a candidate binding alive.
+# Count lexical occurrences conservatively, just as the old per-name scan
+# did; this is not a semantic name-resolution pass.
+fn ub_note_name(name: &String, seen: &mut Dict[String, Int], repeated: &mut Dict[String, Int]) -> Unit ! alloc
+    if name in seen
+        repeated[name] = 1
     else
-        cop_unused_go(src, lex, offs, i + 1, n)
+        seen[name] = 1
+
+fn ub_note_fstring(text: &String, seen: &mut Dict[String, Int], repeated: &mut Dict[String, Int]) -> Unit ! alloc
+    # Match the previous raw-text check, including escaped interpolation
+    # spellings: a false positive retains a binding rather than deleting it.
+    i = 0
+    n = text.len()
+    while i + 2 < n
+        if text.char(i) == 35 && text.char(i + 1) == 123
+            start = i + 2
+            end = text.skip(start, 2, 0)
+            if end > start && end < n && text.char(end) == 125
+                name = text.slice(start, end)
+                ub_note_name(&name, seen, repeated)
+        i = i + 1
+
+fn ub_scan_item(src: &String, lex: &Lex, offs: &mut List[Off], lo: Int, hi: Int, drops: &Dict[String, Int]) -> Unit ! alloc
+    let seen: Dict[String, Int] = {}
+    let repeated: Dict[String, Int] = {}
+    for i in lo..hi
+        k = lex.kind(i)
+        if k == TK_IDENT
+            name = lex.text(src, i)
+            ub_note_name(&name, &mut seen, &mut repeated)
+        elsif k == TK_FSTRING
+            text = lex.text(src, i)
+            ub_note_fstring(&text, &mut seen, &mut repeated)
+    n = lex.len()
+    for i in lo..hi
+        if ub_offense_at(src, lex, n, i, &repeated, drops) == 1
+            start = ub_name_start(src, lex.start(i))
+            end = lex.start(i + 2)
+            o = off_new(CODE_UNUSED, d"unused binding: write the call as a statement", start, end, 1, d"")
+            offs.push(o)
 
 fn ub_name_start(src: &String, pos: Int) -> Int ! alloc
     if pos > 0 && src.char(pos - 1) == 95
@@ -28,7 +62,7 @@ fn ub_name_start(src: &String, pos: Int) -> Int ! alloc
     else
         pos
 
-fn ub_offense_at(src: &String, lex: &Lex, n: Int, i: Int) -> Int ! alloc
+fn ub_offense_at(src: &String, lex: &Lex, n: Int, i: Int, repeated: &Dict[String, Int], drops: &Dict[String, Int]) -> Int ! alloc
     if lex.kind(i) != TK_IDENT
         0
     elsif ub_stmt_start(lex, i) == 0
@@ -44,12 +78,12 @@ fn ub_offense_at(src: &String, lex: &Lex, n: Int, i: Int) -> Int ! alloc
         p = ub_rhs_lparen(lex, n, i + 2)
         if p < 0
             0
-        elsif ub_drop_ctor(src, lex, n, i + 2) == 1
+        elsif lex.text(src, i + 2) in drops
             # `g = Guard(…)` of a struct with `Drop` lives until the end of the scope: as a
             # statement it would be released at once (SPEC «`Drop`»).
             0
         else
-            ub_call_stmt_unused(src, lex, n, i, p)
+            ub_call_stmt_unused(src, lex, n, i, p, repeated)
 
 fn ub_rhs_lparen(lex: &Lex, n: Int, j: Int) -> Int ! alloc
     if j >= n
@@ -63,7 +97,7 @@ fn ub_rhs_lparen(lex: &Lex, n: Int, j: Int) -> Int ! alloc
     else
         ub_rhs_lparen(lex, n, j + 1)
 
-fn ub_call_stmt_unused(src: &String, lex: &Lex, n: Int, i: Int, p: Int) -> Int ! alloc
+fn ub_call_stmt_unused(src: &String, lex: &Lex, n: Int, i: Int, p: Int, repeated: &Dict[String, Int]) -> Int ! alloc
     close = ub_matching_rparen(lex, n, p, 0)
     if close < 0
         0
@@ -71,9 +105,7 @@ fn ub_call_stmt_unused(src: &String, lex: &Lex, n: Int, i: Int, p: Int) -> Int !
         0
     else
         name = lex.text(src, i)
-        lo = ub_item_start(src, lex, i)
-        hi = ub_item_end(src, lex, n, i + 1)
-        if ub_reads(src, lex, lo, hi, i, &name) == 1
+        if name in repeated
             0
         else
             1
@@ -134,14 +166,6 @@ fn ub_line_start(src: &String, pos: Int) -> Int ! alloc
     else
         0
 
-fn ub_item_start(src: &String, lex: &Lex, i: Int) -> Int ! alloc
-    if i <= 0
-        0
-    elsif ub_is_item_kw(src, lex, i) == 1
-        i
-    else
-        ub_item_start(src, lex, i - 1)
-
 fn ub_item_end(src: &String, lex: &Lex, n: Int, j: Int) -> Int ! alloc
     if j >= n
         n
@@ -150,49 +174,21 @@ fn ub_item_end(src: &String, lex: &Lex, n: Int, j: Int) -> Int ! alloc
     else
         ub_item_end(src, lex, n, j + 1)
 
-fn ub_reads(src: &String, lex: &Lex, lo: Int, hi: Int, skip: Int, name: &String) -> Int ! alloc
-    if lo >= hi
-        0
-    elsif lo == skip
-        ub_reads(src, lex, lo + 1, hi, skip, name)
-    else
-        k = lex.kind(lo)
-        if k == TK_IDENT
-            if lex.text(src, lo).eq(name) == 1
-                1
-            else
-                ub_reads(src, lex, lo + 1, hi, skip, name)
-        elsif k == TK_FSTRING
-            ub_reads_fstr(src, lex, lo, hi, skip, name)
-        else
-            ub_reads(src, lex, lo + 1, hi, skip, name)
-
-fn ub_reads_fstr(src: &String, lex: &Lex, lo: Int, hi: Int, skip: Int, name: &String) -> Int ! alloc
-    needle = "#{" + name + "}"
-    if lex.text(src, lo).contains(needle) == 1
-        1
-    else
-        ub_reads(src, lex, lo + 1, hi, skip, name)
-
-# Whether the token at `j` names a struct this file declares with `Drop`: `struct T impl …,
-# Drop` or the item `impl T Drop`.
-fn ub_drop_ctor(src: &String, lex: &Lex, n: Int, j: Int) -> Int ! alloc
-    name = lex.text(src, j)
-    ub_drop_decl(src, lex, n, 0, &name)
-
-fn ub_drop_decl(src: &String, lex: &Lex, n: Int, k: Int, name: &String) -> Int ! alloc
-    if k + 2 >= n
-        0
-    elsif lex.kind(k) == TK_IDENT && lex.kind(k + 1) == TK_IDENT && lex.text(src, k + 1).eq(name) == 1
-        w = lex.text(src, k)
-        if w.eq("struct") == 1 && ub_header_has_drop(src, lex, n, k + 2) == 1
-            1
-        elsif w.eq("impl") == 1 && ub_header_has_drop(src, lex, n, k + 2) == 1
-            1
-        else
-            ub_drop_decl(src, lex, n, k + 1, name)
-    else
-        ub_drop_decl(src, lex, n, k + 1, name)
+# Index local Drop declarations once rather than scanning the entire file
+# for each constructor candidate. Preserve the existing header predicate.
+fn ub_drop_names(src: &String, lex: &Lex) -> Dict[String, Int] ! alloc
+    let names: Dict[String, Int] = {}
+    n = lex.len()
+    k = 0
+    while k + 2 < n
+        if lex.kind(k) == TK_IDENT && lex.kind(k + 1) == TK_IDENT
+            w = lex.text(src, k)
+            if w.eq("struct") == 1 || w.eq("impl") == 1
+                if ub_header_has_drop(src, lex, n, k + 2) == 1
+                    name = lex.text(src, k + 1)
+                    names[name] = 1
+        k = k + 1
+    names
 
 fn ub_header_has_drop(src: &String, lex: &Lex, n: Int, k: Int) -> Int ! alloc
     if k >= n
