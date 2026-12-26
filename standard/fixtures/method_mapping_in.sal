@@ -1,0 +1,6 @@
+fn main() -> Int ! alloc
+    list_push(xs, {a: 1, b: 2})
+    dict_put(d, "nested", {a: {x: 1, y: 2}, b: {x: 3, y: 4}})
+    dict_len({a: 1, b: 2})
+    list_push(xs, {[k]: v for k, v in d.items()})
+    0

@@ -1,0 +1,31 @@
+# Modern SAL style in standard
+
+Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work independent of compiler fixes.
+
+## Work items
+
+- [ ] Make existing cops safe on mapping literals, computed keys, nested maps,
+  spreads, comprehensions, subscripts, membership, union and compound writes.
+  First implementation: count braces in the Style/Method argument scanner;
+  regression fixtures cover nested literals and the comma in pair iteration.
+- [ ] Audit shared tokenization and argument scanning (including Style/StdApi,
+  strings, comments and multiline syntax).
+- [ ] Prefer idiomatic mapping literals, membership, iteration and comprehensions
+  where equivalence can be proven. Preserve get/Option semantics, ownership,
+  evaluation order, map type, duplicate keys and effects; do not mechanically
+  replace get by indexing or owned snapshots by borrowed iteration.
+- [ ] Evaluate modernizing the linter's own data structures with typed maps,
+  methods and iteration; benchmark before changing hot paths.
+- [ ] Add implicit shared-self style support only after compiler PR #41 lands
+  and its syntax is supported by both compilers. Keep mutable and consuming
+  receivers explicit.
+- [ ] Update style documentation; ensure JSON spans, ranged fixes, comment
+  preservation, idempotence and semantic regression tests.
+- [ ] Validate with cargo test --test standard -- --test-threads=1, standard
+  check on changed SAL sources, then the full CI gate on the exact final SHA.
+  Do not merge without authorization or relax existing tests.
+
+## Validation
+
+First change has not been executed locally. Keep the work items open until
+the corresponding tests pass.

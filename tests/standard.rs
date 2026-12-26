@@ -604,3 +604,21 @@ fn standard_lexer_rstring_ok() {
     let out = run_standard(&["check", &path]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn standard_fix_method_with_mapping_arguments() {
+    let input = read_fixture("method_mapping_in.sal");
+    let want = read_fixture("method_mapping_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("fixed mapping arguments must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
