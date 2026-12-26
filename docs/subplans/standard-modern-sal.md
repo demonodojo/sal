@@ -13,7 +13,11 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
   strings, comments and multiline syntax). Style/StdApi now scans all three
   delimiter types, skips quoted strings, refuses comments in rewrites and
   checks exact arity (including zero-argument getcwd_str). StdApi now also
-  skips qualified calls and local definitions.
+  skips qualified calls and local definitions. Method, StdApi and MapWrite
+  now share one argument scanner with a stack of expected closing
+  delimiters. It records the first two top-level commas, rejects mismatched
+  nesting, empty/trailing arguments and comments, and ignores quoted
+  delimiters. Existing generic-type scanning remains separate.
 - [ ] Prefer idiomatic mapping literals, membership, iteration and comprehensions
   where equivalence can be proven. First rule: Style/EmptyMap rewrites an
   empty Dict constructor only when a same-line let annotation supplies the
@@ -68,5 +72,5 @@ Base: main at `8f7899d2a8fc61f1536aa4d9462777d867c4bb81`. Keep this work indepen
 
 ## Validation
 
-CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Union/spread and internal modernization are not yet validated. Keep the work items open until
+CI run 51930305689 at e0573f9: area-standard passed 55 tests; kernels and drops failed standalone runtime linkage (sal_mask_select_count, sal_tensor_select_into), tracked by PR #40. Run 51930907598 at bc8e7a8e: area-standard passed 61 tests. Run 51931306506 at 77a78f16: area-standard passed 66 tests, including union/spread, indentation stack and patch selection. Subsequent patch assembly and shared scanning are not yet validated. Keep the work items open until
 the corresponding tests pass.
