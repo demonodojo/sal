@@ -3163,8 +3163,8 @@ impl Ctx<'_> {
         // `r = if … r0 … else f(..)`: every branch hands over an enum box the fn owns (a fresh one,
         // or a local released with `enum_free` whose flag that branch clears), so `r` owns it.
         let if_kind = if matches!(init, Expr::If { .. }) { self.hands_owned(init, &[]) } else { None };
-        // `x = Null` of a rebound local: a tag its release ignores.
-        let unit = if self.rebound.contains(name) && matches!(init, Expr::Ident { .. }) {
+        // `x = Null`: a tag its release ignores, until a rebinding or a `&mut x` puts a box there.
+        let unit = if matches!(init, Expr::Ident { .. }) {
             rebind_kind(init)
         } else {
             None

@@ -170,6 +170,12 @@ pub fn set_extern_structs(structs: Vec<StructDef>) {
     EXTERN_STRUCTS.with(|s| *s.borrow_mut() = structs);
 }
 
+/// `name` is an enum of the module graph.
+pub(crate) fn is_enum_name(name: &str) -> bool {
+    let has = |enums: &Vec<EnumDef>| enums.iter().any(|e| e.name == name);
+    LOCAL_ENUMS.with(|s| has(&s.borrow())) || EXTERN_ENUMS.with(|s| has(&s.borrow()))
+}
+
 /// A pattern name that is a variant without payload (`None`), not a binding.
 fn is_variant_name(n: &str) -> bool {
     let last = n.rsplit("__").next().unwrap_or(n);

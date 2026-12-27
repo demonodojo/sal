@@ -1,0 +1,20 @@
+# exit: 7
+import "../../../std/prelude.sal"
+enum Shape
+    Empty
+    Named(String)
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+fn main() -> Int ! alloc
+    m = Mutex.new(Empty)
+    m.lock x =>
+        *x = Named("abcd" + "e")
+    k = m.lock x => size(x)
+    n = Mutex.new(Named("q" + "q"))
+    n.lock x =>
+        *x = Empty
+    k + 2 + n.lock x => size(x)

@@ -1254,16 +1254,31 @@ fn deref_pointee_string(target: &Expr, strings: &StringEnv) -> bool {
         if matches!(inner.as_ref(), Type::Named { name, args, .. } if name == "String" && args.is_empty()))
 }
 
+/// The enum that the reference `r` points at.
+fn pointee_enum(r: &Expr, strings: &StringEnv) -> Option<Type> {
+    match strings.expr_type(r)? {
+        Type::Ref { inner, .. } if matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name)) => {
+            Some(inner.as_ref().clone())
+        }
+        _ => None,
+    }
+}
+
 /// SPEC «Memoria»: `*r = v` releases the value that `r` pointed at before writing `v`: a `String`,
-/// or a one-field struct around one.
+/// an enum, or a one-field struct around one.
 fn drop_cell_string(target: &Expr, cell: &str, strings: &StringEnv, counter: &mut u32, instructions: &mut Vec<IrInst>) {
     if deref_pointee_string(target, strings) {
         let old = cell_get(cell, counter, instructions);
         emit_owned_value_drop(&old, &string_type(target.span()), strings, counter, instructions);
         return;
     }
-    // A one-field struct is its field.
     let Expr::Unary { op: UnOp::Deref, expr, .. } = target else { return };
+    if let Some(ty) = pointee_enum(expr, strings) {
+        let old = cell_get(cell, counter, instructions);
+        emit_owned_value_drop(&old, &ty, strings, counter, instructions);
+        return;
+    }
+    // A one-field struct is its field.
     let field = strings
         .expr_type(expr)
         .and_then(|t| strings.struct_name_for_type(t))
@@ -4092,6 +4107,11 @@ fn lower_stmt(
                         }
                     } else if deref_pointee_string(target, strings) {
                         emit_owned_value_drop(&old, &string_type(target.span()), strings, counter, instructions);
+                    } else if let Some(ty) = match target {
+                        Expr::Unary { expr, .. } => pointee_enum(expr, strings),
+                        _ => None,
+                    } {
+                        emit_owned_value_drop(&old, &ty, strings, counter, instructions);
                     }
                 }
                 cell_write_back(&name, &v, instructions);

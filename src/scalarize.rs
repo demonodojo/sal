@@ -118,8 +118,9 @@ fn struct_layout_name(ty: &Type, structs: &HashMap<String, StructDef>) -> Option
     structs.contains_key(name).then(|| name.to_string())
 }
 
-/// `T` in `&mut T` is reached through a cell: scalar slots and transparent one-field structs
-/// have no box of their own, including concrete generic instances.
+/// `T` in `&mut T` is reached through a cell: scalar slots, enums (a variant without payload is
+/// its tag) and transparent one-field structs have no box of their own, including concrete
+/// generic instances.
 pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     let mut ty = ty;
     while let Type::Ref { inner, .. } = ty {
@@ -131,20 +132,30 @@ pub fn is_cell_type(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
         {
             true
         }
+        Type::Named { name, .. } | Type::Qualified { name, .. }
+            if !structs.contains_key(name) && crate::borrowck::is_enum_name(name) =>
+        {
+            true
+        }
         _ => struct_layout_name(ty, structs)
             .and_then(|name| structs.get(&name))
             .is_some_and(crate::layout::is_transparent_struct),
     }
 }
 
-/// A cell type whose value has to be released: a `String`, or a one-field struct around one.
+/// A cell type whose value has to be released: a `String`, an enum, or a one-field struct
+/// around one.
 pub fn cell_needs_drop(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
     let mut ty = ty;
     while let Type::Ref { inner, .. } = ty {
         ty = inner;
     }
     match ty {
-        Type::Named { name, .. } | Type::Qualified { name, .. } if name == "String" => true,
+        Type::Named { name, .. } | Type::Qualified { name, .. }
+            if name == "String" || !structs.contains_key(name) && crate::borrowck::is_enum_name(name) =>
+        {
+            true
+        }
         _ => struct_layout_name(ty, structs)
             .and_then(|name| structs.get(&name))
             .is_some_and(|sd| {
