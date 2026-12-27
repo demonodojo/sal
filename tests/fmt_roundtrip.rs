@@ -291,7 +291,7 @@ protocol Sized[T]
     let out = format_program_with_comments(&prog, src);
     assert!(out.starts_with("# the protocol\nprotocol Sized[T]\n"), "{out}");
     assert!(
-        out.contains("    # above len\n    method len(&self) -> Int\n"),
+        out.contains("    # above len\n    method len() -> Int\n"),
         "the comment above a signature did not stay there:\n{out}"
     );
     assert!(
@@ -299,7 +299,7 @@ protocol Sized[T]
         "the trailing comment on a signature moved:\n{out}"
     );
     assert!(
-        out.contains("    # above twice\n    method twice(&self) -> Int\n        # inside the provided body\n        self.len() + self.len()"),
+        out.contains("    # above twice\n    method twice() -> Int\n        # inside the provided body\n        self.len() + self.len()"),
         "the comment above a provided method moved:\n{out}"
     );
     let again = format_program_with_comments(&parse(&out).expect("reparse"), &out);

@@ -604,7 +604,8 @@ fn lambda_captures(
     for (name, span) in ordered {
         if params.contains(&name) || locals.contains(&name) || callees.contains(&name)
             || env.fns.contains_key(&name) || env.consts.contains_key(&name)
-            || env.structs.contains_key(&name) || env.enums.contains_key(&name) { continue }
+            || env.structs.contains_key(&name) || env.enums.contains_key(&name)
+            || env.unit_variant_uses.borrow().contains(&(span.start, span.end)) { continue }
         let Some(ty) = entries.iter().find(|e| e.span_start == span.start && e.span_end == span.end).map(|e| e.ty.clone()) else { continue };
         let by_value = is_copy_capture(&ty, &env.structs);
         let param_ty = if by_value { ty } else { Type::Ref { mutable: false, lifetime: None, inner: Box::new(ty), span } };

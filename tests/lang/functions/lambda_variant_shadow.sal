@@ -1,0 +1,10 @@
+# exit: 42
+enum Kind
+    Value
+
+fn apply(f: fn(Int) -> Int) -> Int
+    f(2)
+
+fn main() -> Int
+    Value = 40
+    apply(x => Value + x)

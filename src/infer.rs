@@ -51,6 +51,8 @@ pub struct TypeEnv {
     pub any_coercions: std::cell::RefCell<HashMap<(u32, u32), (String, String)>>,
     /// Constants visible in this module (own and imported), after qualify.
     pub consts: HashMap<String, crate::consteval::ConstValue>,
+    /// Identifier spans resolved as payload-free enum variants rather than local bindings.
+    pub(crate) unit_variant_uses: std::cell::RefCell<HashSet<(u32, u32)>>,
     /// Calls to a generic fn seen while inferring, for `specialize::monomorphize`:
     /// (calling fn, call span) → (callee, its type arguments in `type_params` order, or
     /// `None` when some argument type is not concrete).
@@ -108,6 +110,7 @@ impl Default for TypeEnv {
             protocol_calls: Default::default(),
             any_coercions: Default::default(),
             consts: HashMap::new(),
+            unit_variant_uses: Default::default(),
             generic_calls: Default::default(),
             current_fn: Default::default(),
             generic_ctors: Default::default(),
@@ -321,6 +324,7 @@ pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<Inf
     }
     types.protocol_calls.borrow_mut().clear();
     types.any_coercions.borrow_mut().clear();
+    types.unit_variant_uses.borrow_mut().clear();
     let mut out = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
@@ -1055,14 +1059,17 @@ Expr::Int { .. } => Type::Named {
             None if types.consts.contains_key(name) => types.consts[name].ty(*span),
             None => match find_enum_variant_call(name, types) {
                 // A payload-free variant used as a value.
-                Some((edef, v)) if v.fields.is_empty() => Type::Named {
-                    name: edef.name.clone(),
-                    args: edef
-                        .type_params
-                        .iter()
-                        .map(|_| Type::Named { name: "Unknown".into(), args: vec![], span: *span })
-                        .collect(),
-                    span: *span,
+                Some((edef, v)) if v.fields.is_empty() => {
+                    types.unit_variant_uses.borrow_mut().insert((span.start, span.end));
+                    Type::Named {
+                        name: edef.name.clone(),
+                        args: edef
+                            .type_params
+                            .iter()
+                            .map(|_| Type::Named { name: "Unknown".into(), args: vec![], span: *span })
+                            .collect(),
+                        span: *span,
+                    }
                 },
                 _ => {
                     return Err(vec![Diagnostic::new(
