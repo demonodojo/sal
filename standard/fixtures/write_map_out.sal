@@ -1,0 +1,5 @@
+fn main() -> Int ! alloc, panic
+    d = {first: 1}
+    d["first"] = 40 # keep
+    d["second"] = 2
+    d["first"] + d["second"]

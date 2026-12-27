@@ -604,3 +604,442 @@ fn standard_lexer_rstring_ok() {
     let out = run_standard(&["check", &path]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn standard_fix_method_with_mapping_arguments() {
+    let input = read_fixture("method_mapping_in.sal");
+    let want = read_fixture("method_mapping_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("fixed mapping arguments must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_fix_stdapi_nested_arguments() {
+    let input = read_fixture("stdapi_nested_in.sal");
+    let want = read_fixture("stdapi_nested_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_stdapi_skips_wrong_arity_and_comments() {
+    let input = read_fixture("stdapi_nested_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_fix_empty_map_with_explicit_type() {
+    let input = read_fixture("empty_map_in.sal");
+    let want = read_fixture("empty_map_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("typed empty literals must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_empty_map_requires_matching_annotation() {
+    let input = read_fixture("empty_map_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_method_keeps_comments_in_mapping_arguments() {
+    let input = "fn main() -> Int ! alloc\n    list_push(xs, {a: 1, # keep\n        b: 2})\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_fix_mapping_membership_literals() {
+    let input = read_fixture("membership_in.sal");
+    let want = read_fixture("membership_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("membership operators must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_membership_does_not_reorder_effectful_operands() {
+    let input = read_fixture("membership_effects_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, read_fixture("membership_effects_out.sal"));
+    assert!(!got.contains(" in "));
+}
+
+#[test]
+fn standard_membership_keeps_shadowed_builtin() {
+    let input = "fn dict_has(a: Int, b: Int) -> Bool\n    a == b\n\nfn main() -> Bool\n    d = 2\n    dict_has(d, 1)\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_fix_mapping_delete_literals() {
+    let input = read_fixture("delete_map_in.sal");
+    let want = read_fixture("delete_map_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("delete expressions must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_mapping_operator_fixtures_preserve_execution() {
+    // These are actual SAL programs rather than token-only examples.
+    // Compile and run both sides of each rewrite, checking the result by hand.
+    for stem in ["membership", "delete_map", "write_map", "map_literal", "map_comprehension", "map_merge"] {
+        for suffix in ["in", "out"] {
+            let path = root().join("standard/fixtures").join(format!("{stem}_{suffix}.sal"));
+            let opts = CompileOptions {
+                toolchain: Default::default(),
+                output: None,
+                release: false,
+                instrument: false,
+                device: "cpu".into(),
+                project_root: root(),
+                skip_link: false,
+            };
+            let art = compile_file(&path, &opts).expect("compile mapping fixture");
+            let result = Command::new(art.binary.expect("fixture binary"))
+                .output()
+                .expect("run mapping fixture");
+            assert_eq!(result.status.code(), Some(42), "{path:?}");
+            assert!(result.stdout.is_empty(), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn standard_fix_mapping_write_literals() {
+    let input = read_fixture("write_map_in.sal");
+    let want = read_fixture("write_map_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("indexed assignments must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_mapping_write_preserves_evaluation_and_expression_context() {
+    let input = read_fixture("write_map_effects_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, read_fixture("write_map_effects_out.sal"));
+}
+
+#[test]
+fn standard_fix_mapping_construction_literal() {
+    let input = read_fixture("map_literal_in.sal");
+    let want = read_fixture("map_literal_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("merged mapping literal must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_map_literal_preserves_barriers() {
+    let input = read_fixture("map_literal_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_fix_mapping_range_comprehension() {
+    let input = read_fixture("map_comprehension_in.sal");
+    let want = read_fixture("map_comprehension_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("range comprehension must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_map_comprehension_skips_effects_and_extra_statements() {
+    let input = read_fixture("map_comprehension_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_fix_mapping_union_and_spread() {
+    let input = read_fixture("map_merge_in.sal");
+    let want = read_fixture("map_merge_out.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(got, want);
+    sal_compiler::parser::parse(&got).expect("union and spread must parse");
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, got);
+}
+
+#[test]
+fn standard_map_merge_skips_unknown_receivers_and_effectful_operands() {
+    let input = read_fixture("map_merge_skip_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_map_merge_preserves_trailing_comment() {
+    let input = read_fixture("map_merge_comment_in.sal");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success());
+    assert_eq!(got, read_fixture("map_merge_comment_out.sal"));
+}
+
+#[test]
+fn standard_lexer_repeated_indent_and_dedent() {
+    // A wide source with a shallow stack used to retain one dead entry per
+    // block. Exercise dedents, a second level, and the final sentinel.
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for _ in 0..256 {
+        input.push_str("    if yes\n        if again\n            strdup(\"x\")\n    noop()\n");
+        want.push_str("    if yes\n        if again\n            d\"x\"\n    noop()\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_stdapi_keeps_local_and_qualified_calls() {
+    let input = "fn read_fd(a: Int, b: Int, c: Int) -> Int\n    a + b + c\n\nfn main() -> Int\n    read_fd(1, 2, 3)\n    other.close_fd(1)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_assemble_many_patches_in_original_byte_order() {
+    // Mix shortened, lengthened and nested patches, with a multibyte
+    // comment between them. The nested call is fixed on subsequent passes.
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for _ in 0..128 {
+        input.push_str("    strdup(\"a\") # café\n    str_len(str_slice(s, 0, 1))\n    int_to_str(77)\n");
+        want.push_str("    d\"a\" # café\n    s.slice(0, 1).len()\n    (77).to_str()\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}
+
+#[test]
+fn standard_assemble_ranged_patches_with_utf8_and_multiple_passes() {
+    let input = "fn main() -> Int ! alloc\n    strdup(\"outside\") # café\n    str_len(str_slice(s, 0, 1))\n    int_to_str(77)\n    strdup(\"outside\")\n    0\n";
+    let lo = input.find("str_len").unwrap().to_string();
+    let hi = (input.find("int_to_str(77)").unwrap() + "int_to_str(77)".len()).to_string();
+    let (_dir, got, out) = fix_with(input, &["--start", &lo, "--end", &hi]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(got, "fn main() -> Int ! alloc\n    strdup(\"outside\") # café\n    s.slice(0, 1).len()\n    (77).to_str()\n    strdup(\"outside\")\n    0\n");
+}
+
+#[test]
+fn standard_shared_argument_scanner_nested_delimiters() {
+    let input = "fn main() -> Int ! alloc\n    list_push(xs, {a: f(1, [2, 3]), b: \"x,y)]}\"})\n    read_fd(f({a: 1, b: 2}), buf, g(1, 2))\n    0\n";
+    let want = "fn main() -> Int ! alloc\n    xs.push({a: f(1, [2, 3]), b: \"x,y)]}\"})\n    Fd.new(f({a: 1, b: 2})).read(buf, g(1, 2))\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_shared_argument_scanner_rejects_malformed_calls() {
+    // The style lexer is not a full parser. Even invalid source must not
+    // be "fixed" by interpreting a missing argument as a real argument.
+    let input = "fn main() -> Int\n    list_push(xs,)\n    list_push(, v)\n    read_fd(1, , 2)\n    close_fd(1,)\n    list_push(xs, {a: (1}))\n    read_fd({a: [1}, 2], buf, 3)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_constant_dependency_sets_preserve_order_and_fixed_point() {
+    // Declarations are deliberately in reverse dependency order.
+    // The set is only used for membership, never for diagnostic ordering.
+    let mut input = String::from("BASE = 1\n\n");
+    let mut want = input.clone();
+    for i in (0..64).rev() {
+        let dep = if i == 0 {
+            String::from("BASE")
+        } else {
+            format!("C_{}()", i - 1)
+        };
+        input.push_str(&format!("fn C_{i}() -> Int\n    {dep} + 1\n\n"));
+        want.push_str(&format!("C_{i} = {} + 1\n\n", dep.trim_end_matches("()")));
+    }
+    input.push_str("fn main() -> Int\n    C_63() + C_0()\n");
+    want.push_str("fn main() -> Int\n    C_63 + C_0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}
+
+#[test]
+fn standard_shared_definition_index_keeps_generic_and_spaced_declarations() {
+    let input = "fn str_len (x: Int) -> Int\n    x\n\nfn read_fd[T](a: T, b: Int, c: Int) -> Int\n    b + c\n\nfn main() -> Int\n    str_len(42)\n    read_fd(1, 2, 3)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success());
+    assert_eq!(got, input);
+}
+
+#[test]
+fn standard_mapping_index_preserves_operator_eligibility() {
+    let mut input = String::from("fn main() -> Int ! alloc\n    other.dict_has(d, \"x\")\n");
+    let mut want = input.clone();
+    for _ in 0..128 {
+        input.push_str("    dict_has(d, \"x\")\n    dict_remove(d, \"y\")\n");
+        want.push_str("    d.has(\"x\")\n    (delete d[\"y\"])\n");
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_unusedbinding_reference_index_is_per_item() {
+    let input = "fn first() -> Int ! alloc\n    shared = make()\n    keep = make()\n    print_str(f\"#{keep}\")\n    0\n\nfn second() -> Int ! alloc\n    shared = make()\n    use(shared)\n    0\n";
+    let want = "fn first() -> Int ! alloc\n    make()\n    keep = make()\n    print_str(f\"#{keep}\")\n    0\n\nfn second() -> Int ! alloc\n    shared = make()\n    use(shared)\n    0\n";
+    let (_dir, got, out) = fix_in_temp(input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn standard_unusedbinding_reference_index_many_candidates() {
+    let mut input = String::from("fn main() -> Int ! alloc\n");
+    let mut want = input.clone();
+    for i in 0..128 {
+        input.push_str(&format!("    unused_{i} = make()\n    used_{i} = make()\n    consume(used_{i})\n"));
+        want.push_str(&format!("    make()\n    used_{i} = make()\n    consume(used_{i})\n"));
+    }
+    input.push_str("    0\n");
+    want.push_str("    0\n");
+    let (_dir, got, out) = fix_in_temp(&input);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got, want);
+    let (_dir, again, out) = fix_in_temp(&got);
+    assert!(out.status.success());
+    assert_eq!(again, want);
+}
+
+#[test]
+fn standard_name_index_protocol_supports_dict_and_tree_map() {
+    // Exercise both implementations through the exact generic helper used
+    // by ConstFn, rather than a separate copy of the protocol logic.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("index.sal");
+    let util = root().join("standard/util.sal");
+    let tree = root().join("std/collections/tree_map.sal");
+    let source = format!(
+        "import \"{}\"\nimport \"{}\"\n\nfn main() -> Int ! alloc\n    let d: Dict[String, Int] = {{a: 1}}\n    let t: TreeMap[String, Int] = {{a: 1}}\n    if name_index_has(&d, &\"a\") && name_index_has(&t, &\"a\") && !name_index_has(&t, &\"missing\")\n        42\n    else\n        1\n",
+        util.display(), tree.display()
+    );
+    fs::write(&path, source).expect("write protocol test");
+    let opts = CompileOptions {
+        toolchain: Default::default(), output: None, release: false,
+        instrument: false, device: "cpu".into(), project_root: root(), skip_link: false,
+    };
+    let art = compile_file(&path, &opts).expect("compile generic index");
+    let result = Command::new(art.binary.expect("binary")).output().expect("run index");
+    assert_eq!(result.status.code(), Some(42));
+}

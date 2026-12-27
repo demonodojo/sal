@@ -1,0 +1,9 @@
+fn main() -> Int ! alloc
+    d = {first: 1, second: 2}
+    if !(delete d["first"])
+        return 1
+    if (delete d["missing"])
+        return 2
+    if (delete d["second"]) && d.len() == 0
+        return 42
+    3

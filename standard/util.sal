@@ -1,4 +1,5 @@
 import lexer
+import "../std/collections/mapping.sal"
 
 fn skip_nl(lex: &Lex, n: Int, i: Int) -> Int ! alloc
     if i >= n
@@ -19,3 +20,22 @@ fn defines_fn(src: &String, name: &String) -> Int ! alloc
             return 1
         at = src.index_from(&head, after)
     0
+
+# Index declarations once per lint pass. The token stream excludes comments
+# and string contents, and also recognizes whitespace before '(' or '['.
+# Be conservative about any fn declaration, including extern and generic ones.
+fn local_fn_names(src: &String, lx: &Lex) -> Dict[String, Int] ! alloc
+    let names: Dict[String, Int] = {}
+    i = 0
+    while i + 1 < lx.len()
+        if lx.kind(i) == TK_IDENT && lx.kind(i + 1) == TK_IDENT
+            if lx.text(src, i).eq("fn") == 1
+                name = lx.text(src, i + 1)
+                names[name] = 1
+        i = i + 1
+    names
+
+# Read-only membership works for either Dict or another Mapping implementation.
+# Keep the protocol boundary independent of a particular indexing strategy.
+fn name_index_has[M: Mapping[String, Int]](names: &M, name: &String) -> Bool
+    names.has(name)

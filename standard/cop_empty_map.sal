@@ -1,0 +1,282 @@
+import lexer
+import patch
+import cop_method
+
+CODE_EMPTY_MAP = "Style/EmptyMap"
+
+CODE_MAP_LITERAL = "Style/MapLiteral"
+
+# Return the end of one physical line, without its newline.
+fn map_literal_line_end(src: &String, start: Int) -> Int ! alloc
+    end = start
+    while end < src.len() && src.char(end) != 10
+        end = end + 1
+    end
+
+# Only consume a complete same-indent indexed write with literal operands.
+# A comment, a different receiver, a calculated expression, or any other
+# statement is a barrier. Preserve the order, including repeated keys.
+fn map_literal_entry(src: &String, line_start: Int, line_end: Int, indent: &String, name: &String) -> String ! alloc
+    prefix = indent + name + "["
+    open = line_start + prefix.len() - 1
+    if open >= line_end || src.slice(line_start, open + 1).eq(prefix) == 0
+        return d""
+    close = scan_closer(src, open, line_end, 91, 93)
+    if close < 0
+        return d""
+    eq = skip_spaces(src, close + 1, line_end)
+    if eq >= line_end || src.char(eq) != 61
+        return d""
+    key = trim_copy(&src.slice(open + 1, close))
+    value = trim_copy(&src.slice(eq + 1, line_end))
+    if membership_literal(&key) == 0 || membership_literal(&value) == 0
+        return d""
+    "[" + key + "]: " + value
+
+fn map_literal_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    entries = d""
+    count = 0
+    last = end
+    pos = line_end + 1
+    while pos < src.len()
+        next_end = map_literal_line_end(src, pos)
+        entry = map_literal_entry(src, pos, next_end, &indent, name)
+        if entry.len() == 0
+            break
+        if count == 0
+            entries = entry
+        else
+            entries = entries + ", " + entry
+        count = count + 1
+        last = next_end
+        pos = next_end + 1
+    # Keep isolated writes and terminal statements unchanged. A following
+    # statement at the same indentation provides a clear block boundary.
+    if count < 2 || pos >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, pos)
+    if pos + indent.len() >= following_end
+        return off_skip()
+    if src.slice(pos, pos + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(pos + indent.len())
+    if c == 32 || c == 35 || c == 9
+        return off_skip()
+    off_new(CODE_MAP_LITERAL, d"initialize the dictionary with one literal", start, last, 1, "{" + entries + "}")
+
+
+CODE_MAP_COMPREHENSION = "Style/MapComprehension"
+
+fn map_integer_literal(s: &String) -> Int ! alloc
+    if s.len() == 0
+        return 0
+    start = 0
+    if s.char(0) == 45
+        start = 1
+    if start >= s.len()
+        return 0
+    if is_digit(s.char(start)) == 1 && s.skip(start, 3, 0) == s.len()
+        1
+    else
+        0
+
+# Only the induction variable and integer literals, with a small set of
+# arithmetic expressions. No reads of the map, calls, references or effects.
+fn map_comprehension_value(s: &String, name: &String) -> Int ! alloc
+    if s.eq(name) == 1 || map_integer_literal(s) == 1
+        return 1
+    if s.eq(name + " * " + name) == 1
+        return 1
+    if s.eq(name + " + " + name) == 1
+        return 1
+    0
+
+fn map_comprehension_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    head_start = line_end + 1
+    if head_start >= src.len()
+        return off_skip()
+    head_end = map_literal_line_end(src, head_start)
+    prefix = indent + "for "
+    if head_start + prefix.len() >= head_end
+        return off_skip()
+    if src.slice(head_start, head_start + prefix.len()).eq(prefix) == 0
+        return off_skip()
+    head = trim_copy(&src.slice(head_start + prefix.len(), head_end))
+    sep = head.index_of(" in ")
+    if sep <= 0
+        return off_skip()
+    variable = head.slice(0, sep)
+    if is_bare_ident(&variable) == 0 || variable.eq(name) == 1
+        return off_skip()
+    range = head.slice(sep + 4, head.len())
+    dots = range.index_of("..")
+    if dots <= 0
+        return off_skip()
+    if map_integer_literal(&range.slice(0, dots)) == 0 || map_integer_literal(&range.slice(dots + 2, range.len())) == 0
+        return off_skip()
+    body_start = head_end + 1
+    if body_start >= src.len()
+        return off_skip()
+    body_end = map_literal_line_end(src, body_start)
+    body_prefix = indent + "    " + name + "[" + variable + "] = "
+    if body_start + body_prefix.len() >= body_end
+        return off_skip()
+    if src.slice(body_start, body_start + body_prefix.len()).eq(body_prefix) == 0
+        return off_skip()
+    value = trim_copy(&src.slice(body_start + body_prefix.len(), body_end))
+    if map_comprehension_value(&value, &variable) == 0
+        return off_skip()
+    # Do not consume a loop with more than one statement or a comment.
+    # Require a following statement in the initializer's own block.
+    following = body_end + 1
+    if following >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, following)
+    if following + indent.len() >= following_end
+        return off_skip()
+    if src.slice(following, following + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(following + indent.len())
+    if c == 32 || c == 9 || c == 35
+        return off_skip()
+    fix = "{[" + variable + "]: " + value + " for " + variable + " in " + range + "}"
+    off_new(CODE_MAP_COMPREHENSION, d"initialize the dictionary with a range comprehension", start, body_end, 1, fix)
+
+CODE_MAP_UNION = "Style/MapUnion"
+
+CODE_MAP_SPREAD = "Style/MapSpread"
+
+# A same-block, immediately preceding typed literal proves the receiver
+# is a local Dict, not a user-defined update method or an imported module.
+fn map_merge_collect(src: &String, let_start: Int, start: Int, end: Int, name: &String) -> Off ! alloc
+    if map_write_statement(src, let_start, end) == 0
+        return off_skip()
+    if src.char(start) != 123
+        return off_skip()
+    close = scan_closer(src, start, end, 123, 125)
+    if close != end - 1
+        return off_skip()
+    line_end = map_literal_line_end(src, end)
+    if trim_copy(&src.slice(end, line_end)).len() != 0
+        return off_skip()
+    line_start = let_start
+    while line_start > 0 && src.char(line_start - 1) != 10
+        line_start = line_start - 1
+    indent = src.slice(line_start, let_start)
+    next_start = line_end + 1
+    if next_start >= src.len()
+        return off_skip()
+    next_end = map_literal_line_end(src, next_start)
+    call_start = next_start + indent.len()
+    prefix = indent + name + ".update("
+    if next_start + prefix.len() >= next_end
+        return off_skip()
+    if src.slice(next_start, next_start + prefix.len()).eq(prefix) == 0
+        return off_skip()
+    open = next_start + prefix.len() - 1
+    rp = scan_closer(src, open, next_end, 40, 41)
+    if rp < 0
+        return off_skip()
+    other = trim_copy(&src.slice(open + 1, rp))
+    if is_bare_ident(&other) == 0 || other.eq(name) == 1
+        return off_skip()
+    if map_write_statement(src, call_start, rp + 1) == 0
+        return off_skip()
+    # Do not remove a statement that might be the value of its block.
+    following = next_end + 1
+    if following >= src.len()
+        return off_skip()
+    following_end = map_literal_line_end(src, following)
+    if following + indent.len() >= following_end
+        return off_skip()
+    if src.slice(following, following + indent.len()).eq(indent) == 0
+        return off_skip()
+    c = src.char(following + indent.len())
+    if c == 32 || c == 9 || c == 35
+        return off_skip()
+    if src.slice(start, end).eq("{}") == 1 && trim_copy(&src.slice(rp + 1, next_end)).len() == 0
+        off_new(CODE_MAP_SPREAD, d"initialize the dictionary by moving the source map", start, next_end, 1, "{..." + other + "}")
+    else
+        off_new(CODE_MAP_UNION, d"use |= for dictionary update", call_start, rp + 1, 1, name + " |= " + other)
+
+# The annotation supplies the type of {}, unlike an untyped binding.
+# Limit the rewrite to a complete, single-line constructor whose type
+# arguments exactly match the annotation.
+fn empty_map_consider(src: &String, lx: &Lex, i: Int) -> Off ! alloc
+    if lx.kind(i) != TK_IDENT || lx.text(src, i).eq("let") == 0
+        return off_skip()
+    before = lx.start(i) - 1
+    while before >= 0
+        c = src.char(before)
+        if c == 10
+            break
+        if c != 32
+            return off_skip()
+        before = before - 1
+    start = lx.end(i)
+    end = start
+    while end < src.len()
+        c = src.char(end)
+        if c == 10 || c == 35
+            break
+        end = end + 1
+    line = src.slice(start, end)
+    colon = line.index_of(":")
+    eq = line.index_of("=")
+    if colon < 0 || eq <= colon
+        return off_skip()
+    name = trim_copy(&line.slice(0, colon))
+    if is_bare_ident(&name) == 0
+        return off_skip()
+    ty = trim_copy(&line.slice(colon + 1, eq))
+    if ty.len() < 6 || ty.slice(0, 5).eq("Dict[") == 0
+        return off_skip()
+    info = bracket_info(&ty, 4, ty.len())
+    if info.ok == 0 || info.end_after != ty.len() || info.type_n != 2
+        return off_skip()
+    rhs_start = eq + 1
+    while rhs_start < line.len() && is_ws(line.char(rhs_start)) == 1
+        rhs_start = rhs_start + 1
+    rhs_end = trim_right_at(&line, line.len(), rhs_start)
+    rhs = line.slice(rhs_start, rhs_end)
+    if rhs.len() > 0 && rhs.char(0) == 123
+        merge = map_merge_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
+        if merge.start >= 0
+            return merge
+    if rhs.eq("{}") == 1
+        if ty.eq("Dict[Int, Int]") == 1
+            comprehension = map_comprehension_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
+            if comprehension.start >= 0
+                return comprehension
+        return map_literal_collect(src, lx.start(i), start + rhs_start, start + rhs_end, &name)
+    want = "Dict.new" + ty.slice(4, ty.len()) + "()"
+    if rhs.eq(want) == 0
+        return off_skip()
+    off_new(CODE_EMPTY_MAP, d"use {} with an explicit Dict annotation", start + rhs_start, start + rhs_end, 1, d"{}")
+
+fn cop_empty_map(src: &String, lx: &Lex, offs: &mut List[Off]) -> Int ! alloc
+    i = 0
+    while i < lx.len()
+        off = empty_map_consider(src, lx, i)
+        if off.start >= 0
+            offs.push(off)
+        i = i + 1
+    0

@@ -1,0 +1,5 @@
+fn main() -> Int ! alloc, panic
+    d = {first: 1}
+    dict_put(d, "first", 40) # keep
+    dict_put(d, "second", 2)
+    d["first"] + d["second"]

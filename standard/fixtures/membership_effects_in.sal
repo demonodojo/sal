@@ -1,0 +1,4 @@
+fn main() -> Int ! alloc
+    dict_has(d, key())
+    dict_has(get_map(), "a")
+    0

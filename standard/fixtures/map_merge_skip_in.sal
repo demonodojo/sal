@@ -1,0 +1,9 @@
+fn main() -> Int ! alloc
+    let a: Dict[String, Int] = {}
+    a.update(make())
+    let b: Dict[String, Int] = {}
+    b.update(&a)
+    let c: Dict[String, Int] = {}
+    consume(c.update(a))
+    unknown.update(b)
+    c.len()

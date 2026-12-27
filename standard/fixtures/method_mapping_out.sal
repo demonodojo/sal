@@ -1,0 +1,6 @@
+fn main() -> Int ! alloc
+    xs.push({a: 1, b: 2})
+    d.put("nested", {a: {x: 1, y: 2}, b: {x: 3, y: 4}})
+    ({a: 1, b: 2}).len()
+    xs.push({[k]: v for k, v in d.items()})
+    0

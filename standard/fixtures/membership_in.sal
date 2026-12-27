@@ -1,0 +1,7 @@
+fn main() -> Int ! alloc
+    cfg = {port: 42}
+    numbers = {[-1]: 42}
+    status = {:ok: 42}
+    if dict_has(cfg, "port") && !dict_has(cfg, "missing") && dict_has(numbers, -1) && dict_has(status, :ok)
+        return 42
+    1
