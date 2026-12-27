@@ -1,0 +1,6 @@
+# error: E_PARSE
+protocol Read
+    method read(self borrow) -> Int
+
+fn main() -> Int
+    0

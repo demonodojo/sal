@@ -72,7 +72,7 @@ Las violaciones de un atributo admitido son `E_TYPE`; `@deprecated` sin texto es
 
 ## Métodos de tipos básicos
 
-Los tipos básicos tienen métodos que son el builtin con el receptor primero (tabla en SPEC): `s.len()`, `xs.push(v)`, `n.to_str()`, y en `Float` `x.to_int()`, `x.to_str()`, `x.sqrt()`, `abs`, `floor`, `ceil`, `sin`, `cos`, `exp`, `log`, `x.pow(y)`. Dan el mismo IR que `float_sqrt(x)`. Los estáticos llevan argumentos de tipo: `List.new[Int]()`.
+En un `method T.f(...)` y en una firma `method f(...)` de protocolo, omitir el receptor equivale a `&self`. Escribe `&mut self` para mutar el objeto prestado y `self` para recibirlo por valor; `&self` explícito sigue siendo válido. `sal fmt` usa la forma abreviada del receptor compartido. Los tipos básicos tienen métodos que son el builtin con el receptor primero (tabla en SPEC): `s.len()`, `xs.push(v)`, `n.to_str()`, y en `Float` `x.to_int()`, `x.to_str()`, `x.sqrt()`, `abs`, `floor`, `ceil`, `sin`, `cos`, `exp`, `log`, `x.pow(y)`. Dan el mismo IR que `float_sqrt(x)`. Los estáticos llevan argumentos de tipo: `List.new[Int]()`.
 
 Prefiere el método a la función builtin siempre que exista. Tabla completa en la SPEC; las formas más usadas:
 

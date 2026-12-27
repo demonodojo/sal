@@ -2038,6 +2038,9 @@ const PARITY_FILES: &[&str] = &[
     // `Opt[String]`), so a method on the binder (`v.len()`) resolves in both compilers.
     "tests/lang/methods/method_float_tan.sal",
     "tests/lang/methods/method_generic_enum_payload.sal",
+    "tests/lang/methods/implicit_shared_self.sal",
+    "tests/lang/methods/implicit_protocol_self.sal",
+    "tests/lang/methods/implicit_generic_self.sal",
     "tests/lang/drops/drop_enum_reassign_local.sal",
     "tests/lang/drops/drop_list_returned_with_strings.sal",
     "tests/lang/drops/drop_list_returned_inline_strings.sal",

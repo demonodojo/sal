@@ -1,4 +1,4 @@
-//! Methods: `method T.name(params)` is sugar for `fn T__name(self: T, params)`
+//! Methods: `method T.name(params)` is sugar for `fn T__name(self: &T, params)`
 //! and `p.name(args)` for `T__name(p, args)`, `T` being the inferred type of `p`.
 //! `static T.name(params)` is `fn T__name(params)`, called as `T.name(args)`;
 //! `init T(params)` is `fn T__new(params) -> T`, called as `T.new(args)`.
@@ -181,7 +181,7 @@ pub fn has_methods(prog: &Program) -> bool {
         .any(|i| matches!(i, Item::Fn(f) if f.receiver.is_some()))
 }
 
-/// `method T.m` → `fn T__m(self: T, …)`; `static T.m` → `fn T__m(…)`;
+/// `method T.m` → `fn T__m(self: &T, …)` by default; `static T.m` → `fn T__m(…)`;
 /// `init T` → `fn T__new(…) -> T`. Generic struct instance and static methods
 /// inherit the receiver's type parameters; init still requires a non-generic receiver.
 pub(crate) fn primitive_protocol_receiver(name: &str) -> bool {
