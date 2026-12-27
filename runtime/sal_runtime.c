@@ -5613,6 +5613,28 @@ int64_t sal_tensor_clone_val(int64_t handle) {
     return (int64_t)(intptr_t)dst;
 }
 
+/* Mask selection belongs to the base runtime: the Soso SDK and standalone
+ * runtime clients also link sal_runtime.c without kernels.c. */
+int64_t sal_mask_select_count(const int8_t *mask, int64_t len) {
+    int64_t n = 0;
+    for (int64_t i = 0; i < len; i++) {
+        n += mask[i] != 0;
+    }
+    return n;
+}
+
+/* The elements of `in` (`elem_bytes` each) whose mask is not 0, in order. */
+void sal_tensor_select_into(void *out, const void *in, const int8_t *mask, int64_t len, int64_t elem_bytes) {
+    char *o = (char *)out;
+    const char *p = (const char *)in;
+    for (int64_t i = 0; i < len; i++) {
+        if (mask[i] != 0) {
+            memcpy(o, p + i * elem_bytes, (size_t)elem_bytes);
+            o += elem_bytes;
+        }
+    }
+}
+
 /* A numeric column of `where`: a new tensor with the elements that pass the mask. */
 int64_t sal_tensor_select(int64_t col, int64_t mask, int64_t len, int64_t elem_bytes) {
     void *src = (void *)(intptr_t)col;

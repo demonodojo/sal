@@ -107,26 +107,6 @@ static void tensor_bin_f32_host(int op, float *out, const float *a, const float 
     }
 }
 
-int64_t sal_mask_select_count(const int8_t *mask, int64_t len) {
-    int64_t n = 0;
-    for (int64_t i = 0; i < len; i++) {
-        n += mask[i] != 0;
-    }
-    return n;
-}
-
-/* The elements of `in` (`elem_bytes` each) whose mask is not 0, in order. */
-void sal_tensor_select_into(void *out, const void *in, const int8_t *mask, int64_t len, int64_t elem_bytes) {
-    char *o = (char *)out;
-    const char *p = (const char *)in;
-    for (int64_t i = 0; i < len; i++) {
-        if (mask[i] != 0) {
-            memcpy(o, p + i * elem_bytes, (size_t)elem_bytes);
-            o += elem_bytes;
-        }
-    }
-}
-
 void sal_tensor_bin_f32(int op, float *out, const float *a, const float *b, int64_t len,
                         int b_is_scalar, double b_scalar) {
     /* GPU heap: host loop today (like matmul without SAL_USE_CUDA). Dedicated CUDA in a later .cu. */
