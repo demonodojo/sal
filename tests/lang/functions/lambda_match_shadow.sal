@@ -1,0 +1,22 @@
+# exit: 15
+# `n` is the payload in one lambda and the captured local in the other: 5 + 2 + 5 + 3.
+enum Kind
+    Empty
+    One(Int)
+    Two(String, Int)
+
+fn apply(k: &Kind, f: fn(&Kind) -> Int) -> Int
+    f(k)
+
+fn main() -> Int ! alloc
+    n = 5
+    k = One(2)
+    r = apply(&k) x =>
+        match x
+            One(n) => *n
+            _ => 0
+    q = apply(&Empty) x =>
+        match x
+            Empty => n
+            _ => 1
+    q + r + n + 3

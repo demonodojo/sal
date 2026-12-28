@@ -584,15 +584,21 @@ fn lambda_captures(
 ) -> Vec<LambdaCapture> {
     let mut locals = HashSet::new();
     let mut callees = HashSet::new();
+    let mut bound = Vec::new();
     let mut ordered = Vec::new();
     let mut copy = body.clone();
     walk_expr(&mut copy, &mut |e| {
         if let Expr::Call { func, .. } = e {
             if let Expr::Ident { name, .. } = func.as_ref() { callees.insert(name.clone()); }
         }
+        // What a pattern of the body binds is the lambda's own, as in Rust.
+        if let Expr::Match { arms, .. } = e {
+            for arm in arms.iter() { crate::borrowck::pattern_names(&arm.pattern, &mut bound); }
+        }
     }, &mut |s| {
         if let Stmt::Let { name, .. } = s { locals.insert(name.clone()); }
     });
+    locals.extend(bound);
     let mut seen = HashSet::new();
     let mut copy = body.clone();
     walk_expr(&mut copy, &mut |e| {

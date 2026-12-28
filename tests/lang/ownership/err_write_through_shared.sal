@@ -1,0 +1,9 @@
+# error: E_BORROW
+# `*r = v` needs a `&mut T`.
+fn set(r: &Int) -> Unit
+    *r = 3
+
+fn main() -> Int
+    a = 1
+    set(&a)
+    a

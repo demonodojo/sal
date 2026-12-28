@@ -1,0 +1,22 @@
+# exit: 17
+import "../../../std/prelude.sal"
+enum Kind
+    Empty
+    One(Int)
+    Two(String, Int)
+
+fn apply(k: &Kind, f: fn(&Kind) -> Int) -> Int
+    f(k)
+
+fn main() -> Int ! alloc
+    ks = List.new[Kind]()
+    ks.push(Two("a" + "bc", 4))
+    base = 10
+    rs = ks.map x =>
+        match x
+            Empty => base
+            One(n) => *n
+            Two(s, n) =>
+                t = s.len() + *n
+                t + base
+    rs.get(0)

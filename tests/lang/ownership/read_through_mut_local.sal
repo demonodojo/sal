@@ -1,0 +1,18 @@
+# exit: 26
+# `r + 1`, `r.len()` and `r + "x"` read through a local `&mut`, as `f(r: &mut T)` does by its
+# parameter: 6 + 3 + 4 + 7 + 6.
+fn bump(r: &mut Int) -> Int
+    *r = r + 1
+    r + 0
+
+fn main() -> Int ! alloc
+    a = 5
+    r = &mut a
+    x = r + 1
+    s = "a" + "bc"
+    q = &mut s
+    y = q.len()
+    z = (q + "x").len()
+    *q = q + "defg"
+    w = q.len()
+    x + y + z + w + bump(r)

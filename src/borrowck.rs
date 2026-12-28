@@ -1606,7 +1606,8 @@ fn is_unknown(ty: &Type) -> bool {
     matches!(ty, Type::Named { name, .. } if name == "Unknown")
 }
 
-fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
+/// The names a pattern binds.
+pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
     match p {
         Pattern::Ident(n, _) => out.push(n.clone()),
         Pattern::Variant { args, .. } => {

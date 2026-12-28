@@ -48,8 +48,8 @@ fn lambda_push_variant_defs(out: &mut List[TFn], enums: &List[TEnum]) -> Int ! a
                 d = lambda_ctor_def(&v.name, &ret)
                 if e.tparams.len() > 0
                     d.tparams = e.tparams.clone()
-                    for k in 0..v.fields.len()
-                        d.params.push(TParam("", trim_spaces(v.fields.get(k).dup()), 0))
+                for k in 0..v.fields.len()
+                    d.params.push(TParam("", trim_spaces(v.fields.get(k).dup()), 0))
                 out.push(d)
     0
 
@@ -522,8 +522,73 @@ fn lambda_guess_expr_type(e: &Expr, names: &List[String], tys: &List[String], lo
         XUnary(op, inner) => lambda_guess_unary_type(&op, &lambda_guess_expr_type(&inner, names, tys, locals, defs))
         XTo(_, inner) => lambda_guess_expr_type(&inner, names, tys, locals, defs)
         XCall(name, args, targs, _) => lambda_guess_sync_type(&name, &args, &targs, names, tys, locals, defs)
+        XMatch(scrut, arms) =>
+            sty = lambda_guess_expr_type(&scrut, names, tys, locals, defs)
+            lambda_guess_arms_type(&arms, 0, &sty, names, tys, defs)
+        XBlock(body) => lambda_guess_block_type(&body, names, tys, defs)
+        XIf(_, then_b, else_b, _, arms) => lambda_guess_if_type(&then_b, &else_b, &arms, names, tys, defs)
         XField(_, _) => "Unknown"
         _ => "Unknown"
+
+# The type of an `if`: the one of its first branch with a known type.
+fn lambda_guess_if_type(then_b: &TBlock, else_b: &TBlock, arms: &List[TElsif], names: &List[String], tys: &List[String], defs: &List[TFn]) -> String ! alloc
+    t = lambda_guess_block_type(then_b, names, tys, defs)
+    for i in 0..arms.len()
+        if t.eq("Unknown") == 1
+            t = lambda_guess_block_type(&arms.get(i).body, names, tys, defs)
+    if t.eq("Unknown") == 1
+        lambda_guess_block_type(else_b, names, tys, defs)
+    else
+        t
+
+# The type of a `match` over a `sty`: the one of its first arm with a known type.
+fn lambda_guess_arms_type(arms: &List[TArm], i: Int, sty: &String, names: &List[String], tys: &List[String], defs: &List[TFn]) -> String ! alloc
+    if i >= arms.len()
+        return "Unknown"
+    arm = arms.get(i)
+    # The binders go first: they shadow the names around the `match`.
+    ns = List.new[String]()
+    ts = List.new[String]()
+    lambda_pattern_types(&arm.pat, sty, defs, &mut ns, &mut ts)
+    lambda_append_names(&mut ns, names, 0)
+    lambda_append_names(&mut ts, tys, 0)
+    t = if arm.has_suite == 1
+        lambda_guess_block_type(&arm.suite, &ns, &ts, defs)
+    else
+        lambda_guess_type(&arm.body, &ns, &ts, defs)
+    if t.eq("Unknown") == 1
+        lambda_guess_arms_type(arms, i + 1, sty, names, tys, defs)
+    else
+        t
+
+# The names `pat` binds over a value of type `sty`, with their types (`bind_pattern` in
+# src/infer.rs): a payload behind a `&mut` is a `&mut T`.
+fn lambda_pattern_types(pat: &TPat, sty: &String, defs: &List[TFn], names: &mut List[String], tys: &mut List[String]) -> Int ! alloc
+    if pat.kind == 1
+        names.push(pat.name.dup())
+        tys.push(sty.dup())
+        return 0
+    if pat.kind != 3
+        return 0
+    fi = lambda_find_fn(defs, &pat.name, 0)
+    vals = List.new[String]()
+    tps = if fi < 0
+        List.new[String]()
+    else
+        tg_type_params(&defs.get(fi).tparams)
+    lambda_fill_empty(&mut vals, tps.len())
+    if fi >= 0
+        value = lambda_strip_ref(sty)
+        tg_bind(&defs.get(fi).ret, &value, &tps, &mut vals)
+    known = fi >= 0 && lambda_generic_unbound(&tps, &vals) == 0
+    for i in 0..pat.args.len()
+        t = "Unknown"
+        if known && i < defs.get(fi).params.len()
+            t = tg_subst(&defs.get(fi).params.get(i).ty, &tps, &vals)
+            if ty_is_mut_ref(sty) == 1 && t.slice(0, 1).eq("&") == 0
+                t = "&mut " + t
+        lambda_pattern_types(&pat.args.get(i), &t, defs, names, tys)
+    0
 
 # The thread constructors (SPEC «Hilos»): their type follows from the argument.
 fn lambda_guess_sync_type(name: &String, args: &List[Expr], targs: &String, names: &List[String], tys: &List[String], locals: &List[String], defs: &List[TFn]) -> String ! alloc
@@ -894,13 +959,28 @@ fn lambda_collect_capture_elsifs(xs: &List[TElsif], bound: &List[String], out: &
         lambda_collect_capture_block(&xs.get(i).body, bound, out)
         lambda_collect_capture_elsifs(xs, bound, out, i + 1)
 
+# `bound` and the names the pattern of an arm binds: they are the lambda's own.
+fn lambda_arm_scope(bound: &List[String], pat: &TPat) -> List[String] ! alloc
+    out = bound.clone()
+    lambda_pattern_names(pat, &mut out)
+    out
+
+fn lambda_pattern_names(pat: &TPat, out: &mut List[String]) -> Int ! alloc
+    if pat.kind == 1
+        out.push(pat.name.dup())
+    elsif pat.kind == 3
+        for i in 0..pat.args.len()
+            lambda_pattern_names(&pat.args.get(i), out)
+    0
+
 fn lambda_collect_capture_arms(xs: &List[TArm], bound: &List[String], out: &mut List[String], i: Int) -> Int ! alloc
     if i >= xs.len()
         0
     else
         a = xs.get(i)
-        lambda_collect_capture_expr(&a.body, bound, out)
-        lambda_collect_capture_block(&a.suite, bound, out)
+        inner = lambda_arm_scope(bound, &a.pat)
+        lambda_collect_capture_expr(&a.body, &inner, out)
+        lambda_collect_capture_block(&a.suite, &inner, out)
         lambda_collect_capture_arms(xs, bound, out, i + 1)
 
 fn lambda_capture_params(owner: &String, defs: &List[TFn], sources: &List[String]) -> List[TParam] ! alloc
@@ -1143,7 +1223,8 @@ fn lambda_arm_capture_violation(xs: &List[TArm], params: &List[String], defs: &L
         0
     else
         a = xs.get(i)
-        if lambda_expr_capture_violation(&a.body, params, defs) == 1 || lambda_block_capture_violation(&a.suite, params, defs) == 1
+        inner = lambda_arm_scope(params, &a.pat)
+        if lambda_expr_capture_violation(&a.body, &inner, defs) == 1 || lambda_block_capture_violation(&a.suite, &inner, defs) == 1
             1
         else
             lambda_arm_capture_violation(xs, params, defs, i + 1)
@@ -1188,10 +1269,12 @@ fn lambda_elsif_has_capture(xs: &List[TElsif], params: &List[String], i: Int) ->
 fn lambda_arm_has_capture(xs: &List[TArm], params: &List[String], i: Int) -> Int ! alloc
     if i >= xs.len()
         0
-    elsif lambda_expr_has_capture(&xs.get(i).body, params) == 1 || lambda_block_has_capture(&xs.get(i).suite, params) == 1
-        1
     else
-        lambda_arm_has_capture(xs, params, i + 1)
+        inner = lambda_arm_scope(params, &xs.get(i).pat)
+        if lambda_expr_has_capture(&xs.get(i).body, &inner) == 1 || lambda_block_has_capture(&xs.get(i).suite, &inner) == 1
+            1
+        else
+            lambda_arm_has_capture(xs, params, i + 1)
 
 fn lambda_collect_block_effects(b: &TBlock, defs: &List[TFn], fx: &mut List[Int]) -> Int ! alloc
     lambda_collect_stmts_effects(&b.stmts, defs, fx, 0)

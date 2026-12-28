@@ -88,7 +88,7 @@ fn lower_chain_leaves(cx: &mut Cx, leaves: &List[Expr], i: Int, n: Int, out: Int
     if i >= n
         0
     else
-        vec_push(out, lower_expr(cx, &leaves.get(i)))
+        vec_push(out, lower_operand(cx, &leaves.get(i)))
         lower_chain_leaves(cx, leaves, i + 1, n, out)
 
 # The owned temporaries among the leaves are released after the call (same rules as before).
@@ -260,8 +260,8 @@ fn lower_binary(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> Int ! al
         lower_binary_plain(cx, op, left, right)
 
 fn lower_binary_plain(cx: &mut Cx, op: &String, left: &Expr, right: &Expr) -> Int ! alloc
-    l = lower_expr(cx, left)
-    r = lower_expr(cx, right)
+    l = lower_operand(cx, left)
+    r = lower_operand(cx, right)
     d = fresh(cx)
     register_tensor_value(cx, left, l)
     register_tensor_value(cx, right, r)
@@ -305,8 +305,11 @@ fn lower_unary(cx: &mut Cx, op: &String, operand: &Expr) -> Int ! alloc
         argv = vec_new()
         vec_push(argv, inner)
         ir_push(cx, ir_call(d, "sal_cell_get".to_int(), argv, 1))
-        d
-    elsif op.eq("deref") == 1 && copy_value_struct_t(&cx.env.structs, &copy_ty) == 1
+        return d
+    # `&r` lends what `r` points at (SPEC «Memoria»).
+    if op.eq("refmut") == 0
+        inner = read_operand(cx, operand, inner)
+    if op.eq("deref") == 1 && copy_value_struct_t(&cx.env.structs, &copy_ty) == 1
         # `*r` of a `Copy` struct copies it (SPEC «Memoria»): its fields read into a new value,
         # which lives in slots. The referent's block stays its owner's.
         copy_struct_value(cx, inner, &copy_ty)
@@ -835,6 +838,7 @@ fn lower_call_runtime_args(cx: &mut Cx, name: &String, args: &List[Expr], targs:
         return lower_user_call(cx, name, args, boxed, fresh(cx), str_own(name), shells)
     out = vec_new()
     arg_names = lower_args(cx, args, 0, args.len(), out)
+    read_builtin_args(cx, name, args, arg_names)
     export_keep_args(cx, name, args, arg_names)
     src = map_lambda_source(cx, name, args, arg_names)
     li = Lam.find(&cx.lams, name)
@@ -844,6 +848,15 @@ fn lower_call_runtime_args(cx: &mut Cx, name: &String, args: &List[Expr], targs:
         lower_lambda_call(cx, li, vec_get(arg_names, 0))
     else
         lower_call_runtime_go(cx, name, targs, args, arg_names)
+
+# A builtin reads its operands: `r.len()`, `print(r)`. A function says it in its signature.
+fn read_builtin_args(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
+    if name.eq("list_get") + name.eq("list_slot") + is_user_fn(cx, name) > 0 || Lam.find(&cx.lams, name) >= 0 || cx_find(cx, name.to_int()) != 0
+        return 0
+    for i in 0..args.len()
+        v = read_operand(cx, &args.get(i), vec_get(values, i))
+        vec_set(values, i, v)
+    0
 
 # ---- @arena: a value stored into a container leaves the arena (`export_keep_args` in src/ir.rs) ----
 
@@ -3993,6 +4006,21 @@ fn mutex_enter_cell(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
         else
             tt_is_cell(&cx.env, &t)
 
+fn lower_operand(cx: &mut Cx, e: &Expr) -> Int ! alloc
+    v = lower_expr(cx, e)
+    read_operand(cx, e, v)
+
+# `v`, the lowering of an operand that is read: a local `&mut T` of a cell type is named by its
+# cell, and reading it loads the value, as naming a `&mut` parameter does (src/ir.rs).
+fn read_operand(cx: &mut Cx, e: &Expr, v: Int) -> Int ! alloc
+    match e
+        XIdent(name) =>
+            if is_cell_ref_name(cx, &name) == 1
+                local_cell_get(cx, v)
+            else
+                v
+        _ => v
+
 fn local_cell_get(cx: &mut Cx, cell: Int) -> Int ! alloc
     v = fresh(cx)
     args = vec_new()
@@ -6126,8 +6154,8 @@ fn variant_map_t(tp: &TProgram, structs: &List[TStruct], enums: &List[TEnum], se
     refp_keys(m, seen, 0, seen.len())
     m
 
-# `refp:<fn>:<i>` is 1 when parameter `i` of `<fn>` is a reference (`&T`/`&mut T`, and a `self`
-# receiver, whose type text may omit the struct name). The drops pass reads it to keep a borrowed
+# `refp:<fn>:<i>` is 1 when parameter `i` of `<fn>` is a reference (`&T`/`&mut T`; a `self` by
+# value is the callee's, as any other). The drops pass reads it to keep a borrowed
 # argument from moving its local (`takes_by_value` in src/drops.rs).
 fn refp_keys(m: Int, fns: &List[TFn], i: Int, n: Int) -> Int ! alloc
     if i >= n
@@ -6142,7 +6170,7 @@ fn refp_params(m: Int, fname: &String, ps: &List[TParam], i: Int, n: Int) -> Int
         0
     else
         p = ps.get(i)
-        if dr_param_is_ref(&p.ty) == 1 || p.name.eq("self") == 1
+        if dr_param_is_ref(&p.ty) == 1
             map_put(m, str_own(&("refp:" + fname + ":" + i.to_str())), 1)
         else
             0

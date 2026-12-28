@@ -433,7 +433,7 @@ fn lower_string_chain(
     let mut ssas = Vec::with_capacity(leaves.len());
     for leaf in &leaves {
         strings.accumulate = None;
-        ssas.push(lower_expr_simple(
+        let v = lower_expr_simple(
             leaf.expr(),
             instructions,
             env,
@@ -442,7 +442,8 @@ fn lower_string_chain(
             fn_names,
             host_literals,
             strings,
-        ));
+        );
+        ssas.push(read_operand(leaf.expr(), v, counter, instructions));
     }
     if ssas.len() == 1 {
         // Every leaf was a literal: the chain folded into one.
@@ -1603,6 +1604,15 @@ fn names_cell_param(e: &Expr) -> bool {
         }
         Expr::Block(b) => tail(b),
         _ => false,
+    }
+}
+
+/// `v`, the lowering of an operand that is read: a local `&mut T` of a cell type is named by its
+/// cell, and reading it loads the value, as naming a `&mut` parameter does.
+fn read_operand(e: &Expr, v: String, counter: &mut u32, instructions: &mut Vec<IrInst>) -> String {
+    match e {
+        Expr::Ident { name, .. } if is_ref_cell(name) => cell_get(&v, counter, instructions),
+        _ => v,
     }
 }
 
@@ -5327,7 +5337,9 @@ fn lower_expr_inner(
                 );
             }
             let l = lower_expr_simple(left, instructions, env, counter, tensors, fn_names, host_literals, strings);
+            let l = read_operand(left, l, counter, instructions);
             let r = lower_expr_simple(right, instructions, env, counter, tensors, fn_names, host_literals, strings);
+            let r = read_operand(right, r, counter, instructions);
             *counter += 1;
             let dest = format!("t{counter}");
             // `relu(a) * 2.0`: a call is a tensor by its type.
@@ -5437,6 +5449,8 @@ fn lower_expr_inner(
             if matches!(op, UnOp::Deref) && is_cell_handle(expr, strings) {
                 return cell_get(&inner, counter, instructions);
             }
+            // `&r` lends what `r` points at (SPEC «Memoria»).
+            let inner = if matches!(op, UnOp::RefMut) { inner } else { read_operand(expr, inner, counter, instructions) };
             // `*r` of a `Copy` struct copies it (SPEC «Memoria»): its fields read into a new value,
             // which lives in slots. The referent's block stays its owner's.
             if matches!(op, UnOp::Deref) {
@@ -5716,6 +5730,17 @@ fn lower_expr_inner(
                     n = cell_get(&n, counter, instructions);
                 }
                 arg_names.push(n);
+            }
+            // A builtin reads its operands: `r.len()`, `print(r)`. A function says it in its signature.
+            if !is_ctor
+                && fname != "list_get"
+                && !strings.fn_sigs.contains_key(&fname)
+                && !strings.lambdas.contains_key(&fname)
+                && !env.contains_key(&fname)
+            {
+                for (a, n) in args.iter().zip(arg_names.iter_mut()) {
+                    *n = read_operand(a, std::mem::take(n), counter, instructions);
+                }
             }
             export_keep_args(&fname, args, &mut arg_names, instructions, counter, strings);
             if let Some((param, lbody)) = strings.lambdas.get(&fname).cloned() {

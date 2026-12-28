@@ -1,0 +1,29 @@
+# exit: 21
+# A payload lent as `&mut T` is read by its name: operand, `&r`, builtin and receiver.
+enum Tree
+    Leaf
+    Node(Int, String, Tree)
+
+fn val(t: &Tree) -> Int
+    match t
+        Leaf => 1
+        Node(_, _, _) => 2
+
+fn size(s: &String) -> Int
+    s.len()
+
+fn check(t: &mut Tree) -> Int ! alloc
+    match t
+        Leaf => 0
+        Node(n, s, sub) =>
+            total = s.len() + (s + "!").len()
+            total = total + n + 1
+            total = total + s.clone().len()
+            if s.eq("abc") == 1 && n > 4
+                total = total + 1
+            # 3 + 4 + 6 + 3 + 1, then 3 + 3 - 1 - 1.
+            total + size(s) + size(&s) - val(sub) - val(&sub)
+
+fn main() -> Int ! alloc
+    t = Node(5, "a" + "bc", Leaf)
+    check(&mut t)

@@ -1,0 +1,13 @@
+# error: E_MOVED
+# `self` by value moves the enum it is called on.
+enum K
+    A
+    B(String)
+
+method K.done(self) -> Int
+    7
+
+fn main() -> Int ! alloc
+    x = B("a" + "b")
+    y = x.done()
+    y + x.done()

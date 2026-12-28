@@ -1,0 +1,15 @@
+# exit: 9
+# `self` by value: the method releases the enum, not its caller.
+enum K
+    A
+    B(String)
+
+method K.done(self) -> Int
+    match self
+        A => 7
+        B(s) => s.len()
+
+fn main() -> Int ! alloc
+    x = B("a" + "b")
+    y = A
+    x.done() + y.done()

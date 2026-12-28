@@ -1,0 +1,18 @@
+# exit: 9
+# The payload of an `Option` and a nested pattern in a lambda, over a `Mutex` too.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    m = Mutex.new(Some("a" + "bc"))
+    k = m.lock x =>
+        match x
+            None => 0
+            Some(s) => s.len()
+    xs = List.new[Option[Int]]()
+    xs.push(Some(6))
+    xs.push(None)
+    ys = xs.map x =>
+        match x
+            Some(v) => *v
+            None => 0
+    k + ys.get(0) + ys.get(1)

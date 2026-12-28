@@ -710,13 +710,28 @@ fn bk_is_ref_expr(e: &Expr) -> Int ! alloc
 
 fn bk_expr_ty(c: &BK, e: &Expr) -> String ! alloc
     match e
-        XIdent(name) => tenv_type(&c.env, &name)
+        XIdent(name) =>
+            ty = tenv_type(&c.env, &name)
+            if ty.len() > 0
+                ty
+            else
+                bk_variant_enum(c, &name)
+        # `x = Two("a", 1)`: the enum, so that a use by value of `x` moves it.
+        XCall(name, args, targs, xp) => bk_variant_enum(c, &name)
         XUnary(op, inner) => bk_guess_unary(c, &op, &inner)
         XStr(s) => "String"
         XInt(v) => "Int"
         XBool(v) => "Bool"
         XFloat(bits, txt) => "Float"
         _ => ""
+
+# The enum the variant `name` is of, "" when it is none (or of a generic one).
+fn bk_variant_enum(c: &BK, name: &String) -> String ! alloc
+    ty = own_enum_of_variant(&c.fl.enums, &own_last_seg(name), 0)
+    if ty.eq("Unknown") == 1
+        ""
+    else
+        ty
 
 fn bk_guess_unary(c: &BK, op: &String, inner: &Expr) -> String ! alloc
     u = bk_expr_ty(c, inner)
@@ -1682,6 +1697,8 @@ fn bk_stmt_field(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
     if mode == 0
         0
     else
+        if bk_behind_shared(c, &st.target) == 1
+            bk_fail(c, &"E_BORROW: cannot assign through a `&` reference: it must be `&mut`")
         bk_write(c, &bk_place(&st.target), bk_clock(c))
 
 fn bk_returned(c: &mut BK, e: &Expr) -> Int ! alloc

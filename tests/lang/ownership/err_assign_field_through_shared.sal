@@ -1,0 +1,13 @@
+# error: E_BORROW
+# A field is not written through a `&T`.
+struct P
+    n: Int
+    m: Int
+
+fn set(p: &P) -> Unit
+    p.n = 3
+
+fn main() -> Int
+    a = P(1, 2)
+    set(&a)
+    a.n

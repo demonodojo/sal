@@ -14,7 +14,9 @@
 #
 # `sc` holds the scopes as (name, new name) pairs; `lam` whether each holds a lambda; `marks` the
 # length of `sc` at each open block; `k` the counter of new names; `bound_arms` how many arms got the
-# `let` of their name (`arm_binds_scrutinee`).
+# `let` of their name (`arm_binds_scrutinee`). `lam_depth` is how many lambdas are open and
+# `lam_lets` how many first assignments in one became a `let`: the names around a lambda are only
+# known here, and `lambda_specialize.sal` has to tell its locals from an assignment to a capture.
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 
@@ -24,9 +26,11 @@ struct Shadow
     marks: List[Int]
     k: Int
     bound_arms: Int
+    lam_depth: Int
+    lam_lets: Int
 
 static Shadow.new(params: &List[TParam]) -> Shadow ! alloc
-    sh = Shadow(List.new[String](), List.new[Int](), List.new[Int](), 0, 0)
+    sh = Shadow(List.new[String](), List.new[Int](), List.new[Int](), 0, 0, 0, 0)
     i = 0
     while i < params.len()
         sh.bind(&params.get(i).name, &params.get(i).name)
@@ -133,6 +137,7 @@ method Shadow.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
     value = self.expr(&st.expr)
     target = self.expr(&st.target)
     name = st.name.dup()
+    is_let = st.is_let
     if st.kind == 1 && st.is_let == 1
         name = self.declare(&st.name)
         self.note_lambda(&st.expr)
@@ -142,7 +147,10 @@ method Shadow.stmt(&mut self, st: &TStmt) -> TStmt ! alloc
         else
             self.bind(&st.name, &st.name)
             self.note_lambda(&st.expr)
-    TStmt(st.kind, name, value, st.ty.dup(), st.is_let, target, st.frozen, st.stack, st.id)
+            if self.lam_depth > 0
+                is_let = 1
+                self.lam_lets = self.lam_lets + 1
+    TStmt(st.kind, name, value, st.ty.dup(), is_let, target, st.frozen, st.stack, st.id)
 
 # The last binding holds `e`.
 method Shadow.note_lambda(&mut self, e: &Expr) -> Unit
@@ -175,13 +183,17 @@ method Shadow.expr(&mut self, e: &Expr) -> Expr ! alloc
         XLambda(params, body) =>
             self.open()
             self.bind_params(&params)
+            self.lam_depth = self.lam_depth + 1
             inner = self.expr(&body)
+            self.lam_depth = self.lam_depth - 1
             self.close()
             XLambda(params.dup(), inner)
         XLambdaBlock(params, body) =>
             self.open()
             self.bind_params(&params)
+            self.lam_depth = self.lam_depth + 1
             inner = self.block(&body)
+            self.lam_depth = self.lam_depth - 1
             self.close()
             XLambdaBlock(params.dup(), inner)
         XUnary(op, inner) => XUnary(op.dup(), self.expr(&inner))
@@ -304,7 +316,7 @@ fn rename_shadowed(fns: &mut List[TFn]) -> Int ! alloc
         f = fns.get_mut(i)
         sh = Shadow.new(&f.params)
         body = sh.block(&f.body)
-        if sh.k + sh.bound_arms > 0
+        if sh.k + sh.bound_arms + sh.lam_lets > 0
             f.body = body
         i = i + 1
     0

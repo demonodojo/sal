@@ -1,0 +1,13 @@
+# error: E_MOVED
+# A local made by a variant with a payload moves like any other owned value.
+enum K
+    A
+    B(String)
+
+fn take(k: K) -> Int
+    7
+
+fn main() -> Int ! alloc
+    x = B("a" + "b")
+    y = take(x)
+    y + take(x)

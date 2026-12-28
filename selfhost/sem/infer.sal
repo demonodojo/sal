@@ -5924,8 +5924,6 @@ fn infer_t_wide_struct(c: &IC, t: &String) -> Int ! alloc
     else
         0
 
-# The argument of `thread_spawn` is the call of a fn of the program with at most 8 parameters,
-# none of them `&mut T` or a struct of two or more fields.
 # `*n = v` writes through a reference: a scalar a pattern binds by value is a copy, and the write
 # would be lost.
 fn infer_deref_target(c: &mut IC, target: &Expr) -> Int ! alloc
@@ -5940,6 +5938,8 @@ fn infer_deref_target(c: &mut IC, target: &Expr) -> Int ! alloc
                 ic_fail(c, &("E_TYPE: cannot assign through a value of type " + t + ": `*` needs a `&mut`"))
         _ => 0
 
+# The argument of `thread_spawn` is the call of a fn of the program with at most 8 parameters,
+# none of them `&mut T` or a struct of two or more fields.
 fn infer_spawn_target(c: &mut IC, args: &List[Expr]) -> Int ! alloc
     if args.len() != 1
         0

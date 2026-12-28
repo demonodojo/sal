@@ -1,0 +1,17 @@
+# exit: 7
+# What a pattern of the lambda binds is its own, no capture.
+enum Kind
+    Empty
+    One(Int)
+    Two(String, Int)
+
+fn apply(k: &Kind, f: fn(&Kind) -> Int) -> Int
+    f(k)
+
+fn main() -> Int ! alloc
+    k = Two("a" + "bc", 4)
+    apply(&k) x =>
+        match x
+            Empty => 0
+            One(n) => *n
+            Two(s, n) => s.len() + *n

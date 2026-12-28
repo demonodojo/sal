@@ -1,0 +1,18 @@
+# exit: 26
+# The locals a lambda's body makes are its own, in any block: 4 -> 5 + 6 + 10, 1 -> 5.
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    ks = List.new[Int]()
+    ks.push(4)
+    ks.push(1)
+    base = 10
+    rs = ks.map x =>
+        t = x + 1
+        if x > 1
+            u = t + 1
+            t + u + base
+        else
+            t = t + 3
+            t
+    rs.get(0) + rs.get(1)
