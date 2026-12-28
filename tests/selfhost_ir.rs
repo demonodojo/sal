@@ -26,6 +26,61 @@ static LINK_LOCK: Mutex<()> = Mutex::new(());
 /// alone, so two of those never overlap (nor with the small ones).
 static STAGE1_LOCK: RwLock<()> = RwLock::new(());
 
+/// A CI shard is zero-based; without either variable the full corpus still runs locally.
+fn shard_spec(index: Option<&str>, count: Option<&str>) -> Result<Option<(usize, usize)>, String> {
+    match (index, count) {
+        (None, None) => Ok(None),
+        (Some(index), Some(count)) => {
+            let index = index.parse::<usize>().map_err(|_| "invalid shard index")?;
+            let count = count.parse::<usize>().map_err(|_| "invalid shard count")?;
+            if count == 0 || index >= count {
+                return Err("shard index must be smaller than a positive count".into());
+            }
+            Ok(Some((index, count)))
+        }
+        _ => Err("both SAL_SELFHOST_SHARD_INDEX and SAL_SELFHOST_SHARD_COUNT are required".into()),
+    }
+}
+
+fn select_shard<T>(items: Vec<T>, shard: Option<(usize, usize)>) -> Vec<T> {
+    let Some((index, count)) = shard else { return items };
+    assert!(items.len() >= count, "more selfhost shards than inputs");
+    items.into_iter().enumerate().filter_map(|(i, item)| (i % count == index).then_some(item)).collect()
+}
+
+fn selfhost_shard<T>(items: Vec<T>) -> Vec<T> {
+    let index = std::env::var("SAL_SELFHOST_SHARD_INDEX").ok();
+    let count = std::env::var("SAL_SELFHOST_SHARD_COUNT").ok();
+    let shard = shard_spec(index.as_deref(), count.as_deref()).expect("invalid selfhost shard configuration");
+    let total = items.len();
+    let selected = select_shard(items, shard);
+    if let Some((index, count)) = shard {
+        eprintln!("selfhost shard {index}/{count}: {} of {total} files", selected.len());
+    }
+    selected
+}
+
+#[test]
+fn selfhost_shards_cover_each_input_once() {
+    for len in [101, PARITY_FILES.len(), language_files().len()] {
+        let inputs: Vec<_> = (0..len).collect();
+        let mut selected = Vec::new();
+        for index in 0..8 {
+            let part = select_shard(inputs.clone(), Some((index, 8)));
+            assert!(!part.is_empty());
+            selected.extend(part);
+        }
+        selected.sort_unstable();
+        assert_eq!(selected, inputs);
+    }
+    assert!(shard_spec(Some("8"), Some("8")).is_err());
+    assert!(shard_spec(Some("0"), None).is_err());
+    assert!(shard_spec(Some("0"), Some("0")).is_err());
+    assert!(shard_spec(Some("invalid"), Some("8")).is_err());
+    assert_eq!(shard_spec(None, None), Ok(None));
+    assert_eq!(select_shard(vec![1, 2, 3], None), vec![1, 2, 3]);
+}
+
 /// Workers a test that walks many files uses (`par_map`): `SAL_TEST_INNER_JOBS`, or a quarter of
 /// the cores. With `--test-threads=N` up to N such tests run at once.
 fn inner_jobs() -> usize {
@@ -266,6 +321,13 @@ fn compile_selfhost(instrument: bool) -> PathBuf {
     static INST: OnceLock<PathBuf> = OnceLock::new();
     let cell = if instrument { &INST } else { &PLAIN };
     cell.get_or_init(|| ensure_stage1(instrument)).clone()
+}
+
+/// CI prepares this once and distributes it to the independent corpus shards.
+#[test]
+#[ignore]
+fn ci_prepare_selfhost_stage1() {
+    assert!(compile_selfhost(false).is_file());
 }
 
 fn stage1_path(instrument: bool) -> PathBuf {
@@ -2661,13 +2723,14 @@ fn selfhost_tensor_diagnostics_carry_the_bootstrap_code() {
 #[test]
 fn selfhost_ir_matches_bootstrap_on_parity_files() {
     let stage1 = compile_selfhost(false);
-    let irs = par_map(PARITY_FILES, |rel| {
+    let files = selfhost_shard(PARITY_FILES.to_vec());
+    let irs = par_map(&files, |rel| {
         let file = root().join(rel);
         (bootstrap_cli_ir(&file), run_emit_ir(&stage1, &file))
     });
     // Every file that differs, each with its first different line.
     let mut failures = Vec::new();
-    for (rel, (boot, got)) in PARITY_FILES.iter().zip(irs) {
+    for (rel, (boot, got)) in files.iter().zip(irs) {
         if boot != got {
             let line = boot.lines().zip(got.lines()).find(|(a, b)| a != b);
             let (a, b) = line.unwrap_or(("(one is longer)", ""));
@@ -3019,13 +3082,7 @@ fn selfhost_binaries_behave_like_bootstrap_binaries() {
     }
 }
 
-/// The hand-written conformance corpus of `tests/lang` (see `tests/lang.rs`)
-/// must also hold for the selfhost compiler: same exit code and stdout for
-/// valid programs, a rejection for `# error:` programs. `# xfail:` files are
-/// skipped (they document gaps of the bootstrap).
-#[test]
-fn selfhost_meets_language_conformance() {
-    let stage1 = compile_selfhost(false);
+fn language_files() -> Vec<PathBuf> {
     let dir = root().join("tests/lang");
     fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).expect("tests/lang").flatten() {
@@ -3045,7 +3102,18 @@ fn selfhost_meets_language_conformance() {
     let mut files = Vec::new();
     collect(&dir, &mut files);
     files.sort();
-    let indexed: Vec<(usize, PathBuf)> = files.into_iter().enumerate().collect();
+    files
+}
+
+/// The hand-written conformance corpus of `tests/lang` (see `tests/lang.rs`)
+/// must also hold for the selfhost compiler: same exit code and stdout for
+/// valid programs, a rejection for `# error:` programs. `# xfail:` files are
+/// skipped (they document gaps of the bootstrap).
+#[test]
+fn selfhost_meets_language_conformance() {
+    let stage1 = compile_selfhost(false);
+    let files = language_files();
+    let indexed: Vec<(usize, PathBuf)> = selfhost_shard(files.into_iter().enumerate().collect());
     let failures: Vec<String> = par_map(&indexed, |(idx, path)| {
         let mut failures = Vec::new();
         let src = std::fs::read_to_string(path).expect("read");

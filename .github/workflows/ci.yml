@@ -37,7 +37,8 @@ jobs:
           - llvm
           - instrument
           - memory
-          - toolchain
+          - toolchain-fast
+          - selfhost-cli
           - lang
           - builtins
           - target
@@ -47,7 +48,7 @@ jobs:
           - selfhost-inst-2
           - selfhost-inst-3
           - selfhost-inst-4
-          - selfhost-parity
+          - selfhost-corpus
           - selfhost-rest
           - rest
     defaults:
@@ -77,6 +78,84 @@ jobs:
 
       - name: Test area
         run: scripts/test-area.sh ${{ matrix.area }}
+
+  selfhost-prepare:
+    name: selfhost-prepare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sal
+    steps:
+      - name: Checkout sal
+        uses: actions/checkout@v4
+        with:
+          path: sal
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Clang
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sal
+      - name: Build stage1
+        run: cargo test --locked --test selfhost_ir -- --ignored --exact ci_prepare_selfhost_stage1
+      - name: Package stage1 and its fingerprint
+        run: tar -C target/sal-out -cf selfhost-stage1.tar selfhost-stage1 selfhost-stage1.fingerprint
+      - name: Upload stage1
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfhost-stage1
+          path: sal/selfhost-stage1.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  selfhost-shards:
+    name: ${{ matrix.kind }}-${{ matrix.shard }}
+    needs: selfhost-prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [selfhost-parity, selfhost-conformance]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        working-directory: sal
+    steps:
+      - name: Checkout sal
+        uses: actions/checkout@v4
+        with:
+          path: sal
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Clang
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sal
+      - name: Download stage1
+        uses: actions/download-artifact@v4
+        with:
+          name: selfhost-stage1
+          path: sal
+      - name: Restore stage1
+        run: |
+          mkdir -p target/sal-out
+          tar -C target/sal-out -xf selfhost-stage1.tar
+      - name: Test shard
+        run: scripts/test-area.sh ${{ matrix.kind }}-${{ matrix.shard }}
 
   # End-to-end consumer check: use this branch's compiler, never a published SAL binary.
   salkit-v030:
@@ -128,11 +207,13 @@ jobs:
   # como puerta del tag.
   gate:
     name: gate
-    needs: [area, salkit-v030]
+    needs: [area, selfhost-prepare, selfhost-shards, salkit-v030]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Todas las áreas y Salkit en verde
         run: |
           test "${{ needs.area.result }}" = success
+          test "${{ needs.selfhost-prepare.result }}" = success
+          test "${{ needs.selfhost-shards.result }}" = success
           test "${{ needs.salkit-v030.result }}" = success

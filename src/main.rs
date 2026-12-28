@@ -564,7 +564,12 @@ fn build_selfhost_stage2(
     out: Option<&PathBuf>,
 ) -> Result<PathBuf, Vec<Diagnostic>> {
     let main = root.join("selfhost/main.sal");
+    let timing = std::env::var_os("SAL_SELFHOST_TIMING").is_some_and(|v| v == "1");
+    let started = std::time::Instant::now();
     let stage1 = build(&main, root, release, instrument, "cpu", false)?;
+    if timing {
+        eprintln!("selfhost stage1 (including link): {:.3}s", started.elapsed().as_secs_f64());
+    }
     let stage2 = out.cloned().unwrap_or_else(|| {
         root.join("target")
             .join("sal-out")
@@ -579,6 +584,7 @@ fn build_selfhost_stage2(
             )]
         })?;
     }
+    let started = std::time::Instant::now();
     let output = Command::new(&stage1)
         .arg("selfhost/main.sal")
         .arg("-o")
@@ -592,6 +598,9 @@ fn build_selfhost_stage2(
                 Default::default(),
             )]
         })?;
+    if timing {
+        eprintln!("selfhost stage2 (including link): {:.3}s", started.elapsed().as_secs_f64());
+    }
     if !output.status.success() {
         let msg = String::from_utf8_lossy(&output.stderr);
         return Err(vec![Diagnostic::new(

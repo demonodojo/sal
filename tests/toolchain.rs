@@ -736,6 +736,12 @@ fn sal_selfhost_builds_stage2() {
         }
     }
     assert!(output.status.success(), "sal selfhost failed");
+    if std::env::var_os("SAL_SELFHOST_TIMING").is_some_and(|v| v == "1") {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        eprint!("{stderr}");
+        assert!(stderr.contains("selfhost stage1 (including link):"), "missing stage1 timing");
+        assert!(stderr.contains("selfhost stage2 (including link):"), "missing stage2 timing");
+    }
     assert!(stage2.is_file(), "stage2 binary missing");
     let nm = Command::new("nm").arg(&stage2).output().expect("nm");
     let txt = String::from_utf8_lossy(&nm.stdout);

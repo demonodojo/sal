@@ -18,6 +18,8 @@ usage() {
   instrument   instrumentación
   memory       memoria bajo ASan/LSan/UBSan  (serie)
   toolchain    CLI / módulos / caché / paquetes
+  toolchain-fast  toolchain sin la compilación end-to-end de stage2
+  selfhost-cli    compilación end-to-end de stage2 desde la CLI
   lang         comportamiento del lenguaje (tests/lang)
   builtins     builtins mal usados
   target       destino linux/soso
@@ -26,8 +28,12 @@ usage() {
   selfhost     selfhost / preludio / corpus  (16 hilos; en CI va repartido en los selfhost-*)
   selfhost-inst-1 … selfhost-inst-4
                selfhost_ir: el stage1 instrumentado sobre programas con imports
-  selfhost-parity
-               selfhost_ir: corpus en stage1/stage2 y PARITY_FILES
+  selfhost-corpus
+               selfhost_ir: corpus en stage1/stage2
+  selfhost-parity-0 … selfhost-parity-7
+               selfhost_ir: PARITY_FILES repartidos entre ocho trabajos
+  selfhost-conformance-0 … selfhost-conformance-7
+               selfhost_ir: conformidad repartida entre ocho trabajos
   selfhost-rest
                selfhost_ir: el resto de sus tests
   rest         tests/*.rs que no son de ningún área, los unitarios de src/ (serie) y los doctests
@@ -48,6 +54,16 @@ cargo_test() {
     cargo test "${LOCKED[@]}" "$@"
 }
 
+# libtest exits successfully for an exact filter that selects no tests.
+require_test() {
+    local target=$1 name=$2 listed
+    listed=$(cargo_test --test "$target" -- --list)
+    if ! grep -Fxq -- "$name: test" <<<"$listed"; then
+        echo "missing test $target::$name" >&2
+        exit 1
+    fi
+}
+
 # Reparto de selfhost_ir en CI. Los programas con lambdas del preludio tardan minutos en el
 # stage1 instrumentado y van cada uno en su job; los demás, segundos. Un test nuevo de
 # selfhost_ir cae en selfhost-rest, salvo los de ${INST}, que hay que poner en un grupo.
@@ -58,6 +74,8 @@ INST_3=("${INST}list_prelude_map_reduce")
 INST_4=("${INST}channel_producer" "${INST}generic_cross_module"
     "${INST}generic_struct_cross_module" "${INST}const_import" "${INST}method_module")
 PARITY=(corpus_ir_matches_bootstrap_stage1_stage2 selfhost_ir_matches_bootstrap_on_parity_files)
+CONFORMANCE=selfhost_meets_language_conformance
+SHARD_COUNT=8
 
 # Los tests de selfhost_ir pueden correr a la vez (cada uno con su caché; las ejecuciones
 # grandes de stage1 se turnan dentro del proceso). SAL_SELFHOST_THREADS cambia el número.
@@ -87,6 +105,11 @@ case "$1" in
     instrument) cargo_test --test instrument_events --test instrument_leak --test instrument_sal ;;
     memory)     cargo_test --test memory_asan -- --test-threads=1 ;;
     toolchain)  cargo_test --test toolchain --test run_hello ;;
+    toolchain-fast) cargo_test --test toolchain --test run_hello -- --skip sal_selfhost_builds_stage2 ;;
+    selfhost-cli)
+        require_test toolchain sal_selfhost_builds_stage2
+        SAL_SELFHOST_TIMING=1 cargo_test --test toolchain -- --nocapture --exact sal_selfhost_builds_stage2
+        ;;
     lang)       cargo_test --test lang ;;
     builtins)   cargo_test --test builtin_errors ;;
     target)     cargo_test --test soso_target --test cli_target --test std_io_linux ;;
@@ -98,6 +121,20 @@ case "$1" in
     selfhost-inst-3) selfhost_ir --exact "${INST_3[@]}" ;;
     selfhost-inst-4) selfhost_ir --exact "${INST_4[@]}" ;;
     selfhost-parity) selfhost_ir --exact "${PARITY[@]}" ;;
+    selfhost-corpus)
+        require_test selfhost_ir corpus_ir_matches_bootstrap_stage1_stage2
+        selfhost_ir --exact corpus_ir_matches_bootstrap_stage1_stage2
+        ;;
+    selfhost-parity-[0-7])
+        require_test selfhost_ir selfhost_ir_matches_bootstrap_on_parity_files
+        SAL_SELFHOST_SHARD_INDEX="${1##*-}" SAL_SELFHOST_SHARD_COUNT="$SHARD_COUNT" \
+            selfhost_ir --nocapture --exact selfhost_ir_matches_bootstrap_on_parity_files
+        ;;
+    selfhost-conformance-[0-7])
+        require_test selfhost_ir "$CONFORMANCE"
+        SAL_SELFHOST_SHARD_INDEX="${1##*-}" SAL_SELFHOST_SHARD_COUNT="$SHARD_COUNT" \
+            selfhost_ir --nocapture --exact "$CONFORMANCE"
+        ;;
     selfhost-rest)
         # Un test de ${INST} fuera de los grupos no correría en ningún job.
         grouped=$(printf '%s\n' "${INST_1[@]}" "${INST_2[@]}" "${INST_3[@]}" "${INST_4[@]}" | sort)
@@ -110,6 +147,7 @@ case "$1" in
         fi
         skips=()
         for t in "${PARITY[@]}"; do skips+=(--skip "$t"); done
+        skips+=(--skip "$CONFORMANCE")
         selfhost_ir --skip "$INST" "${skips[@]}"
         ;;
     rest)
