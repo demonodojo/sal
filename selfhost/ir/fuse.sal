@@ -956,11 +956,13 @@ fn lower_chan_new(cx: &mut Cx, targs: &String) -> Int ! alloc
 # cell `lock` hands out (`sal_mutex_new_slot`).
 fn lower_mutex_new(cx: &mut Cx, v: &Expr) -> Int ! alloc
     t = ty_deref(&texpr_type(&cx.env, v))
+    if t.len() == 0
+        t = made_enum_type(cx, v)
     val = lower_expr(cx, v)
     d = fresh(cx)
     argv = vec_new()
-    cell = t.len() == 0 || tt_is_cell(&cx.env.structs, &t) == 1
-    if cell && tt_cell_needs_drop(&cx.env.structs, &t) == 0
+    cell = t.len() == 0 || tt_is_cell(&cx.env, &t) == 1
+    if cell && tt_cell_needs_drop(&cx.env, &t) == 0
         vec_push(argv, val)
         ir_push(cx, ir_call(d, "sal_mutex_new_cell".to_int(), argv, 1))
         d
@@ -1227,11 +1229,7 @@ fn lower_list_option_get_mut(cx: &mut Cx, args: &List[Expr], arg_names: Int, des
         list_ty = ty_deref(&texpr_type(&cx.env, &args.get(0)))
         option_ty = tt_list_elem(&list_ty)
         value_ty = ty_type_arg(&option_ty, 0)
-        base = ty_base(&value_ty)
-        structs = cx_structs(cx)
-        cell = tt_is_cell(structs, &value_ty)
-        is_enum = enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
-        fname = if cell == 1 || is_enum == 1
+        fname = if tt_is_cell(&cx.env, &value_ty) == 1
             "sal_list_option_get_mut"
         else
             "sal_list_option_get_ref"
@@ -1319,7 +1317,7 @@ fn struct_clone_glue_t(structs: &List[TStruct], enums: &List[TEnum], name: &Stri
 fn struct_clone_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) -> IrFn ! alloc
     fns0 = List.new[TFn]()
     prots0 = List.new[TProtocol]()
-    env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
+    env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), tenum_names(enums))
     fm0 = HT.new(0)
     cx = cx_new(&fm0, env, enums, &fns0, &prots0)
     fields = vec_new()
@@ -1810,6 +1808,16 @@ fn variant_enum_type(cx: &Cx, e: &Expr) -> String ! alloc
         XCall(name, args, targs, xp) => variant_enum_named(cx, &name)
         _ => d""
 
+# The enum that `Ctor(..)` or `Unit` makes a value of ("" for anything else).
+fn made_enum_type(cx: &Cx, e: &Expr) -> String ! alloc
+    made = match e
+        XIdent(name) => variant_enum_named(cx, &name)
+        _ => variant_enum_type(cx, e)
+    if made.len() == 0
+        sa_ctor_type(&cx.env, &cx.enums, e)
+    else
+        made
+
 fn variant_enum_named(cx: &Cx, name: &String) -> String ! alloc
     rec = variant_rec(cx, name)
     if rec == 0
@@ -1913,6 +1921,9 @@ fn lower_match(cx: &mut Cx, scrut_e: &Expr, arms: &List[TArm]) -> Int ! alloc
     h851_0 = texpr_type(&cx.env, scrut_e)
     if h851_0.len() == 0
         h851_0 = sa_ctor_type(&cx.env, &cx.enums, scrut_e)
+    # `texpr_type` erases the reference of `&mut k`, and the payloads are lent through it.
+    if tt_is_ref_mut_expr(scrut_e) == 1 && ty_is_mut_ref(&h851_0) == 0
+        h851_0 = "&mut " + ty_deref(&h851_0)
     tenv_bind(&mut cx.env, &"match:ty", &h851_0)
     r = lower_match_arms(cx, scrut, arms)
     tenv_truncate(&mut cx.env, mark)
@@ -2233,21 +2244,28 @@ fn bind_variant_payloads(cx: &mut Cx, scrut: Int, sty: &String, vname: &String, 
         a = args.get(i)
         if a.kind == 1
             d = fresh(cx)
-            _p = ir_push(cx, ir_efield(d, scrut, i))
+            h1061_1 = payload_type(cx, sty, vname, i)
+            if payload_in_slot(cx, sty, vname, &a.name, i) == 1
+                # The payloads follow the header and the arity (`sal_enum_field`).
+                ir_push(cx, ir_bin(d, "add".to_int(), scrut, str_own(&(16 + 8 * i).to_str())))
+            else
+                ir_push(cx, ir_efield(d, scrut, i))
             cx_bind(cx, str_own(&a.name), d)
-            h1061_1 = fuse_variant_field_type_in(cx, sty, vname, i)
             tenv_bind(&mut cx.env, &a.name, &h1061_1)
             if ty_is_mut_ref(&h1061_1) == 1
                 value_ty = ty_deref(&h1061_1)
-                base = ty_base(&value_ty)
-                if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                if tt_is_cell(&cx.env, &value_ty) == 1
                     tenv_bind(&mut cx.env, &("refcell:" + a.name), &"cell")
+                else
+                    tenv_bind(&mut cx.env, &("refcell:" + a.name), &"")
+            else
+                tenv_bind(&mut cx.env, &("refcell:" + a.name), &"")
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
         elsif a.kind == 3
             # A nested variant binds from the field it names (`bind_one_match_payload` in src/ir.rs).
             d = fresh(cx)
-            _p = ir_push(cx, ir_efield(d, scrut, i))
-            ft = fuse_variant_field_type_in(cx, sty, vname, i)
+            ir_push(cx, ir_efield(d, scrut, i))
+            ft = payload_type(cx, sty, vname, i)
             bind_variant_payloads(cx, d, &ft, &a.name, &a.args, 0, a.args.len(), 3)
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
         else
@@ -2256,6 +2274,24 @@ fn bind_variant_payloads(cx: &mut Cx, scrut: Int, sty: &String, vname: &String, 
             d = fresh(cx)
             ir_push(cx, ir_efield(d, scrut, i))
             bind_variant_payloads(cx, scrut, sty, vname, args, i + 1, n, k)
+
+# What a pattern over a `sty` binds to field `i` of `vname`: the declared type, lent as `&mut T`
+# when the matched value is behind a `&mut` (SPEC «Memoria»).
+fn payload_type(cx: &Cx, sty: &String, vname: &String, i: Int) -> String ! alloc
+    ft = fuse_variant_field_type_in(cx, sty, vname, i)
+    if ft.len() > 0 && ty_is_mut_ref(sty) == 1 && tt_is_ref(&ft) == 0
+        "&mut " + ft
+    else
+        ft
+
+# The payload has no block of its own and its enum is behind a `&mut`: the name `bind` holds the
+# address of its word in the box (`VariantBinds::slots` in src/ir.rs).
+fn payload_in_slot(cx: &Cx, sty: &String, vname: &String, bind: &String, i: Int) -> Int ! alloc
+    ft = fuse_variant_field_type_in(cx, sty, vname, i)
+    if ft.len() == 0 || ty_is_mut_ref(sty) == 0 || tt_is_ref(&ft) == 1 || variant_rec(cx, bind) != 0
+        0
+    else
+        tt_is_cell(&cx.env, &ft)
 
 # The declared type of field `i` of the variant `vname` ("" when unknown): a payload bound by a
 # pattern has that type, so `p.x` reads a field of it.
@@ -3417,8 +3453,10 @@ fn lower_stmt_assign(cx: &mut Cx, st: &TStmt) -> Int ! alloc
         if h1574_2.len() == 0
             # `z = Some(Rec(..))`: a pattern over `z` types its binders by it.
             h1574_2 = sa_ctor_type(&cx.env, &cx.enums, &st.expr)
-    tenv_bind(&mut cx.env, &st.name, &h1574_2)
     vty = variant_enum_type(cx, &st.expr)
+    if h1574_2.len() == 0
+        h1574_2 = made_enum_type(cx, &st.expr)
+    tenv_bind(&mut cx.env, &st.name, &h1574_2)
     tenv_bind(&mut cx.env, &("vty:" + st.name), &vty)
     marker = if param_cell.len() > 0 || is_cell_handle(cx, &st.expr) == 1
         "cell"
@@ -3488,7 +3526,7 @@ fn mark_box_place(cx: &mut Cx, name: &String, value: &Expr) -> Int ! alloc
 # `e` is a struct in a block: not a one-field one, which is its field.
 fn is_block_struct(cx: &Cx, e: &Expr) -> Int ! alloc
     ty = ty_deref(&texpr_type(&cx.env, e))
-    if tt_is_cell(&cx.env.structs, &ty) == 1
+    if tt_is_cell(&cx.env, &ty) == 1
         0
     else
         tt_struct_find(&cx.env.structs, &ty) >= 0
@@ -3773,17 +3811,18 @@ fn lower_deref_assign_named(cx: &mut Cx, st: &TStmt, name: &String) -> Int ! all
     else
         v = lower_expr(cx, &st.expr)
         old = cx_lookup(cx, str_own(name))
-        si = tt_struct_find(&cx.env.structs, &ty_deref(&tenv_type(&cx.env, name)))
+        pointee = ty_deref(&tenv_type(&cx.env, name))
+        si = tt_struct_find(&cx.env.structs, &pointee)
         if si >= 0
             _d = lower_field_drop_old(cx, &(&cx.env.structs).get(si).fields.get(0).ty, old)
-        elsif ty_deref(&tenv_type(&cx.env, name)).eq("String") == 1
-            _s = lower_field_drop_old(cx, &"String", old)
+        elsif pointee.eq("String") == 1 || tt_is_enum(&cx.env, &pointee)
+            _s = lower_field_drop_old(cx, &pointee, old)
         cell_write_back(cx, name, v)
         cx_bind(cx, str_own(name), v)
         v
 
-# SPEC «Memoria»: `*r = v` releases the value the cell held before: a `String`, or a one-field
-# struct around one.
+# SPEC «Memoria»: `*r = v` releases the value the cell held before: a `String`, an enum, or a
+# one-field struct around one.
 fn deref_string_drop(cx: &mut Cx, inner: &Expr, cell: Int) -> Int ! alloc
     ty = trim_spaces(ty_deref(&texpr_type(&cx.env, inner)))
     si = tt_struct_find(&cx.env.structs, &trim_spaces(ty_base(&ty)))
@@ -3794,14 +3833,14 @@ fn deref_string_drop(cx: &mut Cx, inner: &Expr, cell: Int) -> Int ! alloc
         vec_push(get_args, cell)
         ir_push(cx, ir_call(old, "sal_cell_get".to_int(), get_args, 1))
         lower_field_drop_old(cx, &fty, old)
-    elsif ty.eq("String") == 0
-        0
-    else
+    elsif ty.eq("String") == 1 || tt_is_enum(&cx.env, &ty)
         old = fresh(cx)
         get_args = vec_new()
         vec_push(get_args, cell)
         ir_push(cx, ir_call(old, "sal_cell_get".to_int(), get_args, 1))
-        lower_field_drop_old(cx, &"String", old)
+        lower_field_drop_old(cx, &ty, old)
+    else
+        0
 
 fn cx_is_cell(cx: &Cx, name: &String) -> Int ! alloc
     i = 0
@@ -3827,7 +3866,7 @@ fn transparent_cell_base(cx: &Cx, base: &Expr) -> Int ! alloc
     if i < 0
         0
     elsif cx.env.structs.get(i).fields.len() == 1
-        tt_is_cell(&cx.env.structs, &cx.env.structs.get(i).fields.get(0).ty)
+        tt_is_cell(&cx.env, &cx.env.structs.get(i).fields.get(0).ty)
     else
         0
 
@@ -3936,8 +3975,7 @@ fn list_slot_call(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
                             ty_type_arg(&elem, 0)
                         else
                             elem
-                        base = ty_base(&value_ty)
-                        if tt_is_cell(&cx.env.structs, &value_ty) == 1 || (name.eq("list_option_get_mut") == 1 && enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0)
+                        if tt_is_cell(&cx.env, &value_ty) == 1
                             1
                         else
                             0
@@ -3953,7 +3991,7 @@ fn mutex_enter_cell(cx: &Cx, name: &String, args: &List[Expr]) -> Int ! alloc
         if t.len() == 0
             0
         else
-            tt_is_cell(&cx.env.structs, &t)
+            tt_is_cell(&cx.env, &t)
 
 fn local_cell_get(cx: &mut Cx, cell: Int) -> Int ! alloc
     v = fresh(cx)
@@ -3973,7 +4011,7 @@ fn local_cell_set(cx: &mut Cx, name: &String, v: Int) -> Int ! alloc
         ir_push(cx, ir_call(0, "sal_cell_set".to_int(), args, 0))
 
 fn local_cells_init(cx: &mut Cx, f: &TFn, fns: &List[TFn]) -> Int ! alloc
-    names = cell_scan_locals(&cx.env, f, fns)
+    names = cell_scan_locals(&cx.env, &cx.enums, f, fns)
     i = 0
     while i < names.len()
         z = fresh(cx)
@@ -4060,7 +4098,7 @@ fn lend_block(cx: &Cx, b: &TBlock) -> TBlock ! alloc
 fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
     match expr
         XIdent(name) => is_cell_ref_name(cx, &name)
-        XField(base, field) => tt_is_cell_param(&cx.env.structs, &texpr_type(&cx.env, expr))
+        XField(base, field) => tt_is_cell_param(&cx.env, &texpr_type(&cx.env, expr))
         # `r = if c { &mut a } else { &mut b }`: the cell of the one the branch chose.
         XIf(cond, then_b, else_b, has_else, elsifs) => max_int(elsifs_cell_handle(cx, &elsifs), max_int(leaf_cell_handle(cx, &then_b.tail), leaf_cell_handle(cx, &else_b.tail)))
         XMatch(scrut, arms) => arms_cell_handle(cx, &arms)
@@ -4079,8 +4117,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                     0
                 elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("dict_setdefault") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
                     value_ty = ty_deref(&ty)
-                    base = ty_base(&value_ty)
-                    if tt_is_cell(&cx.env.structs, &value_ty) == 1 || enum_find(&cx.enums, &base, 0, cx.enums.len()) >= 0
+                    if tt_is_cell(&cx.env, &value_ty) == 1
                         1
                     else
                         0
@@ -4089,7 +4126,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                     if fi < 0
                         0
                     else
-                        tt_is_cell_param(&cx.env.structs, &cx.fns.get(fi).ret)
+                        tt_is_cell_param(&cx.env, &cx.fns.get(fi).ret)
         _ => 0
 
 fn shared_cells_call(cx: &mut Cx, name: &String, args: &List[Expr], values: Int) -> Int ! alloc
@@ -4147,7 +4184,7 @@ fn cx_cell_flags(cx: &Cx, fname: &String) -> String ! alloc
     if fi < 0
         ""
     else
-        tt_cell_flags(&cx.env.structs, &cx.fns.get(fi).params)
+        tt_cell_flags(&cx.env, &cx.fns.get(fi).params)
 
 # The local an argument for a cell parameter names: `&mut x`, or `x` itself (a `&mut self`
 # receiver, or a cell parameter passed on). "" otherwise.
@@ -4176,7 +4213,7 @@ fn lower_cell_params(cx: &mut Cx, params: &List[TParam]) -> Int ! alloc
     i = 0
     while i < params.len()
         pm = params.get(i)
-        if tt_is_cell_param(&cx.env.structs, &pm.ty) == 1
+        if tt_is_cell_param(&cx.env, &pm.ty) == 1
             v = fresh(cx)
             argv = vec_new()
             vec_push(argv, str_own(&pm.name))
@@ -5243,6 +5280,7 @@ fn lower_program_typed(tp: &mut TProgram, extra: &List[String], env_tpl: &TEnv, 
     sa_enums_push(&mut sa_enums, &tp.enums, 0, tp.enums.len())
     env_all = env_tpl.clone()
     env_all.structs = fuse_structs(&tp.structs, &env_tpl.structs)
+    env_all.enum_names = tenum_names(&sa_enums)
     stradd_fns(&tp.fns, &env_all, &sa_enums, 0, tp.fns.len())
     # StructMono adds concrete generic instances to tp.structs after the module graph template
     # was built. All drop analysis and lowering must see those instances alongside imported
@@ -5463,7 +5501,7 @@ fn struct_glue_fn(sd: &TStruct, structs: &List[TStruct], enums: &List[TEnum]) ->
     fns0 = List.new[TFn]()
     prots0 = List.new[TProtocol]()
     params0 = List.new[TParam]()
-    env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
+    env = TEnv(List.new[String](), List.new[String](), tstructs_copy(structs), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), tenum_names(enums))
     md = map_new()
     fsum = map_new()
     fr = fr_new(&env, enums, md, &params0, fsum)

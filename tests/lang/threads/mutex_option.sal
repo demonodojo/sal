@@ -1,0 +1,15 @@
+# exit: 6
+# A `Mutex[Option[String]]`: `lock` lends the value, and `*x = None` releases the one it held.
+import "../../../std/prelude.sal"
+
+fn size(o: &Option[String]) -> Int
+    match o
+        None => 0
+        Some(s) => s.len()
+
+fn main() -> Int ! alloc
+    n = Mutex.new(Some("a" + "bc"))
+    k = n.lock x => size(x)
+    n.lock x =>
+        *x = None
+    k * 2 + n.lock x => size(x)

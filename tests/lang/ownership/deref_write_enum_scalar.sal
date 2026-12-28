@@ -1,0 +1,16 @@
+# exit: 5
+# An enum built with a scalar payload and written through a kept `&mut`.
+enum K
+    A
+    B(Int)
+
+fn val(k: &K) -> Int
+    match k
+        A => 0
+        B(n) => *n
+
+fn main() -> Int ! alloc
+    k = B(1)
+    q = &mut k
+    *q = B(5)
+    val(&k)

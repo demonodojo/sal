@@ -1,0 +1,9 @@
+# exit: 3
+# A struct releases its `Option[String]` field.
+struct Box
+    n: Int
+    o: Option[String]
+
+fn main() -> Int ! alloc
+    b = Box(3, Some("a" + "b"))
+    b.n

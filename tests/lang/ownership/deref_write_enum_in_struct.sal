@@ -1,0 +1,24 @@
+# exit: 6
+# A struct that keeps a `&mut` to an enum writes it.
+enum Shape
+    Empty
+    Named(String)
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+struct Pen['a]
+    s: &'a mut Shape
+    n: Int
+
+fn draw(p: &mut Pen) -> Int ! alloc
+    *p.s = Named("abc" + "def")
+    0
+
+fn main() -> Int ! alloc
+    s = Empty
+    p = Pen(&mut s, 1)
+    draw(&mut p)
+    size(&s)

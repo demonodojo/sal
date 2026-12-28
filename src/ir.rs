@@ -7763,6 +7763,7 @@ fn lower_match_chain(
     host_literals: &mut Vec<IrHostLiteral>,
     strings: &mut StringEnv,
 ) -> String {
+    let full_ty = scrut_ty.clone();
     let scrut_ty = peel_match_ty(scrut_ty);
     if arms.is_empty() {
         *counter += 1;
@@ -7773,7 +7774,7 @@ fn lower_match_chain(
     if !arms_assign_outer(arms, env, strings) && match_should_use_switch(arms, scrut_ty.as_ref(), strings) {
         return lower_match_switch(
             scrut,
-            scrut_ty,
+            full_ty,
             arms,
             instructions,
             env,
@@ -7798,10 +7799,10 @@ fn lower_match_chain(
         strings,
     );
     let mut then_body = Vec::new();
+    let binds = note_variant_binding(&arm.pattern, full_ty.as_ref(), strings);
     if let Pattern::Variant { args, .. } = &arm.pattern {
-        bind_variant_pattern_args(&scrut, args, &mut then_body, &mut arm_env, counter);
+        bind_variant_pattern_args(&scrut, args, &binds.slots, &mut then_body, &mut arm_env, counter);
     }
-    note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
     for (k, v) in env.iter() {
         arm_env.entry(k.clone()).or_insert_with(|| v.clone());
     }
@@ -7817,6 +7818,7 @@ fn lower_match_chain(
         host_literals,
         strings,
     );
+    binds.end_arm();
     if rest.is_empty() {
         let carried = merge_if_carries(&parent, &arm_env, &parent, counter, env, tensors);
         *counter += 1;
@@ -7836,7 +7838,7 @@ fn lower_match_chain(
     let mut else_body = Vec::new();
     let else_val = lower_match_chain_into(
         scrut.clone(),
-        scrut_ty.clone(),
+        full_ty,
         rest,
         &mut else_body,
         &mut else_env,
@@ -7999,8 +8001,8 @@ fn lower_match_switch(
                 };
                 let mut body = Vec::new();
                 let mut arm_env = env.clone();
-                let ref_cells = note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
-                bind_variant_pattern_args(&scrut, args, &mut body, &mut arm_env, counter);
+                let binds = note_variant_binding(&arm.pattern, scrut_ty.as_ref(), strings);
+                bind_variant_pattern_args(&scrut, args, &binds.slots, &mut body, &mut arm_env, counter);
                 let value = lower_arm_body(
                     &arm.body,
                     &mut body,
@@ -8013,12 +8015,7 @@ fn lower_match_switch(
                     host_literals,
                     strings,
                 );
-                REF_CELLS.with(|cells| {
-                    let mut cells = cells.borrow_mut();
-                    for name in ref_cells {
-                        cells.remove(&name);
-                    }
-                });
+                binds.end_arm();
                 switch_arms.push(SwitchArm { tag, body, value });
             }
             _ => {}
@@ -8036,62 +8033,98 @@ fn lower_match_switch(
     dest
 }
 
+/// What the names of a variant pattern stand for in its arm.
+#[derive(Default)]
+struct VariantBinds {
+    /// Names that hold a cell and did not before: the arm's end forgets them.
+    cells: Vec<String>,
+    /// Names that hold the address of the payload's word in the box (`bind_one_match_payload`).
+    slots: HashSet<String>,
+}
+
+impl VariantBinds {
+    /// The arm is lowered: its names are no longer cells.
+    fn end_arm(self) {
+        REF_CELLS.with(|cells| {
+            let mut cells = cells.borrow_mut();
+            for name in &self.cells {
+                cells.remove(name);
+            }
+        });
+    }
+}
+
 /// `Some(p)` over a struct payload: `p.field` needs to know `p` is that struct. A
 /// generic field (`Option[T]`) takes its type from the scrutinee's type arguments.
-fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) -> Vec<String> {
-    let Pattern::Variant { name, args, .. } = pat else {
-        return Vec::new();
-    };
-    let Some((edef, vdef)) = find_variant_in_enums(name, &strings.enums) else {
-        return Vec::new();
-    };
-    let scrut_args: &[Type] = match scrut_ty {
-        Some(Type::Named { args, .. }) => args,
-        _ => &[],
-    };
-    let mut named = Vec::new();
+/// Over a `&mut E`, a payload without a block of its own is lent as the address of its word
+/// (SPEC «Memoria»: the payloads bind as `&mut T`).
+fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut StringEnv) -> VariantBinds {
+    let mut binds = VariantBinds::default();
+    let by_mut = matches!(scrut_ty, Some(Type::Ref { mutable: true, .. }));
     let mut cell_refs = Vec::new();
-    for (arg, fty) in args.iter().zip(vdef.fields.iter()) {
-        let Pattern::Ident(bind, _) = arg else {
-            continue;
-        };
-        let resolved = match fty {
-            Type::Named { name: tn, args: targs, .. } if targs.is_empty() => {
-                match edef.type_params.iter().position(|p| p == tn) {
-                    Some(i) => scrut_args.get(i).cloned(),
-                    None => Some(fty.clone()),
-                }
-            }
-            _ => Some(fty.clone()),
-        };
-        if let Some(Type::Ref { mutable: true, inner, .. }) = &resolved {
-            if crate::scalarize::is_cell_type(inner, &strings.structs)
-                || matches!(inner.as_ref(), Type::Named { name, .. } if strings.enums.contains_key(name))
-            {
-                cell_refs.push(bind.clone());
-            }
-        }
-        if let Some(resolved_ty) = &resolved {
-            if let Type::Named { name: sn, args: targs, .. } = peel_ref_ty(resolved_ty) {
-                if targs.is_empty() && strings.structs.contains_key(sn) {
-                    named.push((bind.clone(), sn.clone()));
-                }
-            }
-        }
-    }
-    for (bind, sn) in named {
-        strings.struct_types.insert(bind, sn);
-    }
-    let mut added_cell_refs = Vec::new();
+    note_variant_names(pat, scrut_ty.map(peel_ref_ty), by_mut, &mut cell_refs, &mut binds.slots, strings);
     REF_CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
         for bind in cell_refs {
             if cells.insert(bind.clone()) {
-                added_cell_refs.push(bind);
+                binds.cells.push(bind);
             }
         }
     });
-    added_cell_refs
+    binds
+}
+
+fn note_variant_names(
+    pat: &Pattern,
+    scrut_ty: Option<&Type>,
+    by_mut: bool,
+    cell_refs: &mut Vec<String>,
+    slots: &mut HashSet<String>,
+    strings: &mut StringEnv,
+) {
+    let Pattern::Variant { name, args, span, .. } = pat else { return };
+    let Some((edef, vdef)) = find_variant_in_enums(name, &strings.enums) else { return };
+    let scrut_args: &[Type] = match scrut_ty {
+        Some(Type::Named { args, .. }) => args,
+        _ => &[],
+    };
+    let fields: Vec<Type> = vdef
+        .fields
+        .iter()
+        .map(|fty| crate::infer::subst_type_params(fty, &edef.type_params, scrut_args, *span))
+        .collect();
+    for (arg, resolved) in args.iter().zip(&fields) {
+        let bind = match arg {
+            Pattern::Ident(bind, _) if find_variant_in_enums(bind, &strings.enums).is_none() => bind,
+            Pattern::Variant { .. } => {
+                let by_mut = match resolved {
+                    Type::Ref { mutable, .. } => *mutable,
+                    _ => by_mut,
+                };
+                note_variant_names(arg, Some(peel_ref_ty(resolved)), by_mut, cell_refs, slots, strings);
+                continue;
+            }
+            _ => continue,
+        };
+        let in_cell = |ty: &Type| {
+            crate::scalarize::is_cell_type(ty, &strings.structs)
+                || matches!(ty, Type::Named { name, .. } if strings.enums.contains_key(name))
+        };
+        match resolved {
+            Type::Ref { mutable: true, inner, .. } if in_cell(inner) => cell_refs.push(bind.clone()),
+            Type::Ref { .. } => {}
+            ty if by_mut && in_cell(ty) => {
+                cell_refs.push(bind.clone());
+                slots.insert(bind.clone());
+            }
+            _ => {}
+        }
+        if let Type::Named { name: sn, args: targs, .. } = peel_ref_ty(resolved) {
+            if targs.is_empty() && strings.structs.contains_key(sn) {
+                strings.struct_types.insert(bind.clone(), sn.clone());
+            }
+        }
+    }
 }
 
 /// Bind names from a variant's payload fields (`EnumField` per index). Nested
@@ -8099,12 +8132,13 @@ fn note_variant_binding(pat: &Pattern, scrut_ty: Option<&Type>, strings: &mut St
 fn bind_variant_pattern_args(
     scrut: &str,
     args: &[Pattern],
+    slots: &HashSet<String>,
     instructions: &mut Vec<IrInst>,
     env: &mut HashMap<String, String>,
     counter: &mut u32,
 ) {
     for (i, a) in args.iter().enumerate() {
-        bind_one_match_payload(scrut, i as u32, a, instructions, env, counter);
+        bind_one_match_payload(scrut, i as u32, a, slots, instructions, env, counter);
     }
 }
 
@@ -8112,12 +8146,26 @@ fn bind_one_match_payload(
     scrut: &str,
     field_index: u32,
     pat: &Pattern,
+    slots: &HashSet<String>,
     instructions: &mut Vec<IrInst>,
     env: &mut HashMap<String, String>,
     counter: &mut u32,
 ) {
     *counter += 1;
     let payload = format!("t{counter}");
+    if let Pattern::Ident(bind, _) = pat {
+        if slots.contains(bind) {
+            // The payloads follow the header and the arity (`sal_enum_field`).
+            instructions.push(IrInst::Binary {
+                dest: payload.clone(),
+                op: "add".into(),
+                left: scrut.to_string(),
+                right: format!("{}", 16 + 8 * field_index),
+            });
+            env.insert(bind.clone(), payload);
+            return;
+        }
+    }
     instructions.push(IrInst::EnumField {
         dest: payload.clone(),
         value: scrut.to_string(),
@@ -8128,7 +8176,7 @@ fn bind_one_match_payload(
             env.insert(bind.clone(), payload);
         }
         Pattern::Variant { args, .. } => {
-            bind_variant_pattern_args(&payload, args, instructions, env, counter);
+            bind_variant_pattern_args(&payload, args, slots, instructions, env, counter);
         }
         Pattern::Wild(_)
         | Pattern::Int(_, _)

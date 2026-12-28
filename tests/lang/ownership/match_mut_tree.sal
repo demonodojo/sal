@@ -1,0 +1,36 @@
+# exit: 42
+# A tree built and changed in place: `insert(l, v)` lends the payload `l`, a `&mut Tree`.
+enum Tree
+    Leaf
+    Node(Int, Tree, Tree)
+
+fn insert(t: &mut Tree, v: Int) -> Int ! alloc
+    match t
+        Leaf =>
+            *t = Node(v, Leaf, Leaf)
+            1
+        Node(k, l, r) =>
+            if v < *k
+                insert(l, v)
+            else
+                insert(r, v)
+
+fn sum(t: &Tree) -> Int
+    match t
+        Leaf => 0
+        Node(k, l, r) => *k + sum(&l) * 2 + sum(&r) * 3
+
+fn bump(t: &mut Tree) -> Int
+    match t
+        Leaf => 0
+        Node(k, l, r) =>
+            *k = *k + 1
+            bump(l) + bump(r) + 1
+
+fn main() -> Int ! alloc
+    t = Leaf
+    insert(&mut t, 5)
+    insert(&mut t, 2)
+    insert(&mut t, 8)
+    n = bump(&mut t)
+    sum(&t) + n

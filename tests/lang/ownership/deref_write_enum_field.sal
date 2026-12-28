@@ -1,0 +1,47 @@
+# exit: 26
+# `*r = v` with an enum in a field, an `Option` field and the element of a list.
+enum Shape
+    Empty
+    Named(String)
+
+struct Box
+    n: Int
+    s: Shape
+    o: Option[String]
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+fn put(s: &mut Shape, t: String) -> Int ! alloc
+    *s = Named(t)
+    0
+
+fn opt(o: &mut Option[String]) -> Int ! alloc
+    *o = Some("x" + "yz")
+    0
+
+fn main() -> Int ! alloc
+    b = Box(3, Empty, None)
+    put(&mut b.s, "a" + "bcd")
+    r = &mut b.s
+    k = size(r)
+    *r = Named("q" + "w")
+    opt(&mut b.o)
+    n = match &b.o
+        Some(t) => t.len()
+        None => 0
+    p = &mut b.o
+    *p = None
+    m = match &b.o
+        Some(t) => t.len()
+        None => 5
+    xs = List.new[Shape]()
+    xs.push(Empty)
+    xs.push(Named("z" + "z"))
+    e = xs.get_mut(0)
+    *e = Named("l" + "ong" + "er")
+    f = xs.get_mut(1)
+    *f = Empty
+    k + size(&b.s) + n + m + size(xs.get(0)) * 2 + size(xs.get(1))

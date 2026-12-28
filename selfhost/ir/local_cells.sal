@@ -65,7 +65,7 @@ fn cell_scan_flags(env: &TEnv, fns: &List[TFn], name: &String, i: Int) -> String
     if i >= fns.len()
         ""
     elsif fns.get(i).name.eq(name) == 1
-        tt_cell_flags(&env.structs, &fns.get(i).params)
+        tt_cell_flags(env, &fns.get(i).params)
     else
         cell_scan_flags(env, fns, name, i + 1)
 
@@ -98,7 +98,7 @@ fn cell_ret_fn(env: &TEnv, fns: &List[TFn], name: &String, seen: &mut List[Strin
     while i < fns.len()
         f = fns.get(i)
         if f.name.eq(name) == 1
-            r = if tt_is_cell_param(&env.structs, &f.ret) == 1
+            r = if tt_is_cell_param(env, &f.ret) == 1
                 1
             else
                 cell_ret_tail(env, fns, &f.body.tail, seen, yes)
@@ -171,7 +171,7 @@ fn cell_scan_keep_owned(env: &TEnv, params: &List[TParam], e: &Expr, names: &mut
     match e
         XIdent(name) =>
             ty = cell_scan_type(env, e)
-            if cell_scan_param(params, &name, 0) == 0 && tt_is_ref(&ty) == 0 && tt_is_cell(&env.structs, &ty) == 1
+            if cell_scan_param(params, &name, 0) == 0 && tt_is_ref(&ty) == 0 && tt_is_cell(env, &ty) == 1
                 cell_scan_add(names, &name)
             else
                 0
@@ -219,7 +219,7 @@ fn cell_scan_ref(env: &TEnv, params: &List[TParam], inner: &Expr, names: &mut Li
     match inner
         XIdent(name) =>
             ty = cell_scan_type(env, inner)
-            if cell_scan_param(params, &name, 0) == 0 && ty_is_mut_ref(&ty) == 0 && tt_is_cell(&env.structs, &ty_deref(&ty)) == 1
+            if cell_scan_param(params, &name, 0) == 0 && ty_is_mut_ref(&ty) == 0 && tt_is_cell(env, &ty_deref(&ty)) == 1
                 cell_scan_add(names, &name)
             else
                 0
@@ -325,8 +325,20 @@ fn cell_scan_lt(a: &String, b: &String, i: Int) -> Int ! alloc
     else
         cell_scan_lt(a, b, i + 1)
 
-fn cell_scan_locals(env: &TEnv, f: &TFn, fns: &List[TFn]) -> List[String] ! alloc
+# `k = Unit` and `k = Ctor(..)` are values of the enum that has the variant.
+fn cell_scan_variants(scan: &mut TEnv, enums: &List[TEnum]) -> Int ! alloc
+    for i in 0..enums.len()
+        for j in 0..enums.get(i).variants.len()
+            v = enums.get(i).variants.get(j)
+            if v.fields.len() == 0
+                tenv_bind(scan, &v.name, &enums.get(i).name)
+            else
+                tenv_put_ret(scan, &v.name, &enums.get(i).name)
+    0
+
+fn cell_scan_locals(env: &TEnv, enums: &List[TEnum], f: &TFn, fns: &List[TFn]) -> List[String] ! alloc
     scan = tenv_clone(env)
+    cell_scan_variants(&mut scan, enums)
     i = 0
     while i < f.params.len()
         p = f.params.get(i)

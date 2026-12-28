@@ -1,0 +1,37 @@
+# exit: 46
+# A `match` over a `&mut E` lends each payload as `&mut T` (SPEC «Memoria»): what is written
+# through it stays in the value, for a scalar, a `String` and a nested enum.
+enum Kind
+    Empty
+    Both(Int, String)
+    Deep(Kind)
+
+fn bump(k: &mut Kind) -> Int ! alloc
+    match k
+        Empty => 0
+        Both(n, s) =>
+            *n = *n + 1
+            *s = "wx" + "yz"
+            1
+        Deep(d) =>
+            bump(d)
+            bump(d)
+
+fn worth(k: &Kind) -> Int
+    match k
+        Empty => 0
+        Both(n, s) => *n + s.len()
+        Deep(d) => worth(&d) * 2
+
+fn main() -> Int ! alloc
+    k = Both(5, "a" + "b")
+    bump(&mut k)
+    w = worth(&k)
+    j = Deep(Both(10, "c" + "d"))
+    bump(&mut j)
+    match &mut k
+        Both(n, _) =>
+            *n = 6
+            0
+        _ => 0
+    w + worth(&j) + worth(&k) - 6

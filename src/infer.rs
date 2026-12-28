@@ -920,6 +920,18 @@ fn check_stmt(
                         )]);
                     }
                 }
+                // `*n = v` writes through a reference: a scalar a pattern binds by value is a copy,
+                // and the write would be lost.
+                if let Expr::Unary { op: UnOp::Deref, expr, .. } = target {
+                    let rty = check_expr(expr, env, ctx, types, entries)?;
+                    if !matches!(rty, Type::Ref { .. }) {
+                        return Err(vec![Diagnostic::new(
+                            ErrorCode::EType,
+                            format!("cannot assign through a value of type {}: `*` needs a `&mut`", type_name(&rty)),
+                            target.span(),
+                        )]);
+                    }
+                }
                 // `p.a.b = v` and `*r = v`: the value has the place's type (Rust E0308).
                 let tty = check_expr(target, env, ctx, types, entries)?;
                 if let Err(d) = types_compatible_or_any_coerce_owned(&vty, &tty, value.span(), ctx, types) {
@@ -1693,6 +1705,7 @@ fn bind_pattern(
     types: &TypeEnv,
     env: &mut HashMap<String, Type>,
 ) -> DiagResult<()> {
+    let by_mut = matches!(scrut_ty, Type::Ref { mutable: true, .. });
     let scrut_ty = peel_refs(scrut_ty);
     match pat {
         Pattern::Wild(_)
@@ -1800,8 +1813,17 @@ fn bind_pattern(
                 )]);
             }
             for (arg_pat, field_ty) in args.iter().zip(vdef.fields.iter()) {
-                let ty = subst_type_params(field_ty, &edef.type_params, type_args, *span);
+                let mut ty = subst_type_params(field_ty, &edef.type_params, type_args, *span);
+                // SPEC «Memoria»: a `match` over a `&mut E` lends each payload as `&mut T`.
+                if by_mut && !matches!(ty, Type::Ref { .. }) {
+                    ty = Type::Ref { mutable: true, lifetime: None, inner: Box::new(ty), span: *span };
+                }
                 bind_pattern(arg_pat, &ty, types, env)?;
+                if let (Pattern::Ident(name, _), Type::Ref { mutable: true, .. }) = (arg_pat, &ty) {
+                    if let Some(bound) = env.get_mut(name) {
+                        *bound = ty;
+                    }
+                }
             }
             Ok(())
         }

@@ -1216,10 +1216,12 @@ fn bk_type_binders(c: &mut BK, p: &TPat, ty: &String) -> Int ! alloc
         a = p.args.get(i)
         ft = tt_variant_field_type(&c.fl.enums, &sty, &own_last_seg(&p.name), i)
         if ft.len() > 0
-            bt = if lent == 1
-                "&" + ft
+            bt = if lent == 0 || own_ty_is_ref(&ft) == 1
+                ft.clone()
+            elsif ty_is_mut_ref(ty) == 1
+                "&mut " + ft
             else
-                ft
+                "&" + ft
             if a.kind == 1
                 tenv_bind(&mut c.env, &a.name, &bt)
             elsif a.kind == 3

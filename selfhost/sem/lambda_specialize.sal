@@ -11,9 +11,11 @@ fn specialize_lambdas_with_defs(tp: &TProgram, defs: &List[TFn], keep_callback_d
     out = List.new[TFn]()
     generated = List.new[TFn]()
     # A constructor `S(…)` of a non-generic struct gives an `S`: it goes in as a fn without body,
-    # so the type guesses below see it (`Mutex.new(Name(…))` is a `Mutex[Name]`).
+    # so the type guesses below see it (`Mutex.new(Name(…))` is a `Mutex[Name]`). So does a variant
+    # of an enum, with payload or without.
     all_defs = defs.clone()
     lambda_push_ctor_defs(&mut all_defs, &tp.structs, 0)
+    lambda_push_variant_defs(&mut all_defs, &tp.enums)
     lambda_specialize_fns(&tp.fns, &all_defs, keep_callback_defs, 0, &mut out, &mut generated, errs)
     lambda_append_fns(&mut out, &generated, 0)
     TProgram(out, tp.imports.clone(), tp.structs.clone(), tp.aliases.clone(), tp.enums.clone(), tp.protocols.clone(), tp.consts.clone(), tp.impls.clone())
@@ -24,8 +26,36 @@ fn lambda_push_ctor_defs(out: &mut List[TFn], structs: &List[TStruct], i: Int) -
     else
         s = structs.get(i)
         if s.tparams.len() == 0 && lambda_find_fn(out, &s.name, 0) < 0
-            out.push(TFn(s.name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone, 0), s.name.dup(), 0, 0, List.new[Int](), List.new[String](), List.new[TGenericBound](), "", 0, "", "", ""))
+            out.push(lambda_ctor_def(&s.name, &s.name))
         lambda_push_ctor_defs(out, structs, i + 1)
+
+fn lambda_push_variant_defs(out: &mut List[TFn], enums: &List[TEnum]) -> Int ! alloc
+    for i in 0..enums.len()
+        e = enums.get(i)
+        # A generic one is `Option[T]`: its payload binds `T`, as in the call of a generic fn.
+        ret = e.name.clone()
+        for k in 0..e.tparams.len()
+            open = if k == 0
+                "["
+            else
+                ", "
+            ret = ret + open + e.tparams.get(k)
+        if e.tparams.len() > 0
+            ret = ret + "]"
+        for j in 0..e.variants.len()
+            v = e.variants.get(j)
+            if lambda_find_fn(out, &v.name, 0) < 0
+                d = lambda_ctor_def(&v.name, &ret)
+                if e.tparams.len() > 0
+                    d.tparams = e.tparams.clone()
+                    for k in 0..v.fields.len()
+                        d.params.push(TParam("", trim_spaces(v.fields.get(k).dup()), 0))
+                out.push(d)
+    0
+
+# A fn without body: `name(…)` gives a `ret`.
+fn lambda_ctor_def(name: &String, ret: &String) -> TFn ! alloc
+    TFn(name.dup(), List.new[TParam](), TBlock(List.new[TStmt](), XNone, 0), ret.dup(), 0, 0, List.new[Int](), List.new[String](), List.new[TGenericBound](), "", 0, "", "", "")
 
 fn lambda_append_fns(out: &mut List[TFn], src: &List[TFn], i: Int) -> Int ! alloc
     if i >= src.len()
@@ -211,7 +241,7 @@ fn lambda_record_capture_violation(owner: &String, cb: &Expr, defs: &List[TFn], 
 
 fn lambda_specialize_lambda(owner: &String, f: &TFn, ci: Int, args: &List[Expr], targs: &String, xp: Int, cb: &Expr, defs: &List[TFn], depth: Int, generated: &mut List[TFn], errs: &mut List[String]) -> Expr ! alloc
     lambda_callback_ret_check(owner, f, ci, args, cb, defs, errs)
-    sources = lambda_capture_names(cb)
+    sources = lambda_owner_captures(owner, cb, defs)
     caps = lambda_capture_params(owner, defs, &sources)
     if caps.len() != sources.len() || lambda_capture_types_known(&caps, 0) == 0
         lambda_inline_fn(owner, f, ci, args, defs, depth, generated, errs)
@@ -500,6 +530,11 @@ fn lambda_guess_sync_type(name: &String, args: &List[Expr], targs: &String, name
     if name.eq("mutex_new") + name.eq("thread_spawn") > 0 && args.len() == 1
         inner = lambda_guess_expr_type(&args.get(0), names, tys, locals, defs)
         if inner.eq("Unknown") == 1
+            # `Mutex.new(Empty)`: a variant without payload.
+            inner = match args.get(0)
+                XIdent(unit) => lambda_guess_unit(&unit, names, tys, defs)
+                _ => inner
+        if inner.eq("Unknown") == 1
             inner
         elsif name.eq("mutex_new") == 1
             "Mutex[" + inner + "]"
@@ -511,6 +546,12 @@ fn lambda_guess_sync_type(name: &String, args: &List[Expr], targs: &String, name
         "Semaphore"
     else
         lambda_guess_generic_call(name, args, targs, names, tys, defs)
+
+# `Empty`, a variant without payload: `Unknown` when its enum is generic.
+fn lambda_guess_unit(name: &String, names: &List[String], tys: &List[String], defs: &List[TFn]) -> String ! alloc
+    none = List.new[Expr]()
+    targs = ""
+    lambda_guess_generic_call(name, &none, &targs, names, tys, defs)
 
 # A call of a generic fn is its declared result with the type parameters the arguments bind
 # (a callback binds its result, as `lambda_callback_type_binds`): `xs.map x => x * 10` is a
@@ -747,6 +788,43 @@ fn lambda_has_capture(cb: &Expr, defs: &List[TFn]) -> Int ! alloc
         XLambdaBlock(_, body) => lambda_block_has_free(&body, &bound)
         _ => 1
 
+# The names `cb` captures from its fn: a variant without payload is no local (`*x = Empty`), unless
+# a local of `owner` shadows it.
+fn lambda_owner_captures(owner: &String, cb: &Expr, defs: &List[TFn]) -> List[String] ! alloc
+    names = lambda_capture_names(cb)
+    out = List.new[String]()
+    for i in 0..names.len()
+        name = names.get(i)
+        if lambda_is_unit_def(defs, name) == 0 || lambda_owner_binds(owner, name, defs) == 1
+            out.push(name.dup())
+    out
+
+# `name` is one of the defs `lambda_push_variant_defs` adds: no parameters and no body.
+fn lambda_is_unit_def(defs: &List[TFn], name: &String) -> Int ! alloc
+    fi = lambda_find_fn(defs, name, 0)
+    if fi < 0
+        return 0
+    f = defs.get(fi)
+    if f.params.len() > 0 || f.body.stmts.len() > 0 || f.extern_sym.len() > 0
+        0
+    else
+        match f.body.tail
+            XNone => 1
+            _ => 0
+
+fn lambda_owner_binds(owner: &String, name: &String, defs: &List[TFn]) -> Int ! alloc
+    if lambda_owner_local_type(owner, name, defs).eq("Unknown") == 0
+        return 1
+    fi = lambda_find_fn(defs, owner, 0)
+    if fi < 0
+        return 0
+    bound = List.new[String]()
+    lambda_collect_block_lets(&defs.get(fi).body.stmts, &mut bound)
+    if lambda_find_sub(&bound, name, 0) < 0
+        0
+    else
+        1
+
 fn lambda_capture_names(cb: &Expr) -> List[String] ! alloc
     out = List.new[String]()
     bound = lambda_callback_params(cb)
@@ -940,7 +1018,7 @@ fn lambda_capture_violation(cb: &Expr, defs: &List[TFn]) -> Int ! alloc
 # A Copy capture passes by value (SPEC «Lambdas»): handing it to a by-value parameter or
 # returning it moves nothing. It goes in the name list as `=name`, which only those checks read.
 fn lambda_capture_violation_in(owner: &String, cb: &Expr, defs: &List[TFn]) -> Int ! alloc
-    sources = lambda_capture_names(cb)
+    sources = lambda_owner_captures(owner, cb, defs)
     caps = lambda_capture_params(owner, defs, &sources)
     copies = List.new[String]()
     i = 0

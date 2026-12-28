@@ -5200,6 +5200,9 @@ fn infer_pattern_list(c: &mut IC, p: &TPat, sty: &String, i: Int, n: Int) -> Int
         0
     else
         fty = infer_variant_field_ty(c, &p.name, i, sty)
+        # SPEC «Memoria»: a `match` over a `&mut E` lends each payload as `&mut T`.
+        if ty_is_mut_ref(sty) == 1 && fty.eq("Unknown") == 0 && tt_is_ref(&fty) == 0
+            fty = "&mut " + fty
         infer_pattern_binds_ty(c, &(&p.args).get(i), &fty)
         infer_pattern_list(c, p, sty, i + 1, n)
 
@@ -5439,6 +5442,7 @@ fn infer_stmt(c: &mut IC, st: &TStmt) -> Int ! alloc
             return mapping_index_assign(c, &st.target, &st.expr, st.id)
         vt = infer_expr(c, &st.expr)
         infer_field_root(c, &st.target, 0)
+        infer_deref_target(c, &st.target)
         tt = infer_expr(c, &st.target)
         _p = infer_place_assign(c, &vt, &tt)
         0
@@ -5922,6 +5926,20 @@ fn infer_t_wide_struct(c: &IC, t: &String) -> Int ! alloc
 
 # The argument of `thread_spawn` is the call of a fn of the program with at most 8 parameters,
 # none of them `&mut T` or a struct of two or more fields.
+# `*n = v` writes through a reference: a scalar a pattern binds by value is a copy, and the write
+# would be lost.
+fn infer_deref_target(c: &mut IC, target: &Expr) -> Int ! alloc
+    match target
+        XUnary(op, inner) =>
+            if op.eq("deref") == 0
+                return 0
+            t = infer_expr(c, &inner)
+            if tt_is_ref(&t) == 1 || t.len() == 0 || t.eq("Unknown") == 1
+                0
+            else
+                ic_fail(c, &("E_TYPE: cannot assign through a value of type " + t + ": `*` needs a `&mut`"))
+        _ => 0
+
 fn infer_spawn_target(c: &mut IC, args: &List[Expr]) -> Int ! alloc
     if args.len() != 1
         0

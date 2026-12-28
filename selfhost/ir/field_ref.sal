@@ -37,7 +37,7 @@ fn field_is_word(env: &TEnv, si: Int, fi: Int) -> Int ! alloc
     if tt_is_ref(&ty) == 1
         0
     else
-        tt_is_cell(&env.structs, &ty)
+        tt_is_cell(env, &ty)
 
 # The struct that keeps the word of the field place `e`, or "".
 fn kept_field_owner(env: &TEnv, e: &Expr) -> String ! alloc

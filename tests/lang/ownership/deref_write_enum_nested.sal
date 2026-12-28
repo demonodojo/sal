@@ -1,0 +1,32 @@
+# exit: 12
+# An enum in a one-field struct, in a nested struct and lent by a function.
+enum Shape
+    Empty
+    Named(String)
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+struct Holder
+    s: Shape
+
+struct Wide
+    n: Int
+    h: Holder
+
+fn slot(w: &mut Wide) -> &mut Shape
+    &mut w.h.s
+
+fn main() -> Int ! alloc
+    h = Holder(Empty)
+    r = &mut h.s
+    *r = Named("ab" + "c")
+    w = Wide(2, Holder(Named("z" + "z")))
+    q = &mut w.h.s
+    *q = Named("abcd" + "e")
+    k = size(&w.h.s)
+    p = slot(&mut w)
+    *p = Named("a" + "bc" + "d")
+    size(&h.s) + k + size(&w.h.s)

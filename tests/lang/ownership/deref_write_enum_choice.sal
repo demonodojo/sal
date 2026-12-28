@@ -1,0 +1,21 @@
+# exit: 9
+# `r` is the `&mut` of one enum or another, as the branch says.
+enum Shape
+    Empty
+    Named(String)
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+fn main() -> Int ! alloc
+    a = Empty
+    b = Named("q" + "q")
+    for i in 0..2
+        r = if i == 0
+            &mut a
+        else
+            &mut b
+        *r = Named("abc" + i.to_str())
+    size(&a) + size(&b) + 1

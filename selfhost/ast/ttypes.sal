@@ -13,6 +13,8 @@ struct TEnv
     fn_rets: List[String]
     g_names: List[String]
     g_idx: List[Int]
+    # The enums of the module graph: `&mut E` is reached through a cell (`tt_is_cell`).
+    enum_names: List[String]
 
 # ---- type text helpers ----
 fn tt_is_string(ty0: &String) -> Int ! alloc
@@ -184,7 +186,7 @@ fn strs_copy(xs: &List[String]) -> List[String] ! alloc
 fn tenv_new(tp: &TProgram) -> TEnv ! alloc
     refret = List.new[String]()
     tt_ref_returned(&tp.fns, 0, tp.fns.len(), &mut refret)
-    env = TEnv(List.new[String](), List.new[String](), tstructs_marked(&tp.structs, &refret), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
+    env = TEnv(List.new[String](), List.new[String](), tstructs_marked(&tp.structs, &refret), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), tenum_names(&tp.enums))
     tenv_fill(&mut env, &tp.fns, 0, tp.fns.len())
     tenv_fill_protocols(&mut env, &tp.protocols)
     env
@@ -204,9 +206,15 @@ fn tenv_fill_protocols(env: &mut TEnv, ps: &List[TProtocol]) -> Int ! alloc
         i = i + 1
     0
 
+fn tenum_names(enums: &List[TEnum]) -> List[String] ! alloc
+    out = List.new[String]()
+    for i in 0..enums.len()
+        out.push(enums.get(i).name.dup())
+    out
+
 # Empty environment for detaching a shared `TEnv` before a owning struct (e.g. `Cx`) goes out of scope.
 fn tenv_empty() -> TEnv ! alloc
-    TEnv(List.new[String](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
+    TEnv(List.new[String](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), List.new[String]())
 
 fn list_clone_str(xs: &List[String], i: Int, n: Int, out: &mut List[String]) -> Int ! alloc
     if i >= n
@@ -236,7 +244,9 @@ fn tenv_clone(src: &TEnv) -> TEnv ! alloc
     list_clone_str(&src.g_names, 0, src.g_names.len(), &mut g_names)
     g_idx = List.new[Int]()
     list_clone_int(&src.g_idx, 0, src.g_idx.len(), &mut g_idx)
-    TEnv(names, tys, tstructs_copy(&src.structs), fn_names, fn_rets, g_names, g_idx)
+    enum_names = List.new[String]()
+    list_clone_str(&src.enum_names, 0, src.enum_names.len(), &mut enum_names)
+    TEnv(names, tys, tstructs_copy(&src.structs), fn_names, fn_rets, g_names, g_idx, enum_names)
 
 # Index of the first param whose type is the bare type parameter `f` returns, or -1.
 fn tt_generic_ret(f: &TFn) -> Int ! alloc
@@ -360,49 +370,64 @@ fn tt_struct_find(structs: &List[TStruct], name: &String) -> Int ! alloc
     t = tt_strip_lifetimes(name)
     tt_struct_find_go(structs, &t, 0, structs.len())
 
-# `ty` (without `&`) has no box of its own: scalar values or a concrete one-field struct instance.
+# `ty` (without `&`) is an enum: a variant without payload is its tag, not a box.
+fn tt_is_enum(env: &TEnv, ty: &String) -> Bool ! alloc
+    base = ty_base(ty)
+    for i in 0..env.enum_names.len()
+        if env.enum_names.get(i).eq(&base) == 1
+            return true
+    false
+
+# `ty` (without `&`) has no box of its own: scalar values, an enum or a concrete one-field struct
+# instance.
 # Generic type strings are looked up after monomorphization, as in `scalarize::is_cell_type`.
-fn tt_is_cell(structs: &List[TStruct], ty: &String) -> Int ! alloc
+fn tt_is_cell(env: &TEnv, ty: &String) -> Int ! alloc
     t = trim_spaces(ty.dup())
     if t.eq("Int") == 1 || t.eq("Float") == 1 || t.eq("Bool") == 1 || t.eq("String") == 1 || t.eq("Symbol") == 1
         1
     else
-        si = tt_struct_find(structs, &t)
+        si = tt_struct_find(&env.structs, &t)
         if si < 0
-            0
-        elsif structs.get(si).fields.len() == 1 && structs.get(si).tparams.len() == 0
+            if tt_is_enum(env, &t)
+                1
+            else
+                0
+        elsif env.structs.get(si).fields.len() == 1 && env.structs.get(si).tparams.len() == 0
             1
         else
             0
 
-# A cell type whose value has to be released: a `String`, or a one-field struct around one
+# A cell type whose value has to be released: a `String`, an enum, or a one-field struct around one
 # (`scalarize::cell_needs_drop`).
-fn tt_cell_needs_drop(structs: &List[TStruct], ty: &String) -> Int ! alloc
+fn tt_cell_needs_drop(env: &TEnv, ty: &String) -> Int ! alloc
     t = trim_spaces(ty.dup())
     if t.eq("String") == 1
         1
     else
-        si = tt_struct_find(structs, &t)
+        si = tt_struct_find(&env.structs, &t)
         if si < 0
-            0
-        elsif structs.get(si).fields.len() == 1 && structs.get(si).tparams.len() == 0
-            tt_cell_needs_drop(structs, &structs.get(si).fields.get(0).ty)
+            if tt_is_enum(env, &t)
+                1
+            else
+                0
+        elsif env.structs.get(si).fields.len() == 1 && env.structs.get(si).tparams.len() == 0
+            tt_cell_needs_drop(env, &env.structs.get(si).fields.get(0).ty)
         else
             0
 
 # The parameter type `&mut T` with `T` a cell type (`tt_is_cell`).
-fn tt_is_cell_param(structs: &List[TStruct], ty: &String) -> Int ! alloc
+fn tt_is_cell_param(env: &TEnv, ty: &String) -> Int ! alloc
     if ty_is_mut_ref(ty) == 0
         0
     else
-        tt_is_cell(structs, &ty_deref(ty))
+        tt_is_cell(env, &ty_deref(ty))
 
 # One character per parameter, `1` when it takes a cell (`scalarize::FnSig::cell`).
-fn tt_cell_flags(structs: &List[TStruct], params: &List[TParam]) -> String ! alloc
+fn tt_cell_flags(env: &TEnv, params: &List[TParam]) -> String ! alloc
     out = ""
     i = 0
     while i < params.len()
-        out = out + tt_is_cell_param(structs, &params.get(i).ty).to_str()
+        out = out + tt_is_cell_param(env, &params.get(i).ty).to_str()
         i = i + 1
     out
 
@@ -759,24 +784,15 @@ fn tt_block_tail_type(env: &TEnv, b: &TBlock) -> String ! alloc
     texpr_type(env, &b.tail)
 
 # sub, mul or div with a Float operand.
-fn tt_arith_is_float(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> Int ! alloc
-    if op.eq("sub") + op.eq("mul") + op.eq("div") == 0
-        0
-    elsif tt_is_float(&texpr_type(env, l)) == 1
-        1
-    else
-        tt_is_float(&texpr_type(env, r))
-
-# The type of `l op r` with a tensor operand, or "" without one.
-fn tt_tensor_binary(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! alloc
-    lt = ty_deref(&texpr_type(env, l))
-    rt = ty_deref(&texpr_type(env, r))
-    whole = if ty_is_tensor(&lt) == 1 && ty_is_tensor(&rt) == 1
-        ts_broadcast(&lt, &rt)
-    elsif ty_is_tensor(&lt) == 1
-        lt
-    elsif ty_is_tensor(&rt) == 1
-        rt
+# The type of `l op r` with a tensor operand (`lt` and `rt` are the types of `l` and `r`), or ""
+# without one.
+fn tt_tensor_binary(op: &String, lt: &String, rt: &String) -> String ! alloc
+    whole = if ty_is_tensor(lt) == 1 && ty_is_tensor(rt) == 1
+        ts_broadcast(lt, rt)
+    elsif ty_is_tensor(lt) == 1
+        lt.clone()
+    elsif ty_is_tensor(rt) == 1
+        rt.clone()
     else
         return ""
     if tt_op_is_add(op) + op.eq("sub") + op.eq("mul") + op.eq("div") > 0
@@ -784,12 +800,15 @@ fn tt_tensor_binary(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! all
     else
         ts_with_elem(&whole, &"I8")
 
+# Each operand is typed once: a chain `a + b + c + …` nests on the left, and typing `l` twice at
+# every level doubles the work with each `+`.
 fn tt_binary_type(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! alloc
-    tensor_ty = tt_tensor_binary(env, op, l, r)
+    lt = texpr_type(env, l)
+    rt = texpr_type(env, r)
+    tensor_ty = tt_tensor_binary(op, &ty_deref(&lt), &ty_deref(&rt))
     if tensor_ty.len() > 0
         tensor_ty
     elsif tt_op_is_add(op) == 1
-        lt = texpr_type(env, l)
         if tt_is_string(&lt) == 1
             "String"
         elsif tt_is_float(&lt) == 1
@@ -798,7 +817,7 @@ fn tt_binary_type(env: &TEnv, op: &String, l: &Expr, r: &Expr) -> String ! alloc
             ""
     elsif op.eq("and") + op.eq("or") > 0
         "Bool"
-    elsif tt_arith_is_float(env, op, l, r) == 1
+    elsif op.eq("sub") + op.eq("mul") + op.eq("div") > 0 && tt_is_float(&lt) + tt_is_float(&rt) > 0
         "Float"
     else
         ""

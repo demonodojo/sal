@@ -845,7 +845,11 @@ fn graph_reindex_methods(progs: &List[TProgram], i: Int) -> Int ! alloc
 fn lambda_specialize_graph(order: &mut Graph) -> Result[Int, String] ! alloc
     u = TProgram(List.new[TFn](), List.new[String](), List.new[TStruct](), List.new[String](), List.new[TEnum](), List.new[TProtocol](), List.new[TConst](), List.new[TImpl]())
     _u = union_progs(&order.progs, 0, order.progs.len(), &mut u)
-    result = lambda_specialize_graph_go(order, &u.fns, 0, order.progs.len())
+    # A constructor of an imported struct or enum also types what it builds.
+    ctors = u.fns.clone()
+    lambda_push_ctor_defs(&mut ctors, &u.structs, 0)
+    lambda_push_variant_defs(&mut ctors, &u.enums)
+    result = lambda_specialize_graph_go(order, &ctors, 0, order.progs.len())
     if result_is_err(&result) == 0
         lambda_sweep_callback_graph(order, &u.fns, 0, order.progs.len())
     result

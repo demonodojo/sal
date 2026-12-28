@@ -113,13 +113,14 @@ fn desc_struct_or_i(structs: &List[TStruct], enums: &List[TEnum], t: &String) ->
 
 
 # The enum named `t` in `enums` (0 or 1).
+# A generic one is named by its instance, written (`Option[String]`) or mangled (`Option__String`).
 fn enum_named_t(enums: &List[TEnum], t: &String, i: Int, n: Int) -> Int ! alloc
     if i >= n
         0
     else
         e = enums.get(i)
         prefix = e.name + "__"
-        if e.name.eq(t) == 1 || (e.tparams.len() > 0 && t.len() >= prefix.len() && t.slice(0, prefix.len()).eq(&prefix) == 1)
+        if e.name.eq(t) == 1 || (e.tparams.len() > 0 && ty_base(t).eq(&e.name) == 1) || (e.tparams.len() > 0 && t.len() >= prefix.len() && t.slice(0, prefix.len()).eq(&prefix) == 1)
             1
         else
             enum_named_t(enums, t, i + 1, n)

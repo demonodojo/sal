@@ -1,0 +1,8 @@
+# exit: 96
+# A long chain of `+` types each operand once: the selfhost doubled the work with every `+`, and
+# this program did not finish.
+fn join(a: &String) -> String ! alloc
+    a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a
+
+fn main() -> Int ! alloc
+    join(&"xy").len()

@@ -1,0 +1,19 @@
+# exit: 4
+# `*self = v` in a method of an enum.
+enum Shape
+    Empty
+    Named(String)
+
+method Shape.fill(&mut self) -> Int ! alloc
+    *self = Named("ab" + "cd")
+    0
+
+method Shape.size(&self) -> Int
+    match self
+        Empty => 0
+        Named(n) => n.len()
+
+fn main() -> Int ! alloc
+    s = Empty
+    s.fill()
+    s.size()

@@ -3388,8 +3388,8 @@ fn dr_candidate_value(c: &mut DC, name: &String, ty: &String, init: &Expr) -> In
         8
     elsif ik != 0
         ik
-    elsif dr_unit_variant(c, init) == 1 && dr_rebound(c, name) == 1
-        # `x = Null` of a rebound local: a tag its release ignores.
+    elsif dr_unit_variant(c, init) == 1
+        # `x = Null`: a tag its release ignores, until a rebinding or a `&mut x` puts a box there.
         5
     else
         dr_fresh_or_moved(c, init)

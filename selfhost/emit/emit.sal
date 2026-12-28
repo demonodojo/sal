@@ -110,7 +110,7 @@ fn tenv_for_graph(order: &Graph) -> TEnv ! alloc
     refret = List.new[String]()
     tenv_graph_structs(&mut all, &mut refret, order, 0, order.progs.len())
     graph_impl_structs(&mut all, &order.progs, 0)
-    env = TEnv(List.new[String](), List.new[String](), tstructs_marked(&all, &refret), List.new[String](), List.new[String](), List.new[String](), List.new[Int]())
+    env = TEnv(List.new[String](), List.new[String](), tstructs_marked(&all, &refret), List.new[String](), List.new[String](), List.new[String](), List.new[Int](), tenum_names(&graph_enums_t(order)))
     tenv_graph_fill(&mut env, order, 0, order.progs.len())
     # The layout of a struct is the same in every module, whichever one chooses it by reference.
     rc = RefChoice.start(&env, graph_enums_t(order))
@@ -1042,10 +1042,7 @@ fn emit_c_list_option_get(call_name: &String, args_e: &List[Expr], arg_parts: &L
             list_ty = ty_deref(&texpr_type(&tc.env, &args_e.get(0)))
             option_ty = tt_list_elem(&list_ty)
             value_ty = ty_type_arg(&option_ty, 0)
-            base = ty_base(&value_ty)
-            cell = tt_is_cell(&tc.env.structs, &value_ty)
-            is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
-            if cell == 1 || is_enum == 1
+            if tt_is_cell(&tc.env, &value_ty) == 1
                 runtime = "sal_list_option_get_mut"
         stmts.push("  extern int64_t " + runtime + "();\n")
         "((int64_t)" + runtime + "(" + arg_parts.get(0) + ", " + arg_parts.get(1) + "))"
@@ -1118,8 +1115,8 @@ fn emit_c_thread_spawn(args_e: &List[Expr], user: &List[String], stmts: &mut Lis
 # owned `List[T]`; a cell `T` that owns a block (a `String`) too, and its slot is the cell.
 fn emit_c_mutex_new(arg: &Expr, v: &String, stmts: &mut List[String], tc: &mut Tc) -> String ! alloc
     t = ty_deref(&texpr_type(&tc.env, arg))
-    cell = t.len() == 0 || tt_is_cell(&tc.env.structs, &t) == 1
-    if cell && tt_cell_needs_drop(&tc.env.structs, &t) == 0
+    cell = t.len() == 0 || tt_is_cell(&tc.env, &t) == 1
+    if cell && tt_cell_needs_drop(&tc.env, &t) == 0
         emit_c_runtime1(&"sal_mutex_new_cell", v, stmts)
     else
         l = tmp_fresh(tc)
@@ -1142,7 +1139,7 @@ fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
         XCall(f, args, _, _) =>
             if f.eq("mutex_enter") == 1 && args.len() == 1
                 t = tt_arg(&ts_trim(&ty_deref(&texpr_type(&tc.env, &args.get(0)))), 0)
-                if t.len() == 0 || tt_is_cell(&tc.env.structs, &t) == 1
+                if t.len() == 0 || tt_is_cell(&tc.env, &t) == 1
                     1
                 else
                     0
@@ -1152,8 +1149,7 @@ fn emit_c_enter_cell(name: &String, e: &Expr, tc: &Tc) -> Int ! alloc
                     0
                 else
                     value_ty = ty_deref(&ty)
-                    base = ty_base(&value_ty)
-                    if tt_is_cell(&tc.env.structs, &value_ty) == 1 || enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
+                    if tt_is_cell(&tc.env, &value_ty) == 1
                         1
                     else
                         0
@@ -1535,14 +1531,19 @@ fn emit_c_variant_binds(args: &List[TPat], i: Int, sname: &String, stmts: &mut L
         sub = list_get(args, i)
         if sub.kind == 1 && ident_pat_is_variant(&sub, tc) == 0
             h1275_0 = variant_field_type(tc, vname, i, sty)
+            # A `match` over a `&mut E` lends the payload: its cell is its word in the box.
+            lent = ty_is_mut_ref(sty) == 1 && h1275_0.len() > 0 && tt_is_ref(&h1275_0) == 0
+            if lent
+                h1275_0 = "&mut " + h1275_0
             if ty_is_mut_ref(&h1275_0) == 1
                 value_ty = ty_deref(&h1275_0)
-                base = ty_base(&value_ty)
-                cell = tt_is_cell(&tc.env.structs, &value_ty)
-                is_enum = enum_find(&tc.enums, &base, 0, tc.enums.len()) >= 0
-                if cell == 1 || is_enum == 1
+                if tt_is_cell(&tc.env, &value_ty) == 1
                     cell_name = sub.name + "__cell"
-                    _b = stmts.push("    int64_t " + cell_name + " = sal_enum_field(" + sname + ", " + int_to_str(i) + "LL);\n")
+                    word = if lent
+                        sname + " + " + (16 + 8 * i).to_str()
+                    else
+                        "sal_enum_field(" + sname + ", " + i.to_str() + "LL)"
+                    _b = stmts.push("    int64_t " + cell_name + " = " + word + ";\n")
                     _g = stmts.push("    int64_t " + sub.name + " = sal_cell_get(" + cell_name + ");\n")
                     tc.pool.cells.push(sub.name.dup())
                 else
@@ -1777,7 +1778,7 @@ fn emit_decl_names_filtered(names: &List[String], skip: &List[String], acc: Stri
 
 fn emit_c_fn(tf: &TFn, user: &List[String], linkable: Int, allow_main: Int, pool: &mut LitPool, env: &mut TEnv, enums: &List[TEnum]) -> String ! alloc
     is_main = str_eq(tf.name, "main")
-    _sc = pool.set_cells(&env.structs, &tf.params)
+    _sc = pool.set_cells(&env, &tf.params)
     acc = if pool.cells.len() == 0 || is_main == 1
         emit_c_fn_header(tf, linkable, allow_main)
     else
@@ -1912,8 +1913,8 @@ fn emit_c_from_ast_module(tp: &mut TProgram, callables: &List[String], externs: 
     denv = drop_env_t(tp, &env.structs, &enums, seen)
     drop_env_publish(denv, tp, &env.structs, &enums, seen)
     pool.set_drop_env(denv)
-    _cs = pool.add_cell_sigs(&env.structs, &tp.fns)
-    _cz = pool.add_cell_sigs(&env.structs, seen)
+    _cs = pool.add_cell_sigs(&env, &tp.fns)
+    _cz = pool.add_cell_sigs(&env, seen)
     # Struct values travel in their slots (`scalarize.sal`): the signatures of the graph's fns.
     sc = Scalarize.new(&env.structs, seen)
     acc = runtime_decls()

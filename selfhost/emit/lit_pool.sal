@@ -55,10 +55,10 @@ method LitPool.symbol(&mut self, name: &String) -> String ! alloc
     "((int64_t)(uintptr_t)" + sym_cname(name) + ".b)"
 
 # The functions with a parameter that takes a cell (`tt_cell_flags`), and their flags.
-method LitPool.add_cell_sigs(&mut self, structs: &List[TStruct], fns: &List[TFn]) -> Int ! alloc
+method LitPool.add_cell_sigs(&mut self, env: &TEnv, fns: &List[TFn]) -> Int ! alloc
     i = 0
     while i < fns.len()
-        flags = tt_cell_flags(structs, &fns.get(i).params)
+        flags = tt_cell_flags(env, &fns.get(i).params)
         if flags.index_of("1") >= 0
             self.cell_fns.push(fns.get(i).name.dup())
             self.cell_flags.push(flags)
@@ -76,11 +76,11 @@ method LitPool.cell_flags_of(&self, name: &String) -> String ! alloc
     out
 
 # The cell parameters of the function being emitted.
-method LitPool.set_cells(&mut self, structs: &List[TStruct], params: &List[TParam]) -> Int ! alloc
+method LitPool.set_cells(&mut self, env: &TEnv, params: &List[TParam]) -> Int ! alloc
     self.cells = List.new[String]()
     i = 0
     while i < params.len()
-        if tt_is_cell_param(structs, &params.get(i).ty) == 1
+        if tt_is_cell_param(env, &params.get(i).ty) == 1
             self.cells.push(params.get(i).name.dup())
         i = i + 1
     0

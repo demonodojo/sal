@@ -1,0 +1,31 @@
+# exit: 5
+# Two enums swapped through `&mut`, and an early return.
+enum Shape
+    Empty
+    Named(String)
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+
+fn swap(a: &mut Shape, b: &mut Shape) -> Int ! alloc
+    t = a.clone()
+    *a = b.clone()
+    *b = t
+    0
+
+fn set(s: &mut Shape, n: Int) -> Int ! alloc
+    if n > 2
+        return 0
+    *s = Named("x" + n.to_str())
+    set(s, n + 1)
+
+fn main() -> Int ! alloc
+    a = Named("a" + "bc")
+    b = Empty
+    swap(&mut a, &mut b)
+    n = size(&b)
+    set(&mut a, 0)
+    set(&mut b, 1)
+    n + size(&a)

@@ -1,0 +1,30 @@
+# exit: 7
+# `*r = v` with an enum reaches the place `r` lends and releases the old value, through a
+# parameter and through a kept reference (SPEC «Memoria»).
+enum Shape
+    Empty
+    Named(String)
+    Many(List[Int])
+
+fn size(s: &Shape) -> Int
+    match s
+        Empty => 0
+        Named(n) => n.len()
+        Many(xs) => xs.len()
+
+fn grow(s: &mut Shape) -> Int ! alloc
+    before = size(s)
+    *s = Named("ab" + "cd")
+    before
+
+fn main() -> Int ! alloc
+    s = Named("a" + "b")
+    r = &mut s
+    xs = List.new[Int]()
+    xs.push(4)
+    *r = Many(xs)
+    a = grow(&mut s)
+    b = size(&s)
+    q = &mut s
+    *q = Empty
+    a + b + size(&s) + 2

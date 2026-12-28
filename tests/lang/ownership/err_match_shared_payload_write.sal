@@ -1,0 +1,15 @@
+# error: E_TYPE
+# A `match` over a `&E` binds a scalar payload by value: `*n = v` has no `&mut` to write through.
+enum Kind
+    Empty
+    One(Int)
+
+fn bump(k: &Kind) -> Int
+    match k
+        Empty => 0
+        One(n) =>
+            *n = *n + 1
+            1
+
+fn main() -> Int
+    bump(&One(1))
