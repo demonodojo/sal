@@ -97,7 +97,7 @@ struct BK
     # The names the open `match` arms bind to an owned payload behind a reference.
     lent: List[String]
     # The payloads those arms bind through a `&`, and the place each borrows from ("" when it is
-    # no local of this fn).
+    # no local of this fn). Also the names of a `for` over a borrowed list or map.
     pl_name: List[String]
     pl_from: List[String]
     # The places lent by the payloads used as a `&T` so far (`bk_lend`).
@@ -1620,6 +1620,7 @@ fn bk_extend_loans(c: &mut BK, i: Int, n: Int, end: Int) -> Int ! alloc
 
 fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     _p = bk_push(c)
+    walked = c.pl_name.len()
     c.fl.block_enter()
     _s = bk_stmts(c, &b.stmts, 0, list_len(&b.stmts), mode)
     saved = bk_enter_id(c, b.id)
@@ -1629,6 +1630,9 @@ fn bk_block(c: &mut BK, b: &TBlock, fn_tail: Int, mode: Int) -> Int ! alloc
     bk_note_gone(c)
     if mode == 0
         bk_keep_threads(c, b, c.scopes.scope_o.get(c.scopes.scope_o.len() - 1))
+    while c.pl_name.len() > walked
+        c.pl_name.pop()
+        c.pl_from.pop()
     bk_pop(c)
 
 fn bk_note_gone(c: &mut BK) -> Int ! alloc
@@ -1691,6 +1695,7 @@ fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         r
     elsif st.kind == 1
         r = bk_stmt_bind(c, st, mode)
+        bk_bind_walked(c, st)
         c.fl.bind(&st.name)
         if st.is_let == 0 && mf_is_break_flag(&st.name) == 1 && mf_is_int(&st.expr, 1) == 1
             c.fl.break_loop()
@@ -1773,6 +1778,16 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         _v = bk_visit(c, &st.expr, bk_move_mode(mode))
         ty = bk_bound_ty(c, st)
         bk_bind(c, &st.name, &ty, 0, &"", 0)
+
+# `x` of a `for` over a borrowed list or map: a `Copy` element is a value, and used as the `&T` its
+# place asks for it borrows what the loop does (`note_walked` in src/borrowck.rs).
+fn bk_bind_walked(c: &mut BK, st: &TStmt) -> Int ! alloc
+    xs = tt_walked_from(&st.expr)
+    if xs.len() > 0 && st.ty.len() == 0 && own_ty_is_ref(&tenv_type(&c.env, &st.name)) == 0
+        from = bk_scrut_origin(c, &XIdent(xs))
+        c.pl_name.push(st.name.dup())
+        c.pl_from.push(from)
+    0
 
 # `let y: &T = x` with `x` a payload that a `match` lends.
 fn bk_binds_payload(c: &BK, st: &TStmt) -> Int ! alloc

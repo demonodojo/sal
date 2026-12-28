@@ -3691,13 +3691,22 @@ fn infer_for_iterable(c: &mut IC, args: &List[Expr], tys: &List[String]) -> Int 
     else
         ic_fail(c, &("`for` walks a range (`a..b`), a `List` or a `Dict`; found `" + t + "`"))
 
-# `t` without its spaces (`&List [Int ]` → `&List[Int]`; `&mut ` keeps its own).
+# Whether `t` is the start of a reference type that a space follows: `&mut`, `&'a`, `&'a mut`.
+fn infer_ref_prefix(t: &String) -> Int ! alloc
+    if t.eq("&mut") == 1
+        1
+    elsif t.index_of("&'") == 0 && (t.index_of(" ") < 0 || t.index_of(" ") == t.len() - 4 && t.index_of(" mut") > 0)
+        1
+    else
+        0
+
+# `t` without its spaces (`&List [Int ]` → `&List[Int]`; `&mut ` and `&'a ` keep their own).
 fn infer_no_spaces(t: &String) -> String ! alloc
     out = ""
     at = 0
     i = 0
     while i < t.len()
-        if t.char(i) == 32 && t.slice(0, i).eq("&mut") == 0
+        if t.char(i) == 32 && infer_ref_prefix(&t.slice(0, i)) == 0
             out = out + t.slice(at, i)
             at = i + 1
         i = i + 1
@@ -5617,6 +5626,9 @@ fn infer_binding(c: &mut IC, st: &TStmt) -> Int ! alloc
             if st.is_let == 0
                 infer_check_rebind(c, &st.name, &rty)
             _b = tenv_bind(&mut c.env, &st.name, &rty)
+            if tt_walked_from(&st.expr).len() > 0 && tg_is_ref(&rty) == 0
+                # SPEC «Bloque»: `x` of `for x in &xs` is the `&T` a place asks for.
+                _m = tenv_bind(&mut c.env, &("&" + st.name), &"Unit")
             0
 
 fn infer_declared(c: &mut IC, ty: &String, decl: &String) -> Int ! alloc

@@ -1,0 +1,13 @@
+# error: E_TYPE
+# selfhost-xfail: the selfhost takes an owned `T` where a `&T` is expected (`ty_compat`)
+# `for x in xs` over an owned list gives each element by value: a `&T` place needs `&x`.
+fn inc(x: &Int) -> Int
+    *x + 1
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    t = 0
+    for x in xs
+        t = t + inc(x)
+    t

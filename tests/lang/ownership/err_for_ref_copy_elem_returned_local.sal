@@ -1,0 +1,11 @@
+# error: E_BORROW
+# A `Copy` element returned as a `&T` borrows a list that ends with the fn.
+fn last(other: &Int) -> &Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    for x in &xs
+        return x
+    other
+
+fn main() -> Int ! alloc
+    *last(&7)

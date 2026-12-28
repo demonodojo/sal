@@ -1,0 +1,16 @@
+# error: E_BORROW
+# selfhost-xfail: the selfhost forgets the loans that an inner block adds to a struct of an outer one
+# A `Copy` element used as a `&T` borrows the list: the list is written while the field that keeps
+# it is still read.
+struct Held['a]
+    r: &'a Int
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    zero = 0
+    held = Held(&zero)
+    for x in &xs
+        held = Held(x)
+    xs.push(2)
+    *held.r

@@ -1052,6 +1052,9 @@ impl Cx<'_> {
             Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
             Stmt::Let { name, init, ty, span, .. } => {
                 self.bind_value(name, ty, init, *span, limit);
+                if let Some(xs) = crate::infer::walked_from(init).filter(|_| ty.is_none()) {
+                    self.note_walked(name, xs);
+                }
             }
             Stmt::Assign { target, value, span } => {
                 if let Expr::Ident { name, .. } = target {
@@ -1482,6 +1485,17 @@ impl Cx<'_> {
                 }
             }
             Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } => {}
+        }
+    }
+
+    /// `x` of a `for` over the borrowed `xs`: a `Copy` element is a value, and used as the `&T`
+    /// its place asks for it borrows what `xs` does. Any other one is already a `&T`.
+    fn note_walked(&mut self, x: &str, xs: &str) {
+        let lent = self.lookup(xs).map(|b| b.loans.clone()).unwrap_or_default();
+        let Some(d) = self.lookup_depth(x) else { return };
+        if let Some(b) = self.scopes[d].vars.get_mut(x).filter(|b| !is_ref(&b.ty)) {
+            b.from_ref = true;
+            b.lent = lent;
         }
     }
 

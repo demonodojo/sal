@@ -1,0 +1,38 @@
+# exit: 45
+# The element of a `&List[T]` borrows the list, not the loop: it is returned as a `&T`, kept in a
+# field, and given by a branch next to another `&T`. first_over(1) = 4, first_over(9) is the
+# default 0; the field keeps the last element, 7; first is P(3, 4): 34. 4 + 0 + 7 + 34 = 45.
+struct P
+    a: Int
+    b: Int
+
+struct Held['a]
+    r: &'a Int
+
+fn first_over['a](xs: &'a List[Int], low: Int, other: &'a Int) -> &'a Int
+    for x in xs
+        if x > low
+            return x
+    other
+
+fn first['a](ps: &'a List[P], other: &'a P) -> &'a P
+    for p in ps
+        return p
+    other
+
+fn joined(p: &P) -> Int
+    p.a * 10 + p.b
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    xs.push(4)
+    xs.push(7)
+    ps = List.new[P]()
+    ps.push(P(3, 4))
+    zero = 0
+    held = Held(&zero)
+    for x in &xs
+        held = Held(x)
+    none = P(0, 0)
+    *first_over(&xs, 1, &zero) + *first_over(&xs, 9, &zero) + *held.r + joined(first(&ps, &none))

@@ -1,0 +1,41 @@
+# exit: 90
+# SPEC «Bloque»: `x` of `for x in &xs` is `&T`, so `f(x)` takes a `Copy` element where a `&T` is
+# expected, without `&x`, and `x` is still read by value. inc: 2 + 3 + 4 = 9; plus x: 1 + 2 + 3 = 6;
+# pairs (P(1, 2) and P(3, 4)): 12 + 34 = 46, plus p.a: 4; y: 1 + 2 + 3 = 6; larger(x, y) over the
+# 3 * 3 pairs: 1 + 2 + 3 + 2 + 2 + 3 + 3 + 3 + 3 = 22, minus 3 = 19. 9 + 6 + 46 + 4 + 6 + 19 = 90.
+struct P
+    a: Int
+    b: Int
+
+fn inc(x: &Int) -> Int
+    *x + 1
+
+fn joined(p: &P) -> Int
+    p.a * 10 + p.b
+
+fn larger(a: &Int, b: &Int) -> Int
+    if *a > *b
+        *a
+    else
+        *b
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    ps = List.new[P]()
+    ps.push(P(1, 2))
+    ps.push(P(3, 4))
+    t = 0
+    for x in &xs
+        t = t + inc(x) + x
+    for p in &ps
+        t = t + joined(p) + p.a
+    for x in &xs
+        let y: &Int = x
+        t = t + *y
+    for x in &xs
+        for y in &xs
+            t = t + larger(x, y)
+    t - xs.len()

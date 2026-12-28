@@ -993,3 +993,36 @@ fn tt_variant_at(vs: &List[TVariant], name: &String, i: Int, n: Int) -> Int ! al
         i
     else
         tt_variant_at(vs, name, i + 1, n)
+
+# The hidden local (`__forN_xs`) whose element or entry `e` reads for the name of a `for` over a
+# borrowed list or map, or "" (`walked_from` in src/infer.rs).
+fn tt_walked_from(e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) =>
+            if name.eq("list_get") + name.eq("$dict_iter_key") + name.eq("$dict_iter_value") > 0
+                tt_walked_arg(&args)
+            else
+                ""
+        XUnary(op, inner) =>
+            if op.eq("deref") == 1
+                tt_walked_entry(&inner)
+            else
+                ""
+        _ => ""
+
+# The same for the `key_at` or `value_at` of a map with `IterableMapping`, read by value.
+fn tt_walked_entry(e: &Expr) -> String ! alloc
+    match e
+        XCall(name, args, targs, xp) => tt_walked_arg(&args)
+        _ => ""
+
+fn tt_walked_arg(args: &List[Expr]) -> String ! alloc
+    if args.len() == 0
+        return ""
+    match args.get(0)
+        XIdent(name) =>
+            if name.index_of("__for") == 0
+                name.dup()
+            else
+                ""
+        _ => ""

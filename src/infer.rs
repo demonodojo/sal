@@ -834,6 +834,9 @@ fn check_stmt(
                 }
             }
             env.remove(&lent_key(name));
+            if ty.is_none() && walked_from(init).is_some() && !matches!(ity, Type::Ref { .. }) {
+                env.insert(lent_key(name), unit_type(init.span()));
+            }
             env.insert(name.clone(), ty.clone().unwrap_or(ity));
             Ok(false)
         }
@@ -1636,6 +1639,14 @@ fn match_scrut_kind(ty: &Type, types: &TypeEnv) -> MatchScrutKind {
     }
 }
 
+/// The compiler running on soso has no `regcomp` to ask. Its own target rejects the pattern with
+/// `E_TARGET` before getting here; for another target the pattern is taken as written.
+#[cfg(target_os = "soso")]
+fn posix_regex_valid(_pat: &str) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "soso"))]
 fn posix_regex_valid(pat: &str) -> bool {
     use std::ffi::CString;
     use std::mem::MaybeUninit;
@@ -1878,6 +1889,23 @@ fn bind_pattern(
 /// the source starts with `&`.
 fn lent_key(name: &str) -> String {
     format!("&{name}")
+}
+
+/// The hidden local (`__forN_xs`) whose element or entry `init` reads for the name of a `for`
+/// over a borrowed list or map (`for_loops.rs`). A `Copy` one is read by value and is also the
+/// `&T` a place asks for. A list walked by value is moved out with `list_pop`: it lends nothing.
+pub(crate) fn walked_from(init: &Expr) -> Option<&str> {
+    let (call, map) = match init {
+        Expr::Unary { op: UnOp::Deref, expr, .. } => (expr.as_ref(), true),
+        _ => (init, false),
+    };
+    let Expr::Call { func, args, .. } = call else { return None };
+    let Expr::Ident { name: f, .. } = func.as_ref() else { return None };
+    let reads = map || matches!(f.as_str(), "list_get" | "$dict_iter_key" | "$dict_iter_value");
+    match args.first() {
+        Some(Expr::Ident { name, .. }) if reads && name.starts_with("__for") => Some(name),
+        _ => None,
+    }
 }
 
 /// SPEC «Memoria»: a `match` through a `&` lends its payloads. Each name keeps the type `T`, so a

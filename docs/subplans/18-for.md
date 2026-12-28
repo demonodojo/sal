@@ -250,3 +250,13 @@ Resultados escritos a mano según la SPEC (`# exit:` / `# stdout:` / `# error:`)
 - `cargo test --test drops --test memory_asan -- --test-threads=1`
 - `cargo test --test selfhost_ir -- --test-threads=1`
 - `standard check` de cada `.sal` nuevo.
+
+## El elemento `Copy` como `&T` (2026-12-28)
+
+`x` de `for x in &xs`, y las claves y los valores de un mapa recorrido, conservan el tipo `T` cuando es `Copy` (`x + 1` lo lee por valor) y quedan marcados como prestados, igual que el payload de un `match` sobre `&E`: donde se espera un `&T` valen sin `&x`. Antes `f(x)` era `E_TYPE` en el arranque.
+
+- **Arranque.** `walked_from` (`src/infer.rs`) reconoce el `let` que escribe `for_loops.rs` y marca el nombre con `lent_key`; `lend_payload` hace el resto. `note_walked` (`src/borrowck.rs`) le da los préstamos de `__forN_xs`: guardar `x` como `&T` y escribir `xs` después, o devolverlo de una lista local, es `E_BORROW`.
+- **Selfhost.** `tt_walked_from` (`ast/ttypes.sal`) hace lo mismo para `infer` y para `bk_bind_walked` (`borrowck.sal`). `for x in xs` con `xs: &'a List[T]` daba `E_TYPE`, porque `infer_no_spaces` pegaba el lifetime al tipo.
+- **Lista con dueño.** En `for x in xs` cada `x` es un `T` propio: se presta con `&x`, y `f(x)` sigue siendo `E_TYPE`.
+- **Pendiente en el selfhost**, con `selfhost-xfail`: acepta un `T` con dueño donde se espera `&T`, y olvida los préstamos que un bloque interior añade a un struct de fuera.
+- **Tests.** `collections/for_ref_copy_elem_{lent,returned}.sal`, `mapping/walk_copy_entry_lent.sal`, `ownership/err_for_ref_copy_elem_{outlives_write,returned_local}.sal`, `ownership/err_for_owned_copy_elem_lend.sal`.
