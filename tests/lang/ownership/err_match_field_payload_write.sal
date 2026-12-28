@@ -1,0 +1,18 @@
+# error: E_BORROW
+# The payload of `r.d`, with `r = &h`, borrows `h` (Rust E0506).
+enum D
+    N(String)
+    I(Int)
+
+struct H
+    d: D
+    k: Int
+
+fn main() -> Int
+    h = H(N("abc"), 1)
+    r = &h
+    match r.d
+        N(x) =>
+            h = H(I(1), 2)
+            x.len()
+        I(_) => 0

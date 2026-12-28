@@ -1,0 +1,19 @@
+# exit: 7
+# An arm that ends in `panic` gives no value: the `match` and the `if` have the other's. 4 + 3 = 7.
+enum D
+    N(String)
+    I(Int)
+
+fn number(d: &D) -> Int ! panic
+    match d
+        I(n) => n
+        _ => panic("no number")
+
+fn small(n: Int) -> Int ! panic
+    if n < 9
+        n
+    else
+        panic("too big")
+
+fn main() -> Int ! panic
+    number(&I(4)) + small(3)

@@ -1,0 +1,15 @@
+# error: E_TYPE
+# selfhost-xfail: the selfhost takes an owned `T` where a `&T` is expected (`ty_compat`)
+# Without a `&`, the payload is a `T` of its own: it is lent with `&n` (Rust E0308).
+enum D
+    N(String)
+    I(Int)
+
+fn inc(n: &Int) -> Int
+    *n + 1
+
+fn main() -> Int
+    d = I(4)
+    match d
+        I(n) => inc(n)
+        N(_) => 0

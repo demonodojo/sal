@@ -1,0 +1,24 @@
+# exit: 13
+# `let y: &T = x` with `x` a payload that a `match` lends borrows it: `x` is used again. The loan
+# ends with the last use, so `d` is written afterwards. 3 + 3 + 3 + 4 = 13.
+enum D
+    N(String)
+    I(Int)
+
+fn size(s: &String) -> Int
+    s.len()
+
+fn main() -> Int
+    d = N("abc")
+    n = match &d
+        N(x) =>
+            let y: &String = x
+            y.len() + size(x) + size(y)
+        I(_) => 0
+    d = I(4)
+    m = match &d
+        I(k) =>
+            let r: &Int = k
+            *r
+        N(_) => 0
+    n + m

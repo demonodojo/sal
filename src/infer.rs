@@ -67,6 +67,9 @@ pub struct TypeEnv {
     /// The map type of each dictionary comprehension (`$comp_*` local), fixed by its first
     /// `$comprehension_put` when the context did not give one (`crate::comprehensions`).
     pub comprehensions: std::cell::RefCell<HashMap<String, Type>>,
+    /// Expressions whose value is a payload a `match` lends (`lent_key`), by span, with the spans
+    /// that take the type `&T` when the value goes where a `&T` is expected (`lend_payload`).
+    pub(crate) lent_values: std::cell::RefCell<HashMap<(u32, u32), Vec<Span>>>,
 }
 
 impl TypeEnv {
@@ -116,6 +119,7 @@ impl Default for TypeEnv {
             generic_ctors: Default::default(),
             for_iterables: Default::default(),
             comprehensions: Default::default(),
+            lent_values: Default::default(),
         }
     }
 }
@@ -325,6 +329,7 @@ pub fn infer_program_with_env(prog: &Program, types: &TypeEnv) -> DiagResult<Inf
     types.protocol_calls.borrow_mut().clear();
     types.any_coercions.borrow_mut().clear();
     types.unit_variant_uses.borrow_mut().clear();
+    types.lent_values.borrow_mut().clear();
     let mut out = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
@@ -760,7 +765,9 @@ fn check_branch_block(
         return Ok((true, None));
     }
     let ty = if let Some(t) = &b.tail {
-        check_expr(t, &local, ctx, types, entries)?
+        let ty = check_expr(t, &local, ctx, types, entries)?;
+        note_lent_join(types, b.span, &[t.span()]);
+        ty
     } else {
         unit_type(b.span)
     };
@@ -785,6 +792,7 @@ fn check_block(
             )]);
         }
         let ty = check_expr_expected(t, Some(expected), env, &ctx, types, entries)?;
+        let ty = lend_payload(ty, expected, t.span(), types, entries);
         if let Err(d) = types_compatible_or_any_coerce_owned(&ty, expected, t.span(), ctx, types) {
             return Err(vec![d]);
         }
@@ -820,10 +828,12 @@ fn check_stmt(
                     return Err(vec![Diagnostic::new(ErrorCode::EType, "function types are only allowed as parameter types", decl.span())]);
                 }
                 check_type_well_formed(decl, types)?;
+                let ity = lend_payload(ity.clone(), decl, init.span(), types, entries);
                 if let Err(d) = types_compatible_or_any_coerce_owned(&ity, decl, init.span(), ctx, types) {
                     return Err(vec![d]);
                 }
             }
+            env.remove(&lent_key(name));
             env.insert(name.clone(), ty.clone().unwrap_or(ity));
             Ok(false)
         }
@@ -951,6 +961,7 @@ fn check_stmt(
             match value {
                 Some(v) => {
                     let vty = check_expr_expected(v, Some(ctx.fn_ret), env, ctx, types, entries)?;
+                    let vty = lend_payload(vty, ctx.fn_ret, v.span(), types, entries);
                     let coerced = !types_compatible(&vty, ctx.fn_ret)
                         && match types_compatible_or_any_coerce_owned(&vty, ctx.fn_ret, v.span(), ctx, types) {
                             Ok(()) => true,
@@ -1067,7 +1078,15 @@ Expr::Int { .. } => Type::Named {
         Expr::Ident { name, span } => match env.get(name) {
             Some(t) if is_comprehension_placeholder(t) => types.comprehensions.borrow()
                 .get(name).cloned().unwrap_or_else(|| t.clone()),
-            Some(t) => t.clone(),
+            Some(t) => {
+                let mut lent = types.lent_values.borrow_mut();
+                if env.contains_key(&lent_key(name)) {
+                    lent.insert((span.start, span.end), vec![*span]);
+                } else {
+                    lent.remove(&(span.start, span.end));
+                }
+                t.clone()
+            }
             None if types.consts.contains_key(name) => types.consts[name].ty(*span),
             None => match find_enum_variant_call(name, types) {
                 // A payload-free variant used as a value.
@@ -1371,12 +1390,14 @@ Expr::Int { .. } => Type::Named {
             span,
         } => {
             let scrut_ty = check_expr(scrutinee, env, ctx, types, entries)?;
+            let lent = matches!(scrut_ty, Type::Ref { mutable: false, .. }) || lent_place(scrutinee, env, types, entries);
             check_match_patterns(arms, &scrut_ty, types)?;
             let mut arm_tys = Vec::new();
             let mut arm_spans = Vec::new();
             for arm in arms {
                 let mut local = env.clone();
                 bind_pattern(&arm.pattern, &scrut_ty, types, &mut local)?;
+                note_lent_binders(&arm.pattern, lent, &mut local);
                 let n_before = arm_tys.len();
                 // An arm whose block always returns gives no value to the `match` (SPEC «Bloque»).
                 if let Expr::Block(b) = &arm.body {
@@ -1398,6 +1419,9 @@ Expr::Int { .. } => Type::Named {
                 }
             }
             crate::exhaustive::check(arms, &scrut_ty, types, *span)?;
+            let values = arm_tys.iter().zip(&arm_spans).filter(|(t, _)| !is_unknown_type(t));
+            note_lent_join(types, *span, &values.map(|(_, sp)| *sp).collect::<Vec<_>>());
+            lend_joined(&mut arm_tys, &arm_spans, types, entries);
             // Every arm that gives a value gives the `match`'s type (`&String` is not `String`).
             if let Some(first) = arm_tys.first() {
                 for (ty, sp) in arm_tys.iter().zip(&arm_spans).skip(1) {
@@ -1433,13 +1457,27 @@ Expr::Int { .. } => Type::Named {
             if let Some(else_block) = else_block {
                 let (then_div, then_ty) =
                     check_branch_block(then_block, env, ctx, types, entries)?;
+                // The branches that give the `if` its value.
+                let gives = |ty: &Option<Type>| ty.as_ref().is_some_and(|t| !is_unknown_type(t));
+                let (mut parts, mut elsif_tys) = (Vec::new(), Vec::new());
+                if gives(&then_ty) {
+                    parts.push(then_block.span);
+                }
                 for arm in elsifs {
                     let aty = check_expr(&arm.cond, env, ctx, types, entries)?;
                     check_condition(&arm.cond, &aty)?;
-                    check_branch_block(&arm.body, env, ctx, types, entries)?;
+                    let ty = check_branch_block(&arm.body, env, ctx, types, entries)?.1;
+                    if gives(&ty) {
+                        parts.push(arm.body.span);
+                    }
+                    elsif_tys.extend(ty.map(|t| (t, arm.body.span)));
                 }
                 let (else_div, else_ty) =
                     check_branch_block(else_block, env, ctx, types, entries)?;
+                if gives(&else_ty) {
+                    parts.push(else_block.span);
+                }
+                note_lent_join(types, *span, &parts);
                 if then_div && else_div {
                     unit_type(*span)
                 } else if then_div {
@@ -1447,8 +1485,14 @@ Expr::Int { .. } => Type::Named {
                 } else if else_div {
                     then_ty.unwrap_or_else(|| unit_type(*span))
                 } else {
-                    let then_ty = then_ty.unwrap();
-                    let else_ty = else_ty.unwrap();
+                    let mut joined = vec![then_ty.unwrap(), else_ty.unwrap()];
+                    let mut spans = vec![then_block.span, else_block.span];
+                    for (ty, sp) in elsif_tys {
+                        joined.push(ty);
+                        spans.push(sp);
+                    }
+                    lend_joined(&mut joined, &spans, types, entries);
+                    let (then_ty, else_ty) = (joined[0].clone(), joined[1].clone());
                     if !types_compatible(&then_ty, &else_ty) {
                         let err_span = else_block
                             .tail
@@ -1830,6 +1874,83 @@ fn bind_pattern(
     }
 }
 
+/// The key that marks, in the environment, a name that a pattern binds through a `&`. No name of
+/// the source starts with `&`.
+fn lent_key(name: &str) -> String {
+    format!("&{name}")
+}
+
+/// SPEC «Memoria»: a `match` through a `&` lends its payloads. Each name keeps the type `T`, so a
+/// `Copy` one is read by value, and is marked: it is also the `&T` that a place asks for. The
+/// payload of an owned scrutinee is no reference, also when it hides a name that was.
+fn note_lent_binders(pat: &Pattern, lent: bool, env: &mut HashMap<String, Type>) {
+    let Pattern::Variant { args, .. } = pat else { return };
+    for a in args {
+        match a {
+            Pattern::Ident(name, span) => {
+                env.remove(&lent_key(name));
+                if lent && env.get(name).is_some_and(|t| !matches!(t, Type::Ref { .. })) {
+                    env.insert(lent_key(name), unit_type(*span));
+                }
+            }
+            _ => note_lent_binders(a, lent, env),
+        }
+    }
+}
+
+/// Whether the place `e` is a field behind a reference, or a payload lent by another `match`.
+fn lent_place(e: &Expr, env: &HashMap<String, Type>, types: &TypeEnv, entries: &[ExprTypeEntry]) -> bool {
+    match e {
+        Expr::Ident { name, .. } => env.contains_key(&lent_key(name)),
+        Expr::Field { base, .. } => {
+            let sp = base.span();
+            let ty = entries.iter().rev().find(|t| t.span_start == sp.start && t.span_end == sp.end).map(|t| &t.ty);
+            match ty {
+                Some(Type::Ref { .. }) => true,
+                _ => lent_place(base, env, types, entries),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The value of the block, `if` or `match` at `span` is the value of one of `parts`: it is lent
+/// when all of them are.
+fn note_lent_join(types: &TypeEnv, span: Span, parts: &[Span]) {
+    let mut lent = types.lent_values.borrow_mut();
+    let mut all = vec![span];
+    for p in parts {
+        let Some(inner) = lent.get(&(p.start, p.end)) else { return };
+        all.extend(inner);
+    }
+    if !parts.is_empty() {
+        lent.insert((span.start, span.end), all);
+    }
+}
+
+/// The values of the branches at `spans`: next to a `&T`, a lent payload is a `&T` too.
+fn lend_joined(tys: &mut [Type], spans: &[Span], types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>) {
+    let Some(want) = tys.iter().find(|t| matches!(t, Type::Ref { mutable: false, .. })).cloned() else { return };
+    for (ty, sp) in tys.iter_mut().zip(spans) {
+        *ty = lend_payload(ty.clone(), &want, *sp, types, entries);
+    }
+}
+
+/// The type of the value at `at` where a `want` is expected: a payload that a `match` lends is the
+/// `&T` that `want` asks for (`f(d)` with `f(n: &T)`), and the later passes see that type.
+fn lend_payload(ty: Type, want: &Type, at: Span, types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>) -> Type {
+    let Type::Ref { mutable: false, inner, .. } = want else { return ty };
+    if matches!(ty, Type::Ref { .. }) || !types_compatible(&ty, inner) {
+        return ty;
+    }
+    let Some(spans) = types.lent_values.borrow().get(&(at.start, at.end)).cloned() else { return ty };
+    let lent = Type::Ref { mutable: false, lifetime: None, inner: Box::new(ty), span: at };
+    for sp in spans {
+        entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: lent.clone() });
+    }
+    lent
+}
+
 pub fn subst_type_params(ty: &Type, params: &[String], args: &[Type], span: Span) -> Type {
     match ty {
         Type::Qualified {
@@ -1956,6 +2077,7 @@ fn infer_struct_constructor(
     }
     for (arg, field) in args.iter().zip(def.fields.iter()) {
         let aty = check_expr(arg, env, ctx, types, entries)?;
+        let aty = lend_payload(aty, &field.ty, arg.span(), types, entries);
         if !types_compatible(&aty, &field.ty) {
             // A field `any[P]` takes an owned value of a type that claims `P` in a box.
             if matches!(&field.ty, Type::Named { name, .. } if name == "any") {
@@ -2091,6 +2213,7 @@ fn infer_enum_variant_constructor(
     for (arg, field_ty) in args.iter().zip(variant.fields.iter()) {
         let aty = check_expr(arg, env, ctx, types, entries)?;
         let expected = subst_type_params(field_ty, &edef.type_params, &type_args, span);
+        let aty = lend_payload(aty, &expected, arg.span(), types, entries);
         // A payload typed as a bare type parameter fixes that parameter.
         let param_idx = match field_ty {
             Type::Named { name, args, .. } if args.is_empty() => {
@@ -2298,6 +2421,7 @@ fn infer_any_method_call(
     }
     for (a, pt) in args.iter().zip(pm.params.iter()) {
         let aty = check_expr(a, env, ctx, types, entries)?;
+        let aty = lend_payload(aty, &pt.ty, a.span(), types, entries);
         if !types_compatible(&aty, &pt.ty) {
             return err(
                 format!(
@@ -2582,6 +2706,7 @@ fn infer_method_call(
     }
     for (a, pt) in args.iter().zip(params.iter().skip(1)) {
         let aty = check_expr(a, env, ctx, types, entries)?;
+        let aty = lend_payload(aty, pt, a.span(), types, entries);
         if !types_compatible(&aty, pt) {
             return err(
                 format!(
@@ -2635,6 +2760,7 @@ fn infer_static_call(
     }
     for (a, pt) in args.iter().zip(params.iter()) {
         let aty = check_expr(a, env, ctx, types, entries)?;
+        let aty = lend_payload(aty, pt, a.span(), types, entries);
         if !types_compatible(&aty, pt) {
             return err(
                 format!(
@@ -3579,6 +3705,7 @@ fn infer_call(
                     for (a, p) in args.iter().zip(&fd.params) {
                         let pt = crate::specialize::subst(&p.ty, &sub);
                         let aty = check_expr(a, env, ctx, types, entries)?;
+                        let aty = lend_payload(aty, &pt, a.span(), types, entries);
                         if let Err(d) = types_compatible_or_any_coerce(&aty, &pt, a.span(), ctx, types) {
                             return Err(vec![d]);
                         }
@@ -3608,6 +3735,7 @@ fn infer_call(
                             fty
                         } else { check_expr(a, env, ctx, types, entries)? }
                     } else { check_expr(a, env, ctx, types, entries)? };
+                    let aty = lend_payload(aty, pt, a.span(), types, entries);
                     arg_tys.push(aty.clone());
                     if let Err(d) =
                         types_compatible_or_any_coerce(&aty, pt, a.span(), ctx, types)
@@ -3652,6 +3780,7 @@ fn infer_call(
                 }
                 for (a, pt) in args.iter().zip(params.iter()) {
                     let aty = check_expr(a, env, ctx, types, entries)?;
+                    let aty = lend_payload(aty, pt, a.span(), types, entries);
                     let copy_ref = matches!(pt, Type::Ref { inner, .. } if elem_is_copy(inner, types) && types_compatible(&aty, inner));
                     if !types_compatible(&aty, pt) && !copy_ref {
                         return Err(vec![Diagnostic::new(ErrorCode::EType, "function argument type mismatch", a.span())]);
@@ -3741,6 +3870,7 @@ fn infer_lambda(
     let mut param_tys = Vec::with_capacity(params.len());
     for (i, param_name) in params.iter().enumerate() {
         let param_ty = param_ty_hints.as_ref().and_then(|h| h.get(i)).cloned().unwrap_or_else(unknown);
+        local.remove(&lent_key(param_name));
         local.insert(param_name.clone(), param_ty.clone());
         param_tys.push(param_ty);
     }

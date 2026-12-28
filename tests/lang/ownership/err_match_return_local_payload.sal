@@ -1,0 +1,15 @@
+# error: E_BORROW
+# The payload of a local does not leave the fn as a `&T` (Rust E0515).
+enum D
+    N(String)
+    I(Int)
+
+fn bad(z: &String) -> &String
+    d = N("abc")
+    match &d
+        N(x) => x
+        I(_) => z
+
+fn main() -> Int
+    z = "q"
+    bad(&z).len()

@@ -71,6 +71,8 @@ struct Binding {
     /// Bound by a pattern over a reference (`match &o`): the name borrows the payload, so a
     /// non-`Copy` value does not move out of it.
     from_ref: bool,
+    /// The loans of what that pattern matches: the payload's, when it is used as a `&T`.
+    lent: Vec<usize>,
 }
 
 struct Scope {
@@ -126,6 +128,8 @@ struct Cx<'a> {
     /// Owned locals of the blocks already walked: a branch that lends one of its own
     /// (`r = if c { z = 5; &mut z } …`) leaves a reference to a value that is gone.
     gone: HashSet<String>,
+    /// Each use of a payload lent by a `match` (`x`, `&x`), by span: the loans of the referent.
+    lent_at: HashMap<(u32, u32), Vec<usize>>,
 }
 
 thread_local! {
@@ -515,6 +519,7 @@ fn run_fn<'a>(
         slot_initializer: None,
         scopes: vec![Scope { vars: HashMap::new(), end: u32::MAX }],
         loans: Vec::new(),
+        lent_at: HashMap::new(),
         events: Vec::new(),
         diags: Vec::new(),
         whiles: Vec::new(),
@@ -576,7 +581,7 @@ impl Cx<'_> {
             let scope_end = scope.end;
             scope.vars.insert(
                 name.to_string(),
-                Binding { ty, param_ref, loans, scope_end, from_ref: false },
+                Binding { ty, param_ref, loans, scope_end, from_ref: false, lent: Vec::new() },
             );
         }
     }
@@ -732,6 +737,11 @@ impl Cx<'_> {
 
     /// The places `e` borrows from when its value is (or stores) a reference.
     fn sources(&self, e: &Expr) -> Src {
+        // A lent payload (`x` or `&x` of `match &d`): the arm that binds it may be closed by now.
+        let sp = e.span();
+        if let Some(ids) = self.lent_at.get(&(sp.start, sp.end)) {
+            return Src { new: Vec::new(), shared: ids.clone() };
+        }
         match e {
             Expr::Unary { op: op @ (UnOp::Ref | UnOp::RefMut), expr, .. } => match place_of(expr) {
                 // A place behind a reference (`&c.xs` with `c: &mut C`) is a reborrow: it lends
@@ -1148,7 +1158,10 @@ impl Cx<'_> {
                     return;
                 }
                 let moves = use_kind == Use::Move
-                    && self.lookup(name).is_some_and(|b| !self.copy_ty(&b.ty));
+                    && self.lookup(name).is_some_and(|b| !self.copy_ty(&b.ty) && !(b.from_ref && self.lent_here(*span)));
+                if self.lent_here(*span) {
+                    self.note_lent(name, *span);
+                }
                 if use_kind == Use::Move && !self.publish_moves && self.lookup(name).is_some_and(|b| b.from_ref) {
                     let owned = self
                         .types
@@ -1214,6 +1227,9 @@ impl Cx<'_> {
             }
             Expr::Unary { op, expr, span } => match op {
                 UnOp::Ref | UnOp::RefMut => {
+                    if let Some(p) = place_of(expr) {
+                        self.note_lent(&p, *span);
+                    }
                     if self.ref_of(e).is_some() {
                         self.temp_loan(e, span.end);
                     } else {
@@ -1411,6 +1427,9 @@ impl Cx<'_> {
                     });
                 self.walk_expr(scrutinee, if moves { Use::Move } else { Use::Read }, limit);
                 let held = self.sources(scrutinee).shared;
+                let shared = by_ref
+                    && !matches!(sty, Some(Type::Ref { mutable: true, .. }));
+                let lent = if shared { self.scrutinee_loans(scrutinee) } else { held.clone() };
                 self.groups.push(arms.iter().map(arm_extent).collect());
                 for arm in arms {
                     self.push(arm_extent(arm).end.max(limit));
@@ -1428,10 +1447,13 @@ impl Cx<'_> {
                             .as_ref()
                             .and_then(|t| binder_type(&arm.pattern, t, &n))
                             .filter(|ft| is_copy(ft, &self.structs));
-                        self.bind(&n, copy_ty.unwrap_or_else(|| named("Unknown", arm.span)), false, held.clone());
+                        // A copy borrows nothing, unless it is used as a `&T` (`lent`).
+                        let loans = if copy_ty.is_some() { held.clone() } else { lent.clone() };
+                        self.bind(&n, copy_ty.unwrap_or_else(|| named("Unknown", arm.span)), false, loans);
                         if by_ref && !is_variant_name(&n) {
                             if let Some(b) = self.scopes.last_mut().and_then(|s| s.vars.get_mut(&n)) {
                                 b.from_ref = true;
+                                b.lent = lent.clone();
                             }
                         }
                     }
@@ -1461,6 +1483,31 @@ impl Cx<'_> {
             }
             Expr::Unit { .. } | Expr::Int { .. } | Expr::Float { .. } | Expr::Bool { .. } => {}
         }
+    }
+
+    /// The expression at `span` lends `place`: when its root is a payload bound through a
+    /// reference, what it borrows from is what the pattern matches.
+    fn note_lent(&mut self, place: &str, span: Span) {
+        if let Some(b) = self.root_binding(place).filter(|b| b.from_ref) {
+            let ids = b.lent.clone();
+            self.lent_at.insert((span.start, span.end), ids);
+        }
+    }
+
+    /// The loans of the referent of the scrutinee `e`, for the payloads an arm binds.
+    fn scrutinee_loans(&mut self, e: &Expr) -> Vec<usize> {
+        let src = self.sources(e);
+        let mut ids = self.mint(src, e.span().end);
+        if let Some(b) = place_of(e).and_then(|p| self.root_binding(&p)) {
+            ids.extend(if b.from_ref { &b.lent } else { &b.loans });
+        }
+        ids
+    }
+
+    /// The name at `span` is a payload lent as the `&T` its place asks for (`lend_payload` in
+    /// `infer.rs`): a `&T` is `Copy`.
+    fn lent_here(&self, span: Span) -> bool {
+        matches!(self.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: false, .. }))
     }
 
     fn deref_moves_out(&self, operand: &Expr, deref_expr: &Expr) -> bool {

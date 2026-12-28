@@ -1,0 +1,13 @@
+# error: E_BORROW
+# `x` is a `&String` into `d`: writing `d` would release it (Rust E0506).
+enum D
+    N(String)
+    I(Int)
+
+fn main() -> Int
+    d = N("abc")
+    match &d
+        N(x) =>
+            d = I(1)
+            x.len()
+        I(_) => 0

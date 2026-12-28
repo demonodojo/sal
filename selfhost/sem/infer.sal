@@ -56,6 +56,8 @@ struct IC
     fors: List[String]
     # The fns a module with imports can call; empty when the caller does not know them.
     callable: HT
+    # One-slot cell: 1 when the last expression inferred is a payload that a `match` lends.
+    lent: List[Int]
 
 fn ic_new(tp: &TProgram) -> IC ! alloc
     ic_build(tp, 0, 0)
@@ -85,7 +87,7 @@ fn ic_build_vals(tp: &TProgram, nres: Int, rec: Int, vals: List[CVal]) -> IC ! a
     infer_names_enums(&mut names, &mut arity, &mut vtab, &mut tnames, &tp.enums, 0, (&tp.enums).len())
     infer_type_names_structs(&mut tnames, &tp.structs, 0, (&tp.structs).len())
     imports = (&tp.imports).len()
-    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String](), HT.new(8))
+    IC(tenv_new(tp), List.new[String](), ret, allow, tp.fns.clone(), sigs, names, tnames, arity, imports, HT.new(nres + 4), rec, vtab, tp.enums.clone(), tp.aliases.clone(), tp.protocols.clone(), tstructs_copy(&tp.structs), tp.impls.clone(), ic_fx_empty(), vals, List.new[String](), ic_cell_str(), ic_cell_int(), List.new[String](), ic_cell_str(), List.new[TGenericBound](), List.new[String](), HT.new(8), ic_cell_int())
 
 fn ic_cell_str() -> List[String] ! alloc
     xs = List.new[String]()
@@ -4861,9 +4863,20 @@ fn infer_if(c: &mut IC, cond: &Expr, then_b: &TBlock, else_b: &TBlock, has_else:
         "Unit"
     else
         tb = infer_branch(c, then_b)
+        lt = infer_branch_lent(c, &tb)
         _c = infer_elsifs(c, elsifs, 0, elsifs.len())
         eb = infer_branch(c, else_b)
-        infer_if_join(c, &tb, &eb)
+        le = infer_branch_lent(c, &eb)
+        t = infer_if_join(c, &infer_lend(&tb, lt, &eb), &infer_lend(&eb, le, &tb))
+        c.lent.set(0, lt * le)
+        t
+
+# Whether the branch of type `t` just inferred leaves the value of its `if` or `match` lent.
+fn infer_branch_lent(c: &IC, t: &String) -> Int ! alloc
+    if infer_diverged(t) == 1 || t.eq("Unknown") == 1
+        1
+    else
+        c.lent.get(0)
 
 fn infer_diverged(t: &String) -> Int ! alloc
     t.eq("<diverged>")
@@ -4910,7 +4923,55 @@ fn infer_expr_live(c: &mut IC, e: &Expr) -> String ! alloc
     if ic_failed(c) == 1
         "Unknown"
     else
-        infer_expr_go(c, e)
+        t = infer_expr_go(c, e)
+        match e
+            XIdent(name) => c.lent.set(0, infer_is_lent(c, &name))
+            XMatch(scrut, arms) => ()
+            XIf(cond, then_b, else_b, has_else, elsifs) => ()
+            XBlock(body) => ()
+            _ => c.lent.set(0, 0)
+        t
+
+# SPEC «Memoria»: a `match` through a `&` lends its payloads. A name keeps the type `T`, so a `Copy`
+# one is read by value, and `&name` marks it in the environment (`lent_key` in src/infer.rs).
+fn infer_is_lent(c: &IC, name: &String) -> Int ! alloc
+    if tt_index_of(&c.env.names, &("&" + name), 0, c.env.names.len()) >= 0
+        1
+    else
+        0
+
+fn infer_note_lent(c: &mut IC, p: &TPat) -> Int ! alloc
+    if p.kind != 3
+        return 0
+    for i in 0..p.args.len()
+        a = p.args.get(i)
+        if a.kind == 1 && ic_get(&c.arity, &a.name) == 0
+            ty = tenv_type(&c.env, &a.name)
+            if tt_is_ref(&ty) == 0
+                tenv_bind(&mut c.env, &("&" + a.name), &"Unit")
+                ()
+        else
+            infer_note_lent(c, a)
+            ()
+    0
+
+# Whether the place `e` is a field behind a reference, or a payload lent by another `match`.
+fn infer_lent_place(c: &IC, e: &Expr) -> Int ! alloc
+    match e
+        XIdent(name) => infer_is_lent(c, &name)
+        XField(base, field) =>
+            if tt_is_ref(&texpr_type(&c.env, &base)) == 1
+                1
+            else
+                infer_lent_place(c, &base)
+        _ => 0
+
+# The type of a branch next to one of type `other`: a lent payload is the `&T` of the other one.
+fn infer_lend(t: &String, lent: Int, other: &String) -> String ! alloc
+    if lent == 1 && tg_is_ref(&ts_trim(other)) == 1 && ty_is_mut_ref(other) == 0 && ty_deref(other).eq(ts_trim(t)) == 1
+        other.dup()
+    else
+        t.dup()
 
 fn infer_expr_go(c: &mut IC, e: &Expr) -> String ! alloc
     match e
@@ -5053,8 +5114,12 @@ fn infer_lambda_bind(c: &mut IC, params: &List[String], i: Int) -> Int ! alloc
 
 fn infer_match(c: &mut IC, scrut: &Expr, arms: &List[TArm]) -> String ! alloc
     sty = infer_expr(c, scrut)
+    shared = if tt_is_ref(&sty) == 1
+        1 - ty_is_mut_ref(&sty)
+    else
+        infer_lent_place(c, scrut)
     first = List.new[String]()
-    infer_match_arms(c, arms, 0, arms.len(), &sty, &mut first)
+    c.lent.set(0, infer_match_arms(c, arms, 0, arms.len(), &sty, shared, 1, &mut first))
     if ic_failed(c) == 0
         value = match_missing(&c.enums, arms, &sty)
         if value.eq("_") == 1
@@ -5067,15 +5132,17 @@ fn infer_match(c: &mut IC, scrut: &Expr, arms: &List[TArm]) -> String ! alloc
         first.get(0).dup()
 
 # Every arm that gives a value gives the type of the first one (`Expr::Match` in src/infer.rs).
-fn infer_match_arm_join(c: &mut IC, t: &String, first: &mut List[String]) -> Int ! alloc
+# `lent` and `all` tell whether the value of this arm, and those of the arms before it, are lent.
+fn infer_match_arm_join(c: &mut IC, t: &String, lent: Int, all: Int, first: &mut List[String]) -> Int ! alloc
     if infer_diverged(t) == 1
         0
     elsif first.len() == 0
         first.push(t.dup())
         0
     else
-        f = first.get(0)
-        if ty_ref_owned_clash(&f, t) == 1
+        f = infer_lend(&first.get(0), all, t)
+        first.set(0, f.dup())
+        if ty_ref_owned_clash(&f, &infer_lend(t, lent, &f)) == 1
             ic_fail(c, &("expected " + ty_msg(&f) + ", found " + ty_msg(t)))
         else
             0
@@ -5206,21 +5273,25 @@ fn infer_pattern_list(c: &mut IC, p: &TPat, sty: &String, i: Int, n: Int) -> Int
         infer_pattern_binds_ty(c, &(&p.args).get(i), &fty)
         infer_pattern_list(c, p, sty, i + 1, n)
 
-fn infer_match_arms(c: &mut IC, arms: &List[TArm], i: Int, n: Int, sty: &String, first: &mut List[String]) -> Int ! alloc
+# Returns 1 when the value of every arm is lent. `shared` is 1 when the scrutinee is behind a `&`.
+fn infer_match_arms(c: &mut IC, arms: &List[TArm], i: Int, n: Int, sty: &String, shared: Int, all: Int, first: &mut List[String]) -> Int ! alloc
     if i >= n
-        0
+        all
     else
         arm = arms.get(i)
         mark = tenv_len(&c.env)
         infer_pattern_binds_ty(c, &arm.pat, sty)
+        if shared == 1
+            infer_note_lent(c, &arm.pat)
         infer_match_pat_ok(c, &arm.pat, sty)
         t = if arm.has_suite == 1
             infer_branch(c, &arm.suite)
         else
             infer_expr(c, &arm.body)
+        lent = infer_branch_lent(c, &t)
         tenv_truncate(&mut c.env, mark)
-        infer_match_arm_join(c, &t, first)
-        infer_match_arms(c, arms, i + 1, n, sty, first)
+        infer_match_arm_join(c, &t, lent, all, first)
+        infer_match_arms(c, arms, i + 1, n, sty, shared, all * lent, first)
 
 # Contextual dot assignment, limited to a source statement with a
 # named local receiver. Physical fields always keep ordinary semantics.

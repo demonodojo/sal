@@ -1,0 +1,29 @@
+# exit: 28
+# A payload that a `match` lends is the `&T` that the fn returns, or that a branch gives next to
+# another `&T`. name(d) is "abc" (3), name(e) the other one, "wxyz" (4); pick gives "abc" (3) and
+# "wxyz" (4): 3 * 1 + 4 * 2 + 3 * 3 + 4 * 2 = 28.
+enum D
+    N(String)
+    I(Int)
+
+fn name['a](d: &'a D, other: &'a String) -> &'a String
+    match d
+        N(s) => s
+        I(_) => other
+
+fn pick['a](d: &'a D, other: &'a String, first: Bool) -> &'a String
+    match d
+        N(s) =>
+            if first
+                return s
+            if other.len() > 9
+                s
+            else
+                other
+        I(_) => other
+
+fn main() -> Int
+    d = N("abc")
+    e = I(1)
+    z = "wxyz"
+    name(&d, &z).len() + name(&e, &z).len() * 2 + pick(&d, &z, true).len() * 3 + pick(&d, &z, false).len() * 2

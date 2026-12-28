@@ -1,0 +1,14 @@
+# error: E_BORROW
+# `y` borrows `d` through the payload `x`: `d` is not written while `y` is used (Rust E0506).
+enum D
+    N(String)
+    I(Int)
+
+fn main() -> Int
+    d = N("abc")
+    match &d
+        N(x) =>
+            let y: &String = x
+            d = N("z")
+            y.len()
+        I(_) => 0

@@ -1,0 +1,55 @@
+# exit: 42
+# SPEC «Memoria»: a payload that a `match` lends goes where a `&T` is expected: `f(d)`, not
+# `f(&d)`. A `Copy` one is still read by value. inc(4) + 3 + 4 = 12; 3 + 5 = 8; 7 + 1 = 8;
+# P(3, 4) gives 3 + 4 = 7; K(2).add(5) = 7. 12 + 8 + 8 + 7 + 7 = 42.
+enum D
+    N(String)
+    I(Int)
+
+struct P
+    x: Int
+    y: Int
+
+struct K
+    a: Int
+    b: Int
+
+method K.add(n: &Int) -> Int
+    self.a + *n
+
+fn inc(n: &Int) -> Int
+    *n + 1
+
+fn size(s: &String) -> Int
+    s.len()
+
+fn sum(p: &P) -> Int
+    p.x + p.y
+
+fn number(d: &D) -> Int
+    match d
+        N(s) => size(s) + s.len()
+        I(n) => inc(n) + 3 + n
+
+fn nested(o: &Option[D]) -> Int
+    match o
+        Some(N(s)) => size(s) + 5
+        Some(I(n)) => inc(n)
+        None => 0
+
+fn point(o: &Option[P]) -> Int
+    match o
+        Some(p) => sum(p)
+        None => 0
+
+fn added(k: &K, d: &D) -> Int
+    match d
+        I(n) => k.add(n)
+        N(_) => 0
+
+fn main() -> Int
+    a = Some(N("abc"))
+    b = Some(I(7))
+    p = Some(P(3, 4))
+    k = K(2, 0)
+    number(&I(4)) + nested(&a) + nested(&b) + point(&p) + added(&k, &I(5))
