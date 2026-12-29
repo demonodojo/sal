@@ -25,3 +25,6 @@ La descripción Platform incluye los seis destinos previstos y pruebas de sus tr
 
 ## Tercer checkpoint
 Se aísla la dependencia de sys/random.h en el emulador POSIX de syscalls de Soso: Darwin usa arc4random_buf y Linux conserva getrandom y sus resultados parciales. Falta validar en el SDK Darwin la compilación del archivo entero y la semántica de I/O y red; el puerto aún no se anuncia como operativo.
+
+## Cuarto checkpoint
+Win32: memoria virtual de arenas con VirtualAlloc/VirtualFree, heap CRT compatible con free/realloc (64 bits), reloj monotónico QPC y SRWLOCK en el runtime e instrumentación. Se conserva el backend POSIX/Soso. La pila principal Windows se deberá reservar en el enlazador; siguen pendientes regex, cabeceras/funciones POSIX de archivos y procesos, ABI de syscalls, validación de instrumentación y compilación nativa.

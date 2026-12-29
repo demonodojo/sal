@@ -1,5 +1,7 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#endif
 #include "sal_runtime.h"
 
 #ifdef SAL_SOSO
@@ -12,12 +14,19 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <limits.h>
 #include <regex.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#endif
 
 #endif
 
@@ -26,6 +35,9 @@
 #ifdef SAL_SOSO
 #define SAL_LOCK(m) sal_futex_mutex_lock(&(m))
 #define SAL_UNLOCK(m) sal_futex_mutex_unlock(&(m))
+#elif defined(_WIN32)
+#define SAL_LOCK(m) AcquireSRWLockExclusive(&(m))
+#define SAL_UNLOCK(m) ReleaseSRWLockExclusive(&(m))
 #else
 #define SAL_LOCK(m) pthread_mutex_lock(&(m))
 #define SAL_UNLOCK(m) pthread_mutex_unlock(&(m))
@@ -114,7 +126,9 @@ static void *sal_sys_alloc_site(size_t n, const char *site) {
     n = (n + 15u) & ~15u;
 #ifdef SAL_INSTRUMENT
     return sal_instrument_malloc((int64_t)n, 0, site ? site : "?");
-#elif defined(SAL_SOSO)
+#elif defined(SAL_SOSO) || defined(_WIN64)
+    /* The 64-bit Windows CRT heap is 16-byte aligned; keep ordinary
+     * malloc/realloc/free compatible rather than mixing _aligned_free. */
     return malloc(n);
 #else
     return aligned_alloc(16, n);
@@ -134,10 +148,15 @@ static void sal_sys_free(void *p) {
 
 static SalPage *sal_page_map(size_t cap) {
     size_t hdr = (sizeof(SalPage) + 15u) & ~15u;
+    if (cap > SIZE_MAX - hdr) {
+        sal_panic("arena size overflow");
+    }
     size_t map_size = hdr + cap;
     unsigned char *raw;
 #ifdef SAL_SOSO
     raw = (unsigned char *)malloc(map_size);
+#elif defined(_WIN32)
+    raw = (unsigned char *)VirtualAlloc(NULL, map_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
     raw = (unsigned char *)mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == (unsigned char *)MAP_FAILED) {
@@ -166,6 +185,10 @@ static void sal_page_unmap(SalPage *pg) {
 #endif
 #ifdef SAL_SOSO
     free(raw);
+#elif defined(_WIN32)
+    if (!VirtualFree(raw, 0, MEM_RELEASE)) {
+        sal_panic("arena release failed");
+    }
 #else
     munmap(raw, pg->map_size);
 #endif
@@ -429,7 +452,7 @@ void sal_runtime_init(int64_t argc, const char **argv) {
 #endif
     g_argc = argc;
     g_argv = argv;
-#ifndef SAL_SOSO
+#if !defined(SAL_SOSO) && !defined(_WIN32)
     /* Selfhost uses deep recursion (lexer/parser); raise soft stack limit. */
     {
         struct rlimit rl;
@@ -1222,11 +1245,26 @@ char *sal_f64_bits_to_str(int64_t bits) {
 }
 
 int64_t sal_now_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, freq;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 ||
+        !QueryPerformanceCounter(&ticks) || ticks.QuadPart < 0) {
+        return 0;
+    }
+    int64_t seconds = ticks.QuadPart / freq.QuadPart;
+    int64_t remainder = ticks.QuadPart % freq.QuadPart;
+    if (seconds >= INT64_MAX / 1000000000LL) {
+        return INT64_MAX;
+    }
+    return seconds * 1000000000LL +
+        (int64_t)((double)remainder * 1000000000.0 / (double)freq.QuadPart);
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
 }
 
 typedef struct SalVec {
@@ -5283,6 +5321,8 @@ static SalPlaceBlock *g_place_heaps[SAL_PLACE_N];
 static int64_t g_place_launches[SAL_PLACE_N];
 #ifdef SAL_SOSO
 static SalFutexMutex g_place_lock;
+#elif defined(_WIN32)
+static SRWLOCK g_place_lock = SRWLOCK_INIT;
 #else
 static pthread_mutex_t g_place_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
