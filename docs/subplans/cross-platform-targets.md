@@ -37,3 +37,6 @@ Se incorpora `runtime/windows/fs.h` para abrir archivos UTF-8 con la API UTF-16 
 
 ## Séptimo checkpoint
 Resolución de herramientas mediante PATH de Rust y sufijo .exe en Windows, sin ejecutar `which`; se comparte con la identidad de toolchain. Enlace FFI Rust: reconocer .lib MSVC, conservar orden y repetición de flags (pares -framework Darwin), normalizar el prefijo de símbolo Mach-O y evitar el fallback GNU en otros hosts. Se añaden pruebas unitarias. Todavía no se afirma que el enlace FFI MSVC esté completo; falta validar las librerías del SDK y la línea de enlace nativa.
+
+## Octavo checkpoint
+Primitivas Win32 de procesos en `runtime/windows/process.h`: CreateProcessW sin shell, quoting de argumentos CRT (incluidos vacíos, comillas y barras finales), cwd por proceso, redirección mediante lista explícita de handles heredables y espera con código de salida. Prueba nativa `tests/platform/windows_process.c` con proceso hijo y pipe; falta integrar estas primitivas en la ABI de syscalls y en selfhost y ejecutarlas en Windows. No se anuncia Target Windows como operativo.
