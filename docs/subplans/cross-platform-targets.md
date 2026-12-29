@@ -34,3 +34,6 @@ Darwin: descubrimiento de ejecutable mediante _NSGetExecutablePath con capacidad
 
 ## Sexto checkpoint
 Se incorpora `runtime/windows/fs.h` para abrir archivos UTF-8 con la API UTF-16 de Windows, comprobar acceso, crear directorios recursivamente y trabajar con posiciones de 64 bits en la lectura de archivos. `tests/platform/windows_fs.c` cubre rutas Unicode con espacios, directorio existente, rechazo de archivo como directorio, UTF-8 inválido y posición superior a 2 GiB. La prueba requiere ejecución nativa; no se ha habilitado Target Windows. Quedan la emulación de syscalls, las rutas de procesos/selfhost, regex y demás llamadas POSIX.
+
+## Séptimo checkpoint
+Resolución de herramientas mediante PATH de Rust y sufijo .exe en Windows, sin ejecutar `which`; se comparte con la identidad de toolchain. Enlace FFI Rust: reconocer .lib MSVC, conservar orden y repetición de flags (pares -framework Darwin), normalizar el prefijo de símbolo Mach-O y evitar el fallback GNU en otros hosts. Se añaden pruebas unitarias. Todavía no se afirma que el enlace FFI MSVC esté completo; falta validar las librerías del SDK y la línea de enlace nativa.

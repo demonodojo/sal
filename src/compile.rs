@@ -654,11 +654,7 @@ fn require_device_toolchain(device: &str) -> Result<(), Vec<Diagnostic>> {
 }
 
 fn command_exists(name: &str) -> bool {
-    Command::new("which")
-        .arg(name)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    crate::target::resolve_tool(Path::new(name)).is_some()
 }
 
 fn runtime_dir(root: &Path) -> PathBuf {

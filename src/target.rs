@@ -1,6 +1,6 @@
 //! Target and toolchain configuration, shared by the CLI and library clients.
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::PathBuf, process::Command};
+use std::{io::Read, path::{Path, PathBuf}, process::Command};
 
 /// CPU architecture, independently of the operating system and C ABI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,6 +123,44 @@ impl Target {
     }
 }
 
+/// Resolve a tool without depending on the external Unix `which` program.
+pub(crate) fn resolve_tool(tool: &Path) -> Option<PathBuf> {
+    fn executable(path: &Path) -> bool {
+        let Ok(meta) = path.metadata() else { return false };
+        if !meta.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn candidate(path: &Path) -> Option<PathBuf> {
+        if executable(path) {
+            return Some(path.to_path_buf());
+        }
+        #[cfg(windows)]
+        if path.extension().is_none() {
+            let path = path.with_extension("exe");
+            if executable(&path) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    if tool.is_absolute() || tool.components().count() > 1 {
+        return candidate(tool);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| candidate(&dir.join(tool)))
+}
+
 #[derive(Debug, Clone)]
 pub struct Toolchain {
     pub target: Target,
@@ -172,15 +210,7 @@ impl Toolchain {
         h.update(format!("sal-target-v1:{self:?}"));
         for tool in [&self.cc, &self.linker] {
             // Native tools may be rebuilt without changing their version string.
-            let path = if tool.is_file() {
-                Some(tool.clone())
-            } else {
-                std::env::var_os("PATH").and_then(|p| {
-                    std::env::split_paths(&p)
-                        .map(|d| d.join(tool))
-                        .find(|p| p.is_file())
-                })
-            };
+            let path = resolve_tool(tool);
             if let Some(mut file) = path.and_then(|p| std::fs::File::open(p).ok()) {
                 let mut buffer = [0u8; 32768];
                 loop {
@@ -205,6 +235,16 @@ impl Toolchain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_explicit_executable_and_rejects_directory() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(resolve_tool(&exe).as_deref(), Some(exe.as_path()));
+        assert!(resolve_tool(exe.parent().unwrap()).is_none());
+        assert!(resolve_tool(&exe.with_file_name("sal-nonexistent-tool-347922")).is_none());
+        #[cfg(windows)]
+        assert_eq!(resolve_tool(&exe.with_extension("")).as_deref(), Some(exe.as_path()));
+    }
 
     #[test]
     fn enabled_targets_keep_their_abi() {
