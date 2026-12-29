@@ -52,3 +52,6 @@ Adaptador inicial de ABI en `runtime/windows/host_syscall.c`: read/write/close, 
 
 ## Duodécimo checkpoint
 ABI Windows de archivos: open con flags y append, stat con layout de 32 bytes, getdents con layout de 272 bytes y enumeración persistente por descriptor, mkdir/unlink/rename. Se mantiene la propiedad del HANDLE y de la enumeración hasta el último préstamo; los nombres UTF-8 no representables en la ABI devuelven error, no se truncan. Prueba nativa `tests/platform/windows_syscall_fs.c`. Pendientes semántica de bloqueo de archivos, procesos, cwd/env/tiempo, casos de carrera de enumeración y validación nativa.
+
+## Decimotercer checkpoint
+Se conectan cwd/chdir, variables de entorno Unicode, reloj de pared UTC, reloj monotónico QPC, uptime y sleep al ABI de Windows. getcwd devuelve separadores `/` compatibles con std/io/fs.sal; no se cambia el directorio global durante spawn. Prueba nativa `tests/platform/windows_syscall_env.c`. Quedan procesos, locks, timeout de pipes/consola y el enlace del runtime completo. CI aún sin ejecutar.
