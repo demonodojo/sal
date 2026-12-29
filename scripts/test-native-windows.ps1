@@ -91,6 +91,9 @@ try {
             Assert-PeMachine $exe $machine
             Invoke-Checked $exe @()
         }
+        $argvTest = Join-Path $tmp 'link_argv.exe'
+        Invoke-Checked $cc ($common + @((Join-Path $repo 'tests/platform/link_argv.c'), '-o', $argvTest))
+        Invoke-Checked $argvTest @()
         $regexTest = Join-Path $tmp 'windows_regex.exe'
         Invoke-Checked $cxx ($common + @('-std=c++17', '-fexceptions', '-fcxx-exceptions',
             (Join-Path $repo 'tests/platform/windows_regex.cpp'),
@@ -126,7 +129,36 @@ fn main() -> Int
         if ($LASTEXITCODE -eq 0 -or -not $diag.Contains('E_TYPE')) {
             throw 'invalid regex did not produce E_TYPE'
         }
-        Write-Host "Native Windows bootstrap and runtime smoke gate passed ($target)"
+        $stage2 = Join-Path $tmp 'selfhost stage2.exe'
+        Push-Location $repo
+        try {
+            Invoke-Checked $sal @('--target', $target, 'selfhost', '--out', $stage2)
+        } finally {
+            Pop-Location
+        }
+        Assert-PeMachine $stage2 $machine
+        @'
+fn answer() -> Int
+    12
+'@ | Set-Content -Encoding ascii helper.sal
+        @'
+import helper
+fn main() -> Int
+    answer()
+'@ | Set-Content -Encoding ascii graph.sal
+        $oldRuntime = $env:SAL_RUNTIME
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            Invoke-Checked $stage2 @('graph.sal', '-o', 'graph binary.exe')
+        } finally {
+            $env:SAL_RUNTIME = $oldRuntime
+        }
+        $graph = Join-Path $tmp 'graph binary.exe'
+        Assert-PeMachine $graph $machine
+        & $graph
+        if ($LASTEXITCODE -ne 12) { throw 'selfhost graph returned wrong result' }
+        Invoke-Checked (Join-Path $cargoTarget 'debug/standard.exe') @('check', 'graph.sal')
+        Write-Host "Native Windows bootstrap, runtime, selfhost and Standard smoke gate passed ($target)"
     } finally {
         Pop-Location
     }

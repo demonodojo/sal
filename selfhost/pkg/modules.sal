@@ -178,6 +178,10 @@ fn packages_cache_root() -> String ! io, alloc
         p
     else
         h = getenv(&"HOME")
+        if h.len() == 0
+            h = getenv(&"USERPROFILE")
+        if h.len() == 0
+            h = "."
         path_join(&path_join(&h, &".sal"), &"packages")
 
 fn line_value_quoted(line: &String, key: &String) -> String ! alloc

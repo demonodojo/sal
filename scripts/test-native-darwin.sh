@@ -46,4 +46,24 @@ if "$sal" check invalid.sal > invalid.log 2>&1; then
     exit 1
 fi
 grep -F E_TYPE invalid.log
-echo "Native Darwin bootstrap smoke gate passed ($target)"
+# Exercise selfhost on a multi-module fixture and an output path with spaces.
+clang "$repo/tests/platform/link_argv.c" -o link_argv
+./link_argv
+cd "$repo"
+"$sal" --target "$target" selfhost --out "$tmp/selfhost stage2"
+cd "$tmp"
+cat > helper.sal <<'SAL'
+fn answer() -> Int
+    12
+SAL
+cat > graph.sal <<'SAL'
+import helper
+fn main() -> Int
+    answer()
+SAL
+SAL_RUNTIME="$repo/runtime" "./selfhost stage2" graph.sal -o "graph binary"
+status=0
+"./graph binary" || status=$?
+[[ "$status" == 12 ]]
+"$repo/target/debug/standard" check graph.sal
+echo "Native Darwin bootstrap, selfhost and Standard smoke gate passed ($target)"
