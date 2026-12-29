@@ -5032,6 +5032,8 @@ static int find_runtime_dir(char *out, size_t n) {
 
 /* Direct process execution for the vector link protocol. Keep stdout/stderr
  * inherited, so diagnostics reach the calling compiler. */
+#include "posix_spawn_isolation.h"
+
 static int sal_posix_run(char *const *argv) {
     pid_t pid;
 #ifdef __APPLE__
@@ -5040,7 +5042,12 @@ static int sal_posix_run(char *const *argv) {
     extern char **environ;
     char **environment = environ;
 #endif
-    int rc = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environment);
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (!rc) {
+        rc = sal_spawn_isolated(&pid, argv[0], &actions, 7u, argv, environment);
+        posix_spawn_file_actions_destroy(&actions);
+    }
     if (rc) {
         fprintf(stderr, "SAL: cannot start %s: %s\n", argv[0], strerror(rc));
         return 1;
@@ -5269,7 +5276,7 @@ static char *sal_posix_capture_vector(const char *bin, const char *encoded) {
     extern char **environ;
     char **environment = environ;
 #endif
-    int rc = posix_spawnp(&pid, bin, &actions, NULL, argv, environment);
+    int rc = sal_spawn_isolated(&pid, bin, &actions, 1u, argv, environment);
     if (rc) goto done;
     int status;
     do { rc = waitpid(pid, &status, 0); } while (rc < 0 && errno == EINTR);

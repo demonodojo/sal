@@ -4,6 +4,7 @@
  */
 #include <spawn.h>
 #include <limits.h>
+#include "../posix_spawn_isolation.h"
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
@@ -160,7 +161,10 @@ static int64_t soso_spawn_io(uint64_t opts_ptr) {
 #endif
     /* Like the Win32 adapter, tool lookup uses the parent's search path;
      * envp is the child's environment, not a global mutation. */
-    error = posix_spawnp(&pid, path, &actions, NULL, argv, env ? env : inherited);
+    unsigned inherit = (opts.stdin_fd == (uint64_t)SOSO_FD_INHERIT ? 1u : 0u) |
+        (opts.stdout_fd == (uint64_t)SOSO_FD_INHERIT ? 2u : 0u) |
+        (opts.stderr_fd == (uint64_t)SOSO_FD_INHERIT ? 4u : 0u);
+    error = sal_spawn_isolated(&pid, path, &actions, inherit, argv, env ? env : inherited);
 done:
     if (initialized) posix_spawn_file_actions_destroy(&actions);
     for (int i = 0; i < 3; ++i) if (copies[i] >= 0) close(copies[i]);

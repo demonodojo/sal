@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,92 +69,76 @@ static int map_open_flags(int64_t flags) {
     return f;
 }
 
-#define DIR_SLOTS 64
-static struct {
+/* One persistent stream per SAL directory fd. A dynamic list avoids
+ * an artificial descriptor ceiling and retains readdir's buffered state.
+ * Serialize creation, iteration and close so a recycled fd cannot pick up
+ * an old stream. The lock is used only for directory operations/close. */
+typedef struct HostDir {
     int fd;
-    off_t cookie;
-} g_dir_slots[DIR_SLOTS];
+    DIR *stream;
+    struct HostDir *next;
+} HostDir;
 
-static off_t *dir_cookie_for(int fd, int create) {
-    for (int i = 0; i < DIR_SLOTS; i++) {
-        if (g_dir_slots[i].fd == fd) {
-            return &g_dir_slots[i].cookie;
-        }
-    }
-    if (!create) {
-        return NULL;
-    }
-    for (int i = 0; i < DIR_SLOTS; i++) {
-        if (g_dir_slots[i].fd == 0) {
-            g_dir_slots[i].fd = fd;
-            g_dir_slots[i].cookie = 0;
-            return &g_dir_slots[i].cookie;
-        }
-    }
-    return NULL;
-}
+static pthread_mutex_t host_dir_lock = PTHREAD_MUTEX_INITIALIZER;
+static HostDir *host_dirs;
 
-static void dir_clear_fd(int fd) {
-    for (int i = 0; i < DIR_SLOTS; i++) {
-        if (g_dir_slots[i].fd == fd) {
-            g_dir_slots[i].fd = 0;
-            g_dir_slots[i].cookie = 0;
-        }
+static int64_t host_close(int fd) {
+    pthread_mutex_lock(&host_dir_lock);
+    HostDir **link = &host_dirs;
+    while (*link && (*link)->fd != fd) link = &(*link)->next;
+    if (*link) {
+        HostDir *entry = *link;
+        *link = entry->next;
+        closedir(entry->stream);
+        free(entry);
     }
+    int rc = close(fd);
+    int error = errno;
+    pthread_mutex_unlock(&host_dir_lock);
+    errno = error;
+    return rc;
 }
 
 static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
-    if (len < SOSO_DIRENT_SIZE) {
-        errno = EINVAL;
-        return neg_errno();
+    if (!buf) return -EFAULT;
+    if (len < SOSO_DIRENT_SIZE) return -EINVAL;
+    int64_t result = 0;
+    pthread_mutex_lock(&host_dir_lock);
+    HostDir *entry = host_dirs;
+    while (entry && entry->fd != fd) entry = entry->next;
+    if (!entry) {
+        int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) { result = neg_errno(); goto done; }
+        DIR *stream = fdopendir(copy);
+        if (!stream) { result = neg_errno(); close(copy); goto done; }
+        entry = malloc(sizeof(*entry));
+        if (!entry) { closedir(stream); result = -ENOMEM; goto done; }
+        entry->fd = fd;
+        entry->stream = stream;
+        entry->next = host_dirs;
+        host_dirs = entry;
     }
-    int cfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-    if (cfd < 0) {
-        return neg_errno();
-    }
-    DIR *d = fdopendir(cfd);
-    if (!d) {
-        close(cfd);
-        return neg_errno();
-    }
-    off_t *cookie = dir_cookie_for(fd, 1);
-    if (!cookie) {
-        closedir(d);
-        errno = EMFILE;
-        return neg_errno();
-    }
-    seekdir(d, (long)*cookie);
-    struct dirent *ent = readdir(d);
-    if (!ent) {
-        closedir(d);
-        return 0;
-    }
-    /* seekdir() solo admite cookies opacos de telldir(), no un contador de entradas. */
-    *cookie = telldir(d);
+    errno = 0;
+    struct dirent *ent = readdir(entry->stream);
+    if (!ent) { result = errno ? neg_errno() : 0; goto done; }
     SosoDirent out = {0};
     out.ino = (uint64_t)ent->d_ino;
     size_t nlen = strlen(ent->d_name);
-    if (nlen > 255) {
-        nlen = 255;
-    }
+    if (nlen > sizeof(out.name)) { result = -ENAMETOOLONG; goto done; }
     out.name_len = (uint8_t)nlen;
     memcpy(out.name, ent->d_name, nlen);
     int is_dir_entry = ent->d_type == DT_DIR;
     if (ent->d_type == DT_LNK || ent->d_type == DT_UNKNOWN) {
-        /* Un enlace simbólico a un directorio cuenta como directorio (stat sigue el enlace). */
-        struct stat lst;
-        if (fstatat(dirfd(d), ent->d_name, &lst, 0) == 0 && S_ISDIR(lst.st_mode)) {
-            is_dir_entry = 1;
-        }
+        struct stat st;
+        if (fstatat(dirfd(entry->stream), ent->d_name, &st, 0) == 0 &&
+            S_ISDIR(st.st_mode)) is_dir_entry = 1;
     }
-    if (is_dir_entry) {
-        out.file_type = SOSO_FT_DIR;
-    } else {
-        out.file_type = SOSO_FT_FILE;
-    }
+    out.file_type = is_dir_entry ? SOSO_FT_DIR : SOSO_FT_FILE;
     memcpy((void *)(uintptr_t)buf, &out, sizeof(out));
-    closedir(d);
-    return SOSO_DIRENT_SIZE;
+    result = SOSO_DIRENT_SIZE;
+done:
+    pthread_mutex_unlock(&host_dir_lock);
+    return result;
 }
 
 #include "posix_spawn.inc"
@@ -295,8 +280,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     case SOSO_SYS_WRITE:
         return (int64_t)write((int)a0, (const void *)(uintptr_t)a1, (size_t)a2);
     case SOSO_SYS_CLOSE:
-        dir_clear_fd((int)a0);
-        return (int64_t)close((int)a0);
+        return host_close((int)a0);
     case SOSO_SYS_OPEN: {
         char path[4096];
         if (copy_user_str((uint64_t)a0, (uint64_t)a1, path, sizeof(path)) != 0) {

@@ -57,6 +57,8 @@ clang -std=c11 "$repo/tests/platform/timeout_budget.c" -o timeout_budget
 ./timeout_budget
 clang "$repo/tests/platform/posix_fd_inheritance.c" "$repo/runtime/soso/linux_host_syscall.c" -o fd_inheritance
 ./fd_inheritance
+clang -pthread "$repo/tests/platform/posix_dirs.c" "$repo/runtime/soso/linux_host_syscall.c" -o posix_dirs
+./posix_dirs
 clang "$repo/tests/platform/capture_child.c" -o "capture child"
 cd "$repo"
 "$sal" --target "$target" -o "$tmp/capture-bootstrap" build tests/platform/capture_stdout.sal
