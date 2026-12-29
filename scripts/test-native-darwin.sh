@@ -104,4 +104,5 @@ for source in main.sal graph.sal; do
     "$tmp/ffi selfhost" || status=$?
     [[ "$status" == 12 ]]
 done
+python3 "$repo/scripts/test-native-ownership.py" "$sal" "$tmp/selfhost stage2"
 echo "Native Darwin bootstrap, selfhost, Rust FFI and Standard smoke gate passed ($target)"

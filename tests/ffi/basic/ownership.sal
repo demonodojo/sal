@@ -1,0 +1,32 @@
+extern fn rs_fill(b: &mut Bytes, v: Int) -> Unit
+extern fn rs_keep_bytes(b: Bytes) -> Unit ! io
+extern fn rs_kept_bytes_sum() -> Int ! io
+extern fn rs_release_bytes() -> Unit ! io
+extern fn rs_keep(s: String) -> Unit ! io
+extern fn rs_kept_total() -> Int ! io
+extern fn rs_release() -> Unit ! io
+
+@arena
+fn keep_owned() -> Int ! io, alloc
+    b = Bytes.new(32)
+    rs_fill(&mut b, 7)
+    rs_keep_bytes(b)
+    s = "arena-" + "owned"
+    rs_keep(s)
+    0
+
+fn main() -> Int ! io, alloc
+    keep_owned()
+    keep_owned()
+    if rs_kept_bytes_sum() != 448
+        return 1
+    if rs_kept_total() != 22
+        return 2
+    rs_release_bytes()
+    rs_release()
+    if rs_kept_bytes_sum() != 0
+        return 3
+    if rs_kept_total() != 0
+        return 4
+    print("owned arena values ok\n")
+    0

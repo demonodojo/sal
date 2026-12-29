@@ -71,3 +71,22 @@ pub extern "C" fn rs_bytes(n: i64) -> SalBytes {
 pub extern "C" fn rs_bytes_len(b: SalBytes) -> i64 {
     b.len() as i64
 }
+
+static KEPT_BYTES: Mutex<Vec<SalBytes>> = Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn rs_keep_bytes(b: SalBytes) {
+    KEPT_BYTES.lock().unwrap().push(b);
+}
+
+#[no_mangle]
+pub extern "C" fn rs_kept_bytes_sum() -> i64 {
+    KEPT_BYTES.lock().unwrap().iter()
+        .flat_map(|b| b.as_slice().iter())
+        .map(|&x| i64::from(x)).sum()
+}
+
+#[no_mangle]
+pub extern "C" fn rs_release_bytes() {
+    KEPT_BYTES.lock().unwrap().clear();
+}

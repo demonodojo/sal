@@ -155,3 +155,6 @@ Darwin usa POSIX_SPAWN_CLOEXEC_DEFAULT en spawn y las rutas de herramientas estr
 
 ## Cuadragésimo quinto checkpoint
 Empaquetado reproducible para los mismos bytes de entrada: SOURCE_DATE_EPOCH o fecha del commit, ZIP con tiempo UTC y modos explícitos, tar con uid/gid/mtime normalizados, gzip sin nombre variable y checksum LF. Se añade test de igualdad binaria pese a cambios de mtime/modos y gate nativo. No se afirma reproducibilidad de los propios binarios PE/Mach-O ni entre versiones distintas de herramientas de compresión; falta ejecución del gate.
+
+## Cuadragésimo sexto checkpoint
+Se amplía el fixture FFI real con ownership de Bytes además de String: Rust conserva ambos fuera de una arena SAL, verifica su contenido/longitud y libera explícitamente los propietarios. El gate `test-native-ownership.py` copia el proyecto y sal-ffi a una ruta temporal, compila tres casos con bootstrap y stage2, verifica salidas contra oráculo independiente y compara ambos compiladores. Se integra en los cuatro runners (Python configurado antes). No se ha ejecutado aún la prueba; no equivale a certificar memoria con sanitizadores en los cuatro hosts.

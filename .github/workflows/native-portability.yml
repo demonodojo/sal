@@ -81,6 +81,9 @@ jobs:
           Get-Command clang, clang++, llvm-lib, llvm-nm -ErrorAction Stop
           clang --version
           if ($LASTEXITCODE -ne 0) { throw 'clang failed' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Darwin native smoke gate
         if: runner.os == 'macOS'
         shell: bash
@@ -90,9 +93,6 @@ jobs:
         shell: pwsh
         run: scripts/test-native-windows.ps1
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Test deterministic archive metadata
         run: python scripts/test-native-reproducibility.py
       - name: Build release-mode candidate

@@ -217,6 +217,7 @@ fn main() -> Int
             Pop-Location
             $env:SAL_RUNTIME = $oldRuntime
         }
+        Invoke-Checked python @((Join-Path $repo 'scripts/test-native-ownership.py'), $sal, $stage2)
         Write-Host "Native Windows bootstrap, runtime, selfhost, Rust FFI and Standard smoke gate passed ($target)"
     } finally {
         Pop-Location
