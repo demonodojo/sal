@@ -18,6 +18,9 @@ typedef struct SalWinFd {
     SalWinFdKind kind;
     union { HANDLE handle; SOCKET socket; } native;
     size_t refs;
+    SRWLOCK read_lock;
+    SRWLOCK file_lock;
+    int file_lock_mode;
     SRWLOCK directory_lock;
     wchar_t *directory_path;
     HANDLE directory_search;
@@ -65,6 +68,8 @@ static BOOL CALLBACK sal_win_fd_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         entry->kind = SAL_WIN_FD_HANDLE;
         entry->native.handle = copy;
         entry->refs = 1;
+        InitializeSRWLock(&entry->read_lock);
+        InitializeSRWLock(&entry->file_lock);
         entry->next = head;
         head = entry;
     }
@@ -92,6 +97,8 @@ static inline int64_t sal_win_fd_insert_path(SalWinFdKind kind, uintptr_t native
     entry->kind = kind;
     entry->directory_path = path;
     InitializeSRWLock(&entry->directory_lock);
+    InitializeSRWLock(&entry->read_lock);
+    InitializeSRWLock(&entry->file_lock);
     if (kind == SAL_WIN_FD_SOCKET) entry->native.socket = (SOCKET)native;
     else entry->native.handle = (HANDLE)native;
     entry->refs = 1;

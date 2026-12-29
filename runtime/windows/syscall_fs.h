@@ -209,6 +209,50 @@ done:
     return result;
 }
 
+/* Windows byte-range locks are mandatory, unlike POSIX flock. Lock the
+ * entire 64-bit file range, including future extension. A handle owns its
+ * lock and close releases it. Unsupported lock conversion is explicit. */
+static int64_t sys_flock(int64_t id, int64_t op) {
+    if (op < 0 || (op & ~INT64_C(15))) return -SAL_EINVAL;
+    int64_t mode = op & ~INT64_C(4);
+    if (mode != 1 && mode != 2 && mode != 8) return -SAL_EINVAL;
+    SalWinFd *entry = sal_win_fd_acquire(id);
+    if (!entry) return -SAL_EBADF;
+    int64_t result;
+    if (entry->kind != SAL_WIN_FD_HANDLE ||
+        GetFileType(entry->native.handle) != FILE_TYPE_DISK) {
+        result = -SAL_EINVAL;
+    } else {
+        AcquireSRWLockExclusive(&entry->file_lock);
+        if (mode == entry->file_lock_mode) {
+            result = 0;
+        } else if (mode == 8) {
+            if (!entry->file_lock_mode) result = 0;
+            else {
+                OVERLAPPED ov = {0};
+                if (UnlockFileEx(entry->native.handle, 0, MAXDWORD, MAXDWORD, &ov)) {
+                    entry->file_lock_mode = 0;
+                    result = 0;
+                } else result = sal_win_error(GetLastError());
+            }
+        } else if (entry->file_lock_mode) {
+            /* No atomic shared/exclusive conversion in LockFileEx. */
+            result = -SAL_ENOSYS;
+        } else {
+            OVERLAPPED ov = {0};
+            DWORD flags = (mode == 2 ? LOCKFILE_EXCLUSIVE_LOCK : 0) |
+                          (op & 4 ? LOCKFILE_FAIL_IMMEDIATELY : 0);
+            if (LockFileEx(entry->native.handle, flags, 0, MAXDWORD, MAXDWORD, &ov)) {
+                entry->file_lock_mode = (int)mode;
+                result = 0;
+            } else result = sal_win_error(GetLastError());
+        }
+        ReleaseSRWLockExclusive(&entry->file_lock);
+    }
+    sal_win_fd_release(entry);
+    return result;
+}
+
 static int64_t sys_path_op(int64_t nr, int64_t ptr, int64_t len, int64_t ptr2, int64_t len2) {
     int64_t error = 0;
     wchar_t *path = sys_wide(ptr, len, &error);

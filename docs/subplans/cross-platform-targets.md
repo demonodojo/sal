@@ -58,3 +58,6 @@ Se conectan cwd/chdir, variables de entorno Unicode, reloj de pared UTC, reloj m
 
 ## Decimocuarto checkpoint
 Se conectan spawn/wait/kill de la ABI a CreateProcessW, con tabla de procesos propios y handles retenidos hasta wait, argv UTF-8, cwd y redirección de descriptores. No se reabre un PID externo al terminarlo. wait conserva el empaquetado PID/código de salida; kill soporta 0 y 9. Señales POSIX restantes, cadenas legacy de argumentos, envp explícito y log_fd no implementado devuelven ENOSYS; queda por completar resolución PATH para nombres de ejecutable sin ruta. Se añade `tests/platform/windows_syscall_process.c`. Sin ejecución nativa ni CI.
+
+## Decimoquinto checkpoint
+Se conecta flock a LockFileEx/UnlockFileEx sobre el rango entero, con LOCK_NB, cierre y repetición idempotente. Windows aplica bloqueos obligatorios, no consultivos; la conversión shared/exclusive no es atómica y devuelve ENOSYS. read_timeout de pipes síncronos comprueba disponibilidad y EOF con PeekNamedPipe; se serializan lectores y accept por descriptor para evitar que otro consumidor drene la disponibilidad. Pendientes timeout estricto durante contención de lectores, consola, validación de bloqueos entre procesos y diferencias de semántica. Nueva prueba `tests/platform/windows_syscall_lock.c`. Sin ejecución nativa ni CI.

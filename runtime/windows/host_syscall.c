@@ -17,7 +17,7 @@ enum {
     W_GETDENTS=7, W_MKDIR=8, W_UNLINK=9, W_WAIT=11, W_SLEEP=13, W_PIPE=21, W_SPAWN=22, W_KILL=52,
     W_CHDIR=23, W_GETCWD=24, W_UPTIME=28, W_RENAME=70, W_CLOCK=72, W_GETENV=83,
     W_TCP_CONNECT=29, W_TCP_LISTEN=30, W_TCP_ACCEPT=31,
-    W_READ_TIMEOUT=32, W_DNS_RESOLVE=40, W_GETRANDOM=78
+    W_READ_TIMEOUT=32, W_DNS_RESOLVE=40, W_GETRANDOM=78, W_FLOCK=93
 };
 
 typedef struct {
@@ -51,11 +51,35 @@ static int64_t insert_socket(SOCKET socket) {
     return id;
 }
 
+/* Serialize readers for a descriptor before polling and reading. Anonymous
+ * pipes are synchronous: PeekNamedPipe detects readiness/EOF without consuming.
+ * A bounded polling interval is not a bound on total timeout. */
+static int64_t handle_read_ready(HANDLE h, int timeout) {
+    DWORD type = GetFileType(h);
+    if (type == FILE_TYPE_DISK) return 1;
+    if (type != FILE_TYPE_PIPE) return -SAL_ENOSYS;
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &available, NULL)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return 0;
+            return sal_win_error(error);
+        }
+        if (available) return 1;
+        ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed >= (ULONGLONG)timeout) return -SAL_EAGAIN;
+        DWORD remaining = (DWORD)((ULONGLONG)timeout - elapsed);
+        Sleep(remaining > 5 ? 5 : remaining);
+    }
+}
+
 static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeout) {
     if (length < 0) return -SAL_EINVAL;
     if (length && !buf) return -SAL_EFAULT;
     SalWinFd *entry = sal_win_fd_acquire(fd);
     if (!entry) return -SAL_EBADF;
+    if (!write) AcquireSRWLockExclusive(&entry->read_lock);
     int64_t result = -SAL_EIO;
     if (entry->kind == SAL_WIN_FD_DIRECTORY) {
         result = -SAL_EISDIR;
@@ -69,18 +93,14 @@ static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeo
         } else result = n;
     } else if (!length) {
         result = 0;
-    } else if (timeout >= 0) {
-        /* Do not silently block on a synchronous pipe/console when a timeout
-         * was requested. Overlapped handle I/O is a separate porting step. */
-        if (GetFileType(entry->native.handle) != FILE_TYPE_DISK) {
-            result = -SAL_ENOSYS;
-            goto done;
-        }
-        DWORD n = 0;
-        DWORD count = length > INT_MAX ? INT_MAX : (DWORD)length;
-        if (ReadFile(entry->native.handle, buf, count, &n, NULL)) result = n;
-        else result = sal_win_error(GetLastError());
     } else {
+        if (!write && timeout >= 0) {
+            int64_t ready = handle_read_ready(entry->native.handle, timeout);
+            if (ready <= 0) {
+                result = ready;
+                goto done;
+            }
+        }
         DWORD n = 0;
         DWORD count = length > INT_MAX ? INT_MAX : (DWORD)length;
         BOOL ok = write ? WriteFile(entry->native.handle, buf, count, &n, NULL)
@@ -93,6 +113,7 @@ static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeo
         }
     }
 done:
+    if (!write) ReleaseSRWLockExclusive(&entry->read_lock);
     sal_win_fd_release(entry);
     return result;
 }
@@ -121,6 +142,7 @@ static int64_t tcp_accept(int64_t id, int timeout) {
     if (entry->kind != SAL_WIN_FD_SOCKET) {
         result = -SAL_ENOTSOCK;
     } else {
+        AcquireSRWLockExclusive(&entry->read_lock);
         fd_set reads;
         FD_ZERO(&reads);
         FD_SET(entry->native.socket, &reads);
@@ -130,6 +152,7 @@ static int64_t tcp_accept(int64_t id, int timeout) {
         if (n < 0) result = sal_win_socket_error(WSAGetLastError());
         else if (!n) result = id; /* same timeout sentinel as the POSIX shim */
         else result = insert_socket(sal_win_tcp_accept(entry->native.socket));
+        ReleaseSRWLockExclusive(&entry->read_lock);
     }
     sal_win_fd_release(entry);
     return result;
@@ -207,6 +230,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
     case W_CLOCK: return sys_clock(a0, a1);
     case W_UPTIME: return (int64_t)GetTickCount64();
     case W_SLEEP: return sys_sleep(a0);
+    case W_FLOCK: return sys_flock(a0, a1);
     case W_GETRANDOM:
         if (a1 < 0) return -SAL_EINVAL;
         if (a1 && !a0) return -SAL_EFAULT;
