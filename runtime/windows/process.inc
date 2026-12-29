@@ -248,7 +248,8 @@ int64_t sal_clang(const char *c_path, const char *out_path) {
 int64_t sal_link_objs(const char *objs, const char *out_path) {
     if (!out_path) return 1;
     size_t count;
-    char **args = win_parse_args(objs, &count);
+    char **args = sal_link_argv_encoded(objs) ? sal_link_argv_decode(objs, &count)
+                                             : win_parse_args(objs, &count);
     if (!args) return 1;
     int rc = win_link((const char *const *)args, count, out_path, 0);
     if (!rc) for (size_t i = 0; i < count; ++i) win_drop_tmp(args[i]);

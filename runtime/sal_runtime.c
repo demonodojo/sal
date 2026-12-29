@@ -27,6 +27,9 @@
 #include <shellapi.h>
 #else
 #include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <errno.h>
 #include <regex.h>
 #include <sys/resource.h>
 #include <sys/mman.h>
@@ -53,6 +56,7 @@
 #endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <crt_externs.h>
 
 /* The path can exceed a fixed buffer. Darwin returns the needed capacity. */
 static char *sal_darwin_executable_path(void) {
@@ -4946,6 +4950,9 @@ void *sal_dict_values(void *dp) {
     return out;
 }
 
+#ifndef SAL_SOSO
+#include "link_argv.h"
+#endif
 #if !defined(SAL_SOSO) && !defined(_WIN32)
 static int find_runtime_dir(char *out, size_t n) {
     const char *env = getenv("SAL_RUNTIME");
@@ -5019,6 +5026,73 @@ static int find_runtime_dir(char *out, size_t n) {
 #endif
     snprintf(out, n, "runtime");
     return 1;
+}
+
+/* Direct process execution for the vector link protocol. Keep stdout/stderr
+ * inherited, so diagnostics reach the calling compiler. */
+static int sal_posix_run(char *const *argv) {
+    pid_t pid;
+#ifdef __APPLE__
+    char **environment = *_NSGetEnviron();
+#else
+    extern char **environ;
+    char **environment = environ;
+#endif
+    int rc = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environment);
+    if (rc) {
+        fprintf(stderr, "SAL: cannot start %s: %s\n", argv[0], strerror(rc));
+        return 1;
+    }
+    int status;
+    do { rc = waitpid(pid, &status, 0); } while (rc < 0 && errno == EINTR);
+    return rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
+}
+
+static char *sal_posix_join(const char *a, const char *b) {
+    size_t an = strlen(a), bn = strlen(b);
+    if (an > SIZE_MAX - bn - 2) return NULL;
+    char *out = malloc(an + bn + 2);
+    if (!out) return NULL;
+    memcpy(out, a, an); out[an] = '/';
+    memcpy(out + an + 1, b, bn + 1);
+    return out;
+}
+
+static char *sal_posix_cc(void) {
+    char *cc = getenv("SAL_CC");
+    return cc && *cc ? cc : "clang";
+}
+
+/* Each path occupies exactly one argument, including whitespace, quotes
+ * and shell metacharacters. This is the existing graph link operation
+ * without a shell or a fixed-size command buffer. */
+static int sal_posix_link_vector(char *const *objects, size_t count, const char *out) {
+    char rdir[4096];
+    if (find_runtime_dir(rdir, sizeof(rdir)) != 0) return 1;
+    const char *names[] = {"sal_runtime.c", "soso/linux_host_syscall.c",
+                           "kernels.c", "instrument.c", "sal_threads.c"};
+    char *files[5] = {0};
+    char **argv = count <= SIZE_MAX / sizeof(char *) - 24
+        ? calloc(count + 24, sizeof(*argv)) : NULL;
+    int rc = 1;
+    if (!argv) goto done;
+    for (size_t i = 0; i < 5; ++i) {
+        files[i] = sal_posix_join(rdir, names[i]);
+        if (!files[i]) goto done;
+    }
+    size_t n = 0;
+    argv[n++] = sal_posix_cc();
+    argv[n++] = "-O0"; argv[n++] = "-g"; argv[n++] = "-w";
+    argv[n++] = "-I"; argv[n++] = rdir;
+    for (size_t i = 0; i < count; ++i) argv[n++] = objects[i];
+    for (size_t i = 0; i < 5; ++i) argv[n++] = files[i];
+    argv[n++] = "-o"; argv[n++] = (char *)out;
+    argv[n++] = "-lm"; argv[n++] = "-pthread";
+    rc = sal_posix_run(argv);
+done:
+    for (size_t i = 0; i < 5; ++i) free(files[i]);
+    free(argv);
+    return rc;
 }
 
 /* Runtime sources are compiled once into /tmp/sal-rt-cache-<uid>/ (keyed by
@@ -5167,17 +5241,11 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
     if (!c_path || !obj_path) {
         return 1;
     }
-    char rdir[512];
-    find_runtime_dir(rdir, sizeof(rdir));
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd),
-             "clang -O0 -g -w -I%s -c %s -o %s 2>/tmp/sal-selfhost-clang.err", rdir, c_path,
-             obj_path);
-    int rc = system(cmd);
-    if (rc != 0) {
-        sal_clang_report_err("sal_clang_obj", rc);
-        return 1;
-    }
+    char rdir[4096];
+    if (find_runtime_dir(rdir, sizeof(rdir)) != 0) return 1;
+    char *args[] = {sal_posix_cc(), "-O0", "-g", "-w", "-I", rdir,
+        "-c", (char *)c_path, "-o", (char *)obj_path, NULL};
+    if (sal_posix_run(args) != 0) return 1;
     sal_tmp_drop(c_path, strlen(c_path));
     return 0;
 }
@@ -5185,6 +5253,17 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
 int64_t sal_link_objs(const char *objs, const char *out_path) {
     if (!out_path) {
         return 1;
+    }
+    if (sal_link_argv_encoded(objs)) {
+        size_t count;
+        char **args = sal_link_argv_decode(objs, &count);
+        if (!args) return 1;
+        int rc = sal_posix_link_vector(args, count, out_path);
+        if (!rc) {
+            for (size_t i = 0; i < count; ++i) sal_tmp_drop(args[i], strlen(args[i]));
+        }
+        sal_link_argv_free(args, count);
+        return rc;
     }
     char rdir[512];
     find_runtime_dir(rdir, sizeof(rdir));

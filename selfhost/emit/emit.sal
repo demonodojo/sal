@@ -1987,6 +1987,15 @@ fn obj_list_prefix(obj_list: &String) -> String ! alloc
     else
         obj_list.dup()
 
+# Pure SAL graphs use a byte-length-prefixed vector over the existing
+# link_objs builtin. Legacy Rust FFI link flags keep their old representation
+# until the Cargo/native library argument path is migrated too.
+fn obj_list_append(obj_list: &String, path: &String, extra: &String) -> String ! alloc
+    if extra.len() == 0
+        obj_list + int_to_str(path.len()) + ":" + path
+    else
+        obj_list_prefix(obj_list) + path
+
 # `extra`: what the link line adds after the objects (the `[rust]` libraries).
 fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String, proot: &String, out_path: &String, obj_list: &String, genums: &List[TEnum], env: &mut TEnv, seen: &List[TFn], extra: &String, syms: &mut List[String]) -> Result[String, String] ! io, alloc
     if i >= n
@@ -1998,7 +2007,7 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
         if call_clang_obj(&spath, &sopath) != 0
             result_err_string(&"clang_obj failed")
         else
-            lrc = call_link_objs(&(obj_list_prefix(obj_list) + sopath + extra), out_path)
+            lrc = call_link_objs(&(obj_list_append(obj_list, &sopath, extra) + extra), out_path)
             if lrc == 0
                 result_ok_str("")
             else
@@ -2019,8 +2028,7 @@ fn emit_c_compile_graph_go(graph: &mut Graph, i: Int, n: Int, root_key: &String,
             if call_clang_obj(&cpath, &opath) != 0
                 result_err_string(&"clang_obj failed")
             else
-                prefix = obj_list_prefix(obj_list)
-                objs2 = prefix + opath
+                objs2 = obj_list_append(obj_list, &opath, extra)
                 emit_c_compile_graph_go(graph, i + 1, n, root_key, proot, out_path, &objs2, genums, env, seen, extra, syms)
 
 # The move desugaring of every module of the graph, before the checks, with the facts
@@ -2057,7 +2065,11 @@ fn emit_c_compile_graph(order: &mut Graph, root_key: &String, out_path: &String,
         result_err_string(&rl.err)
     else
         syms = List.new[String]()
-        r = emit_c_compile_graph_go(order, 0, list_len(&order.mods), root_key, proot, out_path, &"", &genums, &mut env, &seen, &rl.args, &mut syms)
+        initial = if rl.args.len() == 0
+            "SALARGV1:"
+        else
+            ""
+        r = emit_c_compile_graph_go(order, 0, list_len(&order.mods), root_key, proot, out_path, &initial, &genums, &mut env, &seen, &rl.args, &mut syms)
         _h = list_free(genums)
         r
 

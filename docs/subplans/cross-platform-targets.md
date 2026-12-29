@@ -79,3 +79,6 @@ Se exponen los destinos experimentales windows-x86-64/windows-arm64 (MSVC) y se 
 
 ## Vigesimoprimer checkpoint
 Se añade `scripts/test-native-windows.ps1` para ambos hosts MSVC: tests unitarios Target, build de sal/standard, corpus C/C++ de runtime y syscalls, verificación de arquitectura PE, compilación LLVM y ejecución de SAL, salida .exe, selección por defecto y diagnóstico E_TYPE. Se usa una ruta temporal con espacios. Se armoniza _WIN32_WINNT con las APIs usadas por selfhost, se preserva el error de apertura antes de liberar memoria y se conserva un error de enumeración inesperado para la llamada siguiente. El script está escrito pero no ejecutado; todavía debe ejecutarse en Windows nativo x64 y ARM64 antes de cualquier distribución.
+
+## Vigesimosegundo checkpoint
+Selfhost de grafos SAL puros: serialización de rutas de objetos como vector SALARGV1 (longitud UTF-8 en bytes), decodificación con validación y sin límites de tamaño arbitrarios; enlace Windows y POSIX con argumentos individuales. POSIX compila objetos por posix_spawnp en vez de shell. Se conserva la entrada legacy del runtime y el camino FFI Rust para no cambiar aún su semántica. Falta migrar las bibliotecas/flags Rust y la compilación single-file POSIX con caché, además de ejecutar los gates nativos. Se añade `tests/platform/link_argv.c` para el decoder portable.
