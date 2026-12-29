@@ -10,10 +10,11 @@
 #include "error.h"
 #include "syscall_fs.h"
 #include "syscall_env.h"
+#include "syscall_process.h"
 
 enum {
     W_READ=1, W_WRITE=2, W_OPEN=3, W_CLOSE=4, W_STAT=6,
-    W_GETDENTS=7, W_MKDIR=8, W_UNLINK=9, W_SLEEP=13, W_PIPE=21,
+    W_GETDENTS=7, W_MKDIR=8, W_UNLINK=9, W_WAIT=11, W_SLEEP=13, W_PIPE=21, W_SPAWN=22, W_KILL=52,
     W_CHDIR=23, W_GETCWD=24, W_UPTIME=28, W_RENAME=70, W_CLOCK=72, W_GETENV=83,
     W_TCP_CONNECT=29, W_TCP_LISTEN=30, W_TCP_ACCEPT=31,
     W_READ_TIMEOUT=32, W_DNS_RESOLVE=40, W_GETRANDOM=78
@@ -197,6 +198,9 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
     }
     case W_TCP_ACCEPT: return tcp_accept(a0, timeout_value(a1));
     case W_DNS_RESOLVE: return dns_resolve(a0, a1, a2);
+    case W_SPAWN: return sys_spawn(a0);
+    case W_WAIT: return sys_wait(a0);
+    case W_KILL: return sys_kill(a0, a1);
     case W_CHDIR: return sys_chdir(a0, a1);
     case W_GETCWD: return sys_getcwd(a0, a1);
     case W_GETENV: return sys_getenv(a0, a1, a2, a3);

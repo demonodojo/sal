@@ -55,3 +55,6 @@ ABI Windows de archivos: open con flags y append, stat con layout de 32 bytes, g
 
 ## Decimotercer checkpoint
 Se conectan cwd/chdir, variables de entorno Unicode, reloj de pared UTC, reloj monotónico QPC, uptime y sleep al ABI de Windows. getcwd devuelve separadores `/` compatibles con std/io/fs.sal; no se cambia el directorio global durante spawn. Prueba nativa `tests/platform/windows_syscall_env.c`. Quedan procesos, locks, timeout de pipes/consola y el enlace del runtime completo. CI aún sin ejecutar.
+
+## Decimocuarto checkpoint
+Se conectan spawn/wait/kill de la ABI a CreateProcessW, con tabla de procesos propios y handles retenidos hasta wait, argv UTF-8, cwd y redirección de descriptores. No se reabre un PID externo al terminarlo. wait conserva el empaquetado PID/código de salida; kill soporta 0 y 9. Señales POSIX restantes, cadenas legacy de argumentos, envp explícito y log_fd no implementado devuelven ENOSYS; queda por completar resolución PATH para nombres de ejecutable sin ruta. Se añade `tests/platform/windows_syscall_process.c`. Sin ejecución nativa ni CI.
