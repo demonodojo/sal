@@ -41,6 +41,60 @@ static inline wchar_t *sal_win_wide(const char *text) {
     return wide;
 }
 
+/* Ordinary heap-owned UTF-8, not a SAL String. */
+static inline char *sal_win_utf8(const wchar_t *wide) {
+    if (!wide) return NULL;
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+    if (!n) return NULL;
+    char *text = (char *)malloc((size_t)n);
+    if (!text) return NULL;
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, text, n, NULL, NULL)) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
+static inline char *sal_win_executable_path(void) {
+    DWORD cap = 256;
+    for (;;) {
+        wchar_t *wide = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+        if (!wide) return NULL;
+        DWORD n = GetModuleFileNameW(NULL, wide, cap);
+        if (!n) { free(wide); return NULL; }
+        if (n < cap) {
+            char *path = sal_win_utf8(wide);
+            free(wide);
+            return path;
+        }
+        free(wide);
+        if (cap >= 32768) return NULL; /* Win32 extended path limit */
+        cap *= 2;
+    }
+}
+
+static inline char *sal_win_env(const char *name) {
+    wchar_t *key = sal_win_wide(name);
+    if (!key) return NULL;
+    DWORD cap = GetEnvironmentVariableW(key, NULL, 0);
+    while (cap) {
+        wchar_t *wide = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+        if (!wide) break;
+        SetLastError(ERROR_SUCCESS);
+        DWORD n = GetEnvironmentVariableW(key, wide, cap);
+        if (n < cap) {
+            char *value = n || GetLastError() == ERROR_SUCCESS ? sal_win_utf8(wide) : NULL;
+            free(wide);
+            free(key);
+            return value;
+        }
+        free(wide);
+        cap = n;
+    }
+    free(key);
+    return NULL;
+}
+
 static inline FILE *sal_win_fopen(const char *path, const char *mode) {
     wchar_t *p = sal_win_wide(path);
     if (!p) return NULL;

@@ -79,6 +79,64 @@ static inline wchar_t *sal_win_command_line(const char *const *argv, size_t argc
     return out;
 }
 
+/* CreateProcessW with lpApplicationName does not search PATH or append .exe.
+ * Resolve a bare tool name explicitly against PATH; an explicit path is
+ * never silently replaced by another executable from a different directory. */
+static inline wchar_t *sal_win_resolve_executable(const char *exe) {
+    wchar_t *name = sal_win_wide(exe);
+    if (!name) {
+        SetLastError(errno == ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NO_UNICODE_TRANSLATION);
+        return NULL;
+    }
+    int explicit_path = wcschr(name, L'\\') || wcschr(name, L'/') || wcschr(name, L':');
+    if (explicit_path) {
+        DWORD attrs = GetFileAttributesW(name);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return name;
+        size_t n = wcslen(name);
+        if (n <= SIZE_MAX / sizeof(wchar_t) - 5) {
+            wchar_t *with_ext = (wchar_t *)malloc((n + 5) * sizeof(wchar_t));
+            if (with_ext) {
+                memcpy(with_ext, name, n * sizeof(wchar_t));
+                memcpy(with_ext + n, L".exe", 5 * sizeof(wchar_t));
+                attrs = GetFileAttributesW(with_ext);
+                if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    free(name);
+                    return with_ext;
+                }
+                free(with_ext);
+            }
+        }
+        free(name);
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return NULL;
+    }
+    char *path8 = sal_win_env("PATH");
+    wchar_t *path = path8 ? sal_win_wide(path8) : NULL;
+    free(path8);
+    if (!path || !*path) {
+        free(path); free(name);
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return NULL;
+    }
+    DWORD cap = SearchPathW(path, name, L".exe", 0, NULL, NULL);
+    wchar_t *resolved = NULL;
+    DWORD error = GetLastError();
+    if (cap) {
+        resolved = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+        if (!resolved) error = ERROR_NOT_ENOUGH_MEMORY;
+        else {
+            DWORD n = SearchPathW(path, name, L".exe", cap, resolved, NULL);
+            if (!n || n >= cap) {
+                error = n ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
+                free(resolved); resolved = NULL;
+            }
+        }
+    }
+    free(path); free(name);
+    if (!resolved) SetLastError(error);
+    return resolved;
+}
+
 /* Return a process handle owned by the caller. If stdio is provided, all
  * three handles must be valid; duplicate and inherit ONLY those handles.
  * The caller retains ownership of the supplied handles. No global
@@ -86,11 +144,8 @@ static inline wchar_t *sal_win_command_line(const char *const *argv, size_t argc
 static inline HANDLE sal_win_spawn(const char *exe, const char *const *argv,
                                     size_t argc, const char *cwd,
                                     const HANDLE stdio[3]) {
-    wchar_t *application = sal_win_wide(exe);
-    if (!application) {
-        SetLastError(errno == ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NO_UNICODE_TRANSLATION);
-        return NULL;
-    }
+    wchar_t *application = sal_win_resolve_executable(exe);
+    if (!application) return NULL;
     wchar_t *command = sal_win_command_line(argv, argc);
     if (!command) {
         DWORD error = GetLastError();

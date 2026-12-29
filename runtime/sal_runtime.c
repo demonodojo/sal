@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <limits.h>
@@ -25,7 +24,9 @@
 #endif
 #include <windows.h>
 #include "windows/fs.h"
+#include <shellapi.h>
 #else
+#include <unistd.h>
 #include <regex.h>
 #include <sys/resource.h>
 #include <sys/mman.h>
@@ -498,6 +499,23 @@ void sal_runtime_init(int64_t argc, const char **argv) {
 #endif
     g_argc = argc;
     g_argv = argv;
+#ifdef _WIN32
+    /* CRT main receives the active ANSI code page, not necessarily UTF-8.
+     * Keep an owned UTF-8 argv for the process lifetime. */
+    int count = 0;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (wide && count > 0) {
+        const char **utf8 = calloc((size_t)count + 1, sizeof(*utf8));
+        if (!utf8) sal_panic("out of memory converting argv");
+        for (int i = 0; i < count; ++i) {
+            utf8[i] = sal_win_utf8(wide[i]);
+            if (!utf8[i]) sal_panic("cannot convert command line to UTF-8");
+        }
+        g_argc = count;
+        g_argv = utf8;
+    }
+    if (wide) LocalFree(wide);
+#endif
 #if !defined(SAL_SOSO) && !defined(_WIN32)
     /* Selfhost uses deep recursion (lexer/parser); raise soft stack limit. */
     {
@@ -651,10 +669,16 @@ char *sal_getenv(const char *name) {
     if (!name) {
         return (char *)g_sal_empty;
     }
+#ifdef _WIN32
+    char *v = sal_win_env(name);
+    char *result = sal_str_from_cstr(v ? v : "");
+    free(v);
+#else
     const char *v = getenv(name);
     char *result = sal_str_from_cstr(v ? v : "");
 #ifdef SAL_SOSO
     free((void *)v);
+#endif
 #endif
     return result;
 }
@@ -1015,8 +1039,12 @@ int64_t sal_copy_self(const char *dst) {
     if (sal_copy_file("/proc/self/exe", dst) == 0) {
         return 0;
     }
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(_WIN32)
+#ifdef _WIN32
+    char *exe = sal_win_executable_path();
+#else
     char *exe = sal_darwin_executable_path();
+#endif
     if (exe) {
         int64_t rc = sal_copy_file(exe, dst);
         free(exe);
@@ -1238,11 +1266,26 @@ char *sal_symbol_name(int64_t sym) {
    bytes, as `sal_sym_table` / `sal_sym_count`; a binary without that table (a C test, an object
    linked by hand) sees none. Returns the prelude `Option[Symbol]`: `None` is 0 and `Some(sym)`
    the box [2, sym], whose payload is not owned. */
+#ifdef _WIN32
+/* COFF weak references use linker alternates. Ordinary generated definitions
+ * take precedence over the empty fallback for standalone runtime tests. */
+extern const char *const sal_sym_table[];
+extern const int64_t sal_sym_count;
+const char *const sal_win_empty_sym_table[1] = {NULL};
+const int64_t sal_win_empty_sym_count = 0;
+#pragma comment(linker, "/alternatename:sal_sym_table=sal_win_empty_sym_table")
+#pragma comment(linker, "/alternatename:sal_sym_count=sal_win_empty_sym_count")
+#else
 extern const char *const sal_sym_table[] __attribute__((weak));
 extern const int64_t sal_sym_count __attribute__((weak));
+#endif
 
 int64_t sal_symbol_from(const char *s) {
+#ifdef _WIN32
+    int64_t n = sal_sym_count;
+#else
     int64_t n = &sal_sym_count ? sal_sym_count : 0;
+#endif
     int64_t len = s ? sal_str_len_raw(s) : 0;
     int64_t lo = 0, hi = n;
     while (lo < hi) {
@@ -4903,7 +4946,7 @@ void *sal_dict_values(void *dp) {
     return out;
 }
 
-#ifndef SAL_SOSO
+#if !defined(SAL_SOSO) && !defined(_WIN32)
 static int find_runtime_dir(char *out, size_t n) {
     const char *env = getenv("SAL_RUNTIME");
     if (env && env[0]) {
@@ -5222,6 +5265,8 @@ int64_t sal_exec_compile(const char *bin, const char *src, const char *outp) {
     return rc == 0 ? 0 : 1;
 }
 
+#elif defined(_WIN32)
+#include "windows/process.inc"
 #else
 #include "soso/process.inc"
 #endif
