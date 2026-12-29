@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <string.h>
+#include "../timeout_budget.h"
 
 /* One successful WSAStartup for the process. A failed initialization may
  * be retried; do not call WSACleanup while other SAL threads own sockets. */
@@ -50,9 +51,29 @@ static inline void sal_win_sockaddr(struct sockaddr_in *out, const uint8_t addr[
     out->sin_port = htons(port);
 }
 
+/* Wait for readability or a pending connect, rebuilding select sets on
+ * each chunk. INT_MAX limits one OS call, never the SAL timeout. */
+static inline int sal_win_socket_wait(SOCKET s, int connecting, int64_t timeout) {
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        int64_t remaining = sal_timeout_remaining(timeout, GetTickCount64() - start);
+        int part = sal_timeout_chunk(remaining);
+        fd_set ready, excepts;
+        FD_ZERO(&ready); FD_ZERO(&excepts);
+        FD_SET(s, &ready);
+        if (connecting) FD_SET(s, &excepts);
+        struct timeval tv = {part < 0 ? 0 : part / 1000,
+                             part < 0 ? 0 : (part % 1000) * 1000};
+        int n = select(0, connecting ? NULL : &ready, connecting ? &ready : NULL,
+                       connecting ? &excepts : NULL, part < 0 ? NULL : &tv);
+        if (n != 0) return n;
+        if (sal_timeout_remaining(timeout, GetTickCount64() - start) == 0) return 0;
+    }
+}
+
 /* Open a non-inheritable IPv4 TCP socket, restore blocking mode after
  * connecting. Negative timeout means infinite; 0 means poll once. */
-static inline SOCKET sal_win_tcp_connect(const uint8_t addr[4], uint16_t port, int timeout_ms) {
+static inline SOCKET sal_win_tcp_connect(const uint8_t addr[4], uint16_t port, int64_t timeout_ms) {
     if (!sal_win_net_init()) return INVALID_SOCKET;
     SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     if (s == INVALID_SOCKET) return s;
@@ -65,15 +86,7 @@ static inline SOCKET sal_win_tcp_connect(const uint8_t addr[4], uint16_t port, i
         int error = WSAGetLastError();
         if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS)
             return sal_win_socket_fail(s, error);
-        fd_set write_set, except_set;
-        FD_ZERO(&write_set);
-        FD_ZERO(&except_set);
-        FD_SET(s, &write_set);
-        FD_SET(s, &except_set);
-        struct timeval tv;
-        tv.tv_sec = timeout_ms < 0 ? 0 : timeout_ms / 1000;
-        tv.tv_usec = timeout_ms < 0 ? 0 : (timeout_ms % 1000) * 1000;
-        int n = select(0, NULL, &write_set, &except_set, timeout_ms < 0 ? NULL : &tv);
+        int n = sal_win_socket_wait(s, 1, timeout_ms);
         if (n <= 0) return sal_win_socket_fail(s, n == 0 ? WSAETIMEDOUT : WSAGetLastError());
         int size = sizeof(error);
         error = 0;
@@ -113,14 +126,10 @@ static inline SOCKET sal_win_tcp_accept(SOCKET listener) {
 
 /* Preserve the recv convention: 0 means EOF (or a zero-length request),
  * SOCKET_ERROR is a failure, and positive results may be short. */
-static inline int sal_win_tcp_read(SOCKET s, void *buf, size_t len, int timeout_ms) {
+static inline int sal_win_tcp_read(SOCKET s, void *buf, size_t len, int64_t timeout_ms) {
     if (!len) return 0;
     if (timeout_ms >= 0) {
-        fd_set reads;
-        FD_ZERO(&reads);
-        FD_SET(s, &reads);
-        struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-        int n = select(0, &reads, NULL, NULL, &tv);
+        int n = sal_win_socket_wait(s, 0, timeout_ms);
         if (n == 0) {
             WSASetLastError(WSAETIMEDOUT);
             return SOCKET_ERROR;

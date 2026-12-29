@@ -72,7 +72,7 @@ static BOOL CALLBACK sal_win_fd_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         entry->native.handle = copy;
         entry->refs = 1;
         InitializeSRWLock(&entry->read_lock);
-    InitializeConditionVariable(&entry->read_ready);
+        InitializeConditionVariable(&entry->read_ready);
         InitializeSRWLock(&entry->file_lock);
         entry->next = head;
         head = entry;
@@ -149,30 +149,29 @@ static inline void sal_win_fd_release(SalWinFd *entry) {
 /* Reserve the reader slot without holding the SRW lock during I/O.
  * One deadline covers both contention and the actual operation. A
  * zero timeout polls the slot once. Negative means wait indefinitely. */
-static inline int sal_win_read_enter(SalWinFd *entry, int *timeout) {
+static inline int sal_win_read_enter(SalWinFd *entry, int64_t *timeout) {
     ULONGLONG start = GetTickCount64();
     AcquireSRWLockExclusive(&entry->read_lock);
     while (entry->read_busy) {
-        DWORD wait = INFINITE;
-        if (*timeout >= 0) {
-            ULONGLONG elapsed = GetTickCount64() - start;
-            if (elapsed >= (ULONGLONG)*timeout) {
+        int64_t remaining = sal_timeout_remaining(*timeout, GetTickCount64() - start);
+        if (remaining == 0) {
+            ReleaseSRWLockExclusive(&entry->read_lock);
+            return 0;
+        }
+        int part = sal_timeout_chunk(remaining);
+        DWORD wait = part < 0 ? INFINITE : (DWORD)part;
+        if (!SleepConditionVariableSRW(&entry->read_ready, &entry->read_lock, wait, 0)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_TIMEOUT) {
+                if (sal_timeout_remaining(*timeout, GetTickCount64() - start) != 0) continue;
                 ReleaseSRWLockExclusive(&entry->read_lock);
                 return 0;
             }
-            wait = (DWORD)((ULONGLONG)*timeout - elapsed);
-        }
-        if (!SleepConditionVariableSRW(&entry->read_ready, &entry->read_lock, wait, 0)) {
-            DWORD error = GetLastError();
             ReleaseSRWLockExclusive(&entry->read_lock);
-            return error == ERROR_TIMEOUT ? 0 : -1;
+            return -1;
         }
     }
-    if (*timeout >= 0) {
-        ULONGLONG elapsed = GetTickCount64() - start;
-        if (elapsed >= (ULONGLONG)*timeout) *timeout = 0;
-        else *timeout -= (int)elapsed;
-    }
+    *timeout = sal_timeout_remaining(*timeout, GetTickCount64() - start);
     entry->read_busy = 1;
     ReleaseSRWLockExclusive(&entry->read_lock);
     return 1;

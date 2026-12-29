@@ -141,3 +141,6 @@ Se armoniza envp en POSIX: vectores propios del lanzamiento (sin slots estático
 
 ## Cuadragésimo primer checkpoint
 `spawn_capture_stdout` lee hasta EOF antes de esperar al hijo, usando bloques de 16 KiB sin límite total de 64 KiB; conserva la API de lectura acotada existente y comprueba fallo de creación del pipe. Fixture portable de 262147 bytes y prueba SAL de longitud y marcador final, añadida a los gates Linux y Windows/Darwin (bootstrap y stage2 en los nativos). Prueba C de spawn POSIX cubre 302 argv, entorno Unicode/vacío, duplicados, cwd, herencia y estado de salida. Las pruebas están preparadas, pendientes de ejecución; el shim de pipes y las llamadas a Standard aún necesitan pruebas en los nuevos hosts. CI sin lanzar.
+
+## Cuadragésimo segundo checkpoint
+Presupuesto de timeout i64 común (`runtime/timeout_budget.h`), sin recortar el plazo total a INT_MAX: select Winsock, contención de lector y poll POSIX usan fragmentos de espera y reloj monotónico; poll reintenta EINTR sin reiniciar el plazo. Sleep POSIX usa nanosleep sin multiplicación desbordante. Se mantienen los sentinels de timeout e infinito; las operaciones sobre consola y la carrera poll/read POSIX bajo múltiples consumidores siguen pendientes. Pruebas aritméticas y de espera larga con datos ya disponibles; falta ejecutar y conectar el test portable a gates. Sin CI.

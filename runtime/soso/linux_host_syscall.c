@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "../host_syscall_abi.h"
+#include "../timeout_budget.h"
 
 static int64_t neg_errno(void) {
     return -(int64_t)errno;
@@ -157,6 +158,40 @@ static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
 
 #include "posix_spawn.inc"
 
+/* Poll in bounded OS chunks without truncating the caller's timeout.
+ * EINTR does not restart the entire finite timeout. */
+static int host_monotonic_ms(uint64_t *out) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return -1;
+    *out = (uint64_t)ts.tv_sec * UINT64_C(1000) + (uint64_t)ts.tv_nsec / 1000000;
+    return 0;
+}
+
+static int host_poll(struct pollfd *pfd, int64_t timeout) {
+    uint64_t start = 0, now = 0;
+    if (timeout >= 0 && host_monotonic_ms(&start)) return -1;
+    int64_t remaining = timeout;
+    for (;;) {
+        pfd->revents = 0;
+        int n = poll(pfd, 1, sal_timeout_chunk(remaining));
+        if (n > 0) return n;
+        if (n < 0 && errno != EINTR) return -1;
+        if (timeout < 0) continue;
+        if (host_monotonic_ms(&now)) return -1;
+        remaining = sal_timeout_remaining(timeout, now - start);
+        if (remaining == 0) return 0;
+    }
+}
+
+static int64_t host_sleep(int64_t ms) {
+    if (ms < 0) return -EINVAL;
+    struct timespec request = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&request, &request)) {
+        if (errno != EINTR) return neg_errno();
+    }
+    return 0;
+}
+
 static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
     SosoSockAddr sa;
     memcpy(&sa, (void *)(uintptr_t)addr_ptr, sizeof(sa));
@@ -179,7 +214,7 @@ static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
     }
     if (rc < 0) {
         struct pollfd pfd = {.fd = s, .events = POLLOUT};
-        int pr = poll(&pfd, 1, (int)timeout_ms);
+        int pr = host_poll(&pfd, timeout_ms);
         if (pr <= 0) {
             close(s);
             errno = pr == 0 ? ETIMEDOUT : errno;
@@ -299,8 +334,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     case SOSO_SYS_KILL:
         return kill((pid_t)a0, (int)a1) == 0 ? 0 : neg_errno();
     case SOSO_SYS_SLEEP_MS:
-        usleep((useconds_t)(a0 * 1000));
-        return 0;
+        return host_sleep(a0);
     case SOSO_SYS_UPTIME_MS: {
         struct timespec ts;
         if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -387,7 +421,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     }
     case SOSO_SYS_READ_TIMEOUT: {
         struct pollfd pfd = {.fd = (int)a0, .events = POLLIN};
-        int pr = poll(&pfd, 1, (int)a3);
+        int pr = host_poll(&pfd, a3);
         if (pr < 0) {
             return neg_errno();
         }
@@ -418,7 +452,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     }
     case SOSO_SYS_TCP_ACCEPT: {
         struct pollfd pfd = {.fd = (int)a0, .events = POLLIN};
-        int pr = poll(&pfd, 1, (int)a1);
+        int pr = host_poll(&pfd, a1);
         if (pr < 0) {
             return neg_errno();
         }

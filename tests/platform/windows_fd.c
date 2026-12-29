@@ -10,7 +10,7 @@ int main(void) {
     assert(r >= 3 && w > r);
     SalWinFd *borrow = sal_win_fd_acquire(r);
     assert(borrow && borrow->native.handle == rd);
-    int wait = -1;
+    int64_t wait = -1;
     assert(sal_win_read_enter(borrow, &wait) == 1);
     /* Holding the slot must not turn a finite timeout into an infinite wait.
      * Same-thread contention deterministically exercises the deadline. */
@@ -19,8 +19,9 @@ int main(void) {
     wait = 25;
     assert(sal_win_read_enter(borrow, &wait) == 0);
     sal_win_read_leave(borrow);
-    wait = 0;
+    wait = INT64_MAX;
     assert(sal_win_read_enter(borrow, &wait) == 1);
+    assert(wait > INT_MAX);
     sal_win_read_leave(borrow);
     assert(sal_win_fd_close(r));
     assert(!sal_win_fd_close(r));

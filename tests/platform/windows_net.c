@@ -18,7 +18,7 @@ int main(void) {
     assert(sal_win_tcp_read(server, buf, sizeof(buf), 0) == SOCKET_ERROR);
     assert(WSAGetLastError() == WSAETIMEDOUT);
     assert(sal_win_tcp_write(client, "x", 1) == 1);
-    assert(sal_win_tcp_read(server, buf, sizeof(buf), 2000) == 1 && buf[0] == 'x');
+    assert(sal_win_tcp_read(server, buf, sizeof(buf), INT64_MAX) == 1 && buf[0] == 'x');
     assert(shutdown(client, SD_SEND) == 0);
     assert(sal_win_tcp_read(server, buf, sizeof(buf), 2000) == 0);
     assert(closesocket(server) == 0);

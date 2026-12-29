@@ -13,11 +13,6 @@
 #include "syscall_env.h"
 #include "syscall_process.h"
 
-static int timeout_value(int64_t value) {
-    if (value < 0) return -1;
-    return value > INT_MAX ? INT_MAX : (int)value;
-}
-
 static int64_t insert_handle(HANDLE handle) {
     int64_t id = sal_win_fd_insert(SAL_WIN_FD_HANDLE, (uintptr_t)handle);
     if (id < 0) {
@@ -40,7 +35,7 @@ static int64_t insert_socket(SOCKET socket) {
 /* Serialize readers for a descriptor before polling and reading. Anonymous
  * pipes are synchronous: PeekNamedPipe detects readiness/EOF without consuming.
  * A bounded polling interval is not a bound on total timeout. */
-static int64_t handle_read_ready(HANDLE h, int timeout) {
+static int64_t handle_read_ready(HANDLE h, int64_t timeout) {
     DWORD type = GetFileType(h);
     if (type == FILE_TYPE_DISK) return 1;
     if (type != FILE_TYPE_PIPE) return -SAL_ENOSYS;
@@ -55,12 +50,12 @@ static int64_t handle_read_ready(HANDLE h, int timeout) {
         if (available) return 1;
         ULONGLONG elapsed = GetTickCount64() - start;
         if (elapsed >= (ULONGLONG)timeout) return -SAL_EAGAIN;
-        DWORD remaining = (DWORD)((ULONGLONG)timeout - elapsed);
-        Sleep(remaining > 5 ? 5 : remaining);
+        uint64_t remaining = (uint64_t)timeout - elapsed;
+        Sleep(remaining > 5 ? 5 : (DWORD)remaining);
     }
 }
 
-static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeout) {
+static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int64_t timeout) {
     if (length < 0) return -SAL_EINVAL;
     if (length && !buf) return -SAL_EFAULT;
     SalWinFd *entry = sal_win_fd_acquire(fd);
@@ -127,7 +122,7 @@ static int64_t pipe_create(void) {
     return (wr << 32) | rd;
 }
 
-static int64_t tcp_accept(int64_t id, int timeout) {
+static int64_t tcp_accept(int64_t id, int64_t timeout) {
     SalWinFd *entry = sal_win_fd_acquire(id);
     if (!entry) return -SAL_EBADF;
     int64_t result;
@@ -139,12 +134,7 @@ static int64_t tcp_accept(int64_t id, int timeout) {
             sal_win_fd_release(entry);
             return slot == 0 ? id : -SAL_EIO;
         }
-        fd_set reads;
-        FD_ZERO(&reads);
-        FD_SET(entry->native.socket, &reads);
-        struct timeval tv = {timeout < 0 ? 0 : timeout / 1000,
-                             timeout < 0 ? 0 : (timeout % 1000) * 1000};
-        int n = select(0, &reads, NULL, NULL, timeout < 0 ? NULL : &tv);
+        int n = sal_win_socket_wait(entry->native.socket, 0, timeout);
         if (n < 0) result = sal_win_socket_error(WSAGetLastError());
         else if (!n) result = id; /* same timeout sentinel as the POSIX shim */
         else result = insert_socket(sal_win_tcp_accept(entry->native.socket));
@@ -197,7 +187,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
     switch (nr) {
     case SOSO_SYS_READ: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, -1);
     case SOSO_SYS_WRITE: return fd_io(a0, (void *)(uintptr_t)a1, a2, 1, -1);
-    case SOSO_SYS_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, timeout_value(a3));
+    case SOSO_SYS_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, a3);
     case SOSO_SYS_CLOSE: return sal_win_fd_close(a0) ? 0 : -SAL_EBADF;
     case SOSO_SYS_PIPE: return pipe_create();
     case SOSO_SYS_OPEN: return sys_open(a0, a1, a2);
@@ -208,14 +198,14 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
         if (!a0) return -SAL_EFAULT;
         SosoSockAddr addr;
         memcpy(&addr, (const void *)(uintptr_t)a0, sizeof(addr));
-        return insert_socket(sal_win_tcp_connect(addr.addr, addr.port, timeout_value(a1)));
+        return insert_socket(sal_win_tcp_connect(addr.addr, addr.port, a1));
     }
     case SOSO_SYS_TCP_LISTEN: {
         if (a0 < 0 || a0 > UINT16_MAX) return -SAL_EINVAL;
         const uint8_t loopback[4] = {127,0,0,1};
         return insert_socket(sal_win_tcp_listen(loopback, (uint16_t)a0, 8));
     }
-    case SOSO_SYS_TCP_ACCEPT: return tcp_accept(a0, timeout_value(a1));
+    case SOSO_SYS_TCP_ACCEPT: return tcp_accept(a0, a1);
     case SOSO_SYS_DNS_RESOLVE: return dns_resolve(a0, a1, a2);
     case SOSO_SYS_SPAWN_IO: return sys_spawn(a0);
     case SOSO_SYS_WAIT: return sys_wait(a0);
