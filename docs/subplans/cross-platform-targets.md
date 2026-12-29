@@ -88,3 +88,6 @@ El driver selfhost respeta Toolchain/target elegido, exige host coincidente y de
 
 ## Vigesimocuarto checkpoint
 Se conserva SAL_RUNTIME explícito y, sin override, se prioriza el runtime del árbol fuente al construir stage2 antes del instalado. Validación local Linux del decoder SALARGV1: compilación C11 con `-Wall -Wextra -Werror -fsanitize=address,undefined`, ejecución exitosa. Se verificaron los hashes Git de los dos archivos probados contra el árbol publicado (`094925de9faf939a930fc2c965c40fcd76bb3932`, `ca154dd22cbc648a0ab0d378911f70ef135b2dd3`). No acredita el runtime completo, selfhost ni las plataformas nuevas. CI todavía sin lanzar.
+
+## Vigesimoquinto checkpoint
+`exec_capture` acepta SALARGV1 con primer elemento ruta stderr y restantes argumentos individuales. POSIX usa posix_spawnp con stdout en fichero temporal privado y stderr separado; Win32 usa CreateProcessW con pipe y handle stderr. Devuelve stdout solo si el proceso termina correctamente en el protocolo nuevo; se conserva comportamiento legacy. Base para migrar Cargo y nm sin shell. Sin ejecución de CI ni validación nativa.

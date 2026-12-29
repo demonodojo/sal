@@ -261,24 +261,35 @@ char *sal_exec_capture(const char *bin, const char *arg) {
     if (!bin) return (char *)g_sal_empty;
     /* Some legacy selfhost FFI commands use shell redirection. Do not
      * execute a shell or silently treat it as a valid native option. */
-    if (arg && (strchr(arg, '<') || strchr(arg, '>') || strchr(arg, '|'))) {
+    int encoded = sal_link_argv_encoded(arg);
+    if (!encoded && arg && (strchr(arg, '<') || strchr(arg, '>') || strchr(arg, '|'))) {
         fprintf(stderr, "SAL: shell redirection is not supported by native exec_capture\n");
         return (char *)g_sal_empty;
     }
     size_t count;
-    char **args = win_parse_args(arg, &count);
-    const char **argv = args && count < SIZE_MAX / sizeof(char *) - 1
-        ? malloc((count + 1) * sizeof(*argv)) : NULL;
-    HANDLE rd = NULL, wr = NULL, child = NULL;
+    char **args = encoded ? sal_link_argv_decode(arg, &count) : win_parse_args(arg, &count);
+    size_t first = encoded ? 1 : 0;
+    const char **argv = args && count >= first && count < SIZE_MAX / sizeof(char *) - 1
+        ? malloc((count - first + 1) * sizeof(*argv)) : NULL;
+    HANDLE rd = NULL, wr = NULL, child = NULL, err = NULL;
     char *buf = NULL;
     size_t cap = 4096, len = 0;
     char *out = (char *)g_sal_empty;
     if (!argv) goto done;
     argv[0] = bin;
-    for (size_t i = 0; i < count; ++i) argv[i + 1] = args[i];
+    for (size_t i = first; i < count; ++i) argv[i - first + 1] = args[i];
+    if (encoded) {
+        wchar_t *path = sal_win_wide(args[0]);
+        if (!path) goto done;
+        err = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        free(path);
+        if (err == INVALID_HANDLE_VALUE) goto done;
+    }
     if (!CreatePipe(&rd, &wr, NULL, 0)) goto done;
-    HANDLE stdio[] = {GetStdHandle(STD_INPUT_HANDLE), wr, GetStdHandle(STD_ERROR_HANDLE)};
-    child = sal_win_spawn(bin, argv, count + 1, NULL, stdio);
+    HANDLE stdio[] = {GetStdHandle(STD_INPUT_HANDLE), wr,
+                      encoded ? err : GetStdHandle(STD_ERROR_HANDLE)};
+    child = sal_win_spawn(bin, argv, count - first + 1, NULL, stdio);
     CloseHandle(wr); wr = NULL;
     if (!child) goto done;
     buf = malloc(cap);
@@ -302,12 +313,14 @@ char *sal_exec_capture(const char *bin, const char *arg) {
         }
         memcpy(buf + len, chunk, n); len += n;
     }
-    if (sal_win_wait(child, INFINITE, NULL) != WAIT_OBJECT_0) goto done;
+    DWORD code;
+    if (sal_win_wait(child, INFINITE, &code) != WAIT_OBJECT_0 || (encoded && code != 0)) goto done;
     buf[len] = 0;
     out = sal_str_from_cstr(buf);
 done:
     if (wr) CloseHandle(wr);
     if (rd) CloseHandle(rd);
+    if (err && err != INVALID_HANDLE_VALUE) CloseHandle(err);
     if (child) { WaitForSingleObject(child, INFINITE); CloseHandle(child); }
     free(buf); free(argv); win_free_args(args, count);
     return out;

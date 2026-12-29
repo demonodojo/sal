@@ -28,6 +28,7 @@
 #else
 #include <unistd.h>
 #include <spawn.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <regex.h>
@@ -5293,10 +5294,71 @@ char *sal_tmp_path(const char *suffix) {
 }
 
 
+/* Encoded capture: first vector element is the stderr file, followed by
+ * arguments. Return stdout only on a successful exit. No shell is involved.
+ * Legacy exec_capture remains available to old generated programs. */
+static char *sal_posix_capture_vector(const char *bin, const char *encoded) {
+    size_t count;
+    char **args = sal_link_argv_decode(encoded, &count);
+    if (!args || count == 0) {
+        sal_link_argv_free(args, count);
+        return (char *)g_sal_empty;
+    }
+    char **argv = count < SIZE_MAX / sizeof(*argv) - 1
+        ? calloc(count + 1, sizeof(*argv)) : NULL;
+    FILE *output = NULL;
+    posix_spawn_file_actions_t actions;
+    int initialized = 0;
+    char *buf = NULL;
+    char *out = (char *)g_sal_empty;
+    if (!argv) goto done;
+    argv[0] = (char *)bin;
+    for (size_t i = 1; i < count; ++i) argv[i] = args[i];
+    /* A private temporary file avoids deadlock if cargo emits large output.
+     * The caller's stderr file remains available on failure. */
+    output = tmpfile();
+    if (!output) goto done;
+    int fd = fileno(output);
+    if (fd < 3) goto done;
+    if (posix_spawn_file_actions_init(&actions)) goto done;
+    initialized = 1;
+    if (posix_spawn_file_actions_adddup2(&actions, fd, STDOUT_FILENO) ||
+        posix_spawn_file_actions_addclose(&actions, fd) ||
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, args[0],
+            O_WRONLY | O_CREAT | O_TRUNC, 0600)) goto done;
+    pid_t pid;
+#ifdef __APPLE__
+    char **environment = *_NSGetEnviron();
+#else
+    extern char **environ;
+    char **environment = environ;
+#endif
+    int rc = posix_spawnp(&pid, bin, &actions, NULL, argv, environment);
+    if (rc) goto done;
+    int status;
+    do { rc = waitpid(pid, &status, 0); } while (rc < 0 && errno == EINTR);
+    if (rc < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) goto done;
+    if (fseek(output, 0, SEEK_END)) goto done;
+    long end = ftell(output);
+    if (end < 0 || (uint64_t)end > SAL_STR_MAX_LEN || fseek(output, 0, SEEK_SET)) goto done;
+    buf = malloc((size_t)end + 1);
+    if (!buf || fread(buf, 1, (size_t)end, output) != (size_t)end) goto done;
+    buf[end] = 0;
+    out = sal_str_from_cstr(buf);
+done:
+    if (initialized) posix_spawn_file_actions_destroy(&actions);
+    if (output) fclose(output);
+    free(buf);
+    free(argv);
+    sal_link_argv_free(args, count);
+    return out;
+}
+
 char *sal_exec_capture(const char *bin, const char *arg) {
     if (!bin) {
         return (char *)g_sal_empty;
     }
+    if (sal_link_argv_encoded(arg)) return sal_posix_capture_vector(bin, arg);
     char cmd[4096];
     const char *a = arg ? arg : "";
     snprintf(cmd, sizeof(cmd), "%s %s", bin, a);
