@@ -4959,8 +4959,8 @@ void *sal_dict_values(void *dp) {
 static int find_runtime_dir(char *out, size_t n) {
     const char *env = getenv("SAL_RUNTIME");
     if (env && env[0]) {
-        snprintf(out, n, "%s", env);
-        return 0;
+        int written = snprintf(out, n, "%s", env);
+        return written < 0 || (size_t)written >= n;
     }
     const char *cands[] = {"runtime", "./runtime", NULL};
     for (int i = 0; cands[i]; i++) {
@@ -5097,57 +5097,9 @@ done:
     return rc;
 }
 
-/* Runtime sources are compiled once into /tmp/sal-rt-cache-<uid>/ (keyed by
- * mtime and size) so each selfhost build only compiles and links its own C. */
-static int sal_rt_objects(const char *rdir, char *objs, size_t cap) {
-    static const char *srcs[] = {"sal_runtime.c", "soso/linux_host_syscall.c", "kernels.c", "instrument.c",
-                                 "sal_threads.c"};
-    enum { NSRCS = sizeof(srcs) / sizeof(srcs[0]) };
-    char dir[256];
-    snprintf(dir, sizeof(dir), "/tmp/sal-rt-cache-%u", (unsigned)getuid());
-    mkdir(dir, 0700);
-    char build[4096];
-    build[0] = 0;
-    size_t used = 0;
-    objs[0] = 0;
-    for (int i = 0; i < (int)NSRCS; i++) {
-        char src[600];
-        snprintf(src, sizeof(src), "%s/%s", rdir, srcs[i]);
-        struct stat st;
-        if (stat(src, &st) != 0) {
-            return 1;
-        }
-        char obj[400];
-        const char *base = strrchr(srcs[i], '/');
-        base = base ? base + 1 : srcs[i];
-        snprintf(obj, sizeof(obj), "%s/%s-%lx-%lx.o", dir, base, (unsigned long)st.st_mtime, (unsigned long)st.st_size);
-        if (access(obj, R_OK) != 0) {
-            used += (size_t)snprintf(build + used, sizeof(build) - used,
-                                     "(clang -c -O0 -g -w -I%s %s -o %s.$$ && mv %s.$$ %s) & ", rdir, src, obj, obj, obj);
-        }
-        size_t n = strlen(objs);
-        snprintf(objs + n, cap - n, "%s ", obj);
-    }
-    if (used > 0) {
-        char cmd[4600];
-        snprintf(cmd, sizeof(cmd), "%swait 2>/tmp/sal-selfhost-clang.err", build);
-        if (system(cmd) != 0) {
-            return 1;
-        }
-        /* a failed background job leaves its object missing */
-        char *p = objs;
-        while (*p) {
-            char *e = strchr(p, ' ');
-            if (!e) break;
-            *e = 0;
-            int ok = access(p, R_OK) == 0;
-            *e = ' ';
-            if (!ok) return 1;
-            p = e + 1;
-        }
-    }
-    return 0;
-}
+#ifdef __linux__
+#include "posix_cache.inc"
+#endif
 
 /* A scratch file this process made with sal_tmp_path (`/tmp/sal-<pid>-…`): once clang has
  * read it, it goes, so a selfhost build leaves nothing behind in /tmp. A failed compile keeps
@@ -5183,50 +5135,20 @@ static void sal_tmp_drop_list(const char *objs) {
 }
 
 int64_t sal_clang(const char *c_path, const char *out_path) {
-    if (!c_path || !out_path) {
-        return 1;
-    }
-#ifdef __APPLE__
-    /* Darwin uses direct arguments, including runtime paths and output
-     * names containing spaces. Leave the established Linux cache alone
-     * until its replacement has passed the performance gates. */
+    if (!c_path || !out_path) return 1;
+#ifdef __linux__
+    int rc = sal_linux_link_cached(c_path, out_path);
+#else
     char *args[] = {(char *)c_path};
     int rc = sal_posix_link_vector(args, 1, out_path);
+#endif
     if (!rc) {
         sal_tmp_drop(c_path, strlen(c_path));
+#if defined(__linux__) || defined(__APPLE__)
         chmod_dst_exec(out_path);
+#endif
     }
     return rc;
-#else
-    char rdir[512];
-    find_runtime_dir(rdir, sizeof(rdir));
-    char objs[2048];
-    if (sal_rt_objects(rdir, objs, sizeof(objs)) != 0) {
-        fprintf(stderr, "sal_clang: runtime build failed\n");
-        return 1;
-    }
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd), "clang -O0 -g -w -I%s -o %s %s %s -lm -pthread 2>/tmp/sal-selfhost-clang.err",
-             rdir, out_path, c_path, objs);
-    int rc = system(cmd);
-    if (rc != 0) {
-        fprintf(stderr, "sal_clang: clang failed (%d)\n", rc);
-        FILE *ef = sal_file_open("/tmp/sal-selfhost-clang.err", "r");
-        if (ef) {
-            char line[512];
-            while (fgets(line, sizeof(line), ef)) {
-                fputs(line, stderr);
-            }
-            fclose(ef);
-        }
-        return 1;
-    }
-    sal_tmp_drop(c_path, strlen(c_path));
-#if defined(__linux__) || defined(__APPLE__)
-    chmod_dst_exec(out_path);
-#endif
-    return 0;
-#endif
 }
 
 char *sal_realpath(const char *p) {
