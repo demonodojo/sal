@@ -1,5 +1,10 @@
 /* Emula la ABI de syscalls de soso en Linux para `sal build --target linux`. */
 #ifndef SAL_SOSO
+#ifndef __APPLE__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 
 #include "../sal_runtime.h"
 
@@ -150,91 +155,7 @@ static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
     return SOSO_DIRENT_SIZE;
 }
 
-static void child_map_stdio(uint64_t spec, int slot) {
-    if (spec == (uint64_t)SOSO_FD_INHERIT) {
-        return;
-    }
-    if (spec == (uint64_t)SOSO_FD_CLOSED) {
-        int nullfd = open("/dev/null", O_RDWR);
-        if (nullfd >= 0) {
-            dup2(nullfd, slot);
-            close(nullfd);
-        }
-        return;
-    }
-    dup2((int)spec, slot);
-}
-
-static int read_argv_entry(uint64_t pair, char *buf, size_t cap) {
-    uint64_t s_ptr = 0;
-    uint64_t s_len = 0;
-    memcpy(&s_ptr, (void *)(uintptr_t)pair, 8);
-    memcpy(&s_len, (void *)(uintptr_t)(pair + 8), 8);
-    return copy_user_str(s_ptr, s_len, buf, cap);
-}
-
-static int64_t soso_spawn_io(uint64_t opts_ptr) {
-    if (opts_ptr == 0) {
-        errno = EFAULT;
-        return neg_errno();
-    }
-    SosoSpawnIo opts;
-    memcpy(&opts, (void *)(uintptr_t)opts_ptr, sizeof(opts));
-    char path[4096];
-    if (copy_user_str(opts.path_ptr, opts.path_len, path, sizeof(path)) != 0) {
-        return neg_errno();
-    }
-    char *argv[256];
-    int argc = 0;
-    static char slots[256][4096];
-    if (opts.argv_ptr != 0 && opts.argv_count > 0) {
-        if (opts.argv_count >= (int)(sizeof(argv) / sizeof(argv[0]))) {
-            errno = E2BIG;
-            return neg_errno();
-        }
-        for (uint64_t i = 0; i < opts.argv_count; i++) {
-            if (read_argv_entry(opts.argv_ptr + i * 16, slots[i], sizeof(slots[i])) != 0) {
-                return neg_errno();
-            }
-            argv[argc++] = slots[i];
-        }
-    } else {
-        argv[argc++] = path;
-    }
-    if (opts.argv_ptr == 0 && opts.args_len != 0) {
-        char line[4096];
-        if (copy_user_str(opts.args_ptr, opts.args_len, line, sizeof(line)) != 0) {
-            return neg_errno();
-        }
-        char *save = NULL;
-        for (char *tok = strtok_r(line, " \t", &save); tok; tok = strtok_r(NULL, " \t", &save)) {
-            if (argc >= (int)(sizeof(argv) / sizeof(argv[0])) - 1) {
-                break;
-            }
-            argv[argc++] = tok;
-        }
-    }
-    argv[argc] = NULL;
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        return neg_errno();
-    }
-    if (pid == 0) {
-        if (opts.cwd_len > 0) {
-            char cwd[4096];
-            if (copy_user_str(opts.cwd_ptr, opts.cwd_len, cwd, sizeof(cwd)) == 0) {
-                (void)chdir(cwd);
-            }
-        }
-        child_map_stdio(opts.stdin_fd, STDIN_FILENO);
-        child_map_stdio(opts.stdout_fd, STDOUT_FILENO);
-        child_map_stdio(opts.stderr_fd, STDERR_FILENO);
-        execvp(path, argv);
-        _exit(127);
-    }
-    return (int64_t)pid;
-}
+#include "posix_spawn.inc"
 
 static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
     SosoSockAddr sa;
@@ -278,6 +199,20 @@ static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
     return (int64_t)s;
 }
 
+static int host_pipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC);
+#else
+    if (pipe(fds)) return -1;
+    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0 &&
+        fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0) return 0;
+    int error = errno;
+    close(fds[0]); close(fds[1]);
+    errno = error;
+    return -1;
+#endif
+}
+
 int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4,
                        int64_t a5) {
     (void)a4;
@@ -295,7 +230,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         if (copy_user_str((uint64_t)a0, (uint64_t)a1, path, sizeof(path)) != 0) {
             return neg_errno();
         }
-        return (int64_t)open(path, map_open_flags(a2), 0644);
+        return (int64_t)open(path, map_open_flags(a2) | O_CLOEXEC, 0644);
     }
     case SOSO_SYS_STAT: {
         char path[4096];
@@ -375,7 +310,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     }
     case SOSO_SYS_PIPE: {
         int fds[2];
-        if (pipe(fds) != 0) {
+        if (host_pipe(fds) != 0) {
             return neg_errno();
         }
         return ((int64_t)fds[1] << 32) | (uint32_t)fds[0];
