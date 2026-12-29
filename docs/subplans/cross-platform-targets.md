@@ -40,3 +40,6 @@ Resolución de herramientas mediante PATH de Rust y sufijo .exe en Windows, sin 
 
 ## Octavo checkpoint
 Primitivas Win32 de procesos en `runtime/windows/process.h`: CreateProcessW sin shell, quoting de argumentos CRT (incluidos vacíos, comillas y barras finales), cwd por proceso, redirección mediante lista explícita de handles heredables y espera con código de salida. Prueba nativa `tests/platform/windows_process.c` con proceso hijo y pipe; falta integrar estas primitivas en la ABI de syscalls y en selfhost y ejecutarlas en Windows. No se anuncia Target Windows como operativo.
+
+## Noveno checkpoint
+Primitivas Winsock en `runtime/windows/net.h`: inicialización única, SOCKET sin estrechar a int, TCP IPv4 connect con timeout y vuelta a modo bloqueante, listen/accept no heredables, read con timeout y EOF diferenciado, send parcial. `runtime/windows/random.h` utiliza BCryptGenRandom y fragmenta longitudes superiores a ULONG_MAX. Se añade una prueba nativa de loopback y RNG en `tests/platform/windows_net.c`. Falta integrar tabla de descriptores y traducción de errores de la ABI SAL/Soso; también DNS y multiplexación de pipes/archivos/sockets. Las pruebas aún no se han ejecutado.
