@@ -90,6 +90,34 @@ jobs:
         shell: pwsh
         run: scripts/test-native-windows.ps1
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build release-mode candidate
+        run: cargo build --locked --release --bin sal --bin standard
+      - name: Package native candidate
+        id: package
+        shell: pwsh
+        env:
+          PACKAGE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          $archive = python scripts/package-native.py $env:PACKAGE_PLATFORM target/release native-dist
+          if ($LASTEXITCODE -ne 0) { throw 'native packaging failed' }
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+      - name: Test relocated installation
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          python scripts/test-native-package.py $env:ARCHIVE
+          if ($LASTEXITCODE -ne 0) { throw 'installed package smoke failed' }
+      - name: Upload verified candidate archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-package-${{ matrix.platform }}
+          path: native-dist/*
+          if-no-files-found: error
+
   gate:
     name: native-gate
     if: always()

@@ -100,3 +100,6 @@ Fixture FFI portable sin dependencias externas en `tests/platform/ffi-space` (cr
 
 ## Vigesimoctavo checkpoint
 Workflow opt-in `native-portability.yml`, con workflow_dispatch y workflow_call (SHA explícito), cuatro runners GitHub nativos: macos-15-intel, macos-15, windows-2022 y windows-11-arm. Se comprueba arquitectura del runner y host Rust, se inicializa SDK MSVC, se exige LLVM y se ejecutan los scripts de smoke existentes; gate exige las cuatro plataformas. No se conecta todavía a CI/release para no bloquear la distribución existente antes de acreditar los nuevos destinos. No se ha despachado el workflow; disponibilidad real de herramientas/runners ARM64 pendiente de prueba.
+
+## Vigesimonoveno checkpoint
+Empaquetado portable `scripts/package-native.py`: ZIP Windows y tar.gz Darwin por arquitectura, verifica cabeceras PE/Mach-O, incluye bin/sal y standard, runtime/std/standard/selfhost rastreados en Git, licencia/NOTICE y SHA-256. `test-native-package.py` verifica checksum, extrae y ejecuta bootstrap/Standard desde una instalación separada sin overrides de fuentes. El workflow nativo compila release-mode después de smoke, empaqueta, prueba y sube solo candidatos verificados; no publica releases. Pruebas de paquete aún no ejecutadas; pendiente acreditar matriz y conectar publicación a un SHA etiquetado.
