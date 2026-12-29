@@ -1,7 +1,12 @@
 name: native-portability
 
-# Explicit opt-in during development. The Linux/Soso CI remains unchanged.
+# Development commits use [skip ci]. Once validation is authorized a
+# normal PR commit can run this gate before merging; manual dispatch alone
+# would require the workflow to already be on the default branch.
+# The Linux/Soso CI remains unchanged.
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -47,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.sha }}
+          ref: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Require native runner
         shell: pwsh
@@ -116,7 +121,7 @@ jobs:
       - name: Record verified source commit
         shell: pwsh
         env:
-          REQUESTED_SHA: ${{ inputs.source_ref || github.sha }}
+          REQUESTED_SHA: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
         run: |
           $sha = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {

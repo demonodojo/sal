@@ -357,6 +357,37 @@ The following end up in `target/release/`:
 - `standard` — style linter written in sal
 - `som2salt` — tensor converter
 
+### Experimental native Windows and macOS ports
+
+The development branch contains CPU-only native targets, not yet certified releases:
+
+| Host | `--target` | SDK / ABI |
+|---|---|---|
+| macOS Intel | `macos-x86-64` | Xcode command line tools / Darwin |
+| macOS Apple Silicon | `macos-arm64` | Xcode command line tools / Darwin |
+| Windows x86-64 | `windows-x86-64` | MSVC and Windows SDK / PE/COFF |
+| Windows ARM64 | `windows-arm64` | Native ARM64 MSVC and Windows SDK / PE/COFF |
+
+Use a native Rust toolchain, Git and Clang; Windows also requires clang++,
+llvm-lib and llvm-nm in an initialized MSVC developer environment.
+Python 3.12 is used by the validation and packaging scripts. The compiler
+selects the native target by default; cross-building the new targets and
+GPU/TPU are not supported. Windows directory symlinks may require Developer
+Mode or elevation. Windows regex equivalence, memory instrumentation,
+console timeouts and POSIX signal semantics are not yet fully validated.
+
+From a matching native source checkout, build with
+`cargo build --locked --bin sal --bin standard`. Run
+`scripts/test-native-darwin.sh` (macOS) or
+`pwsh -File scripts/test-native-windows.ps1` (Windows) before treating the
+port as usable. These gates build and run bootstrap, stage2, Rust FFI and
+Standard fixtures. The native package workflow generates tar.gz (macOS)
+or ZIP (Windows) with checksums and tests the extracted installation.
+There are no certified new native release assets until all four runners pass.
+
+See [the native-port plan](docs/subplans/cross-platform-targets.md) for
+acceptance criteria and remaining limitations.
+
 ## Compiler usage
 
 ```bash
@@ -378,7 +409,7 @@ Global and per-command flags:
 | `-o, --output FILE` | Path of the generated binary |
 | `--release` | Optimization and full LTO (modules and runtime as bitcode) |
 | `--device cpu\|gpu\|tpu` | Default device for compilation |
-| `--target linux\|soso` | Compilation target |
+| `--target` | Compilation target: linux, soso or one of the experimental native targets above |
 | `--instrument`, `--instrument-out FILE` | Instrumentation probes |
 | `--sanitize` | ASan + LSan + UBSan (not available for `soso`) |
 | `--error-format human\|json` | Diagnostic format |

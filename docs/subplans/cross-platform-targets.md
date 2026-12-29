@@ -161,3 +161,20 @@ Se amplía el fixture FFI real con ownership de Bytes además de String: Rust co
 
 ## Cuadragésimo séptimo checkpoint
 Se centralizan números errno de la ABI host, se traducen errores Darwin (incluido EAGAIN=35 nativo a 11 SAL, errores de red y ENOSYS) en rutas que retornan errno y en spawn. Se conserva el comportamiento legacy de las syscalls POSIX que devolvían -1 directamente. El test TCP comprueba el número de la ABI, no el del host. En Windows append+truncate usa ReOpenFile sobre el mismo handle en vez de resolver dos veces la ruta, evitando que un rename redirija el append. Se añade regresión append+truncate. Validación nativa pendiente.
+
+
+## Cuadragésimo octavo checkpoint: candidato de desarrollo y gate de aceptación
+
+Prueba local ejecutada en Linux, Python 3.13.5: los blobs de `scripts/package-native.py` y `scripts/test-native-reproducibility.py` coinciden con git hash-object (7a7fb573985326f2bf7d7a023838882c7b93e714 y 15def5d5243258aaa8a751eaa9e41e17ed439e75); 2 tests pasados, incluyendo ZIP y tar.gz idénticos con metadatos de entrada alterados y rechazo de epoch inválido. Esto no prueba binarios nativos.
+
+Se documentan los cuatro targets, dependencias, restricciones y comandos en README/LEEME. El workflow native-portability permite PR contra main además de dispatch/reuso; todos los commits de desarrollo siguen [skip ci]. Cuando se autorice una ejecución, un commit normal en el PR puede validar el HEAD exacto antes de fusionar, sin depender de que el workflow esté en la rama por defecto.
+
+### Criterio de aceptación (todavía pendiente)
+
+- CI Linux/Soso completo en el SHA candidato, incluida memoria/ASan/UBSan, selfhost, IR/LLVM, Standard, paridad y RSS existente; no reducir gates.
+- Gate native-portability verde en macOS Intel, macOS ARM64, Windows x64 y Windows ARM64. Sin emulación ni omitir casos por fallo.
+- Revisar los fallos de build, runtime, regex, I/O, ownership/FFI y stage2 que aparezcan, corregirlos y repetir.
+- Verificar instalación reubicada y SHA de los cuatro artefactos; no publicar builds sin validar.
+- Fusionar/versionar/publicar únicamente con autorización. release-native-hosts sigue manual, exige tag publicado y gate de los cuatro hosts.
+
+Limitaciones a verificar o resolver: espera POSIX poll/read bajo consumidores concurrentes; timeout consola Windows; señales Windows distintas de 0/9, log_fd y semántica de flock; equivalencia completa ERE; sanitizadores/medición RSS nativos; rutas/flags FFI extremos; firma/notarización y distribución de toolchain. Los entrypoints legacy de shell no se declaran aislados. No se puede afirmar soporte estable ni dar la fase por validada sin resultados de CI. No se ha activado CI ni creado release.
