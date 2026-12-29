@@ -46,3 +46,6 @@ Primitivas Winsock en `runtime/windows/net.h`: inicialización única, SOCKET si
 
 ## Décimo checkpoint
 Tabla de descriptores Win32 en `runtime/windows/fd.h`, compartida por archivos, pipes, directorios y SOCKET de tamaño nativo. IDs monotónicos (hasta el máximo representable por el ABI de pipes), sin límite fijo de entradas; referencias protegidas por SRWLOCK y cierre diferido si hay una operación activa. Los descriptores estándar se duplican al inicializar. Prueba de préstamos, cierre, no reutilización y sockets en `tests/platform/windows_fd.c`. Falta integrar los adaptadores de cada syscall y validar concurrencia real en Windows.
+
+## Undécimo checkpoint
+Adaptador inicial de ABI en `runtime/windows/host_syscall.c`: read/write/close, pipes empaquetados, TCP IPv4, accept con sentinel de timeout existente, DNS UTF-16 y CSPRNG. Traducción explícita de errores Win32/Winsock a números de errno Soso en `error.h`. Se añade prueba nativa de ABI. Operaciones aún no implementadas retornan ENOSYS; en particular, faltan open/stat/getdents, locks, cwd/env, tiempo, spawn/wait/kill e I/O con timeout en pipes/consola. El adaptador aún no se selecciona desde el compilador; no se ha ejecutado CI.
