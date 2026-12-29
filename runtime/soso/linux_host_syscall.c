@@ -31,10 +31,53 @@
 #include <unistd.h>
 
 #include "../host_syscall_abi.h"
+#include "../host_errno.h"
 #include "../timeout_budget.h"
 
+static int64_t host_errno(int error) {
+#ifdef __APPLE__
+    /* Darwin errno values differ from the wire ABI, particularly EAGAIN,
+     * socket failures, ENOSYS, ENAMETOOLONG and ENOTEMPTY. */
+    switch (error) {
+    case EPERM: return -SAL_EPERM;
+    case ENOENT: return -SAL_ENOENT;
+    case ESRCH: return -SAL_ESRCH;
+    case EINTR: return -SAL_EINTR;
+    case EIO: return -SAL_EIO;
+    case E2BIG: return -SAL_E2BIG;
+    case EBADF: return -SAL_EBADF;
+    case ECHILD: return -SAL_ECHILD;
+    case EAGAIN: return -SAL_EAGAIN;
+    case ENOMEM: return -SAL_ENOMEM;
+    case EACCES: return -SAL_EACCES;
+    case EFAULT: return -SAL_EFAULT;
+    case EEXIST: return -SAL_EEXIST;
+    case ENOTDIR: return -SAL_ENOTDIR;
+    case EISDIR: return -SAL_EISDIR;
+    case EINVAL: return -SAL_EINVAL;
+    case EMFILE: return -SAL_EMFILE;
+    case ENOSPC: return -SAL_ENOSPC;
+    case EPIPE: return -SAL_EPIPE;
+    case ERANGE: return -SAL_ERANGE;
+    case ENAMETOOLONG: return -SAL_ENAMETOOLONG;
+    case ENOSYS: return -SAL_ENOSYS;
+    case ENOTEMPTY: return -SAL_ENOTEMPTY;
+    case ENOTSOCK: return -SAL_ENOTSOCK;
+    case EADDRINUSE: return -SAL_EADDRINUSE;
+    case ENETUNREACH: return -SAL_ENETUNREACH;
+    case ECONNRESET: return -SAL_ECONNRESET;
+    case ETIMEDOUT: return -SAL_ETIMEDOUT;
+    case ECONNREFUSED: return -SAL_ECONNREFUSED;
+    case EHOSTUNREACH: return -SAL_EHOSTUNREACH;
+    default: return -SAL_EIO;
+    }
+#else
+    return -(int64_t)error;
+#endif
+}
+
 static int64_t neg_errno(void) {
-    return -(int64_t)errno;
+    return host_errno(errno);
 }
 
 static int copy_user_str(uint64_t ptr, uint64_t len, char *out, size_t cap) {
@@ -100,8 +143,8 @@ static int64_t host_close(int fd) {
 }
 
 static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
-    if (!buf) return -EFAULT;
-    if (len < SOSO_DIRENT_SIZE) return -EINVAL;
+    if (!buf) return host_errno(EFAULT);
+    if (len < SOSO_DIRENT_SIZE) return host_errno(EINVAL);
     int64_t result = 0;
     pthread_mutex_lock(&host_dir_lock);
     HostDir *entry = host_dirs;
@@ -112,7 +155,7 @@ static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
         DIR *stream = fdopendir(copy);
         if (!stream) { result = neg_errno(); close(copy); goto done; }
         entry = malloc(sizeof(*entry));
-        if (!entry) { closedir(stream); result = -ENOMEM; goto done; }
+        if (!entry) { closedir(stream); result = host_errno(ENOMEM); goto done; }
         entry->fd = fd;
         entry->stream = stream;
         entry->next = host_dirs;
@@ -124,7 +167,7 @@ static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
     SosoDirent out = {0};
     out.ino = (uint64_t)ent->d_ino;
     size_t nlen = strlen(ent->d_name);
-    if (nlen > sizeof(out.name)) { result = -ENAMETOOLONG; goto done; }
+    if (nlen > sizeof(out.name)) { result = host_errno(ENAMETOOLONG); goto done; }
     out.name_len = (uint8_t)nlen;
     memcpy(out.name, ent->d_name, nlen);
     int is_dir_entry = ent->d_type == DT_DIR;
@@ -169,7 +212,7 @@ static int host_poll(struct pollfd *pfd, int64_t timeout) {
 }
 
 static int64_t host_sleep(int64_t ms) {
-    if (ms < 0) return -EINVAL;
+    if (ms < 0) return host_errno(EINVAL);
     struct timespec request = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
     while (nanosleep(&request, &request)) {
         if (errno != EINTR) return neg_errno();
@@ -212,7 +255,7 @@ static int host_tcp_accept(int listener) {
 }
 
 static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
-    if (!addr_ptr) return -EFAULT;
+    if (!addr_ptr) return host_errno(EFAULT);
     SosoSockAddr sa;
     memcpy(&sa, (void *)(uintptr_t)addr_ptr, sizeof(sa));
     int s = host_tcp_socket();
@@ -410,11 +453,11 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         /* LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8: mismos valores que Linux. */
         int mode = (int)(a1 & ~(int64_t)4);
         if (mode != LOCK_SH && mode != LOCK_EX && mode != LOCK_UN) {
-            return -EINVAL;
+            return host_errno(EINVAL);
         }
         int op = mode | ((a1 & 4) ? LOCK_NB : 0);
         if (flock((int)a0, op) != 0) {
-            return errno == EWOULDBLOCK ? -EAGAIN : neg_errno();
+            return errno == EWOULDBLOCK ? -SAL_EAGAIN : neg_errno();
         }
         return 0;
     }
@@ -424,10 +467,10 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         }
 #ifdef __APPLE__
         if (a1 < 0) {
-            return -EINVAL;
+            return host_errno(EINVAL);
         }
         if (a0 == 0) {
-            return -EFAULT;
+            return host_errno(EFAULT);
         }
         /* Darwin's cryptographic system RNG fills the whole buffer. */
         arc4random_buf((void *)(uintptr_t)a0, (size_t)a1);
@@ -455,7 +498,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     case SOSO_SYS_TCP_CONNECT:
         return tcp_connect_linux((uint64_t)a0, a1);
     case SOSO_SYS_TCP_LISTEN: {
-        if (a0 < 0 || a0 > UINT16_MAX) return -EINVAL;
+        if (a0 < 0 || a0 > UINT16_MAX) return host_errno(EINVAL);
         int s = host_tcp_socket();
         if (s < 0) {
             return neg_errno();

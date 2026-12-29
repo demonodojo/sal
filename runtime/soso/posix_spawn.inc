@@ -119,11 +119,11 @@ static int spawn_stdio(posix_spawn_file_actions_t *actions, const SosoSpawnIo *o
 }
 
 static int64_t soso_spawn_io(uint64_t opts_ptr) {
-    if (!opts_ptr) return -EFAULT;
+    if (!opts_ptr) return host_errno(EFAULT);
     SosoSpawnIo opts;
     memcpy(&opts, (const void *)(uintptr_t)opts_ptr, sizeof(opts));
     if ((opts.argv_count && !opts.argv_ptr) || (opts.envp_count && !opts.envp_ptr) ||
-        !opts.path_len) return -EINVAL;
+        !opts.path_len) return host_errno(EINVAL);
     char *path = spawn_copy(opts.path_ptr, opts.path_len);
     if (!path) return neg_errno();
     char **argv = NULL, **env = NULL;
@@ -172,5 +172,5 @@ done:
     spawn_free_vector(env);
     free(cwd);
     free(path);
-    return error ? -(int64_t)error : (int64_t)pid;
+    return error ? host_errno(error) : (int64_t)pid;
 }

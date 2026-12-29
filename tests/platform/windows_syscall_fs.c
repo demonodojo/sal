@@ -26,6 +26,17 @@ int main(void) {
     uint64_t size;
     memcpy(&size,stat+8,8);
     assert(size==4 && stat[24]==1);
+    fd=PATH(3,file,1|2|8,0);
+    assert(fd>=3 && CALL(2,fd,PTR("xy"),2,0)==2);
+    assert(CALL(2,fd,PTR("z"),1,0)==1);
+    assert(CALL(4,fd,0,0,0)==0);
+    assert(PATH(6,file,PTR(stat),sizeof(stat))==0);
+    memcpy(&size,stat+8,8);
+    assert(size==3);
+    fd=PATH(3,file,0,0);
+    char data[4]={0};
+    assert(fd>=3 && CALL(1,fd,PTR(data),3,0)==3);
+    assert(!strcmp(data,"xyz") && CALL(4,fd,0,0,0)==0);
     assert(PATH(6,dir,PTR(stat),sizeof(stat))==0 && stat[24]==2);
     fd=PATH(3,dir,0,0);
     assert(fd>=3);

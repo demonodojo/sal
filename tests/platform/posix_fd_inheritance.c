@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "../../runtime/host_syscall_abi.h"
+#include "../../runtime/host_errno.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,7 +48,7 @@ int main(int argc, char **argv) {
     assert(CALL(SOSO_SYS_WRITE,client,PTR("x"),1,0)==1);
     char byte = 0;
     assert(CALL(SOSO_SYS_READ_TIMEOUT,server,PTR(&byte),1,INT64_MAX)==1 && byte=='x');
-    assert(CALL(SOSO_SYS_READ_TIMEOUT,server,PTR(&byte),1,0)==-EAGAIN);
+    assert(CALL(SOSO_SYS_READ_TIMEOUT,server,PTR(&byte),1,0)==-SAL_EAGAIN);
     int64_t pipe = CALL(SOSO_SYS_PIPE,0,0,0,0);
     assert(pipe >= 0);
     int64_t ids[] = {listener,client,server,(uint32_t)pipe,pipe>>32};

@@ -158,3 +158,6 @@ Empaquetado reproducible para los mismos bytes de entrada: SOURCE_DATE_EPOCH o f
 
 ## Cuadragésimo sexto checkpoint
 Se amplía el fixture FFI real con ownership de Bytes además de String: Rust conserva ambos fuera de una arena SAL, verifica su contenido/longitud y libera explícitamente los propietarios. El gate `test-native-ownership.py` copia el proyecto y sal-ffi a una ruta temporal, compila tres casos con bootstrap y stage2, verifica salidas contra oráculo independiente y compara ambos compiladores. Se integra en los cuatro runners (Python configurado antes). No se ha ejecutado aún la prueba; no equivale a certificar memoria con sanitizadores en los cuatro hosts.
+
+## Cuadragésimo séptimo checkpoint
+Se centralizan números errno de la ABI host, se traducen errores Darwin (incluido EAGAIN=35 nativo a 11 SAL, errores de red y ENOSYS) en rutas que retornan errno y en spawn. Se conserva el comportamiento legacy de las syscalls POSIX que devolvían -1 directamente. El test TCP comprueba el número de la ABI, no el del host. En Windows append+truncate usa ReOpenFile sobre el mismo handle en vez de resolver dos veces la ruta, evitando que un rename redirija el append. Se añade regresión append+truncate. Validación nativa pendiente.

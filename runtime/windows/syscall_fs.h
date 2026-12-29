@@ -60,19 +60,27 @@ static int64_t sys_open(int64_t ptr, int64_t len, int64_t flags) {
      * is not guaranteed to append on every write. */
     DWORD disposition = create ? (excl ? CREATE_NEW : (trunc ? CREATE_ALWAYS : OPEN_ALWAYS))
                                : (trunc ? TRUNCATE_EXISTING : OPEN_EXISTING);
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE h;
     if (append && trunc) {
-        /* Use an initial writable handle, then reopen append-only without
-         * a second truncation. */
-        HANDLE initial = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                     NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+        /* Reopen the same file object rather than resolving the path twice:
+         * a concurrent rename/replacement must not redirect our writes. */
+        HANDLE initial = CreateFileW(path, GENERIC_WRITE, share, NULL,
+                                     disposition, FILE_ATTRIBUTE_NORMAL, NULL);
         if (initial == INVALID_HANDLE_VALUE) {
             error = sal_win_error(GetLastError()); free(path); return error;
         }
+        h = ReOpenFile(initial, FILE_APPEND_DATA, share, 0);
+        DWORD code = GetLastError();
         CloseHandle(initial);
-        disposition = OPEN_EXISTING;
+        if (h == INVALID_HANDLE_VALUE) {
+            free(path);
+            return sal_win_error(code);
+        }
+    } else {
+        h = CreateFileW(path, access, share, NULL, disposition,
+                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
     }
-    HANDLE h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, disposition, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         error = sal_win_error(GetLastError()); free(path); return error;
     }
