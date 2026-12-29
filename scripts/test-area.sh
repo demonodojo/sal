@@ -112,7 +112,15 @@ case "$1" in
         ;;
     lang)       cargo_test --test lang ;;
     builtins)   cargo_test --test builtin_errors ;;
-    target)     cargo_test --test soso_target --test cli_target --test std_io_linux ;;
+    target)
+        cargo_test --test soso_target --test cli_target --test std_io_linux
+        if [[ "$(uname -s)" == Linux ]]; then
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/linux_runtime_cache.c -o "$tmp/runtime-cache"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/runtime-cache"
+        fi
+        ;;
     std)        cargo run "${LOCKED[@]}" --bin sal -- test ;;
     standard)   cargo_test --test standard -- --test-threads=1 ;;
     selfhost)   selfhost_ir ;;

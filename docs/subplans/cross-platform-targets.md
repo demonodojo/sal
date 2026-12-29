@@ -118,3 +118,6 @@ Se corrige el YAML dañado del workflow native-portability: el bloque de verific
 
 ## Trigesimocuarto checkpoint
 Se reemplaza la caché Linux de objetos del runtime basada en shell y mtime/tamaño por `runtime/posix_cache.inc`: argv directo, directorio privado de usuario, fingerprint del árbol runtime (incluye headers/inc) y del compilador, publicación por rename desde mkstemp y comprobación de fingerprint antes de publicar. Si la caché no es utilizable, se recurre al enlace directo; no se ocultan errores del linker. Se conserva la reutilización entre procesos. Se elimina el shell del camino single-file Linux, pero los entrypoints legacy de link_objs/exec_capture siguen por compatibilidad. Queda medir rendimiento/RSS, ejecutar pruebas y verificar el comportamiento de caché en frío y caliente. No se ha ejecutado CI.
+
+## Trigesimoquinto checkpoint
+Se extrae la ruta del directorio de caché como parámetro interno para test aislado. `tests/platform/linux_runtime_cache.c` comprueba misses/hits, cambio de una cabecera con igual longitud, rechazo de permisos inseguros y rutas con espacios/metacaracteres, usando un compilador simulado para contar compilaciones sin depender de un árbol real. Se integra en el área target existente con ASan/UBSan. El test está preparado, no ejecutado; quedan pruebas de compilación real y rendimiento/RSS. No se activa CI.

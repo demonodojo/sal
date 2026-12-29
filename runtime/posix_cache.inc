@@ -116,11 +116,9 @@ static int sal_cache_regular(const char *path) {
 
 /* Return 0 with all five object paths owned by caller. On cache failure
  * leave the caller able to fall back to the normal direct linker path. */
-static int sal_rt_cached_objects(const char *rdir, char *objs[5]) {
+static int sal_rt_cached_objects_in(const char *rdir, const char *dir, char *objs[5]) {
     const char *names[] = {"sal_runtime.c", "soso/linux_host_syscall.c",
         "kernels.c", "instrument.c", "sal_threads.c"};
-    char dir[96];
-    snprintf(dir, sizeof(dir), "/tmp/sal-rt-cache-v2-%lu", (unsigned long)getuid());
     if (mkdir(dir, 0700) && errno != EEXIST) return 1;
     struct stat st;
     if (lstat(dir, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() ||
@@ -157,6 +155,12 @@ static int sal_rt_cached_objects(const char *rdir, char *objs[5]) {
         if (rc) return 1;
     }
     return 0;
+}
+
+static int sal_rt_cached_objects(const char *rdir, char *objs[5]) {
+    char dir[96];
+    snprintf(dir, sizeof(dir), "/tmp/sal-rt-cache-v2-%lu", (unsigned long)getuid());
+    return sal_rt_cached_objects_in(rdir, dir, objs);
 }
 
 static int sal_linux_link_cached(const char *source, const char *out) {
