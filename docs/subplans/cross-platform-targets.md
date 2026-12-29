@@ -22,3 +22,6 @@ La descripción Platform incluye los seis destinos previstos y pruebas de sus tr
 
 ## Segundo checkpoint
 `runtime/sal_threads.c` incorpora un backend Win32 con SRWLOCK exclusivo, CONDITION_VARIABLE, _beginthreadex, reserva de pila y join con cierre del HANDLE. Linux/macOS POSIX y Soso conservan sus ramas. Falta integrar los locks internos de sal_runtime.c y compilar/ejecutar las pruebas de hilos en Windows. No es todavía un runtime Windows completo.
+
+## Tercer checkpoint
+Se aísla la dependencia de sys/random.h en el emulador POSIX de syscalls de Soso: Darwin usa arc4random_buf y Linux conserva getrandom y sus resultados parciales. Falta validar en el SDK Darwin la compilación del archivo entero y la semántica de I/O y red; el puerto aún no se anuncia como operativo.

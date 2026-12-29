@@ -14,7 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#ifndef __APPLE__
 #include <sys/random.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -510,11 +512,23 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         if (a1 == 0) {
             return 0;
         }
+#ifdef __APPLE__
+        if (a1 < 0) {
+            return -EINVAL;
+        }
+        if (a0 == 0) {
+            return -EFAULT;
+        }
+        /* Darwin's cryptographic system RNG fills the whole buffer. */
+        arc4random_buf((void *)(uintptr_t)a0, (size_t)a1);
+        return a1;
+#else
         ssize_t n = getrandom((void *)(uintptr_t)a0, (size_t)a1, 0);
         if (n < 0) {
             return neg_errno();
         }
         return (int64_t)n;
+#endif
     }
     case SOSO_SYS_READ_TIMEOUT: {
         struct pollfd pfd = {.fd = (int)a0, .events = POLLIN};
