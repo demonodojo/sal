@@ -141,9 +141,9 @@ static inline wchar_t *sal_win_resolve_executable(const char *exe) {
  * three handles must be valid; duplicate and inherit ONLY those handles.
  * The caller retains ownership of the supplied handles. No global
  * SetCurrentDirectory or shell is involved. */
-static inline HANDLE sal_win_spawn(const char *exe, const char *const *argv,
-                                    size_t argc, const char *cwd,
-                                    const HANDLE stdio[3]) {
+static inline HANDLE sal_win_spawn_env(const char *exe, const char *const *argv,
+                                        size_t argc, const char *cwd,
+                                        const HANDLE stdio[3], wchar_t *environment) {
     wchar_t *application = sal_win_resolve_executable(exe);
     if (!application) return NULL;
     wchar_t *command = sal_win_command_line(argv, argc);
@@ -203,8 +203,9 @@ static inline HANDLE sal_win_spawn(const char *exe, const char *const *argv,
         si.StartupInfo.hStdError = copies[2];
     }
     if (!CreateProcessW(application, command, NULL, NULL, stdio != NULL,
-                        stdio ? EXTENDED_STARTUPINFO_PRESENT : 0,
-                        NULL, directory, &si.StartupInfo, &pi)) {
+                        (stdio ? EXTENDED_STARTUPINFO_PRESENT : 0) |
+                        (environment ? CREATE_UNICODE_ENVIRONMENT : 0),
+                        environment, directory, &si.StartupInfo, &pi)) {
         error = GetLastError();
         goto cleanup;
     }
@@ -218,6 +219,12 @@ cleanup:
     free(application);
     if (error != ERROR_SUCCESS) SetLastError(error);
     return pi.hProcess;
+}
+
+static inline HANDLE sal_win_spawn(const char *exe, const char *const *argv,
+                                    size_t argc, const char *cwd,
+                                    const HANDLE stdio[3]) {
+    return sal_win_spawn_env(exe, argv, argc, cwd, stdio, NULL);
 }
 
 /* Wait returns WAIT_OBJECT_0, WAIT_TIMEOUT or WAIT_FAILED. A completed

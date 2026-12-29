@@ -127,3 +127,6 @@ Se corrige el timeout bajo contención de lectores/accept Win32: el descriptor r
 
 ## Trigesimoséptimo checkpoint
 Se centralizan números y layouts de la ABI de syscalls host en `runtime/host_syscall_abi.h`, compartido por los adaptadores POSIX y Windows. Se conservan exactamente los valores existentes y se añaden comprobaciones C11 de tamaño/offset de stat, dirent, sockaddr, spawn y argv; no se usan tipos de longitud dependiente del host en el wire format. Se eliminan las copias de estas estructuras en Windows y los números literales de mkdir/unlink. Los asserts se ejecutarán al compilar ambos adaptadores (incluido ARM64); no se ha ejecutado CI ni compilación nativa.
+
+## Trigesimoctavo checkpoint
+Windows admite envp explícito de spawn: pares puntero/longitud confirmados en el kernel Soso (`read_spawn_env`), entradas NAME=VALUE UTF-8 convertidas a bloque UTF-16 ordenado con doble NUL. Tabla no vacía reemplaza el entorno del hijo; count=0 mantiene herencia. Se rechazan nombres inválidos y duplicados sin distinguir mayúsculas; no se modifica el entorno del padre. Se conserva sal_win_spawn como wrapper para usuarios existentes. Prueba de valores Unicode/vacíos, aislamiento y duplicados en windows_syscall_process.c. El shim POSIX actual ignora envp; falta armonizarlo, y todavía no se ha ejecutado validación nativa ni CI.

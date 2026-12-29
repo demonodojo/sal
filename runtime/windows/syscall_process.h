@@ -29,14 +29,83 @@ static char *sys_spawn_string(uint64_t ptr, uint64_t len, int64_t *error) {
     return s;
 }
 
+/* Environment entries use the same pointer/byte-length pairs as argv.
+ * A nonempty explicit table replaces the inherited environment. Windows
+ * requires a case-insensitively sorted UTF-16 block, terminated by two NULs.
+ * Reject duplicate names (including case aliases) instead of choosing one.
+ * Empty values are valid; special drive-current-directory entries are not
+ * portable NAME=VALUE entries. No process-global environment is modified. */
+typedef struct {
+    wchar_t *text;
+    int name_len;
+} SalWinEnvEntry;
+
+static int sys_env_compare(const void *av, const void *bv) {
+    const SalWinEnvEntry *a = av, *b = bv;
+    int order = CompareStringOrdinal(a->text, a->name_len, b->text, b->name_len, TRUE);
+    return order == CSTR_LESS_THAN ? -1 : order == CSTR_GREATER_THAN ? 1 : 0;
+}
+
+static wchar_t *sys_spawn_environment(uint64_t ptr, uint64_t count, int64_t *error) {
+    if (!ptr || !count || count > SIZE_MAX / sizeof(SosoArg) ||
+        count > SIZE_MAX / sizeof(SalWinEnvEntry) ||
+        ptr > UINTPTR_MAX - count * sizeof(SosoArg)) {
+        *error = -SAL_EINVAL;
+        return NULL;
+    }
+    SalWinEnvEntry *entries = calloc((size_t)count, sizeof(*entries));
+    if (!entries) { *error = -SAL_ENOMEM; return NULL; }
+    wchar_t *block = NULL;
+    size_t units = 1;
+    for (size_t i = 0; i < (size_t)count; ++i) {
+        SosoArg arg;
+        memcpy(&arg, (const unsigned char *)(uintptr_t)ptr + i * sizeof(arg), sizeof(arg));
+        char *utf8 = sys_spawn_string(arg.ptr, arg.len, error);
+        if (!utf8) goto done;
+        wchar_t *wide = sal_win_wide(utf8);
+        int saved = errno;
+        free(utf8);
+        if (!wide) { *error = saved == ENOMEM ? -SAL_ENOMEM : -SAL_EINVAL; goto done; }
+        entries[i].text = wide;
+        const wchar_t *eq = wcschr(wide, L'=');
+        if (!eq || eq == wide || eq - wide > INT_MAX) {
+            *error = -SAL_EINVAL; goto done;
+        }
+        entries[i].name_len = (int)(eq - wide);
+        size_t n = wcslen(wide) + 1;
+        if (n > SIZE_MAX / sizeof(wchar_t) - units) {
+            *error = -SAL_E2BIG; goto done;
+        }
+        units += n;
+    }
+    qsort(entries, (size_t)count, sizeof(*entries), sys_env_compare);
+    for (size_t i = 1; i < (size_t)count; ++i) {
+        if (sys_env_compare(&entries[i-1], &entries[i]) == 0) {
+            *error = -SAL_EINVAL; goto done;
+        }
+    }
+    block = malloc(units * sizeof(*block));
+    if (!block) { *error = -SAL_ENOMEM; goto done; }
+    size_t at = 0;
+    for (size_t i = 0; i < (size_t)count; ++i) {
+        size_t n = wcslen(entries[i].text) + 1;
+        memcpy(block + at, entries[i].text, n * sizeof(*block));
+        at += n;
+    }
+    block[at] = 0;
+done:
+    for (size_t i = 0; i < (size_t)count; ++i) free(entries[i].text);
+    free(entries);
+    return block;
+}
+
 static int64_t sys_spawn(int64_t ptr) {
     if (!ptr) return -SAL_EFAULT;
     SosoSpawnIo opts;
     memcpy(&opts, (const void *)(uintptr_t)ptr, sizeof(opts));
-    /* Explicitly reject unsupported legacy strings, custom environment
-     * and log descriptors rather than silently dropping their semantics. */
-    if (opts.args_len || opts.envp_count || opts.envp_ptr ||
-        (opts.log_fd != 0 && opts.log_fd != UINT64_MAX)) return -SAL_ENOSYS;
+    /* Legacy argument strings and log descriptors remain unsupported. */
+    if (opts.args_len || (opts.log_fd != 0 && opts.log_fd != UINT64_MAX)) return -SAL_ENOSYS;
+    if (opts.envp_count && !opts.envp_ptr) return -SAL_EINVAL;
     if (!opts.path_len || (opts.argv_count && !opts.argv_ptr)) return -SAL_EINVAL;
     /* Each argument consumes at least two quote characters in the documented
      * CreateProcessW command-line limit. Bound allocations by that limit. */
@@ -45,6 +114,7 @@ static int64_t sys_spawn(int64_t ptr) {
     char *path = sys_spawn_string(opts.path_ptr, opts.path_len, &error);
     if (!path) return error;
     char *cwd = NULL;
+    wchar_t *environment = NULL;
     size_t argc = opts.argv_count ? (size_t)opts.argv_count : 1;
     char **argv = calloc(argc, sizeof(*argv));
     HANDLE stdio[3] = {NULL, NULL, NULL};
@@ -68,6 +138,10 @@ static int64_t sys_spawn(int64_t ptr) {
         cwd = sys_spawn_string(opts.cwd_ptr, opts.cwd_len, &error);
         if (!cwd) goto done;
     }
+    if (opts.envp_count) {
+        environment = sys_spawn_environment(opts.envp_ptr, opts.envp_count, &error);
+        if (!environment) goto done;
+    }
     const uint64_t specs[] = {opts.stdin_fd, opts.stdout_fd, opts.stderr_fd};
     for (int i = 0; i < 3; ++i) {
         if (specs[i] == (uint64_t)SOSO_FD_CLOSED) {
@@ -89,7 +163,7 @@ static int64_t sys_spawn(int64_t ptr) {
     }
     child = calloc(1, sizeof(*child));
     if (!child) { error = -SAL_ENOMEM; goto done; }
-    child->handle = sal_win_spawn(path, (const char *const *)argv, argc, cwd, stdio);
+    child->handle = sal_win_spawn_env(path, (const char *const *)argv, argc, cwd, stdio, environment);
     if (!child->handle) { error = sal_win_error(GetLastError()); goto done; }
     child->pid = GetProcessId(child->handle);
     if (!child->pid) {
@@ -119,6 +193,7 @@ done:
         for (size_t i = 0; i < argc; ++i) free(argv[i]);
         free(argv);
     }
+    free(environment);
     free(cwd);
     free(path);
     return error;
