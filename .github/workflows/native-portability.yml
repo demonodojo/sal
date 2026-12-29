@@ -113,27 +113,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'installed package smoke failed' }
       - name: Record verified source commit
         shell: pwsh
+        env:
+          REQUESTED_SHA: ${{ inputs.source_ref || github.sha }}
         run: |
           $sha = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-package-${{ matrix.platform }}
-          path: native-dist/*
-          if-no-files-found: error
-
-  gate:
-    name: native-gate
-    if: always()
-    needs: native
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require all four native platforms
-        env:
-          NATIVE_RESULT: ${{ needs.native.result }}
-        run: test "$NATIVE_RESULT" = success
-) {
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {
             throw 'cannot identify candidate commit'
+          }
+          if ($sha -cne $env:REQUESTED_SHA) {
+            throw "Checked-out commit $sha differs from $env:REQUESTED_SHA"
           }
           Set-Content -Encoding ascii -Path native-dist/source-sha.txt -Value $sha
       - name: Upload verified candidate archive

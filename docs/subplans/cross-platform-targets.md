@@ -112,3 +112,6 @@ Corrección del checkpoint 30: Selfhost tiene `--out` propio (no `--output` glob
 
 ## Trigesimosegundo checkpoint
 Ruta single-file POSIX de selfhost usa enlace directo por argv en Darwin, sin shell y sin truncar rutas; se conserva temporalmente la caché Linux existente para no alterar su rendimiento antes de medirlo. exec_compile POSIX pasa bin/src/output como argumentos separados. Se añaden casos de archivo SAL individual y salida con espacios a ambos gates nativos. Falta sustituir caché Linux legacy y validar tiempos/RSS, ejecutar pruebas y acreditar la distribución. CI sin lanzar.
+
+## Trigesimotercer checkpoint
+Se corrige el YAML dañado del workflow native-portability: el bloque de verificación del SHA contenía una duplicación del gate y una expresión PowerShell truncada. Se restaura un único gate y se exige igualdad exacta del HEAD con el SHA solicitado antes de subir cada candidato. En release-native-hosts se elimina el fetch redundante sin credenciales tras checkout de profundidad completa. Verificación por inspección del texto publicado; todavía no se ha ejecutado Actions ni validado en runners nativos. Se mantiene la publicación manual.
