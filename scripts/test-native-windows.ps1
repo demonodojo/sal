@@ -91,6 +91,10 @@ try {
             Assert-PeMachine $exe $machine
             Invoke-Checked $exe @()
         }
+        $timeoutTest = Join-Path $tmp 'timeout_budget.exe'
+        Invoke-Checked $cc ($common + @('-std=c11', (Join-Path $repo 'tests/platform/timeout_budget.c'), '-o', $timeoutTest))
+        Assert-PeMachine $timeoutTest $machine
+        Invoke-Checked $timeoutTest @()
         $allocTest = Join-Path $tmp 'alloc_size.exe'
         Invoke-Checked $cc ($common + @('-std=c11', (Join-Path $repo 'tests/platform/alloc_size.c'), '-o', $allocTest))
         Assert-PeMachine $allocTest $machine

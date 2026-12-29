@@ -107,7 +107,7 @@ static int64_t soso_getdents(int fd, uint64_t buf, int64_t len) {
         errno = EINVAL;
         return neg_errno();
     }
-    int cfd = dup(fd);
+    int cfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (cfd < 0) {
         return neg_errno();
     }
@@ -192,10 +192,45 @@ static int64_t host_sleep(int64_t ms) {
     return 0;
 }
 
+/* Linux can set CLOEXEC atomically at socket creation/accept. Darwin
+ * uses fcntl before exposing the descriptor to SAL. Preserve the error
+ * across close so callers see the actual failure. */
+static int host_socket_close_error(int fd) {
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+#ifndef __linux__
+static int host_socket_cloexec(int fd) {
+    if (fd < 0) return fd;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return host_socket_close_error(fd);
+    return fd;
+}
+#endif
+
+static int host_tcp_socket(void) {
+#ifdef __linux__
+    return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    return host_socket_cloexec(socket(AF_INET, SOCK_STREAM, 0));
+#endif
+}
+
+static int host_tcp_accept(int listener) {
+#ifdef __linux__
+    return accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+#else
+    return host_socket_cloexec(accept(listener, NULL, NULL));
+#endif
+}
+
 static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
+    if (!addr_ptr) return -EFAULT;
     SosoSockAddr sa;
     memcpy(&sa, (void *)(uintptr_t)addr_ptr, sizeof(sa));
-    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int s = host_tcp_socket();
     if (s < 0) {
         return neg_errno();
     }
@@ -204,32 +239,34 @@ static int64_t tcp_connect_linux(uint64_t addr_ptr, int64_t timeout_ms) {
     memcpy(&in.sin_addr, sa.addr, 4);
     in.sin_port = htons((uint16_t)sa.port);
     int flags = fcntl(s, F_GETFL, 0);
-    if (flags >= 0) {
-        (void)fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0) {
+        host_socket_close_error(s);
+        return neg_errno();
     }
     int rc = connect(s, (struct sockaddr *)&in, sizeof(in));
     if (rc < 0 && errno != EINPROGRESS) {
-        close(s);
+        host_socket_close_error(s);
         return neg_errno();
     }
     if (rc < 0) {
         struct pollfd pfd = {.fd = s, .events = POLLOUT};
         int pr = host_poll(&pfd, timeout_ms);
         if (pr <= 0) {
-            close(s);
-            errno = pr == 0 ? ETIMEDOUT : errno;
+            if (pr == 0) errno = ETIMEDOUT;
+            host_socket_close_error(s);
             return neg_errno();
         }
         int err = 0;
         socklen_t el = sizeof(err);
         if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) {
-            close(s);
-            errno = err ? err : ECONNREFUSED;
+            if (err) errno = err;
+            host_socket_close_error(s);
             return neg_errno();
         }
     }
-    if (flags >= 0) {
-        (void)fcntl(s, F_SETFL, flags);
+    if (fcntl(s, F_SETFL, flags) < 0) {
+        host_socket_close_error(s);
+        return neg_errno();
     }
     return (int64_t)s;
 }
@@ -434,7 +471,8 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
     case SOSO_SYS_TCP_CONNECT:
         return tcp_connect_linux((uint64_t)a0, a1);
     case SOSO_SYS_TCP_LISTEN: {
-        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (a0 < 0 || a0 > UINT16_MAX) return -EINVAL;
+        int s = host_tcp_socket();
         if (s < 0) {
             return neg_errno();
         }
@@ -445,7 +483,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         in.sin_port = htons((uint16_t)a0);
         if (bind(s, (struct sockaddr *)&in, sizeof(in)) != 0 || listen(s, 8) != 0) {
-            close(s);
+            host_socket_close_error(s);
             return neg_errno();
         }
         return (int64_t)s;
@@ -459,7 +497,7 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a
         if (pr == 0) {
             return a0;
         }
-        int c = accept((int)a0, NULL, NULL);
+        int c = host_tcp_accept((int)a0);
         return c < 0 ? neg_errno() : (int64_t)c;
     }
     case SOSO_SYS_DNS_RESOLVE: {

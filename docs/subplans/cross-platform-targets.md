@@ -144,3 +144,6 @@ Se armoniza envp en POSIX: vectores propios del lanzamiento (sin slots estático
 
 ## Cuadragésimo segundo checkpoint
 Presupuesto de timeout i64 común (`runtime/timeout_budget.h`), sin recortar el plazo total a INT_MAX: select Winsock, contención de lector y poll POSIX usan fragmentos de espera y reloj monotónico; poll reintenta EINTR sin reiniciar el plazo. Sleep POSIX usa nanosleep sin multiplicación desbordante. Se mantienen los sentinels de timeout e infinito; las operaciones sobre consola y la carrera poll/read POSIX bajo múltiples consumidores siguen pendientes. Pruebas aritméticas y de espera larga con datos ya disponibles; falta ejecutar y conectar el test portable a gates. Sin CI.
+
+## Cuadragésimo tercer checkpoint
+Sockets POSIX nuevos, aceptados y duplicados para enumeración usan CLOEXEC; Linux lo establece atómicamente (SOCK_CLOEXEC/accept4), Darwin mediante fcntl antes de devolver el descriptor. Se preserva errno al cerrar por fallo y se comprueba cambio/restauración de modo no bloqueante. Prueba POSIX de no herencia en exec y TCP local con plazos INT64_MAX, y test aritmético timeout integrado en gates Linux/Darwin/Windows. Pendiente cerrar la ventana de creación/fcntl en Darwin frente a spawn concurrente, y ejecutar pruebas. No se toca CI ni release.
