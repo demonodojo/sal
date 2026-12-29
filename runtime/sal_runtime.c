@@ -19,7 +19,6 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <limits.h>
-#include <regex.h>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -27,6 +26,7 @@
 #include <windows.h>
 #include "windows/fs.h"
 #else
+#include <regex.h>
 #include <sys/resource.h>
 #include <sys/mman.h>
 #include <pthread.h>
@@ -693,7 +693,7 @@ int64_t sal_mkdir_p(const char *path) {
 #endif
 }
 
-#ifndef SAL_SOSO
+#if !defined(SAL_SOSO) && !defined(_WIN32)
 int64_t sal_regex_match(const char *s, const char *pat) {
     if (!s) {
         s = g_sal_empty;
@@ -718,7 +718,7 @@ int64_t sal_regex_valid(const char *pat) {
     regfree(&re);
     return 1;
 }
-#else
+#elif defined(SAL_SOSO)
 /* soso has no regcomp: a regex pattern is E_TARGET there before anything asks. */
 int64_t sal_regex_valid(const char *pat) {
     (void)pat;

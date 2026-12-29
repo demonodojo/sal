@@ -1646,7 +1646,7 @@ fn posix_regex_valid(_pat: &str) -> bool {
     true
 }
 
-#[cfg(not(target_os = "soso"))]
+#[cfg(not(any(target_os = "soso", windows)))]
 fn posix_regex_valid(pat: &str) -> bool {
     use std::ffi::CString;
     use std::mem::MaybeUninit;
@@ -1666,6 +1666,18 @@ fn posix_regex_valid(pat: &str) -> bool {
     }
     unsafe { libc::regfree(re.as_mut_ptr()) };
     true
+}
+
+// MSVC has no libc regcomp. Validate with exactly the same backend that
+// the Windows runtime links into generated programs.
+#[cfg(windows)]
+fn posix_regex_valid(pat: &str) -> bool {
+    use std::ffi::{c_char, CString};
+    extern "C" {
+        fn sal_regex_valid(pat: *const c_char) -> i64;
+    }
+    let Ok(cpat) = CString::new(pat) else { return false; };
+    unsafe { sal_regex_valid(cpat.as_ptr()) != 0 }
 }
 
 fn check_match_patterns(arms: &[MatchArm], scrut_ty: &Type, types: &TypeEnv) -> DiagResult<()> {
