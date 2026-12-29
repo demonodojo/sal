@@ -191,7 +191,7 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
     int rc = 1;
     if (rdir && cc) {
         const char *argv[] = {cc, "-O0", "-g", "-w", "-fms-runtime-lib=dll",
-            "-I", rdir, "-c", c_path, "-o", obj_path};
+            "-D_WIN32_WINNT=0x0A00", "-I", rdir, "-c", c_path, "-o", obj_path};
         rc = win_run(argv, sizeof(argv) / sizeof(argv[0]));
     }
     free(rdir); free(cc);
@@ -217,6 +217,7 @@ static int win_link(const char *const *objects, size_t count, const char *out_pa
     size_t n = 0;
     argv[n++] = cc; argv[n++] = "-O0"; argv[n++] = "-g"; argv[n++] = "-w";
     argv[n++] = "-fms-runtime-lib=dll";
+    argv[n++] = "-D_WIN32_WINNT=0x0A00";
     argv[n++] = "-I"; argv[n++] = rdir;
     if (source) { argv[n++] = "-x"; argv[n++] = "c"; }
     for (size_t i = 0; i < count; ++i) argv[n++] = objects[i];

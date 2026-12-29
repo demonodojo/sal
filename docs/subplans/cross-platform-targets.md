@@ -76,3 +76,6 @@ Runtime Windows separado de la implementación POSIX de herramientas: descubre e
 
 ## Vigésimo checkpoint
 Se exponen los destinos experimentales windows-x86-64/windows-arm64 (MSVC) y se detecta el host Windows. Bootstrap propaga el triple al IR, Clang y linker, selecciona host_syscall.c y regex.cpp, enlaza Winsock/BCrypt/Shell32/MSVC C++ y reserva 64 MiB de pila. Se añade wrapper de entrada C int main para la ABI CRT y extensión .exe de salida. Se mantienen Linux/Soso/Darwin y se rechazan otros hosts para los nuevos targets, GPU/TPU y sanitizadores Windows no validados. Quedan gates nativos y selfhost/Standard; no se ha ejecutado CI ni publicado release.
+
+## Vigesimoprimer checkpoint
+Se añade `scripts/test-native-windows.ps1` para ambos hosts MSVC: tests unitarios Target, build de sal/standard, corpus C/C++ de runtime y syscalls, verificación de arquitectura PE, compilación LLVM y ejecución de SAL, salida .exe, selección por defecto y diagnóstico E_TYPE. Se usa una ruta temporal con espacios. Se armoniza _WIN32_WINNT con las APIs usadas por selfhost, se preserva el error de apertura antes de liberar memoria y se conserva un error de enumeración inesperado para la llamada siguiente. El script está escrito pero no ejecutado; todavía debe ejecutarse en Windows nativo x64 y ARM64 antes de cualquier distribución.

@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Experimental native Windows gate. Run in an initialized MSVC/Windows SDK
+# developer environment with Rust, LLVM clang/clang++ and llvm-lib on PATH.
+# This script is not a release workflow; it must pass on both native CPUs.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+# Explicitly check native exit codes: the language fixture returns 12.
+$PSNativeCommandUseErrorActionPreference = $false
+
+function Invoke-Checked {
+    param([string]$Program, [string[]]$Arguments)
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Program failed (exit $LASTEXITCODE)"
+    }
+}
+
+function Assert-PeMachine {
+    param([string]$Path, [int]$Machine)
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $reader = [System.IO.BinaryReader]::new($stream)
+        if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'not an MZ executable' }
+        $stream.Position = 0x3c
+        $offset = $reader.ReadUInt32()
+        if ($offset -gt ($stream.Length - 6)) { throw 'invalid PE header offset' }
+        $stream.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x4550) { throw 'not a PE executable' }
+        if ($reader.ReadUInt16() -ne $Machine) { throw 'wrong PE architecture' }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+if ($env:OS -ne 'Windows_NT') { throw 'requires a native Windows host' }
+$rustHost = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '')
+if ($LASTEXITCODE -ne 0) { throw 'rustc -vV failed' }
+switch ($rustHost) {
+    'x86_64-pc-windows-msvc' {
+        $target = 'windows-x86-64'
+        $machine = 0x8664
+        if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+            throw 'requires an x86-64 native process'
+        }
+    }
+    'aarch64-pc-windows-msvc' {
+        $target = 'windows-arm64'
+        $machine = 0xaa64
+        if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
+            throw 'requires an ARM64 native process'
+        }
+    }
+    default { throw "unsupported Rust host: $rustHost" }
+}
+# A 64-bit x64 process emulated on ARM64 is not a native x64 test.
+if ($env:PROCESSOR_ARCHITEW6432 -and $env:PROCESSOR_ARCHITEW6432 -ne $env:PROCESSOR_ARCHITECTURE) {
+    throw 'emulated process is not a native architecture gate'
+}
+$cc = if ($env:SAL_CC) { $env:SAL_CC } else { 'clang' }
+$cxx = if ($env:SAL_CXX) { $env:SAL_CXX } else { 'clang++' }
+$lib = if ($env:SAL_LIB) { $env:SAL_LIB } else { 'llvm-lib' }
+Get-Command $cc, $cxx, $lib, cargo -ErrorAction Stop | Out-Null
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$cargoTarget = Join-Path $repo 'target'
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('sal native smoke ' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+Push-Location $repo
+try {
+    Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'target::tests')
+    Invoke-Checked cargo @('build', '--locked', '--target-dir', $cargoTarget, '--bin', 'sal', '--bin', 'standard')
+    $sal = Join-Path $cargoTarget 'debug/sal.exe'
+    Assert-PeMachine $sal $machine
+
+    Push-Location $tmp
+    try {
+        $common = @("--target=$rustHost", '-D_WIN32_WINNT=0x0A00', '-fms-runtime-lib=dll')
+        $libs = @('-lws2_32', '-lbcrypt', '-lshell32')
+        $names = @('windows_fs', 'windows_process', 'windows_net', 'windows_fd',
+                   'windows_syscall', 'windows_syscall_fs', 'windows_syscall_env',
+                   'windows_syscall_process', 'windows_syscall_lock')
+        foreach ($name in $names) {
+            $source = Join-Path $repo "tests/platform/$name.c"
+            $exe = Join-Path $tmp "$name.exe"
+            $arguments = $common + @($source)
+            if ($name.StartsWith('windows_syscall')) {
+                $arguments += (Join-Path $repo 'runtime/windows/host_syscall.c')
+            }
+            $arguments += $libs + @('-o', $exe)
+            Invoke-Checked $cc $arguments
+            Assert-PeMachine $exe $machine
+            Invoke-Checked $exe @()
+        }
+        $regexTest = Join-Path $tmp 'windows_regex.exe'
+        Invoke-Checked $cxx ($common + @('-std=c++17', '-fexceptions', '-fcxx-exceptions',
+            (Join-Path $repo 'tests/platform/windows_regex.cpp'),
+            (Join-Path $repo 'runtime/windows/regex.cpp'), '-o', $regexTest))
+        Invoke-Checked $regexTest @()
+
+        @'
+fn main() -> Int
+    match "native"
+        r"^nat" => 12
+        _ => 1
+'@ | Set-Content -Encoding ascii smoke.sal
+        $ir = (& $sal --target $target emit llvm smoke.sal | Out-String)
+        if ($LASTEXITCODE -ne 0 -or -not $ir.Contains("target triple = ""$rustHost""")) {
+            throw 'wrong native LLVM triple'
+        }
+        if (-not $ir.Contains('define i32 @main(i32 ')) { throw 'wrong CRT entry signature' }
+        Invoke-Checked $sal @('--target', $target, '-o', 'smoke', 'build', 'smoke.sal')
+        $exe = Join-Path $tmp 'smoke.exe'
+        Assert-PeMachine $exe $machine
+        & $exe
+        if ($LASTEXITCODE -ne 12) { throw 'native compiled program returned wrong result' }
+        & $sal run smoke.sal
+        if ($LASTEXITCODE -ne 12) { throw 'default native target returned wrong result' }
+
+        @'
+fn main() -> Int
+    match "x"
+        r"(" => 1
+        _ => 0
+'@ | Set-Content -Encoding ascii invalid.sal
+        $diag = (& $sal check invalid.sal 2>&1 | Out-String)
+        if ($LASTEXITCODE -eq 0 -or -not $diag.Contains('E_TYPE')) {
+            throw 'invalid regex did not produce E_TYPE'
+        }
+        Write-Host "Native Windows bootstrap and runtime smoke gate passed ($target)"
+    } finally {
+        Pop-Location
+    }
+} finally {
+    Pop-Location
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+}

@@ -106,8 +106,9 @@ static int64_t sys_stat(int64_t ptr, int64_t len, int64_t output, int64_t cap) {
     if (!path) return error;
     HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD open_error = GetLastError();
     free(path);
-    if (h == INVALID_HANDLE_VALUE) return sal_win_error(GetLastError());
+    if (h == INVALID_HANDLE_VALUE) return sal_win_error(open_error);
     BY_HANDLE_FILE_INFORMATION info;
     BOOL ok = GetFileInformationByHandle(h, &info);
     DWORD code = GetLastError();
@@ -154,7 +155,10 @@ static int64_t sys_getdents(int64_t id, int64_t output, int64_t cap) {
         }
         entry->directory_state = 1;
     }
-    if (entry->directory_state == 2) goto done;
+    if (entry->directory_state == 2) {
+        result = entry->directory_error;
+        goto done;
+    }
     WIN32_FIND_DATAW *data = &entry->directory_data;
     SalWinDirent out = {0};
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1,
@@ -201,7 +205,8 @@ static int64_t sys_getdents(int64_t id, int64_t output, int64_t cap) {
         FindClose(entry->directory_search);
         entry->directory_search = INVALID_HANDLE_VALUE;
         entry->directory_state = 2;
-        if (code != ERROR_NO_MORE_FILES && result == 0) result = sal_win_error(code);
+        if (code != ERROR_NO_MORE_FILES)
+            entry->directory_error = sal_win_error(code);
     }
 done:
     ReleaseSRWLockExclusive(&entry->directory_lock);

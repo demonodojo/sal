@@ -26,6 +26,7 @@ typedef struct SalWinFd {
     HANDLE directory_search;
     WIN32_FIND_DATAW directory_data;
     int directory_state; /* 0 unstarted, 1 current entry, 2 exhausted */
+    int64_t directory_error;
     struct SalWinFd *next;
 } SalWinFd;
 
