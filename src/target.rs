@@ -2,6 +2,100 @@
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::PathBuf, process::Command};
 
+/// CPU architecture, independently of the operating system and C ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Architecture {
+    X86_64,
+    Aarch64,
+}
+
+/// Supported or planned operating systems. Describing a platform does not
+/// imply that its compiler, runtime or SDK has been implemented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OperatingSystem {
+    Linux,
+    Soso,
+    MacOs,
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Abi {
+    Gnu,
+    Freestanding,
+    Darwin,
+    Msvc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectFormat {
+    Elf,
+    MachO,
+    Coff,
+}
+
+/// Valid platform combinations for the native ports. The public Target
+/// remains the set of enabled compilation targets until each port is tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Platform {
+    arch: Architecture,
+    os: OperatingSystem,
+    abi: Abi,
+}
+
+impl Platform {
+    pub const LINUX_X86_64: Self = Self { arch: Architecture::X86_64, os: OperatingSystem::Linux, abi: Abi::Gnu };
+    pub const SOSO_X86_64: Self = Self { arch: Architecture::X86_64, os: OperatingSystem::Soso, abi: Abi::Freestanding };
+    pub const MACOS_X86_64: Self = Self { arch: Architecture::X86_64, os: OperatingSystem::MacOs, abi: Abi::Darwin };
+    pub const MACOS_AARCH64: Self = Self { arch: Architecture::Aarch64, os: OperatingSystem::MacOs, abi: Abi::Darwin };
+    pub const WINDOWS_X86_64: Self = Self { arch: Architecture::X86_64, os: OperatingSystem::Windows, abi: Abi::Msvc };
+    pub const WINDOWS_AARCH64: Self = Self { arch: Architecture::Aarch64, os: OperatingSystem::Windows, abi: Abi::Msvc };
+
+    pub const fn architecture(self) -> Architecture { self.arch }
+    pub const fn os(self) -> OperatingSystem { self.os }
+    pub const fn abi(self) -> Abi { self.abi }
+
+    pub const fn object_format(self) -> ObjectFormat {
+        match self.os {
+            OperatingSystem::Linux | OperatingSystem::Soso => ObjectFormat::Elf,
+            OperatingSystem::MacOs => ObjectFormat::MachO,
+            OperatingSystem::Windows => ObjectFormat::Coff,
+        }
+    }
+
+    pub const fn executable_suffix(self) -> &'static str {
+        match self.os {
+            OperatingSystem::Windows => ".exe",
+            _ => "",
+        }
+    }
+
+    pub const fn triple(self) -> &'static str {
+        match (self.os, self.arch, self.abi) {
+            (OperatingSystem::Linux, Architecture::X86_64, Abi::Gnu) => "x86_64-unknown-linux-gnu",
+            (OperatingSystem::Soso, Architecture::X86_64, Abi::Freestanding) => "x86_64-unknown-none-elf",
+            (OperatingSystem::MacOs, Architecture::X86_64, Abi::Darwin) => "x86_64-apple-darwin",
+            (OperatingSystem::MacOs, Architecture::Aarch64, Abi::Darwin) => "arm64-apple-darwin",
+            (OperatingSystem::Windows, Architecture::X86_64, Abi::Msvc) => "x86_64-pc-windows-msvc",
+            (OperatingSystem::Windows, Architecture::Aarch64, Abi::Msvc) => "aarch64-pc-windows-msvc",
+            _ => unreachable!(),
+        }
+    }
+
+    /// The actual host, not a Linux fallback on a different operating system.
+    pub fn host() -> Option<Self> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") if cfg!(target_env = "gnu") => Some(Self::LINUX_X86_64),
+            ("soso", "x86_64") => Some(Self::SOSO_X86_64),
+            ("macos", "x86_64") => Some(Self::MACOS_X86_64),
+            ("macos", "aarch64") => Some(Self::MACOS_AARCH64),
+            ("windows", "x86_64") if cfg!(target_env = "msvc") => Some(Self::WINDOWS_X86_64),
+            ("windows", "aarch64") if cfg!(target_env = "msvc") => Some(Self::WINDOWS_AARCH64),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum Target {
     #[default]
@@ -17,11 +111,15 @@ impl Target {
             Self::Linux
         }
     }
-    pub fn triple(self) -> &'static str {
+    pub const fn platform(self) -> Platform {
         match self {
-            Self::Linux => "x86_64-unknown-linux-gnu",
-            Self::Soso => "x86_64-unknown-none-elf",
+            Self::Linux => Platform::LINUX_X86_64,
+            Self::Soso => Platform::SOSO_X86_64,
         }
+    }
+
+    pub fn triple(self) -> &'static str {
+        self.platform().triple()
     }
 }
 
@@ -101,5 +199,34 @@ impl Toolchain {
             h.update(std::fs::read(self.sdk.join("manifest.txt")).unwrap_or_default());
         }
         hex::encode(h.finalize())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabled_targets_keep_their_abi() {
+        assert_eq!(Target::Linux.triple(), "x86_64-unknown-linux-gnu");
+        assert_eq!(Target::Soso.triple(), "x86_64-unknown-none-elf");
+        assert_eq!(Target::Soso.platform().abi(), Abi::Freestanding);
+        assert_eq!(Target::Linux.platform().object_format(), ObjectFormat::Elf);
+    }
+
+    #[test]
+    fn planned_native_platforms_have_distinct_triples() {
+        let cases = [
+            (Platform::MACOS_X86_64, Architecture::X86_64, "x86_64-apple-darwin", ObjectFormat::MachO, ""),
+            (Platform::MACOS_AARCH64, Architecture::Aarch64, "arm64-apple-darwin", ObjectFormat::MachO, ""),
+            (Platform::WINDOWS_X86_64, Architecture::X86_64, "x86_64-pc-windows-msvc", ObjectFormat::Coff, ".exe"),
+            (Platform::WINDOWS_AARCH64, Architecture::Aarch64, "aarch64-pc-windows-msvc", ObjectFormat::Coff, ".exe"),
+        ];
+        for (platform, arch, triple, format, suffix) in cases {
+            assert_eq!(platform.architecture(), arch);
+            assert_eq!(platform.triple(), triple);
+            assert_eq!(platform.object_format(), format);
+            assert_eq!(platform.executable_suffix(), suffix);
+        }
     }
 }

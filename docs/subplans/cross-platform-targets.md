@@ -1,0 +1,21 @@
+# SAL multiplataforma: Windows y macOS
+
+Estado: diseño y preparación de los puertos. No se declaran soportados los destinos nuevos hasta completar los gates nativos.
+
+## Matriz
+- Linux x86_64 GNU y Soso x86_64: mantener todos los gates actuales.
+- macOS arm64 e Intel x86_64: Mach-O, ABI Darwin, Clang y SDK del sistema.
+- Windows x86_64 y ARM64: PE/COFF, ABI MSVC, Clang/LLVM y Windows SDK.
+- CPU primero; GPU/TPU requieren validación separada (CUDA/Metal no son equivalentes).
+
+## Secuencia de implementación
+1. Separar arquitectura, SO, ABI, formato y descubrimiento de toolchain. Mantener el comportamiento de Target Linux/Soso hasta habilitar cada puerto de extremo a extremo.
+2. Auditar el IR: triple, data layout, convenciones de llamada y tipos C (LLP64 en Windows, LP64 en macOS), símbolos, varargs, atomics y alineación. No inferir el destino a partir del SO de ejecución de Clang.
+3. Runtime: aislar memoria virtual, hilos, mutex, reloj, RSS, diagnósticos, regex y operaciones de archivos, procesos y red. Mantener semántica y propiedad de memoria. El emulador runtime/soso/linux_host_syscall.c depende de POSIX y de sys/random.h; identificar sus consumidores antes de sustituirlo. Implementar los equivalentes Darwin y Win32 (incluido Winsock y RNG del SO). No usar stubs que devuelvan éxito.
+4. Link y herramientas: src/compile.rs, src/rust_link.rs, resolución de ejecutables, archivos temporales, rutas Unicode y con espacios, librerías estáticas y flags de cada SDK. Revisar instrumentación y sanitizadores según disponibilidad real.
+5. Selfhost: adaptar las invocaciones de Clang y procesos en runtime/sal_runtime.c, salida IR y resolución de paquetes; validar stage1/stage2, paridad y conformidad. Standard debe compilar y ejecutarse en cada plataforma.
+6. CI nativo con pruebas positivas y negativas de lenguaje, runtime, FFI, memoria, I/O, paquetes, Standard y selfhost. Ejecutar los binarios generados, no solo cargo build. Si no hay runner nativo disponible, no publicar como validada esa arquitectura.
+7. Release: empaquetar bin/sal y bin/standard (con .exe en Windows), runtime, std, standard, licencia y NOTICE; tar.gz para macOS y zip para Windows. Smoke test desde el paquete extraído fuera del checkout. Publicar desde el mismo SHA validado. No sobrescribir assets existentes ni reducir los gates de Linux/Soso. Documentar dependencias del SDK, firma/notarización y soporte de instalación/VS Code.
+
+## Primer checkpoint
+La descripción Platform incluye los seis destinos previstos y pruebas de sus triples, formato y sufijo. Target continúa exponiendo únicamente Linux/Soso; no se confunde descripción con soporte operativo. La versión 0.10.1 permanece sin cambios.
