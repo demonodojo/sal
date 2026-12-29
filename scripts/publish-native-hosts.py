@@ -32,9 +32,14 @@ def verify_artifacts(root, version, sha):
         raise ValueError("invalid version")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("invalid source SHA")
+    expected_dirs = {"native-package-" + platform for platform in PLATFORMS}
+    if {p.name for p in root.iterdir()} != expected_dirs:
+        raise ValueError("unexpected or incomplete native artifact matrix")
     verified = {}
     for platform, extension in PLATFORMS.items():
         folder = root / ("native-package-" + platform)
+        if not folder.is_dir() or folder.is_symlink():
+            raise ValueError(f"{folder}: expected artifact directory")
         name = f"sal-{version}-{platform}{extension}"
         archive = folder / name
         checksum = folder / (name + ".sha256")

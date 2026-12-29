@@ -132,7 +132,7 @@ fn main() -> Int
         $stage2 = Join-Path $tmp 'selfhost stage2.exe'
         Push-Location $repo
         try {
-            Invoke-Checked $sal @('--target', $target, 'selfhost', '--output', $stage2)
+            Invoke-Checked $sal @('--target', $target, 'selfhost', '--out', $stage2)
         } finally {
             Pop-Location
         }

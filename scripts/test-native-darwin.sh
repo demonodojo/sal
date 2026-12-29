@@ -50,7 +50,7 @@ grep -F E_TYPE invalid.log
 clang "$repo/tests/platform/link_argv.c" -o link_argv
 ./link_argv
 cd "$repo"
-"$sal" --target "$target" selfhost --output "$tmp/selfhost stage2"
+"$sal" --target "$target" selfhost --out "$tmp/selfhost stage2"
 cd "$tmp"
 cat > helper.sal <<'SAL'
 fn answer() -> Int

@@ -106,3 +106,6 @@ Empaquetado portable `scripts/package-native.py`: ZIP Windows y tar.gz Darwin po
 
 ## Trigésimo checkpoint
 Se corrige el flag stage2 de los smoke gates a `--output`. Cada artefacto nativo registra el SHA real probado. Workflow manual `release-native-hosts.yml`, solo main, resuelve una release no draft existente, verifica etiqueta/ancestro/version y llama a la matriz nativa sobre el SHA exacto. Publicador verifica las cuatro parejas archivo/checksum y el SHA de cada una, vuelve a comprobar etiqueta y compara por SHA-256 cualquier asset existente; solo sube assets ausentes sin clobber. No altera workflow Linux/Soso ni dispara release automática. Los workflows y publicador no se han ejecutado. La subida GitHub no es atómica; un reintento con archivos ya publicados debe conservar sus bytes.
+
+## Trigesimoprimer checkpoint
+Corrección del checkpoint 30: Selfhost tiene `--out` propio (no `--output` global), se restaura en ambos gates. El verificador exige exactamente los cuatro directorios esperados y archivos regulares; se añade suite offline `test-publish-native-hosts.py` con seis casos (matriz completa, SHA erróneo, archivo alterado, plataforma ausente, archivo extra y rechazo antes de red). Se ejecutará antes de cualquier publicación nativa. Pruebas aún no ejecutadas; CI no lanzada.
