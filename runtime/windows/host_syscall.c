@@ -79,7 +79,13 @@ static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeo
     if (length && !buf) return -SAL_EFAULT;
     SalWinFd *entry = sal_win_fd_acquire(fd);
     if (!entry) return -SAL_EBADF;
-    if (!write) AcquireSRWLockExclusive(&entry->read_lock);
+    if (!write && length) {
+        int slot = sal_win_read_enter(entry, &timeout);
+        if (slot != 1) {
+            sal_win_fd_release(entry);
+            return slot == 0 ? -SAL_EAGAIN : -SAL_EIO;
+        }
+    }
     int64_t result = -SAL_EIO;
     if (entry->kind == SAL_WIN_FD_DIRECTORY) {
         result = -SAL_EISDIR;
@@ -113,7 +119,7 @@ static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int timeo
         }
     }
 done:
-    if (!write) ReleaseSRWLockExclusive(&entry->read_lock);
+    if (!write && length) sal_win_read_leave(entry);
     sal_win_fd_release(entry);
     return result;
 }
@@ -142,7 +148,11 @@ static int64_t tcp_accept(int64_t id, int timeout) {
     if (entry->kind != SAL_WIN_FD_SOCKET) {
         result = -SAL_ENOTSOCK;
     } else {
-        AcquireSRWLockExclusive(&entry->read_lock);
+        int slot = sal_win_read_enter(entry, &timeout);
+        if (slot != 1) {
+            sal_win_fd_release(entry);
+            return slot == 0 ? id : -SAL_EIO;
+        }
         fd_set reads;
         FD_ZERO(&reads);
         FD_SET(entry->native.socket, &reads);
@@ -152,7 +162,7 @@ static int64_t tcp_accept(int64_t id, int timeout) {
         if (n < 0) result = sal_win_socket_error(WSAGetLastError());
         else if (!n) result = id; /* same timeout sentinel as the POSIX shim */
         else result = insert_socket(sal_win_tcp_accept(entry->native.socket));
-        ReleaseSRWLockExclusive(&entry->read_lock);
+        sal_win_read_leave(entry);
     }
     sal_win_fd_release(entry);
     return result;

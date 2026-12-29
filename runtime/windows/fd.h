@@ -19,6 +19,8 @@ typedef struct SalWinFd {
     union { HANDLE handle; SOCKET socket; } native;
     size_t refs;
     SRWLOCK read_lock;
+    CONDITION_VARIABLE read_ready;
+    int read_busy;
     SRWLOCK file_lock;
     int file_lock_mode;
     SRWLOCK directory_lock;
@@ -70,6 +72,7 @@ static BOOL CALLBACK sal_win_fd_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
         entry->native.handle = copy;
         entry->refs = 1;
         InitializeSRWLock(&entry->read_lock);
+    InitializeConditionVariable(&entry->read_ready);
         InitializeSRWLock(&entry->file_lock);
         entry->next = head;
         head = entry;
@@ -99,6 +102,7 @@ static inline int64_t sal_win_fd_insert_path(SalWinFdKind kind, uintptr_t native
     entry->directory_path = path;
     InitializeSRWLock(&entry->directory_lock);
     InitializeSRWLock(&entry->read_lock);
+    InitializeConditionVariable(&entry->read_ready);
     InitializeSRWLock(&entry->file_lock);
     if (kind == SAL_WIN_FD_SOCKET) entry->native.socket = (SOCKET)native;
     else entry->native.handle = (HANDLE)native;
@@ -140,6 +144,45 @@ static inline void sal_win_fd_release(SalWinFd *entry) {
     int destroy = --entry->refs == 0;
     ReleaseSRWLockExclusive(&sal_win_fd_lock);
     if (destroy) sal_win_fd_destroy(entry);
+}
+
+/* Reserve the reader slot without holding the SRW lock during I/O.
+ * One deadline covers both contention and the actual operation. A
+ * zero timeout polls the slot once. Negative means wait indefinitely. */
+static inline int sal_win_read_enter(SalWinFd *entry, int *timeout) {
+    ULONGLONG start = GetTickCount64();
+    AcquireSRWLockExclusive(&entry->read_lock);
+    while (entry->read_busy) {
+        DWORD wait = INFINITE;
+        if (*timeout >= 0) {
+            ULONGLONG elapsed = GetTickCount64() - start;
+            if (elapsed >= (ULONGLONG)*timeout) {
+                ReleaseSRWLockExclusive(&entry->read_lock);
+                return 0;
+            }
+            wait = (DWORD)((ULONGLONG)*timeout - elapsed);
+        }
+        if (!SleepConditionVariableSRW(&entry->read_ready, &entry->read_lock, wait, 0)) {
+            DWORD error = GetLastError();
+            ReleaseSRWLockExclusive(&entry->read_lock);
+            return error == ERROR_TIMEOUT ? 0 : -1;
+        }
+    }
+    if (*timeout >= 0) {
+        ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed >= (ULONGLONG)*timeout) *timeout = 0;
+        else *timeout -= (int)elapsed;
+    }
+    entry->read_busy = 1;
+    ReleaseSRWLockExclusive(&entry->read_lock);
+    return 1;
+}
+
+static inline void sal_win_read_leave(SalWinFd *entry) {
+    AcquireSRWLockExclusive(&entry->read_lock);
+    entry->read_busy = 0;
+    WakeConditionVariable(&entry->read_ready);
+    ReleaseSRWLockExclusive(&entry->read_lock);
 }
 
 static inline int sal_win_fd_close(int64_t id) {

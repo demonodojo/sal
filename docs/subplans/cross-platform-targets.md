@@ -121,3 +121,6 @@ Se reemplaza la caché Linux de objetos del runtime basada en shell y mtime/tama
 
 ## Trigesimoquinto checkpoint
 Se extrae la ruta del directorio de caché como parámetro interno para test aislado. `tests/platform/linux_runtime_cache.c` comprueba misses/hits, cambio de una cabecera con igual longitud, rechazo de permisos inseguros y rutas con espacios/metacaracteres, usando un compilador simulado para contar compilaciones sin depender de un árbol real. Se integra en el área target existente con ASan/UBSan. El test está preparado, no ejecutado; quedan pruebas de compilación real y rendimiento/RSS. No se activa CI.
+
+## Trigesimosexto checkpoint
+Se corrige el timeout bajo contención de lectores/accept Win32: el descriptor reserva una plaza de lector mediante SRWLOCK y CONDITION_VARIABLE, sin retener el lock durante I/O; el tiempo de espera de plaza se descuenta del presupuesto de la operación. Timeout de lectura devuelve EAGAIN y accept conserva el sentinel del listener. Lecturas de longitud cero no adquieren plaza. Prueba determinista de contención y reutilización en windows_fd.c. Quedan timeout máximo representable por el adaptador int, consolas y validación nativa; no se ha ejecutado CI.
