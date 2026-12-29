@@ -94,3 +94,6 @@ Se conserva SAL_RUNTIME explícito y, sin override, se prioriza el runtime del �
 
 ## Vigesimosexto checkpoint
 Migración selfhost FFI: Cargo y nm se invocan por SALARGV1 con stderr separado, sin redirecciones de shell; se parsean mensajes JSON de Cargo usando std/json (incluidas rutas escapadas Windows) y se reconocen .a/.lib, con sidecar .native. Flags nativos conservan orden y repetición, y se normaliza el prefijo Mach-O según rustc -vV. El fallback GNU solo se emplea si se identifica un host Linux GNU; otros hosts sin metadatos reciben diagnóstico. Grafos con y sin FFI y archivo único con FFI usan el mismo vector de enlace. Pendiente acreditar selfhost compilando los módulos std/json, pruebas FFI nativas y tratamiento de flags con espacios que rustc no delimite. Sin CI.
+
+## Vigesimoséptimo checkpoint
+Fixture FFI portable sin dependencias externas en `tests/platform/ffi-space` (crate Rust en `rust crate`, programa único y grafo importado). Gates Darwin/Windows copian a un proyecto temporal con espacios, compilan con bootstrap y stage2, verifican código de salida 12 y arquitectura PE en Windows. Los builds consecutivos ejercitan también reutilización de metadatos Cargo. Pruebas preparadas, no ejecutadas; falta validar el parser std/json dentro de selfhost y semántica real del linker MSVC/Darwin. CI sigue desactivada durante desarrollo.

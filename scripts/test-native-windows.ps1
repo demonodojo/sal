@@ -158,7 +158,29 @@ fn main() -> Int
         & $graph
         if ($LASTEXITCODE -ne 12) { throw 'selfhost graph returned wrong result' }
         Invoke-Checked (Join-Path $cargoTarget 'debug/standard.exe') @('check', 'graph.sal')
-        Write-Host "Native Windows bootstrap, runtime, selfhost and Standard smoke gate passed ($target)"
+        $ffi = Join-Path $tmp 'ffi project'
+        Copy-Item -LiteralPath (Join-Path $repo 'tests/platform/ffi-space') -Destination $ffi -Recurse
+        $oldRuntime = $env:SAL_RUNTIME
+        Push-Location $ffi
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            foreach ($source in @('main.sal', 'graph.sal')) {
+                $bootFfi = Join-Path $tmp 'ffi bootstrap.exe'
+                $selfFfi = Join-Path $tmp 'ffi selfhost.exe'
+                Invoke-Checked $sal @('--target', $target, '-o', $bootFfi, 'build', $source)
+                Assert-PeMachine $bootFfi $machine
+                & $bootFfi
+                if ($LASTEXITCODE -ne 12) { throw 'bootstrap Rust FFI returned wrong result' }
+                Invoke-Checked $stage2 @($source, '-o', $selfFfi)
+                Assert-PeMachine $selfFfi $machine
+                & $selfFfi
+                if ($LASTEXITCODE -ne 12) { throw 'selfhost Rust FFI returned wrong result' }
+            }
+        } finally {
+            Pop-Location
+            $env:SAL_RUNTIME = $oldRuntime
+        }
+        Write-Host "Native Windows bootstrap, runtime, selfhost, Rust FFI and Standard smoke gate passed ($target)"
     } finally {
         Pop-Location
     }

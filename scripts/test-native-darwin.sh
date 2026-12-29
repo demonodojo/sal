@@ -66,4 +66,19 @@ status=0
 "./graph binary" || status=$?
 [[ "$status" == 12 ]]
 "$repo/target/debug/standard" check graph.sal
-echo "Native Darwin bootstrap, selfhost and Standard smoke gate passed ($target)"
+# Fresh Cargo artifacts and subsequent cached metadata, from paths with spaces.
+mkdir "$tmp/ffi project"
+cp -R "$repo/tests/platform/ffi-space/." "$tmp/ffi project/"
+cd "$tmp/ffi project"
+export SAL_RUNTIME="$repo/runtime"
+for source in main.sal graph.sal; do
+    "$sal" --target "$target" -o "$tmp/ffi bootstrap" build "$source"
+    status=0
+    "$tmp/ffi bootstrap" || status=$?
+    [[ "$status" == 12 ]]
+    "$tmp/selfhost stage2" "$source" -o "$tmp/ffi selfhost"
+    status=0
+    "$tmp/ffi selfhost" || status=$?
+    [[ "$status" == 12 ]]
+done
+echo "Native Darwin bootstrap, selfhost, Rust FFI and Standard smoke gate passed ($target)"
