@@ -1,0 +1,102 @@
+name: native-portability
+
+# Explicit opt-in during development. The Linux/Soso CI remains unchanged.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Exact candidate SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: native-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            arch: X64
+            rust: x86_64-apple-darwin
+          - platform: macos-arm64
+            runner: macos-15
+            arch: ARM64
+            rust: aarch64-apple-darwin
+          - platform: windows-x86_64
+            runner: windows-2022
+            arch: X64
+            rust: x86_64-pc-windows-msvc
+            msvc: amd64
+          - platform: windows-arm64
+            runner: windows-11-arm
+            arch: ARM64
+            rust: aarch64-pc-windows-msvc
+            msvc: arm64
+    env:
+      CARGO_TERM_COLOR: never
+      SAL_CARGO_LOCKED: "1"
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      EXPECTED_RUST: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Require native runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw "Expected $env:EXPECTED_ARCH, got $env:RUNNER_ARCH"
+          }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Require native Rust host
+        shell: pwsh
+        run: |
+          $hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '')
+          if ($LASTEXITCODE -ne 0 -or $hostTriple -ne $env:EXPECTED_RUST) {
+            throw "Expected $env:EXPECTED_RUST, got $hostTriple"
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-${{ matrix.platform }}
+      - name: Initialize Windows MSVC SDK
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc }}
+      - name: Check Windows LLVM tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Prefer the LLVM tools supplied by the runner/VS installation.
+          # Fail explicitly if the image lacks a required tool rather than
+          # silently testing a different target or skipping the job.
+          Get-Command clang, clang++, llvm-lib, llvm-nm -ErrorAction Stop
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'clang failed' }
+      - name: Darwin native smoke gate
+        if: runner.os == 'macOS'
+        shell: bash
+        run: scripts/test-native-darwin.sh
+      - name: Windows native smoke gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/test-native-windows.ps1
+
+  gate:
+    name: native-gate
+    if: always()
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all four native platforms
+        env:
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: test "$NATIVE_RESULT" = success

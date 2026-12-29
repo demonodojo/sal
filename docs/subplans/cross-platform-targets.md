@@ -97,3 +97,6 @@ Migración selfhost FFI: Cargo y nm se invocan por SALARGV1 con stderr separado,
 
 ## Vigesimoséptimo checkpoint
 Fixture FFI portable sin dependencias externas en `tests/platform/ffi-space` (crate Rust en `rust crate`, programa único y grafo importado). Gates Darwin/Windows copian a un proyecto temporal con espacios, compilan con bootstrap y stage2, verifican código de salida 12 y arquitectura PE en Windows. Los builds consecutivos ejercitan también reutilización de metadatos Cargo. Pruebas preparadas, no ejecutadas; falta validar el parser std/json dentro de selfhost y semántica real del linker MSVC/Darwin. CI sigue desactivada durante desarrollo.
+
+## Vigesimoctavo checkpoint
+Workflow opt-in `native-portability.yml`, con workflow_dispatch y workflow_call (SHA explícito), cuatro runners GitHub nativos: macos-15-intel, macos-15, windows-2022 y windows-11-arm. Se comprueba arquitectura del runner y host Rust, se inicializa SDK MSVC, se exige LLVM y se ejecutan los scripts de smoke existentes; gate exige las cuatro plataformas. No se conecta todavía a CI/release para no bloquear la distribución existente antes de acreditar los nuevos destinos. No se ha despachado el workflow; disponibilidad real de herramientas/runners ARM64 pendiente de prueba.
