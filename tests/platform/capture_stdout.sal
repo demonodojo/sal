@@ -1,0 +1,11 @@
+import "std/io/process.sal"
+
+fn main() -> Int ! io, alloc
+    child = argv(1)
+    out = spawn_capture_stdout(&child, &d"ignored")
+    if out.len() != 262147
+        1
+    elsif out.slice(262144, 262147).eq("END") != 1
+        2
+    else
+        0

@@ -133,10 +133,24 @@ fn main() -> Int
         if ($LASTEXITCODE -eq 0 -or -not $diag.Contains('E_TYPE')) {
             throw 'invalid regex did not produce E_TYPE'
         }
+        $captureChild = Join-Path $tmp 'capture child.exe'
+        Invoke-Checked $cc ($common + @((Join-Path $repo 'tests/platform/capture_child.c'), '-o', $captureChild))
         $stage2 = Join-Path $tmp 'selfhost stage2.exe'
         Push-Location $repo
         try {
+            $captureBoot = Join-Path $tmp 'capture-bootstrap.exe'
+            $captureStage2 = Join-Path $tmp 'capture-stage2.exe'
+            Invoke-Checked $sal @('--target', $target, '-o', $captureBoot, 'build', 'tests/platform/capture_stdout.sal')
+            Invoke-Checked $captureBoot @($captureChild)
             Invoke-Checked $sal @('--target', $target, 'selfhost', '--out', $stage2)
+            $previousRuntime = $env:SAL_RUNTIME
+            try {
+                $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+                Invoke-Checked $stage2 @('tests/platform/capture_stdout.sal', '-o', $captureStage2)
+                Invoke-Checked $captureStage2 @($captureChild)
+            } finally {
+                $env:SAL_RUNTIME = $previousRuntime
+            }
         } finally {
             Pop-Location
         }

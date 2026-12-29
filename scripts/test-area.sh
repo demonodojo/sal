@@ -121,6 +121,11 @@ case "$1" in
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/runtime-cache"
             clang -std=c11 -g -fsanitize=address,undefined tests/platform/alloc_size.c -o "$tmp/alloc-size"
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/alloc-size"
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/posix_spawn.c runtime/soso/linux_host_syscall.c -o "$tmp/spawn"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/spawn"
+            clang tests/platform/capture_child.c -o "$tmp/capture child"
+            cargo run "${LOCKED[@]}" --bin sal -- -o "$tmp/capture-test" build tests/platform/capture_stdout.sal
+            timeout 30 "$tmp/capture-test" "$tmp/capture child"
         fi
         ;;
     std)        cargo run "${LOCKED[@]}" --bin sal -- test ;;

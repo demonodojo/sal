@@ -51,8 +51,15 @@ clang "$repo/tests/platform/link_argv.c" -o link_argv
 ./link_argv
 clang -std=c11 "$repo/tests/platform/alloc_size.c" -o alloc_size
 ./alloc_size
+clang "$repo/tests/platform/posix_spawn.c" "$repo/runtime/soso/linux_host_syscall.c" -o spawn
+./spawn
+clang "$repo/tests/platform/capture_child.c" -o "capture child"
 cd "$repo"
+"$sal" --target "$target" -o "$tmp/capture-bootstrap" build tests/platform/capture_stdout.sal
+"$tmp/capture-bootstrap" "$tmp/capture child"
 "$sal" --target "$target" selfhost --out "$tmp/selfhost stage2"
+SAL_RUNTIME="$repo/runtime" "$tmp/selfhost stage2" tests/platform/capture_stdout.sal -o "$tmp/capture-stage2"
+"$tmp/capture-stage2" "$tmp/capture child"
 cd "$tmp"
 cat > "single file.sal" <<'SAL'
 fn main() -> Int
