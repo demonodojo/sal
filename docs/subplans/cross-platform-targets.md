@@ -133,3 +133,5 @@ Windows admite envp explícito de spawn: pares puntero/longitud confirmados en e
 
 ## Trigesimonoveno checkpoint
 Revisión de memoria LP64/LLP64: se detecta que `(n + 15u) & ~15u` pierde los bits superiores a 32 en un size_t de 64 bits. Se centraliza el redondeo comprobado en `runtime/alloc_size.h`, se evita overflow de `used+n` en arenas y de conversión a i64 en instrumentación. No se impone límite adicional al tamaño representable. `tests/platform/alloc_size.c` cubre 4 GiB, SIZE_MAX y capacidad restante sin asignar grandes bloques; se añade a gates Linux (ASan/UBSan), Darwin y Windows. Pruebas preparadas, CI sin ejecutar.
+
+Validación local del checkpoint 39 (Linux x86-64, Clang 17.0.0): los blobs `386375cc3dae727eda8b24248a66c584aff4adfd` (alloc_size.h) y `3a7f3b869c6cd9c42a12ed4517492efbb2720e3a` (alloc_size.c) coinciden con `git hash-object` de los archivos compilados. Compilación C11 con `-Wall -Wextra -Werror -fsanitize=address,undefined` y ejecución con detección de fugas y halt_on_error: exit 0. Solo se valida la aritmética del helper; no la reserva física, runtime completo ni ARM64/Windows. CI no lanzada.
