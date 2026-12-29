@@ -109,3 +109,6 @@ Se corrige el flag stage2 de los smoke gates a `--output`. Cada artefacto nativo
 
 ## Trigesimoprimer checkpoint
 Corrección del checkpoint 30: Selfhost tiene `--out` propio (no `--output` global), se restaura en ambos gates. El verificador exige exactamente los cuatro directorios esperados y archivos regulares; se añade suite offline `test-publish-native-hosts.py` con seis casos (matriz completa, SHA erróneo, archivo alterado, plataforma ausente, archivo extra y rechazo antes de red). Se ejecutará antes de cualquier publicación nativa. Pruebas aún no ejecutadas; CI no lanzada.
+
+## Trigesimosegundo checkpoint
+Ruta single-file POSIX de selfhost usa enlace directo por argv en Darwin, sin shell y sin truncar rutas; se conserva temporalmente la caché Linux existente para no alterar su rendimiento antes de medirlo. exec_compile POSIX pasa bin/src/output como argumentos separados. Se añaden casos de archivo SAL individual y salida con espacios a ambos gates nativos. Falta sustituir caché Linux legacy y validar tiempos/RSS, ejecutar pruebas y acreditar la distribución. CI sin lanzar.

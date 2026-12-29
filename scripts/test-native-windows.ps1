@@ -138,6 +138,21 @@ fn main() -> Int
         }
         Assert-PeMachine $stage2 $machine
         @'
+fn main() -> Int
+    12
+'@ | Set-Content -Encoding ascii 'single file.sal'
+        $oldRuntime = $env:SAL_RUNTIME
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            Invoke-Checked $stage2 @('single file.sal', '-o', 'single binary.exe')
+        } finally {
+            $env:SAL_RUNTIME = $oldRuntime
+        }
+        $single = Join-Path $tmp 'single binary.exe'
+        Assert-PeMachine $single $machine
+        & $single
+        if ($LASTEXITCODE -ne 12) { throw 'selfhost single file returned wrong result' }
+        @'
 fn answer() -> Int
     12
 '@ | Set-Content -Encoding ascii helper.sal

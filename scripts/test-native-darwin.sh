@@ -52,6 +52,14 @@ clang "$repo/tests/platform/link_argv.c" -o link_argv
 cd "$repo"
 "$sal" --target "$target" selfhost --out "$tmp/selfhost stage2"
 cd "$tmp"
+cat > "single file.sal" <<'SAL'
+fn main() -> Int
+    12
+SAL
+SAL_RUNTIME="$repo/runtime" "./selfhost stage2" "single file.sal" -o "single binary"
+status=0
+"./single binary" || status=$?
+[[ "$status" == 12 ]]
 cat > helper.sal <<'SAL'
 fn answer() -> Int
     12

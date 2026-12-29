@@ -5186,6 +5186,18 @@ int64_t sal_clang(const char *c_path, const char *out_path) {
     if (!c_path || !out_path) {
         return 1;
     }
+#ifdef __APPLE__
+    /* Darwin uses direct arguments, including runtime paths and output
+     * names containing spaces. Leave the established Linux cache alone
+     * until its replacement has passed the performance gates. */
+    char *args[] = {(char *)c_path};
+    int rc = sal_posix_link_vector(args, 1, out_path);
+    if (!rc) {
+        sal_tmp_drop(c_path, strlen(c_path));
+        chmod_dst_exec(out_path);
+    }
+    return rc;
+#else
     char rdir[512];
     find_runtime_dir(rdir, sizeof(rdir));
     char objs[2048];
@@ -5214,6 +5226,7 @@ int64_t sal_clang(const char *c_path, const char *out_path) {
     chmod_dst_exec(out_path);
 #endif
     return 0;
+#endif
 }
 
 char *sal_realpath(const char *p) {
@@ -5401,10 +5414,8 @@ int64_t sal_exec_compile(const char *bin, const char *src, const char *outp) {
     if (!bin || !src || !outp) {
         return 1;
     }
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd), "%s %s -o %s", bin, src, outp);
-    int rc = system(cmd);
-    return rc == 0 ? 0 : 1;
+    char *args[] = {(char *)bin, (char *)src, "-o", (char *)outp, NULL};
+    return sal_posix_run(args);
 }
 
 #elif defined(_WIN32)
