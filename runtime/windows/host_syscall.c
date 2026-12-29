@@ -8,9 +8,11 @@
 #include "fs.h"
 #include "random.h"
 #include "error.h"
+#include "syscall_fs.h"
 
 enum {
-    W_READ=1, W_WRITE=2, W_CLOSE=4, W_PIPE=21,
+    W_READ=1, W_WRITE=2, W_OPEN=3, W_CLOSE=4, W_STAT=6,
+    W_GETDENTS=7, W_MKDIR=8, W_UNLINK=9, W_PIPE=21, W_RENAME=70,
     W_TCP_CONNECT=29, W_TCP_LISTEN=30, W_TCP_ACCEPT=31,
     W_READ_TIMEOUT=32, W_DNS_RESOLVE=40, W_GETRANDOM=78
 };
@@ -176,6 +178,10 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
     case W_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, timeout_value(a3));
     case W_CLOSE: return sal_win_fd_close(a0) ? 0 : -SAL_EBADF;
     case W_PIPE: return pipe_create();
+    case W_OPEN: return sys_open(a0, a1, a2);
+    case W_STAT: return sys_stat(a0, a1, a2, a3);
+    case W_GETDENTS: return sys_getdents(a0, a1, a2);
+    case W_MKDIR: case W_UNLINK: case W_RENAME: return sys_path_op(nr, a0, a1, a2, a3);
     case W_TCP_CONNECT: {
         if (!a0) return -SAL_EFAULT;
         SalWinSockAddr addr;

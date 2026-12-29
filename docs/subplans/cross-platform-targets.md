@@ -49,3 +49,6 @@ Tabla de descriptores Win32 en `runtime/windows/fd.h`, compartida por archivos, 
 
 ## Undécimo checkpoint
 Adaptador inicial de ABI en `runtime/windows/host_syscall.c`: read/write/close, pipes empaquetados, TCP IPv4, accept con sentinel de timeout existente, DNS UTF-16 y CSPRNG. Traducción explícita de errores Win32/Winsock a números de errno Soso en `error.h`. Se añade prueba nativa de ABI. Operaciones aún no implementadas retornan ENOSYS; en particular, faltan open/stat/getdents, locks, cwd/env, tiempo, spawn/wait/kill e I/O con timeout en pipes/consola. El adaptador aún no se selecciona desde el compilador; no se ha ejecutado CI.
+
+## Duodécimo checkpoint
+ABI Windows de archivos: open con flags y append, stat con layout de 32 bytes, getdents con layout de 272 bytes y enumeración persistente por descriptor, mkdir/unlink/rename. Se mantiene la propiedad del HANDLE y de la enumeración hasta el último préstamo; los nombres UTF-8 no representables en la ABI devuelven error, no se truncan. Prueba nativa `tests/platform/windows_syscall_fs.c`. Pendientes semántica de bloqueo de archivos, procesos, cwd/env/tiempo, casos de carrera de enumeración y validación nativa.

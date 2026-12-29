@@ -18,6 +18,11 @@ typedef struct SalWinFd {
     SalWinFdKind kind;
     union { HANDLE handle; SOCKET socket; } native;
     size_t refs;
+    SRWLOCK directory_lock;
+    wchar_t *directory_path;
+    HANDLE directory_search;
+    WIN32_FIND_DATAW directory_data;
+    int directory_state; /* 0 unstarted, 1 current entry, 2 exhausted */
     struct SalWinFd *next;
 } SalWinFd;
 
@@ -30,8 +35,14 @@ static int64_t sal_win_fd_next = 3;
 static inline void sal_win_fd_destroy(SalWinFd *entry) {
     if (entry->kind == SAL_WIN_FD_SOCKET)
         closesocket(entry->native.socket);
-    else
+    else {
+        if (entry->kind == SAL_WIN_FD_DIRECTORY) {
+            if (entry->directory_search && entry->directory_search != INVALID_HANDLE_VALUE)
+                FindClose(entry->directory_search);
+            free(entry->directory_path);
+        }
         CloseHandle(entry->native.handle);
+    }
     free(entry);
 }
 
@@ -74,11 +85,13 @@ static inline int sal_win_fd_ready(void) {
 
 /* On success the table takes ownership; on failure the caller retains it.
  * Signed 31-bit IDs keep the packed two-descriptor pipe ABI nonnegative. */
-static inline int64_t sal_win_fd_insert(SalWinFdKind kind, uintptr_t native) {
+static inline int64_t sal_win_fd_insert_path(SalWinFdKind kind, uintptr_t native, wchar_t *path) {
     if (!sal_win_fd_ready()) return -1;
     SalWinFd *entry = (SalWinFd *)calloc(1, sizeof(*entry));
     if (!entry) return -1;
     entry->kind = kind;
+    entry->directory_path = path;
+    InitializeSRWLock(&entry->directory_lock);
     if (kind == SAL_WIN_FD_SOCKET) entry->native.socket = (SOCKET)native;
     else entry->native.handle = (HANDLE)native;
     entry->refs = 1;
@@ -94,6 +107,10 @@ static inline int64_t sal_win_fd_insert(SalWinFdKind kind, uintptr_t native) {
     int64_t id = entry->id;
     ReleaseSRWLockExclusive(&sal_win_fd_lock);
     return id;
+}
+
+static inline int64_t sal_win_fd_insert(SalWinFdKind kind, uintptr_t native) {
+    return sal_win_fd_insert_path(kind, native, NULL);
 }
 
 static inline SalWinFd *sal_win_fd_acquire(int64_t id) {
