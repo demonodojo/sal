@@ -1,0 +1,73 @@
+name: release-native-hosts
+
+# Opt-in extension to an existing Linux/Soso release. No automatic release
+# trigger until the native matrix has been proven on all four platforms.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing release version X.Y.Z
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-native-hosts
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve existing published tag
+        id: tag
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin main --tags
+          sha=$(git rev-parse --verify "refs/tags/v$VERSION^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          [[ "$(git show "$sha:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -n1)" == "$VERSION" ]]
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -Fx false
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  verified-native:
+    needs: resolve
+    uses: ./.github/workflows/native-portability.yml
+    with:
+      source_ref: ${{ needs.resolve.outputs.sha }}
+
+  publish:
+    needs: [resolve, verified-native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-package-*
+          path: verified-native
+      - name: Verify all artifacts and publish without overwrite
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish-native-hosts.py verified-native "$VERSION" "$SOURCE_SHA"
