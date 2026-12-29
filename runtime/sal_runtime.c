@@ -25,6 +25,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "windows/fs.h"
 #else
 #include <sys/resource.h>
 #include <sys/mman.h>
@@ -80,6 +81,22 @@ static char *sal_darwin_executable_path(void) {
 static void chmod_dst_exec(const char *dst) {
     chmod(dst, 0755);
 }
+#endif
+
+/* Use UTF-8 paths at the SAL API, and preserve the existing CRT behavior
+ * on POSIX and Soso. Windows long is 32 bits even on a 64-bit target. */
+#ifdef _WIN32
+#define sal_file_open sal_win_fopen
+#define sal_file_readable sal_win_access_read
+#define sal_file_seek _fseeki64
+#define sal_file_tell _ftelli64
+#define SAL_FILE_OFFSET_MAX INT64_MAX
+#else
+#define sal_file_open fopen
+#define sal_file_readable(path) access((path), R_OK)
+#define sal_file_seek fseek
+#define sal_file_tell ftell
+#define SAL_FILE_OFFSET_MAX LONG_MAX
 #endif
 
 static int64_t g_argc = 0;
@@ -541,37 +558,37 @@ int64_t sal_path_readable(const char *path) {
     if (!path || !path[0]) {
         return 0;
     }
-    return access(path, R_OK) == 0 ? 1 : 0;
+    return sal_file_readable(path) == 0 ? 1 : 0;
 }
 
 char *sal_read_file(const char *path) {
     if (!path) {
         return (char *)g_sal_empty;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
 #ifdef SAL_SOSO
         sal_panic("no se puede leer el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
+    if (sal_file_seek(f, 0, SEEK_END) != 0) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede medir el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    long sz = ftell(f);
-    /* A directory opens, and its end is LONG_MAX: it has no text to read. */
-    if (sz < 0 || sz == LONG_MAX) {
+    int64_t sz = sal_file_tell(f);
+    /* On some hosts a directory opens with the maximum file offset. */
+    if (sz < 0 || sz == SAL_FILE_OFFSET_MAX || (uint64_t)sz > SIZE_MAX - SAL_STR_HDR - 16u) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede medir el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    if (fseek(f, 0, SEEK_SET) != 0) {
+    if (sal_file_seek(f, 0, SEEK_SET) != 0) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede posicionar el archivo");
@@ -603,7 +620,7 @@ int64_t sal_write_file(const char *path, const char *data) {
     if (!path || path[0] == '\0' || (path[0] == '-' && path[1] == '\0')) {
         f = stdout;
     } else {
-        f = fopen(path, "wb");
+        f = sal_file_open(path, "wb");
         if (!f) {
             return 1;
         }
@@ -646,6 +663,9 @@ int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
         return 1;
     }
+#ifdef _WIN32
+    return sal_win_mkdir_p(path);
+#else
     char *tmp = sal_strdup(path);
     if (!tmp) {
         return 1;
@@ -670,6 +690,7 @@ int64_t sal_mkdir_p(const char *path) {
     }
     sal_free(tmp);
     return rc;
+#endif
 }
 
 #ifndef SAL_SOSO
@@ -960,11 +981,11 @@ int64_t sal_copy_file(const char *src, const char *dst) {
         return 1;
     }
     /* Prefer sendfile-free portable copy; also works for copying the running binary. */
-    FILE *in = fopen(src, "rb");
+    FILE *in = sal_file_open(src, "rb");
     if (!in) {
         return 1;
     }
-    FILE *out = fopen(dst, "wb");
+    FILE *out = sal_file_open(dst, "wb");
     if (!out) {
         fclose(in);
         return 1;
@@ -2928,7 +2949,7 @@ int64_t sal_write_png(const char *path, int64_t w, int64_t h, void *rgb) {
         if (png_chunk(&out, &olen, &ocap, "IHDR", ihdr, 13) == 0
             && png_chunk(&out, &olen, &ocap, "IDAT", z, zn) == 0
             && png_chunk(&out, &olen, &ocap, "IEND", NULL, 0) == 0) {
-            FILE *f = fopen(path, "wb");
+            FILE *f = sal_file_open(path, "wb");
             if (f) {
                 size_t wr = fwrite(out, 1, olen, f);
                 fclose(f);
@@ -5059,7 +5080,7 @@ int64_t sal_clang(const char *c_path, const char *out_path) {
     int rc = system(cmd);
     if (rc != 0) {
         fprintf(stderr, "sal_clang: clang failed (%d)\n", rc);
-        FILE *ef = fopen("/tmp/sal-selfhost-clang.err", "r");
+        FILE *ef = sal_file_open("/tmp/sal-selfhost-clang.err", "r");
         if (ef) {
             char line[512];
             while (fgets(line, sizeof(line), ef)) {
@@ -5089,7 +5110,7 @@ char *sal_realpath(const char *p) {
 
 static void sal_clang_report_err(const char *tag, int rc) {
     fprintf(stderr, "%s: clang failed (%d)\n", tag, rc);
-    FILE *ef = fopen("/tmp/sal-selfhost-clang.err", "r");
+    FILE *ef = sal_file_open("/tmp/sal-selfhost-clang.err", "r");
     if (ef) {
         char line[512];
         while (fgets(line, sizeof(line), ef)) {
@@ -5250,7 +5271,7 @@ void sal_panic(const char *msg) {
  *   payload  little-endian elements
  */
 void *sal_load_f32(const char *path, int64_t *out_elems) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
         return NULL;
     }
@@ -5311,7 +5332,7 @@ void *sal_load_f32_checked(const char *path, int64_t *out_elems) {
 }
 
 void *sal_load_salt(const char *path, int64_t *out_elems, int64_t *out_elem_bytes) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
         return NULL;
     }

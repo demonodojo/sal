@@ -31,3 +31,6 @@ Win32: memoria virtual de arenas con VirtualAlloc/VirtualFree, heap CRT compatib
 
 ## Quinto checkpoint
 Darwin: descubrimiento de ejecutable mediante _NSGetExecutablePath con capacidad dinámica y realpath, copia del ejecutable propio y búsqueda de runtime junto al binario instalado. Se habilitan las extensiones Darwin donde se define _POSIX_C_SOURCE. Todavía quedan las rutas de compilación y los comandos shell de selfhost, y se necesita probar desde un paquete fuera del checkout.
+
+## Sexto checkpoint
+Se incorpora `runtime/windows/fs.h` para abrir archivos UTF-8 con la API UTF-16 de Windows, comprobar acceso, crear directorios recursivamente y trabajar con posiciones de 64 bits en la lectura de archivos. `tests/platform/windows_fs.c` cubre rutas Unicode con espacios, directorio existente, rechazo de archivo como directorio, UTF-8 inválido y posición superior a 2 GiB. La prueba requiere ejecución nativa; no se ha habilitado Target Windows. Quedan la emulación de syscalls, las rutas de procesos/selfhost, regex y demás llamadas POSIX.
