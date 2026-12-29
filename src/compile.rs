@@ -12,7 +12,7 @@ use crate::incremental::{
     cache_dir, cache_key_with_deps, cache_path, import_graph_digest_with, is_cache_hit, ll_cache_path,
     load_cached_meta, obj_cache_path, store_cached_meta, CacheMeta, CompileFlags,
 };
-use crate::infer::infer_program;
+use crate::infer::infer_program_for_target;
 use crate::ir::{ir_to_text, lower_program_with_callables_env};
 use crate::string_expr::StringEnv;
 use crate::llvm::{host_tensors_for_module, emit_llvm_with_externs, take_unknown_callees, LlvmOptions};
@@ -96,6 +96,19 @@ fn compile_program_at(
     opts: &CompileOptions,
     source_path: Option<&Path>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    let target = opts.toolchain.target;
+    if target.is_darwin() && !target.native_darwin_available() {
+        return Err(vec![Diagnostic::new(ErrorCode::ETarget,
+            "experimental macOS builds require a matching native host and SDK".into(), Default::default())]);
+    }
+    if target == crate::target::Target::Linux && cfg!(any(target_os = "macos", windows)) {
+        return Err(vec![Diagnostic::new(ErrorCode::ETarget,
+            "Linux cross compilation from this host is not supported".into(), Default::default())]);
+    }
+    if target.is_darwin() && opts.device != "cpu" {
+        return Err(vec![Diagnostic::new(ErrorCode::ETarget,
+            "experimental macOS builds support CPU only".into(), Default::default())]);
+    }
     if opts.toolchain.target == crate::target::Target::Soso && (opts.instrument || opts.device != "cpu") {
         return Err(vec![internal_diag("soso admite CPU sin instrumentación".into())]);
     }
@@ -115,7 +128,7 @@ fn compile_program_at(
             "mapping literals must pass through contextual builder lowering before compilation",
             Default::default())]);
     }
-    let infer_out = infer_program(program)?;
+    let infer_out = infer_program_for_target(program, opts.toolchain.target)?;
     crate::ref_choice::note_program(program, &infer_out);
     let strings_for_attrs = StringEnv::from_program(program).with_infer(&infer_out);
     crate::attrs::check_layout_structs(program)?;
@@ -403,7 +416,7 @@ fn compile_single_module(
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
-    if opts.toolchain.target == crate::target::Target::Soso {
+    if opts.toolchain.target == crate::target::Target::Soso || opts.toolchain.target.is_darwin() {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
         fn device(v: &serde_json::Value) -> bool {
             match v {
@@ -414,7 +427,8 @@ fn compile_single_module(
             }
         }
         if device(&serde_json::to_value(program).map_err(|e| vec![internal_diag(e.to_string())])?) {
-            return Err(vec![internal_diag("soso admite únicamente código CPU".into())]);
+            return Err(vec![Diagnostic::new(ErrorCode::ETarget,
+                "this target supports CPU code only".into(), Default::default())]);
         }
     }
     let meta_file = cache_path(&opts.project_root, key);
@@ -509,6 +523,8 @@ fn compile_obj_from_ll(
     let mut clang = Command::new(&opts.toolchain.cc);
     if opts.toolchain.target == crate::target::Target::Soso {
         clang.args(["--target=x86_64-unknown-none-elf", "-ffreestanding", "-fno-stack-protector", "-mno-red-zone", "-fno-pic"]);
+    } else if opts.toolchain.target.is_darwin() {
+        clang.arg(format!("--target={}", opts.toolchain.target.triple()));
     }
     // clang writes a scratch object that `rename` puts in place: another build of the same
     // module at once never reads or links a half-written one.
@@ -749,7 +765,11 @@ fn link_binary_multi(
     // Runtime C sources are compiled once per (source, flags) into cached
     // objects, so linking a program does not recompile ~3.5k lines of C.
     let mut defs: Vec<&str> = sanitize_flags();
-    // Threads (SPEC «Hilos»): the runtime uses pthreads on linux.
+    let target_flag = format!("--target={}", opts.toolchain.target.triple());
+    if opts.toolchain.target.is_darwin() {
+        defs.push(&target_flag);
+    }
+    // Threads (SPEC «Hilos»): the POSIX runtime uses pthreads.
     defs.push("-pthread");
     if gpu_obj.is_some() {
         defs.push("-DSAL_USE_CUDA=1");
@@ -775,6 +795,9 @@ fn link_binary_multi(
     crate::rust_link::check_symbols(&rust, externs)?;
 
     let mut link = Command::new(&opts.toolchain.cc);
+    if opts.toolchain.target.is_darwin() {
+        link.arg(&target_flag);
+    }
     for obj in obj_paths {
         link.arg(obj);
     }
@@ -827,6 +850,8 @@ fn runtime_objects(
         let text = fs::read(src).map_err(|e| vec![internal_diag(format!("{}: {e}", src.display()))])?;
         let mut h = DefaultHasher::new();
         text.hash(&mut h);
+        // Headers and included runtime sources are part of the build ID.
+        env!("SAL_COMPILER_ID").hash(&mut h);
         defs.hash(&mut h);
         opt_flag.hash(&mut h);
         cc.hash(&mut h);

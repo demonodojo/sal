@@ -101,25 +101,44 @@ pub enum Target {
     #[default]
     Linux,
     Soso,
+    /// Experimental native macOS Intel bootstrap.
+    #[value(name = "macos-x86-64")]
+    MacOsX86_64,
+    /// Experimental native macOS Apple Silicon bootstrap.
+    #[value(name = "macos-arm64")]
+    MacOsAarch64,
 }
 
 impl Target {
     pub fn host() -> Self {
-        if cfg!(target_os = "soso") {
-            Self::Soso
-        } else {
-            Self::Linux
+        match Platform::host() {
+            Some(Platform::SOSO_X86_64) => Self::Soso,
+            Some(Platform::MACOS_X86_64) => Self::MacOsX86_64,
+            Some(Platform::MACOS_AARCH64) => Self::MacOsAarch64,
+            _ => Self::Linux,
         }
     }
     pub const fn platform(self) -> Platform {
         match self {
             Self::Linux => Platform::LINUX_X86_64,
             Self::Soso => Platform::SOSO_X86_64,
+            Self::MacOsX86_64 => Platform::MACOS_X86_64,
+            Self::MacOsAarch64 => Platform::MACOS_AARCH64,
         }
     }
 
     pub fn triple(self) -> &'static str {
         self.platform().triple()
+    }
+
+    pub const fn is_darwin(self) -> bool {
+        matches!(self, Self::MacOsX86_64 | Self::MacOsAarch64)
+    }
+
+    /// The new native ports are deliberately not cross compilation targets:
+    /// host headers, libraries, Rust staticlibs and SDK must agree.
+    pub fn native_darwin_available(self) -> bool {
+        self.is_darwin() && Platform::host() == Some(self.platform())
     }
 }
 
@@ -252,6 +271,10 @@ mod tests {
         assert_eq!(Target::Soso.triple(), "x86_64-unknown-none-elf");
         assert_eq!(Target::Soso.platform().abi(), Abi::Freestanding);
         assert_eq!(Target::Linux.platform().object_format(), ObjectFormat::Elf);
+        assert_eq!(Target::MacOsX86_64.triple(), "x86_64-apple-darwin");
+        assert_eq!(Target::MacOsAarch64.triple(), "arm64-apple-darwin");
+        assert!(Target::MacOsAarch64.is_darwin());
+        assert!(!Target::Linux.is_darwin());
     }
 
     #[test]

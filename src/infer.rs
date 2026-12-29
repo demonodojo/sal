@@ -126,7 +126,12 @@ impl Default for TypeEnv {
 
 
 pub fn infer_program(prog: &Program) -> DiagResult<InferOutput> {
+    infer_program_for_target(prog, crate::target::Target::host())
+}
+
+pub fn infer_program_for_target(prog: &Program, target: crate::target::Target) -> DiagResult<InferOutput> {
     let mut types = type_env_of_program(prog);
+    types.target = target;
     types.consts = crate::consteval::eval_consts(prog, &HashMap::new())?;
     let out = infer_program_with_env(prog, &types)?;
     crate::for_loops::unresolved(&types)?;
@@ -3396,15 +3401,8 @@ fn infer_call(
         "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_put" | "$dict_nested_put_owned" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => infer_nested_dict(name, args, env, ctx, types, entries, span),
         "dict_at" | "dict_at_mut" | "dict_index" => infer_dict_at(name, args, env, ctx, types, entries, span),
         "syscall" => {
-            if types.target != crate::target::Target::Soso
-                && types.target != crate::target::Target::Linux
-            {
-                return Err(vec![Diagnostic::new(
-                    ErrorCode::ETarget,
-                    "`syscall` is only available when compiling for soso or linux (host shim)",
-                    span,
-                )]);
-            }
+            // All enabled targets provide the std/io syscall ABI:
+            // Soso natively, Linux and Darwin through the POSIX shim.
             if args.len() != 7 {
                 return Err(vec![Diagnostic::new(
                     ErrorCode::EType,
