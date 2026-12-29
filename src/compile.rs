@@ -99,15 +99,15 @@ fn compile_program_at(
     let target = opts.toolchain.target;
     if target.is_darwin() && !target.native_darwin_available() {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-            "experimental macOS builds require a matching native host and SDK".into(), Default::default())]);
+            "experimental macOS builds require a matching native host and SDK", Default::default())]);
     }
     if target == crate::target::Target::Linux && cfg!(any(target_os = "macos", windows)) {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-            "Linux cross compilation from this host is not supported".into(), Default::default())]);
+            "Linux cross compilation from this host is not supported", Default::default())]);
     }
     if target.is_darwin() && opts.device != "cpu" {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-            "experimental macOS builds support CPU only".into(), Default::default())]);
+            "experimental macOS builds support CPU only", Default::default())]);
     }
     if opts.toolchain.target == crate::target::Target::Soso && (opts.instrument || opts.device != "cpu") {
         return Err(vec![internal_diag("soso admite CPU sin instrumentación".into())]);
@@ -427,8 +427,11 @@ fn compile_single_module(
             }
         }
         if device(&serde_json::to_value(program).map_err(|e| vec![internal_diag(e.to_string())])?) {
+            if opts.toolchain.target == crate::target::Target::Soso {
+                return Err(vec![internal_diag("soso admite únicamente código CPU".into())]);
+            }
             return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-                "this target supports CPU code only".into(), Default::default())]);
+                "this target supports CPU code only", Default::default())]);
         }
     }
     let meta_file = cache_path(&opts.project_root, key);
