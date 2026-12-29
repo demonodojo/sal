@@ -19,3 +19,6 @@ Estado: diseño y preparación de los puertos. No se declaran soportados los des
 
 ## Primer checkpoint
 La descripción Platform incluye los seis destinos previstos y pruebas de sus triples, formato y sufijo. Target continúa exponiendo únicamente Linux/Soso; no se confunde descripción con soporte operativo. La versión 0.10.1 permanece sin cambios.
+
+## Segundo checkpoint
+`runtime/sal_threads.c` incorpora un backend Win32 con SRWLOCK exclusivo, CONDITION_VARIABLE, _beginthreadex, reserva de pila y join con cierre del HANDLE. Linux/macOS POSIX y Soso conservan sus ramas. Falta integrar los locks internos de sal_runtime.c y compilar/ejecutar las pruebas de hilos en Windows. No es todavía un runtime Windows completo.
