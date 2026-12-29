@@ -600,6 +600,18 @@ fn build_selfhost_stage2(
             )]
         })?;
     }
+    // Honor the caller's runtime override; otherwise prefer the source tree
+    // being bootstrapped over the runtime of an installed compiler.
+    let runtime = std::env::var_os("SAL_RUNTIME").filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let local = root.join("runtime");
+            if local.join("sal_runtime.c").is_file() {
+                local
+            } else {
+                sal_compiler::install::toolchain_root().join("runtime")
+            }
+        });
     let started = std::time::Instant::now();
     let output = Command::new(&stage1)
         .arg("selfhost/main.sal")
@@ -607,7 +619,7 @@ fn build_selfhost_stage2(
         .arg(&stage2)
         .current_dir(root)
         .env("SAL_CC", &toolchain.cc)
-        .env("SAL_RUNTIME", sal_compiler::install::toolchain_root().join("runtime"))
+        .env("SAL_RUNTIME", runtime)
         .output()
         .map_err(|e| {
             vec![Diagnostic::new(
