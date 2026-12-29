@@ -147,3 +147,5 @@ Presupuesto de timeout i64 común (`runtime/timeout_budget.h`), sin recortar el 
 
 ## Cuadragésimo tercer checkpoint
 Sockets POSIX nuevos, aceptados y duplicados para enumeración usan CLOEXEC; Linux lo establece atómicamente (SOCK_CLOEXEC/accept4), Darwin mediante fcntl antes de devolver el descriptor. Se preserva errno al cerrar por fallo y se comprueba cambio/restauración de modo no bloqueante. Prueba POSIX de no herencia en exec y TCP local con plazos INT64_MAX, y test aritmético timeout integrado en gates Linux/Darwin/Windows. Pendiente cerrar la ventana de creación/fcntl en Darwin frente a spawn concurrente, y ejecutar pruebas. No se toca CI ni release.
+
+Validación local de timeout_budget: Linux x86-64, Clang 17.0.0, C11, `-Wall -Wextra -Werror -fsanitize=address,undefined`, ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 y UBSAN_OPTIONS=halt_on_error=1, exit 0. `git hash-object` coincide con los blobs publicados `296d8e0f92661273c1c3497dedc29abc95723382` y `d1a999207d6459cb231413278805c4488a23468c`. Solo se acredita el helper aritmético, no las esperas reales ni las pruebas POSIX/Windows/Darwin. CI no lanzada.
