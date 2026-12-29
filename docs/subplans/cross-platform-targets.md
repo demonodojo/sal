@@ -43,3 +43,6 @@ Primitivas Win32 de procesos en `runtime/windows/process.h`: CreateProcessW sin 
 
 ## Noveno checkpoint
 Primitivas Winsock en `runtime/windows/net.h`: inicialización única, SOCKET sin estrechar a int, TCP IPv4 connect con timeout y vuelta a modo bloqueante, listen/accept no heredables, read con timeout y EOF diferenciado, send parcial. `runtime/windows/random.h` utiliza BCryptGenRandom y fragmenta longitudes superiores a ULONG_MAX. Se añade una prueba nativa de loopback y RNG en `tests/platform/windows_net.c`. Falta integrar tabla de descriptores y traducción de errores de la ABI SAL/Soso; también DNS y multiplexación de pipes/archivos/sockets. Las pruebas aún no se han ejecutado.
+
+## Décimo checkpoint
+Tabla de descriptores Win32 en `runtime/windows/fd.h`, compartida por archivos, pipes, directorios y SOCKET de tamaño nativo. IDs monotónicos (hasta el máximo representable por el ABI de pipes), sin límite fijo de entradas; referencias protegidas por SRWLOCK y cierre diferido si hay una operación activa. Los descriptores estándar se duplican al inicializar. Prueba de préstamos, cierre, no reutilización y sockets en `tests/platform/windows_fd.c`. Falta integrar los adaptadores de cada syscall y validar concurrencia real en Windows.
