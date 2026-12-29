@@ -152,3 +152,6 @@ Validación local de timeout_budget: Linux x86-64, Clang 17.0.0, C11, `-Wall -We
 
 ## Cuadragésimo cuarto checkpoint
 Darwin usa POSIX_SPAWN_CLOEXEC_DEFAULT en spawn y las rutas de herramientas estructuradas, con herencia explícita de stdio no redirigido. Se evita la ventana de socket/pipe + fcntl frente a estos lanzamientos; las entradas legacy con shell y código externo quedan fuera. Se sustituye DIR_SLOTS por streams DIR persistentes dinámicos y mutex compartido con close, sin límite artificial y con EOF/error separados; se añade prueba de 96 enumeraciones y reapertura. Gates Linux/Darwin actualizados, aún sin ejecución nativa.
+
+## Cuadragésimo quinto checkpoint
+Empaquetado reproducible para los mismos bytes de entrada: SOURCE_DATE_EPOCH o fecha del commit, ZIP con tiempo UTC y modos explícitos, tar con uid/gid/mtime normalizados, gzip sin nombre variable y checksum LF. Se añade test de igualdad binaria pese a cambios de mtime/modos y gate nativo. No se afirma reproducibilidad de los propios binarios PE/Mach-O ni entre versiones distintas de herramientas de compresión; falta ejecución del gate.

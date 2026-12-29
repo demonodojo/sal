@@ -93,6 +93,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test deterministic archive metadata
+        run: python scripts/test-native-reproducibility.py
       - name: Build release-mode candidate
         run: cargo build --locked --release --bin sal --bin standard
       - name: Package native candidate
