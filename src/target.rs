@@ -107,6 +107,12 @@ pub enum Target {
     /// Experimental native macOS Apple Silicon bootstrap.
     #[value(name = "macos-arm64")]
     MacOsAarch64,
+    /// Experimental native Windows x86-64 bootstrap (MSVC ABI).
+    #[value(name = "windows-x86-64")]
+    WindowsX86_64,
+    /// Experimental native Windows ARM64 bootstrap (MSVC ABI).
+    #[value(name = "windows-arm64")]
+    WindowsAarch64,
 }
 
 impl Target {
@@ -115,6 +121,8 @@ impl Target {
             Some(Platform::SOSO_X86_64) => Self::Soso,
             Some(Platform::MACOS_X86_64) => Self::MacOsX86_64,
             Some(Platform::MACOS_AARCH64) => Self::MacOsAarch64,
+            Some(Platform::WINDOWS_X86_64) => Self::WindowsX86_64,
+            Some(Platform::WINDOWS_AARCH64) => Self::WindowsAarch64,
             _ => Self::Linux,
         }
     }
@@ -124,6 +132,8 @@ impl Target {
             Self::Soso => Platform::SOSO_X86_64,
             Self::MacOsX86_64 => Platform::MACOS_X86_64,
             Self::MacOsAarch64 => Platform::MACOS_AARCH64,
+            Self::WindowsX86_64 => Platform::WINDOWS_X86_64,
+            Self::WindowsAarch64 => Platform::WINDOWS_AARCH64,
         }
     }
 
@@ -135,10 +145,22 @@ impl Target {
         matches!(self, Self::MacOsX86_64 | Self::MacOsAarch64)
     }
 
+    pub const fn is_windows(self) -> bool {
+        matches!(self, Self::WindowsX86_64 | Self::WindowsAarch64)
+    }
+
+    pub const fn is_experimental_native(self) -> bool {
+        self.is_darwin() || self.is_windows()
+    }
+
     /// The new native ports are deliberately not cross compilation targets:
     /// host headers, libraries, Rust staticlibs and SDK must agree.
+    pub fn native_platform_available(self) -> bool {
+        self.is_experimental_native() && Platform::host() == Some(self.platform())
+    }
+
     pub fn native_darwin_available(self) -> bool {
-        self.is_darwin() && Platform::host() == Some(self.platform())
+        self.is_darwin() && self.native_platform_available()
     }
 }
 
@@ -275,6 +297,12 @@ mod tests {
         assert_eq!(Target::MacOsAarch64.triple(), "arm64-apple-darwin");
         assert!(Target::MacOsAarch64.is_darwin());
         assert!(!Target::Linux.is_darwin());
+        assert_eq!(Target::WindowsX86_64.triple(), "x86_64-pc-windows-msvc");
+        assert_eq!(Target::WindowsAarch64.triple(), "aarch64-pc-windows-msvc");
+        assert!(Target::WindowsAarch64.is_windows());
+        assert!(Target::WindowsX86_64.is_experimental_native());
+        assert!(!Target::Soso.is_experimental_native());
+        assert_eq!(Target::WindowsX86_64.platform().executable_suffix(), ".exe");
     }
 
     #[test]

@@ -80,6 +80,7 @@ static inline char *sal_win_env(const char *name) {
     while (cap) {
         wchar_t *wide = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
         if (!wide) break;
+        wide[0] = 0;
         SetLastError(ERROR_SUCCESS);
         DWORD n = GetEnvironmentVariableW(key, wide, cap);
         if (n < cap) {

@@ -97,17 +97,21 @@ fn compile_program_at(
     source_path: Option<&Path>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let target = opts.toolchain.target;
-    if target.is_darwin() && !target.native_darwin_available() {
+    if target.is_experimental_native() && !target.native_platform_available() {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-            "experimental macOS builds require a matching native host and SDK", Default::default())]);
+            "experimental Windows and macOS builds require a matching native host and SDK", Default::default())]);
     }
     if target == crate::target::Target::Linux && cfg!(any(target_os = "macos", windows)) {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
             "Linux cross compilation from this host is not supported", Default::default())]);
     }
-    if target.is_darwin() && opts.device != "cpu" {
+    if target.is_experimental_native() && opts.device != "cpu" {
         return Err(vec![Diagnostic::new(ErrorCode::ETarget,
-            "experimental macOS builds support CPU only", Default::default())]);
+            "experimental Windows and macOS builds support CPU only", Default::default())]);
+    }
+    if target.is_windows() && sanitize_enabled() {
+        return Err(vec![Diagnostic::new(ErrorCode::ETarget,
+            "--sanitize is not yet validated for the Windows MSVC target", Default::default())]);
     }
     if opts.toolchain.target == crate::target::Target::Soso && (opts.instrument || opts.device != "cpu") {
         return Err(vec![internal_diag("soso admite CPU sin instrumentación".into())]);
@@ -416,7 +420,7 @@ fn compile_single_module(
     callees: &[&FnDef],
     program_symbols: &std::collections::BTreeSet<String>,
 ) -> Result<CompileArtifacts, Vec<Diagnostic>> {
-    if opts.toolchain.target == crate::target::Target::Soso || opts.toolchain.target.is_darwin() {
+    if opts.toolchain.target == crate::target::Target::Soso || opts.toolchain.target.is_experimental_native() {
         // Walk typed AST fields, never source text (a string "gpu" is ordinary data).
         fn device(v: &serde_json::Value) -> bool {
             match v {
@@ -526,8 +530,11 @@ fn compile_obj_from_ll(
     let mut clang = Command::new(&opts.toolchain.cc);
     if opts.toolchain.target == crate::target::Target::Soso {
         clang.args(["--target=x86_64-unknown-none-elf", "-ffreestanding", "-fno-stack-protector", "-mno-red-zone", "-fno-pic"]);
-    } else if opts.toolchain.target.is_darwin() {
+    } else if opts.toolchain.target.is_experimental_native() {
         clang.arg(format!("--target={}", opts.toolchain.target.triple()));
+        if opts.toolchain.target.is_windows() {
+            clang.arg("-fms-runtime-lib=dll");
+        }
     }
     // clang writes a scratch object that `rename` puts in place: another build of the same
     // module at once never reads or links a half-written one.
@@ -687,13 +694,14 @@ fn runtime_dir(root: &Path) -> PathBuf {
 
 /// `a.out`, or `a.out.<pid>.<n>` when `SAL_OUT_UNIQUE` is set: tests that compile on many
 /// threads (or in many processes) opt in so they do not overwrite each other's binary.
-fn default_bin_name() -> String {
+fn default_bin_name(target: crate::target::Target) -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let suffix = target.platform().executable_suffix();
     if std::env::var_os("SAL_OUT_UNIQUE").is_some() {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!("a.out.{}.{n}", std::process::id())
+        format!("a.out.{}.{n}{suffix}", std::process::id())
     } else {
-        "a.out".to_string()
+        format!("a.out{suffix}")
     }
 }
 
@@ -720,7 +728,10 @@ fn link_binary_multi(
 ) -> Result<PathBuf, Vec<Diagnostic>> {
     let out_dir = root.join("target").join("sal-out");
     fs::create_dir_all(&out_dir).map_err(|e| vec![internal_diag(e.to_string())])?;
-    let bin = opts.output.clone().unwrap_or_else(|| out_dir.join(default_bin_name()));
+    let mut bin = opts.output.clone().unwrap_or_else(|| out_dir.join(default_bin_name(opts.toolchain.target)));
+    if opts.toolchain.target.is_windows() && bin.extension().is_none() {
+        bin.set_extension("exe");
+    }
     if let Some(parent) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| vec![internal_diag(e.to_string())])?;
     }
@@ -769,11 +780,16 @@ fn link_binary_multi(
     // objects, so linking a program does not recompile ~3.5k lines of C.
     let mut defs: Vec<&str> = sanitize_flags();
     let target_flag = format!("--target={}", opts.toolchain.target.triple());
-    if opts.toolchain.target.is_darwin() {
+    if opts.toolchain.target.is_experimental_native() {
         defs.push(&target_flag);
     }
-    // Threads (SPEC «Hilos»): the POSIX runtime uses pthreads.
-    defs.push("-pthread");
+    if opts.toolchain.target.is_windows() {
+        defs.push("-fms-runtime-lib=dll");
+        defs.push("-D_WIN32_WINNT=0x0A00");
+    } else {
+        // Threads (SPEC «Hilos»): the POSIX runtime uses pthreads.
+        defs.push("-pthread");
+    }
     if gpu_obj.is_some() {
         defs.push("-DSAL_USE_CUDA=1");
     }
@@ -787,7 +803,12 @@ fn link_binary_multi(
         defs.push("-flto");
     }
     let mut rt_srcs = vec![runtime.join("sal_runtime.c")];
-    rt_srcs.push(runtime.join("soso/linux_host_syscall.c"));
+    if opts.toolchain.target.is_windows() {
+        rt_srcs.push(runtime.join("windows/host_syscall.c"));
+        rt_srcs.push(runtime.join("windows/regex.cpp"));
+    } else {
+        rt_srcs.push(runtime.join("soso/linux_host_syscall.c"));
+    }
     rt_srcs.push(runtime.join("kernels.c"));
     rt_srcs.push(runtime.join("instrument.c"));
     rt_srcs.push(runtime.join("sal_threads.c"));
@@ -798,8 +819,11 @@ fn link_binary_multi(
     crate::rust_link::check_symbols(&rust, externs)?;
 
     let mut link = Command::new(&opts.toolchain.cc);
-    if opts.toolchain.target.is_darwin() {
+    if opts.toolchain.target.is_experimental_native() {
         link.arg(&target_flag);
+    }
+    if opts.toolchain.target.is_windows() {
+        link.arg("-fms-runtime-lib=dll");
     }
     for obj in obj_paths {
         link.arg(obj);
@@ -823,7 +847,13 @@ fn link_binary_multi(
     for lib in &rust.libs {
         link.arg(lib);
     }
-    link.arg("-o").arg(&bin).arg(opt_flag).arg("-lm").arg("-pthread");
+    link.arg("-o").arg(&bin).arg(opt_flag);
+    if opts.toolchain.target.is_windows() {
+        link.args(["-lws2_32", "-lbcrypt", "-lshell32", "-lmsvcprt",
+                   "-Xlinker", "/STACK:67108864"]);
+    } else {
+        link.args(["-lm", "-pthread"]);
+    }
     link.args(&rust.native);
     run_cmd(link)?;
     Ok(bin)
@@ -858,6 +888,7 @@ fn runtime_objects(
         defs.hash(&mut h);
         opt_flag.hash(&mut h);
         cc.hash(&mut h);
+        src.extension().hash(&mut h);
         let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("rt");
         let obj = dir.join(format!("{stem}-{:016x}.o", h.finish()));
         if !obj.is_file() {
@@ -868,7 +899,11 @@ fn runtime_objects(
                 std::process::id()
             ));
             let mut cmd = Command::new(cc);
-            cmd.arg("-c").arg(src).args(defs).arg(opt_flag).arg("-w").arg("-o").arg(&tmp);
+            cmd.arg("-c").arg(src).args(defs).arg(opt_flag).arg("-w");
+            if src.extension().is_some_and(|ext| ext == "cpp") {
+                cmd.args(["-std=c++17", "-fexceptions", "-fcxx-exceptions"]);
+            }
+            cmd.arg("-o").arg(&tmp);
             let child = cmd
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())

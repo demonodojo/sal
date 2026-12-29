@@ -1059,12 +1059,29 @@ pub fn emit_llvm_with_externs(
     emit_any_vtables(m, &user_fns, &mut s);
 
     if opts.emit_entry_main && !m.functions.iter().any(|f| f.name == "main") {
-        s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
+        emit_main_header(opts, &mut s);
         s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
         s.push_str("  ret i64 0\n}\n");
     }
 
+    if opts.target.is_windows() && (opts.emit_entry_main || m.functions.iter().any(|f| f.name == "main")) {
+        // The Windows CRT calls int main(int, char **), including on ARM64.
+        // Widen argc explicitly and truncate SAL's Int result to the C ABI.
+        s.push_str("define i32 @main(i32 %argc32, ptr %argv) {\n");
+        s.push_str("  %argc64 = zext i32 %argc32 to i64\n");
+        s.push_str("  %result64 = call i64 @__sal_native_main(i64 %argc64, ptr %argv)\n");
+        s.push_str("  %result32 = trunc i64 %result64 to i32\n");
+        s.push_str("  ret i32 %result32\n}\n");
+    }
     hoist_allocas(&s)
+}
+
+fn emit_main_header(opts: &LlvmOptions, s: &mut String) {
+    if opts.target.is_windows() {
+        s.push_str("define i64 @__sal_native_main(i64 %argc, ptr %argv) {\n");
+    } else {
+        s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
+    }
 }
 
 fn walk_insts_for_strings<F>(
@@ -2562,7 +2579,7 @@ fn emit_host_tensor_fn(
 ) {
     match entry {
         HostFnEntry::Main => {
-            s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
+            emit_main_header(opts, s);
             s.push_str("sal.entry:\n");
             s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");
             if opts.instrument {
@@ -7450,7 +7467,7 @@ fn emit_main_general(
     user_fns: &HashMap<String, &IrFunction>,
     s: &mut String,
 ) {
-    s.push_str("define i64 @main(i64 %argc, ptr %argv) {\n");
+    emit_main_header(opts, s);
     s.push_str("sal.entry:\n");
     begin_fused_aggs(f, opts.fn_sigs.get(&f.name), s);
     s.push_str("  call void @sal_runtime_init(i64 %argc, ptr %argv)\n");

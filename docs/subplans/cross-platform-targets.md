@@ -73,3 +73,6 @@ Se corrigen las llamadas a Diagnostic::new (el parámetro impl Into<String> no n
 
 ## Decimonoveno checkpoint
 Runtime Windows separado de la implementación POSIX de herramientas: descubre ejecutable, runtime y PATH mediante APIs Unicode, usa argv UTF-8 desde GetCommandLineW, GetTempPathW, GetFinalPathNameByHandleW y CreateProcessW para compilar/enlazar/capturar sin shell. COFF tiene fallback explícito para símbolos débiles en pruebas C. Se prepara el enlace de los cinco objetos C y regex.cpp. Las listas planas de objetos/argumentos de selfhost todavía necesitan migración a vectores (en particular rutas con espacios y redirecciones legacy); por ahora no se interpretan comandos de shell. Sin validación nativa ni CI.
+
+## Vigésimo checkpoint
+Se exponen los destinos experimentales windows-x86-64/windows-arm64 (MSVC) y se detecta el host Windows. Bootstrap propaga el triple al IR, Clang y linker, selecciona host_syscall.c y regex.cpp, enlaza Winsock/BCrypt/Shell32/MSVC C++ y reserva 64 MiB de pila. Se añade wrapper de entrada C int main para la ABI CRT y extensión .exe de salida. Se mantienen Linux/Soso/Darwin y se rechazan otros hosts para los nuevos targets, GPU/TPU y sanitizadores Windows no validados. Quedan gates nativos y selfhost/Standard; no se ha ejecutado CI ni publicado release.
