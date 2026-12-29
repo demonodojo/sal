@@ -3,6 +3,20 @@
 # program reaches is defined in one of them. Mirror of `src/rust_link.rs`; the selfhost always
 # builds the debug profile (it has no `--release`).
 import "../ast/tshape.sal"
+import "../../std/json/parse.sal"
+import "../../std/json/tape.sal"
+
+# A field of SALARGV1, measured in UTF-8 bytes. The prefix is added once
+# when dispatching a process or linker; fields can be concatenated freely.
+fn rust_arg_field(arg: &String) -> String ! alloc
+    int_to_str(arg.len()) + ":" + arg
+
+fn rust_host_info() -> String ! io, alloc
+    rustc = getenv(&"RUSTC")
+    if rustc.len() == 0
+        rustc = "rustc"
+    errf = tmp_path("rustc-host.err")
+    exec_capture(rustc, "SALARGV1:" + rust_arg_field(&errf) + rust_arg_field(&"-vV"))
 
 struct RustLink
     # What the link line adds: the static libraries, then the native libraries rustc names.
@@ -35,7 +49,11 @@ method RustLink.add_crate(&mut self, proot: &String, name: &String, dir: &String
         cargo = getenv(&"CARGO")
         if cargo.len() == 0
             cargo = "cargo"
-        args = "rustc --manifest-path " + manifest + " --lib --crate-type staticlib --message-format=json-render-diagnostics --color never --target-dir " + proot + "/target/sal-rust -- --print native-static-libs 2>" + errf
+        args = "SALARGV1:" + rust_arg_field(&errf) + rust_arg_field(&"rustc") + rust_arg_field(&"--manifest-path") + rust_arg_field(&manifest)
+        args = args + rust_arg_field(&"--lib") + rust_arg_field(&"--crate-type") + rust_arg_field(&"staticlib")
+        args = args + rust_arg_field(&"--message-format=json-render-diagnostics") + rust_arg_field(&"--color") + rust_arg_field(&"never")
+        args = args + rust_arg_field(&"--target-dir") + rust_arg_field(&(proot + "/target/sal-rust"))
+        args = args + rust_arg_field(&"--") + rust_arg_field(&"--print") + rust_arg_field(&"native-static-libs")
         json = exec_capture(cargo, args)
         stderr = read_file(errf)
         lib = static_lib_of(&json)
@@ -44,20 +62,46 @@ method RustLink.add_crate(&mut self, proot: &String, name: &String, dir: &String
             0
         else
             native = native_libs_of(&stderr, &lib)
-            self.args = self.args + " " + lib + " " + native
-            self.add_symbols(&lib)
+            if native.len() == 0
+                self.err = "E_TYPE: [rust] " + name + ": native-static-libs metadata unavailable; rebuild the crate"
+                0
+            else
+                self.args = self.args + rust_arg_field(&lib) + rust_native_fields(&native)
+                self.add_symbols(&lib)
 
 # The global symbols `lib` defines; when neither `nm` nor `llvm-nm` lists any, the check is off.
 method RustLink.add_symbols(&mut self, lib: &String) -> Int ! io, alloc
-    flags = "--defined-only -g --format=just-symbols " + lib + " 2>/dev/null"
-    syms = exec_capture("nm", flags)
+    errf = tmp_path("rust-nm.err")
+    flags = "SALARGV1:" + rust_arg_field(&errf) + rust_arg_field(&"--defined-only") + rust_arg_field(&"-g") + rust_arg_field(&"--format=just-symbols") + rust_arg_field(lib)
+    syms = exec_capture("llvm-nm", flags)
     if syms.len() == 0
-        syms = exec_capture("llvm-nm", flags)
-    if syms.len() == 0
+        syms = exec_capture("nm", flags)
+    host = rust_host_info()
+    if syms.len() == 0 || host.len() == 0
         self.known = 0
     else
-        self.symbols = self.symbols + syms + "\n"
+        darwin = host.contains("-apple-darwin")
+        self.symbols = self.symbols + rust_symbol_lines(&syms, darwin)
     0
+
+fn rust_symbol_lines(s: &String, darwin: Int) -> String ! alloc
+    out = ""
+    at = 0
+    while at < s.len()
+        nl = s.index_from("\n", at)
+        stop = if nl < 0
+            s.len()
+        else
+            nl
+        line = ts_trim(&s.slice(at, stop))
+        if line.len() > 0 && line.char(line.len() - 1) != 58
+            sym = if darwin == 1 && line.char(0) == 95
+                line.slice(1, line.len())
+            else
+                line.dup()
+            out = out + sym + "\n"
+        at = stop + 1
+    out
 
 # The `E_TYPE` of the first symbol of `syms` with no definition, "" when all have one.
 method RustLink.missing(&self, syms: &List[String]) -> String ! alloc
@@ -107,7 +151,47 @@ fn rust_crate_line(line: &String, proot: &String, out: &mut List[String]) -> Int
                 out.push(proot + "/" + line.slice(q + 1, e))
     0
 
-# The `.a` of the last `compiler-artifact` message of the build (the crate itself).
+# Decode Cargo JSON rather than searching for quotes: Windows paths contain
+# escaped backslashes, and filenames may contain spaces or Unicode.
+fn rust_archive_path(path: &String) -> Int ! alloc
+    n = path.len()
+    if n >= 2 && path.slice(n - 2, n).eq(".a") == 1
+        1
+    elsif n >= 4 && path.slice(n - 4, n).eq(".lib") == 1
+        1
+    else
+        0
+
+fn rust_artifact_from_doc(doc: &JsonDoc) -> String ! alloc
+    reason = 0
+    files = 0
+    root = doc.root
+    i = root + 1
+    end = root + doc.nodes.get(root).size
+    while i < end
+        node = doc.nodes.get(i)
+        if node.key.eq("reason") == 1 && node.str.eq("compiler-artifact") == 1
+            reason = 1
+        elsif node.key.eq("filenames") == 1 && node.kind == json_kind_array()
+            files = i
+        i = i + node.size
+    found = ""
+    if reason == 1 && files > 0
+        i = files + 1
+        end = files + doc.nodes.get(files).size
+        while i < end
+            node = doc.nodes.get(i)
+            if node.kind == json_kind_str() && rust_archive_path(&node.str) == 1
+                found = node.str.dup()
+            i = i + node.size
+    found
+
+fn rust_artifact_line(line: &String) -> String ! alloc
+    parsed = json_parse_copy(line, false)
+    match parsed
+        Ok(doc) => rust_artifact_from_doc(&doc)
+        Err(e) => ""
+
 fn static_lib_of(json: &String) -> String ! alloc
     found = ""
     at = 0
@@ -118,15 +202,26 @@ fn static_lib_of(json: &String) -> String ! alloc
         else
             nl
         line = json.slice(at, stop)
-        if line.contains("\"reason\":\"compiler-artifact\"") == 1
-            e = line.index_of(".a\"")
-            if e > 0
-                s = e
-                while s > 0 && line.char(s - 1) != 34
-                    s = s - 1
-                found = line.slice(s, e + 2)
+        candidate = rust_artifact_line(&line)
+        if candidate.len() > 0
+            found = candidate
         at = stop + 1
     found
+
+# rustc emits a whitespace-separated native-static-libs list. Preserve
+# order and duplicates (especially Darwin's -framework/name pairs).
+fn rust_native_fields(s: &String) -> String ! alloc
+    out = ""
+    i = 0
+    while i < s.len()
+        while i < s.len() && s.char(i) <= 32
+            i = i + 1
+        start = i
+        while i < s.len() && s.char(i) > 32
+            i = i + 1
+        if i > start
+            out = out + rust_arg_field(&s.slice(start, i))
+    out
 
 # `s` without ANSI escapes (`ESC [ ... letter`): rustc's note in color (`CARGO_TERM_COLOR=always`)
 # or a sidecar written by an older build would put `-lc\x1b[0m` on the link line.
@@ -157,7 +252,11 @@ fn ansi_final(c: Int) -> Int
 # The native libraries from rustc's note, kept next to the library for a build that cargo finds
 # fresh (it does not call rustc then); without either, the list of `std` on linux-gnu.
 fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
-    side = lib.slice(0, lib.len() - 2) + ".native"
+    ext = if lib.len() >= 4 && lib.slice(lib.len() - 4, lib.len()).eq(".lib") == 1
+        4
+    else
+        2
+    side = lib.slice(0, lib.len() - ext) + ".native"
     key = "native-static-libs:"
     k = stderr.index_of(key)
     if k >= 0
@@ -171,5 +270,7 @@ fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
         list
     elsif path_readable(side) == 1
         ts_trim(&ansi_strip(&read_file(side)))
-    else
+    elsif rust_host_info().contains("-linux-gnu") == 1
         "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc"
+    else
+        ""

@@ -91,3 +91,6 @@ Se conserva SAL_RUNTIME explícito y, sin override, se prioriza el runtime del �
 
 ## Vigesimoquinto checkpoint
 `exec_capture` acepta SALARGV1 con primer elemento ruta stderr y restantes argumentos individuales. POSIX usa posix_spawnp con stdout en fichero temporal privado y stderr separado; Win32 usa CreateProcessW con pipe y handle stderr. Devuelve stdout solo si el proceso termina correctamente en el protocolo nuevo; se conserva comportamiento legacy. Base para migrar Cargo y nm sin shell. Sin ejecución de CI ni validación nativa.
+
+## Vigesimosexto checkpoint
+Migración selfhost FFI: Cargo y nm se invocan por SALARGV1 con stderr separado, sin redirecciones de shell; se parsean mensajes JSON de Cargo usando std/json (incluidas rutas escapadas Windows) y se reconocen .a/.lib, con sidecar .native. Flags nativos conservan orden y repetición, y se normaliza el prefijo Mach-O según rustc -vV. El fallback GNU solo se emplea si se identifica un host Linux GNU; otros hosts sin metadatos reciben diagnóstico. Grafos con y sin FFI y archivo único con FFI usan el mismo vector de enlace. Pendiente acreditar selfhost compilando los módulos std/json, pruebas FFI nativas y tratamiento de flags con espacios que rustc no delimite. Sin CI.
