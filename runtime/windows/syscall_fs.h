@@ -8,16 +8,7 @@
 #include "error.h"
 #include <string.h>
 
-typedef struct {
-    uint64_t ino, size, mtime;
-    uint8_t file_type, pad[7];
-} SalWinStat;
-typedef struct {
-    uint64_t ino;
-    uint8_t file_type, name_len, name[255], pad[7];
-} SalWinDirent;
-_Static_assert(sizeof(SalWinStat) == 32, "Soso stat ABI");
-_Static_assert(sizeof(SalWinDirent) == 272, "Soso dirent ABI");
+#include "../host_syscall_abi.h"
 
 static wchar_t *sys_wide(int64_t ptr, int64_t len, int64_t *error) {
     if (!ptr) { *error = -SAL_EFAULT; return NULL; }
@@ -100,7 +91,7 @@ static int64_t sys_open(int64_t ptr, int64_t len, int64_t flags) {
 
 static int64_t sys_stat(int64_t ptr, int64_t len, int64_t output, int64_t cap) {
     if (!output) return -SAL_EFAULT;
-    if (cap < (int64_t)sizeof(SalWinStat)) return -SAL_EINVAL;
+    if (cap < (int64_t)sizeof(SosoStat)) return -SAL_EINVAL;
     int64_t error = 0;
     wchar_t *path = sys_wide(ptr, len, &error);
     if (!path) return error;
@@ -114,7 +105,7 @@ static int64_t sys_stat(int64_t ptr, int64_t len, int64_t output, int64_t cap) {
     DWORD code = GetLastError();
     CloseHandle(h);
     if (!ok) return sal_win_error(code);
-    SalWinStat out = {0};
+    SosoStat out = {0};
     out.ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
     out.size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
     uint64_t ticks = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
@@ -128,7 +119,7 @@ static int64_t sys_stat(int64_t ptr, int64_t len, int64_t output, int64_t cap) {
 
 static int64_t sys_getdents(int64_t id, int64_t output, int64_t cap) {
     if (!output) return -SAL_EFAULT;
-    if (cap < (int64_t)sizeof(SalWinDirent)) return -SAL_EINVAL;
+    if (cap < (int64_t)sizeof(SosoDirent)) return -SAL_EINVAL;
     SalWinFd *entry = sal_win_fd_acquire(id);
     if (!entry) return -SAL_EBADF;
     if (entry->kind != SAL_WIN_FD_DIRECTORY || !entry->directory_path) {
@@ -160,7 +151,7 @@ static int64_t sys_getdents(int64_t id, int64_t output, int64_t cap) {
         goto done;
     }
     WIN32_FIND_DATAW *data = &entry->directory_data;
-    SalWinDirent out = {0};
+    SosoDirent out = {0};
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1,
                                  NULL, 0, NULL, NULL);
     if (n <= 0) result = -SAL_EINVAL;
@@ -263,8 +254,8 @@ static int64_t sys_path_op(int64_t nr, int64_t ptr, int64_t len, int64_t ptr2, i
     wchar_t *path = sys_wide(ptr, len, &error);
     if (!path) return error;
     BOOL ok;
-    if (nr == 8) ok = CreateDirectoryW(path, NULL);
-    else if (nr == 9) ok = DeleteFileW(path);
+    if (nr == SOSO_SYS_MKDIR) ok = CreateDirectoryW(path, NULL);
+    else if (nr == SOSO_SYS_UNLINK) ok = DeleteFileW(path);
     else {
         wchar_t *other = sys_wide(ptr2, len2, &error);
         if (!other) { free(path); return error; }

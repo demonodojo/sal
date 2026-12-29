@@ -6,14 +6,7 @@
 #include "syscall_fs.h"
 #include "process.h"
 
-typedef struct {
-    uint64_t path_ptr, path_len, args_ptr, args_len;
-    uint64_t stdin_fd, stdout_fd, stderr_fd;
-    uint64_t argv_ptr, argv_count, envp_ptr, envp_count, log_fd, cwd_ptr, cwd_len;
-} SalWinSpawnIo;
-typedef struct { uint64_t ptr, len; } SalWinArg;
-_Static_assert(sizeof(SalWinSpawnIo) == 112, "Soso spawn ABI");
-_Static_assert(sizeof(SalWinArg) == 16, "Soso argv ABI");
+#include "../host_syscall_abi.h"
 
 typedef struct SalWinChild {
     DWORD pid;
@@ -38,7 +31,7 @@ static char *sys_spawn_string(uint64_t ptr, uint64_t len, int64_t *error) {
 
 static int64_t sys_spawn(int64_t ptr) {
     if (!ptr) return -SAL_EFAULT;
-    SalWinSpawnIo opts;
+    SosoSpawnIo opts;
     memcpy(&opts, (const void *)(uintptr_t)ptr, sizeof(opts));
     /* Explicitly reject unsupported legacy strings, custom environment
      * and log descriptors rather than silently dropping their semantics. */
@@ -62,7 +55,7 @@ static int64_t sys_spawn(int64_t ptr) {
     if (opts.argv_count) {
         const unsigned char *table = (const unsigned char *)(uintptr_t)opts.argv_ptr;
         for (size_t i = 0; i < argc; ++i) {
-            SalWinArg arg;
+            SosoArg arg;
             memcpy(&arg, table + i * sizeof(arg), sizeof(arg));
             argv[i] = sys_spawn_string(arg.ptr, arg.len, &error);
             if (!argv[i]) goto done;
@@ -77,7 +70,7 @@ static int64_t sys_spawn(int64_t ptr) {
     }
     const uint64_t specs[] = {opts.stdin_fd, opts.stdout_fd, opts.stderr_fd};
     for (int i = 0; i < 3; ++i) {
-        if (specs[i] == (uint64_t)(int64_t)-12) {
+        if (specs[i] == (uint64_t)SOSO_FD_CLOSED) {
             nulls[i] = CreateFileW(L"NUL", i == 0 ? GENERIC_READ : GENERIC_WRITE,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);

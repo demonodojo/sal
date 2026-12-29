@@ -4,6 +4,7 @@
  * translation unit for a supported compiler target until coverage is complete. */
 #if defined(_WIN32) && !defined(SAL_SOSO)
 #include "../sal_runtime.h"
+#include "../host_syscall_abi.h"
 #include "fd.h"
 #include "fs.h"
 #include "random.h"
@@ -11,21 +12,6 @@
 #include "syscall_fs.h"
 #include "syscall_env.h"
 #include "syscall_process.h"
-
-enum {
-    W_READ=1, W_WRITE=2, W_OPEN=3, W_CLOSE=4, W_STAT=6,
-    W_GETDENTS=7, W_MKDIR=8, W_UNLINK=9, W_WAIT=11, W_SLEEP=13, W_PIPE=21, W_SPAWN=22, W_KILL=52,
-    W_CHDIR=23, W_GETCWD=24, W_UPTIME=28, W_RENAME=70, W_CLOCK=72, W_GETENV=83,
-    W_TCP_CONNECT=29, W_TCP_LISTEN=30, W_TCP_ACCEPT=31,
-    W_READ_TIMEOUT=32, W_DNS_RESOLVE=40, W_GETRANDOM=78, W_FLOCK=93
-};
-
-typedef struct {
-    uint8_t addr[4];
-    uint16_t port;
-    uint16_t pad;
-} SalWinSockAddr;
-_Static_assert(sizeof(SalWinSockAddr) == 8, "Soso sockaddr ABI");
 
 static int timeout_value(int64_t value) {
     if (value < 0) return -1;
@@ -209,39 +195,39 @@ int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
                        int64_t a3, int64_t a4, int64_t a5) {
     (void)a4; (void)a5;
     switch (nr) {
-    case W_READ: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, -1);
-    case W_WRITE: return fd_io(a0, (void *)(uintptr_t)a1, a2, 1, -1);
-    case W_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, timeout_value(a3));
-    case W_CLOSE: return sal_win_fd_close(a0) ? 0 : -SAL_EBADF;
-    case W_PIPE: return pipe_create();
-    case W_OPEN: return sys_open(a0, a1, a2);
-    case W_STAT: return sys_stat(a0, a1, a2, a3);
-    case W_GETDENTS: return sys_getdents(a0, a1, a2);
-    case W_MKDIR: case W_UNLINK: case W_RENAME: return sys_path_op(nr, a0, a1, a2, a3);
-    case W_TCP_CONNECT: {
+    case SOSO_SYS_READ: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, -1);
+    case SOSO_SYS_WRITE: return fd_io(a0, (void *)(uintptr_t)a1, a2, 1, -1);
+    case SOSO_SYS_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, timeout_value(a3));
+    case SOSO_SYS_CLOSE: return sal_win_fd_close(a0) ? 0 : -SAL_EBADF;
+    case SOSO_SYS_PIPE: return pipe_create();
+    case SOSO_SYS_OPEN: return sys_open(a0, a1, a2);
+    case SOSO_SYS_STAT: return sys_stat(a0, a1, a2, a3);
+    case SOSO_SYS_GETDENTS: return sys_getdents(a0, a1, a2);
+    case SOSO_SYS_MKDIR: case SOSO_SYS_UNLINK: case SOSO_SYS_RENAME: return sys_path_op(nr, a0, a1, a2, a3);
+    case SOSO_SYS_TCP_CONNECT: {
         if (!a0) return -SAL_EFAULT;
-        SalWinSockAddr addr;
+        SosoSockAddr addr;
         memcpy(&addr, (const void *)(uintptr_t)a0, sizeof(addr));
         return insert_socket(sal_win_tcp_connect(addr.addr, addr.port, timeout_value(a1)));
     }
-    case W_TCP_LISTEN: {
+    case SOSO_SYS_TCP_LISTEN: {
         if (a0 < 0 || a0 > UINT16_MAX) return -SAL_EINVAL;
         const uint8_t loopback[4] = {127,0,0,1};
         return insert_socket(sal_win_tcp_listen(loopback, (uint16_t)a0, 8));
     }
-    case W_TCP_ACCEPT: return tcp_accept(a0, timeout_value(a1));
-    case W_DNS_RESOLVE: return dns_resolve(a0, a1, a2);
-    case W_SPAWN: return sys_spawn(a0);
-    case W_WAIT: return sys_wait(a0);
-    case W_KILL: return sys_kill(a0, a1);
-    case W_CHDIR: return sys_chdir(a0, a1);
-    case W_GETCWD: return sys_getcwd(a0, a1);
-    case W_GETENV: return sys_getenv(a0, a1, a2, a3);
-    case W_CLOCK: return sys_clock(a0, a1);
-    case W_UPTIME: return (int64_t)GetTickCount64();
-    case W_SLEEP: return sys_sleep(a0);
-    case W_FLOCK: return sys_flock(a0, a1);
-    case W_GETRANDOM:
+    case SOSO_SYS_TCP_ACCEPT: return tcp_accept(a0, timeout_value(a1));
+    case SOSO_SYS_DNS_RESOLVE: return dns_resolve(a0, a1, a2);
+    case SOSO_SYS_SPAWN_IO: return sys_spawn(a0);
+    case SOSO_SYS_WAIT: return sys_wait(a0);
+    case SOSO_SYS_KILL: return sys_kill(a0, a1);
+    case SOSO_SYS_CHDIR: return sys_chdir(a0, a1);
+    case SOSO_SYS_GETCWD: return sys_getcwd(a0, a1);
+    case SOSO_SYS_GETENV: return sys_getenv(a0, a1, a2, a3);
+    case SOSO_SYS_CLOCK_GETTIME: return sys_clock(a0, a1);
+    case SOSO_SYS_UPTIME_MS: return (int64_t)GetTickCount64();
+    case SOSO_SYS_SLEEP_MS: return sys_sleep(a0);
+    case SOSO_SYS_FLOCK: return sys_flock(a0, a1);
+    case SOSO_SYS_GETRANDOM:
         if (a1 < 0) return -SAL_EINVAL;
         if (a1 && !a0) return -SAL_EFAULT;
         return sal_win_random((void *)(uintptr_t)a0, (size_t)a1) < 0 ? -SAL_EIO : a1;

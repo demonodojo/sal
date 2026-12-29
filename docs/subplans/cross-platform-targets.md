@@ -124,3 +124,6 @@ Se extrae la ruta del directorio de caché como parámetro interno para test ais
 
 ## Trigesimosexto checkpoint
 Se corrige el timeout bajo contención de lectores/accept Win32: el descriptor reserva una plaza de lector mediante SRWLOCK y CONDITION_VARIABLE, sin retener el lock durante I/O; el tiempo de espera de plaza se descuenta del presupuesto de la operación. Timeout de lectura devuelve EAGAIN y accept conserva el sentinel del listener. Lecturas de longitud cero no adquieren plaza. Prueba determinista de contención y reutilización en windows_fd.c. Quedan timeout máximo representable por el adaptador int, consolas y validación nativa; no se ha ejecutado CI.
+
+## Trigesimoséptimo checkpoint
+Se centralizan números y layouts de la ABI de syscalls host en `runtime/host_syscall_abi.h`, compartido por los adaptadores POSIX y Windows. Se conservan exactamente los valores existentes y se añaden comprobaciones C11 de tamaño/offset de stat, dirent, sockaddr, spawn y argv; no se usan tipos de longitud dependiente del host en el wire format. Se eliminan las copias de estas estructuras en Windows y los números literales de mkdir/unlink. Los asserts se ejecutarán al compilar ambos adaptadores (incluido ARM64); no se ha ejecutado CI ni compilación nativa.
