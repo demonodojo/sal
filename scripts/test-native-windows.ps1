@@ -91,6 +91,10 @@ try {
             Assert-PeMachine $exe $machine
             Invoke-Checked $exe @()
         }
+        $allocTest = Join-Path $tmp 'alloc_size.exe'
+        Invoke-Checked $cc ($common + @('-std=c11', (Join-Path $repo 'tests/platform/alloc_size.c'), '-o', $allocTest))
+        Assert-PeMachine $allocTest $machine
+        Invoke-Checked $allocTest @()
         $argvTest = Join-Path $tmp 'link_argv.exe'
         Invoke-Checked $cc ($common + @((Join-Path $repo 'tests/platform/link_argv.c'), '-o', $argvTest))
         Invoke-Checked $argvTest @()

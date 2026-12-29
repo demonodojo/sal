@@ -130,3 +130,6 @@ Se centralizan números y layouts de la ABI de syscalls host en `runtime/host_sy
 
 ## Trigesimoctavo checkpoint
 Windows admite envp explícito de spawn: pares puntero/longitud confirmados en el kernel Soso (`read_spawn_env`), entradas NAME=VALUE UTF-8 convertidas a bloque UTF-16 ordenado con doble NUL. Tabla no vacía reemplaza el entorno del hijo; count=0 mantiene herencia. Se rechazan nombres inválidos y duplicados sin distinguir mayúsculas; no se modifica el entorno del padre. Se conserva sal_win_spawn como wrapper para usuarios existentes. Prueba de valores Unicode/vacíos, aislamiento y duplicados en windows_syscall_process.c. El shim POSIX actual ignora envp; falta armonizarlo, y todavía no se ha ejecutado validación nativa ni CI.
+
+## Trigesimonoveno checkpoint
+Revisión de memoria LP64/LLP64: se detecta que `(n + 15u) & ~15u` pierde los bits superiores a 32 en un size_t de 64 bits. Se centraliza el redondeo comprobado en `runtime/alloc_size.h`, se evita overflow de `used+n` en arenas y de conversión a i64 en instrumentación. No se impone límite adicional al tamaño representable. `tests/platform/alloc_size.c` cubre 4 GiB, SIZE_MAX y capacidad restante sin asignar grandes bloques; se añade a gates Linux (ASan/UBSan), Darwin y Windows. Pruebas preparadas, CI sin ejecutar.

@@ -119,6 +119,8 @@ case "$1" in
             trap 'rm -rf "$tmp"' EXIT
             clang -std=c11 -g -fsanitize=address,undefined tests/platform/linux_runtime_cache.c -o "$tmp/runtime-cache"
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/runtime-cache"
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/alloc_size.c -o "$tmp/alloc-size"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/alloc-size"
         fi
         ;;
     std)        cargo run "${LOCKED[@]}" --bin sal -- test ;;

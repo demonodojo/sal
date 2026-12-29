@@ -6,6 +6,7 @@
 #endif
 #endif
 #include "sal_runtime.h"
+#include "alloc_size.h"
 
 #ifdef SAL_SOSO
 #include "soso/platform.h"
@@ -173,11 +174,9 @@ static _Thread_local SalThreadState g_state;
 #endif
 
 static void *sal_sys_alloc_site(size_t n, const char *site) {
-    if (n == 0) {
-        n = 1;
-    }
-    n = (n + 15u) & ~15u;
+    if (!sal_alloc_round16(n, &n)) return NULL;
 #ifdef SAL_INSTRUMENT
+    if (n > INT64_MAX) return NULL;
     return sal_instrument_malloc((int64_t)n, 0, site ? site : "?");
 #elif defined(SAL_SOSO) || defined(_WIN64)
     /* The 64-bit Windows CRT heap is 16-byte aligned; keep ordinary
@@ -200,9 +199,10 @@ static void sal_sys_free(void *p) {
 }
 
 static SalPage *sal_page_map(size_t cap) {
-    size_t hdr = (sizeof(SalPage) + 15u) & ~15u;
-    if (cap > SIZE_MAX - hdr) {
+    size_t hdr;
+    if (!sal_alloc_round16(sizeof(SalPage), &hdr) || cap > SIZE_MAX - hdr) {
         sal_panic("arena size overflow");
+        return NULL;
     }
     size_t map_size = hdr + cap;
     unsigned char *raw;
@@ -282,12 +282,12 @@ static SalArena *sal_arena_owning(const void *p) {
 }
 
 static void *sal_arena_bump(SalArena *a, size_t n) {
-    if (n == 0) {
-        n = 1;
+    if (!sal_alloc_round16(n, &n)) {
+        sal_panic("arena size overflow");
+        return NULL;
     }
-    n = (n + 15u) & ~15u;
     SalPage *pg = a->pages;
-    if (pg && pg->off + n <= pg->cap) {
+    if (pg && sal_alloc_fits(pg->off, n, pg->cap)) {
         void *p = pg->data + pg->off;
         pg->off += n;
         return p;

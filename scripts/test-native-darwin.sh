@@ -49,6 +49,8 @@ grep -F E_TYPE invalid.log
 # Exercise selfhost on a multi-module fixture and an output path with spaces.
 clang "$repo/tests/platform/link_argv.c" -o link_argv
 ./link_argv
+clang -std=c11 "$repo/tests/platform/alloc_size.c" -o alloc_size
+./alloc_size
 cd "$repo"
 "$sal" --target "$target" selfhost --out "$tmp/selfhost stage2"
 cd "$tmp"
