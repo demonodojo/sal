@@ -28,3 +28,6 @@ Se aísla la dependencia de sys/random.h en el emulador POSIX de syscalls de Sos
 
 ## Cuarto checkpoint
 Win32: memoria virtual de arenas con VirtualAlloc/VirtualFree, heap CRT compatible con free/realloc (64 bits), reloj monotónico QPC y SRWLOCK en el runtime e instrumentación. Se conserva el backend POSIX/Soso. La pila principal Windows se deberá reservar en el enlazador; siguen pendientes regex, cabeceras/funciones POSIX de archivos y procesos, ABI de syscalls, validación de instrumentación y compilación nativa.
+
+## Quinto checkpoint
+Darwin: descubrimiento de ejecutable mediante _NSGetExecutablePath con capacidad dinámica y realpath, copia del ejecutable propio y búsqueda de runtime junto al binario instalado. Se habilitan las extensiones Darwin donde se define _POSIX_C_SOURCE. Todavía quedan las rutas de compilación y los comandos shell de selfhost, y se necesita probar desde un paquete fuera del checkout.

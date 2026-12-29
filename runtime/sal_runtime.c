@@ -1,6 +1,9 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 #include "sal_runtime.h"
 
@@ -45,6 +48,32 @@
 #if !defined(SAL_SOSO) && __has_include(<execinfo.h>)
 #include <execinfo.h>
 #define SAL_HAVE_BACKTRACE 1
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+
+/* The path can exceed a fixed buffer. Darwin returns the needed capacity. */
+static char *sal_darwin_executable_path(void) {
+    uint32_t cap = 0;
+    char dummy;
+    if (_NSGetExecutablePath(&dummy, &cap) != -1 || cap == 0) {
+        return NULL;
+    }
+    char *path = (char *)malloc(cap);
+    if (!path) {
+        return NULL;
+    }
+    if (_NSGetExecutablePath(path, &cap) != 0) {
+        free(path);
+        return NULL;
+    }
+    char *resolved = realpath(path, NULL);
+    if (resolved) {
+        free(path);
+        return resolved;
+    }
+    return path;
+}
 #endif
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/stat.h>
@@ -964,6 +993,15 @@ int64_t sal_copy_self(const char *dst) {
 #ifdef __linux__
     if (sal_copy_file("/proc/self/exe", dst) == 0) {
         return 0;
+    }
+#elif defined(__APPLE__)
+    char *exe = sal_darwin_executable_path();
+    if (exe) {
+        int64_t rc = sal_copy_file(exe, dst);
+        free(exe);
+        if (rc == 0) {
+            return 0;
+        }
     }
 #endif
     if (g_argv && g_argc > 0 && g_argv[0]) {
@@ -4880,6 +4918,39 @@ static int find_runtime_dir(char *out, size_t n) {
                 return 0;
             }
         }
+    }
+#elif defined(__APPLE__)
+    char *exe = sal_darwin_executable_path();
+    if (exe) {
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = 0;
+            const char *relative[] = {"../runtime", "runtime"};
+            for (size_t i = 0; i < sizeof(relative) / sizeof(relative[0]); ++i) {
+                int written = snprintf(out, n, "%s/%s", exe, relative[i]);
+                if (written < 0 || (size_t)written >= n) {
+                    continue;
+                }
+                const char suffix[] = "/sal_runtime.c";
+                size_t len = (size_t)written;
+                if (len > SIZE_MAX - sizeof(suffix)) {
+                    continue;
+                }
+                char *candidate = (char *)malloc(len + sizeof(suffix));
+                if (!candidate) {
+                    continue;
+                }
+                memcpy(candidate, out, len);
+                memcpy(candidate + len, suffix, sizeof(suffix));
+                int found = access(candidate, R_OK) == 0;
+                free(candidate);
+                if (found) {
+                    free(exe);
+                    return 0;
+                }
+            }
+        }
+        free(exe);
     }
 #endif
     snprintf(out, n, "runtime");
