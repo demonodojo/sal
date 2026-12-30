@@ -283,6 +283,12 @@ fn main() -> Int ! alloc
         Invoke-Checked (Join-Path $cargoTarget 'debug/standard.exe') @('check', 'graph.sal')
         $ffi = Join-Path $tmp 'ffi project'
         Copy-Item -LiteralPath (Join-Path $repo 'tests/platform/ffi-space') -Destination $ffi -Recurse
+        # Do not depend on checkout's core.autocrlf: exercise explicit CRLF
+        # and legal TOML whitespace around the [rust] header and crate key.
+        $manifestPath = Join-Path $ffi 'Sal.toml'
+        $manifest = [System.IO.File]::ReadAllText($manifestPath).Replace("`r`n", "`n")
+        $manifest = $manifest.Replace('[rust]', "`t[rust] `t").Replace('native =', "`tnative`t =")
+        [System.IO.File]::WriteAllText($manifestPath, $manifest.Replace("`n", "`r`n"), [System.Text.UTF8Encoding]::new($false))
         $oldRuntime = $env:SAL_RUNTIME
         Push-Location $ffi
         try {
