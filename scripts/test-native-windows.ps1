@@ -293,13 +293,14 @@ fn main() -> Int ! alloc
         Push-Location $ffi
         try {
             $env:SAL_RUNTIME = Join-Path $repo 'runtime'
-            # First build records rustc's real native-static-libs. Subsequent
-            # builds exercise a cached note containing a quoted archive path
-            # with spaces and a comma, plus repeated SDK libraries.
+            # First validate both compilers against real Cargo. Cargo may
+            # replay native-static-libs diagnostics even for fresh units;
+            # never require artificial metadata to survive a real note.
             $nativeSidecar = $null
+            $baseline = $null
+            $bootFfi = Join-Path $tmp 'ffi bootstrap.exe'
+            $selfFfi = Join-Path $tmp 'ffi selfhost.exe'
             foreach ($source in @('main.sal', 'graph.sal')) {
-                $bootFfi = Join-Path $tmp 'ffi bootstrap.exe'
-                $selfFfi = Join-Path $tmp 'ffi selfhost.exe'
                 Invoke-Checked $sal @('--target', $target, '-o', $bootFfi, 'build', $source)
                 Assert-PeMachine $bootFfi $machine
                 & $bootFfi
@@ -308,21 +309,86 @@ fn main() -> Int ! alloc
                     $notes = @(Get-ChildItem -LiteralPath 'target/sal-rust' -Filter '*.native' -File -Recurse)
                     if ($notes.Count -ne 1) { throw 'expected one Rust FFI native sidecar' }
                     $nativeSidecar = $notes[0].FullName
-                    $archive = [System.IO.Path]::ChangeExtension($nativeSidecar, '.lib')
-                    $copy = Join-Path $tmp 'native copy, fixture.lib'
-                    Copy-Item -LiteralPath $archive -Destination $copy
-                    $cachedNote = (Get-Content -LiteralPath $nativeSidecar -Raw).Trim() + ' "' + $copy + '" kernel32.lib kernel32.lib'
-                    [System.IO.File]::WriteAllText($nativeSidecar, $cachedNote)
-                } elseif ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -ne $cachedNote) {
-                    throw 'bootstrap did not preserve cached native link metadata'
+                    $baseline = (Get-Content -LiteralPath $nativeSidecar -Raw).Trim()
+                    if (-not $baseline) { throw 'empty Rust FFI native metadata' }
+                } elseif ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -cne $baseline) {
+                    throw 'bootstrap changed real native link metadata'
                 }
                 Invoke-Checked $stage2 @($source, '-o', $selfFfi)
                 Assert-PeMachine $selfFfi $machine
                 & $selfFfi
                 if ($LASTEXITCODE -ne 12) { throw 'selfhost Rust FFI returned wrong result' }
-                if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -ne $cachedNote) {
-                    throw 'selfhost did not preserve cached native link metadata'
+                if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -cne $baseline) {
+                    throw 'selfhost changed real native link metadata'
                 }
+            }
+
+            # Deterministically exercise both Cargo responses with the real
+            # archive. The fixture supplies only compiler-artifact JSON and
+            # optional stderr; SAL still performs the real PE link and run.
+            $cargoFixture = Join-Path $tmp 'cargo cache fixture.exe'
+            Invoke-Checked $cc ($common + @('-std=c11', (Join-Path $repo 'tests/platform/cargo_cache_fixture.c'), '-o', $cargoFixture))
+            Assert-PeMachine $cargoFixture $machine
+            $archive = [System.IO.Path]::ChangeExtension($nativeSidecar, '.lib')
+            $copy = Join-Path $tmp 'native copy, fixture.lib'
+            Copy-Item -LiteralPath $archive -Destination $copy
+            $cachedNote = $baseline + ' "' + $copy + '" kernel32.lib kernel32.lib'
+            $missing = Join-Path $tmp 'native missing, fixture.lib'
+            $oldCargo = $env:CARGO
+            $oldArtifact = $env:SAL_TEST_CARGO_ARTIFACT_JSON
+            $oldNote = $env:SAL_TEST_CARGO_NOTE
+            try {
+                $env:CARGO = $cargoFixture
+                $env:SAL_TEST_CARGO_ARTIFACT_JSON = (@{
+                    reason = 'compiler-artifact'; filenames = @($archive); fresh = $true
+                } | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii)
+                foreach ($compiler in @($sal, $stage2)) {
+                    $isBootstrap = $compiler -eq $sal
+                    $out = if ($isBootstrap) { $bootFfi } else { $selfFfi }
+                    $env:SAL_TEST_CARGO_NOTE = $null
+                    [System.IO.File]::WriteAllText($nativeSidecar, $cachedNote)
+                    foreach ($source in @('main.sal', 'graph.sal')) {
+                        $arguments = if ($isBootstrap) {
+                            @('--target', $target, '-o', $out, 'build', $source)
+                        } else {
+                            @($source, '-o', $out)
+                        }
+                        Invoke-Checked $compiler $arguments
+                        Assert-PeMachine $out $machine
+                        & $out
+                        if ($LASTEXITCODE -ne 12) { throw 'cached Rust FFI returned wrong result' }
+                        if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -cne $cachedNote) {
+                            throw 'compiler did not preserve native metadata when Cargo emitted no note'
+                        }
+                    }
+
+                    # A missing quoted archive must fail at the linker: this
+                    # proves the additional cached path was actually used.
+                    $invalidNote = $baseline + ' "' + $missing + '" kernel32.lib kernel32.lib'
+                    [System.IO.File]::WriteAllText($nativeSidecar, $invalidNote)
+                    $diag = (& $compiler @arguments 2>&1 | Out-String)
+                    if ($LASTEXITCODE -eq 0 -or $diag -notmatch [regex]::Escape('native missing, fixture.lib')) {
+                        throw "cached missing archive was not diagnosed by linker: $diag"
+                    }
+                    if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -cne $invalidNote) {
+                        throw 'failed link unexpectedly changed native metadata'
+                    }
+
+                    # A real/replayed note is authoritative over a stale
+                    # sidecar; refreshing must make the next link succeed.
+                    $env:SAL_TEST_CARGO_NOTE = $baseline
+                    Invoke-Checked $compiler $arguments
+                    Assert-PeMachine $out $machine
+                    & $out
+                    if ($LASTEXITCODE -ne 12) { throw 'refreshed Rust FFI returned wrong result' }
+                    if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -cne $baseline) {
+                        throw 'compiler did not refresh native metadata from Cargo note'
+                    }
+                }
+            } finally {
+                $env:CARGO = $oldCargo
+                $env:SAL_TEST_CARGO_ARTIFACT_JSON = $oldArtifact
+                $env:SAL_TEST_CARGO_NOTE = $oldNote
             }
         } finally {
             Pop-Location
