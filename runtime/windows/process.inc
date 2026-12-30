@@ -204,13 +204,17 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
 static int win_link(const char *const *objects, size_t count, const char *out_path, int source) {
     char *rdir = win_runtime_dir(), *cc = win_tool("SAL_CC", "clang");
     const char *names[] = {"sal_runtime.c", "windows/host_syscall.c", "kernels.c",
-                           "instrument.c", "sal_threads.c", "windows/regex.cpp"};
-    char *files[6] = {0};
+                           "instrument.c", "sal_threads.c", "windows/regex.c",
+                           "windows/ere/regcomp.c", "windows/ere/regexec.c",
+                           "windows/ere/regerror.c", "windows/ere/regfree.c",
+                           "windows/ere/regstrlcpy.c"};
+    enum { file_count = sizeof(names) / sizeof(*names) };
+    char *files[file_count] = {0};
     const char **argv = count <= SIZE_MAX / sizeof(char *) - 48
         ? calloc(count + 48, sizeof(*argv)) : NULL;
     int rc = 1;
     if (!rdir || !cc || !argv) goto done;
-    for (size_t i = 0; i < 6; ++i) {
+    for (size_t i = 0; i < file_count; ++i) {
         files[i] = win_join_path(rdir, names[i]);
         if (!files[i]) goto done;
     }
@@ -222,19 +226,16 @@ static int win_link(const char *const *objects, size_t count, const char *out_pa
     if (source) { argv[n++] = "-x"; argv[n++] = "c"; }
     for (size_t i = 0; i < count; ++i) argv[n++] = objects[i];
     argv[n++] = "-x"; argv[n++] = "c";
-    for (size_t i = 0; i < 5; ++i) argv[n++] = files[i];
-    argv[n++] = "-x"; argv[n++] = "c++";
-    argv[n++] = "-fexceptions"; argv[n++] = "-fcxx-exceptions";
-    argv[n++] = files[5];
+    for (size_t i = 0; i < file_count; ++i) argv[n++] = files[i];
     argv[n++] = "-x"; argv[n++] = "none";
     argv[n++] = "-o"; argv[n++] = out_path;
-    argv[n++] = "-lws2_32"; argv[n++] = "-lbcrypt"; argv[n++] = "-lshell32"; argv[n++] = "-lmsvcprt";
+    argv[n++] = "-lws2_32"; argv[n++] = "-lbcrypt"; argv[n++] = "-lshell32";
     argv[n++] = "-Xlinker"; argv[n++] = "/NODEFAULTLIB:libcmt";
     argv[n++] = "-lmsvcrt"; argv[n++] = "-lucrt"; argv[n++] = "-lvcruntime";
     argv[n++] = "-Xlinker"; argv[n++] = "/STACK:67108864";
     rc = win_run(argv, n);
 done:
-    for (size_t i = 0; i < 6; ++i) free(files[i]);
+    for (size_t i = 0; i < file_count; ++i) free(files[i]);
     free(argv); free(rdir); free(cc);
     return rc;
 }

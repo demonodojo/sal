@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Experimental native Windows gate. Run in an initialized MSVC/Windows SDK
-# developer environment with Rust, LLVM clang/clang++ and llvm-lib on PATH.
+# developer environment with Rust, LLVM clang and llvm-lib on PATH.
 # This script is not a release workflow; it must pass on both native CPUs.
 [CmdletBinding()]
 param()
@@ -58,9 +58,8 @@ if ($env:PROCESSOR_ARCHITEW6432 -and $env:PROCESSOR_ARCHITEW6432 -ne $env:PROCES
     throw 'emulated process is not a native architecture gate'
 }
 $cc = if ($env:SAL_CC) { $env:SAL_CC } else { 'clang' }
-$cxx = if ($env:SAL_CXX) { $env:SAL_CXX } else { 'clang++' }
 $lib = if ($env:SAL_LIB) { $env:SAL_LIB } else { 'llvm-lib' }
-Get-Command $cc, $cxx, $lib, cargo -ErrorAction Stop | Out-Null
+Get-Command $cc, $lib, cargo -ErrorAction Stop | Out-Null
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $cargoTarget = Join-Path $repo 'target'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('sal native smoke ' + [Guid]::NewGuid().ToString('N'))
@@ -106,9 +105,12 @@ try {
         Invoke-Checked $cc ($common + @((Join-Path $repo 'tests/platform/link_argv.c'), '-o', $argvTest))
         Invoke-Checked $argvTest @()
         $regexTest = Join-Path $tmp 'windows_regex.exe'
-        Invoke-Checked $cxx ($common + @('-std=c++17', '-fexceptions', '-fcxx-exceptions',
-            (Join-Path $repo 'tests/platform/windows_regex.cpp'),
-            (Join-Path $repo 'runtime/windows/regex.cpp'), '-o', $regexTest))
+        $regexSources = @('regex.c', 'ere/regcomp.c', 'ere/regexec.c', 'ere/regerror.c',
+                          'ere/regfree.c', 'ere/regstrlcpy.c') | ForEach-Object {
+            Join-Path $repo "runtime/windows/$_"
+        }
+        Invoke-Checked $cc ($common + @('-std=c11', (Join-Path $repo 'tests/platform/windows_regex.c')) +
+                           $regexSources + @('-o', $regexTest))
         Invoke-Checked $regexTest @()
 
         @'

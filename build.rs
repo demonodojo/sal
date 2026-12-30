@@ -27,30 +27,36 @@ fn build_windows_regex() {
     }
     assert_eq!(env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"),
         "SAL's experimental Windows port requires the MSVC ABI");
-    // The Rust bootstrap recursively compiles the complete selfhost graph.
-    // Match the virtual stack reservation of generated Windows executables.
+    // Reserve virtual stack address space for the recursive bootstrap and
+    // Standard compiler driver, consistent with generated SAL executables.
+    // Reservation alone does not commit physical memory.
     println!("cargo:rustc-link-arg-bins=/STACK:67108864");
-    println!("cargo:rerun-if-env-changed=SAL_CXX");
+    println!("cargo:rerun-if-env-changed=SAL_CC");
     println!("cargo:rerun-if-env-changed=SAL_LIB");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let target = env::var("TARGET").expect("TARGET");
-    let object = out.join("sal_win_regex.obj");
     let archive = out.join("sal_win_regex.lib");
-    let cxx = env::var_os("SAL_CXX").unwrap_or_else(|| "clang++".into());
-    let status = Command::new(cxx)
-        .arg(format!("--target={target}"))
-        .args(["-std=c++17", "-fexceptions", "-fcxx-exceptions", "-fms-runtime-lib=dll",
-               "-O2", "-c", "runtime/windows/regex.cpp", "-o"])
-        .arg(&object).status().expect("launch native Clang C++ compiler");
-    assert!(status.success(), "compile Windows regex backend");
+    let cc = env::var_os("SAL_CC").unwrap_or_else(|| "clang".into());
+    let sources = ["regex.c", "ere/regcomp.c", "ere/regexec.c", "ere/regerror.c",
+                   "ere/regfree.c", "ere/regstrlcpy.c"];
+    let mut objects = Vec::new();
+    for (i, source) in sources.iter().enumerate() {
+        let object = out.join(format!("sal_ere_{i}.obj"));
+        let status = Command::new(&cc)
+            .arg(format!("--target={target}"))
+            .args(["-std=c11", "-fms-runtime-lib=dll", "-O2", "-w", "-c"])
+            .arg(Path::new("runtime/windows").join(source)).arg("-o").arg(&object)
+            .status().expect("launch native Clang C compiler");
+        assert!(status.success(), "compile Windows regex source {source}");
+        objects.push(object);
+    }
     let lib = env::var_os("SAL_LIB").unwrap_or_else(|| "llvm-lib".into());
     let status = Command::new(lib).arg("/nologo")
-        .arg(format!("/out:{}", archive.display())).arg(&object)
+        .arg(format!("/out:{}", archive.display())).args(objects)
         .status().expect("launch native LLVM librarian");
     assert!(status.success(), "archive Windows regex backend");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=sal_win_regex");
-    println!("cargo:rustc-link-lib=dylib=msvcprt");
 }
 
 fn main() {

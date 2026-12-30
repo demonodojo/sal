@@ -805,7 +805,10 @@ fn link_binary_multi(
     let mut rt_srcs = vec![runtime.join("sal_runtime.c")];
     if opts.toolchain.target.is_windows() {
         rt_srcs.push(runtime.join("windows/host_syscall.c"));
-        rt_srcs.push(runtime.join("windows/regex.cpp"));
+        for source in ["regex.c", "ere/regcomp.c", "ere/regexec.c", "ere/regerror.c",
+                       "ere/regfree.c", "ere/regstrlcpy.c"] {
+            rt_srcs.push(runtime.join("windows").join(source));
+        }
     } else {
         rt_srcs.push(runtime.join("soso/linux_host_syscall.c"));
     }
@@ -849,7 +852,7 @@ fn link_binary_multi(
     }
     link.arg("-o").arg(&bin).arg(opt_flag);
     if opts.toolchain.target.is_windows() {
-        link.args(["-lws2_32", "-lbcrypt", "-lshell32", "-lmsvcprt",
+        link.args(["-lws2_32", "-lbcrypt", "-lshell32",
                    "-Xlinker", "/NODEFAULTLIB:libcmt", "-lmsvcrt", "-lucrt", "-lvcruntime",
                    "-Xlinker", "/STACK:67108864"]);
     } else {

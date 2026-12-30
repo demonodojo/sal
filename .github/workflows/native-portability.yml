@@ -83,7 +83,7 @@ jobs:
           # Prefer the LLVM tools supplied by the runner/VS installation.
           # Fail explicitly if the image lacks a required tool rather than
           # silently testing a different target or skipping the job.
-          Get-Command clang, clang++, llvm-lib, llvm-nm -ErrorAction Stop
+          Get-Command clang, llvm-lib, llvm-nm -ErrorAction Stop
           clang --version
           if ($LASTEXITCODE -ne 0) { throw 'clang failed' }
       - uses: actions/setup-python@v5
