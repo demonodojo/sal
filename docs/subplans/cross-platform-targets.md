@@ -210,3 +210,5 @@ Commits de desarrollo: 4756ee09909ff69d7d5772782f19b5c805b651f6 (adaptador y tes
 Validación exploratoria local Linux: Clang 17 -### para x86_64-pc-windows-msvc y aarch64-pc-windows-msvc transmite los argumentos individuales al linker en orden. Con Clang 17, llvm-ar y lld-link se han enlazado dos PE32+ (x86-64 y ARM64) a partir de objetos COFF C mínimos, con /LIBPATH con espacios, kernel32.lib repetida, /defaultlib:msvcrt y una ruta de archivo con espacios/coma; exit 0 en ambos enlaces. Las bibliotecas de esa prueba son archivos sintéticos, no el SDK ni Rust; no se ejecutaron los PE. El entorno local no dispone de cargo/rustc ni PowerShell, por lo que aún no acredita los cambios Rust/SAL o el gate nativo.
 
 Siguiente ronda: ejecutar CI completa Linux/Soso y las cuatro plataformas nativas sobre el nuevo SHA. Confirmar FFI bootstrap y stage2, ownership String/Bytes, arena/memoria y empaquetado/instalación reubicada; investigar cualquier fallo sin reducir gates. No fusionar ni publicar.
+
+Se activa la sexta ronda con un commit normal de este roadmap; el resultado queda pendiente y se documentará después de verificar los jobs del SHA exacto.
