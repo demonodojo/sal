@@ -890,6 +890,17 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
     for item in &prog.items {
         let Item::Impl(imp) = item else { continue };
         let Type::Named { name, args, .. } = &imp.target else { continue };
+        if impl_type_params(&imp.target).is_some() {
+            if !env.builtin_protocol_impls.iter().any(|previous| {
+                types_equal_modulo_span(&previous.target, &imp.target)
+                    && previous.protocols.len() == imp.protocols.len()
+                    && previous.protocols.iter().zip(&imp.protocols).all(|(a, b)|
+                        a.name == b.name && same_protocol_args(&a.args, &b.args))
+            }) {
+                env.builtin_protocol_impls.push(imp.clone());
+            }
+            continue;
+        }
         if !args.is_empty() || !crate::methods::primitive_protocol_receiver(name) { continue; }
         let claims = env.primitive_protocols.entry(name.clone()).or_default();
         for claim in &imp.protocols {
@@ -924,6 +935,19 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
     if name == "Dict" && args.len() == 2 && is_builtin_mapping_protocol(&want.name) {
         return builtin_dict_key(&args[0])
             && same_protocol_args(args, &want.args);
+    }
+    // A validated explicit builtin impl supplies nominal evidence, not
+    // merely a coincidentally named method or a hard-coded Collection claim.
+    if env.builtin_protocol_impls.iter().any(|imp| {
+        let Type::Named { name: target, .. } = &imp.target else { return false; };
+        let Some(params) = impl_type_params(&imp.target) else { return false; };
+        if target != name || params.len() != args.len() { return false; }
+        let sub: HashMap<String, Type> = params.into_iter().zip(args.iter().cloned()).collect();
+        imp.protocols.iter().any(|claim| protocol_name_matches(&claim.name, &want.name)
+            && same_protocol_args(&claim.args.iter().map(|a|
+                crate::specialize::subst(a, &sub)).collect::<Vec<_>>(), &want.args))
+    }) {
+        return true;
     }
     let (claims, params): (&[ProtocolClaim], &[String]) = if let Some(s) = env.structs.get(name) {
         (&s.protocols, &s.type_params)

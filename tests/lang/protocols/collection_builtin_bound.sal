@@ -1,0 +1,12 @@
+# exit: 3
+import "../../../std/prelude.sal"
+
+fn size[C: Collection[Int]](xs: &C) -> Int
+    xs.len()
+
+fn main() -> Int ! alloc
+    xs = List.new[Int]()
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    size(&xs)

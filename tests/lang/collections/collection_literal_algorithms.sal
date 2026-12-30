@@ -1,0 +1,13 @@
+# exit: 42
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    xs = [1, 2, 3]
+    ys = xs.map x => x * 7
+    total = ys.reduce(0) (acc, y) => acc + y
+    if xs.is_empty()
+        return 1
+    pos = xs.find_index x => x == 2 && true
+    if pos != 1
+        return 2
+    total

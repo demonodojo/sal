@@ -3692,8 +3692,22 @@ fn infer_impl_list_has(impls: &List[TImpl], actual: &String, want: &String, i: I
         empty = List.new[String]()
         if mapping_type_equal(&imp.target, actual) == 1 && infer_claim_list_has(&imp.protocols, &empty, &empty, want, 0) == 1
             1
+        elsif infer_builtin_impl_evidence(&imp, actual, want) == 1
+            1
         else
             infer_impl_list_has(impls, actual, want, i + 1)
+
+# Generic builtin impl headers are checked by the protocol pass. Substitute
+# their target parameters with the concrete container arguments.
+fn infer_builtin_impl_evidence(imp: &TImpl, actual: &String, want: &String) -> Int ! alloc
+    base = ty_base(&imp.target)
+    if builtin_impl_target(&base) == 0 || ty_base(actual).eq(&base) == 0
+        return 0
+    params = tg_args(&imp.target)
+    values = tg_args(actual)
+    if params.len() != builtin_impl_arity(&base) || params.len() != values.len()
+        return 0
+    infer_claim_list_has(&imp.protocols, &params, &values, want, 0)
 
 fn ic_fill_empty(xs: &mut List[String], n: Int) -> Int ! alloc
     if n <= 0

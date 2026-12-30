@@ -1,0 +1,14 @@
+# exit: 42
+import "../../../std/prelude.sal"
+
+fn main() -> Int ! alloc
+    let xs: List[Int] = []
+    if !xs.is_empty()
+        return 1
+    if xs.any x => x > 0 && true
+        return 2
+    if !xs.all(x => x > 0 && true)
+        return 3
+    if xs.find_index(x => x > 0 && true) != 0 - 1
+        return 4
+    xs.reduce(42) (acc, x) => acc + x

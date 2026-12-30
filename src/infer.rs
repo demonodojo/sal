@@ -42,6 +42,9 @@ pub struct TypeEnv {
     pub protocols: HashMap<String, ProtocolDef>,
     /// Explicit primitive claims visible in the current module; never inferred from method names.
     pub primitive_protocols: HashMap<String, Vec<ProtocolClaim>>,
+    /// Visible generic builtin impl headers. The ordinary protocol pass
+    /// validates the signatures; evidence instantiates their declared parameters.
+    pub builtin_protocol_impls: Vec<ImplDef>,
     /// `FnDef` for signature checks (protocols, effects on methods); bodies are empty
     /// (`FnDef::signature`), except in a fn with a callback parameter.
     pub fn_defs: HashMap<String, FnDef>,
@@ -109,6 +112,7 @@ impl Default for TypeEnv {
             statics: Default::default(),
             protocols: HashMap::new(),
             primitive_protocols: HashMap::new(),
+            builtin_protocol_impls: Vec::new(),
             fn_defs: HashMap::new(),
             protocol_calls: Default::default(),
             any_coercions: Default::default(),

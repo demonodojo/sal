@@ -26,7 +26,7 @@ Native `List[T]` should supply read, mutable, growable, builder and iterable evi
 
 Both compilers must resolve the same nominal evidence and diagnostics; add protocol tests for missing contracts, wrong element type, immutable custom builders, generic bounds, imports, and borrowed vs consuming traversal. Test interoperability without weakening existing Mapping dispatch: a type claiming both contracts must resolve integer bracket access unambiguously or produce an explicit diagnostic. The native List/Array construction paths must not depend on dynamic dispatch or a heap allocation for scalar fixed arrays.
 
-## Proposed common Collection[T] abstraction
+## Common Collection[T] abstraction
 
 Separate generic borrowed traversal from positional access, resizing and construction. Collection is a semantic contract over elements, not necessarily a sequence; sets can iterate without indexing, and mappings expose entries (or explicit keys/values views), not implicitly values alone.
 
@@ -70,3 +70,12 @@ Separate generic borrowed traversal from positional access, resizing and constru
 - Both compilers resolve a custom literal target by matching Sequence[T] and SequenceBuilder[T], with no MutableSequence requirement; consuming build_empty/build_append calls replace the owning temporary after each element. Native List retains its dedicated path.
 - Native protocol evidence, generic dispatch for built-in types, mutable/growable/iterable relationship checks and bracket/iteration dispatch are still pending. No runtime claims are registered ahead of their implementation.
 - All changes remain unvalidated; tests and parity must be executed before merging.
+
+## Checkpoint: reuse the existing Collection protocol
+
+The prelude already contained Collection[T], with provided map/reduce/filter/each/any/all/count implementations for List. No parallel Collection protocol or second set of algorithms is introduced.
+
+- Separated legacy List mutation requirements (set/push/pop) into ListMutation[T]. List still has all its concrete methods and claims both protocols. A generic function relying on mutation under a Collection bound must now request the separate capability; this is an intentional draft API change.
+- Added provided is_empty and find_index (first matching position or -1, with no element cloning). Existing filter keeps its documented clone behavior; a genuinely borrowing find and general cursor traversal are still to be designed.
+- Added nominal evidence from explicit generic builtin impl headers, with parameter substitution in both compilers. This avoids inventing evidence for unimplemented sequence operations. Generic dispatch and module visibility need execution tests.
+- Collection currently still requires dense get/len traversal, and generic map returns List[U]. The cursor migration and shape-preserving Array map remain pending. No new callback-effect system was introduced.
