@@ -46,38 +46,38 @@ pub fn parse_fixed_array_type(source: &str) -> Result<FixedArrayType, Diagnostic
 /// Parse a length parameter only when the caller provides its declaration.
 pub fn parse_fixed_array_template(source: &str, const_params: &[String]) -> Result<FixedArrayTemplate, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
-    let mut p = Parser { tokens, pos: 0, group: 0, deprecated: None };
+    let mut p = Parser { tokens, pos: 0, group: 0, deprecated: None, array_const_params: Some(const_params.to_vec()) };
     p.skip_layout();
     let start = p.peek().span;
     if !matches!(&p.peek().kind, TokenKind::Ident(name) if name == "Array") {
         return Err(Diagnostic::new(ErrorCode::EParse, "expected Array type", start));
     }
     p.bump();
-    p.expect(TokenKind::LBracket, "expected [ after Array")?;
-    p.enter_group();
-    p.skip_group_newlines();
-    let element = TypeArg::Type(p.parse_type()?);
-    p.skip_group_newlines();
-    p.expect(TokenKind::Comma, "expected comma before Array length")?;
-    p.skip_group_newlines();
-    let length = p.parse_type_arg()?;
-    p.skip_group_newlines();
-    let end = p.expect(TokenKind::RBracket, "expected ] after Array length")?.span;
-    p.leave_group();
+    let array = p.parse_array_after_name(start)?;
     p.skip_layout();
     p.expect(TokenKind::Eof, "unexpected text after Array type")?;
-    FixedArrayTemplate::from_args(&[element, length], const_params, Span::merge(start, end))
+    Ok(array)
 }
 
 /// Shared parser entry point used by compilation and tooling; semantic
 /// validation of protocol bounds runs after module qualification.
 pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
+    parse_program_syntax(source, None)
+}
+
+/// Tooling-only entry point; no executable ABI or source-level const declarations.
+pub fn parse_with_array_types(source: &str, const_params: &[String]) -> Result<Program, Diagnostic> {
+    parse_program_syntax(source, Some(const_params.to_vec()))
+}
+
+fn parse_program_syntax(source: &str, array_const_params: Option<Vec<String>>) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
         tokens,
         pos: 0,
         group: 0,
         deprecated: None,
+        array_const_params,
     };
     let mut items = Vec::new();
     p.skip_layout();
@@ -99,6 +99,7 @@ struct Parser {
     group: i32,
     /// The message of an `@deprecated("…")` read by `parse_attrs`, taken by the item it precedes.
     deprecated: Option<String>,
+    array_const_params: Option<Vec<String>>,
 }
 
 impl Parser {
@@ -1044,6 +1045,9 @@ impl Parser {
         }
         if self.at_ident() {
             let name = self.parse_ident()?;
+            if name == "Array" && self.array_const_params.is_some() && self.at(TokenKind::LBracket) {
+                return Ok(Type::Array(self.parse_array_after_name(span)?));
+            }
             if name == "Tensor" {
                 return self.parse_tensor_type(span);
             }
@@ -1108,6 +1112,21 @@ impl Parser {
             });
         }
         Err(Diagnostic::new(ErrorCode::EParse, "expected type", span))
+    }
+
+    fn parse_array_after_name(&mut self, span: Span) -> Result<FixedArrayTemplate, Diagnostic> {
+        self.expect(TokenKind::LBracket, "expected [ after Array")?;
+        self.enter_group();
+        self.skip_group_newlines();
+        let element = TypeArg::Type(self.parse_type()?);
+        self.skip_group_newlines();
+        self.expect(TokenKind::Comma, "expected comma before Array length")?;
+        self.skip_group_newlines();
+        let length = self.parse_type_arg()?;
+        self.skip_group_newlines();
+        let end = self.expect(TokenKind::RBracket, "expected ] after Array length")?.span;
+        self.leave_group();
+        FixedArrayTemplate::from_args(&[element, length], self.array_const_params.as_deref().unwrap_or(&[]), Span::merge(span, end))
     }
 
     fn parse_tensor_type(&mut self, span: Span) -> Result<Type, Diagnostic> {
@@ -3086,6 +3105,7 @@ mod generic_bound_parser_tests {
             pos: 0,
             group: 0,
             deprecated: None,
+            array_const_params: None,
         };
         p.parse_type_parameter_declaration()
     }
@@ -3241,5 +3261,36 @@ mod fixed_array_type_syntax_tests {
         }
         let a = parse_fixed_array_type("Array[\n    Dict[Int, String],\n    2\n]").unwrap();
         assert_eq!(a.length, 2);
+    }
+}
+
+#[cfg(test)]
+mod array_ast_integration_tests {
+    use super::*;
+    #[test]
+    fn nested_arrays_keep_each_length() {
+        let a = parse_fixed_array_type("Array[Array[Int, 3], 2]").unwrap();
+        assert_eq!(a.to_source(), "Array[Array[Int, 3], 2]");
+        assert!(matches!(a.element.as_ref(), Type::Array(inner)
+            if inner.length == FixedArrayLength::Literal(3)));
+        let t = parse_fixed_array_template("Array[Array[T, M], N]", &["M".into(), "N".into()]).unwrap();
+        let int = *parse_fixed_array_type("Array[Int, 0]").unwrap().element;
+        let resolved = crate::specialize::instantiate_fixed_array(&t,
+            &std::collections::HashMap::from([("T".into(), int)]),
+            &std::collections::HashMap::from([("M".into(), 3), ("N".into(), 2)])).unwrap();
+        assert_eq!(resolved.to_source(), "Array[Array[Int, 3], 2]");
+    }
+
+    #[test]
+    fn program_tooling_round_trips_array_types_without_enabling_execution() {
+        let source = "fn f(x: &Array[Int, 4]) -> Int\n    0\n";
+        let p = parse_with_array_types(source, &[]).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("function") };
+        assert!(matches!(&f.params[0].ty, Type::Ref { inner, .. }
+            if matches!(inner.as_ref(), Type::Array(a) if a.length == FixedArrayLength::Literal(4))));
+        let formatted = crate::fmt::format_program(&p);
+        assert!(formatted.contains("Array[Int, 4]"));
+        assert!(parse_with_array_types(&formatted, &[]).is_ok());
+        assert!(parse(source).is_err());
     }
 }

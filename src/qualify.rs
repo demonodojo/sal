@@ -332,6 +332,7 @@ fn check_protocol_reference_scope(
                 for a in args { ty(a, params, visible, known)?; }
             }
             Type::Qualified { args, .. } => { for a in args { ty(a, params, visible, known)?; } }
+            Type::Array(a) => ty(&a.element, params, visible, known)?,
             Type::Ref { inner, .. } => ty(inner, params, visible, known)?,
             Type::Fn { params: ps, ret, .. } => {
                 for p in ps { ty(p, params, visible, known)?; }
@@ -409,6 +410,7 @@ fn check_type_reference_scope(
                 }
                 ty(ret, params, visible, known)?;
             }
+            Type::Array(a) => ty(&a.element, params, visible, known)?,
             Type::Tensor { .. } => {}
         }
         Ok(())
@@ -1138,6 +1140,7 @@ fn rename_type_refs(ty: &mut Type, renames: &HashMap<String, String>) {
             }
             rename_type_refs(ret, renames);
         }
+        Type::Array(a) => rename_type_refs(&mut a.element, renames),
         Type::Tensor { .. } => {}
         Type::Ref { inner, .. } => rename_type_refs(inner, renames),
     }
@@ -1475,6 +1478,7 @@ fn qualify_type(ty: &mut Type, ctx: &QualifyCtx<'_>) -> Result<(), Vec<Diagnosti
             }
             qualify_type(ret, ctx)?;
         }
+        Type::Array(a) => qualify_type(&mut a.element, ctx)?,
         Type::Tensor { .. } => {}
         Type::Ref { inner, .. } => qualify_type(inner, ctx)?,
     }

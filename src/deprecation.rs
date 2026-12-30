@@ -158,6 +158,7 @@ impl Walk<'_> {
                 }
                 self.ty(ret);
             }
+            Type::Array(a) => self.ty(&a.element),
             Type::Tensor { .. } => {}
             Type::Ref { inner, .. } => self.ty(inner),
         }

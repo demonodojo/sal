@@ -976,6 +976,7 @@ pub fn type_text(t: &Type) -> String {
 
 pub(crate) fn format_type(t: &Type) -> String {
     match t {
+        Type::Array(a) => a.to_source(),
         Type::Named { name, args, .. } => format_type_name(name, args),
         Type::Qualified {
             qual,

@@ -226,6 +226,7 @@ fn lifetime_in_type(ty: &Type, declared: &HashSet<String>, allow_elision: bool) 
             }
             lifetime_in_type(ret, declared, allow_elision)
         }
+        Type::Array(a) => lifetime_in_type(&a.element, declared, allow_elision),
         Type::Tensor { .. } => Ok(()),
     }
 }
@@ -274,6 +275,7 @@ fn collect_input_lts(
             }
             collect_input_lts(ret, false, inputs, self_lt, n);
         }
+        Type::Array(a) => collect_input_lts(&a.element, false, inputs, self_lt, n),
         Type::Tensor { .. } => {}
     }
 }
@@ -306,6 +308,7 @@ fn output_elision_ok(ty: &Type, inputs: &[String], self_lt: &Option<String>) -> 
             }
             output_elision_ok(ret, inputs, self_lt)
         }
+        Type::Array(a) => output_elision_ok(&a.element, inputs, self_lt),
         Type::Tensor { .. } => Ok(()),
     }
 }
@@ -409,6 +412,7 @@ fn erase_type_params(ty: &Type, params: &[String]) -> Type {
             inner: Box::new(erase_type_params(inner, params)),
             span: *span,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(erase_type_params(&a.element, params)), length: a.length.clone(), span: a.span }),
         other => other.clone(),
     }
 }
@@ -629,6 +633,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
             }
             Ok(())
         }
+        Type::Array(a) => Err(vec![Diagnostic::new(ErrorCode::EType, "native Array execution is not enabled yet", a.span)]),
         Type::Tensor { dims: _, .. } => Ok(()),
         Type::Ref { inner, lifetime, span, .. } => {
             if let Some(name) = lifetime {
@@ -1021,6 +1026,7 @@ fn contains_fn_type(ty: &Type) -> bool {
         Type::Fn { .. } => true,
         Type::Named { args, .. } | Type::Qualified { args, .. } => args.iter().any(contains_fn_type),
         Type::Ref { inner, .. } => contains_fn_type(inner),
+        Type::Array(a) => contains_fn_type(&a.element),
         Type::Tensor { .. } => false,
     }
 }
@@ -2036,6 +2042,7 @@ pub fn subst_type_params(ty: &Type, params: &[String], args: &[Type], span: Span
                 span,
             }
         }
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(subst_type_params(&a.element, params, args, span)), length: a.length.clone(), span }),
         Type::Tensor {
             elem,
             dims,
@@ -2077,6 +2084,7 @@ pub fn subst_type_params(ty: &Type, params: &[String], args: &[Type], span: Span
 
 fn ty_with_span(mut ty: Type, span: Span) -> Type {
     match &mut ty {
+        Type::Array(a) => a.span = span,
         Type::Named { span: s, .. }
         | Type::Qualified { span: s, .. }
         | Type::Tensor { span: s, .. }
@@ -5002,6 +5010,7 @@ fn types_compatible(a: &Type, b: &Type) -> bool {
 
 fn types_compatible_core(a: &Type, b: &Type) -> bool {
     match (a, b) {
+        (Type::Array(a), Type::Array(b)) => a.length == b.length && types_compatible_core(&a.element, &b.element),
         (Type::Tensor { .. }, Type::Tensor { .. }) => true,
         (
             Type::Named {
@@ -5110,7 +5119,7 @@ fn named0(name: &str, span: Span) -> Type {
 fn crosses_thread_in_one_slot(t: &Type, types: &TypeEnv) -> bool {
     match peel_refs(t) {
         Type::Named { name, .. } => types.structs.get(name).is_none_or(|sd| sd.fields.len() < 2),
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         _ => true,
     }
 }
@@ -5361,6 +5370,7 @@ pub fn type_has_drop(ty: &Type, types: &TypeEnv) -> bool {
                 seen.pop();
                 found
             }
+            Type::Array(a) => rec(&a.element, types, seen),
             Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
@@ -5389,6 +5399,7 @@ pub fn type_holds_any(ty: &Type, types: &TypeEnv) -> bool {
                 seen.pop();
                 found
             }
+            Type::Array(a) => rec(&a.element, types, seen),
             Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
@@ -5426,7 +5437,7 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
                 }
             }
             Type::Ref { mutable, .. } => !mutable,
-            Type::Tensor { .. } | Type::Fn { .. } => false,
+            Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
     rec(ty, types, 0)
@@ -5677,7 +5688,7 @@ fn infer_sequence_literal(
         match t {
             Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
                 name != "Unknown" && args.iter().all(owned_concrete),
-            Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
+            Type::Array(_) | Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
     fn has_unknown(t: &Type) -> bool {
@@ -6617,6 +6628,7 @@ pub fn type_name(t: &Type) -> String {
             format!("{}[{}]", display_name(name), args.join(", "))
         }
         Type::Named { name, .. } | Type::Qualified { name, .. } => display_name(name),
+        Type::Array(a) => a.to_source(),
         Type::Tensor { elem, .. } => format!("Tensor[{elem:?}]"),
         Type::Fn { .. } => "fn".into(),
         Type::Ref { mutable, inner, .. } => {

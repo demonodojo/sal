@@ -390,7 +390,7 @@ fn is_copy_type_ext_rec(
             visiting.remove(name);
             ok
         }
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         Type::Ref { mutable, .. } => !mutable,
     }
 }
@@ -533,7 +533,7 @@ fn type_exportable(
         return false;
     }
     match ty {
-        Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => false,
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => match name.as_str() {
             "Int" | "Float" | "Bool" | "Unit" | "String" | "List" | "Dict" | "Bytes" => args
                 .iter()

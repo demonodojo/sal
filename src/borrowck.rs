@@ -663,7 +663,7 @@ impl Cx<'_> {
                     seen.pop();
                     r
                 }
-                Type::Tensor { .. } | Type::Fn { .. } => false,
+                Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
             }
         }
         rec(ty, &self.structs, &mut Vec::new())
@@ -1751,7 +1751,7 @@ fn is_copy(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
                 seen.pop();
                 ok
             }
-            Type::Tensor { .. } | Type::Fn { .. } => false,
+            Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
             Type::Ref { mutable, .. } => !mutable,
         }
     }

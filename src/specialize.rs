@@ -168,6 +168,7 @@ pub fn mentions_unknown(t: &Type) -> bool {
         Type::Named { name, args, .. } => name == "Unknown" || args.iter().any(mentions_unknown),
         Type::Qualified { args, .. } => args.iter().any(mentions_unknown),
         Type::Ref { inner, .. } => mentions_unknown(inner),
+        Type::Array(a) => mentions_unknown(&a.element),
         _ => false,
     }
 }
@@ -182,7 +183,7 @@ fn is_concrete(t: &Type) -> bool {
         Type::Named { name, args, .. } => name != "Unknown" && args.iter().all(is_concrete),
         Type::Qualified { args, .. } => args.iter().all(is_concrete),
         Type::Ref { inner, .. } => is_concrete(inner),
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
     }
 }
 
@@ -223,6 +224,7 @@ fn strip_span(t: &Type) -> Type {
             inner: Box::new(strip_span(inner)),
             span: s,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(strip_span(&a.element)), length: a.length.clone(), span: s }),
         other => other.clone(),
     }
 }
@@ -248,6 +250,13 @@ fn mangle_ty(t: &Type) -> String {
         }
         Type::Ref { mutable, inner, .. } => {
             format!("{}_{}", if *mutable { "mut" } else { "ref" }, mangle_ty(inner))
+        }
+        Type::Array(a) => {
+            let length = match &a.length {
+                FixedArrayLength::Literal(n) => format!("n{n}"),
+                FixedArrayLength::Parameter(p) => format!("p{}_{}", p.len(), p),
+            };
+            format!("Array_{}_{}", mangle_ty(&a.element), length)
         }
         Type::Tensor { .. } | Type::Fn { .. } => "x".into(),
     }
@@ -628,7 +637,7 @@ fn is_copy_capture(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
             structs.get(name).is_some_and(|s| !s.has_drop() && s.fields.iter().all(|f| is_copy_capture(&f.ty, structs))) && args.is_empty()
         }
         Type::Ref { mutable, .. } => !mutable,
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
     }
 }
 
@@ -949,7 +958,29 @@ pub fn instantiate_fixed_array(
                 format!("unbound constant Array length `{name}`"), array.span)),
         },
     };
-    Ok(FixedArrayType { element: Box::new(subst(&array.element, type_sub)), length, span: array.span })
+    let mut element = subst(&array.element, type_sub);
+    resolve_nested_array_lengths(&mut element, const_sub)?;
+    Ok(FixedArrayType { element: Box::new(element), length, span: array.span })
+}
+
+fn resolve_nested_array_lengths(t: &mut Type, const_sub: &HashMap<String, i64>) -> Result<(), Diagnostic> {
+    match t {
+        Type::Array(a) => {
+            let resolved = instantiate_fixed_array(a, &HashMap::new(), const_sub)?;
+            a.element = resolved.element;
+            a.length = FixedArrayLength::Literal(resolved.length);
+        }
+        Type::Named { args, .. } | Type::Qualified { args, .. } => {
+            for arg in args { resolve_nested_array_lengths(arg, const_sub)?; }
+        }
+        Type::Ref { inner, .. } => resolve_nested_array_lengths(inner, const_sub)?,
+        Type::Fn { params, ret, .. } => {
+            for p in params { resolve_nested_array_lengths(p, const_sub)?; }
+            resolve_nested_array_lengths(ret, const_sub)?;
+        }
+        Type::Tensor { .. } => {}
+    }
+    Ok(())
 }
 
 /// Canonical identity for a concrete fixed-array specialization. Keep the
@@ -987,6 +1018,7 @@ pub fn subst(t: &Type, sub: &HashMap<String, Type>) -> Type {
             effects: effects.clone(),
             span: *span,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(subst(&a.element, sub)), length: a.length.clone(), span: a.span }),
         other => other.clone(),
     }
 }
@@ -1000,6 +1032,7 @@ fn with_span(t: &Type, span: Span) -> Type {
         Type::Ref { mutable, lifetime, inner, .. } => {
             Type::Ref { mutable: *mutable, lifetime: lifetime.clone(), inner: inner.clone(), span }
         }
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: a.element.clone(), length: a.length.clone(), span }),
         other => other.clone(),
     }
 }
@@ -1640,6 +1673,7 @@ impl Instancer<'_> {
                 effects: effects.clone(),
                 span: *span,
             },
+            Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(self.rewrite(&a.element)?), length: a.length.clone(), span: a.span }),
             other => other.clone(),
         })
     }

@@ -40,7 +40,7 @@ fn is_stack_type_rec(
                 }
             }
         }
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         Type::Ref { .. } => true,
     }
 }

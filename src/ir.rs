@@ -1915,7 +1915,7 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     let ty = strings.expr_type(e)?;
     let (name, args) = match ty {
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name.as_str(), args),
-        Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => return None,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => return None,
     };
     let _ = args;
     match name {

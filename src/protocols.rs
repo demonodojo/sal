@@ -1074,6 +1074,7 @@ pub(crate) fn validate_struct_bounds(
 
 pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     match (a, b) {
+        (Type::Array(a), Type::Array(b)) => a.length == b.length && types_equal_modulo_span(&a.element, &b.element),
         (
             Type::Named { name: na, args: aa, .. },
             Type::Named { name: nb, args: ab, .. },

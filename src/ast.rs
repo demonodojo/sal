@@ -281,6 +281,8 @@ impl FixedArrayType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum Type {
+    /// Inline homogeneous aggregate; currently tooling-only.
+    Array(FixedArrayTemplate),
     Named {
         name: String,
         args: Vec<Type>,
@@ -758,6 +760,7 @@ impl Expr {
 impl Type {
     pub fn span(&self) -> Span {
         match self {
+            Type::Array(array) => array.span,
             Type::Named { span, .. }
             | Type::Qualified { span, .. }
             | Type::Tensor { span, .. }
