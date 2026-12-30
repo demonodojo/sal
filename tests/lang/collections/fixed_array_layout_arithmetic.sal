@@ -1,0 +1,20 @@
+# exit: 42
+import "../../../selfhost/sem/array_layout.sal"
+
+fn main() -> Int
+    limit = 9223372036854775807
+    if fixed_array_stride(3, 4, limit) != 4 || fixed_array_size(3, 4, 5, limit) != 20
+        return 1
+    if fixed_array_offset(3, 4, 5, 4, limit) != 16 || fixed_array_offset(3, 4, 5, 5, limit) != 0 - 1
+        return 2
+    if fixed_array_size(8, 8, 0, limit) != 0 || fixed_array_offset(8, 8, 0, 0, limit) != 0 - 1
+        return 3
+    if fixed_array_size(0, 8, limit, limit) != 0 || fixed_array_offset(0, 8, limit, limit - 1, limit) != 0
+        return 4
+    if fixed_array_size(8, 8, limit, limit) != 0 - 1 || fixed_array_stride(limit, 8, limit) != 0 - 1
+        return 5
+    if fixed_array_stride(1, 3, limit) != 0 - 1 || fixed_array_size(4, 4, 5, 19) != 0 - 1
+        return 6
+    if fixed_array_size(1, 1, limit, limit) != limit || fixed_array_offset(1, 1, 4, 0 - 1, limit) != 0 - 1
+        return 7
+    42

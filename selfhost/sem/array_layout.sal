@@ -1,0 +1,34 @@
+# Checked layout primitives for native fixed arrays. No allocation, no
+# runtime Array representation yet. The caller supplies actual ABI element
+# size/alignment and maximum object size. -1 denotes invalid arithmetic.
+fn fixed_array_stride(element_size: Int, element_align: Int, max_object_size: Int) -> Int
+    if element_size < 0 || element_align <= 0 || max_object_size < 0 || element_size > max_object_size
+        return 0 - 1
+    if (element_align & (element_align - 1)) != 0
+        return 0 - 1
+    remainder = element_size % element_align
+    padding = if remainder == 0
+        0
+    else
+        element_align - remainder
+    if padding > max_object_size - element_size
+        return 0 - 1
+    element_size + padding
+
+fn fixed_array_size(element_size: Int, element_align: Int, length: Int, max_object_size: Int) -> Int
+    stride = fixed_array_stride(element_size, element_align, max_object_size)
+    if stride < 0 || length < 0
+        return 0 - 1
+    if stride == 0
+        return 0
+    if length > max_object_size / stride
+        return 0 - 1
+    stride * length
+
+fn fixed_array_offset(element_size: Int, element_align: Int, length: Int, index: Int, max_object_size: Int) -> Int
+    if index < 0 || index >= length
+        return 0 - 1
+    if fixed_array_size(element_size, element_align, length, max_object_size) < 0
+        return 0 - 1
+    stride = fixed_array_stride(element_size, element_align, max_object_size)
+    index * stride

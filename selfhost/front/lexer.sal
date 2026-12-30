@@ -426,7 +426,9 @@ fn push_number_tok(out: &mut Toks, src: &String, i: Int, end: Int, neg: Int) -> 
             _p = tok_push(out, TK_FLOAT(), &txt, bits)
     else
         ival = parse_int_digits(src, i, end, 0)
-        if neg == 1
+        if ival < 0
+            _p = tok_push(out, TK_LEX_ERROR, &"integer literal out of range", 0)
+        elsif neg == 1
             ival = 0 - ival
             _p = tok_push(out, TK_INT(), &"", ival)
         else
@@ -445,12 +447,18 @@ fn float_text(src: &String, i: Int, end: Int) -> String ! alloc
         ""
     lead + src.slice(i, end) + tail
 
+# Decimal magnitude, matching the bootstrap's i64 token. Check before
+# multiplication; -1 is an error sentinel, never a valid magnitude.
 fn parse_int_digits(src: &String, i: Int, end: Int, acc: Int) -> Int ! alloc
-    if i >= end
-        acc
-    else
-        c = src.char(i)
-        parse_int_digits(src, i + 1, end, acc * 10 + (c - 48))
+    pos = i
+    value = acc
+    while pos < end
+        digit = src.char(pos) - 48
+        if value > (9223372036854775807 - digit) / 10
+            return 0 - 1
+        value = value * 10 + digit
+        pos = pos + 1
+    value
 
 fn unescape_char(e: Int) -> Int ! alloc
     match e

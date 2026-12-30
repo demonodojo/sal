@@ -480,7 +480,11 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                 if txt.contains('.') {
                     TokenKind::Float(txt.parse().unwrap_or(0.0))
                 } else {
-                    TokenKind::Int(txt.parse().unwrap_or(0))
+                    // An out-of-range magnitude is never a zero dimension or length.
+                    TokenKind::Int(txt.parse::<i64>().map_err(|_| Diagnostic::new(
+                        ErrorCode::EParse, "integer literal out of range",
+                        Span { start: start as u32, end: i as u32, line: start_line, col: start_col },
+                    ))?)
                 }
             }
             _ if ch.is_ascii_alphabetic() || ch == b'_' => {
@@ -776,5 +780,20 @@ mod dict_lexer_tests {
         use TokenKind::*;
         assert_eq!(kinds("x:Int = :ok"), vec![Ident("x".into()), Colon,
             Ident("Int".into()), Eq, Symbol("ok".into())]);
+    }
+}
+
+#[cfg(test)]
+mod integer_literal_range_tests {
+    use super::*;
+    #[test]
+    fn decimal_integer_magnitude_does_not_wrap_or_become_zero() {
+        let tokens = lex("9223372036854775807").unwrap();
+        assert!(tokens.iter().any(|t| matches!(t.kind, TokenKind::Int(i64::MAX))));
+        for text in ["9223372036854775808", "18446744073709551616", "999999999999999999999999999999999999"] {
+            let diagnostic = lex(text).unwrap_err();
+            assert_eq!(diagnostic.code, ErrorCode::EParse);
+            assert!(diagnostic.message.contains("integer literal out of range"));
+        }
     }
 }
