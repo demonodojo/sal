@@ -1,0 +1,16 @@
+# error: E_TYPE
+import "../../../std/collections/sequence.sal"
+
+struct ReadOnly impl Sequence[Int]
+    value: Int
+
+method ReadOnly.len(&self) -> Int
+    1
+
+method ReadOnly.at(&self, index: Int) -> &Int ! panic
+    &self.value
+
+fn main() -> Int ! panic
+    pair = ReadOnly(1)
+    pair[0] = 2
+    pair[0]

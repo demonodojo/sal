@@ -1881,6 +1881,28 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
     if ty_base(&target).eq("List") == 1
         return sequence_index_assign(c, args, value, xp, sid, &receiver, &target)
     read = mapping_read_pair(c, &target)
+    elem = sequence_nominal_elem(c, &target, &"Sequence")
+    if elem.len() > 0
+        if read.len() > 0
+            return ic_fail(c, &"E_TYPE: ambiguous bracket access: receiver claims both Sequence and Mapping")
+        write_elem = sequence_nominal_elem(c, &target, &"MutableSequence")
+        if mapping_type_equal(&elem, &write_elem) == 0 || write_elem.len() == 0
+            return ic_fail(c, &"E_TYPE: sequence assignment requires matching MutableSequence")
+        if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+            return ic_fail(c, &"E_BORROW: cannot mutate a shared sequence")
+        if mapping_direct_local(&args.get(0)) == 0 || tg_is_ref(&mapping_index_result(&elem)) == 1 || sequence_access_contract(c, &target, &elem, false) == 0 || sequence_access_contract(c, &target, &elem, true) == 0
+            return ic_fail(c, &"E_TYPE: custom sequence replacement requires a local, scalar element and valid contracts")
+        mapping_write_path_leave(c)
+        key = infer_expr(c, &args.get(1))
+        vt = mapping_dot_value_at(c, value, sid, &elem, &"W/")
+        if mapping_type_equal(&key, &"Int") == 0 || mapping_type_equal(&vt, &elem) == 0 || c.rec != 2
+            return ic_fail(c, &"E_TYPE: sequence assignment type mismatch")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 3), &elem)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 4), &"sequence")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
+        return 0
     write = mapping_write_pair(c, &target)
     if read.len() != 2 || write.len() != 2
         return ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping")
@@ -2361,6 +2383,21 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
         mapping_path_set(c, &intermediate)
         return result
     pair = mapping_read_pair(c, &target)
+    elem = sequence_nominal_elem(c, &target, &"Sequence")
+    if elem.len() > 0
+        if pair.len() > 0
+            ic_fail(c, &"E_TYPE: ambiguous bracket access: receiver claims both Sequence and Mapping")
+            return "Unknown"
+        key = infer_expr(c, &args.get(1))
+        mapping_path_set(c, &intermediate)
+        if c.rec != 2 || mapping_direct_local(&args.get(0)) == 0 || tg_is_ref(&mapping_index_result(&elem)) == 1 || mapping_type_equal(&key, &"Int") == 0 || sequence_access_contract(c, &target, &elem, false) == 0
+            ic_fail(c, &"E_TYPE: custom sequence read requires a local, scalar element and valid at contract")
+            return "Unknown"
+        c.res.put(&mapping_record_key(record_fn, xp, 0), &receiver)
+        c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
+        c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &elem)
+        c.res.put(&mapping_record_key(record_fn, xp, 4), &"sequence")
+        return elem
     if pair.len() != 2
         ic_fail(c, &"E_TYPE: indexing requires a Mapping receiver")
         return "Unknown"
@@ -2584,6 +2621,52 @@ fn sequence_claim_elem(c: &mut IC, claims: &List[String], proto: &String, tps: &
                 return ""
             found = params.get(0).dup()
     found
+
+# Resolve only declared claims; method spelling alone is not evidence.
+fn sequence_nominal_elem(c: &mut IC, target: &String, proto: &String) -> String ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    idx = tt_struct_find(&c.env.structs, &base)
+    if idx >= 0
+        st = c.env.structs.get(idx)
+        tps = tg_type_params(&st.tparams)
+        if tps.len() == actual.len()
+            return sequence_claim_elem(c, &st.protocols, proto, &tps, &actual)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        tps = tg_type_params(&en.tparams)
+        if tps.len() == actual.len()
+            return sequence_claim_elem(c, &en.protocols, proto, &tps, &actual)
+    ""
+
+fn sequence_access_contract(c: &mut IC, target: &String, elem: &String, mutable: Bool) -> Int ! alloc
+    operation = if mutable
+        "__at_mut"
+    else
+        "__at"
+    idx = ic_get(&c.sigs, &(ty_base(target) + operation))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if mapping_type_equal(&key_ty, &"Int") == 0 || mapping_panic_only(&f.fx) == 0
+        return 0
+    if mutable
+        if ty_is_mut_ref(&self_ty) == 0 || ty_is_mut_ref(&ret) == 0
+            return 0
+        if mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_type_equal(&ty_peel_ref(&ret), elem) == 0
+            return 0
+        return 1
+    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_shared_type_matches(&ret, elem) == 0
+        return 0
+    1
 
 fn sequence_builder_claims(c: &mut IC, claims: &List[String], declared: &List[String], actual: &List[String]) -> String ! alloc
     tps = tg_type_params(declared)

@@ -6224,7 +6224,7 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        let matches = if owned || selection.native_sequence() {
+        let matches = if owned || selection.positional {
             crate::protocols::types_equal_modulo_span(&kt, &selection.key)
         } else {
             !matches!(&kt, Type::Ref { mutable: true, .. })

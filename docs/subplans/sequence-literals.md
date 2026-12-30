@@ -102,3 +102,9 @@ The prelude already contained Collection[T], with provided map/reduce/filter/eac
 
 - Initial nested writes in both compilers bind the RHS before acquiring exclusive List path loans, then use ordinary list_get mutable slots and list_set within a lexical block. No interior reference leaves the block, no clone or new runtime ABI, no fixed depth limit. Only owned local roots, pure List paths, Int literal/local indices and supported owned leaf types are enabled.
 - Added scalar, three-level, RHS-read-before-write, owned String replacement and conflicting loan fixtures. All are unexecuted. Reborrow lowering, source spans, drop and backend parity need validation before broadening to effectful indices, borrowed roots, mixed paths and nested compound operations.
+
+## Checkpoint: nominal positional bracket dispatch
+
+- Both compilers select custom Sequence[T] claims for direct scalar reads and matching MutableSequence[T] claims for scalar replacement. Validate the concrete at/at_mut signatures (owned Int index, correct receiver and reference result, panic effect), not just method spelling. Reject receivers claiming both Mapping and Sequence for ambiguous brackets. Dot access and other mapping operations stay on their original path.
+- Custom scalar replacement binds the RHS and index before taking the exclusive slot, then assigns through its dereferenced result. Native List path unchanged. Custom non-scalar, nested and compound operations, native protocol evidence and general iteration remain deferred. No runtime ABI added.
+- New tests are unexecuted; check both compilers and ownership/effects before widening support.

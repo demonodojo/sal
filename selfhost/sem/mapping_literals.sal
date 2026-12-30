@@ -1012,7 +1012,7 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
             return XNone
         actual.push(key)
         return XCall("$dict_scalar_index", actual, "", mapping_fresh_offset(counter))
-    if tg_is_ref(&key_ty) == 1
+    if records.get(&mapping_record_key(fname, xp, 4)).eq("sequence") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
@@ -1120,11 +1120,25 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
     nested = mapping_direct_local(&args.get(0)) == 0
-    inert = mapping_write_inert(value) == 1 && !(nested && base.eq("List") == 1)
+    positional = records.get(&mapping_record_key(fname, xp, 4)).eq("sequence") == 1
+    inert = mapping_write_inert(value) == 1 && !(nested && base.eq("List") == 1) && !positional
     local = "$map_val_" + sid.to_str()
     if !inert
         out.push(mapping_bind(&local, &records.get(&mapping_record_key(fname, xp, 3)), mapping_lower_dot_at(value, sid, fname, &"W/", records, counter, errs)))
     actual = List.new[Expr]()
+    if positional
+        index = "$seq_index_" + sid.to_str()
+        out.push(mapping_bind(&index, &"Int", mapping_visit(&args.get(1), fname, records, counter, errs)))
+        receiver = tc_expr(&args.get(0))
+        if tg_is_ref(&receiver_ty) == 1
+            actual.push(receiver)
+        else
+            actual.push(XUnary("refmut", receiver))
+        actual.push(XIdent(index))
+        lookup = XCall(base + "__at_mut", actual, mapping_type_args(&target), mapping_fresh_offset_at(counter, xp))
+        stmts = List.new[TStmt]()
+        stmts.push(TStmt(3, "", XIdent(local.dup()), "", 0, XUnary("deref", lookup), 0, 0, 0))
+        return XBlock(TBlock(stmts, XNone, 0))
     if nested && base.eq("List") == 1
         stmts = List.new[TStmt]()
         receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs, true)

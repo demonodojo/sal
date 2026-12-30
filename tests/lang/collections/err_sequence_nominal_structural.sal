@@ -1,0 +1,10 @@
+# error: E_TYPE
+struct Slot
+    value: Int
+
+method Slot.at(&self, index: Int) -> &Int ! panic
+    &self.value
+
+fn main() -> Int ! panic
+    slot = Slot(42)
+    slot[0]

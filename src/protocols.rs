@@ -1199,6 +1199,28 @@ pub(crate) fn nominal_mapping_args(
     Ok(Some((shared[0].clone(), shared[1].clone())))
 }
 
+/// Resolve nominal positional access, with matching element arguments.
+pub(crate) fn nominal_sequence_elem(types: &TypeEnv, target: &Type, mutable: bool) -> DiagResult<Option<Type>> {
+    let read = nominal_protocol_args(types, target, "Sequence")?;
+    let write = if mutable { nominal_protocol_args(types, target, "MutableSequence")? } else { None };
+    let Some(read) = read else {
+        if write.is_some() {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "MutableSequence requires Sequence", target.span())]);
+        }
+        return Ok(None);
+    };
+    if read.len() != 1 {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "Sequence requires one element type", target.span())]);
+    }
+    if mutable {
+        let Some(write) = write else { return Ok(None); };
+        if write.len() != 1 || !types_equal_modulo_span(&read[0], &write[0]) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "MutableSequence element type must match Sequence", target.span())]);
+        }
+    }
+    Ok(Some(read[0].clone()))
+}
+
 /// Resolve an opt-in sequence builder and its matching read contract.
 /// A consuming builder is sufficient; mutable/growable evidence is not required.
 pub(crate) fn nominal_sequence_builder_elem(types: &TypeEnv, target: &Type) -> DiagResult<Option<Type>> {

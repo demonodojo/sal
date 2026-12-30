@@ -14,6 +14,7 @@ pub(crate) struct Selection {
     pub args: Vec<Type>,
     pub key: Type,
     pub value: Type,
+    pub positional: bool,
 }
 impl Selection {
     pub fn builtin(&self) -> bool { self.name == "Dict" }
@@ -61,8 +62,25 @@ pub(crate) fn select(
                 return Ok(Some(Selection {
                     name: name.clone(), args: args.clone(),
                     key: Type::Named { name: "Int".into(), args: vec![], span },
-                    value: args[0].clone(),
+                    value: args[0].clone(), positional: true,
                 }));
+            }
+            if let Some(read) = crate::protocols::nominal_sequence_elem(types, ty, false)? {
+                if crate::protocols::nominal_mapping_args(types, ty, false)?.is_some() {
+                    return Err(error("ambiguous bracket access: receiver claims both Sequence and Mapping", span));
+                }
+                if mutable && shared {
+                    return Err(vec![Diagnostic::new(ErrorCode::EBorrow, "cannot mutate a shared sequence", span)]);
+                }
+                if mutable && crate::protocols::nominal_sequence_elem(types, ty, true)?.is_none() {
+                    return Err(error("sequence assignment requires MutableSequence", span));
+                }
+                let s = Selection { name: name.clone(), args: args.clone(),
+                    key: Type::Named { name: "Int".into(), args: vec![], span },
+                    value: read, positional: true };
+                check_custom_operation(types, ty, &s, "at", span)?;
+                if mutable { check_custom_operation(types, ty, &s, "at_mut", span)?; }
+                return Ok(Some(s));
             }
         }
     }
@@ -102,7 +120,7 @@ pub(crate) fn select_operation(
     if field.is_some() && !matches!(&key, Type::Named { name, args, .. } if name == "String" && args.is_empty()) {
         return Err(error("mapping dot access requires String keys; use a subscript", span));
     }
-    let selection = Selection { name: name.clone(), args: args.clone(), key, value };
+    let selection = Selection { name: name.clone(), args: args.clone(), key, value, positional: false };
     if !selection.builtin() {
         check_custom_operation(types, ty, &selection, operation, span)?;
     }
@@ -116,7 +134,7 @@ pub(crate) fn iterable(types: &TypeEnv, receiver: &Type, span: Span) -> DiagResu
     while let Type::Ref { inner, .. } = ty { ty = inner; }
     let Type::Named { name, args, .. } = ty else { return Ok(None) };
     let Some((key, value)) = crate::protocols::nominal_iterable_mapping_args(types, ty)? else { return Ok(None) };
-    let selection = Selection { name: name.clone(), args: args.clone(), key, value };
+    let selection = Selection { name: name.clone(), args: args.clone(), key, value, positional: false };
     for operation in ["first_position", "next_position", "key_at", "value_at", "into_entries"] {
         check_custom_operation(types, ty, &selection, operation, span)?;
     }
@@ -147,6 +165,7 @@ fn check_custom_operation(
         "next_position" | "key_at" | "value_at" => vec![reference(receiver.clone(), false), int.clone()],
         "into_entries" => vec![receiver.clone()],
         "put" => vec![reference(receiver.clone(), true), s.key.clone()],
+        "at" | "at_mut" if s.positional => vec![reference(receiver.clone(), mutable), int.clone()],
         _ => vec![reference(receiver.clone(), mutable), reference(s.key.clone(), false)],
     };
     let (ret, effects) = match operation {
@@ -445,6 +464,19 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
         *e = call("list_get".into(), vec![], vec![receiver, key], span);
         return Ok(());
     }
+    if selection.positional {
+        if !scalar(&selection.value) || !matches!(&base, Expr::Ident { .. }) {
+            return Err(error("custom sequence read currently requires a local receiver and scalar element", span));
+        }
+        let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve sequence receiver", span))?;
+        visit(&mut key, types, env)?;
+        let generics = selection.args.into_iter().map(TypeArg::Type).collect();
+        let at = crate::mapping_literals::SyntheticSpans::at(span, types).next();
+        let lookup = call(format!("{}__at", selection.name), generics,
+            vec![borrowed_receiver(base, receiver_ty, false), key], at);
+        *e = Expr::Unary { op: UnOp::Deref, expr: Box::new(lookup), span };
+        return Ok(());
+    }
     if let Some(mut path) = nested_operands(&base, types, env, false)? {
         if !selection.builtin() {
             return Err(error("nested indexing currently requires builtin Dict", span));
@@ -634,6 +666,25 @@ fn nested_sequence_write(target: &Expr, value: Expr, selection: Selection, types
 /// `place = value` on a map: the value first, then the computed keys of the place, and only then
 /// is the map lent for the write (SPEC «Escritura»), so a value or key may read the same map.
 fn write(target: &Expr, value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Vec<Stmt>> {
+    if selection.positional && !selection.native_sequence() {
+        let (base, key) = operands(target);
+        let span = Span::merge(target.span(), value.span());
+        if !scalar(&selection.value) || !matches!(&base, Expr::Ident { .. }) {
+            return Err(error("custom sequence replacement currently requires a local receiver and scalar element", span));
+        }
+        let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve sequence receiver", span))?;
+        let mut out = Vec::new();
+        let stored = hoist_operand(value, Some(selection.value), "seq_value", &mut out, types, env)?;
+        let index = hoist_operand(key, Some(selection.key), "seq_index", &mut out, types, env)?;
+        let mut spans = crate::mapping_literals::SyntheticSpans::at(span, types);
+        let at = spans.next();
+        let lookup = call(format!("{}__at_mut", selection.name),
+            selection.args.into_iter().map(TypeArg::Type).collect(),
+            vec![borrowed_receiver(base, receiver_ty, true), index], at);
+        let place = Expr::Unary { op: UnOp::Deref, expr: Box::new(lookup), span: spans.next() };
+        out.push(Stmt::Assign { target: place, value: stored, span });
+        return Ok(out);
+    }
     if selection.native_sequence() && parts(target).is_some_and(|(base, _, _)| is_index(base)) {
         return nested_sequence_write(target, value, selection, types, env);
     }
