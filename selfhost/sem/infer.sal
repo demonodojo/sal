@@ -558,6 +558,8 @@ fn infer_builtin_type(b: &String) -> Int ! alloc
 fn infer_check_known(c: &mut IC, t: &String) -> Int ! alloc
     if t.len() == 0
         0
+    elsif ty_names_fixed_array(t) == 1
+        ic_fail(c, &"E_TYPE: native Array execution is not enabled yet")
     else
         txt = ts_trim(t)
         base = infer_type_base(txt.dup(), 0, txt.len())

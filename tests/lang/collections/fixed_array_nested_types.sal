@@ -1,0 +1,36 @@
+# exit: 42
+import "../../../selfhost/sem/array_types.sal"
+import "../../../selfhost/pkg/result.sal"
+
+fn main() -> Int ! alloc
+    types = ["T".dup(), "N".dup()]
+    values = ["Int".dup(), "String".dup()]
+    names = ["M".dup(), "N".dup()]
+    constants = [3, 0]
+    t = TFixedArrayTemplate("List[Array[T, M]]".dup(), 0, "N".dup())
+    r = fixed_array_instantiate(&t, &types, &values, &names, &constants)
+    match &r
+        Ok(a) =>
+            if a.length != 0 || a.element.eq("List[Array[Int, 3]]") == 0
+                return 1
+        Err(_) => return 2
+    v = ["Array[Int, M]".dup(), "String".dup()]
+    injected = TFixedArrayTemplate("T".dup(), 2, "".dup())
+    rr = fixed_array_instantiate(&injected, &types, &v, &names, &constants)
+    match &rr
+        Ok(a) =>
+            if a.length != 2 || a.element.eq("Array[Int, 3]") == 0
+                return 3
+        Err(_) => return 4
+    invalid = fixed_array_validate_element(&"Array[Int, X]", &names)
+    if result_is_err(&invalid) == 0
+        return 5
+    over = fixed_array_validate_element(&"Array[Int, 9223372036854775808]", &names)
+    if result_is_err(&over) == 0
+        return 6
+    wrong = fixed_array_validate_element(&"Array[Int, 2, 3]", &names)
+    if result_is_err(&wrong) == 0
+        return 7
+    if ty_names_fixed_array(&"List[Array[Int, 3]]") != 1 || ty_names_fixed_array(&"ArrayList[Int]") != 0 || ty_names_fixed_array(&"foo.Array[Int]") != 0
+        return 8
+    42

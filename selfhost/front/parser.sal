@@ -14,6 +14,7 @@ import "../sem/methods.sal"
 import "../sem/protocols.sal"
 import "../sem/specialize.sal"
 import "../sem/lambda_specialize.sal"
+import "../sem/array_types.sal"
 
 # Parser state: the token lists plus `st = [index, has_err, group depth, last statement id]` and `msg = [error text]`.
 # The lists are shared by every copy of the struct, so `list_set` on them is the mutation.
@@ -446,7 +447,10 @@ fn parse_fixed_array_template(src: &String, const_params: &List[String]) -> Resu
     p_skip_nls(&mut pr)
     if p_has_err(&pr) == 1 || tok_kind(&pr, p_peek(&pr)) != TK_EOF()
         return Err("unexpected text after Array type")
-    Ok(TFixedArrayTemplate(element, length, parameter))
+    checked = fixed_array_validate_element(&element, const_params)
+    if result_is_err(&checked) == 1
+        return Err(result_err_text(&checked))
+    Ok(TFixedArrayTemplate(result_text(&checked), length, parameter))
 
 fn fixed_array_param_index(names: &List[String], name: &String) -> Int ! alloc
     i = 0

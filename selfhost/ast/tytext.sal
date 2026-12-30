@@ -125,6 +125,25 @@ fn ty_names_tensor(t: &String) -> Int ! alloc
                 return 1
     0
 
+# Detect unqualified Array[...] at any depth, without matching user types
+# such as ArrayList or module-qualified names. Executable lowering is gated.
+fn ty_names_fixed_array(t: &String) -> Int ! alloc
+    i = 0
+    while i + 5 <= t.len()
+        if t.char(i) == 65 && t.slice(i, i + 5).eq("Array") == 1
+            boundary = true
+            if i > 0
+                prev = t.char(i - 1)
+                boundary = !(prev == 46 || prev == 39 || prev == 95 || prev == 36 || (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122))
+            if boundary
+                end = i + 5
+                while end < t.len() && t.char(end) == 32
+                    end = end + 1
+                if end < t.len() && t.char(end) == 91
+                    return 1
+        i = i + 1
+    0
+
 # `&mut T` / `&'a mut T`: an exclusive reference (not `&T`, not a plain type).
 fn ty_is_mut_ref(t: &String) -> Int ! alloc
     n = t.len()

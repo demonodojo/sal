@@ -1,6 +1,135 @@
 # Constant substitution for fixed-array type syntax; no executable ABI yet.
 import "../ast/tast.sal"
 import "../ast/tygeneric.sal"
+import "../ast/tytext.sal"
+import "../pkg/result.sal"
+
+# The comma separating the element from the length, and the matching ].
+struct TFixedArrayBounds
+    comma: Int
+    close: Int
+
+fn fixed_array_bounds(text: &String, open: Int) -> TFixedArrayBounds ! alloc
+    i = open + 1
+    square = 1
+    paren = 0
+    comma = 0 - 1
+    while i < text.len()
+        ch = text.char(i)
+        if ch == 91
+            square = square + 1
+        elsif ch == 93
+            square = square - 1
+            if square == 0
+                if paren != 0 || comma < 0
+                    return TFixedArrayBounds(0 - 1, 0 - 1)
+                return TFixedArrayBounds(comma, i)
+        elsif ch == 40
+            paren = paren + 1
+        elsif ch == 41
+            paren = paren - 1
+            if paren < 0
+                return TFixedArrayBounds(0 - 1, 0 - 1)
+        elsif ch == 44 && square == 1 && paren == 0
+            if comma >= 0
+                return TFixedArrayBounds(0 - 1, 0 - 1)
+            comma = i
+        i = i + 1
+    TFixedArrayBounds(0 - 1, 0 - 1)
+
+# Signed Int is the lexical length domain in both frontends. Check before
+# multiplication; zero is a length, -1 is not.
+fn fixed_array_decimal(text: &String) -> Int ! alloc
+    if text.len() == 0
+        return 0 - 1
+    i = 0
+    value = 0
+    while i < text.len()
+        digit = text.char(i) - 48
+        if digit < 0 || digit > 9
+            return 0 - 1
+        if value > (9223372036854775807 - digit) / 10
+            return 0 - 1
+        value = value * 10 + digit
+        i = i + 1
+    value
+
+# Resolve only from the constant environment. In validation mode a declared
+# name remains symbolic; in instantiation mode even nested names must bind.
+fn fixed_array_length_text(raw: &String, names: &List[String], values: &List[Int], resolve: Bool) -> Result[String, String] ! alloc
+    text = trim_spaces(raw.dup())
+    numeric = fixed_array_decimal(&text)
+    if numeric >= 0
+        return Ok(numeric.to_str())
+    if text.len() == 0 || (text.char(0) >= 48 && text.char(0) <= 57)
+        return Err("invalid constant Array length")
+    found = 0 - 1
+    i = 0
+    while i < names.len()
+        if names.get(i).eq(&text) == 1
+            if found >= 0
+                return Err("duplicate constant Array length binding")
+            found = i
+        i = i + 1
+    if found < 0
+        return Err("Array length parameter is not declared")
+    if !resolve
+        return Ok(text)
+    if found >= values.len()
+        return Err("unbound constant Array length")
+    value = values.get(found)
+    if value < 0
+        return Err("negative Array length")
+    Ok(value.to_str())
+
+# The selfhost stores type text. Process a fixed-array's second argument as a
+# value, never through tg_subst's ordinary identifier substitution. Preserve
+# surrounding nominal types and references and visit every nested Array.
+# This is only used by opt-in array syntax tooling, not executable inference.
+fn fixed_array_rewrite_text(text: &String, type_names: &List[String], type_values: &List[String], const_names: &List[String], const_values: &List[Int], resolve: Bool) -> Result[String, String] ! alloc
+    if type_names.len() != type_values.len() || (resolve && const_names.len() != const_values.len())
+        return Err("Array substitution arity mismatch")
+    out = ""
+    pos = 0
+    segment = 0
+    while pos < text.len()
+        if tg_ident_char(text.char(pos)) == 1
+            end = tg_ident_end(text, pos, text.len())
+            word = text.slice(pos, end)
+            open = end
+            while open < text.len() && text.char(open) == 32
+                open = open + 1
+            qualified = pos > 0 && (text.char(pos - 1) == 46 || text.char(pos - 1) == 39)
+            if word.eq("Array") == 1 && !qualified && open < text.len() && text.char(open) == 91
+                bounds = fixed_array_bounds(text, open)
+                if bounds.close < 0
+                    return Err("Array requires exactly an element type and a constant length")
+                element = trim_spaces(text.slice(open + 1, bounds.comma))
+                if element.len() == 0
+                    return Err("expected Array element type")
+                length = text.slice(bounds.comma + 1, bounds.close)
+                len_result = fixed_array_length_text(&length, const_names, const_values, resolve)
+                if result_is_err(&len_result) == 1
+                    return Err(result_err_text(&len_result))
+                elem_result = fixed_array_rewrite_text(&element, type_names, type_values, const_names, const_values, resolve)
+                if result_is_err(&elem_result) == 1
+                    return Err(result_err_text(&elem_result))
+                before = text.slice(segment, pos)
+                out = out + tg_subst(&before, type_names, type_values) + "Array[" + result_text(&elem_result) + ", " + result_text(&len_result) + "]"
+                pos = bounds.close + 1
+                segment = pos
+            else
+                pos = end
+        else
+            pos = pos + 1
+    after = text.slice(segment, text.len())
+    Ok(out + tg_subst(&after, type_names, type_values))
+
+fn fixed_array_validate_element(element: &String, const_names: &List[String]) -> Result[String, String] ! alloc
+    no_types = List.new[String]()
+    no_values = List.new[Int]()
+    fixed_array_rewrite_text(element, &no_types, &no_types, const_names, &no_values, false)
+
 
 fn fixed_array_instantiate(t: &TFixedArrayTemplate, type_names: &List[String], type_values: &List[String], const_names: &List[String], const_values: &List[Int]) -> Result[TFixedArrayType, String] ! alloc
     if type_names.len() != type_values.len() || const_names.len() != const_values.len()
@@ -20,5 +149,14 @@ fn fixed_array_instantiate(t: &TFixedArrayTemplate, type_names: &List[String], t
             return Err("unbound constant Array length")
     if length < 0
         return Err("negative Array length")
-    element = tg_subst(&t.element, type_names, type_values)
-    Ok(TFixedArrayType(element, length))
+    element = fixed_array_rewrite_text(&t.element, type_names, type_values, const_names, const_values, true)
+    if result_is_err(&element) == 1
+        return Err(result_err_text(&element))
+    # A substituted type value may itself contain arrays. Resolve/validate
+    # their lengths without applying the type substitutions a second time.
+    no_types = List.new[String]()
+    first = result_text(&element)
+    final = fixed_array_rewrite_text(&first, &no_types, &no_types, const_names, const_values, true)
+    if result_is_err(&final) == 1
+        return Err(result_err_text(&final))
+    Ok(TFixedArrayType(result_text(&final), length))
