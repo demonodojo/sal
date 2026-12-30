@@ -2350,7 +2350,7 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     mapping_path_set(c, &"")
     target = ty_deref(&receiver)
     if ty_base(&target).eq("List") == 1
-        result = sequence_index_read(c, args, xp, record_fn, &receiver, &target)
+        result = sequence_index_read(c, args, xp, record_fn, &receiver, &target, &intermediate)
         mapping_path_set(c, &intermediate)
         return result
     pair = mapping_read_pair(c, &target)
@@ -2392,15 +2392,27 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     result
 
 # Initially expose scalar List reads only; persistent loans are separate.
-fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String, receiver: &String, target: &String) -> String ! alloc
+fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String, receiver: &String, target: &String, intermediate: &String) -> String ! alloc
     params = tg_args(target)
-    if params.len() != 1 || mapping_direct_local(&args.get(0)) == 0
+    nested = mapping_is_index(&args.get(0)) == 1
+    if params.len() != 1 || (mapping_direct_local(&args.get(0)) == 0 && !nested)
         ic_fail(c, &"E_TYPE: sequence indexing requires a stable typed List receiver")
         return "Unknown"
     elem = params.get(0).dup()
     result = mapping_index_result(&elem)
+    if nested || intermediate.len() > 0
+        if sequence_path_int_key(&args.get(1)) == 0
+            ic_fail(c, &"E_TYPE: bind nested sequence indices to Int locals first")
+            return "Unknown"
+        if nested
+            if tg_is_ref(receiver) == 0 || (tg_is_ref(&result) == 1 && (intermediate.eq("r") == 0 || ty_base(&elem).eq("List") == 0))
+                ic_fail(c, &"E_TYPE: nested sequence read must end in a scalar element")
+                return "Unknown"
+        elsif tg_is_ref(receiver) == 1
+            ic_fail(c, &"E_TYPE: nested sequence read requires an owned local root")
+            return "Unknown"
     if tg_is_ref(&result) == 1
-        if sequence_owned_slot(&elem) == 0 || tg_is_ref(receiver) == 1 || mapping_inert_read_key(&args.get(1)) == 0
+        if sequence_owned_slot(&elem) == 0 || (!nested && tg_is_ref(receiver) == 1) || mapping_inert_read_key(&args.get(1)) == 0
             ic_fail(c, &"E_TYPE: borrowed sequence indexing requires an owned local and inert Int index; use get for other cases")
             return "Unknown"
     key = infer_expr(c, &args.get(1))
@@ -2414,6 +2426,12 @@ fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &Strin
     c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
     c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &result)
     result
+
+fn sequence_path_int_key(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        XInt(value) => 1
+        _ => 0
 
 # Mirror owned_nested_value in bootstrap; no reference or nominal slots.
 fn sequence_owned_slot(ty: &String) -> Int ! alloc

@@ -92,3 +92,8 @@ The prelude already contained Collection[T], with provided map/reduce/filter/eac
 - Initial persistent borrowed reads for owned String/Bytes and supported nested container values reuse ordinary list_get origin tracking. Require owned local receiver and inert Int index for now; arbitrary borrowed receivers, nominal elements and nested place traversal still require validation. Explicit index loans are not implemented.
 - Direct numeric compound assignment lowers to one existing list_get(&mut xs, i) slot loan followed by RHS evaluation and dereferenced store. Computed index is evaluated once before the loan. No new runtime ABI. Borrowed/nested receivers remain deferred.
 - Regression fixtures cover borrowed reads, conflicting live loans, numeric compound operations and single index evaluation. All are unexecuted.
+
+## Checkpoint: nested native List scalar reads
+
+- Initial nested List reads use a scoped chain of ordinary borrowed list_get locals, returning only a scalar. No fixed nesting-depth cap, heap snapshot, clone or new runtime ABI. Require an owned local root and indices that are Int literals or locals. Mixed mapping paths, escaping interior borrows, effectful indices, nested mutation and explicit index loans remain deferred until ownership/parity validation.
+- Added direct two- and three-level fixtures plus invalid path cases; unexecuted.

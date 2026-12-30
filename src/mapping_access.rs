@@ -370,10 +370,63 @@ fn path_key(mut key: Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr>
     Ok(key)
 }
 
+/// Lower a chain of native List reads inside a single lexical block. Each
+/// intermediate List stays borrowed from the previous local; only a scalar
+/// leaves the block. No temporary owned container or unchecked raw handle.
+fn nested_sequence_read(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr> {
+    let span = e.span();
+    let mut cursor = e;
+    let mut levels = Vec::new();
+    while is_index(cursor) {
+        let (base, key, _) = parts(cursor).expect("index parts");
+        let key = key.expect("index operand");
+        let bt = ty_at(base, types).ok_or_else(|| error("cannot resolve sequence path", cursor.span()))?;
+        let s = select(env, bt, None, false, cursor.span())?
+            .filter(|s| s.native_sequence())
+            .ok_or_else(|| error("nested sequence read requires a native List path", cursor.span()))?;
+        // Effects in indices would require a root loan spanning evaluation
+        // of subsequent indices. Keep that case deferred.
+        if !matches!(key, Expr::Ident { .. } | Expr::Int { .. }) {
+            return Err(error("bind nested sequence indices to Int locals first", key.span()));
+        }
+        levels.push((cursor.span(), key.clone(), s.value));
+        cursor = base;
+    }
+    if !matches!(cursor, Expr::Ident { .. })
+        || !matches!(ty_at(cursor, types), Some(Type::Named { name, .. }) if name == "List") {
+        return Err(error("nested sequence read requires an owned local List root", span));
+    }
+    let mut receiver = cursor.clone();
+    let mut stmts = Vec::new();
+    for (depth, (at, key, value)) in levels.into_iter().rev().enumerate() {
+        let lookup = call("list_get".into(), vec![], vec![receiver, key], at);
+        if scalar(&value) {
+            return Ok(Expr::Block(Block { stmts, tail: Some(Box::new(lookup)), span }));
+        }
+        if !matches!(&value, Type::Named { name, args, .. } if name == "List" && args.len() == 1) {
+            return Err(error("nested sequence path must traverse List elements", at));
+        }
+        let name = format!("$seq_read_{}_{}_{}", span.start, span.end, depth);
+        let ty = Type::Ref { mutable: false, lifetime: None, inner: Box::new(value), span: at };
+        stmts.push(Stmt::Let { name: name.clone(), ty: Some(ty), init: lookup,
+            frozen: false, stack: false, span: at });
+        let pos = crate::mapping_literals::SyntheticSpans::at(at, types).next();
+        receiver = Expr::Ident { name, span: pos };
+    }
+    Err(error("nested sequence read must end in a scalar element", span))
+}
+
 fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     let span = e.span();
     let (mut base, mut key) = operands(e);
     if selection.native_sequence() {
+        if is_index(&base) {
+            if !scalar(&selection.value) {
+                return Err(error("nested sequence read must end in a scalar element", span));
+            }
+            *e = nested_sequence_read(e, types, env)?;
+            return Ok(());
+        }
         if !stable(&base) {
             return Err(error("sequence indexing requires a stable List receiver", span));
         }

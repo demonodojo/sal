@@ -915,6 +915,33 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         return mapping_lower_read_resolved(&actual, fname, xp, records, counter, errs)
     mapping_lower_read_resolved(args, fname, xp, records, counter, errs)
 
+# Build the borrowed intermediate locals of a native List read. The caller
+# returns only a scalar from the containing block, never an interior loan.
+fn sequence_read_parent(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    match e
+        XIdent(name) => XIdent(name.dup())
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2
+                errs.push("E_TYPE: nested sequence read requires a native List path")
+                return XNone
+            owner = mapping_path_record_owner(fname, &ta)
+            recv_ty = records.get(&mapping_record_key(&owner, xp, 0))
+            result_ty = records.get(&mapping_record_key(&owner, xp, 0 - 1))
+            if ty_base(&ty_deref(&recv_ty)).eq("List") == 0 || tg_is_ref(&result_ty) == 0 || ty_base(&ty_deref(&result_ty)).eq("List") == 0
+                errs.push("E_TYPE: nested sequence path must traverse List elements")
+                return XNone
+            receiver = sequence_read_parent(&args.get(0), &owner, records, counter, out, errs)
+            actual = List.new[Expr]()
+            actual.push(receiver)
+            actual.push(tc_expr(&args.get(1)))
+            at = mapping_fresh_offset_at(counter, xp)
+            local = "$seq_read_" + at.to_str()
+            out.push(mapping_bind(&local, &result_ty, XCall("list_get", actual, "", at)))
+            XIdent(local)
+        _ =>
+            errs.push("E_TYPE: nested sequence read requires an owned local root")
+            XNone
+
 fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
@@ -929,6 +956,15 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
         return XNone
     actual = List.new[Expr]()
     if base.eq("List") == 1
+        if mapping_is_index(&args.get(0)) == 1
+            if tg_is_ref(&result_ty) == 1
+                errs.push("E_TYPE: nested sequence read must end in a scalar element")
+                return XNone
+            stmts = List.new[TStmt]()
+            receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs)
+            actual.push(receiver)
+            actual.push(mapping_visit(&args.get(1), fname, records, counter, errs))
+            return XBlock(TBlock(stmts, XCall("list_get", actual, "", mapping_fresh_offset_at(counter, xp)), 0))
         if mapping_stable_key(&args.get(0)) == 0
             errs.push("E_TYPE: sequence indexing requires a stable receiver")
             return XNone
