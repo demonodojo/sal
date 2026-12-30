@@ -235,8 +235,32 @@ fn dependency_search_bases(proot: &String) -> DepBases ! io, alloc
     lock_dependency_bases(proot, &mut out)
     out
 
+# Windows CLI paths may contain backslashes while imports use '/'.
+# Identify the native path through realpath before replacing separators;
+# on POSIX a literal backslash is a valid filename byte, not a separator.
+# Keep the lexical parent (including a symlink's directory), not the
+# canonical file's parent, for source-relative imports.
+fn module_path_spelling(path: &String) -> String ! io, alloc
+    if find_char(path, 92, 0, path.len()) < 0
+        return path.dup()
+    native = realpath(path)
+    if native.len() < 3
+        return path.dup()
+    if native.char(1) != 58 && native.slice(0, 2).eq("//") == 0
+        return path.dup()
+    out = ""
+    start = 0
+    i = 0
+    while i < path.len()
+        if path.char(i) == 92
+            out = out + path.slice(start, i) + "/"
+            start = i + 1
+        i = i + 1
+    out + path.slice(start, path.len())
+
 fn resolve_import_path_with_manifest(imp: &String, source_file: &String, proot: &String) -> String ! io, alloc
-    dir = parent_dir(source_file)
+    spelling = module_path_spelling(source_file)
+    dir = parent_dir(&spelling)
     hit = try_candidate(&dir, imp)
     if str_len(hit) > 0
         hit
@@ -295,7 +319,8 @@ fn resolve_import_path_dep_split(imp: &String, base: &String, dep_name: &String)
     else
         dep = str_slice(imp, 0, slash)
         rest = str_slice(imp, slash + 1, str_len(imp))
-        bname = basename_path(base)
+        spelling = module_path_spelling(base)
+        bname = basename_path(&spelling)
         if str_eq(bname, dep) == 1
             try_candidate(base, &rest)
         elsif str_eq(dep_name, dep) == 1

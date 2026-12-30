@@ -216,6 +216,36 @@ fn main() -> Int
         Assert-PeMachine $graph $machine
         & $graph
         if ($LASTEXITCODE -ne 12) { throw 'selfhost graph returned wrong result' }
+        # A Windows CLI backslash path must search the source's sibling
+        # directory first, even if a different helper exists in cwd.
+        $nested = Join-Path $tmp 'nested path'
+        New-Item -ItemType Directory -Path $nested | Out-Null
+        @'
+fn answer() -> Int
+    23
+'@ | Set-Content -Encoding ascii (Join-Path $nested 'helper.sal')
+        @'
+import helper
+fn main() -> Int
+    answer()
+'@ | Set-Content -Encoding ascii (Join-Path $nested 'main.sal')
+        $oldRuntime = $env:SAL_RUNTIME
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            foreach ($entry in @('nested path\main.sal', (Join-Path $nested 'main.sal'))) {
+                $bootPath = Join-Path $tmp 'nested bootstrap.exe'
+                $stagePath = Join-Path $tmp 'nested stage2.exe'
+                Invoke-Checked $sal @('--target', $target, '-o', $bootPath, 'build', $entry)
+                Invoke-Checked $stage2 @($entry, '-o', $stagePath)
+                foreach ($bin in @($bootPath, $stagePath)) {
+                    Assert-PeMachine $bin $machine
+                    & $bin
+                    if ($LASTEXITCODE -ne 23) { throw 'source-relative import selected wrong helper' }
+                }
+            }
+        } finally {
+            $env:SAL_RUNTIME = $oldRuntime
+        }
         Invoke-Checked (Join-Path $cargoTarget 'debug/standard.exe') @('check', 'graph.sal')
         $ffi = Join-Path $tmp 'ffi project'
         Copy-Item -LiteralPath (Join-Path $repo 'tests/platform/ffi-space') -Destination $ffi -Recurse
