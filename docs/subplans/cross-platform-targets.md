@@ -236,3 +236,5 @@ Validación local del fixture C: blob d10584abf06e1c9716c485796b81dea694baa8c0 c
 Se amplía el gate de instalación reubicada de las cuatro plataformas (65c9dd1fbd2857ea2843a3885e23015c3c348a31): sal install offline con dependencia path y std, verificación de symlinks a los destinos reales (incluido std del paquete y no del checkout), compilación/ejecución, reinstalación idempotente, cambio de destino preservando el original y rechazo de colisión con directorio real. Si Windows carece de privilegio para crear symlinks, el gate fallará explícitamente. Aún no ejecutado con los binarios nativos.
 
 Siguiente ronda: matriz completa, incluido Darwin ARM64; terminar FFI cacheado, ownership, memoria/arenas y paquete Windows. No se relajan gates ni se publica o fusiona.
+
+Se activa la octava ronda con commit normal; se comprobará la matriz sobre el SHA exacto antes de declarar estabilizado el puerto.
