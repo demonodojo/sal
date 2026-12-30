@@ -62,6 +62,47 @@ fn append_native_libraries(out: &mut Vec<String>, native: Vec<String>) {
     out.extend(native);
 }
 
+/// rustc's MSVC list is for link.exe, not the Clang driver. Forward each
+/// argument verbatim, including named SDK libraries, paths and slash options.
+/// Do not use -Wl: commas in a path would become argument separators.
+pub fn native_driver_args(native: &[String], msvc: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in native {
+        if msvc {
+            out.push("-Xlinker".into());
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+/// Preserve quoted Windows paths/options as one argument; backslashes are
+/// literal path separators. Unix retains its existing whitespace protocol.
+/// rustc's text format cannot distinguish spaces in an unquoted filename.
+fn parse_native_libraries(list: &str, msvc: bool) -> Vec<String> {
+    if !msvc {
+        return list.split_whitespace().map(str::to_string).collect();
+    }
+    let mut out = Vec::new();
+    let mut arg = String::new();
+    let mut quoted = false;
+    for ch in list.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !arg.is_empty() {
+                out.push(std::mem::take(&mut arg));
+            }
+        } else {
+            arg.push(ch);
+        }
+    }
+    if !arg.is_empty() {
+        out.push(arg);
+    }
+    out
+}
+
 fn diag(msg: String) -> Diagnostic {
     Diagnostic::new(ErrorCode::EType, msg, Span::default())
 }
@@ -125,10 +166,10 @@ pub fn build_crates(root: &Path, release: bool) -> Result<RustLink, Vec<Diagnost
             Some(list) => {
                 let list = strip_ansi(list);
                 let _ = fs::write(&sidecar, list.trim());
-                list.split_whitespace().map(str::to_string).collect()
+                parse_native_libraries(&list, cfg!(target_env = "msvc"))
             }
             None => match fs::read_to_string(&sidecar) {
-                Ok(list) => strip_ansi(&list).split_whitespace().map(str::to_string).collect(),
+                Ok(list) => parse_native_libraries(&strip_ansi(&list), cfg!(target_env = "msvc")),
                 Err(_) => missing_native_libraries(&name)?,
             },
         };
@@ -256,6 +297,33 @@ mod portability_tests {
                 "filenames": [file]
             }).to_string();
             assert_eq!(static_lib_of(&message), Some(PathBuf::from(file)));
+        }
+    }
+
+    #[test]
+    fn native_msvc_arguments_reach_linker_without_driver_file_lookup() {
+        let flags = parse_native_libraries(
+            r#"kernel32.lib ntdll.lib /defaultlib:msvcrt "C:\SDK with spaces\custom,lib.lib" /LIBPATH:"C:\SDK with spaces" kernel32.lib"#,
+            true,
+        );
+        let expected = [
+            "kernel32.lib", "ntdll.lib", "/defaultlib:msvcrt",
+            r"C:\SDK with spaces\custom,lib.lib",
+            r"/LIBPATH:C:\SDK with spaces", "kernel32.lib",
+        ].map(str::to_string);
+        assert_eq!(flags.as_slice(), &expected);
+        let args = native_driver_args(&flags, true);
+        let forwarded: Vec<String> = expected.iter()
+            .flat_map(|arg| ["-Xlinker".to_string(), arg.clone()]).collect();
+        assert_eq!(args, forwarded);
+        assert_eq!(native_driver_args(&flags, false), flags);
+    }
+
+    #[test]
+    fn native_unix_arguments_remain_unchanged() {
+        for list in ["-lgcc_s -lpthread -lc -lpthread", "-framework Security -framework CoreFoundation"] {
+            let expected: Vec<String> = list.split_whitespace().map(str::to_string).collect();
+            assert_eq!(native_driver_args(&parse_native_libraries(list, false), false), expected);
         }
     }
 
