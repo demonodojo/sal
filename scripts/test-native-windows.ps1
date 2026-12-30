@@ -68,6 +68,7 @@ Push-Location $repo
 try {
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'target::tests')
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'builtin_mapping_link_tests')
+    Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'rust_link::portability_tests')
     Invoke-Checked cargo @('build', '--locked', '--target-dir', $cargoTarget, '--bin', 'sal', '--bin', 'standard')
     $sal = Join-Path $cargoTarget 'debug/sal.exe'
     Assert-PeMachine $sal $machine
@@ -286,6 +287,10 @@ fn main() -> Int ! alloc
         Push-Location $ffi
         try {
             $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            # First build records rustc's real native-static-libs. Subsequent
+            # builds exercise a cached note containing a quoted archive path
+            # with spaces and a comma, plus repeated SDK libraries.
+            $nativeSidecar = $null
             foreach ($source in @('main.sal', 'graph.sal')) {
                 $bootFfi = Join-Path $tmp 'ffi bootstrap.exe'
                 $selfFfi = Join-Path $tmp 'ffi selfhost.exe'
@@ -293,10 +298,25 @@ fn main() -> Int ! alloc
                 Assert-PeMachine $bootFfi $machine
                 & $bootFfi
                 if ($LASTEXITCODE -ne 12) { throw 'bootstrap Rust FFI returned wrong result' }
+                if ($null -eq $nativeSidecar) {
+                    $notes = @(Get-ChildItem -LiteralPath 'target/sal-rust' -Filter '*.native' -File -Recurse)
+                    if ($notes.Count -ne 1) { throw 'expected one Rust FFI native sidecar' }
+                    $nativeSidecar = $notes[0].FullName
+                    $archive = [System.IO.Path]::ChangeExtension($nativeSidecar, '.lib')
+                    $copy = Join-Path $tmp 'native copy, fixture.lib'
+                    Copy-Item -LiteralPath $archive -Destination $copy
+                    $cachedNote = (Get-Content -LiteralPath $nativeSidecar -Raw).Trim() + ' "' + $copy + '" kernel32.lib kernel32.lib'
+                    [System.IO.File]::WriteAllText($nativeSidecar, $cachedNote)
+                } elseif ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -ne $cachedNote) {
+                    throw 'bootstrap did not preserve cached native link metadata'
+                }
                 Invoke-Checked $stage2 @($source, '-o', $selfFfi)
                 Assert-PeMachine $selfFfi $machine
                 & $selfFfi
                 if ($LASTEXITCODE -ne 12) { throw 'selfhost Rust FFI returned wrong result' }
+                if ((Get-Content -LiteralPath $nativeSidecar -Raw).Trim() -ne $cachedNote) {
+                    throw 'selfhost did not preserve cached native link metadata'
+                }
             }
         } finally {
             Pop-Location
