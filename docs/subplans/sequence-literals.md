@@ -1,6 +1,6 @@
 # Sequence literals and fixed-size arrays — implementation plan
 
-Status: draft; parser and bootstrap formatter groundwork only. This is not yet a supported language feature.
+Status: draft; parser, bootstrap formatter and initial bootstrap List inference/lowering published. Not yet a supported language feature; selfhost parity and all execution tests remain pending.
 
 ## Proposed surface
 
@@ -29,8 +29,8 @@ Both compilers must resolve the same nominal evidence and diagnostics; add proto
 ## Implementation stages
 
 - [x] Prefix brackets in bootstrap and selfhost parsers with a shared internal marker, source order and grouping; bootstrap formatter plus Rust parser/round-trip tests (not executed yet).
-- [ ] Contextual type inference in both compilers. Handle nested literals, generic contexts, mixed literals and empty literals. Ensure marker cannot escape semantic lowering.
-- [ ] Lower dynamic lists to existing allocation/push machinery, reserving exact capacity when available, with left-to-right, exactly-once evaluation in every expression position (including short-circuit, loops, lambdas, calls, and nested mapping literals). Preserve moves, drop flags, borrow checking and allocation effects; no new runtime ABI unless required.
+- [ ] Contextual type inference in both compilers. Initial bootstrap support for inferred nonempty lists and explicitly contextual empty/nested lists is implemented (unvalidated). Handle nested literals, generic contexts, mixed literals and empty literals. Ensure marker cannot escape semantic lowering.
+- [ ] Lower dynamic lists to existing allocation/push machinery (initial bootstrap lowering uses ordinary list_new/list_push; selfhost and capacity optimization pending), reserving exact capacity when available, with left-to-right, exactly-once evaluation in every expression position (including short-circuit, loops, lambdas, calls, and nested mapping literals). Preserve moves, drop flags, borrow checking and allocation effects; no new runtime ABI unless required.
 - [ ] Resolve sequence indexing through the existing bracket dispatch rather than introducing conflicting syntax. Check reads, writes, nested places, references and evaluation order.
 - [ ] Introduce the fixed-array type representation and nonnegative constant generic length in both compilers; type identity/mangling, substitution, layout/alignment/overflow, zero-sized values, Copy/drop/clone and ownership. Inline storage follows enclosing object's storage, not necessarily stack; no intrinsic heap allocation for scalar arrays. Avoid arbitrary length caps; reject nonrepresentable sizes.
 - [ ] Implement code generation for LLVM and IR, safe dynamic bounds checking, verified bounds-check elimination, and array iteration. Validate all supported host/target layouts.

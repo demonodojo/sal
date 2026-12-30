@@ -1033,6 +1033,11 @@ fn check_expr_expected(
     entries: &mut Vec<ExprTypeEntry>,
 ) -> DiagResult<Type> {
     if let Expr::Call { func, args, span, .. } = e {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL) {
+            let ty = infer_sequence_literal(args, expected, env, ctx, types, entries, *span)?;
+            entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
+            return Ok(ty);
+        }
         if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) {
             let ty = infer_mapping_literal(args, expected, env, ctx, types, entries, *span)?;
             entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
@@ -2847,6 +2852,7 @@ fn infer_call(
         }
     }
     match name {
+        crate::parser::SEQUENCE_LITERAL => infer_sequence_literal(args, None, env, ctx, types, entries, span),
         crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
         crate::comprehensions::COMP_EMPTY => infer_comprehension_empty(None, types, span),
         crate::comprehensions::COMP_PUT => infer_comprehension_put(args, env, ctx, types, entries, span),
@@ -5629,6 +5635,57 @@ fn infer_dict_extra(
             Ok(named("Bool"))
         }
     }
+}
+
+/// Preliminary inference for a dynamic sequence. The marker must be lowered
+/// before ownership checking or code generation. Fixed arrays and nominal
+/// builders are intentionally separate follow-up construction targets.
+fn infer_sequence_literal(
+    args: &[Expr],
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if !types.mapping_syntax {
+        return Err(err("sequence literal requires contextual lowering", span));
+    }
+    fn owned_concrete(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name != "Unknown" && args.iter().all(owned_concrete),
+            Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
+        }
+    }
+    let mut elem = match expected {
+        Some(Type::Named { name, args, .. }) if name == "List" && args.len() == 1 => {
+            if !owned_concrete(&args[0]) {
+                return Err(err("sequence literal requires a concrete owned element type", span));
+            }
+            Some(args[0].clone())
+        }
+        Some(t) if type_head(t) == "Unknown" => None,
+        Some(_) => return Err(err("sequence literal currently requires an owned List[T] target", span)),
+        None => None,
+    };
+    for arg in args {
+        let actual = check_expr_expected(arg, elem.as_ref(), env, ctx, types, entries)?;
+        if !owned_concrete(&actual) {
+            return Err(err("sequence literal requires concrete owned elements", arg.span()));
+        }
+        if let Some(want) = &elem {
+            if !types_compatible(&actual, want) {
+                return Err(err("sequence literal element type mismatch", arg.span()));
+            }
+        } else {
+            elem = Some(actual);
+        }
+    }
+    let elem = elem.ok_or_else(|| err("empty sequence literal requires a contextual type", span))?;
+    Ok(list_type(elem, span))
 }
 
 /// A literal uses its owned contextual builder if one is supplied;
