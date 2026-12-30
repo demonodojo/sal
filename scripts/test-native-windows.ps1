@@ -67,6 +67,7 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 Push-Location $repo
 try {
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'target::tests')
+    Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'builtin_mapping_link_tests')
     Invoke-Checked cargo @('build', '--locked', '--target-dir', $cargoTarget, '--bin', 'sal', '--bin', 'standard')
     $sal = Join-Path $cargoTarget 'debug/sal.exe'
     Assert-PeMachine $sal $machine
@@ -242,6 +243,38 @@ fn main() -> Int
                     & $bin
                     if ($LASTEXITCODE -ne 23) { throw 'source-relative import selected wrong helper' }
                 }
+            }
+        } finally {
+            $env:SAL_RUNTIME = $oldRuntime
+        }
+        # Mapping must retain its qualified standard identity on both
+        # compilers even when the entry path contains native separators.
+        $mappingDir = Join-Path $tmp 'std\collections'
+        New-Item -ItemType Directory -Force -Path $mappingDir | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repo 'std/collections/mapping.sal') -Destination $mappingDir
+        @'
+import "../std/collections/mapping.sal"
+fn contains_name[M: Mapping[String, Int]](names: &M, name: &String) -> Bool
+    names.has(name)
+fn main() -> Int ! alloc
+    let names: Dict[String, Int] = {hello: 1}
+    if contains_name(&names, &"hello") && !contains_name(&names, &"absent")
+        23
+    else
+        1
+'@ | Set-Content -Encoding ascii (Join-Path $nested 'mapping.sal')
+        $oldRuntime = $env:SAL_RUNTIME
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            $entry = Join-Path $nested 'mapping.sal'
+            $mappingBoot = Join-Path $tmp 'mapping-bootstrap.exe'
+            $mappingStage = Join-Path $tmp 'mapping-stage2.exe'
+            Invoke-Checked $sal @('--target', $target, '-o', $mappingBoot, 'build', $entry)
+            Invoke-Checked $stage2 @($entry, '-o', $mappingStage)
+            foreach ($bin in @($mappingBoot, $mappingStage)) {
+                Assert-PeMachine $bin $machine
+                & $bin
+                if ($LASTEXITCODE -ne 23) { throw 'standard Mapping identity regression' }
             }
         } finally {
             $env:SAL_RUNTIME = $oldRuntime

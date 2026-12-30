@@ -66,10 +66,20 @@ fn implicit_qualifier(import_path: String) -> String ! alloc
     else
         seg
 
-fn modid_from_path(path: &String, proot: &String) -> String ! alloc
-    pl = str_len(proot)
-    n = str_len(path)
-    rel = modid_rel_path(path, proot, n, pl)
+# The graph key comes from native realpath. Normalize only Windows
+# spellings: a literal backslash in a POSIX filename is not a separator.
+fn modid_native_spelling(path: &String, key: &String) -> String ! alloc
+    if key.len() >= 3 && (key.char(1) == 58 || key.slice(0, 2).eq("//") == 1)
+        str_replace_chr(path, 92, &"/")
+    else
+        path.dup()
+
+fn modid_from_path(path: &String, proot: &String, key: &String) -> String ! alloc
+    native_path = modid_native_spelling(path, key)
+    native_root = modid_native_spelling(proot, key)
+    pl = str_len(native_root)
+    n = str_len(native_path)
+    rel = modid_rel_path(&native_path, &native_root, n, pl)
     s = str_replace_chr(&rel, 47, &"__")
     if str_len(s) >= 4
         if str_eq(str_slice(s, str_len(s) - 4, str_len(s)), ".sal") == 1
@@ -286,7 +296,7 @@ fn build_export_links_go(order: &Graph, i: Int, n: Int, proot: &String, links: L
     else
         key = mod_key_at(order, i)
         path = mod_path_at(order, i)
-        mid = modid_from_path(&path, proot)
+        mid = modid_from_path(&path, proot, &key)
         tp = list_get(&order.progs, i)
         links2 = push_fn_links_go(order, n, &key, &mid, &tp.fns, 0, list_len(&tp.fns), links)
         links3 = push_struct_links_go(order, n, &key, &mid, &tp.structs, 0, list_len(&tp.structs), links2)
@@ -1358,7 +1368,8 @@ fn qualify_one_module(order: &mut Graph, mi: Int, proot: &String, links: &List[L
         # left would not release what they held when the compiler builds the selfhost.
         base = box.pop()
         path = mod_path_at(order, mi)
-        mid = modid_from_path(&path, proot)
+        key = mod_key_at(order, mi)
+        mid = modid_from_path(&path, proot, &key)
         tp = list_get(&order.progs, mi)
         own = List.new[String]()
         own_variant_names(&tp.enums, &mut own)
