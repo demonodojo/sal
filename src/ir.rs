@@ -5626,6 +5626,44 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
+            if crate::local_arrays::is_op(&fname) {
+                let len_at = match fname.as_str() {
+                    crate::local_arrays::INIT => 0,
+                    crate::local_arrays::GET => 1,
+                    _ => 2,
+                };
+                let Expr::Int { value: n, .. } = &args[len_at] else {
+                    unreachable!("validated static Array length")
+                };
+                let len = *n as u64;
+                let mut values = Vec::new();
+                // Source replacement order: RHS, storage identity, index.
+                // The backend instruction reorders already evaluated operands.
+                for (i, a) in args.iter().enumerate() {
+                    if i == len_at { continue; }
+                    values.push(lower_expr(a, instructions, env, counter, regions,
+                        tensors, dim_params, fn_names, host_literals, strings));
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                match fname.as_str() {
+                    crate::local_arrays::INIT => {
+                        let (_, inst) = FixedIntArrayLocal::init(dest.clone(), len, values, i64::MAX as u64)
+                            .expect("validated local Array layout");
+                        instructions.push(inst);
+                    }
+                    crate::local_arrays::GET => {
+                        let a = FixedIntArrayLocal { storage: values[0].clone(), len };
+                        instructions.push(a.read(dest.clone(), values[1].clone()));
+                    }
+                    _ => {
+                        let a = FixedIntArrayLocal { storage: values[1].clone(), len };
+                        instructions.push(a.replace(values[2].clone(), values[0].clone()));
+                        instructions.push(IrInst::ConstInt { dest: dest.clone(), value: 0 });
+                    }
+                }
+                return dest;
+            }
             // SPEC «Hilos»: `thread_spawn(f(a…))` does not run the call here. The arguments are
             // evaluated as for `f(a…)` and go with `f` to `sal_thread_spawn`, which runs `f` on a
             // new thread and keeps its result in a `List[R]` that owns it until `join`.
