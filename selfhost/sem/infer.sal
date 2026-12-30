@@ -2433,9 +2433,62 @@ fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> Str
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_literal") == 1
                 mapping_literal_type(c, &args, expected, xp)
+            elsif name.eq("$sequence_literal") == 1
+                sequence_literal_checked(c, &args, expected, xp)
             else
                 infer_expr(c, expr)
         _ => infer_expr(c, expr)
+
+# Contextual List construction, mirroring infer_sequence_literal in src/infer.rs.
+# Fixed arrays and user-defined sequence builders are separate follow-up targets.
+fn sequence_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: sequence literal requires contextual lowering")
+        return "Unknown"
+    target = trim_spaces(expected.dup())
+    elem = ""
+    if target.len() > 0 && target.eq("Unknown") == 0
+        if tg_is_ref(&target) == 1 || ty_base(&target).eq("List") == 0
+            ic_fail(c, &"E_TYPE: sequence literal currently requires an owned List[T] target")
+            return "Unknown"
+        params = tg_args(&target)
+        if params.len() != 1
+            ic_fail(c, &"E_TYPE: sequence literal currently requires an owned List[T] target")
+            return "Unknown"
+        elem = params.get(0).dup()
+        if sequence_owned_concrete(&elem) == 0
+            ic_fail(c, &"E_TYPE: sequence literal requires a concrete owned element type")
+            return "Unknown"
+    i = 0
+    while i < args.len()
+        actual = mapping_literal_value_type(c, &args.get(i), &elem)
+        if sequence_owned_concrete(&actual) == 0
+            ic_fail(c, &"E_TYPE: sequence literal requires concrete owned elements")
+            return "Unknown"
+        if elem.len() == 0
+            elem = actual
+        elsif mapping_type_equal(&elem, &actual) == 0
+            ic_fail(c, &"E_TYPE: sequence literal element type mismatch")
+            return "Unknown"
+        i = i + 1
+    if elem.len() == 0
+        ic_fail(c, &"E_TYPE: empty sequence literal requires a contextual type")
+        return "Unknown"
+    result = infer_t_wrap_list(&elem)
+    if ic_failed(c) == 0
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
+    result
+
+fn sequence_owned_concrete(ty: &String) -> Int ! alloc
+    if tg_concrete(ty) == 0 || tg_is_ref(ty) == 1
+        return 0
+    params = tg_args(ty)
+    i = 0
+    while i < params.len()
+        if sequence_owned_concrete(&params.get(i)) == 0
+            return 0
+        i = i + 1
+    1
 
 fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
     if args.len() % 2 != 0
@@ -2552,6 +2605,7 @@ fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String 
         XCall(name, args, targs, xp) =>
             match name
                 "$mapping_literal" => mapping_literal_checked(c, &args, expected, xp)
+                "$sequence_literal" => sequence_literal_checked(c, &args, expected, xp)
                 "$comprehension_empty" => comprehension_empty_type(c, expected)
                 _ => infer_expr(c, expr)
         _ => infer_expr(c, expr)
@@ -2634,6 +2688,8 @@ fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut Li
         mapping_dot_condition_checked(c, args, at)
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
+    elsif name.eq("$sequence_literal") == 1
+        sequence_literal_checked(c, args, &"", at)
     elsif name.eq("$tensor_cells") == 1
         infer_tensor_cells(c, args)
     elsif name.eq("$comprehension_empty") == 1

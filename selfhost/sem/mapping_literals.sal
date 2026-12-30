@@ -78,7 +78,7 @@ fn comprehension_lower_put(e: &Expr, fname: &String, records: &HT, counter: &mut
 
 fn mapping_literal_marker(e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => name.eq("$mapping_literal")
+        XCall(name, args, targs, xp) => name.eq("$mapping_literal") + name.eq("$sequence_literal")
         _ => 0
 
 fn mapping_stable_key(e: &Expr) -> Int ! alloc
@@ -540,7 +540,7 @@ fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut Lis
 fn mapping_materialize_after(e: &Expr, before: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     if mapping_literal_marker(e) == 1
         match e
-            XCall(name, args, targs, xp) => mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+            XCall(name, args, targs, xp) => mapping_materialize_collection(&name, &args, fname, xp, records, counter, out, errs)
             _ => XNone
     else
         state = List.new[Int]()
@@ -575,9 +575,9 @@ fn mapping_inert(e: &Expr) -> Int ! alloc
 fn mapping_hoist(e: &Expr, state: &mut List[Int], reads: &mut List[String], fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, targs, xp) =>
-            if name.eq("$mapping_literal") == 1
+            if name.eq("$mapping_literal") + name.eq("$sequence_literal") > 0
                 if state.get(0) == 1 && map_hoist_touches(e, reads) == 0
-                    mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+                    mapping_materialize_collection(&name, &args, fname, xp, records, counter, out, errs)
                 else
                     tc_expr(e)
             else
@@ -637,6 +637,34 @@ fn mapping_hoist(e: &Expr, state: &mut List[Int], reads: &mut List[String], fnam
             # more may be built ahead.
             state.set(0, 0)
             tc_expr(e)
+
+fn mapping_materialize_collection(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    if name.eq("$sequence_literal") == 1
+        sequence_materialize_entries(args, fname, xp, records, counter, out, errs)
+    else
+        mapping_materialize_entries(args, fname, xp, records, counter, out, errs)
+
+# Insert each element immediately before evaluating the next one.
+# No runtime-specific sequence operations or new ownership conventions.
+fn sequence_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    mapping_note_offset(counter, xp)
+    target = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if target.len() == 0 || ty_base(&target).eq("List") == 0
+        errs.push("E_TYPE: sequence literal has no resolved construction type")
+        return XNone
+    at = mapping_fresh_offset_at(counter, xp)
+    local = "$seq_" + at.to_str()
+    out.push(mapping_bind(&local, &target, XCall("list_new", List.new[Expr](), mapping_type_args(&target), at)))
+    i = 0
+    while i < args.len() && errs.len() == 0
+        value = mapping_materialize(&args.get(i), fname, records, counter, out, errs)
+        actual = List.new[Expr]()
+        actual.push(XIdent(local.dup()))
+        actual.push(value)
+        insert_at = mapping_fresh_offset_at(counter, xp)
+        out.push(TStmt(0, "", XCall("list_push", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        i = i + 1
+    XIdent(local)
 
 fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     mapping_note_offset(counter, xp)
@@ -821,7 +849,7 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
                     XNone
                 else
                     mapping_lower_dot_at(&args.get(0), xp, fname, &"Q/", records, counter, errs)
-            elsif name.eq("$mapping_literal") == 1
+            elsif name.eq("$mapping_literal") + name.eq("$sequence_literal") > 0
                 mapping_in_place(e, fname, records, counter, errs)
             elsif name.eq("$mapping_index") == 1
                 mapping_lower_read(&args, fname, xp, records, counter, errs)

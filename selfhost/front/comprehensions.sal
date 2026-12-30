@@ -135,7 +135,7 @@ fn cm_arms(xs: &List[TArm], errs: &mut List[String]) -> List[TArm] ! alloc
     out
 
 fn cm_is_literal_part(name: &String) -> Int ! alloc
-    name.eq("$mapping_literal") + name.eq("$mapping_spread")
+    name.eq("$mapping_literal") + name.eq("$sequence_literal") + name.eq("$mapping_spread")
 
 # Evaluates nothing with an effect. A `|` may be a map union, which is lowered later and may call
 # `put`; a literal of such entries only builds a `Dict`.
