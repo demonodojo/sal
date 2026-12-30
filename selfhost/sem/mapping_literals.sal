@@ -917,7 +917,7 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
 
 # Build the borrowed intermediate locals of a native List read. The caller
 # returns only a scalar from the containing block, never an interior loan.
-fn sequence_read_parent(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+fn sequence_read_parent(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String], mutable: Bool) -> Expr ! alloc
     match e
         XIdent(name) => XIdent(name.dup())
         XCall(name, args, ta, xp) =>
@@ -930,12 +930,18 @@ fn sequence_read_parent(e: &Expr, fname: &String, records: &HT, counter: &mut Li
             if ty_base(&ty_deref(&recv_ty)).eq("List") == 0 || tg_is_ref(&result_ty) == 0 || ty_base(&ty_deref(&result_ty)).eq("List") == 0
                 errs.push("E_TYPE: nested sequence path must traverse List elements")
                 return XNone
-            receiver = sequence_read_parent(&args.get(0), &owner, records, counter, out, errs)
+            receiver = sequence_read_parent(&args.get(0), &owner, records, counter, out, errs, mutable)
             actual = List.new[Expr]()
-            actual.push(receiver)
+            if mutable
+                if ty_is_mut_ref(&result_ty) == 0
+                    errs.push("E_BORROW: sequence write path requires exclusive loans")
+                    return XNone
+                actual.push(XUnary("refmut", receiver))
+            else
+                actual.push(receiver)
             actual.push(tc_expr(&args.get(1)))
             at = mapping_fresh_offset_at(counter, xp)
-            local = "$seq_read_" + at.to_str()
+            local = "$seq_path_" + at.to_str()
             out.push(mapping_bind(&local, &result_ty, XCall("list_get", actual, "", at)))
             XIdent(local)
         _ =>
@@ -961,7 +967,7 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
                 errs.push("E_TYPE: nested sequence read must end in a scalar element")
                 return XNone
             stmts = List.new[TStmt]()
-            receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs)
+            receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs, false)
             actual.push(receiver)
             actual.push(mapping_visit(&args.get(1), fname, records, counter, errs))
             return XBlock(TBlock(stmts, XCall("list_get", actual, "", mapping_fresh_offset_at(counter, xp)), 0))
@@ -1114,11 +1120,20 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
     nested = mapping_direct_local(&args.get(0)) == 0
-    inert = mapping_write_inert(value) == 1
+    inert = mapping_write_inert(value) == 1 && !(nested && base.eq("List") == 1)
     local = "$map_val_" + sid.to_str()
     if !inert
         out.push(mapping_bind(&local, &records.get(&mapping_record_key(fname, xp, 3)), mapping_lower_dot_at(value, sid, fname, &"W/", records, counter, errs)))
     actual = List.new[Expr]()
+    if nested && base.eq("List") == 1
+        stmts = List.new[TStmt]()
+        receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs, true)
+        actual.push(receiver)
+        actual.push(tc_expr(&args.get(1)))
+        actual.push(XIdent(local.dup()))
+        call = XCall("list_set", actual, "", mapping_fresh_offset_at(counter, xp))
+        stmts.push(TStmt(0, "", call, "", 0, XNone, 0, 0, 0))
+        return XBlock(TBlock(stmts, XNone, 0))
     if nested
         if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
             return XNone

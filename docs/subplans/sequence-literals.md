@@ -97,3 +97,8 @@ The prelude already contained Collection[T], with provided map/reduce/filter/eac
 
 - Initial nested List reads use a scoped chain of ordinary borrowed list_get locals, returning only a scalar. No fixed nesting-depth cap, heap snapshot, clone or new runtime ABI. Require an owned local root and indices that are Int literals or locals. Mixed mapping paths, escaping interior borrows, effectful indices, nested mutation and explicit index loans remain deferred until ownership/parity validation.
 - Added direct two- and three-level fixtures plus invalid path cases; unexecuted.
+
+## Checkpoint: nested native List replacement
+
+- Initial nested writes in both compilers bind the RHS before acquiring exclusive List path loans, then use ordinary list_get mutable slots and list_set within a lexical block. No interior reference leaves the block, no clone or new runtime ABI, no fixed depth limit. Only owned local roots, pure List paths, Int literal/local indices and supported owned leaf types are enabled.
+- Added scalar, three-level, RHS-read-before-write, owned String replacement and conflicting loan fixtures. All are unexecuted. Reborrow lowering, source spans, drop and backend parity need validation before broadening to effectful indices, borrowed roots, mixed paths and nested compound operations.

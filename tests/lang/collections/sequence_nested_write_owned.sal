@@ -1,0 +1,6 @@
+# exit: 3
+fn main() -> Int ! alloc
+    matrix = [["old".dup()]]
+    matrix[0][0] = "new".dup()
+    row = matrix[0]
+    row.get(0).len()

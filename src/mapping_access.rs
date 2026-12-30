@@ -574,9 +574,69 @@ fn hoist_path_keys(e: &Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes, env: &Ty
     Ok(out)
 }
 
+/// Nested native List replacement: evaluate the owned RHS before borrowing
+/// the root, then keep every intermediate exclusive reference local to the
+/// write. No persistent interior reference is returned from the block.
+fn nested_sequence_write(target: &Expr, value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Vec<Stmt>> {
+    let span = Span::merge(target.span(), value.span());
+    let mut levels = Vec::new();
+    let mut cursor = target;
+    while is_index(cursor) {
+        let (base, key, _) = parts(cursor).expect("index parts");
+        let key = key.expect("index operand");
+        let bt = ty_at(base, types).ok_or_else(|| error("cannot resolve sequence path", cursor.span()))?;
+        let s = select(env, bt, None, true, cursor.span())?
+            .filter(|s| s.native_sequence())
+            .ok_or_else(|| error("nested sequence assignment requires a native List path", cursor.span()))?;
+        if !matches!(key, Expr::Ident { .. } | Expr::Int { .. }) {
+            return Err(error("bind nested sequence indices to Int locals first", key.span()));
+        }
+        levels.push((cursor.span(), key.clone(), s.value));
+        cursor = base;
+    }
+    if !matches!(cursor, Expr::Ident { .. })
+        || !matches!(ty_at(cursor, types), Some(Type::Named { name, .. }) if name == "List") {
+        return Err(error("nested sequence assignment requires an owned local List root", span));
+    }
+    if !scalar(&selection.value) && !owned_nested_value(&selection.value) {
+        return Err(error("nested sequence replacement requires a supported owned element", span));
+    }
+    let mut prefix = Vec::new();
+    let end = extent_end(target).max(extent_end(&value));
+    // Always bind the value, including inert locals, before any exclusive loan.
+    let stored = hoist_operand(value, Some(selection.value), "seq_value", &mut prefix, types, env)?;
+    let mut receiver = cursor.clone();
+    let mut stmts = Vec::new();
+    let count = levels.len();
+    let mut spans = crate::mapping_literals::SyntheticSpans::at(Span { start: end, end, ..span }, types);
+    for (depth, (at, key, ty)) in levels.into_iter().rev().enumerate() {
+        let pos = spans.next();
+        if depth + 1 == count {
+            stmts.push(Stmt::Expr(call("list_set".into(), vec![], vec![receiver, key, stored], pos)));
+            prefix.push(Stmt::Expr(Expr::Block(Block { stmts, tail: None, span })));
+            return Ok(prefix);
+        }
+        if !matches!(&ty, Type::Named { name, args, .. } if name == "List" && args.len() == 1) {
+            return Err(error("nested sequence path must traverse List elements", at));
+        }
+        let name = format!("$seq_write_{}_{}_{}", span.start, span.end, depth);
+        let mut loan = borrowed(receiver, true);
+        if let Expr::Unary { span: s, .. } = &mut loan { *s = spans.next(); }
+        let init = call("list_get".into(), vec![], vec![loan, key], pos);
+        let ty = Type::Ref { mutable: true, lifetime: None, inner: Box::new(ty), span: pos };
+        stmts.push(Stmt::Let { name: name.clone(), ty: Some(ty), init,
+            frozen: false, stack: false, span: pos });
+        receiver = Expr::Ident { name, span: spans.next() };
+    }
+    Err(error("invalid nested sequence assignment", span))
+}
+
 /// `place = value` on a map: the value first, then the computed keys of the place, and only then
 /// is the map lent for the write (SPEC «Escritura»), so a value or key may read the same map.
 fn write(target: &Expr, value: Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Vec<Stmt>> {
+    if selection.native_sequence() && parts(target).is_some_and(|(base, _, _)| is_index(base)) {
+        return nested_sequence_write(target, value, selection, types, env);
+    }
     let mut prefix = Vec::new();
     let value_ty = ty_at(&value, types).cloned();
     let value = if write_inert(&value) { value } else {

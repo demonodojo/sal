@@ -6126,6 +6126,18 @@ fn check_mapping_mut_receiver(
 ) -> DiagResult<Type> {
     if let Some((root, key, field)) = crate::mapping_access::parts(e) {
         let rt = check_mapping_mut_receiver(root, env, ctx, types, entries)?;
+        if field.is_none() && matches!(peel_refs(&rt), Type::Named { name, .. } if name == "List") {
+            let s = crate::mapping_access::select(types, &rt, None, true, e.span())?
+                .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "nested sequence assignment requires a typed List", e.span())])?;
+            if !matches!(&s.value, Type::Named { name, args, .. } if name == "List" && args.len() == 1) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "nested sequence mutation requires List elements", e.span())]);
+            }
+            check_mapping_key(key, &s, false, env, ctx, types, entries)?;
+            let sp = e.span();
+            let t = Type::Ref { mutable: true, lifetime: None, inner: Box::new(s.value), span: sp };
+            entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
+            return Ok(t);
+        }
         if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
             let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
                 .expect("checked nested receiver");

@@ -1926,14 +1926,21 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
 
 # Native List replacement shares RHS-before-place lowering with mappings.
 fn sequence_index_assign(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int, sid: Int, receiver: &String, target: &String) -> Int ! alloc
-    if mapping_direct_local(&args.get(0)) == 0
+    nested = mapping_is_index(&args.get(0)) == 1
+    if mapping_direct_local(&args.get(0)) == 0 && !nested
         return ic_fail(c, &"E_TYPE: sequence assignment requires a stable List receiver")
+    if nested
+        root = mapping_nested_root_type(c, &args.get(0))
+        if tg_is_ref(&root) == 1 || ty_base(&root).eq("List") == 0 || sequence_path_int_key(&args.get(1)) == 0
+            return ic_fail(c, &"E_TYPE: nested sequence assignment requires an owned local List root and inert Int indices")
     if tg_is_ref(receiver) == 1 && ty_is_mut_ref(receiver) == 0
         return ic_fail(c, &"E_BORROW: cannot mutate a shared sequence")
     params = tg_args(target)
     if params.len() != 1
         return ic_fail(c, &"E_TYPE: sequence assignment requires a typed List")
     elem = params.get(0).dup()
+    if nested && sequence_owned_slot(&elem) == 0
+        return ic_fail(c, &"E_TYPE: nested sequence replacement requires a supported owned element")
     mapping_write_path_leave(c)
     key = infer_expr(c, &args.get(1))
     vt = mapping_dot_value_at(c, value, sid, &elem, &"W/")
@@ -2400,12 +2407,17 @@ fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &Strin
         return "Unknown"
     elem = params.get(0).dup()
     result = mapping_index_result(&elem)
+    if intermediate.eq("w") == 1
+        if ty_base(&elem).eq("List") == 0 || (tg_is_ref(receiver) == 1 && ty_is_mut_ref(receiver) == 0)
+            ic_fail(c, &"E_BORROW: nested sequence mutation requires exclusive List elements")
+            return "Unknown"
+        result = "&mut " + elem
     if nested || intermediate.len() > 0
         if sequence_path_int_key(&args.get(1)) == 0
             ic_fail(c, &"E_TYPE: bind nested sequence indices to Int locals first")
             return "Unknown"
         if nested
-            if tg_is_ref(receiver) == 0 || (tg_is_ref(&result) == 1 && (intermediate.eq("r") == 0 || ty_base(&elem).eq("List") == 0))
+            if tg_is_ref(receiver) == 0 || (tg_is_ref(&result) == 1 && (intermediate.eq("r") + intermediate.eq("w") == 0 || ty_base(&elem).eq("List") == 0))
                 ic_fail(c, &"E_TYPE: nested sequence read must end in a scalar element")
                 return "Unknown"
         elsif tg_is_ref(receiver) == 1

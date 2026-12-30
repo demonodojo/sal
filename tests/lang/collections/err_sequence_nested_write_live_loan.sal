@@ -1,0 +1,6 @@
+# error: E_BORROW
+fn main() -> Int ! alloc
+    matrix = [[1, 2]]
+    row = matrix[0]
+    matrix[0][0] = 42
+    row.get(0)
