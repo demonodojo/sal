@@ -587,7 +587,7 @@ fn any_drop_body(type_name: &String, all: &List[TStruct], enums: &List[TEnum]) -
         glue = struct_glue_fn(&sd, all, enums)
         if glue.name.len() > 0
             sym = "R_" + cir_cname(&glue.name)
-            "  extern int64_t " + sym + "(int64_t) __asm__(\"" + glue.name + "\");\n  " + sym + "(p);\n"
+            "  extern int64_t " + sym + "(int64_t) __asm__(SAL_ASM_NAME(\"" + glue.name + "\"));\n  " + sym + "(p);\n"
         elsif struct_is_boxed_t(&sd) == 1
             "  extern void sal_struct_free_box(int64_t);\n  sal_struct_free_box(p);\n"
         else
@@ -1053,7 +1053,7 @@ fn emit_c_call_go(fname: &String, args_e: &List[Expr], targs: &String, user: &Li
     _kx = emit_c_keep_export(fname, args_e, &mut arg_parts, stmts, tc)
     if fname.slice(0, 5).eq("drop.") == 1
         symbol = "R_" + cir_cname(fname)
-        stmts.push("  extern int64_t " + symbol + "(int64_t) __asm__(\"" + fname + "\");\n")
+        stmts.push("  extern int64_t " + symbol + "(int64_t) __asm__(SAL_ASM_NAME(\"" + fname + "\"));\n")
         symbol + "(" + arg_parts.get(0) + ")"
     elsif names_has_list(user, fname) == 1
         m = mangled(fname)
