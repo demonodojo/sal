@@ -288,6 +288,57 @@ pub enum IrInst {
     SretStore { values: Vec<String> },
 }
 
+/// Compiler-only array operations. The initial local Int cut uses the
+/// existing Call envelope so IR text and operand passes preserve the same
+/// representation in bootstrap and selfhost. These are never runtime calls.
+pub(crate) const ARRAY_I64_INIT: &str = "$array_i64_init";
+pub(crate) const ARRAY_I64_GET: &str = "$array_i64_get";
+pub(crate) const ARRAY_I64_SET: &str = "$array_i64_set";
+
+pub(crate) fn is_fixed_array_op(name: &str) -> bool {
+    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET)
+}
+
+/// A local, fully initialized Array[Int,N] storage identity. Do not expose
+/// this handle as a value, return it, merge it into phis, or pass it to calls.
+/// Until lexical lifetime lowering is implemented, construct only in a
+/// straight-line function body, not in a loop or conditional.
+#[derive(Debug, Clone)]
+pub struct FixedIntArrayLocal {
+    storage: String,
+    len: u64,
+}
+
+impl FixedIntArrayLocal {
+    pub fn init(storage: String, len: u64, values: Vec<String>, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        if storage.is_empty() || u64::try_from(values.len()).ok() != Some(len) {
+            return Err("Array literal length mismatch");
+        }
+        if crate::layout::fixed_array_layout(8, 8, len, max_object_size.min(i64::MAX as u64)).is_none() {
+            return Err("Array layout exceeds target object size");
+        }
+        let mut args = Vec::with_capacity(values.len() + 1);
+        args.push(len.to_string());
+        args.extend(values);
+        let inst = IrInst::Call { dest: Some(storage.clone()), func: ARRAY_I64_INIT.into(), args };
+        Ok((Self { storage, len }, inst))
+    }
+
+    pub fn read(&self, dest: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_I64_GET.into(),
+            args: vec![self.storage.clone(), self.len.to_string(), index] }
+    }
+
+    pub fn replace(&self, index: String, value: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_I64_SET.into(),
+            args: vec![self.storage.clone(), self.len.to_string(), index, value] }
+    }
+
+    pub fn len(&self) -> u64 { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+}
+
 /// One `match` arm lowered to a switch case.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SwitchArm {

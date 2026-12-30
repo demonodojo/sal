@@ -619,6 +619,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("@sal_bytes_oob = private unnamed_addr constant [20 x i8] c\"bytes: out of bounds\"\n");
     s.push_str("@sal_list_oob = private unnamed_addr constant [24 x i8] c\"list_get: out of bounds\\00\"\n");
     s.push_str("@sal_list_set_oob = private unnamed_addr constant [24 x i8] c\"list_set: out of bounds\\00\"\n");
+    s.push_str("@sal_array_oob = private unnamed_addr constant [26 x i8] c\"Array index out of bounds\\00\"\n");
     s.push_str("@sal_tensor_shape_unknown = private unnamed_addr constant [46 x i8] c\"tensor op needs a shape known at compile time\\00\"\n\n");
     s.push_str("declare i64 @sal_print_i64(i64)\n");
     s.push_str("declare i64 @sal_float_to_int(i64)\n");
@@ -1604,6 +1605,7 @@ fn is_straight_line(f: &IrFunction) -> bool {
     let last = f.instructions.len().saturating_sub(1);
     f.instructions.iter().enumerate().all(|(i, inst)| match inst {
         IrInst::Return { .. } => i == last,
+        IrInst::Call { func, .. } if crate::ir::is_fixed_array_op(func) => false,
         IrInst::If { .. } | IrInst::While { .. } | IrInst::Switch { .. } | IrInst::Aggregate { .. }
         | IrInst::Extract { .. } | IrInst::EnumMake { .. } | IrInst::EnumTag { .. } | IrInst::EnumField { .. } => false,
         _ => true,
@@ -4105,6 +4107,64 @@ fn emit_inline_list_get(
     *cur_block = done_l;
 }
 
+/// Native stack storage and checked scalar accesses, with no List header or
+/// runtime allocator. Only the internal straight-line array builder can
+/// produce these calls at present; its operands are already evaluated.
+fn emit_fixed_int_array_call(
+    dest: Option<&str>, func: &str, args: &[String], consts: &HashMap<String, i64>,
+    s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
+) {
+    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET};
+    if func == ARRAY_I64_INIT {
+        let d = dest.expect("array storage destination");
+        let n: u64 = args.first().expect("array length").parse().expect("static array length");
+        assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        if n == 0 {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            return;
+        }
+        *tmp += 1;
+        let storage = format!("sal_arr_storage_{tmp}");
+        s.push_str(&format!("  %{storage} = alloca [{n} x i64], align 8\n"));
+        for (i, v) in args[1..].iter().enumerate() {
+            *tmp += 1;
+            let value = i64_operand(v, consts);
+            s.push_str(&format!("  %sal_arr_init_{tmp} = getelementptr inbounds [{n} x i64], ptr %{storage}, i64 0, i64 {i}\n"));
+            s.push_str(&format!("  store i64 {value}, ptr %sal_arr_init_{tmp}, align 8\n"));
+        }
+        s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
+        return;
+    }
+    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET));
+    assert_eq!(args.len(), if func == ARRAY_I64_GET { 3 } else { 4 });
+    let n: u64 = args[1].parse().expect("static array length");
+    assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+    let base = i64_operand(&args[0], consts);
+    let index = i64_operand(&args[2], consts);
+    *tmp += 1;
+    let t = *tmp;
+    *label_id += 1;
+    let id = *label_id;
+    let ok = format!("sal_arr_ok_{id}");
+    let bad = format!("sal_arr_bad_{id}");
+    // Unsigned comparison rejects negative Int indices as well.
+    s.push_str(&format!("  %sal_arr_check_{t} = icmp ult i64 {index}, {n}\n"));
+    s.push_str(&format!("  br i1 %sal_arr_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+    s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+    s.push_str(&format!("{ok}:\n"));
+    *cur_block = ok;
+    s.push_str(&format!("  %sal_arr_ptr_{t} = inttoptr i64 {base} to ptr\n"));
+    s.push_str(&format!("  %sal_arr_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_ptr_{t}, i64 0, i64 {index}\n"));
+    if func == ARRAY_I64_GET {
+        let d = dest.expect("array read destination");
+        s.push_str(&format!("  %{d} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
+    } else {
+        let value = i64_operand(&args[3], consts);
+        s.push_str(&format!("  store i64 {value}, ptr %sal_arr_slot_{t}, align 8\n"));
+    }
+}
+
 fn i64_operand(name: &str, consts: &HashMap<String, i64>) -> String {
     if let Some(v) = consts.get(name) {
         return format!("{v}");
@@ -6543,6 +6603,11 @@ fn emit_inst_list(
                 }
             }
             IrInst::Call { dest, func, args } => {
+                if crate::ir::is_fixed_array_op(func) {
+                    emit_fixed_int_array_call(dest.as_deref(), func, args, &consts, s, tmp, label_id, cur_block);
+                    i += 1;
+                    continue;
+                }
                 if let Some(te) = tensor.as_deref_mut() {
                     if emit_tensor_call(te, func, args, dest.as_deref(), str_globals, s) {
                         leave_to_ir(te, dest.as_deref());

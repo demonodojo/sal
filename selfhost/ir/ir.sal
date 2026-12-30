@@ -434,6 +434,34 @@ fn ir_call(dest: Int, func: Int, args: Int, has_dest: Int) -> Inst ! alloc
 fn ir_call_s(dest: &String, func: &String, args: &List[String], has_dest: Int) -> Inst ! alloc
     ir_mk(II_CALL(), dest.dup(), func.dup(), "".dup(), "".dup(), "".dup(), "".dup(), has_dest, 0, 0, args.clone(), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
+# Compiler-only Array[Int,N] calls. The length is an immediate, not a
+# value fetched from a descriptor. No source path constructs them yet.
+fn ir_fixed_int_array_init(dest: &String, length: Int, values: &List[String], max_object_size: Int) -> Result[Inst, String] ! alloc
+    if length < 0 || values.len() != length || dest.len() == 0
+        return Err("Array literal length mismatch")
+    if max_object_size < 0 || length > max_object_size / 8
+        return Err("Array layout exceeds target object size")
+    args = List.new[String]()
+    args.push(length.to_str())
+    for value in values
+        args.push(value.dup())
+    Ok(ir_call_s(dest, &"$array_i64_init", &args, 1))
+
+fn ir_fixed_int_array_get(dest: &String, storage: &String, length: Int, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_i64_get", &args, 1)
+
+fn ir_fixed_int_array_set(storage: &String, length: Int, index: &String, value: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    args.push(value.dup())
+    ir_call_s(&"", &"$array_i64_set", &args, 0)
+
 # A call whose tensor shape the C emitter needs (`shape` = [rows, cols, axis], -1 when unknown).
 # The shape is not printed: the IR text is the bootstrap's.
 fn ir_call_shaped(dest: &String, func: &String, args: &List[String], has_dest: Int, shape: List[Int]) -> Inst ! alloc
