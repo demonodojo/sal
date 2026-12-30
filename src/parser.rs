@@ -6,6 +6,8 @@ use crate::span::Span;
 /// Internal AST marker: the spelling cannot be written as a SAL identifier.
 /// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
 pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+/// Ordered sequence entries; semantic lowering chooses the concrete container.
+pub(crate) const SEQUENCE_LITERAL: &str = "$sequence_literal";
 /// `{key: value for x in it if c …}`: args are the key, the value and a block holding the
 /// clauses as nested `for` / `if` with an empty innermost body (`comprehensions::expand`).
 pub(crate) const MAPPING_COMPREHENSION: &str = "$mapping_comprehension";
@@ -2043,6 +2045,7 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind.clone() {
             TokenKind::LBrace => self.parse_mapping_literal(),
+            TokenKind::LBracket => self.parse_sequence_literal(),
             TokenKind::Int(n) => {
                 let sp = self.bump().span;
                 Ok(Expr::Int { value: n, span: sp })
@@ -2146,6 +2149,29 @@ impl Parser {
                 self.peek().span,
             )),
         }
+    }
+
+    /// A prefix bracket is a literal; postfix brackets remain indexing or type arguments.
+    fn parse_sequence_literal(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span;
+        self.enter_group();
+        self.skip_group_newlines();
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RBracket) {
+            args.push(self.parse_expr()?);
+            self.skip_group_newlines();
+            if !self.at(TokenKind::Comma) { break; }
+            self.bump();
+            self.skip_group_newlines();
+        }
+        let close = self.expect(TokenKind::RBracket, "expected ] after sequence entries")?.span;
+        self.leave_group();
+        let mut span = Span::merge(start, close);
+        span.end = span.end.max(close.start + 1);
+        Ok(Expr::Call {
+            func: Box::new(Expr::Ident { name: SEQUENCE_LITERAL.into(), span: start }),
+            type_args: Vec::new(), args, span,
+        })
     }
 
     /// JavaScript-style literal keys, native symbols, and bracketed computed
@@ -3101,5 +3127,42 @@ mod borrow_after_block_tests {
         let p = parse("fn mask(x: Int) -> Int\n    x & 7\n").unwrap();
         let Item::Fn(f) = &p.items[0] else { panic!("fn") };
         assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::Band, .. })));
+    }
+}
+
+#[cfg(test)]
+mod sequence_literal_parser_tests {
+    use super::*;
+
+    fn literal(src: &str) -> Expr {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        *f.body.tail.clone().unwrap()
+    }
+
+    #[test]
+    fn empty_nested_and_multiline() {
+        assert!(matches!(literal("[]"), Expr::Call { func, args, .. }
+            if args.is_empty() && matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL)));
+        let Expr::Call { func, args, .. } = literal("[\n        [1, 2],\n        f(3),\n    ]")
+            else { panic!("expected sequence literal") };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL));
+        assert_eq!(args.len(), 2);
+        assert!(matches!(&args[0], Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL)));
+    }
+
+    #[test]
+    fn prefix_literal_does_not_change_postfix_brackets() {
+        assert!(matches!(literal("[1, 2][0]"), Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        assert!(matches!(literal("f[Int](1)"), Expr::Call { type_args, .. } if type_args.len() == 1));
+    }
+
+    #[test]
+    fn malformed_sequences_are_rejected() {
+        for src in ["[,]", "[1,,2]", "[1 2]", "[1,2"] {
+            assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
+        }
     }
 }
