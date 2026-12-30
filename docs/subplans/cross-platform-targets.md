@@ -212,3 +212,11 @@ Validación exploratoria local Linux: Clang 17 -### para x86_64-pc-windows-msvc 
 Siguiente ronda: ejecutar CI completa Linux/Soso y las cuatro plataformas nativas sobre el nuevo SHA. Confirmar FFI bootstrap y stage2, ownership String/Bytes, arena/memoria y empaquetado/instalación reubicada; investigar cualquier fallo sin reducir gates. No fusionar ni publicar.
 
 Se activa la sexta ronda con un commit normal de este roadmap; el resultado queda pendiente y se documentará después de verificar los jobs del SHA exacto.
+
+## Quincuagésimo quinto checkpoint: manifiesto Rust CRLF en selfhost
+
+Sexta ronda sobre a8d7c510f8fec231ef1aa14cddb23f288bf50153: CI 52781075768 completada con success (30 jobs devueltos, todos correctos); native 52781075738 macOS Intel y ARM64 correctos, incluido empaquetado. Windows x64 y ARM64 (jobs 163369864374 y 163369864366) ya enlazan y ejecutan el fixture Rust FFI de bootstrap. Stage2 falla antes de invocar el linker con E_TYPE: Sal.toml has no [rust] crate.
+
+Causa identificada por inspección: rust_crates divide por LF pero ts_trim solo elimina espacio ASCII al final; [rust] seguido de CR no coincide con la cabecera esperada. Se introduce rust_text_trim para texto de manifiestos, salida de nm y metadatos de rustc, sin modificar la semántica de trim de tipos. Conserva espacios internos y separadores de las rutas. Commit 54ff6d68e550a5140a93ee4ab5f72991c632a603. El gate Windows escribe explícitamente Sal.toml con CRLF, tabulaciones y espacios alrededor de la cabecera y la clave Rust; mantiene las pruebas anteriores de bootstrap/stage2, rutas con espacios/comas y sidecar cacheado (63dadae302f0063065340f17809a205259c3a2a2).
+
+Validación local limitada: Python tomllib acepta el manifiesto con CRLF y tabulaciones y conserva la ruta de crate con espacio; se reproduce mediante modelo textual la diferencia entre trim de espacio y trim de CRLF. No se ha compilado ni ejecutado el código SAL modificado localmente: no hay cargo/rustc ni PowerShell disponibles. Pendiente acreditar la causa y la corrección mediante la séptima ronda nativa, y completar ownership, arenas, empaquetado e instalación Windows. No se relajan gates.
