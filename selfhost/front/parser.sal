@@ -396,6 +396,13 @@ fn parse_type_text(pr: &mut Parser) -> String ! alloc
 # Reuse the ordinary lexer and element-type parser, but consume the length
 # as a checked integer token rather than as an identifier/type argument.
 fn parse_fixed_array_type(src: &String) -> Result[TFixedArrayType, String] ! alloc
+    names = List.new[String]()
+    template = parse_fixed_array_template(src, &names)
+    match template
+        Ok(t) => Ok(TFixedArrayType(t.element.dup(), t.length_literal))
+        Err(e) => Err(e.dup())
+
+fn parse_fixed_array_template(src: &String, const_params: &List[String]) -> Result[TFixedArrayTemplate, String] ! alloc
     toks = lex(src)
     error = lex_error(&toks)
     if error.len() > 0
@@ -420,9 +427,17 @@ fn parse_fixed_array_type(src: &String) -> Result[TFixedArrayType, String] ! all
         return Err("expected comma before Array length")
     p_skip_group_nls(&mut pr)
     at = p_peek(&pr)
-    if tok_kind(&pr, at) != TK_INT() || tok_ival(&pr, at) < 0
+    length = 0
+    parameter = ""
+    if tok_kind(&pr, at) == TK_INT() && tok_ival(&pr, at) >= 0
+        length = tok_ival(&pr, at)
+    elsif tok_kind(&pr, at) == TK_IDENT()
+        candidate = tok_text(&pr, at)
+        if fixed_array_param_index(const_params, &candidate) < 0
+            return Err("Array length parameter is not declared")
+        parameter = candidate
+    else
         return Err("Array requires a nonnegative constant Int length")
-    length = tok_ival(&pr, at)
     p_advance(&mut pr)
     p_skip_group_nls(&mut pr)
     if p_accept(&mut pr, TK_RBRACK()) == 0
@@ -431,7 +446,15 @@ fn parse_fixed_array_type(src: &String) -> Result[TFixedArrayType, String] ! all
     p_skip_nls(&mut pr)
     if p_has_err(&pr) == 1 || tok_kind(&pr, p_peek(&pr)) != TK_EOF()
         return Err("unexpected text after Array type")
-    Ok(TFixedArrayType(element, length))
+    Ok(TFixedArrayTemplate(element, length, parameter))
+
+fn fixed_array_param_index(names: &List[String], name: &String) -> Int ! alloc
+    i = 0
+    while i < names.len()
+        if names.get(i).eq(name) == 1
+            return i
+        i = i + 1
+    0 - 1
 
 fn fixed_array_type_count_matches(array: &TFixedArrayType, count: Int) -> Bool
     count >= 0 && array.length == count

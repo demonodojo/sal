@@ -39,6 +39,12 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
 /// not used by executable type parsing until the native type is integrated.
 /// It shares lexing and element type parsing with the ordinary parser.
 pub fn parse_fixed_array_type(source: &str) -> Result<FixedArrayType, Diagnostic> {
+    let template = parse_fixed_array_template(source, &[])?;
+    crate::specialize::instantiate_fixed_array(&template, &Default::default(), &Default::default())
+}
+
+/// Parse a length parameter only when the caller provides its declaration.
+pub fn parse_fixed_array_template(source: &str, const_params: &[String]) -> Result<FixedArrayTemplate, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser { tokens, pos: 0, group: 0, deprecated: None };
     p.skip_layout();
@@ -60,7 +66,7 @@ pub fn parse_fixed_array_type(source: &str) -> Result<FixedArrayType, Diagnostic
     p.leave_group();
     p.skip_layout();
     p.expect(TokenKind::Eof, "unexpected text after Array type")?;
-    FixedArrayType::from_args(&[element, length], Span::merge(start, end))
+    FixedArrayTemplate::from_args(&[element, length], const_params, Span::merge(start, end))
 }
 
 /// Shared parser entry point used by compilation and tooling; semantic

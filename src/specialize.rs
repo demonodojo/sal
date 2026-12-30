@@ -930,6 +930,35 @@ fn instantiate(g: &FnDef, name: &str, args: &[Type]) -> FnDef {
     f
 }
 
+/// Substitute types and constant lengths using independent environments.
+    /// No default length or unresolved/dynamic value may reach layout.
+pub fn instantiate_fixed_array(
+    array: &FixedArrayTemplate,
+    type_sub: &HashMap<String, Type>,
+    const_sub: &HashMap<String, i64>,
+) -> Result<FixedArrayType, crate::diag::Diagnostic> {
+    use crate::diag::{Diagnostic, ErrorCode};
+    let length = match &array.length {
+        FixedArrayLength::Literal(n) if *n <= i64::MAX as u64 => *n,
+        FixedArrayLength::Literal(_) => return Err(Diagnostic::new(ErrorCode::EType,
+            "Array length exceeds Int range", array.span)),
+        FixedArrayLength::Parameter(name) => match const_sub.get(name) {
+            Some(n) if *n >= 0 => *n as u64,
+            Some(_) => return Err(Diagnostic::new(ErrorCode::EType, "negative Array length", array.span)),
+            None => return Err(Diagnostic::new(ErrorCode::EType,
+                format!("unbound constant Array length `{name}`"), array.span)),
+        },
+    };
+    Ok(FixedArrayType { element: Box::new(subst(&array.element, type_sub)), length, span: array.span })
+}
+
+/// Canonical identity for a concrete fixed-array specialization. Keep the
+/// element's canonical type text and the length as separate fields until
+/// the executable ABI's symbol scheme is selected.
+pub fn fixed_array_specialization_key(array: &FixedArrayType) -> (String, u64) {
+    (crate::fmt::type_text(&strip_span(&array.element)), array.length)
+}
+
 pub fn subst(t: &Type, sub: &HashMap<String, Type>) -> Type {
     match t {
         Type::Named { name, args, span } => {
@@ -1990,5 +2019,39 @@ mod generic_dict_factory_regressions {
             }).expect("specialized method");
             assert!(method.body.tail.is_some(), "{name} lost its return expression");
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_substitution_tests {
+    use super::*;
+    use crate::parser::{parse_fixed_array_template, parse_fixed_array_type};
+
+    #[test]
+    fn separate_type_and_const_namespaces_and_identity() {
+        let t = parse_fixed_array_template("Array[List[T], N]", &["N".into()]).unwrap();
+        assert_eq!(t.to_source(), "Array[List[T], N]");
+        let int = *parse_fixed_array_type("Array[Int, 0]").unwrap().element;
+        let types = HashMap::from([("T".into(), int.clone()), ("N".into(), int)]);
+        assert!(instantiate_fixed_array(&t, &types, &HashMap::new()).is_err());
+        let a = instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), 4)])).unwrap();
+        let b = instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), 8)])).unwrap();
+        assert_eq!(a.to_source(), "Array[List[Int], 4]");
+        assert_ne!(fixed_array_specialization_key(&a), fixed_array_specialization_key(&b));
+        assert_eq!(fixed_array_specialization_key(&a),
+            fixed_array_specialization_key(&parse_fixed_array_type("Array[List[Int], 4]").unwrap()));
+        assert!(a.check_literal_count(4).is_ok());
+        assert!(a.check_literal_count(8).is_err());
+        assert!(instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), -1)])).is_err());
+        assert!(parse_fixed_array_template("Array[T, M]", &["N".into()]).is_err());
+        assert!(parse_fixed_array_template("Array[T, N[Int]]", &["N".into()]).is_err());
+    }
+
+    #[test]
+    fn zero_is_a_real_binding_not_an_unbound_default() {
+        let t = parse_fixed_array_template("Array[Int, N]", &["N".into()]).unwrap();
+        let a = instantiate_fixed_array(&t, &HashMap::new(), &HashMap::from([("N".into(), 0)])).unwrap();
+        assert_eq!(a.length, 0);
+        assert!(a.check_literal_count(0).is_ok());
     }
 }

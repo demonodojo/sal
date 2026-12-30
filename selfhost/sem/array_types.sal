@@ -1,0 +1,24 @@
+# Constant substitution for fixed-array type syntax; no executable ABI yet.
+import "../ast/tast.sal"
+import "../ast/tygeneric.sal"
+
+fn fixed_array_instantiate(t: &TFixedArrayTemplate, type_names: &List[String], type_values: &List[String], const_names: &List[String], const_values: &List[Int]) -> Result[TFixedArrayType, String] ! alloc
+    if type_names.len() != type_values.len() || const_names.len() != const_values.len()
+        return Err("Array substitution arity mismatch")
+    length = t.length_literal
+    if t.length_parameter.len() > 0
+        i = 0
+        found = false
+        while i < const_names.len()
+            if const_names.get(i).eq(&t.length_parameter) == 1
+                if found
+                    return Err("duplicate constant Array length binding")
+                length = const_values.get(i)
+                found = true
+            i = i + 1
+        if !found
+            return Err("unbound constant Array length")
+    if length < 0
+        return Err("negative Array length")
+    element = tg_subst(&t.element, type_names, type_values)
+    Ok(TFixedArrayType(element, length))
