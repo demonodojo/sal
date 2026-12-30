@@ -66,7 +66,8 @@ method RustLink.add_crate(&mut self, proot: &String, name: &String, dir: &String
                 self.err = "E_TYPE: [rust] " + name + ": native-static-libs metadata unavailable; rebuild the crate"
                 0
             else
-                self.args = self.args + rust_arg_field(&lib) + rust_native_fields(&native)
+                host = rust_host_info()
+                self.args = self.args + rust_arg_field(&lib) + rust_native_fields(&native, host.contains("-windows-msvc"))
                 self.add_symbols(&lib)
 
 # The global symbols `lib` defines; when neither `nm` nor `llvm-nm` lists any, the check is off.
@@ -210,17 +211,29 @@ fn static_lib_of(json: &String) -> String ! alloc
 
 # rustc emits a whitespace-separated native-static-libs list. Preserve
 # order and duplicates (especially Darwin's -framework/name pairs).
-fn rust_native_fields(s: &String) -> String ! alloc
+# On MSVC the tokens belong to link.exe; Clang must not interpret them as
+# input filenames. Quoted paths/options stay a single SALARGV1 field.
+fn rust_native_fields(s: &String, msvc: Int) -> String ! alloc
     out = ""
     i = 0
     while i < s.len()
         while i < s.len() && s.char(i) <= 32
             i = i + 1
         start = i
-        while i < s.len() && s.char(i) > 32
+        quoted = 0
+        arg = ""
+        while i < s.len() && (quoted == 1 || s.char(i) > 32)
+            if msvc == 1 && s.char(i) == 34
+                arg = arg + s.slice(start, i)
+                quoted = 1 - quoted
+                start = i + 1
             i = i + 1
         if i > start
-            out = out + rust_arg_field(&s.slice(start, i))
+            arg = arg + s.slice(start, i)
+        if arg.len() > 0
+            if msvc == 1
+                out = out + rust_arg_field(&"-Xlinker")
+            out = out + rust_arg_field(&arg)
     out
 
 # `s` without ANSI escapes (`ESC [ ... letter`): rustc's note in color (`CARGO_TERM_COLOR=always`)
