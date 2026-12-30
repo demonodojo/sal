@@ -27,6 +27,9 @@ fn build_windows_regex() {
     }
     assert_eq!(env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"),
         "SAL's experimental Windows port requires the MSVC ABI");
+    // The Rust bootstrap recursively compiles the complete selfhost graph.
+    // Match the virtual stack reservation of generated Windows executables.
+    println!("cargo:rustc-link-arg-bins=/STACK:67108864");
     println!("cargo:rerun-if-env-changed=SAL_CXX");
     println!("cargo:rerun-if-env-changed=SAL_LIB");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
