@@ -2,9 +2,20 @@
 # static libraries and linked into the program, and the check that every `extern fn` the
 # program reaches is defined in one of them. Mirror of `src/rust_link.rs`; the selfhost always
 # builds the debug profile (it has no `--release`).
-import "../ast/tshape.sal"
 import "../../std/json/parse.sal"
 import "../../std/json/tape.sal"
+
+# Manifest and tool output are text records, not type expressions. In
+# particular, Windows checkout and native tools can emit CRLF. Keep
+# internal spaces and backslashes in paths and strip only edge whitespace.
+fn rust_text_trim(s: &String) -> String ! alloc
+    start = 0
+    end = s.len()
+    while start < end && s.char(start) <= 32
+        start = start + 1
+    while end > start && s.char(end - 1) <= 32
+        end = end - 1
+    s.slice(start, end)
 
 # A field of SALARGV1, measured in UTF-8 bytes. The prefix is added once
 # when dispatching a process or linker; fields can be concatenated freely.
@@ -94,7 +105,7 @@ fn rust_symbol_lines(s: &String, darwin: Int) -> String ! alloc
             s.len()
         else
             nl
-        line = ts_trim(&s.slice(at, stop))
+        line = rust_text_trim(&s.slice(at, stop))
         if line.len() > 0 && line.char(line.len() - 1) != 58
             sym = if darwin == 1 && line.char(0) == 95
                 line.slice(1, line.len())
@@ -131,7 +142,7 @@ fn rust_crates(proot: &String) -> List[String] ! io, alloc
                 raw.len()
             else
                 nl
-            line = ts_trim(&raw.slice(at, stop))
+            line = rust_text_trim(&raw.slice(at, stop))
             if line.len() > 0 && line.char(0) == 91
                 inside = line.eq("[rust]")
             elsif inside == 1
@@ -148,7 +159,7 @@ fn rust_crate_line(line: &String, proot: &String, out: &mut List[String]) -> Int
         if q > 0
             e = line.index_from("\"", q + 1)
             if e > q
-                out.push(ts_trim(&line.slice(0, eq)))
+                out.push(rust_text_trim(&line.slice(0, eq)))
                 out.push(proot + "/" + line.slice(q + 1, e))
     0
 
@@ -278,11 +289,11 @@ fn native_libs_of(stderr: &String, lib: &String) -> String ! io, alloc
             stderr.len()
         else
             nl
-        list = ts_trim(&ansi_strip(&stderr.slice(k + key.len(), stop)))
+        list = rust_text_trim(&ansi_strip(&stderr.slice(k + key.len(), stop)))
         write_file(side, list)
         list
     elsif path_readable(side) == 1
-        ts_trim(&ansi_strip(&read_file(side)))
+        rust_text_trim(&ansi_strip(&read_file(side)))
     elsif rust_host_info().contains("-linux-gnu") == 1
         "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc"
     else
