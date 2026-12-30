@@ -112,10 +112,41 @@ static inline FILE *sal_win_fopen(const char *path, const char *mode) {
     return f;
 }
 
+static inline int sal_win_path_separator(wchar_t c) {
+    return c == L'/' || c == L'\\';
+}
+
 static inline int sal_win_access_read(const char *path) {
     wchar_t *p = sal_win_wide(path);
     if (!p) return -1;
-    int rc = _waccess(p, 4);
+    size_t n = wcslen(p);
+    /* POSIX access("file/.") and access("file/") must fail with
+     * ENOTDIR. Win32 can remove trailing dot components before testing
+     * existence, making selfhost's directory probe mistake a source
+     * file for a directory. Inspect the target's actual attributes
+     * for these directory-only spellings, not just its existence. */
+    int requires_dir = n && (sal_win_path_separator(p[n - 1]) ||
+        (n >= 2 && p[n - 1] == L'.' && sal_win_path_separator(p[n - 2])));
+    int rc;
+    if (requires_dir) {
+        if (p[n - 1] == L'.') p[--n] = L'\0';
+        /* Keep drive roots and rooted paths intact. Strip separators
+         * from ordinary names to avoid CRT trailing-slash differences. */
+        while (n > 1 && sal_win_path_separator(p[n - 1]) &&
+               p[n - 2] != L':') p[--n] = L'\0';
+        DWORD attrs = GetFileAttributesW(p);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            rc = -1;
+            errno = ENOENT;
+        } else if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            rc = -1;
+            errno = ENOTDIR;
+        } else {
+            rc = _waccess(p, 4);
+        }
+    } else {
+        rc = _waccess(p, 4);
+    }
     int err = errno;
     free(p);
     errno = err;

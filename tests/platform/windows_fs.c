@@ -14,6 +14,19 @@ int main(void) {
     assert(fwrite("abc", 1, 3, f) == 3);
     assert(fclose(f) == 0);
     assert(sal_win_access_read(path) == 0);
+    assert(sal_win_access_read(nested) == 0);
+    /* The module resolver probes file/. to distinguish files and dirs. */
+    char probe[sizeof(path) + 4];
+    snprintf(probe, sizeof(probe), "%s/.", path);
+    assert(sal_win_access_read(probe) == -1 && errno == ENOTDIR);
+    snprintf(probe, sizeof(probe), "%s\\.", path);
+    assert(sal_win_access_read(probe) == -1 && errno == ENOTDIR);
+    snprintf(probe, sizeof(probe), "%s/", path);
+    assert(sal_win_access_read(probe) == -1 && errno == ENOTDIR);
+    snprintf(probe, sizeof(probe), "%s/.", nested);
+    assert(sal_win_access_read(probe) == 0);
+    snprintf(probe, sizeof(probe), "%s\\.", nested);
+    assert(sal_win_access_read(probe) == 0);
     assert(sal_win_mkdir_p(path) != 0);
     f = sal_win_fopen(path, "rb");
     assert(f != NULL);
