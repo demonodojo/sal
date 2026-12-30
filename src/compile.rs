@@ -858,7 +858,7 @@ fn link_binary_multi(
     } else {
         link.args(["-lm", "-pthread"]);
     }
-    link.args(&rust.native);
+    link.args(crate::rust_link::native_driver_args(&rust.native, opts.toolchain.target.is_windows()));
     run_cmd(link)?;
     Ok(bin)
 }
