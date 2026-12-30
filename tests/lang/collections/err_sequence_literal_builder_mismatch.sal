@@ -1,0 +1,21 @@
+# error: E_TYPE
+import "../../../std/collections/sequence.sal"
+
+struct WrongBuilder impl Sequence[Int], SequenceBuilder[Bool]
+    item: Int
+
+static WrongBuilder.build_empty() -> WrongBuilder ! alloc
+    WrongBuilder(0)
+
+method WrongBuilder.build_append(self, value: Bool) -> WrongBuilder ! alloc
+    WrongBuilder(1)
+
+method WrongBuilder.len(&self) -> Int
+    1
+
+method WrongBuilder.at(&self, index: Int) -> &Int ! panic
+    &self.item
+
+fn main() -> Int ! alloc
+    let xs: WrongBuilder = [true]
+    xs.item

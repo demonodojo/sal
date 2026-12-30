@@ -2481,9 +2481,9 @@ fn sequence_nominal_builder_elem(c: &mut IC, target: &String) -> String ! alloc
         st = c.env.structs.get(idx)
         return sequence_builder_claims(c, &st.protocols, &st.tparams, &actual)
     # Enums are handled by the same nominal rules once their claims are in view.
-    ei = enum_find(&c.env.enums, &base, 0, c.env.enums.len())
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
     if ei >= 0
-        en = c.env.enums.get(ei)
+        en = c.enums.get(ei)
         return sequence_builder_claims(c, &en.protocols, &en.tparams, &actual)
     ""
 

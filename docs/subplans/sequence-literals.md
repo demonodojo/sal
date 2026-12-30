@@ -26,6 +26,16 @@ Native `List[T]` should supply read, mutable, growable, builder and iterable evi
 
 Both compilers must resolve the same nominal evidence and diagnostics; add protocol tests for missing contracts, wrong element type, immutable custom builders, generic bounds, imports, and borrowed vs consuming traversal. Test interoperability without weakening existing Mapping dispatch: a type claiming both contracts must resolve integer bracket access unambiguously or produce an explicit diagnostic. The native List/Array construction paths must not depend on dynamic dispatch or a heap allocation for scalar fixed arrays.
 
+## Proposed common Collection[T] abstraction
+
+Separate generic borrowed traversal from positional access, resizing and construction. Collection is a semantic contract over elements, not necessarily a sequence; sets can iterate without indexing, and mappings expose entries (or explicit keys/values views), not implicitly values alone.
+
+- A common borrowed traversal capability (cursor or iterator) should be shared by Collection, Sequence and set-like containers. Keep order defined by each container; unordered containers do not promise a stable order.
+- Provided algorithms: len/is_empty (where length is available), each, any/all, find, fold/reduce, map and filter. Use generic callbacks and ordinary ownership rules, with borrowed input elements and an owned accumulator/output; no hidden clone. Define short circuit and empty input semantics. Reduce with an explicit initial accumulator returns it for an empty collection.
+- A generic map/filter may return List[U] or List[T] as the initial portable default, with explicit allocation effect. A shape-preserving native Array map must return Array[U,N] without heap allocation for scalar results; array filter cannot generally preserve a fixed length. Prefer a separate shape-preserving or target-builder operation, not a falsely universal Self return type for map.
+- Reuse the same implementations as existing List algorithms where possible. Do not introduce unconditional allocation or a heap snapshot for reduce, traversal or predicates. Preserve callback effects, checked bounds and specialization; do not make an effect-free generic signature hide allocation/panic/io by callbacks.
+- SAL does not currently have a general protocol inheritance/associated-type mechanism for this design: start with independent nominal contracts and explicit matching evidence; investigate provided generic methods and effect propagation before finalizing the Collection signatures. Do not register native protocol evidence until method dispatch is actually implemented.
+
 ## Implementation stages
 
 - [x] Prefix brackets in bootstrap and selfhost parsers with a shared internal marker, source order and grouping; bootstrap formatter plus Rust parser/round-trip tests (not executed yet).
@@ -35,6 +45,7 @@ Both compilers must resolve the same nominal evidence and diagnostics; add proto
 - [ ] Introduce the fixed-array type representation and nonnegative constant generic length in both compilers; type identity/mangling, substitution, layout/alignment/overflow, zero-sized values, Copy/drop/clone and ownership. Inline storage follows enclosing object's storage, not necessarily stack; no intrinsic heap allocation for scalar arrays. Avoid arbitrary length caps; reject nonrepresentable sizes.
 - [ ] Implement code generation for LLVM and IR, safe dynamic bounds checking, verified bounds-check elimination, and array iteration. Validate all supported host/target layouts.
 - [ ] Define and validate sequence protocol contracts and compiler-provided evidence for List/Array; contextual custom builders and nominal dispatch in both compilers.
+- [ ] Common Collection traversal and provided map/reduce/filter/predicate operations; migrate existing List algorithms without regressions and design array shape-preserving map.
 - [ ] Repetition, expansion, standard integration, formatter/tooling and VS Code.
 - [ ] Promote finalized semantics to SPEC.md. Add positive and negative language tests and ensure bootstrap/selfhost and LLVM/IR parity, memory, sanitizers and RSS gate. Keep [skip ci] during incremental development until instructed to activate CI; do not merge until authorized.
 
