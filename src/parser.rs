@@ -35,6 +35,34 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     parse_with_generic_bounds(source)
 }
 
+/// Parse a fixed-array type in isolation. This frontend API is intentionally
+/// not used by executable type parsing until the native type is integrated.
+/// It shares lexing and element type parsing with the ordinary parser.
+pub fn parse_fixed_array_type(source: &str) -> Result<FixedArrayType, Diagnostic> {
+    let tokens = crate::lexer::lex(source)?;
+    let mut p = Parser { tokens, pos: 0, group: 0, deprecated: None };
+    p.skip_layout();
+    let start = p.peek().span;
+    if !matches!(&p.peek().kind, TokenKind::Ident(name) if name == "Array") {
+        return Err(Diagnostic::new(ErrorCode::EParse, "expected Array type", start));
+    }
+    p.bump();
+    p.expect(TokenKind::LBracket, "expected [ after Array")?;
+    p.enter_group();
+    p.skip_group_newlines();
+    let element = TypeArg::Type(p.parse_type()?);
+    p.skip_group_newlines();
+    p.expect(TokenKind::Comma, "expected comma before Array length")?;
+    p.skip_group_newlines();
+    let length = p.parse_type_arg()?;
+    p.skip_group_newlines();
+    let end = p.expect(TokenKind::RBracket, "expected ] after Array length")?.span;
+    p.leave_group();
+    p.skip_layout();
+    p.expect(TokenKind::Eof, "unexpected text after Array type")?;
+    FixedArrayType::from_args(&[element, length], Span::merge(start, end))
+}
+
 /// Shared parser entry point used by compilation and tooling; semantic
 /// validation of protocol bounds runs after module qualification.
 pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
@@ -2713,7 +2741,10 @@ impl Parser {
     /// `type_arg → type | INT | "?"`
     fn parse_type_arg(&mut self) -> Result<TypeArg, Diagnostic> {
         if let TokenKind::Int(n) = self.peek().kind {
-            self.bump();
+            let at = self.bump().span;
+            if n < 0 {
+                return Err(Diagnostic::new(ErrorCode::EParse, "expected nonnegative constant argument", at));
+            }
             return Ok(TypeArg::Dim(Dim::Static(n as u64)));
         }
         if self.at(TokenKind::Question) {
@@ -3164,5 +3195,45 @@ mod sequence_literal_parser_tests {
         for src in ["[,]", "[1,,2]", "[1 2]", "[1,2"] {
             assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_type_syntax_tests {
+    use super::*;
+    #[test]
+    fn typed_length_and_round_trip() {
+        let a = parse_fixed_array_type("Array[List[Int], 0004]").unwrap();
+        assert_eq!(a.length, 4);
+        assert!(matches!(a.element.as_ref(), Type::Named { name, args, .. }
+            if name == "List" && args.len() == 1));
+        assert_eq!(a.to_source(), "Array[List[Int], 4]");
+        let b = parse_fixed_array_type(&a.to_source()).unwrap();
+        assert_eq!(b.length, 4);
+        assert_eq!(crate::fmt::type_text(&b.element), crate::fmt::type_text(&a.element));
+        assert!(a.check_literal_count(4).is_ok());
+        assert!(a.check_literal_count(3).is_err());
+        assert_eq!(a.checked_layout(24, 8, i64::MAX as u64).unwrap().size, 96);
+    }
+
+    #[test]
+    fn empty_and_large_lengths_remain_exact() {
+        let zero = parse_fixed_array_type("Array[Int, 0]").unwrap();
+        assert!(zero.check_literal_count(0).is_ok());
+        assert!(zero.check_literal_count(1).is_err());
+        let max = parse_fixed_array_type("Array[Int, 9223372036854775807]").unwrap();
+        assert_eq!(max.length, i64::MAX as u64);
+        assert!(max.checked_layout(8, 8, i64::MAX as u64).is_none());
+    }
+
+    #[test]
+    fn wrong_argument_kinds_and_malformed_syntax() {
+        for text in ["Array[Int]", "Array[4, Int]", "Array[Int, ?]", "Array[Int, -1]",
+            "Array[Int, N]", "Array[Int, 1 + 2]", "Array[Int, 4, 5]", "Array[Int,,4]",
+            "Array[Int, 9223372036854775808]", "Array[Int, 4] extra", "List[Int, 4]"] {
+            assert!(parse_fixed_array_type(text).is_err(), "{text}");
+        }
+        let a = parse_fixed_array_type("Array[\n    Dict[Int, String],\n    2\n]").unwrap();
+        assert_eq!(a.length, 2);
     }
 }

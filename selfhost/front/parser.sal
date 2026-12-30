@@ -392,6 +392,50 @@ fn parse_type_text(pr: &mut Parser) -> String ! alloc
     else
         r
 
+# Parse only the fixed-array type syntax, not an executable type.
+# Reuse the ordinary lexer and element-type parser, but consume the length
+# as a checked integer token rather than as an identifier/type argument.
+fn parse_fixed_array_type(src: &String) -> Result[TFixedArrayType, String] ! alloc
+    toks = lex(src)
+    error = lex_error(&toks)
+    if error.len() > 0
+        return Err(error)
+    pr = parser_new(&toks)
+    p_skip_nls(&mut pr)
+    first = p_peek(&pr)
+    if tok_kind(&pr, first) != TK_IDENT() || tok_text(&pr, first).eq("Array") == 0
+        return Err("expected Array type")
+    p_advance(&mut pr)
+    if p_accept(&mut pr, TK_LBRACK()) == 0
+        return Err("expected [ after Array")
+    p_enter_group(&mut pr)
+    p_skip_group_nls(&mut pr)
+    start = p_peek(&pr)
+    k = tok_kind(&pr, start)
+    if k != TK_IDENT() && k != TK_AMP() && k != TK_FN()
+        return Err("expected Array element type")
+    element = trim_spaces(parse_type_text_go(&mut pr, 0, ""))
+    p_skip_group_nls(&mut pr)
+    if element.len() == 0 || p_accept(&mut pr, TK_COMMA()) == 0
+        return Err("expected comma before Array length")
+    p_skip_group_nls(&mut pr)
+    at = p_peek(&pr)
+    if tok_kind(&pr, at) != TK_INT() || tok_ival(&pr, at) < 0
+        return Err("Array requires a nonnegative constant Int length")
+    length = tok_ival(&pr, at)
+    p_advance(&mut pr)
+    p_skip_group_nls(&mut pr)
+    if p_accept(&mut pr, TK_RBRACK()) == 0
+        return Err("expected ] after Array length")
+    p_leave_group(&mut pr)
+    p_skip_nls(&mut pr)
+    if p_has_err(&pr) == 1 || tok_kind(&pr, p_peek(&pr)) != TK_EOF()
+        return Err("unexpected text after Array type")
+    Ok(TFixedArrayType(element, length))
+
+fn fixed_array_type_count_matches(array: &TFixedArrayType, count: Int) -> Bool
+    count >= 0 && array.length == count
+
 fn binop_prec(k: Int) -> Int
     if k == TK_OROR()
         1
