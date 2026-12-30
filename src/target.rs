@@ -251,7 +251,14 @@ impl Toolchain {
         h.update(format!("sal-target-v1:{self:?}"));
         for tool in [&self.cc, &self.linker] {
             // Native tools may be rebuilt without changing their version string.
-            let path = resolve_tool(tool);
+            // Hash explicitly configured regular files even before they are
+            // executable; identity must change when their contents change.
+            // Discovery for actual invocation still requires an executable.
+            let path = if tool.is_file() {
+                Some(tool.clone())
+            } else {
+                resolve_tool(tool)
+            };
             if let Some(mut file) = path.and_then(|p| std::fs::File::open(p).ok()) {
                 let mut buffer = [0u8; 32768];
                 loop {

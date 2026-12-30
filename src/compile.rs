@@ -850,6 +850,7 @@ fn link_binary_multi(
     link.arg("-o").arg(&bin).arg(opt_flag);
     if opts.toolchain.target.is_windows() {
         link.args(["-lws2_32", "-lbcrypt", "-lshell32", "-lmsvcprt",
+                   "-Xlinker", "/NODEFAULTLIB:libcmt", "-lmsvcrt", "-lucrt", "-lvcruntime",
                    "-Xlinker", "/STACK:67108864"]);
     } else {
         link.args(["-lm", "-pthread"]);

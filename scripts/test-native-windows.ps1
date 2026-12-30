@@ -74,7 +74,10 @@ try {
 
     Push-Location $tmp
     try {
-        $common = @("--target=$rustHost", '-D_WIN32_WINNT=0x0A00', '-fms-runtime-lib=dll')
+        # Older Clang drivers emit /DEFAULTLIB:libcmt even when compiling
+        # with -fms-runtime-lib=dll. Select the matching dynamic CRT at link.
+        $common = @("--target=$rustHost", '-D_WIN32_WINNT=0x0A00', '-fms-runtime-lib=dll',
+            '-Xlinker', '/NODEFAULTLIB:libcmt', '-lmsvcrt', '-lucrt', '-lvcruntime')
         $libs = @('-lws2_32', '-lbcrypt', '-lshell32')
         $names = @('windows_fs', 'windows_process', 'windows_net', 'windows_fd',
                    'windows_syscall', 'windows_syscall_fs', 'windows_syscall_env',

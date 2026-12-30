@@ -560,6 +560,8 @@ fn lex_step(src: &String, i: Int, n: Int, out: &mut Toks, st: &mut List[Int], at
                 cj = src.char(j)
                 if cj == 10
                     lex_go(src, j + 1, n, out, st, 1)
+                elsif cj == 13 && j + 1 < n && src.char(j + 1) == 10
+                    lex_go(src, j + 2, n, out, st, 1)
                 elsif cj == 35
                     j2 = skip_line_comment(src, j + 1, n)
                     if j2 < n

@@ -27,7 +27,7 @@ SAL
 grep -F "target triple = \"$triple\"" smoke.ll
 "$sal" --target "$target" -o smoke build smoke.sal
 file smoke | grep -F 'Mach-O'
-lipo -verify_arch "$(uname -m)" smoke
+lipo smoke -verify_arch "$(uname -m)"
 status=0
 ./smoke || status=$?
 [[ "$status" == 12 ]]
