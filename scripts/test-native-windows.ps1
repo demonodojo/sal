@@ -162,6 +162,23 @@ fn main() -> Int
             Pop-Location
         }
         Assert-PeMachine $stage2 $machine
+        # Explicit CRLF fixture independent of checkout line-ending settings.
+        [IO.File]::WriteAllBytes((Join-Path $tmp 'crlf.sal'),
+            [Text.Encoding]::ASCII.GetBytes("fn main() -> Int`r`n    if true`r`n        x = 12`r`n  `r`n        # comment`r`n        x`r`n    else`r`n        0`r`n"))
+        Invoke-Checked $sal @('--target', $target, '-o', 'crlf-bootstrap.exe', 'build', 'crlf.sal')
+        $oldRuntime = $env:SAL_RUNTIME
+        try {
+            $env:SAL_RUNTIME = Join-Path $repo 'runtime'
+            Invoke-Checked $stage2 @('crlf.sal', '-o', 'crlf-stage2.exe')
+        } finally {
+            $env:SAL_RUNTIME = $oldRuntime
+        }
+        foreach ($name in @('crlf-bootstrap.exe', 'crlf-stage2.exe')) {
+            $bin = Join-Path $tmp $name
+            Assert-PeMachine $bin $machine
+            & $bin
+            if ($LASTEXITCODE -ne 12) { throw 'CRLF layout regression' }
+        }
         @'
 fn main() -> Int
     12

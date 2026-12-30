@@ -67,6 +67,15 @@ cd "$repo"
 SAL_RUNTIME="$repo/runtime" "$tmp/selfhost stage2" tests/platform/capture_stdout.sal -o "$tmp/capture-stage2"
 "$tmp/capture-stage2" "$tmp/capture child"
 cd "$tmp"
+# Preserve real CRLF bytes even on Unix: blank lines must not dedent blocks.
+printf 'fn main() -> Int\r\n    if true\r\n        x = 12\r\n  \r\n        # comment\r\n        x\r\n    else\r\n        0\r\n' > crlf.sal
+"$sal" --target "$target" -o crlf-bootstrap build crlf.sal
+SAL_RUNTIME="$repo/runtime" "./selfhost stage2" crlf.sal -o crlf-stage2
+for bin in crlf-bootstrap crlf-stage2; do
+    status=0
+    "./$bin" || status=$?
+    [[ "$status" == 12 ]]
+done
 cat > "single file.sal" <<'SAL'
 fn main() -> Int
     12

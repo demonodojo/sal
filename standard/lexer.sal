@@ -189,6 +189,8 @@ fn lex_go(src: &String, i: Int, n: Int, out: &mut Lex, st: &mut List[Int], at_st
                     cj = src.char(j)
                     if cj == 10
                         lex_go(src, j + 1, n, out, st, 1, err)
+                    elsif cj == 13 && j + 1 < n && src.char(j + 1) == 10
+                        lex_go(src, j + 2, n, out, st, 1, err)
                     elsif cj == 35
                         j2 = skip_line_comment(src, j + 1, n)
                         lex_go(src, j2, n, out, st, 1, err)
