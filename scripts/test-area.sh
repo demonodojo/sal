@@ -129,6 +129,9 @@ case "$1" in
             timeout 30 "$tmp/fd-inheritance"
             clang -std=c11 -pthread -g -fsanitize=address,undefined tests/platform/posix_dirs.c runtime/soso/linux_host_syscall.c -o "$tmp/posix-dirs"
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/posix-dirs"
+            clang -std=c11 -g -fsanitize=address,undefined -DSAL_TEST_SYSTEM_ERE \
+                tests/platform/windows_regex.c runtime/windows/regex.c runtime/windows/ere/*.c -o "$tmp/portable-ere"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/portable-ere"
             clang tests/platform/capture_child.c -o "$tmp/capture child"
             cargo run "${LOCKED[@]}" --bin sal -- -o "$tmp/capture-test" build tests/platform/capture_stdout.sal
             timeout 30 "$tmp/capture-test" "$tmp/capture child"

@@ -3,6 +3,9 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#ifdef SAL_TEST_SYSTEM_ERE
+#include <regex.h>
+#endif
 int64_t sal_regex_valid(const char *);
 int64_t sal_regex_match(const char *, const char *);
 
@@ -43,6 +46,20 @@ int main(void) {
         const struct Case *c = &cases[i];
         int64_t valid = sal_regex_valid(c->pattern);
         int64_t match = sal_regex_match(c->text, c->pattern);
+#ifdef SAL_TEST_SYSTEM_ERE
+        regex_t system;
+        int system_valid = regcomp(&system, c->pattern, REG_EXTENDED | REG_NOSUB) == 0;
+        int system_match = 0;
+        if (system_valid) {
+            system_match = regexec(&system, c->text, 0, NULL, 0) == 0;
+            regfree(&system);
+        }
+        if (valid != system_valid || match != system_match) {
+            fputs("system ERE divergence: ", stderr); show(c->pattern);
+            fputc('\n', stderr);
+            return 1;
+        }
+#endif
         if (valid != 1 || match != c->matches) {
             fputs("regex corpus failure pattern=", stderr);
             show(c->pattern); fputs(" text=", stderr); show(c->text);

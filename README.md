@@ -368,7 +368,7 @@ The development branch contains CPU-only native targets, not yet certified relea
 | Windows x86-64 | `windows-x86-64` | MSVC and Windows SDK / PE/COFF |
 | Windows ARM64 | `windows-arm64` | Native ARM64 MSVC and Windows SDK / PE/COFF |
 
-Use a native Rust toolchain, Git and Clang; Windows also requires clang++,
+Use a native Rust toolchain, Git and Clang; Windows also requires
 llvm-lib and llvm-nm in an initialized MSVC developer environment.
 Python 3.12 is used by the validation and packaging scripts. The compiler
 selects the native target by default; cross-building the new targets and

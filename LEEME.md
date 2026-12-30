@@ -368,7 +368,7 @@ La rama de desarrollo contiene destinos nativos CPU, todavía sin releases certi
 | Windows x86-64 | `windows-x86-64` | MSVC y Windows SDK / PE/COFF |
 | Windows ARM64 | `windows-arm64` | MSVC ARM64 nativo y Windows SDK / PE/COFF |
 
-Se necesita Rust nativo, Git y Clang; en Windows también clang++,
+Se necesita Rust nativo, Git y Clang; en Windows también
 llvm-lib y llvm-nm en un entorno de desarrollo MSVC inicializado.
 Los scripts de validación y empaquetado usan Python 3.12. El destino
 nativo se selecciona por defecto; no se soporta compilación cruzada
