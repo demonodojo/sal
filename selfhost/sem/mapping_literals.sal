@@ -928,6 +928,17 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
         errs.push("E_TYPE: mapping index requires contextual lowering")
         return XNone
     actual = List.new[Expr]()
+    if base.eq("List") == 1
+        if mapping_stable_key(&args.get(0)) == 0 || tg_is_ref(&result_ty) == 1
+            errs.push("E_TYPE: sequence indexing requires a stable receiver and scalar element")
+            return XNone
+        receiver = tc_expr(&args.get(0))
+        if tg_is_ref(&receiver_ty) == 1
+            actual.push(receiver)
+        else
+            actual.push(XUnary("ref", receiver))
+        actual.push(mapping_visit(&args.get(1), fname, records, counter, errs))
+        return XCall("list_get", actual, "", mapping_fresh_offset_at(counter, xp))
     if mapping_stable_key(&args.get(0)) == 0
         if base.eq("Dict") == 0 || mapping_read_path(&args.get(0), fname, records, &mut actual, errs) == 0
             return XNone
@@ -1107,6 +1118,8 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     at = mapping_fresh_offset_at(counter, xp)
     if base.eq("Dict") == 1
         XCall("dict_put", actual, "", at)
+    elsif base.eq("List") == 1
+        XCall("list_set", actual, "", at)
     else
         XCall(base + "__put", actual, mapping_type_args(&target), at)
 

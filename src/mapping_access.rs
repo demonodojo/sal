@@ -17,6 +17,7 @@ pub(crate) struct Selection {
 }
 impl Selection {
     pub fn builtin(&self) -> bool { self.name == "Dict" }
+    pub fn native_sequence(&self) -> bool { self.name == "List" }
 }
 
 pub(crate) fn scalar(ty: &Type) -> bool {
@@ -44,6 +45,27 @@ pub(crate) fn nested_receiver(
 pub(crate) fn select(
     types: &TypeEnv, receiver: &Type, field: Option<&str>, mutable: bool, span: Span,
 ) -> DiagResult<Option<Selection>> {
+    // Only bracket reads and replacement use the native sequence adapter.
+    if field.is_none() {
+        let mut ty = receiver;
+        let mut shared = false;
+        while let Type::Ref { inner, mutable, .. } = ty {
+            shared |= !*mutable;
+            ty = inner;
+        }
+        if let Type::Named { name, args, .. } = ty {
+            if name == "List" && args.len() == 1 {
+                if mutable && shared {
+                    return Err(vec![Diagnostic::new(ErrorCode::EBorrow, "cannot mutate a shared sequence", span)]);
+                }
+                return Ok(Some(Selection {
+                    name: name.clone(), args: args.clone(),
+                    key: Type::Named { name: "Int".into(), args: vec![], span },
+                    value: args[0].clone(),
+                }));
+            }
+        }
+    }
     select_operation(types, receiver, field, if mutable { "put" } else { "at" }, span)
 }
 
@@ -351,6 +373,16 @@ fn path_key(mut key: Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr>
 fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<()> {
     let span = e.span();
     let (mut base, mut key) = operands(e);
+    if selection.native_sequence() {
+        if !scalar(&selection.value) || is_index(&base) || !stable(&base) {
+            return Err(error("sequence indexing currently requires a stable List receiver and a scalar element", span));
+        }
+        let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve sequence receiver", span))?;
+        visit(&mut base, types, env)?;
+        visit(&mut key, types, env)?;
+        *e = call("list_get".into(), vec![], vec![borrowed_receiver(base, receiver_ty, false), key], span);
+        return Ok(());
+    }
     if let Some(mut path) = nested_operands(&base, types, env, false)? {
         if !selection.builtin() {
             return Err(error("nested indexing currently requires builtin Dict", span));
@@ -463,7 +495,7 @@ fn hoist_operand(e: Expr, ty: Option<Type>, tag: &str, prefix: &mut Vec<Stmt>, t
 fn hoist_path_keys(e: &Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Expr> {
     let Some((base, key, field)) = parts(e) else { return Ok(e.clone()) };
     let Some(base_ty) = ty_at(base, types) else { return Ok(e.clone()) };
-    if select_operation(env, base_ty, field, "at", e.span())?.is_none() { return Ok(e.clone()); }
+    if select(env, base_ty, field, false, e.span())?.is_none() { return Ok(e.clone()); }
     let new_base = hoist_path_keys(base, prefix, types, env)?;
     let mut out = e.clone();
     match &mut out {
@@ -524,6 +556,17 @@ pub(crate) fn extent_end(e: &Expr) -> u32 {
 fn write_place(target: &Expr, mut value: Expr, value_ty: Option<Type>, selection: Selection, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Stmt> {
     let span = Span::merge(target.span(), value.span());
     let (mut base, mut key) = operands(target);
+    if selection.native_sequence() {
+        if is_index(&base) || !stable(&base) {
+            return Err(error("sequence assignment requires a stable List receiver", span));
+        }
+        let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve sequence receiver", span))?;
+        visit(&mut base, types, env)?;
+        visit(&mut key, types, env)?;
+        visit(&mut value, types, env)?;
+        return Ok(Stmt::Expr(call("list_set".into(), vec![],
+            vec![borrowed_receiver(base, receiver_ty, true), key, value], span)));
+    }
     if let Some(mut path) = nested_operands(&base, types, env, true)? {
         if !selection.builtin() {
             return Err(error("nested assignment requires builtin Dict", span));

@@ -1,0 +1,12 @@
+# exit: 42
+fn bump(n: &mut Int) -> Int
+    *n = *n + 1
+    *n
+
+fn main() -> Int ! alloc
+    xs = [0, 0, 0]
+    n = 0
+    xs[bump(&mut n)] = bump(&mut n)
+    if n != 2 || xs[2] != 1 || xs[1] != 0
+        return 1
+    42

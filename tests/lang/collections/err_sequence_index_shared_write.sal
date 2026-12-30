@@ -1,0 +1,8 @@
+# error: E_BORROW
+fn write(xs: &List[Int]) -> Unit
+    xs[0] = 1
+
+fn main() -> Int ! alloc
+    xs = [2]
+    write(&xs)
+    0

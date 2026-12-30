@@ -79,3 +79,10 @@ The prelude already contained Collection[T], with provided map/reduce/filter/eac
 - Added provided is_empty and find_index (first matching position or -1, with no element cloning). Existing filter keeps its documented clone behavior; a genuinely borrowing find and general cursor traversal are still to be designed.
 - Added nominal evidence from explicit generic builtin impl headers, with parameter substitution in both compilers. This avoids inventing evidence for unimplemented sequence operations. Generic dispatch and module visibility need execution tests.
 - Collection currently still requires dense get/len traversal, and generic map returns List[U]. The cursor migration and shape-preserving Array map remain pending. No new callback-effect system was introduced.
+
+## Checkpoint: initial native List bracket operations
+
+- Both compilers have an initial direct List adapter for scalar reads and element replacement (including owned replacement) through existing list_get/list_set operations. Index must be an owned Int. Shared receivers cannot be written. Runtime bounds checks are reused.
+- Assignment shares RHS-before-place lowering, including computed indices before the exclusive receiver loan. Mapping membership, deletion, unions and dot access are not extended to List.
+- Pending: borrowed non-scalar reads, explicit index loans, compound updates, nested/mixed paths, temporary receivers, nominal Sequence/MutableSequence selection, fixed Array representation, and bounds-effect parity. Existing get/set remain available.
+- New fixtures have not been executed.

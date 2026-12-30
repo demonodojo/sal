@@ -6209,7 +6209,7 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        let matches = if owned {
+        let matches = if owned || selection.native_sequence() {
             crate::protocols::types_equal_modulo_span(&kt, &selection.key)
         } else {
             !matches!(&kt, Type::Ref { mutable: true, .. })
@@ -6229,6 +6229,9 @@ fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeE
     }
     if crate::mapping_access::scalar(&selection.value) {
         return Ok(selection.value.clone());
+    }
+    if selection.native_sequence() {
+        return Err(err("borrowed sequence indexing is not yet enabled; use get"));
     }
     if selection.builtin() && dict_lent_value_supported(&selection.value) {
         return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
