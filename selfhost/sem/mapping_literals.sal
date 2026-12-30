@@ -649,12 +649,19 @@ fn mapping_materialize_collection(name: &String, args: &List[Expr], fname: &Stri
 fn sequence_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     mapping_note_offset(counter, xp)
     target = records.get(&mapping_record_key(fname, xp, 0 - 1))
-    if target.len() == 0 || ty_base(&target).eq("List") == 0
+    if target.len() == 0
         errs.push("E_TYPE: sequence literal has no resolved construction type")
         return XNone
+    base = ty_base(&target)
+    builtin = base.eq("List") == 1
+    type_args = mapping_type_args(&target)
+    constructor = if builtin
+        "list_new"
+    else
+        base + "__build_empty"
     at = mapping_fresh_offset_at(counter, xp)
     local = "$seq_" + at.to_str()
-    out.push(mapping_bind(&local, &target, XCall("list_new", List.new[Expr](), mapping_type_args(&target), at)))
+    out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
     i = 0
     while i < args.len() && errs.len() == 0
         value = mapping_materialize(&args.get(i), fname, records, counter, out, errs)
@@ -662,7 +669,10 @@ fn sequence_materialize_entries(args: &List[Expr], fname: &String, xp: Int, reco
         actual.push(XIdent(local.dup()))
         actual.push(value)
         insert_at = mapping_fresh_offset_at(counter, xp)
-        out.push(TStmt(0, "", XCall("list_push", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        if builtin
+            out.push(TStmt(0, "", XCall("list_push", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        else
+            out.push(TStmt(1, local.dup(), XCall(base + "__build_append", actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
         i = i + 1
     XIdent(local)
 

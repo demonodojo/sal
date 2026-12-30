@@ -317,15 +317,15 @@ fn materialize_sequence(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes)
     let ty = types.get(&(span.start, span.end)).cloned()
         .ok_or_else(|| err("sequence literal has no resolved construction type"))?;
     let Type::Named { name, args: parameters, .. } = &ty else {
-        return Err(err("sequence literal requires an owned List[T]"));
+        return Err(err("sequence literal requires an owned named builder type"));
     };
-    if name != "List" || parameters.len() != 1 {
-        return Err(err("sequence literal requires an owned List[T]"));
-    }
+    let builtin = name == "List";
+    let constructor = if builtin { "list_new".into() } else { format!("{name}__build_empty") };
+    let append = format!("{name}__build_append");
     let local = format!("$seq_{}_{}", span.start, span.end);
     let open = point(span, span.start);
-    let generic_args = vec![TypeArg::Type(parameters[0].clone())];
-    prefix.push(binding(local.clone(), Some(ty), call("list_new", generic_args, vec![], open), open));
+    let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
+    prefix.push(binding(local.clone(), Some(ty), call(&constructor, generic_args.clone(), vec![], open), open));
     for mut value in std::mem::take(args) {
         let source = value.span();
         materialize_value(&mut value, prefix, types)?;
@@ -333,7 +333,15 @@ fn materialize_sequence(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes)
         let mut spans = SyntheticSpans::at(source, types);
         let receiver = ident(&local, point(source, source.end));
         let push_span = spans.next();
-        prefix.push(Stmt::Expr(call("list_push", vec![], vec![receiver, value], push_span)));
+        if builtin {
+            prefix.push(Stmt::Expr(call("list_push", vec![], vec![receiver, value], push_span)));
+        } else {
+            prefix.push(Stmt::Assign {
+                target: ident(&local, push_span),
+                value: call(&append, generic_args.clone(), vec![receiver, value], push_span),
+                span: push_span,
+            });
+        }
     }
     *e = ident(&local, span);
     Ok(())

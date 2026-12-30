@@ -5651,8 +5651,8 @@ fn infer_dict_extra(
 }
 
 /// Preliminary inference for a dynamic sequence. The marker must be lowered
-/// before ownership checking or code generation. Fixed arrays and nominal
-/// builders are intentionally separate follow-up construction targets.
+/// before ownership checking or code generation. Fixed arrays are a
+/// separate construction target; dynamic custom sequences opt in nominally.
 fn infer_sequence_literal(
     args: &[Expr],
     expected: Option<&Type>,
@@ -5680,18 +5680,27 @@ fn infer_sequence_literal(
             _ => false,
         }
     }
+    let mut custom_target = None;
     let mut elem = match expected {
         Some(Type::Named { name, args, .. }) if name == "List" && args.len() == 1 => {
-            // Unbound generic parameters may be inferred by a nonempty literal.
             if has_unknown(&args[0]) { None } else {
-            if !owned_concrete(&args[0]) {
-                return Err(err("sequence literal requires a concrete owned element type", span));
-            }
-            Some(args[0].clone())
+                if !owned_concrete(&args[0]) {
+                    return Err(err("sequence literal requires a concrete owned element type", span));
+                }
+                Some(args[0].clone())
             }
         }
         Some(t) if type_head(t) == "Unknown" => None,
-        Some(_) => return Err(err("sequence literal currently requires an owned List[T] target", span)),
+        Some(t @ Type::Named { .. }) if owned_concrete(t) => {
+            let item = crate::protocols::nominal_sequence_builder_elem(types, t)?
+                .ok_or_else(|| err("sequence literal target must implement Sequence and SequenceBuilder", span))?;
+            if !owned_concrete(&item) {
+                return Err(err("sequence literal requires a concrete owned element type", span));
+            }
+            custom_target = Some(t.clone());
+            Some(item)
+        }
+        Some(_) => return Err(err("sequence literal requires an owned concrete target type", span)),
         None => None,
     };
     for arg in args {
@@ -5708,7 +5717,7 @@ fn infer_sequence_literal(
         }
     }
     let elem = elem.ok_or_else(|| err("empty sequence literal requires a contextual type", span))?;
-    Ok(list_type(elem, span))
+    Ok(custom_target.unwrap_or_else(|| list_type(elem, span)))
 }
 
 /// A literal uses its owned contextual builder if one is supplied;

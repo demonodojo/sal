@@ -1,0 +1,29 @@
+# Nominal sequence contracts. Indexing uses zero-based positions.
+# A reference returned by at/at_mut borrows from self.
+protocol Sequence[T]
+    method len(&self) -> Int
+    method at(&self, index: Int) -> &T ! panic
+
+# Must be paired with Sequence[T]; no resizing requirement.
+protocol MutableSequence[T]
+    method at_mut(&mut self, index: Int) -> &mut T ! panic
+
+# Resizing operations transfer ownership, without implicit cloning.
+# Requires matching Sequence and MutableSequence claims.
+protocol GrowableSequence[T]
+    method push(&mut self, value: T) -> Unit ! alloc
+    method pop(&mut self) -> T ! panic
+    method clear(&mut self) -> Unit
+
+# A consuming builder can implement immutable sequence construction.
+# The same T must be exposed by Sequence[T].
+protocol SequenceBuilder[T]
+    static build_empty() -> Self ! alloc
+    method build_append(self, value: T) -> Self ! alloc
+
+# Ordered borrowing traversal; no mandatory allocation or snapshot.
+# Positions are valid until the sequence is mutated; negative means end.
+protocol IterableSequence[T]
+    method first_position(&self) -> Int
+    method next_position(&self, position: Int) -> Int
+    method value_at(&self, position: Int) -> &T ! panic

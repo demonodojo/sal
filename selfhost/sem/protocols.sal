@@ -26,6 +26,15 @@ fn proto_name_eq(a: &String, b: &String) -> Int ! alloc
     elsif b.eq("MappingBuilder") == 1 && a.eq(&(prefix + "MappingBuilder")) == 1
         1
     else
+        sequence_protocol_name_eq(a, b)
+
+fn sequence_protocol_name_eq(a: &String, b: &String) -> Int ! alloc
+    prefix = "std__collections__sequence__"
+    if a.index_of(&prefix) == 0
+        a.slice(prefix.len(), a.len()).eq(b)
+    elsif b.index_of(&prefix) == 0
+        b.slice(prefix.len(), b.len()).eq(a)
+    else
         0
 
 fn name_ends(s: &String, suffix: &String) -> Int ! alloc

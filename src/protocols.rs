@@ -901,9 +901,14 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
 }
 
 fn protocol_name_matches(actual: &str, requested: &str) -> bool {
-    let prefix = "std__collections__mapping__";
-    actual.strip_prefix(prefix).unwrap_or(actual)
-        == requested.strip_prefix(prefix).unwrap_or(requested)
+    if actual == requested { return true; }
+    // A qualified standard contract may be referred to by its short name.
+    // Do not collapse two different qualified modules with the same suffix.
+    for prefix in ["std__collections__mapping__", "std__collections__sequence__"] {
+        if actual.strip_prefix(prefix) == Some(requested)
+            || requested.strip_prefix(prefix) == Some(actual) { return true; }
+    }
+    false
 }
 
 fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
@@ -1168,6 +1173,23 @@ pub(crate) fn nominal_mapping_args(
         }
     }
     Ok(Some((shared[0].clone(), shared[1].clone())))
+}
+
+/// Resolve an opt-in sequence builder and its matching read contract.
+/// A consuming builder is sufficient; mutable/growable evidence is not required.
+pub(crate) fn nominal_sequence_builder_elem(types: &TypeEnv, target: &Type) -> DiagResult<Option<Type>> {
+    let Some(builder) = nominal_protocol_args(types, target, "SequenceBuilder")? else {
+        return Ok(None);
+    };
+    let Some(read) = nominal_protocol_args(types, target, "Sequence")? else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "SequenceBuilder requires a matching Sequence claim", target.span())]);
+    };
+    if builder.len() != 1 || read.len() != 1 || !types_equal_modulo_span(&builder[0], &read[0]) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "SequenceBuilder element type must match Sequence", target.span())]);
+    }
+    Ok(Some(read[0].clone()))
 }
 
 /// A literal's contextual type must have a builder for the same key/value

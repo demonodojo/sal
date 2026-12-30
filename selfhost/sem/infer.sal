@@ -2439,26 +2439,84 @@ fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> Str
                 infer_expr(c, expr)
         _ => infer_expr(c, expr)
 
-# Contextual List construction, mirroring infer_sequence_literal in src/infer.rs.
-# Fixed arrays and user-defined sequence builders are separate follow-up targets.
+# Nominal claims of a sequence target. Unlike mapping claims, each has one
+# type argument. Keep contract matching independent of method-name matching.
+fn sequence_claim_elem(c: &mut IC, claims: &List[String], proto: &String, tps: &List[String], actual: &List[String]) -> String ! alloc
+    found = ""
+    for claim in claims
+        claim_name = ty_base(&claim)
+        if proto_name_eq(&claim_name, proto) == 1
+            if found.len() > 0
+                ic_fail(c, &"E_TYPE: ambiguous sequence protocol claim")
+                return ""
+            instantiated = tg_subst(&claim, tps, actual)
+            params = tg_args(&instantiated)
+            if params.len() != 1
+                ic_fail(c, &"E_TYPE: sequence protocol requires one element type")
+                return ""
+            found = params.get(0).dup()
+    found
+
+fn sequence_builder_claims(c: &mut IC, claims: &List[String], declared: &List[String], actual: &List[String]) -> String ! alloc
+    tps = tg_type_params(declared)
+    if tps.len() != actual.len()
+        return ""
+    read = sequence_claim_elem(c, claims, &"Sequence", &tps, actual)
+    build = sequence_claim_elem(c, claims, &"SequenceBuilder", &tps, actual)
+    if build.len() == 0
+        return ""
+    if read.len() == 0
+        ic_fail(c, &"E_TYPE: SequenceBuilder requires a matching Sequence claim")
+        return ""
+    if mapping_type_equal(&read, &build) == 0
+        ic_fail(c, &"E_TYPE: SequenceBuilder element type must match Sequence")
+        return ""
+    read
+
+fn sequence_nominal_builder_elem(c: &mut IC, target: &String) -> String ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    idx = tt_struct_find(&c.env.structs, &base)
+    if idx >= 0
+        st = c.env.structs.get(idx)
+        return sequence_builder_claims(c, &st.protocols, &st.tparams, &actual)
+    # Enums are handled by the same nominal rules once their claims are in view.
+    ei = enum_find(&c.env.enums, &base, 0, c.env.enums.len())
+    if ei >= 0
+        en = c.env.enums.get(ei)
+        return sequence_builder_claims(c, &en.protocols, &en.tparams, &actual)
+    ""
+
+# Contextual dynamic sequence construction; fixed arrays are separate.
 fn sequence_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
     if c.rec != 2
         ic_fail(c, &"E_TYPE: sequence literal requires contextual lowering")
         return "Unknown"
     target = trim_spaces(expected.dup())
     elem = ""
+    custom = false
     if target.len() > 0 && target.eq("Unknown") == 0
-        if tg_is_ref(&target) == 1 || ty_base(&target).eq("List") == 0
-            ic_fail(c, &"E_TYPE: sequence literal currently requires an owned List[T] target")
+        if tg_is_ref(&target) == 1
+            ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
             return "Unknown"
-        params = tg_args(&target)
-        if params.len() != 1
-            ic_fail(c, &"E_TYPE: sequence literal currently requires an owned List[T] target")
-            return "Unknown"
-        elem = params.get(0).dup()
-        if elem.contains("Unknown") == 1
-            elem = ""
-        elsif sequence_owned_concrete(&elem) == 0
+        if ty_base(&target).eq("List") == 1
+            params = tg_args(&target)
+            if params.len() != 1
+                ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
+                return "Unknown"
+            elem = params.get(0).dup()
+            if elem.contains("Unknown") == 1
+                elem = ""
+        else
+            if sequence_owned_concrete(&target) == 0
+                ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
+                return "Unknown"
+            elem = sequence_nominal_builder_elem(c, &target)
+            if elem.len() == 0
+                ic_fail(c, &"E_TYPE: sequence literal target must implement Sequence and SequenceBuilder")
+                return "Unknown"
+            custom = true
+        if elem.len() > 0 && sequence_owned_concrete(&elem) == 0
             ic_fail(c, &"E_TYPE: sequence literal requires a concrete owned element type")
             return "Unknown"
     i = 0
@@ -2476,7 +2534,10 @@ fn sequence_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp
     if elem.len() == 0
         ic_fail(c, &"E_TYPE: empty sequence literal requires a contextual type")
         return "Unknown"
-    result = infer_t_wrap_list(&elem)
+    result = if custom
+        target.dup()
+    else
+        infer_t_wrap_list(&elem)
     if ic_failed(c) == 0
         c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
     result

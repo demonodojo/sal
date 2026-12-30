@@ -52,3 +52,10 @@ Both compilers must resolve the same nominal evidence and diagnostics; add proto
 - Both compilers now infer from a nonempty list when its expected List element contains an unresolved generic placeholder. Empty unresolved lists are still errors.
 - Collection expansion shares allocation-effect accounting and comprehension traversal.
 - Added language fixtures for ordered element evaluation, empty return/argument contexts, nested lists, moved strings, short-circuit evaluation, heterogeneous values, missing context and allocation effects. None has been run yet.
+
+## Checkpoint: nominal sequence construction
+
+- Added five explicit contracts in `std/collections/sequence.sal` (borrowed iteration only for now; consuming traversal remains separate). Growth initially exposes push, pop and clear, not arbitrary insertion/removal.
+- Both compilers resolve a custom literal target by matching Sequence[T] and SequenceBuilder[T], with no MutableSequence requirement; consuming build_empty/build_append calls replace the owning temporary after each element. Native List retains its dedicated path.
+- Native protocol evidence, generic dispatch for built-in types, mutable/growable/iterable relationship checks and bracket/iteration dispatch are still pending. No runtime claims are registered ahead of their implementation.
+- All changes remain unvalidated; tests and parity must be executed before merging.
