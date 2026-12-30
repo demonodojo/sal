@@ -1,0 +1,5 @@
+# error: E_MOVED
+fn main() -> Int ! alloc
+    s = "owned".dup()
+    xs = [s]
+    s.len() + xs.len()

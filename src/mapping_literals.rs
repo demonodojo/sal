@@ -269,7 +269,8 @@ fn drain_map(
 /// `$map_slot_` of a nested path): building a literal has effect `alloc` (SPEC «Literales»), also
 /// when no construction call is left (`{...m, k: v}` starts as `m` and only puts).
 pub(crate) fn is_literal_binding(name: &str) -> bool {
-    name.strip_prefix("$map_").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    name.strip_prefix("$map_").or_else(|| name.strip_prefix("$seq_"))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The local a drain moves its `Dict` into: a `dict_pop` on it cannot miss.

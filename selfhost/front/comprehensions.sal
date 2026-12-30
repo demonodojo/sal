@@ -252,7 +252,7 @@ fn cm_expand(e: &Expr, ty: &String, out: &mut List[TStmt], errs: &mut List[Strin
             built = List.new[TStmt]()
             key = cm_fixed(&args.get(0), errs)
             value = cm_first(&args.get(1), &mut built, errs)
-            if cm_is(&value, &"$mapping_literal") == 1
+            if cm_is(&value, &"$mapping_literal") + cm_is(&value, &"$sequence_literal") > 0
                 value_name = local + "_value"
                 built.push(TStmt(1, value_name.dup(), value, "", 1, XNone, 0, 0, 0))
                 value = XIdent(value_name)

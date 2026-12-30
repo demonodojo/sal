@@ -1050,6 +1050,19 @@ fn check_expr_expected(
     check_expr(e, env, ctx, types, entries)
 }
 
+// Only sequence literals acquire new argument-context rules here. Other
+// expressions keep the existing inference behavior, including map literals.
+fn check_sequence_argument(
+    e: &Expr, expected: &Type, env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>, types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if matches!(e, Expr::Call { func, .. }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)) {
+        return check_expr_expected(e, Some(expected), env, ctx, types, entries);
+    }
+    check_expr(e, env, ctx, types, entries)
+}
+
 fn check_expr(
     e: &Expr,
     env: &HashMap<String, Type>,
@@ -2109,7 +2122,7 @@ fn infer_struct_constructor(
         )]);
     }
     for (arg, field) in args.iter().zip(def.fields.iter()) {
-        let aty = check_expr(arg, env, ctx, types, entries)?;
+        let aty = check_sequence_argument(arg, &field.ty, env, ctx, types, entries)?;
         let aty = lend_payload(aty, &field.ty, arg.span(), types, entries);
         if !types_compatible(&aty, &field.ty) {
             // A field `any[P]` takes an owned value of a type that claims `P` in a box.
@@ -3738,7 +3751,7 @@ fn infer_call(
                     let sub: HashMap<String, Type> = tps.into_iter().zip(actual.iter().cloned()).collect();
                     for (a, p) in args.iter().zip(&fd.params) {
                         let pt = crate::specialize::subst(&p.ty, &sub);
-                        let aty = check_expr(a, env, ctx, types, entries)?;
+                        let aty = check_sequence_argument(a, &pt, env, ctx, types, entries)?;
                         let aty = lend_payload(aty, &pt, a.span(), types, entries);
                         if let Err(d) = types_compatible_or_any_coerce(&aty, &pt, a.span(), ctx, types) {
                             return Err(vec![d]);
@@ -3768,7 +3781,7 @@ fn infer_call(
                             }
                             fty
                         } else { check_expr(a, env, ctx, types, entries)? }
-                    } else { check_expr(a, env, ctx, types, entries)? };
+                    } else { check_sequence_argument(a, pt, env, ctx, types, entries)? };
                     let aty = lend_payload(aty, pt, a.span(), types, entries);
                     arg_tys.push(aty.clone());
                     if let Err(d) =
@@ -3813,7 +3826,7 @@ fn infer_call(
                     )]);
                 }
                 for (a, pt) in args.iter().zip(params.iter()) {
-                    let aty = check_expr(a, env, ctx, types, entries)?;
+                    let aty = check_sequence_argument(a, pt, env, ctx, types, entries)?;
                     let aty = lend_payload(aty, pt, a.span(), types, entries);
                     let copy_ref = matches!(pt, Type::Ref { inner, .. } if elem_is_copy(inner, types) && types_compatible(&aty, inner));
                     if !types_compatible(&aty, pt) && !copy_ref {
@@ -5660,12 +5673,22 @@ fn infer_sequence_literal(
             Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
+    fn has_unknown(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name == "Unknown" || args.iter().any(has_unknown),
+            _ => false,
+        }
+    }
     let mut elem = match expected {
         Some(Type::Named { name, args, .. }) if name == "List" && args.len() == 1 => {
+            // Unbound generic parameters may be inferred by a nonempty literal.
+            if has_unknown(&args[0]) { None } else {
             if !owned_concrete(&args[0]) {
                 return Err(err("sequence literal requires a concrete owned element type", span));
             }
             Some(args[0].clone())
+            }
         }
         Some(t) if type_head(t) == "Unknown" => None,
         Some(_) => return Err(err("sequence literal currently requires an owned List[T] target", span)),

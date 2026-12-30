@@ -45,3 +45,10 @@ Both compilers must resolve the same nominal evidence and diagnostics; add proto
 - Indexing with Copy and non-Copy elements, borrowed or mutable receivers, negative/oversized indices, replacement releases previous owner exactly once.
 - Array lengths 0, 1, mismatch, large representable sizes, overflow, nested arrays, arrays of owning values; allocation-free scalar array construction and layout checks.
 - Parser/formatter round trips with multiline entries, generic calls, computed map keys and tensors.
+
+## Checkpoint: initial List language regression fixtures
+
+- Added direct argument context to bootstrap inference (ordinary and explicit generic calls, non-generic struct fields and function values). The selfhost ordinary function path already propagates expected types; remaining constructor/function-value contexts and generic corner cases need parity tests.
+- Both compilers now infer from a nonempty list when its expected List element contains an unresolved generic placeholder. Empty unresolved lists are still errors.
+- Collection expansion shares allocation-effect accounting and comprehension traversal.
+- Added language fixtures for ordered element evaluation, empty return/argument contexts, nested lists, moved strings, short-circuit evaluation, heterogeneous values, missing context and allocation effects. None has been run yet.
