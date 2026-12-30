@@ -929,11 +929,11 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
         return XNone
     actual = List.new[Expr]()
     if base.eq("List") == 1
-        if mapping_stable_key(&args.get(0)) == 0 || tg_is_ref(&result_ty) == 1
-            errs.push("E_TYPE: sequence indexing requires a stable receiver and scalar element")
+        if mapping_stable_key(&args.get(0)) == 0
+            errs.push("E_TYPE: sequence indexing requires a stable receiver")
             return XNone
         receiver = tc_expr(&args.get(0))
-        if tg_is_ref(&receiver_ty) == 1
+        if tg_is_ref(&result_ty) == 1 || tg_is_ref(&receiver_ty) == 1
             actual.push(receiver)
         else
             actual.push(XUnary("ref", receiver))
@@ -1325,7 +1325,7 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
         key_name = slot + "_key"
         out.push(mapping_bind(&key_name, &key_ty, key))
         key = XIdent(key_name)
-    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+    if base.eq("Dict") + base.eq("List") > 0 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
@@ -1333,6 +1333,8 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
         XCall("$dict_nested_slot", actual, "", at)
     elsif base.eq("Dict") == 1
         XCall("dict_at_mut", actual, "", at)
+    elsif base.eq("List") == 1
+        XCall("list_get", actual, "", at)
     else
         XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
     out.push(mapping_bind(&slot, &("&mut " + val_ty), call))

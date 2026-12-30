@@ -2208,6 +2208,8 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
         return "Unknown"
     receiver = mapping_infer_receiver(c, &operands.get(0))
     target = ty_deref(&receiver)
+    if ty_base(&target).eq("List") == 1
+        return sequence_compound_checked(c, name, operands, rhs, xp, &receiver, &target)
     read = mapping_read_pair(c, &target)
     write = mapping_write_pair(c, &target)
     if read.len() != 2 || write.len() != 2
@@ -2271,6 +2273,32 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
+    "Unit"
+
+# Evaluate the index once; ordinary list_get(&mut xs, i) supplies the slot loan.
+fn sequence_compound_checked(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int, receiver: &String, target: &String) -> String ! alloc
+    if mapping_direct_local(&operands.get(0)) == 0 || tg_is_ref(receiver) == 1
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires an owned local")
+        return "Unknown"
+    params = tg_args(target)
+    if params.len() != 1
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires a typed List")
+        return "Unknown"
+    elem = trim_spaces(params.get(0).dup())
+    key = infer_expr(c, &operands.get(1))
+    value = infer_expr(c, rhs)
+    if mapping_type_equal(&key, &"Int") == 0 || elem.eq("Int") + elem.eq("Float") == 0 || mapping_type_equal(&value, &elem) == 0
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires Int index and matching numeric values")
+        return "Unknown"
+    if name.eq("$mapping_mod_assign") == 1 && elem.eq("Int") == 0
+        ic_fail(c, &"E_TYPE: compound remainder requires Int values")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires contextual lowering")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &elem)
     "Unit"
 
 # Private scalar slot ABI, minted only by contextual lowering.
@@ -2370,9 +2398,11 @@ fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &Strin
         ic_fail(c, &"E_TYPE: sequence indexing requires a stable typed List receiver")
         return "Unknown"
     elem = params.get(0).dup()
-    if tg_is_ref(&mapping_index_result(&elem)) == 1
-        ic_fail(c, &"E_TYPE: borrowed sequence indexing is not yet enabled; use get")
-        return "Unknown"
+    result = mapping_index_result(&elem)
+    if tg_is_ref(&result) == 1
+        if sequence_owned_slot(&elem) == 0 || tg_is_ref(receiver) == 1 || mapping_inert_read_key(&args.get(1)) == 0
+            ic_fail(c, &"E_TYPE: borrowed sequence indexing requires an owned local and inert Int index; use get for other cases")
+            return "Unknown"
     key = infer_expr(c, &args.get(1))
     if mapping_type_equal(&key, &"Int") == 0
         ic_fail(c, &"E_TYPE: sequence index must be Int")
@@ -2382,8 +2412,23 @@ fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &Strin
         return "Unknown"
     c.res.put(&mapping_record_key(record_fn, xp, 0), receiver)
     c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
-    c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &elem)
-    elem
+    c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &result)
+    result
+
+# Mirror owned_nested_value in bootstrap; no reference or nominal slots.
+fn sequence_owned_slot(ty: &String) -> Int ! alloc
+    t = trim_spaces(ty.dup())
+    if tg_is_ref(&t) == 1
+        return 0
+    if t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("Symbol") + t.eq("String") + t.eq("Bytes") > 0
+        return 1
+    base = ty_base(&t)
+    params = tg_args(&t)
+    if base.eq("List") == 1 && params.len() == 1
+        return sequence_owned_slot(&params.get(0))
+    if base.eq("Dict") == 1 && params.len() == 2 && mapping_dict_key_supported(&params.get(0)) == 1
+        return sequence_owned_slot(&params.get(1))
+    0
 
 fn mapping_dict_key_supported(key: &String) -> Int ! alloc
     k = trim_spaces(key.dup())

@@ -1,0 +1,6 @@
+# error: E_BORROW
+fn main() -> Int ! alloc
+    xs = ["abc".dup()]
+    s = xs[0]
+    xs[0] = "other".dup()
+    s.len()

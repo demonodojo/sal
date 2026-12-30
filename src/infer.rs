@@ -2916,8 +2916,11 @@ fn infer_call(
             let (base, key, field) = crate::mapping_access::parts(&args[0])
                 .ok_or_else(|| err("compound assignment requires a mapping entry"))?;
             let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
-            let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
-                .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
+            let selection = if field.is_none() && matches!(peel_refs(&bt), Type::Named { name, .. } if name == "List") {
+                crate::mapping_access::select(types, &bt, field, true, span)?
+            } else {
+                crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
+            }.ok_or_else(|| err("compound assignment requires a mutable mapping or sequence"))?;
             check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             let rhs = check_expr(&args[1], env, ctx, types, entries)?;
             let (op, _) = crate::parser::compound_op(name).unwrap();
@@ -6231,7 +6234,10 @@ fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeE
         return Ok(selection.value.clone());
     }
     if selection.native_sequence() {
-        return Err(err("borrowed sequence indexing is not yet enabled; use get"));
+        if crate::mapping_access::owned_nested_value(&selection.value) {
+            return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
+        }
+        return Err(err("borrowed sequence element representation is not yet enabled; use get"));
     }
     if selection.builtin() && dict_lent_value_supported(&selection.value) {
         return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });

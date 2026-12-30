@@ -1,0 +1,6 @@
+# exit: 42
+fn main() -> Int ! alloc
+    xs = [20, 1]
+    xs[0] += 1
+    xs[0] *= 2
+    xs[0]

@@ -1,0 +1,5 @@
+# error: E_BORROW
+fn main() -> Int ! alloc
+    xs = [20, 22]
+    xs[0] += xs[1]
+    xs[0]

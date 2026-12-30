@@ -86,3 +86,9 @@ The prelude already contained Collection[T], with provided map/reduce/filter/eac
 - Assignment shares RHS-before-place lowering, including computed indices before the exclusive receiver loan. Mapping membership, deletion, unions and dot access are not extended to List.
 - Pending: borrowed non-scalar reads, explicit index loans, compound updates, nested/mixed paths, temporary receivers, nominal Sequence/MutableSequence selection, fixed Array representation, and bounds-effect parity. Existing get/set remain available.
 - New fixtures have not been executed.
+
+## Checkpoint: borrowed List elements and compound updates
+
+- Initial persistent borrowed reads for owned String/Bytes and supported nested container values reuse ordinary list_get origin tracking. Require owned local receiver and inert Int index for now; arbitrary borrowed receivers, nominal elements and nested place traversal still require validation. Explicit index loans are not implemented.
+- Direct numeric compound assignment lowers to one existing list_get(&mut xs, i) slot loan followed by RHS evaluation and dereferenced store. Computed index is evaluated once before the loan. No new runtime ABI. Borrowed/nested receivers remain deferred.
+- Regression fixtures cover borrowed reads, conflicting live loans, numeric compound operations and single index evaluation. All are unexecuted.

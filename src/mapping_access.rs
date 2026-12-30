@@ -374,13 +374,22 @@ fn read(e: &mut Expr, selection: Selection, types: &ExprTypes, env: &TypeEnv) ->
     let span = e.span();
     let (mut base, mut key) = operands(e);
     if selection.native_sequence() {
-        if !scalar(&selection.value) || is_index(&base) || !stable(&base) {
-            return Err(error("sequence indexing currently requires a stable List receiver and a scalar element", span));
+        if !stable(&base) {
+            return Err(error("sequence indexing requires a stable List receiver", span));
         }
         let receiver_ty = ty_at(&base, types).ok_or_else(|| error("cannot resolve sequence receiver", span))?;
+        let borrowed_value = !scalar(&selection.value);
+        if borrowed_value && (!owned_nested_value(&selection.value)
+            || !matches!(&base, Expr::Ident { .. }) || matches!(receiver_ty, Type::Ref { .. })
+            || !inert_key(&key)) {
+            return Err(error("borrowed sequence indexing requires an owned local and an inert Int index; use get for other cases", span));
+        }
         visit(&mut base, types, env)?;
         visit(&mut key, types, env)?;
-        *e = call("list_get".into(), vec![], vec![borrowed_receiver(base, receiver_ty, false), key], span);
+        // For a persistent element loan, use the same receiver-origin
+        // convention as ordinary xs.get(i), not a temporary reference.
+        let receiver = if borrowed_value { base } else { borrowed_receiver(base, receiver_ty, false) };
+        *e = call("list_get".into(), vec![], vec![receiver, key], span);
         return Ok(());
     }
     if let Some(mut path) = nested_operands(&base, types, env, false)? {
@@ -622,8 +631,11 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
     let target = &args[0];
     let (receiver, _, field) = parts(target).ok_or_else(|| error("compound assignment requires a mapping entry", *span))?;
     let receiver_type = ty_at(receiver, types).ok_or_else(|| error("cannot resolve compound assignment receiver", *span))?;
-    let selection = select_operation(env, receiver_type, field, "at_mut", *span)?
-        .ok_or_else(|| error("compound assignment requires MutableMapping", *span))?;
+    let selection = if field.is_none() && matches!(receiver_type, Type::Named { name, .. } if name == "List") {
+        select(env, receiver_type, field, true, *span)?
+    } else {
+        select_operation(env, receiver_type, field, "at_mut", *span)?
+    }.ok_or_else(|| error("compound assignment requires a mutable mapping or sequence", *span))?;
     let nested = nested_operands(receiver, types, env, true)?;
     // Direct reborrows remain gated; nested slots are lent from their
     // original owned root and never from an intermediate temporary.
@@ -670,6 +682,9 @@ fn compound(e: &Expr, types: &ExprTypes, env: &TypeEnv) -> DiagResult<Option<Vec
         path.insert(0, *expr);
         path.push(key);
         ("$dict_nested_slot".into(), vec![], path)
+    } else if selection.native_sequence() {
+        // Use the ordinary get_mut representation in both compilers.
+        ("list_get".into(), vec![], vec![borrowed(base, true), key])
     } else if selection.builtin() {
         ("dict_at_mut".into(), vec![], vec![base, key])
     } else {
