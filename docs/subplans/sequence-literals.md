@@ -12,6 +12,20 @@ Status: draft; parser and bootstrap formatter groundwork only. This is not yet a
 - `xs[i]`, `xs[i] = v`, nested places and iteration use existing ownership conventions; Copy values read by value, owned elements borrow or are explicitly moved by consuming iteration. Reject out-of-range constant indices when provable and check dynamic indices; panic effect only where required by existing effect rules.
 - Distinguish prefix brackets, postfix indexing, explicit type arguments and `tensor[[...]]`. Preserve computed mapping keys.
 
+## Sequence protocols
+
+Follow the nominal mapping protocol model in `std/collections/mapping.sal`, with compiler-provided evidence for native containers and explicit opt-in for user-defined types. Do not equate the bracket syntax with a concrete runtime representation.
+
+- `Sequence[T]`: `len(&self) -> Int`, `at(&self, index: Int) -> &T ! panic`. Zero-based positions, logical order; Copy reads produce values when appropriate. No mandatory random-access complexity guarantee.
+- `MutableSequence[T]`: `at_mut(&mut self, index: Int) -> &mut T ! panic`, and replacement through the mutable place. Requires matching `Sequence[T]`; the old owned element is dropped exactly once. Does not imply resizing.
+- `GrowableSequence[T]`: owned insertion/append, removal transferring ownership, and clearing. Requires matching sequence/mutable-sequence contracts. Specify allocation and failure effects per operation before finalizing signatures.
+- `SequenceBuilder[T]`: opt-in literal construction for arbitrary owned dynamic sequence targets, including immutable persistent sequences; consuming builder operations analogous to `MappingBuilder` (`build_empty`, `build_append`). Each argument transfers ownership, in source order. No default requirement that a builder be a mutable or growable sequence. A target must also implement matching `Sequence[T]`.
+- `IterableSequence[T]`: ordered traversal, borrowing elements from self and optionally a separate consuming iteration contract. Finalize cursor/iterator protocol and lifetime/effect signatures before adding it; do not require a heap-allocated `List` snapshot to traverse an inline array.
+
+Native `List[T]` should supply read, mutable, growable, builder and iterable evidence. Native `Array[T, N]` supplies read, mutable and iterable evidence, not growable or the empty/append builder. Fixed-size construction is a separate compiler path until constant-length generic and fully initialized value construction are available; no fake partially initialized array or heap staging. Evaluate a future fixed-size builder contract separately. A custom type that only supplies Sequence can support indexing but cannot be a literal target; one that supplies SequenceBuilder can be an immutable literal target. No structural matching or implicit conversions. Preserve explicit borrowing, ownership, checked bounds and actual effects across all dispatch paths.
+
+Both compilers must resolve the same nominal evidence and diagnostics; add protocol tests for missing contracts, wrong element type, immutable custom builders, generic bounds, imports, and borrowed vs consuming traversal. Test interoperability without weakening existing Mapping dispatch: a type claiming both contracts must resolve integer bracket access unambiguously or produce an explicit diagnostic. The native List/Array construction paths must not depend on dynamic dispatch or a heap allocation for scalar fixed arrays.
+
 ## Implementation stages
 
 - [x] Prefix brackets in bootstrap and selfhost parsers with a shared internal marker, source order and grouping; bootstrap formatter plus Rust parser/round-trip tests (not executed yet).
@@ -20,7 +34,8 @@ Status: draft; parser and bootstrap formatter groundwork only. This is not yet a
 - [ ] Resolve sequence indexing through the existing bracket dispatch rather than introducing conflicting syntax. Check reads, writes, nested places, references and evaluation order.
 - [ ] Introduce the fixed-array type representation and nonnegative constant generic length in both compilers; type identity/mangling, substitution, layout/alignment/overflow, zero-sized values, Copy/drop/clone and ownership. Inline storage follows enclosing object's storage, not necessarily stack; no intrinsic heap allocation for scalar arrays. Avoid arbitrary length caps; reject nonrepresentable sizes.
 - [ ] Implement code generation for LLVM and IR, safe dynamic bounds checking, verified bounds-check elimination, and array iteration. Validate all supported host/target layouts.
-- [ ] Repetition, expansion, sequence protocols, standard integration, formatter/tooling and VS Code.
+- [ ] Define and validate sequence protocol contracts and compiler-provided evidence for List/Array; contextual custom builders and nominal dispatch in both compilers.
+- [ ] Repetition, expansion, standard integration, formatter/tooling and VS Code.
 - [ ] Promote finalized semantics to SPEC.md. Add positive and negative language tests and ensure bootstrap/selfhost and LLVM/IR parity, memory, sanitizers and RSS gate. Keep [skip ci] during incremental development until instructed to activate CI; do not merge until authorized.
 
 ## Regression cases
