@@ -2960,7 +2960,9 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$mapping_dot_condition") == 1
+    if name.eq("$array_local_init") + name.eq("$array_local_get") + name.eq("$array_local_set") > 0
+        infer_local_array_op(c, name, args)
+    elsif name.eq("$mapping_dot_condition") == 1
         mapping_dot_condition_checked(c, args, at)
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
@@ -3061,6 +3063,39 @@ fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
 
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
+# Exact owned Int operands; the length remains a literal in the AST.
+fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    init = name.eq("$array_local_init") == 1
+    store = name.eq("$array_local_set") == 1
+    len_at = if init
+        0
+    elsif store
+        2
+    else
+        1
+    if (init && args.len() == 0) || (store && args.len() != 4) || (!init && !store && args.len() != 3)
+        ic_fail(c, &"E_TYPE: invalid internal Array operation")
+        return "Unknown"
+    n = 0 - 1
+    match args.get(len_at)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8 || (init && n != args.len() - 1)
+        ic_fail(c, &"E_TYPE: invalid Array layout or literal length")
+        return "Unknown"
+    i = 0
+    while i < args.len()
+        if i != len_at
+            actual = infer_expr(c, &args.get(i))
+            if trim_spaces(actual).eq("Int") == 0
+                ic_fail(c, &"E_TYPE: Array element and index must be Int")
+                return "Unknown"
+        i = i + 1
+    if store
+        "Unit"
+    else
+        "Int"
+
 fn infer_builtin_args(c: &mut IC, args: &List[Expr], at: Int, dot_skip: Int, tys: &mut List[String]) -> Int ! alloc
     i = 0
     while i < args.len()

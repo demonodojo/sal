@@ -15,6 +15,7 @@ import "../sem/protocols.sal"
 import "../sem/specialize.sal"
 import "../sem/lambda_specialize.sal"
 import "../sem/array_types.sal"
+import local_arrays
 
 # Parser state: the token lists plus `st = [index, has_err, group depth, last statement id]` and `msg = [error text]`.
 # The lists are shared by every copy of the struct, so `list_set` on them is the mutation.
@@ -2967,6 +2968,16 @@ fn parse_program(src: &String, errs: &mut List[String]) -> TProgram ! alloc
     flags = list_new[Int]()
     _f = list_push(&mut flags, 0)
     raw = parse_program_raw(src, errs, &mut flags)
+    parse_program_post(raw, src, errs, &flags)
+
+# Opt-in selfhost source path, parallel to bootstrap's experimental API.
+# Do not call from ordinary parse_program or module loading.
+fn parse_local_int_array_program(src: &String, errs: &mut List[String]) -> TProgram ! alloc
+    flags = List.new[Int]()
+    flags.push(0)
+    raw = parse_program_raw(src, errs, &mut flags)
+    if errs.len() == 0
+        lower_local_int_arrays(&mut raw, errs)
     parse_program_post(raw, src, errs, &flags)
 
 # Like `parse_program`, but the dotted calls stay for `methods_resolve_graph`, which resolves them

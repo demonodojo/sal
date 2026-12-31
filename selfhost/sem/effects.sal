@@ -95,6 +95,8 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         # `d.popitem()`: copies the last key, and panics on an empty dict.
         _a = fx_mark(used, 1)
         fx_mark(used, 2)
+    elsif name.eq("$array_local_get") + name.eq("$array_local_set") > 0
+        fx_mark(used, 2)
     elsif name.eq("dict_pop") == 1
         fx_mark(used, 2)
     elsif str_eq(name, "panic") + str_eq(name, "$dict_scalar_index") + str_eq(name, "$dict_scalar_slot") + str_eq(name, "dict_at") + str_eq(name, "dict_at_mut") + str_eq(name, "dict_index") + str_eq(name, "$dict_nested_at") + str_eq(name, "$dict_nested_index") + str_eq(name, "$dict_nested_has") + str_eq(name, "$dict_nested_remove") + str_eq(name, "$dict_nested_slot") > 0
