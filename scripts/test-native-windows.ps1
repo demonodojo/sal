@@ -69,6 +69,8 @@ try {
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'target::tests')
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'builtin_mapping_link_tests')
     Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'rust_link::portability_tests')
+    Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'install::tests')
+    Invoke-Checked cargo @('test', '--locked', '--target-dir', $cargoTarget, '--lib', 'packages::tests::install_does_not_replace_real_directory')
     Invoke-Checked cargo @('build', '--locked', '--target-dir', $cargoTarget, '--bin', 'sal', '--bin', 'standard')
     $sal = Join-Path $cargoTarget 'debug/sal.exe'
     Assert-PeMachine $sal $machine
