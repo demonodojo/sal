@@ -122,7 +122,17 @@ def main():
         suffix = ".exe" if os.name == "nt" else ""
         sal = package / "bin" / ("sal" + suffix)
         standard = package / "bin" / ("standard" + suffix)
-        for rel in ("runtime/sal_runtime.c", "std/prelude.sal", "standard/main.sal", "selfhost/main.sal"):
+        required = ["runtime/sal_runtime.c", "runtime/sal_runtime.h",
+                    "std/prelude.sal", "standard/main.sal", "selfhost/main.sal"]
+        if os.name == "nt":
+            required += [
+                "runtime/windows/fs.h", "runtime/windows/host_syscall.c",
+                "runtime/windows/process.inc", "runtime/windows/regex.c",
+                "runtime/windows/ere/regcomp.c", "runtime/windows/ere/regexec.c",
+                "runtime/windows/ere/regerror.c", "runtime/windows/ere/regfree.c",
+                "runtime/windows/ere/regstrlcpy.c",
+            ]
+        for rel in required:
             if not (package / rel).is_file():
                 raise ValueError(f"missing installed file {rel}")
         env = os.environ.copy()
