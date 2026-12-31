@@ -248,3 +248,5 @@ El árbol Git contiene las 11 cabeceras/fuentes runtime comprobadas; package-nat
 Se añaden regresiones Windows de ruta instalada con espacios y conservación de namespace de dispositivo, y se ejecutan explícitamente junto a la prueba de colisión de directorio real (b8ea5cd66a40ee17dba0c34a6f258a3101f17293). El smoke del ZIP/TAR comprueba además la presencia de cabeceras y fuentes necesarias antes de invocar el compilador (27526582ccafd4404d9ef2f66f01952074a0590f), para distinguir empaquetado incompleto de resolución de includes. No se elimina ninguna prueba previa ni se usa SAL_RUNTIME para ocultar el defecto.
 
 Verificación disponible: árbol Git exacto sin truncar contiene los 11 archivos runtime enumerados; inspección estática de las modificaciones y logs. No hay Rust ni SDK Windows locales; pendiente acreditar la hipótesis, las regresiones Rust, build reubicado y sal install local/std en ambos Windows. Activar novena ronda completa sobre SHA exacto. Sin merge ni release.
+
+Se activa la novena ronda con commit normal; los resultados quedarán pendientes hasta comprobar el SHA exacto y los cuatro paquetes.
