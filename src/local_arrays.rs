@@ -23,6 +23,41 @@ struct Binding {
     frozen: bool,
 }
 
+#[derive(Clone)]
+struct Loan {
+    array: Binding,
+    index: String,
+    mutable: bool,
+}
+
+fn borrow_error(message: &str, span: Span) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(ErrorCode::EBorrow, message, span)]
+}
+
+fn check_access(array: &Binding, loans: &HashMap<String, Loan>, write: bool, at: Span) -> DiagResult<()> {
+    if write && array.frozen {
+        return Err(borrow_error("cannot modify or exclusively borrow a frozen Array", at));
+    }
+    if loans.values().any(|loan| loan.array.storage == array.storage && (write || loan.mutable)) {
+        return Err(borrow_error("Array access conflicts with an active lexical element loan", at));
+    }
+    Ok(())
+}
+
+fn deref_loan(e: &Expr, loans: &HashMap<String, Loan>) -> Option<Loan> {
+    if let Expr::Unary { op: UnOp::Deref, expr, .. } = e {
+        if let Expr::Ident { name, .. } = expr.as_ref() {
+            return loans.get(name).cloned();
+        }
+    }
+    None
+}
+
+fn loan_read(loan: &Loan, span: Span) -> Expr {
+    call(GET, vec![ident(&loan.array.storage, span), int(loan.array.len, span),
+        ident(&loan.index, span)], span)
+}
+
 fn error(message: &str, span: Span) -> Vec<Diagnostic> {
     vec![Diagnostic::new(ErrorCode::EType, message, span)]
 }
@@ -62,14 +97,22 @@ fn index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, 
     Some((binding(&args[0], arrays)?, args[1].clone(), *span))
 }
 
-fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet<String>) -> DiagResult<()> {
+fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>) -> DiagResult<()> {
+    if let Some(loan) = deref_loan(e, loans) {
+        *e = loan_read(&loan, e.span());
+        return Ok(());
+    }
     if let Some((b, mut key, span)) = index(e, arrays) {
-        rewrite_expr(&mut key, arrays, names)?;
+        check_access(&b, loans, false, span)?;
+        rewrite_expr(&mut key, arrays, names, loans)?;
         *e = call(GET, vec![ident(&b.storage, span), int(b.len, span), key], span);
         return Ok(());
     }
     let at = e.span();
     match e {
+        Expr::Ident { name, .. } if loans.contains_key(name) => {
+            Err(borrow_error("Array element loan can only be dereferenced within its lexical scope", at))
+        }
         Expr::Ident { name, .. } if arrays.contains_key(name) => {
             Err(error("local Array cannot escape, be copied, borrowed or passed as a value", at))
         }
@@ -77,10 +120,10 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
         | Expr::Unit { .. } | Expr::Ident { .. } => Ok(()),
         Expr::String { parts, .. } if parts.is_empty() => Ok(()),
         Expr::Binary { left, right, .. } => {
-            rewrite_expr(left, arrays, names)?;
-            rewrite_expr(right, arrays, names)
+            rewrite_expr(left, arrays, names, loans)?;
+            rewrite_expr(right, arrays, names, loans)
         }
-        Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => rewrite_expr(expr, arrays, names),
+        Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => rewrite_expr(expr, arrays, names, loans),
         Expr::Call { func, type_args, args, .. } => {
             if let Expr::Field { base, field, .. } = func.as_ref() {
                 if let Some(b) = binding(base, arrays) {
@@ -94,23 +137,23 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             // Direct scalar calls only. Do not let a lambda, indirect
             // invocation, thread intrinsic or other syntax capture storage.
             if !matches!(func.as_ref(), Expr::Ident { name, .. }
-                if !name.starts_with('$') && !arrays.contains_key(name)
+                if !name.starts_with('$') && !arrays.contains_key(name) && !loans.contains_key(name)
                 && name != "thread_spawn" && name != "thread_join")
             {
                 return Err(error("unsupported call in a local Array function", at));
             }
-            for a in args { rewrite_expr(a, arrays, names)?; }
+            for a in args { rewrite_expr(a, arrays, names, loans)?; }
             Ok(())
         }
-        Expr::Block(b) => rewrite_block(b, arrays, names),
+        Expr::Block(b) => rewrite_block(b, arrays, names, loans),
         Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            rewrite_expr(cond, arrays, names)?;
-            rewrite_block(then_block, arrays, names)?;
+            rewrite_expr(cond, arrays, names, loans)?;
+            rewrite_block(then_block, arrays, names, loans)?;
             for arm in elsifs {
-                rewrite_expr(&mut arm.cond, arrays, names)?;
-                rewrite_block(&mut arm.body, arrays, names)?;
+                rewrite_expr(&mut arm.cond, arrays, names, loans)?;
+                rewrite_block(&mut arm.body, arrays, names, loans)?;
             }
-            if let Some(b) = else_block { rewrite_block(b, arrays, names)?; }
+            if let Some(b) = else_block { rewrite_block(b, arrays, names, loans)?; }
             Ok(())
         }
         _ => Err(error("unsupported expression in local Array function", at)),
@@ -127,15 +170,44 @@ fn rewrite_function(f: &mut FnDef) -> DiagResult<()> {
         return Err(error("local Array construction currently requires a non-generic ordinary function", f.span));
     }
     let names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    rewrite_block(&mut f.body, &HashMap::new(), &names)
+    rewrite_block(&mut f.body, &HashMap::new(), &names, &HashMap::new())
 }
 
-fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, outer_names: &HashSet<String>) -> DiagResult<()> {
+fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, outer_names: &HashSet<String>, outer_loans: &HashMap<String, Loan>) -> DiagResult<()> {
     // Each lexical block starts with the visible outer bindings. Only
     // scalar values can cross its boundary; newly declared arrays do not.
     let mut arrays = outer_arrays.clone();
     let mut names = outer_names.clone();
-    for st in &mut block.stmts {
+    let mut loans = outer_loans.clone();
+    let mut lowered = Vec::new();
+    for mut statement in std::mem::take(&mut block.stmts) {
+        if let Stmt::Let { name, ty, init: Expr::Unary { op, expr, .. }, span, .. } = &statement {
+            if matches!(op, UnOp::Ref | UnOp::RefMut) {
+                if let Some((array, mut key, at)) = index(expr, &arrays) {
+                    let mutable = matches!(op, UnOp::RefMut);
+                    if names.contains(name) || loans.contains_key(name) {
+                        return Err(borrow_error("Array loan requires a fresh local binding", *span));
+                    }
+                    if let Some(t) = ty {
+                        if !matches!(t, Type::Ref { mutable: m, inner, .. } if *m == mutable && is_int(inner)) {
+                            return Err(error("Array loan requires matching &Int or &mut Int annotation", *span));
+                        }
+                    }
+                    check_access(&array, &loans, mutable, at)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans)?;
+                    let hidden = format!("$array_loan_index_{}", span.start);
+                    lowered.push(Stmt::Let { name: hidden.clone(), ty: Some(int_type(key.span())),
+                        init: key, frozen: false, stack: false, span: *span });
+                    let loan = Loan { array, index: hidden, mutable };
+                    // Bounds failure belongs to acquisition, even if unused.
+                    lowered.push(Stmt::Expr(loan_read(&loan, at)));
+                    loans.insert(name.clone(), loan);
+                    names.insert(name.clone());
+                    continue;
+                }
+            }
+        }
+        let st = &mut statement;
         match st {
             Stmt::Let { name, ty: Some(Type::Array(a)), init, frozen, stack, span } => {
                 if names.contains(name) {
@@ -161,7 +233,7 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     return Err(error("Array literal length mismatch", at));
                 }
                 let mut values = std::mem::take(args);
-                for e in &mut values { rewrite_expr(e, &arrays, &names)?; }
+                for e in &mut values { rewrite_expr(e, &arrays, &names, &loans)?; }
                 let original = name.clone();
                 let storage = format!("$array_storage_{}", span.start);
                 let mut operands = Vec::with_capacity(values.len() + 1);
@@ -180,23 +252,28 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 if let Stmt::Let { ty, .. } = st { *ty = Some(int_type(s)); }
             }
             Stmt::Let { name, init, span, .. } => {
-                if arrays.contains_key(name) {
+                if arrays.contains_key(name) || loans.contains_key(name) {
                     return Err(error("cannot shadow a local Array", *span));
                 }
-                rewrite_expr(init, &arrays, &names)?;
+                rewrite_expr(init, &arrays, &names, &loans)?;
                 names.insert(name.clone());
             }
             Stmt::Assign { target, value, span } => {
                 // RHS precedes the index, including if either reads this array.
-                rewrite_expr(value, &arrays, &names)?;
-                if let Some((b, mut key, at)) = index(target, &arrays) {
-                    if b.frozen {
-                        return Err(vec![Diagnostic::new(ErrorCode::EBorrow, "cannot modify a frozen Array", at)]);
+                rewrite_expr(value, &arrays, &names, &loans)?;
+                if let Some(loan) = deref_loan(target, &loans) {
+                    if !loan.mutable {
+                        return Err(borrow_error("cannot write through a shared Array element loan", target.span()));
                     }
-                    rewrite_expr(&mut key, &arrays, &names)?;
+                    let at = target.span();
+                    *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&loan.array.storage, at),
+                        int(loan.array.len, at), ident(&loan.index, at)], *span));
+                } else if let Some((b, mut key, at)) = index(target, &arrays) {
+                    check_access(&b, &loans, true, at)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans)?;
                     *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
                 } else if let Expr::Ident { name, .. } = target {
-                    if arrays.contains_key(name) {
+                    if arrays.contains_key(name) || loans.contains_key(name) {
                         return Err(error("cannot replace or alias a whole local Array", *span));
                     }
                     names.insert(name.clone());
@@ -204,19 +281,21 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     return Err(error("only scalar local or Array subscript assignments are enabled", *span));
                 }
             }
-            Stmt::Expr(e) => rewrite_expr(e, &arrays, &names)?,
+            Stmt::Expr(e) => rewrite_expr(e, &arrays, &names, &loans)?,
             Stmt::Return { value, .. } => {
-                if let Some(v) = value { rewrite_expr(v, &arrays, &names)?; }
+                if let Some(v) = value { rewrite_expr(v, &arrays, &names, &loans)?; }
             }
             Stmt::While { cond, body, .. } => {
-                rewrite_expr(cond, &arrays, &names)?;
-                rewrite_block(body, &arrays, &names)?;
+                rewrite_expr(cond, &arrays, &names, &loans)?;
+                rewrite_block(body, &arrays, &names, &loans)?;
             }
             Stmt::Break { .. } => {}
             _ => return Err(error("unsupported statement in local Array function", block.span)),
         }
+        lowered.push(statement);
     }
-    if let Some(e) = block.tail.as_mut() { rewrite_expr(e, &arrays, &names)?; }
+    if let Some(e) = block.tail.as_mut() { rewrite_expr(e, &arrays, &names, &loans)?; }
+    block.stmts = lowered;
     Ok(())
 }
 

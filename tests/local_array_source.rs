@@ -57,3 +57,39 @@ fn nested_scope_and_loop_lowering() {
     let branch = "fn main() -> Int ! panic\n    let outer: Array[Int, 1] = [40]\n    if true\n        let inner: Array[Int, 1] = [2]\n        outer[0] + inner[0]\n    else\n        0\n";
     assert!(check(branch).unwrap().contains("$array_i64_get"));
 }
+
+#[test]
+fn lexical_element_loans_lower_without_escaping_addresses() {
+    let source = "fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [10, 20]\n    if true\n        let p: &mut Int = &mut xs[0]\n        *p = *p + 12\n    xs[0] + xs[1]\n";
+    let ir = check(source).unwrap();
+    assert!(ir.contains("$array_i64_set"), "{ir}");
+    assert!(ir.matches("$array_i64_get").count() >= 4, "{ir}");
+    assert!(!ir.contains("sal_cell_new"), "{ir}");
+    let shared = "fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [20, 22]\n    let a = &xs[0]\n    let b = &xs[1]\n    *a + *b\n";
+    assert!(check(shared).is_ok());
+}
+
+#[test]
+fn loans_are_exclusive_and_cannot_escape_or_rebind() {
+    for body in [
+        "let p = &mut xs[0]\n    xs[1]",
+        "let p = &xs[0]\n    xs[1] = 2\n    0",
+        "let p = &xs[0]\n    let q = &mut xs[1]\n    0",
+        "let p = &mut xs[0]\n    let q = &xs[1]\n    0",
+        "let p = &xs[0]\n    *p = 2\n    0",
+        "let p = &mut xs[0]\n    p",
+        "let p = &xs[0]\n    q = p\n    0",
+        "let p = &mut xs[0]\n    p = 3\n    0",
+        "let p = &xs[0]\n    print(p)\n    0",
+        "if true\n        let p = &xs[0]\n        0\n    *p",
+    ] {
+        let s = format!("fn main() -> Int ! panic, io\n    let xs: Array[Int, 2] = [1, 2]\n    {body}\n");
+        assert!(check(&s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn unused_loan_still_checks_bounds_at_acquisition() {
+    let s = "fn main() -> Int ! panic\n    let xs: Array[Int, 0] = []\n    let p = &xs[0]\n    0\n";
+    assert!(check(s).unwrap().contains("$array_i64_get"));
+}
