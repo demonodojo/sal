@@ -9,6 +9,7 @@ struct LocalIntArray
     name: String
     storage: String
     length: Int
+    elem: String
     frozen: Int
 
 # A lexical loan is a checked slot capability, never an address passed
@@ -17,6 +18,7 @@ struct LocalIntArrayLoan
     name: String
     storage: String
     length: Int
+    elem: String
     index_name: String
     # -1 is unknown, not an actual in-bounds index.
     constant_index: Int
@@ -72,7 +74,7 @@ fn la_loan_read(loan: &LocalIntArrayLoan) -> Expr ! alloc
     actual.push(XIdent(loan.storage.dup()))
     actual.push(XInt(loan.length))
     actual.push(XIdent(loan.index_name.dup()))
-    XCall("$array_local_get", actual, "", 0)
+    XCall(array_local_typed_op(&"$array_local_get", &loan.elem), actual, "", 0)
 
 fn la_fail(errs: &mut List[String], message: &String) -> Expr ! alloc
     errs.push("E_TYPE: " + message)
@@ -114,7 +116,7 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: 
         actual.push(XIdent(b.storage.dup()))
         actual.push(XInt(b.length))
         actual.push(la_key(e, arrays, names, loans, errs))
-        return XCall("$array_local_get", actual, "", 0)
+        return XCall(array_local_typed_op(&"$array_local_get", &b.elem), actual, "", 0)
     match e
         XIdent(n) =>
             if la_loan_lookup(loans, &n) >= 0
@@ -173,11 +175,25 @@ fn la_literal_length(ty: &String) -> Int ! alloc
     bounds = fixed_array_bounds(&text, open)
     if bounds.close != text.len() - 1 || bounds.comma < 0
         return 0 - 1
-    if trim_spaces(text.slice(open + 1, bounds.comma)).eq("Int") == 0
+    if la_scalar_element(&ty).len() == 0
         return 0 - 1
     fixed_array_decimal(&trim_spaces(text.slice(bounds.comma + 1, bounds.close)))
 
-fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
+fn la_scalar_element(ty: &String) -> String ! alloc
+    text = trim_spaces(ty.dup())
+    open = text.index_of("[")
+    if open < 0 || trim_spaces(text.slice(0, open)).eq("Array") == 0
+        return ""
+    bounds = fixed_array_bounds(&text, open)
+    if bounds.comma < 0 || bounds.close != text.len() - 1
+        return ""
+    elem = trim_spaces(text.slice(open + 1, bounds.comma))
+    if elem.eq("Int") + elem.eq("Float") + elem.eq("Bool") + elem.eq("Symbol") > 0
+        elem
+    else
+        ""
+
+fn la_initializer(e: &Expr, length: Int, elem: &String, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, ta, xp) =>
             if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != length
@@ -186,7 +202,7 @@ fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &L
             actual.push(XInt(length))
             for a in &args
                 actual.push(la_expr(&a, arrays, names, loans, errs))
-            XCall("$array_local_init", actual, "", xp)
+            XCall(array_local_typed_op(&"$array_local_init", elem), actual, "", xp)
         _ => la_fail(errs, &"local Array requires a sequence literal initializer")
 
 fn la_has_name(names: &List[String], name: &String) -> Int ! alloc
@@ -252,13 +268,13 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
             if la_has_name(names, &st.name) == 1
                 errs.push("E_BORROW: Array loan requires a fresh local binding")
                 return 0 - 1
+            b = arrays.get(ai)
             annotation = trim_spaces(st.ty.dup())
             if annotation.len() > 0
                 # Reject multiple reference layers and mismatched mutability.
-                if annotation.char(0) != 38 || annotation.slice(1, annotation.len()).contains("&") == 1 || ty_deref(&annotation).eq("Int") == 0 || (ty_is_mut_ref(&annotation) == 1) != mutable
-                    errs.push("E_TYPE: Array loan requires matching &Int or &mut Int annotation")
+                if annotation.char(0) != 38 || annotation.slice(1, annotation.len()).contains("&") == 1 || ty_deref(&annotation).eq(&b.elem) == 0 || (ty_is_mut_ref(&annotation) == 1) != mutable
+                    errs.push("E_TYPE: Array loan annotation must match the element type and mutability")
                     return 0 - 1
-            b = arrays.get(ai)
             proven_index = la_constant_index(&inner, b.length)
             if !la_check_access(&b, loans, mutable, proven_index, errs)
                 return 0 - 1
@@ -266,7 +282,7 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
             if errs.len() > 0
                 return 0 - 1
             hidden = "$array_loan_index_" + st.id.to_str()
-            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, hidden.dup(), proven_index, mutable)
+            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, b.elem.dup(), hidden.dup(), proven_index, mutable)
             stmts.push(TStmt(1, hidden, key, "Int", 1, XNone, 0, 0, st.id))
             # Bounds check at acquisition, including an unused loan.
             stmts.push(TStmt(0, "", la_loan_read(&loan), "", 0, XNone, 0, 0, 0))
@@ -289,11 +305,12 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
         elsif ty_names_fixed_array(&st.ty) == 1
             length = la_literal_length(&st.ty)
             if st.kind != 1 || st.is_let == 0 || length < 0 || length > 9223372036854775807 / 8 || la_has_name(&names, &st.name) == 1
-                errs.push("E_TYPE: expected fresh local Array[Int,N] literal with valid layout")
+                errs.push("E_TYPE: expected fresh local scalar Array literal with valid layout")
                 return tc_block(block)
-            value = la_initializer(&st.expr, length, &arrays, &names, &loans, errs)
+            elem = la_scalar_element(&st.ty)
+            value = la_initializer(&st.expr, length, &elem, &arrays, &names, &loans, errs)
             storage = "$array_storage_" + st.id.to_str()
-            arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, st.frozen))
+            arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, elem, st.frozen))
             names.push(st.name.dup())
             stmts.push(TStmt(1, storage, value, "Int", 1, XNone, st.frozen, 0, st.id))
         elsif st.kind == 1
@@ -308,11 +325,13 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
             # RHS first, then the index. IR consumes evaluated operands.
             actual.push(la_expr(&st.expr, &arrays, &names, &loans, errs))
             li = la_deref_loan(&st.target, &loans)
+            elem = ""
             if li >= 0
                 loan = loans.get(li)
                 if !loan.mutable
                     errs.push("E_BORROW: cannot write through a shared Array element loan")
                     return tc_block(block)
+                elem = loan.elem.dup()
                 actual.push(XIdent(loan.storage.dup()))
                 actual.push(XInt(loan.length))
                 actual.push(XIdent(loan.index_name.dup()))
@@ -324,10 +343,11 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
                 b = arrays.get(idx)
                 if !la_check_access(&b, &loans, true, la_constant_index(&st.target, b.length), errs)
                     return tc_block(block)
+                elem = b.elem.dup()
                 actual.push(XIdent(b.storage.dup()))
                 actual.push(XInt(b.length))
                 actual.push(la_key(&st.target, &arrays, &names, &loans, errs))
-            stmts.push(TStmt(0, "", XCall("$array_local_set", actual, "", 0), "", 0, XNone, 0, 0, st.id))
+            stmts.push(TStmt(0, "", XCall(array_local_typed_op(&"$array_local_set", &elem), actual, "", 0), "", 0, XNone, 0, 0, st.id))
         elsif st.kind == 0 || st.kind == 2
             value = la_expr(&st.expr, &arrays, &names, &loans, errs)
             stmts.push(TStmt(st.kind, "", value, "", 0, XNone, 0, 0, st.id))

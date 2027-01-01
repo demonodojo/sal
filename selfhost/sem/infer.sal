@@ -2960,7 +2960,7 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$array_local_init") + name.eq("$array_local_get") + name.eq("$array_local_set") > 0
+    if array_local_op_base(name).len() > 0
         infer_local_array_op(c, name, args)
     elsif name.eq("$mapping_dot_condition") == 1
         mapping_dot_condition_checked(c, args, at)
@@ -3065,8 +3065,10 @@ fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
 # `mapping_visit_args` lowers it under, as in a user call.
 # Exact owned Int operands; the length remains a literal in the AST.
 fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
-    init = name.eq("$array_local_init") == 1
-    store = name.eq("$array_local_set") == 1
+    base = array_local_op_base(name)
+    elem = array_local_op_elem(name)
+    init = base.eq("$array_local_init") == 1
+    store = base.eq("$array_local_set") == 1
     len_at = if init
         0
     elsif store
@@ -3087,14 +3089,20 @@ fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String 
     while i < args.len()
         if i != len_at
             actual = infer_expr(c, &args.get(i))
-            if trim_spaces(actual).eq("Int") == 0
-                ic_fail(c, &"E_TYPE: Array element and index must be Int")
+            expected = if init || (store && i == 0)
+                elem.dup()
+            else
+                "Int"
+            if trim_spaces(actual).eq(&expected) == 0
+                ic_fail(c, &("E_TYPE: Array operand requires exact " + expected + " type"))
                 return "Unknown"
         i = i + 1
     if store
         "Unit"
-    else
+    elsif init
         "Int"
+    else
+        elem
 
 fn infer_builtin_args(c: &mut IC, args: &List[Expr], at: Int, dot_skip: Int, tys: &mut List[String]) -> Int ! alloc
     i = 0

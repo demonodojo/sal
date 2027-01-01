@@ -2879,7 +2879,8 @@ fn infer_call(
     match name {
         name if crate::local_arrays::is_op(name) => {
             let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
-            let len_at = match name {
+            let (op, elem) = crate::local_arrays::decode_op(name).expect("recognized Array operation");
+            let len_at = match op {
                 crate::local_arrays::INIT if !args.is_empty() => 0,
                 crate::local_arrays::GET if args.len() == 3 => 1,
                 crate::local_arrays::SET if args.len() == 4 => 2,
@@ -2889,18 +2890,21 @@ fn infer_call(
                 return Err(err("Array length must be static", span));
             };
             if *n < 0 || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none()
-                || (name == crate::local_arrays::INIT && u64::try_from(args.len()-1).ok() != Some(*n as u64))
+                || (op == crate::local_arrays::INIT && u64::try_from(args.len()-1).ok() != Some(*n as u64))
             {
                 return Err(err("invalid Array layout or literal length", span));
             }
             for (i, a) in args.iter().enumerate() {
                 if i == len_at { continue; }
                 let t = check_expr(a, env, ctx, types, entries)?;
-                if !matches!(t, Type::Named { ref name, ref args, .. } if name == "Int" && args.is_empty()) {
-                    return Err(err("Array element and index must be Int", a.span()));
+                let expected = if op == crate::local_arrays::INIT
+                    || (op == crate::local_arrays::SET && i == 0) { elem } else { "Int" };
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("Array operand requires exact {expected} type"), a.span()));
                 }
             }
-            if name == crate::local_arrays::SET { Ok(unit_type(span)) }
+            if op == crate::local_arrays::SET { Ok(unit_type(span)) }
+            else if op == crate::local_arrays::GET { Ok(named0(elem, span)) }
             else { Ok(named0("Int", span)) }
         }
         crate::parser::SEQUENCE_LITERAL => infer_sequence_literal(args, None, env, ctx, types, entries, span),

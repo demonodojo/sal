@@ -36,7 +36,7 @@ fn reject_unsupported_or_escaping_values() {
         "let xs: Array[Int, 1] = [1]\n    y = &xs\n    0",
         "let xs: Array[Int, 1] = [1]\n    print(xs)\n    0",
         "let xs: Array[Int, 1] = [1]\n    xs = [2]\n    0",
-        "let xs: Array[Float, 1] = [1.0]\n    0",
+        "let xs: Array[Float, 1] = [1]\n    0",
         "if true\n        let xs: Array[Int, 1] = [1]\n        0\n    xs[0]",
     ] {
         let s = format!("fn main() -> Int ! panic, io, alloc\n    {body}\n");
@@ -115,5 +115,28 @@ fn dynamic_or_equal_indices_remain_conflicting() {
     ] {
         let s = format!("fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [1, 2]\n    {body}\n");
         assert!(check(&s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn scalar_array_elements_keep_exact_types() {
+    for s in [
+        "fn main() -> Int ! panic\n    let xs: Array[Float, 2] = [1.5, 2.5]\n    xs[0] = xs[0] + xs[1]\n    if xs[0] == 4.0\n        42\n    else\n        0\n",
+        "fn main() -> Int ! panic\n    let xs: Array[Bool, 2] = [true, false]\n    let p: &mut Bool = &mut xs[1]\n    *p = xs[0]\n    if *p\n        42\n    else\n        0\n",
+        "fn main() -> Int ! panic\n    let xs: Array[Symbol, 2] = [:red, :blue]\n    xs[0] = :blue\n    if xs[0] == xs[1]\n        42\n    else\n        0\n",
+    ] {
+        let ir = check(s).unwrap();
+        assert!(ir.contains("$array_i64_init"), "{ir}");
+        assert!(ir.contains("$array_i64_get"), "{ir}");
+        assert!(ir.contains("$array_i64_set"), "{ir}");
+    }
+    for body in [
+        "let xs: Array[Bool, 1] = [1]\n    0",
+        "let xs: Array[Float, 1] = [1.0]\n    xs[0] = 2\n    0",
+        "let xs: Array[Symbol, 1] = [:red]\n    let p: &Int = &xs[0]\n    0",
+        "let xs: Array[Bool, 1] = [true]\n    xs[false]\n    0",
+        "let xs: Array[Float, 1] = [1.0]\n    let p = &mut xs[0]\n    *p = true\n    0",
+    ] {
+        assert!(check(&format!("fn main() -> Int ! panic\n    {body}\n")).is_err());
     }
 }

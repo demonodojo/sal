@@ -600,9 +600,11 @@ fn tt_dict_nested_leaf(env: &TEnv, args: &List[Expr]) -> String ! alloc
     current
 
 fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
-    if name.eq("$array_local_init") + name.eq("$array_local_get") > 0
+    if array_local_op_base(name).eq("$array_local_init") == 1
         "Int"
-    elsif name.eq("$array_local_set") == 1
+    elsif array_local_op_base(name).eq("$array_local_get") == 1
+        array_local_op_elem(name)
+    elsif array_local_op_base(name).eq("$array_local_set") == 1
         "Unit"
     elsif name.eq("$tensor_cells") == 1
         texpr_type(env, &args.get(0))

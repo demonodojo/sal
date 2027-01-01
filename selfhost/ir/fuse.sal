@@ -818,8 +818,8 @@ fn lower_container_new(cx: &mut Cx, name: &String, txt: &String, d: Int, nkinds:
     d
 
 fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
-    if name.eq("$array_local_init") + name.eq("$array_local_get") + name.eq("$array_local_set") > 0
-        lower_local_array_op(cx, name, args)
+    if array_local_op_base(name).len() > 0
+        lower_local_array_op(cx, &array_local_op_base(name), args)
     elsif name.eq("$tensor_cells") == 1
         lower_tensor_cells(cx, args)
     elsif name.eq("thread_spawn") == 1 && args.len() == 1

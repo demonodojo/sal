@@ -257,3 +257,45 @@ fn copy_mark_struct(targs: &String) -> String ! alloc
         ""
     else
         targs.slice(targs.index_of(":") + 1, targs.len())
+
+# Local scalar array operations carry an exact type suffix until IR lowering.
+# Keep the operation names closed: a user or unknown intrinsic cannot
+# accidentally be treated as an Array operation.
+fn array_local_op_base(name: &String) -> String ! alloc
+    match name
+        "$array_local_init" => "$array_local_init"
+        "$array_local_init_float" => "$array_local_init"
+        "$array_local_init_bool" => "$array_local_init"
+        "$array_local_init_symbol" => "$array_local_init"
+        "$array_local_get" => "$array_local_get"
+        "$array_local_get_float" => "$array_local_get"
+        "$array_local_get_bool" => "$array_local_get"
+        "$array_local_get_symbol" => "$array_local_get"
+        "$array_local_set" => "$array_local_set"
+        "$array_local_set_float" => "$array_local_set"
+        "$array_local_set_bool" => "$array_local_set"
+        "$array_local_set_symbol" => "$array_local_set"
+        _ => ""
+
+fn array_local_op_elem(name: &String) -> String ! alloc
+    match name
+        "$array_local_init_float" => "Float"
+        "$array_local_get_float" => "Float"
+        "$array_local_set_float" => "Float"
+        "$array_local_init_bool" => "Bool"
+        "$array_local_get_bool" => "Bool"
+        "$array_local_set_bool" => "Bool"
+        "$array_local_init_symbol" => "Symbol"
+        "$array_local_get_symbol" => "Symbol"
+        "$array_local_set_symbol" => "Symbol"
+        _ => "Int"
+
+fn array_local_typed_op(base: &String, elem: &String) -> String ! alloc
+    if elem.eq("Float") == 1
+        base + "_float"
+    elsif elem.eq("Bool") == 1
+        base + "_bool"
+    elsif elem.eq("Symbol") == 1
+        base + "_symbol"
+    else
+        base.dup()

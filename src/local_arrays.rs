@@ -12,14 +12,48 @@ pub(crate) const INIT: &str = "$array_local_init";
 pub(crate) const GET: &str = "$array_local_get";
 pub(crate) const SET: &str = "$array_local_set";
 
-pub(crate) fn is_op(name: &str) -> bool {
-    matches!(name, INIT | GET | SET)
+// The frontend operation encodes the exact element type. IR uses the
+// existing scalar word ABI, including Float's unmodified IEEE-754 bits.
+pub(crate) fn decode_op(name: &str) -> Option<(&str, &'static str)> {
+    let (base, elem) = if let Some(base) = name.strip_suffix("_float") {
+        (base, "Float")
+    } else if let Some(base) = name.strip_suffix("_bool") {
+        (base, "Bool")
+    } else if let Some(base) = name.strip_suffix("_symbol") {
+        (base, "Symbol")
+    } else {
+        (name, "Int")
+    };
+    matches!(base, INIT | GET | SET).then_some((base, elem))
+}
+
+pub(crate) fn is_op(name: &str) -> bool { decode_op(name).is_some() }
+
+fn typed_op(base: &str, elem: &str) -> String {
+    match elem {
+        "Int" => base.into(),
+        "Float" => format!("{base}_float"),
+        "Bool" => format!("{base}_bool"),
+        "Symbol" => format!("{base}_symbol"),
+        _ => unreachable!("unsupported scalar array element"),
+    }
+}
+
+fn scalar_element(t: &Type) -> Option<&'static str> {
+    match t {
+        Type::Named { name, args, .. } if args.is_empty() => match name.as_str() {
+            "Int" => Some("Int"), "Float" => Some("Float"),
+            "Bool" => Some("Bool"), "Symbol" => Some("Symbol"), _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
 struct Binding {
     storage: String,
     len: i64,
+    elem: &'static str,
     frozen: bool,
 }
 
@@ -68,7 +102,7 @@ fn deref_loan(e: &Expr, loans: &HashMap<String, Loan>) -> Option<Loan> {
 }
 
 fn loan_read(loan: &Loan, span: Span) -> Expr {
-    call(GET, vec![ident(&loan.array.storage, span), int(loan.array.len, span),
+    call(&typed_op(GET, loan.array.elem), vec![ident(&loan.array.storage, span), int(loan.array.len, span),
         ident(&loan.index, span)], span)
 }
 
@@ -88,10 +122,6 @@ fn call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
 
 fn int_type(span: Span) -> Type {
     Type::Named { name: "Int".into(), args: vec![], span }
-}
-
-fn is_int(t: &Type) -> bool {
-    matches!(t, Type::Named { name, args, .. } if name == "Int" && args.is_empty())
 }
 
 fn binding(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<Binding> {
@@ -119,7 +149,7 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
     if let Some((b, mut key, span)) = index(e, arrays) {
         check_access(&b, loans, false, constant_index(&key, b.len), span)?;
         rewrite_expr(&mut key, arrays, names, loans)?;
-        *e = call(GET, vec![ident(&b.storage, span), int(b.len, span), key], span);
+        *e = call(&typed_op(GET, b.elem), vec![ident(&b.storage, span), int(b.len, span), key], span);
         return Ok(());
     }
     let at = e.span();
@@ -203,8 +233,8 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                         return Err(borrow_error("Array loan requires a fresh local binding", *span));
                     }
                     if let Some(t) = ty {
-                        if !matches!(t, Type::Ref { mutable: m, inner, .. } if *m == mutable && is_int(inner)) {
-                            return Err(error("Array loan requires matching &Int or &mut Int annotation", *span));
+                        if !matches!(t, Type::Ref { mutable: m, inner, .. } if *m == mutable && scalar_element(inner) == Some(array.elem)) {
+                            return Err(error("Array loan annotation must match the element type and mutability", *span));
                         }
                     }
                     let proven_index = constant_index(&key, array.len);
@@ -231,9 +261,9 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 let FixedArrayLength::Literal(n) = a.length else {
                     return Err(error("local Array requires a concrete length", a.span));
                 };
-                if !is_int(&a.element) {
-                    return Err(error("only local Array[Int,N] storage is enabled", a.span));
-                }
+                let Some(elem) = scalar_element(&a.element) else {
+                    return Err(error("local Array supports only Int, Float, Bool and Symbol elements", a.span));
+                };
                 if crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_none() {
                     return Err(error("Array layout exceeds target object size", a.span));
                 }
@@ -254,8 +284,8 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 let mut operands = Vec::with_capacity(values.len() + 1);
                 operands.push(int(n as i64, a.span));
                 operands.extend(values);
-                *init = call(INIT, operands, at);
-                let b = Binding { storage: storage.clone(), len: n as i64, frozen: *frozen };
+                *init = call(&typed_op(INIT, elem), operands, at);
+                let b = Binding { storage: storage.clone(), len: n as i64, elem, frozen: *frozen };
                 // The lowered Int is a compiler-only storage identity. All
                 // source uses of the old name have been or will be rejected
                 // or rewritten; no source name aliases the hidden handle.
@@ -281,12 +311,12 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                         return Err(borrow_error("cannot write through a shared Array element loan", target.span()));
                     }
                     let at = target.span();
-                    *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&loan.array.storage, at),
+                    *st = Stmt::Expr(call(&typed_op(SET, loan.array.elem), vec![value.clone(), ident(&loan.array.storage, at),
                         int(loan.array.len, at), ident(&loan.index, at)], *span));
                 } else if let Some((b, mut key, at)) = index(target, &arrays) {
                     check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
                     rewrite_expr(&mut key, &arrays, &names, &loans)?;
-                    *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
+                    *st = Stmt::Expr(call(&typed_op(SET, b.elem), vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
                 } else if let Expr::Ident { name, .. } = target {
                     if arrays.contains_key(name) || loans.contains_key(name) {
                         return Err(error("cannot replace or alias a whole local Array", *span));
@@ -335,7 +365,7 @@ pub(crate) fn lower(p: &mut Program) -> DiagResult<()> {
     let value = serde_json::to_value(&*p)
         .map_err(|_| error("cannot inspect experimental Array AST", Span::default()))?;
     if residual_array(&value) {
-        return Err(error("Array type is not enabled outside a local Int literal declaration", Span::default()));
+        return Err(error("Array type is not enabled outside a local scalar literal declaration", Span::default()));
     }
     Ok(())
 }

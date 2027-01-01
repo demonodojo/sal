@@ -5627,8 +5627,8 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
-            if crate::local_arrays::is_op(&fname) {
-                let len_at = match fname.as_str() {
+            if let Some((op, _elem)) = crate::local_arrays::decode_op(&fname) {
+                let len_at = match op {
                     crate::local_arrays::INIT => 0,
                     crate::local_arrays::GET => 1,
                     _ => 2,
@@ -5647,7 +5647,7 @@ fn lower_expr_inner(
                 }
                 *counter += 1;
                 let dest = format!("t{counter}");
-                match fname.as_str() {
+                match op {
                     crate::local_arrays::INIT => {
                         let (_, inst) = FixedIntArrayLocal::init(dest.clone(), len, values, i64::MAX as u64)
                             .expect("validated local Array layout");

@@ -1,0 +1,21 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn main() -> Int ! alloc
+    errs = List.new[String]()
+    src = "fn main() -> Int ! panic\n    let xs: Array[Float, 2] = [1.5, 2.5]\n    let p: &mut Float = &mut xs[0]\n    *p = xs[1]\n    if *p == 2.5\n        42\n    else\n        0\n"
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0 || tp.fns.len() != 1
+        return 1
+    match &tp.fns.get(0).body.stmts.get(0).expr
+        XCall(name, args, ta, xp) =>
+            if name.eq("$array_local_init_float") == 0
+                return 2
+        _ => return 3
+    match &tp.fns.get(0).body.stmts.get(3).expr
+        XCall(name, args, ta, xp) =>
+            if name.eq("$array_local_set_float") == 0
+                return 4
+        _ => return 5
+    42
