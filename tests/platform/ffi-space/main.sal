@@ -1,0 +1,4 @@
+extern fn sal_native_ffi_answer(n: Int) -> Int
+
+fn main() -> Int
+    sal_native_ffi_answer(5)

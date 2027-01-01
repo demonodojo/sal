@@ -1,6 +1,12 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+#endif
 #include "sal_runtime.h"
+#include "alloc_size.h"
 
 #ifdef SAL_SOSO
 #include "soso/platform.h"
@@ -10,14 +16,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <time.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <limits.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+#include "windows/fs.h"
+#include <shellapi.h>
+#else
+#include <unistd.h>
+#include <spawn.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <errno.h>
 #include <regex.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#endif
 
 #endif
 
@@ -26,6 +46,9 @@
 #ifdef SAL_SOSO
 #define SAL_LOCK(m) sal_futex_mutex_lock(&(m))
 #define SAL_UNLOCK(m) sal_futex_mutex_unlock(&(m))
+#elif defined(_WIN32)
+#define SAL_LOCK(m) AcquireSRWLockExclusive(&(m))
+#define SAL_UNLOCK(m) ReleaseSRWLockExclusive(&(m))
 #else
 #define SAL_LOCK(m) pthread_mutex_lock(&(m))
 #define SAL_UNLOCK(m) pthread_mutex_unlock(&(m))
@@ -34,11 +57,54 @@
 #include <execinfo.h>
 #define SAL_HAVE_BACKTRACE 1
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <crt_externs.h>
+
+/* The path can exceed a fixed buffer. Darwin returns the needed capacity. */
+static char *sal_darwin_executable_path(void) {
+    uint32_t cap = 0;
+    char dummy;
+    if (_NSGetExecutablePath(&dummy, &cap) != -1 || cap == 0) {
+        return NULL;
+    }
+    char *path = (char *)malloc(cap);
+    if (!path) {
+        return NULL;
+    }
+    if (_NSGetExecutablePath(path, &cap) != 0) {
+        free(path);
+        return NULL;
+    }
+    char *resolved = realpath(path, NULL);
+    if (resolved) {
+        free(path);
+        return resolved;
+    }
+    return path;
+}
+#endif
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/stat.h>
 static void chmod_dst_exec(const char *dst) {
     chmod(dst, 0755);
 }
+#endif
+
+/* Use UTF-8 paths at the SAL API, and preserve the existing CRT behavior
+ * on POSIX and Soso. Windows long is 32 bits even on a 64-bit target. */
+#ifdef _WIN32
+#define sal_file_open sal_win_fopen
+#define sal_file_readable sal_win_access_read
+#define sal_file_seek _fseeki64
+#define sal_file_tell _ftelli64
+#define SAL_FILE_OFFSET_MAX INT64_MAX
+#else
+#define sal_file_open fopen
+#define sal_file_readable(path) access((path), R_OK)
+#define sal_file_seek fseek
+#define sal_file_tell ftell
+#define SAL_FILE_OFFSET_MAX LONG_MAX
 #endif
 
 static int64_t g_argc = 0;
@@ -108,13 +174,13 @@ static _Thread_local SalThreadState g_state;
 #endif
 
 static void *sal_sys_alloc_site(size_t n, const char *site) {
-    if (n == 0) {
-        n = 1;
-    }
-    n = (n + 15u) & ~15u;
+    if (!sal_alloc_round16(n, &n)) return NULL;
 #ifdef SAL_INSTRUMENT
+    if (n > INT64_MAX) return NULL;
     return sal_instrument_malloc((int64_t)n, 0, site ? site : "?");
-#elif defined(SAL_SOSO)
+#elif defined(SAL_SOSO) || defined(_WIN64)
+    /* The 64-bit Windows CRT heap is 16-byte aligned; keep ordinary
+     * malloc/realloc/free compatible rather than mixing _aligned_free. */
     return malloc(n);
 #else
     return aligned_alloc(16, n);
@@ -133,11 +199,17 @@ static void sal_sys_free(void *p) {
 }
 
 static SalPage *sal_page_map(size_t cap) {
-    size_t hdr = (sizeof(SalPage) + 15u) & ~15u;
+    size_t hdr;
+    if (!sal_alloc_round16(sizeof(SalPage), &hdr) || cap > SIZE_MAX - hdr) {
+        sal_panic("arena size overflow");
+        return NULL;
+    }
     size_t map_size = hdr + cap;
     unsigned char *raw;
 #ifdef SAL_SOSO
     raw = (unsigned char *)malloc(map_size);
+#elif defined(_WIN32)
+    raw = (unsigned char *)VirtualAlloc(NULL, map_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
     raw = (unsigned char *)mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == (unsigned char *)MAP_FAILED) {
@@ -166,6 +238,10 @@ static void sal_page_unmap(SalPage *pg) {
 #endif
 #ifdef SAL_SOSO
     free(raw);
+#elif defined(_WIN32)
+    if (!VirtualFree(raw, 0, MEM_RELEASE)) {
+        sal_panic("arena release failed");
+    }
 #else
     munmap(raw, pg->map_size);
 #endif
@@ -206,12 +282,12 @@ static SalArena *sal_arena_owning(const void *p) {
 }
 
 static void *sal_arena_bump(SalArena *a, size_t n) {
-    if (n == 0) {
-        n = 1;
+    if (!sal_alloc_round16(n, &n)) {
+        sal_panic("arena size overflow");
+        return NULL;
     }
-    n = (n + 15u) & ~15u;
     SalPage *pg = a->pages;
-    if (pg && pg->off + n <= pg->cap) {
+    if (pg && sal_alloc_fits(pg->off, n, pg->cap)) {
         void *p = pg->data + pg->off;
         pg->off += n;
         return p;
@@ -429,7 +505,24 @@ void sal_runtime_init(int64_t argc, const char **argv) {
 #endif
     g_argc = argc;
     g_argv = argv;
-#ifndef SAL_SOSO
+#ifdef _WIN32
+    /* CRT main receives the active ANSI code page, not necessarily UTF-8.
+     * Keep an owned UTF-8 argv for the process lifetime. */
+    int count = 0;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (wide && count > 0) {
+        const char **utf8 = calloc((size_t)count + 1, sizeof(*utf8));
+        if (!utf8) sal_panic("out of memory converting argv");
+        for (int i = 0; i < count; ++i) {
+            utf8[i] = sal_win_utf8(wide[i]);
+            if (!utf8[i]) sal_panic("cannot convert command line to UTF-8");
+        }
+        g_argc = count;
+        g_argv = utf8;
+    }
+    if (wide) LocalFree(wide);
+#endif
+#if !defined(SAL_SOSO) && !defined(_WIN32)
     /* Selfhost uses deep recursion (lexer/parser); raise soft stack limit. */
     {
         struct rlimit rl;
@@ -489,37 +582,37 @@ int64_t sal_path_readable(const char *path) {
     if (!path || !path[0]) {
         return 0;
     }
-    return access(path, R_OK) == 0 ? 1 : 0;
+    return sal_file_readable(path) == 0 ? 1 : 0;
 }
 
 char *sal_read_file(const char *path) {
     if (!path) {
         return (char *)g_sal_empty;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
 #ifdef SAL_SOSO
         sal_panic("no se puede leer el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
+    if (sal_file_seek(f, 0, SEEK_END) != 0) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede medir el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    long sz = ftell(f);
-    /* A directory opens, and its end is LONG_MAX: it has no text to read. */
-    if (sz < 0 || sz == LONG_MAX) {
+    int64_t sz = sal_file_tell(f);
+    /* On some hosts a directory opens with the maximum file offset. */
+    if (sz < 0 || sz == SAL_FILE_OFFSET_MAX || (uint64_t)sz > SIZE_MAX - SAL_STR_HDR - 16u) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede medir el archivo");
 #endif
         return (char *)g_sal_empty;
     }
-    if (fseek(f, 0, SEEK_SET) != 0) {
+    if (sal_file_seek(f, 0, SEEK_SET) != 0) {
         fclose(f);
 #ifdef SAL_SOSO
         sal_panic("no se puede posicionar el archivo");
@@ -551,7 +644,7 @@ int64_t sal_write_file(const char *path, const char *data) {
     if (!path || path[0] == '\0' || (path[0] == '-' && path[1] == '\0')) {
         f = stdout;
     } else {
-        f = fopen(path, "wb");
+        f = sal_file_open(path, "wb");
         if (!f) {
             return 1;
         }
@@ -582,10 +675,16 @@ char *sal_getenv(const char *name) {
     if (!name) {
         return (char *)g_sal_empty;
     }
+#ifdef _WIN32
+    char *v = sal_win_env(name);
+    char *result = sal_str_from_cstr(v ? v : "");
+    free(v);
+#else
     const char *v = getenv(name);
     char *result = sal_str_from_cstr(v ? v : "");
 #ifdef SAL_SOSO
     free((void *)v);
+#endif
 #endif
     return result;
 }
@@ -594,6 +693,9 @@ int64_t sal_mkdir_p(const char *path) {
     if (!path || path[0] == '\0') {
         return 1;
     }
+#ifdef _WIN32
+    return sal_win_mkdir_p(path);
+#else
     char *tmp = sal_strdup(path);
     if (!tmp) {
         return 1;
@@ -618,9 +720,10 @@ int64_t sal_mkdir_p(const char *path) {
     }
     sal_free(tmp);
     return rc;
+#endif
 }
 
-#ifndef SAL_SOSO
+#if !defined(SAL_SOSO) && !defined(_WIN32)
 int64_t sal_regex_match(const char *s, const char *pat) {
     if (!s) {
         s = g_sal_empty;
@@ -645,7 +748,7 @@ int64_t sal_regex_valid(const char *pat) {
     regfree(&re);
     return 1;
 }
-#else
+#elif defined(SAL_SOSO)
 /* soso has no regcomp: a regex pattern is E_TARGET there before anything asks. */
 int64_t sal_regex_valid(const char *pat) {
     (void)pat;
@@ -908,11 +1011,11 @@ int64_t sal_copy_file(const char *src, const char *dst) {
         return 1;
     }
     /* Prefer sendfile-free portable copy; also works for copying the running binary. */
-    FILE *in = fopen(src, "rb");
+    FILE *in = sal_file_open(src, "rb");
     if (!in) {
         return 1;
     }
-    FILE *out = fopen(dst, "wb");
+    FILE *out = sal_file_open(dst, "wb");
     if (!out) {
         fclose(in);
         return 1;
@@ -941,6 +1044,19 @@ int64_t sal_copy_self(const char *dst) {
 #ifdef __linux__
     if (sal_copy_file("/proc/self/exe", dst) == 0) {
         return 0;
+    }
+#elif defined(__APPLE__) || defined(_WIN32)
+#ifdef _WIN32
+    char *exe = sal_win_executable_path();
+#else
+    char *exe = sal_darwin_executable_path();
+#endif
+    if (exe) {
+        int64_t rc = sal_copy_file(exe, dst);
+        free(exe);
+        if (rc == 0) {
+            return 0;
+        }
     }
 #endif
     if (g_argv && g_argc > 0 && g_argv[0]) {
@@ -1156,11 +1272,26 @@ char *sal_symbol_name(int64_t sym) {
    bytes, as `sal_sym_table` / `sal_sym_count`; a binary without that table (a C test, an object
    linked by hand) sees none. Returns the prelude `Option[Symbol]`: `None` is 0 and `Some(sym)`
    the box [2, sym], whose payload is not owned. */
+#ifdef _WIN32
+/* COFF weak references use linker alternates. Ordinary generated definitions
+ * take precedence over the empty fallback for standalone runtime tests. */
+extern const char *const sal_sym_table[];
+extern const int64_t sal_sym_count;
+const char *const sal_win_empty_sym_table[1] = {NULL};
+const int64_t sal_win_empty_sym_count = 0;
+#pragma comment(linker, "/alternatename:sal_sym_table=sal_win_empty_sym_table")
+#pragma comment(linker, "/alternatename:sal_sym_count=sal_win_empty_sym_count")
+#else
 extern const char *const sal_sym_table[] __attribute__((weak));
 extern const int64_t sal_sym_count __attribute__((weak));
+#endif
 
 int64_t sal_symbol_from(const char *s) {
+#ifdef _WIN32
+    int64_t n = sal_sym_count;
+#else
     int64_t n = &sal_sym_count ? sal_sym_count : 0;
+#endif
     int64_t len = s ? sal_str_len_raw(s) : 0;
     int64_t lo = 0, hi = n;
     while (lo < hi) {
@@ -1222,11 +1353,26 @@ char *sal_f64_bits_to_str(int64_t bits) {
 }
 
 int64_t sal_now_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, freq;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 ||
+        !QueryPerformanceCounter(&ticks) || ticks.QuadPart < 0) {
+        return 0;
+    }
+    int64_t seconds = ticks.QuadPart / freq.QuadPart;
+    int64_t remainder = ticks.QuadPart % freq.QuadPart;
+    if (seconds >= INT64_MAX / 1000000000LL) {
+        return INT64_MAX;
+    }
+    return seconds * 1000000000LL +
+        (int64_t)((double)remainder * 1000000000.0 / (double)freq.QuadPart);
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
 }
 
 typedef struct SalVec {
@@ -2852,7 +2998,7 @@ int64_t sal_write_png(const char *path, int64_t w, int64_t h, void *rgb) {
         if (png_chunk(&out, &olen, &ocap, "IHDR", ihdr, 13) == 0
             && png_chunk(&out, &olen, &ocap, "IDAT", z, zn) == 0
             && png_chunk(&out, &olen, &ocap, "IEND", NULL, 0) == 0) {
-            FILE *f = fopen(path, "wb");
+            FILE *f = sal_file_open(path, "wb");
             if (f) {
                 size_t wr = fwrite(out, 1, olen, f);
                 fclose(f);
@@ -4807,11 +4953,14 @@ void *sal_dict_values(void *dp) {
 }
 
 #ifndef SAL_SOSO
+#include "link_argv.h"
+#endif
+#if !defined(SAL_SOSO) && !defined(_WIN32)
 static int find_runtime_dir(char *out, size_t n) {
     const char *env = getenv("SAL_RUNTIME");
     if (env && env[0]) {
-        snprintf(out, n, "%s", env);
-        return 0;
+        int written = snprintf(out, n, "%s", env);
+        return written < 0 || (size_t)written >= n;
     }
     const char *cands[] = {"runtime", "./runtime", NULL};
     for (int i = 0; cands[i]; i++) {
@@ -4843,62 +4992,121 @@ static int find_runtime_dir(char *out, size_t n) {
             }
         }
     }
+#elif defined(__APPLE__)
+    char *exe = sal_darwin_executable_path();
+    if (exe) {
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = 0;
+            const char *relative[] = {"../runtime", "runtime"};
+            for (size_t i = 0; i < sizeof(relative) / sizeof(relative[0]); ++i) {
+                int written = snprintf(out, n, "%s/%s", exe, relative[i]);
+                if (written < 0 || (size_t)written >= n) {
+                    continue;
+                }
+                const char suffix[] = "/sal_runtime.c";
+                size_t len = (size_t)written;
+                if (len > SIZE_MAX - sizeof(suffix)) {
+                    continue;
+                }
+                char *candidate = (char *)malloc(len + sizeof(suffix));
+                if (!candidate) {
+                    continue;
+                }
+                memcpy(candidate, out, len);
+                memcpy(candidate + len, suffix, sizeof(suffix));
+                int found = access(candidate, R_OK) == 0;
+                free(candidate);
+                if (found) {
+                    free(exe);
+                    return 0;
+                }
+            }
+        }
+        free(exe);
+    }
 #endif
     snprintf(out, n, "runtime");
     return 1;
 }
 
-/* Runtime sources are compiled once into /tmp/sal-rt-cache-<uid>/ (keyed by
- * mtime and size) so each selfhost build only compiles and links its own C. */
-static int sal_rt_objects(const char *rdir, char *objs, size_t cap) {
-    static const char *srcs[] = {"sal_runtime.c", "soso/linux_host_syscall.c", "kernels.c", "instrument.c",
-                                 "sal_threads.c"};
-    enum { NSRCS = sizeof(srcs) / sizeof(srcs[0]) };
-    char dir[256];
-    snprintf(dir, sizeof(dir), "/tmp/sal-rt-cache-%u", (unsigned)getuid());
-    mkdir(dir, 0700);
-    char build[4096];
-    build[0] = 0;
-    size_t used = 0;
-    objs[0] = 0;
-    for (int i = 0; i < (int)NSRCS; i++) {
-        char src[600];
-        snprintf(src, sizeof(src), "%s/%s", rdir, srcs[i]);
-        struct stat st;
-        if (stat(src, &st) != 0) {
-            return 1;
-        }
-        char obj[400];
-        const char *base = strrchr(srcs[i], '/');
-        base = base ? base + 1 : srcs[i];
-        snprintf(obj, sizeof(obj), "%s/%s-%lx-%lx.o", dir, base, (unsigned long)st.st_mtime, (unsigned long)st.st_size);
-        if (access(obj, R_OK) != 0) {
-            used += (size_t)snprintf(build + used, sizeof(build) - used,
-                                     "(clang -c -O0 -g -w -I%s %s -o %s.$$ && mv %s.$$ %s) & ", rdir, src, obj, obj, obj);
-        }
-        size_t n = strlen(objs);
-        snprintf(objs + n, cap - n, "%s ", obj);
+/* Direct process execution for the vector link protocol. Keep stdout/stderr
+ * inherited, so diagnostics reach the calling compiler. */
+#include "posix_spawn_isolation.h"
+
+static int sal_posix_run(char *const *argv) {
+    pid_t pid;
+#ifdef __APPLE__
+    char **environment = *_NSGetEnviron();
+#else
+    extern char **environ;
+    char **environment = environ;
+#endif
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (!rc) {
+        rc = sal_spawn_isolated(&pid, argv[0], &actions, 7u, argv, environment);
+        posix_spawn_file_actions_destroy(&actions);
     }
-    if (used > 0) {
-        char cmd[4600];
-        snprintf(cmd, sizeof(cmd), "%swait 2>/tmp/sal-selfhost-clang.err", build);
-        if (system(cmd) != 0) {
-            return 1;
-        }
-        /* a failed background job leaves its object missing */
-        char *p = objs;
-        while (*p) {
-            char *e = strchr(p, ' ');
-            if (!e) break;
-            *e = 0;
-            int ok = access(p, R_OK) == 0;
-            *e = ' ';
-            if (!ok) return 1;
-            p = e + 1;
-        }
+    if (rc) {
+        fprintf(stderr, "SAL: cannot start %s: %s\n", argv[0], strerror(rc));
+        return 1;
     }
-    return 0;
+    int status;
+    do { rc = waitpid(pid, &status, 0); } while (rc < 0 && errno == EINTR);
+    return rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
 }
+
+static char *sal_posix_join(const char *a, const char *b) {
+    size_t an = strlen(a), bn = strlen(b);
+    if (an > SIZE_MAX - bn - 2) return NULL;
+    char *out = malloc(an + bn + 2);
+    if (!out) return NULL;
+    memcpy(out, a, an); out[an] = '/';
+    memcpy(out + an + 1, b, bn + 1);
+    return out;
+}
+
+static char *sal_posix_cc(void) {
+    char *cc = getenv("SAL_CC");
+    return cc && *cc ? cc : "clang";
+}
+
+/* Each path occupies exactly one argument, including whitespace, quotes
+ * and shell metacharacters. This is the existing graph link operation
+ * without a shell or a fixed-size command buffer. */
+static int sal_posix_link_vector(char *const *objects, size_t count, const char *out) {
+    char rdir[4096];
+    if (find_runtime_dir(rdir, sizeof(rdir)) != 0) return 1;
+    const char *names[] = {"sal_runtime.c", "soso/linux_host_syscall.c",
+                           "kernels.c", "instrument.c", "sal_threads.c"};
+    char *files[5] = {0};
+    char **argv = count <= SIZE_MAX / sizeof(char *) - 24
+        ? calloc(count + 24, sizeof(*argv)) : NULL;
+    int rc = 1;
+    if (!argv) goto done;
+    for (size_t i = 0; i < 5; ++i) {
+        files[i] = sal_posix_join(rdir, names[i]);
+        if (!files[i]) goto done;
+    }
+    size_t n = 0;
+    argv[n++] = sal_posix_cc();
+    argv[n++] = "-O0"; argv[n++] = "-g"; argv[n++] = "-w";
+    argv[n++] = "-I"; argv[n++] = rdir;
+    for (size_t i = 0; i < count; ++i) argv[n++] = objects[i];
+    for (size_t i = 0; i < 5; ++i) argv[n++] = files[i];
+    argv[n++] = "-o"; argv[n++] = (char *)out;
+    argv[n++] = "-lm"; argv[n++] = "-pthread";
+    rc = sal_posix_run(argv);
+done:
+    for (size_t i = 0; i < 5; ++i) free(files[i]);
+    free(argv);
+    return rc;
+}
+
+#ifdef __linux__
+#include "posix_cache.inc"
+#endif
 
 /* A scratch file this process made with sal_tmp_path (`/tmp/sal-<pid>-…`): once clang has
  * read it, it goes, so a selfhost build leaves nothing behind in /tmp. A failed compile keeps
@@ -4934,37 +5142,20 @@ static void sal_tmp_drop_list(const char *objs) {
 }
 
 int64_t sal_clang(const char *c_path, const char *out_path) {
-    if (!c_path || !out_path) {
-        return 1;
-    }
-    char rdir[512];
-    find_runtime_dir(rdir, sizeof(rdir));
-    char objs[2048];
-    if (sal_rt_objects(rdir, objs, sizeof(objs)) != 0) {
-        fprintf(stderr, "sal_clang: runtime build failed\n");
-        return 1;
-    }
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd), "clang -O0 -g -w -I%s -o %s %s %s -lm -pthread 2>/tmp/sal-selfhost-clang.err",
-             rdir, out_path, c_path, objs);
-    int rc = system(cmd);
-    if (rc != 0) {
-        fprintf(stderr, "sal_clang: clang failed (%d)\n", rc);
-        FILE *ef = fopen("/tmp/sal-selfhost-clang.err", "r");
-        if (ef) {
-            char line[512];
-            while (fgets(line, sizeof(line), ef)) {
-                fputs(line, stderr);
-            }
-            fclose(ef);
-        }
-        return 1;
-    }
-    sal_tmp_drop(c_path, strlen(c_path));
-#if defined(__linux__) || defined(__APPLE__)
-    chmod_dst_exec(out_path);
+    if (!c_path || !out_path) return 1;
+#ifdef __linux__
+    int rc = sal_linux_link_cached(c_path, out_path);
+#else
+    char *args[] = {(char *)c_path};
+    int rc = sal_posix_link_vector(args, 1, out_path);
 #endif
-    return 0;
+    if (!rc) {
+        sal_tmp_drop(c_path, strlen(c_path));
+#if defined(__linux__) || defined(__APPLE__)
+        chmod_dst_exec(out_path);
+#endif
+    }
+    return rc;
 }
 
 char *sal_realpath(const char *p) {
@@ -4980,7 +5171,7 @@ char *sal_realpath(const char *p) {
 
 static void sal_clang_report_err(const char *tag, int rc) {
     fprintf(stderr, "%s: clang failed (%d)\n", tag, rc);
-    FILE *ef = fopen("/tmp/sal-selfhost-clang.err", "r");
+    FILE *ef = sal_file_open("/tmp/sal-selfhost-clang.err", "r");
     if (ef) {
         char line[512];
         while (fgets(line, sizeof(line), ef)) {
@@ -4994,17 +5185,11 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
     if (!c_path || !obj_path) {
         return 1;
     }
-    char rdir[512];
-    find_runtime_dir(rdir, sizeof(rdir));
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd),
-             "clang -O0 -g -w -I%s -c %s -o %s 2>/tmp/sal-selfhost-clang.err", rdir, c_path,
-             obj_path);
-    int rc = system(cmd);
-    if (rc != 0) {
-        sal_clang_report_err("sal_clang_obj", rc);
-        return 1;
-    }
+    char rdir[4096];
+    if (find_runtime_dir(rdir, sizeof(rdir)) != 0) return 1;
+    char *args[] = {sal_posix_cc(), "-O0", "-g", "-w", "-I", rdir,
+        "-c", (char *)c_path, "-o", (char *)obj_path, NULL};
+    if (sal_posix_run(args) != 0) return 1;
     sal_tmp_drop(c_path, strlen(c_path));
     return 0;
 }
@@ -5012,6 +5197,17 @@ int64_t sal_clang_obj(const char *c_path, const char *obj_path) {
 int64_t sal_link_objs(const char *objs, const char *out_path) {
     if (!out_path) {
         return 1;
+    }
+    if (sal_link_argv_encoded(objs)) {
+        size_t count;
+        char **args = sal_link_argv_decode(objs, &count);
+        if (!args) return 1;
+        int rc = sal_posix_link_vector(args, count, out_path);
+        if (!rc) {
+            for (size_t i = 0; i < count; ++i) sal_tmp_drop(args[i], strlen(args[i]));
+        }
+        sal_link_argv_free(args, count);
+        return rc;
     }
     char rdir[512];
     find_runtime_dir(rdir, sizeof(rdir));
@@ -5041,10 +5237,71 @@ char *sal_tmp_path(const char *suffix) {
 }
 
 
+/* Encoded capture: first vector element is the stderr file, followed by
+ * arguments. Return stdout only on a successful exit. No shell is involved.
+ * Legacy exec_capture remains available to old generated programs. */
+static char *sal_posix_capture_vector(const char *bin, const char *encoded) {
+    size_t count;
+    char **args = sal_link_argv_decode(encoded, &count);
+    if (!args || count == 0) {
+        sal_link_argv_free(args, count);
+        return (char *)g_sal_empty;
+    }
+    char **argv = count < SIZE_MAX / sizeof(*argv) - 1
+        ? calloc(count + 1, sizeof(*argv)) : NULL;
+    FILE *output = NULL;
+    posix_spawn_file_actions_t actions;
+    int initialized = 0;
+    char *buf = NULL;
+    char *out = (char *)g_sal_empty;
+    if (!argv) goto done;
+    argv[0] = (char *)bin;
+    for (size_t i = 1; i < count; ++i) argv[i] = args[i];
+    /* A private temporary file avoids deadlock if cargo emits large output.
+     * The caller's stderr file remains available on failure. */
+    output = tmpfile();
+    if (!output) goto done;
+    int fd = fileno(output);
+    if (fd < 3) goto done;
+    if (posix_spawn_file_actions_init(&actions)) goto done;
+    initialized = 1;
+    if (posix_spawn_file_actions_adddup2(&actions, fd, STDOUT_FILENO) ||
+        posix_spawn_file_actions_addclose(&actions, fd) ||
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, args[0],
+            O_WRONLY | O_CREAT | O_TRUNC, 0600)) goto done;
+    pid_t pid;
+#ifdef __APPLE__
+    char **environment = *_NSGetEnviron();
+#else
+    extern char **environ;
+    char **environment = environ;
+#endif
+    int rc = sal_spawn_isolated(&pid, bin, &actions, 1u, argv, environment);
+    if (rc) goto done;
+    int status;
+    do { rc = waitpid(pid, &status, 0); } while (rc < 0 && errno == EINTR);
+    if (rc < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) goto done;
+    if (fseek(output, 0, SEEK_END)) goto done;
+    long end = ftell(output);
+    if (end < 0 || (uint64_t)end > SAL_STR_MAX_LEN || fseek(output, 0, SEEK_SET)) goto done;
+    buf = malloc((size_t)end + 1);
+    if (!buf || fread(buf, 1, (size_t)end, output) != (size_t)end) goto done;
+    buf[end] = 0;
+    out = sal_str_from_cstr(buf);
+done:
+    if (initialized) posix_spawn_file_actions_destroy(&actions);
+    if (output) fclose(output);
+    free(buf);
+    free(argv);
+    sal_link_argv_free(args, count);
+    return out;
+}
+
 char *sal_exec_capture(const char *bin, const char *arg) {
     if (!bin) {
         return (char *)g_sal_empty;
     }
+    if (sal_link_argv_encoded(arg)) return sal_posix_capture_vector(bin, arg);
     char cmd[4096];
     const char *a = arg ? arg : "";
     snprintf(cmd, sizeof(cmd), "%s %s", bin, a);
@@ -5086,12 +5343,12 @@ int64_t sal_exec_compile(const char *bin, const char *src, const char *outp) {
     if (!bin || !src || !outp) {
         return 1;
     }
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd), "%s %s -o %s", bin, src, outp);
-    int rc = system(cmd);
-    return rc == 0 ? 0 : 1;
+    char *args[] = {(char *)bin, (char *)src, "-o", (char *)outp, NULL};
+    return sal_posix_run(args);
 }
 
+#elif defined(_WIN32)
+#include "windows/process.inc"
 #else
 #include "soso/process.inc"
 #endif
@@ -5141,7 +5398,7 @@ void sal_panic(const char *msg) {
  *   payload  little-endian elements
  */
 void *sal_load_f32(const char *path, int64_t *out_elems) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
         return NULL;
     }
@@ -5202,7 +5459,7 @@ void *sal_load_f32_checked(const char *path, int64_t *out_elems) {
 }
 
 void *sal_load_salt(const char *path, int64_t *out_elems, int64_t *out_elem_bytes) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = sal_file_open(path, "rb");
     if (!f) {
         return NULL;
     }
@@ -5283,6 +5540,8 @@ static SalPlaceBlock *g_place_heaps[SAL_PLACE_N];
 static int64_t g_place_launches[SAL_PLACE_N];
 #ifdef SAL_SOSO
 static SalFutexMutex g_place_lock;
+#elif defined(_WIN32)
+static SRWLOCK g_place_lock = SRWLOCK_INIT;
 #else
 static pthread_mutex_t g_place_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif

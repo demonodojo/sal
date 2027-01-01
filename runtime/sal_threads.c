@@ -2,9 +2,12 @@
  * linux a translation unit of its own next to sal_runtime.c; on soso sal_runtime.c includes
  * it, so it travels in the SDK's runtime.o. It only uses the runtime's public functions
  * (sal_runtime.h). */
-#ifndef SAL_SOSO
+#if !defined(SAL_SOSO) && !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 #include "sal_runtime.h"
 
@@ -28,6 +31,36 @@ typedef int64_t OsThread;
 #define os_cond_wait sal_futex_cond_wait
 #define os_cond_signal(c) sal_futex_cond_wake(c, 1)
 #define os_cond_broadcast(c) sal_futex_cond_wake(c, UINT32_MAX)
+#define os_cond_destroy(c) ((void)(c))
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef SRWLOCK OsMutex;
+typedef CONDITION_VARIABLE OsCond;
+typedef HANDLE OsThread;
+
+/* Reserve address space for deep recursion; commit stack pages on demand. */
+#define SAL_THREAD_STACK ((size_t)64 * 1024 * 1024)
+
+#define os_mutex_init InitializeSRWLock
+#define os_mutex_lock AcquireSRWLockExclusive
+#define os_mutex_unlock ReleaseSRWLockExclusive
+#define os_mutex_destroy(m) ((void)(m))
+#define os_cond_init InitializeConditionVariable
+static void os_cond_wait(OsCond *c, OsMutex *m) {
+    if (!SleepConditionVariableSRW(c, m, INFINITE, 0)) {
+        sal_panic("condition variable wait failed");
+    }
+}
+#define os_cond_signal WakeConditionVariable
+#define os_cond_broadcast WakeAllConditionVariable
 #define os_cond_destroy(c) ((void)(c))
 #else
 #include <pthread.h>
@@ -114,6 +147,32 @@ static int sal_thread_start(SalThread *t) {
  * cannot go on without its result. */
 static void sal_thread_wait(SalThread *t) {
     sal_os_thread_join(t->tid);
+    if (sal_list_len(t->result) == 0) {
+        sal_panic("thread ended before its function returned");
+    }
+}
+#elif defined(_WIN32)
+/* Use the CRT thread entry point: SAL threads allocate and call CRT functions. */
+static unsigned __stdcall sal_thread_main(void *vp) {
+    sal_thread_body(vp);
+    return 0;
+}
+
+static int sal_thread_start(SalThread *t) {
+    uintptr_t handle = _beginthreadex(NULL, (unsigned)SAL_THREAD_STACK,
+                                      sal_thread_main, t,
+                                      STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    t->tid = (HANDLE)handle;
+    return handle != 0;
+}
+
+static void sal_thread_wait(SalThread *t) {
+    if (WaitForSingleObject(t->tid, INFINITE) != WAIT_OBJECT_0) {
+        sal_panic("thread join failed");
+    }
+    if (!CloseHandle(t->tid)) {
+        sal_panic("thread handle close failed");
+    }
     if (sal_list_len(t->result) == 0) {
         sal_panic("thread ended before its function returned");
     }

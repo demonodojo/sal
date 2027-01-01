@@ -299,7 +299,7 @@ fn main() {
             }
         }
         Commands::Parity { file, selfhost } => {
-            let bin = selfhost.unwrap_or_else(|| root.join("target/sal-out/selfhost-stage2"));
+            let bin = selfhost.unwrap_or_else(|| default_stage2_path(&root, toolchain.target));
             match parity_report(&file, &root, toolchain.target, &bin) {
                 Ok(None) => println!("parity ok: {}", file.display()),
                 Ok(Some(report)) => {
@@ -319,7 +319,7 @@ fn main() {
         } => match if toolchain.target == Target::Soso {
             eprintln!("sal selfhost: el compilador escrito en Sal todavía no está soportado en soso");
             std::process::exit(1);
-        } else { build_selfhost_stage2(&root, release, instrument, out.as_ref()) } {
+        } else { build_selfhost_stage2(&root, release, instrument, out.as_ref(), &toolchain) } {
             Ok(path) => println!("{}", path.display()),
             Err(diags) => {
                 print_diags(&diags, "human");
@@ -557,24 +557,40 @@ fn parity_report(
     }
 }
 
+fn default_stage2_path(root: &PathBuf, target: Target) -> PathBuf {
+    root.join("target").join("sal-out").join(format!(
+        "selfhost-stage2{}", target.platform().executable_suffix()
+    ))
+}
+
 fn build_selfhost_stage2(
     root: &PathBuf,
     release: bool,
     instrument: bool,
     out: Option<&PathBuf>,
+    toolchain: &Toolchain,
 ) -> Result<PathBuf, Vec<Diagnostic>> {
+    if toolchain.target != Target::host() {
+        return Err(vec![Diagnostic::new(
+            sal_compiler::diag::ErrorCode::ETarget,
+            "selfhost requires a matching native target",
+            Default::default(),
+        )]);
+    }
     let main = root.join("selfhost/main.sal");
     let timing = std::env::var_os("SAL_SELFHOST_TIMING").is_some_and(|v| v == "1");
     let started = std::time::Instant::now();
-    let stage1 = build(&main, root, release, instrument, "cpu", false)?;
+    let stage1 = build_configured(&main, root, release, instrument, "cpu", toolchain, None)?;
     if timing {
         eprintln!("selfhost stage1 (including link): {:.3}s", started.elapsed().as_secs_f64());
     }
-    let stage2 = out.cloned().unwrap_or_else(|| {
-        root.join("target")
-            .join("sal-out")
-            .join("selfhost-stage2")
-    });
+    let mut stage2 = out.cloned().unwrap_or_else(|| default_stage2_path(root, toolchain.target));
+    if toolchain.target.is_windows() && stage2.extension().is_none() {
+        stage2.set_extension("exe");
+    }
+    if stage2.is_relative() {
+        stage2 = root.join(stage2);
+    }
     if let Some(parent) = stage2.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             vec![Diagnostic::new(
@@ -584,12 +600,26 @@ fn build_selfhost_stage2(
             )]
         })?;
     }
+    // Honor the caller's runtime override; otherwise prefer the source tree
+    // being bootstrapped over the runtime of an installed compiler.
+    let runtime = std::env::var_os("SAL_RUNTIME").filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let local = root.join("runtime");
+            if local.join("sal_runtime.c").is_file() {
+                local
+            } else {
+                sal_compiler::install::toolchain_root().join("runtime")
+            }
+        });
     let started = std::time::Instant::now();
     let output = Command::new(&stage1)
         .arg("selfhost/main.sal")
         .arg("-o")
         .arg(&stage2)
         .current_dir(root)
+        .env("SAL_CC", &toolchain.cc)
+        .env("SAL_RUNTIME", runtime)
         .output()
         .map_err(|e| {
             vec![Diagnostic::new(
@@ -609,25 +639,14 @@ fn build_selfhost_stage2(
             Default::default(),
         )]);
     }
-    Ok(stage2)
-}
-
-fn build(
-    file: &PathBuf,
-    root: &PathBuf,
-    release: bool,
-    instrument: bool,
-    device: &str,
-    skip_link: bool,
-) -> Result<PathBuf, Vec<Diagnostic>> {
-    let art = compile_file(file, &opts(root, release, instrument, device, skip_link))?;
-    art.binary.ok_or_else(|| {
-        vec![Diagnostic::new(
+    if !stage2.is_file() {
+        return Err(vec![Diagnostic::new(
             sal_compiler::diag::ErrorCode::EInternal,
-            "no binary produced",
+            format!("stage1 reported success but did not produce {}", stage2.display()),
             Default::default(),
-        )]
-    })
+        )]);
+    }
+    Ok(stage2)
 }
 
 fn configured_opts(root: &PathBuf, release: bool, instrument: bool, device: &str,

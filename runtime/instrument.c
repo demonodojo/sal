@@ -46,6 +46,14 @@ static int enabled = 0;
 #ifdef SAL_SOSO
 #define INST_LOCK() ((void)0)
 #define INST_UNLOCK() ((void)0)
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static SRWLOCK inst_lock = SRWLOCK_INIT;
+#define INST_LOCK() AcquireSRWLockExclusive(&inst_lock)
+#define INST_UNLOCK() ReleaseSRWLockExclusive(&inst_lock)
 #else
 #include <pthread.h>
 static pthread_mutex_t inst_lock = PTHREAD_MUTEX_INITIALIZER;

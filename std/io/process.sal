@@ -109,8 +109,23 @@ fn read_fd_all_fill(fd: Int, max: Int, buf: &Bytes, pos: Int) -> Int ! io
         else
             read_fd_all_fill(fd, max, buf, pos + chunk)
 
+# Read until EOF before waiting for the writer. The chunk size is an I/O
+# granularity, not a limit on the child's output. String owns its bytes.
+fn read_fd_to_eof(fd: Int) -> String ! io, alloc
+    buf = Bytes.new(16384)
+    out = d""
+    n = Fd.new(fd).read(buf.ptr(), 16384)
+    while n > 0
+        part = Bytes.view_mem(buf.ptr(), n).to_str()
+        out = out + part
+        n = Fd.new(fd).read(buf.ptr(), 16384)
+    out
+
 fn spawn_capture_stdout(path: &String, arg: &String) -> String ! io, alloc
-    pp = Pipe.create()
+    packed = pipe_create_go()
+    if packed < 0
+        return d""
+    pp = Pipe.from_packed(packed)
     rd = pp.read_fd()
     wr = pp.write_fd()
     pbuf = spawn_string_buf(path)
@@ -124,9 +139,9 @@ fn spawn_capture_stdout(path: &String, arg: &String) -> String ! io, alloc
         Fd.new(rd).close()
         d""
     else
-        wait_pid(pid)
-        out = read_fd_all_go(rd, 65536)
+        out = read_fd_to_eof(rd)
         Fd.new(rd).close()
+        wait_pid(pid)
         out
 
 @deprecated("use Wait.from_raw(status).exit_code()")

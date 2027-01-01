@@ -644,11 +644,21 @@ fn module_modids(graph: &ModuleGraph) -> HashMap<PathBuf, String> {
 }
 
 fn modid_from_path(path: &Path, project_root: &Path) -> String {
-    let rel = path
-        .strip_prefix(project_root)
-        .unwrap_or(path)
-        .to_string_lossy();
-    let mut s = rel.replace('/', "__");
+    // A Windows graph may contain canonical (verbatim) paths while its
+    // project root retains ordinary DOS spelling. Strip either spelling.
+    let canonical_root;
+    let relative = match path.strip_prefix(project_root) {
+        Ok(rel) => rel,
+        Err(_) if cfg!(windows) => {
+            canonical_root = path_key(project_root);
+            path.strip_prefix(&canonical_root).unwrap_or(path)
+        }
+        Err(_) => path,
+    };
+    let rel = relative.to_string_lossy();
+    // Use native path separators, not a byte replacement for '/' alone.
+    // Backslash remains an ordinary filename byte on Unix.
+    let mut s = rel.replace(std::path::is_separator, "__");
     if s.ends_with(".sal") {
         s.truncate(s.len() - 4);
     }
@@ -1754,6 +1764,30 @@ mod alias_protocol_scope_tests {
 #[cfg(test)]
 mod builtin_mapping_link_tests {
     use super::*;
+
+    #[test]
+    fn standard_mapping_module_path_has_stable_identity() {
+        let root = Path::new("workspace");
+        let path = root.join("std").join("collections").join("mapping.sal");
+        let id = modid_from_path(&path, root);
+        assert_eq!(id, "std__collections__mapping");
+        assert_eq!(protocol_link_name(&id, "Mapping", false),
+                   "std__collections__mapping__Mapping");
+        #[cfg(windows)]
+        {
+            let mixed = Path::new(r"workspace\std/collections\mapping.sal");
+            assert_eq!(modid_from_path(mixed, root), id);
+            let dir = tempfile::tempdir().unwrap();
+            let module = dir.path().join("std/collections/mapping.sal");
+            std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+            std::fs::write(&module, "").unwrap();
+            let canonical = std::fs::canonicalize(&module).unwrap();
+            assert_eq!(modid_from_path(&canonical, dir.path()), id);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(modid_from_path(Path::new(r"workspace/std\collections/mapping.sal"), root),
+                   "std_collections__mapping");
+    }
 
     #[test]
     fn standard_mapping_contracts_have_stable_links_without_collisions() {

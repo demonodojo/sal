@@ -357,6 +357,37 @@ Quedan en `target/release/`:
 - `standard` — linter de estilo escrito en sal
 - `som2salt` — conversor de tensores
 
+### Puertos nativos experimentales para Windows y macOS
+
+La rama de desarrollo contiene destinos nativos CPU, todavía sin releases certificadas:
+
+| Host | `--target` | SDK / ABI |
+|---|---|---|
+| macOS Intel | `macos-x86-64` | Herramientas de Xcode / Darwin |
+| macOS Apple Silicon | `macos-arm64` | Herramientas de Xcode / Darwin |
+| Windows x86-64 | `windows-x86-64` | MSVC y Windows SDK / PE/COFF |
+| Windows ARM64 | `windows-arm64` | MSVC ARM64 nativo y Windows SDK / PE/COFF |
+
+Se necesita Rust nativo, Git y Clang; en Windows también
+llvm-lib y llvm-nm en un entorno de desarrollo MSVC inicializado.
+Los scripts de validación y empaquetado usan Python 3.12. El destino
+nativo se selecciona por defecto; no se soporta compilación cruzada
+para los nuevos destinos ni GPU/TPU. Los symlinks Windows pueden
+requerir modo de desarrollador o elevación. Queda validar completamente
+regex Windows, instrumentación de memoria, timeouts de consola y señales POSIX.
+
+En un checkout del host correspondiente, compilar con
+`cargo build --locked --bin sal --bin standard` y ejecutar
+`scripts/test-native-darwin.sh` (macOS) o
+`pwsh -File scripts/test-native-windows.ps1` (Windows).
+Los gates construyen y ejecutan bootstrap, stage2, FFI con Rust y Standard.
+El workflow de empaquetado genera tar.gz (macOS) o ZIP (Windows) con
+checksum y prueba la instalación extraída. No se publicarán los nuevos
+binarios como certificados hasta que pasen los cuatro runners.
+
+Véase el [plan multiplataforma](docs/subplans/cross-platform-targets.md)
+para los criterios de aceptación y limitaciones.
+
 ## Uso del compilador
 
 ```bash
@@ -378,7 +409,7 @@ Flags globales y por comando:
 | `-o, --output FILE` | Ruta del binario generado |
 | `--release` | Optimización y LTO completo (módulos y runtime como bitcode) |
 | `--device cpu\|gpu\|tpu` | Dispositivo por defecto de la compilación |
-| `--target linux\|soso` | Destino de compilación |
+| `--target` | Destino: linux, soso o los destinos nativos experimentales anteriores |
 | `--instrument`, `--instrument-out FILE` | Sondas de instrumentación |
 | `--sanitize` | ASan + LSan + UBSan (no disponible para `soso`) |
 | `--error-format human\|json` | Formato de los diagnósticos |

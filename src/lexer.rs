@@ -206,6 +206,10 @@ pub fn lex_with_comments(source: &str) -> Result<(Vec<Token>, Vec<Comment>), Dia
                     // The line only holds spaces before the `#`: not a trailing one.
                     push_comment(source, start, j, line, &mut comments);
                 }
+                // A CRLF blank line is a blank line, not a dedent.
+                if bytes.get(j..j + 2) == Some(b"\r\n") {
+                    j += 1;
+                }
                 if j < bytes.len() && bytes[j] == b'\n' {
                     j += 1;
                     i = j;
@@ -741,6 +745,14 @@ mod dict_lexer_tests {
             .map(|t| t.kind)
             .filter(|t| !matches!(t, TokenKind::Eof | TokenKind::Newline))
             .collect()
+    }
+
+    #[test]
+    fn crlf_blank_lines_do_not_change_layout() {
+        let lf = "fn main() -> Int\n    if true\n        x = 12\n  \n        # comment\n        x\n    else\n        0\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(kinds(lf), kinds(&crlf));
+        assert!(crate::parser::parse(&crlf).is_ok());
     }
 
     #[test]

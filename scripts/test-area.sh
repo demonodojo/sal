@@ -112,7 +112,31 @@ case "$1" in
         ;;
     lang)       cargo_test --test lang ;;
     builtins)   cargo_test --test builtin_errors ;;
-    target)     cargo_test --test soso_target --test cli_target --test std_io_linux ;;
+    target)
+        cargo_test --test soso_target --test cli_target --test std_io_linux
+        if [[ "$(uname -s)" == Linux ]]; then
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/linux_runtime_cache.c -o "$tmp/runtime-cache"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/runtime-cache"
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/alloc_size.c -o "$tmp/alloc-size"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/alloc-size"
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/posix_spawn.c runtime/soso/linux_host_syscall.c -o "$tmp/spawn"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/spawn"
+            clang -std=c11 -g -fsanitize=address,undefined tests/platform/timeout_budget.c -o "$tmp/timeout-budget"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/timeout-budget"
+            clang -std=c11 tests/platform/posix_fd_inheritance.c runtime/soso/linux_host_syscall.c -o "$tmp/fd-inheritance"
+            timeout 30 "$tmp/fd-inheritance"
+            clang -std=c11 -pthread -g -fsanitize=address,undefined tests/platform/posix_dirs.c runtime/soso/linux_host_syscall.c -o "$tmp/posix-dirs"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/posix-dirs"
+            clang -std=c11 -g -fsanitize=address,undefined -DSAL_TEST_SYSTEM_ERE \
+                tests/platform/windows_regex.c runtime/windows/regex.c runtime/windows/ere/*.c -o "$tmp/portable-ere"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$tmp/portable-ere"
+            clang tests/platform/capture_child.c -o "$tmp/capture child"
+            cargo run "${LOCKED[@]}" --bin sal -- -o "$tmp/capture-test" build tests/platform/capture_stdout.sal
+            timeout 30 "$tmp/capture-test" "$tmp/capture child"
+        fi
+        ;;
     std)        cargo run "${LOCKED[@]}" --bin sal -- test ;;
     standard)   cargo_test --test standard -- --test-threads=1 ;;
     selfhost)   selfhost_ir ;;

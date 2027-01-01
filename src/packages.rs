@@ -57,9 +57,10 @@ pub fn packages_cache_dir() -> PathBuf {
 }
 
 fn dirs_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    let home = std::env::var_os("HOME").filter(|p| !p.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()));
+    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Modification time and length of a file: a parsed `Sal.toml` / `Sal.lock` is reused while
@@ -447,9 +448,32 @@ fn link_dir(target: &Path, link: &Path) -> Result<(), String> {
         .map_err(|e| format!("{} -> {}: {e}", link.display(), target.display()))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn link_dir(target: &Path, link: &Path) -> Result<(), String> {
+    use std::os::windows::fs::{symlink_dir, FileTypeExt};
+    crate::modules::forget_path_keys();
+    let target = target.canonicalize().map_err(|e| format!("{}: {e}", target.display()))?;
+    match fs::symlink_metadata(link) {
+        Ok(meta) if meta.file_type().is_symlink_dir() => {
+            if link.canonicalize().ok().as_ref() == Some(&target) {
+                return Ok(());
+            }
+            // Remove only the directory link itself, never its target.
+            fs::remove_dir(link).map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+        Ok(_) => return Err(format!("{} exists and is not a directory symlink", link.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", link.display())),
+    }
+    symlink_dir(&target, link).map_err(|e| format!(
+        "{} -> {}: {e} (Windows directory symlinks may require Developer Mode or elevation)",
+        link.display(), target.display()
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn link_dir(_target: &Path, _link: &Path) -> Result<(), String> {
-    Err("sal install needs symlinks (unix only)".into())
+    Err("sal install requires directory symlink support".into())
 }
 
 /// Fetch git dependencies, then link every dependency under `sal_modules/<name>`.
@@ -510,6 +534,19 @@ pub fn install_packages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn install_does_not_replace_real_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let link = root.path().join("existing");
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&link).unwrap();
+        fs::write(link.join("keep.txt"), "keep").unwrap();
+        assert!(link_dir(&target, &link).is_err());
+        assert_eq!(fs::read_to_string(link.join("keep.txt")).unwrap(), "keep");
+    }
 
     #[test]
     fn empty_lock_serializes_nonempty() {

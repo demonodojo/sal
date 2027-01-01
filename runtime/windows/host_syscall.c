@@ -1,0 +1,227 @@
+/* SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ * Initial Win32 implementation of the syscall ABI in std/io/abi.sal.
+ * Remaining calls return ENOSYS, never fake success. Do not select this
+ * translation unit for a supported compiler target until coverage is complete. */
+#if defined(_WIN32) && !defined(SAL_SOSO)
+#include "../sal_runtime.h"
+#include "../host_syscall_abi.h"
+#include "fd.h"
+#include "fs.h"
+#include "random.h"
+#include "error.h"
+#include "syscall_fs.h"
+#include "syscall_env.h"
+#include "syscall_process.h"
+
+static int64_t insert_handle(HANDLE handle) {
+    int64_t id = sal_win_fd_insert(SAL_WIN_FD_HANDLE, (uintptr_t)handle);
+    if (id < 0) {
+        CloseHandle(handle);
+        return -SAL_EMFILE;
+    }
+    return id;
+}
+
+static int64_t insert_socket(SOCKET socket) {
+    if (socket == INVALID_SOCKET) return sal_win_socket_error(WSAGetLastError());
+    int64_t id = sal_win_fd_insert(SAL_WIN_FD_SOCKET, (uintptr_t)socket);
+    if (id < 0) {
+        closesocket(socket);
+        return -SAL_EMFILE;
+    }
+    return id;
+}
+
+/* Serialize readers for a descriptor before polling and reading. Anonymous
+ * pipes are synchronous: PeekNamedPipe detects readiness/EOF without consuming.
+ * A bounded polling interval is not a bound on total timeout. */
+static int64_t handle_read_ready(HANDLE h, int64_t timeout) {
+    DWORD type = GetFileType(h);
+    if (type == FILE_TYPE_DISK) return 1;
+    if (type != FILE_TYPE_PIPE) return -SAL_ENOSYS;
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &available, NULL)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return 0;
+            return sal_win_error(error);
+        }
+        if (available) return 1;
+        ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed >= (ULONGLONG)timeout) return -SAL_EAGAIN;
+        uint64_t remaining = (uint64_t)timeout - elapsed;
+        Sleep(remaining > 5 ? 5 : (DWORD)remaining);
+    }
+}
+
+static int64_t fd_io(int64_t fd, void *buf, int64_t length, int write, int64_t timeout) {
+    if (length < 0) return -SAL_EINVAL;
+    if (length && !buf) return -SAL_EFAULT;
+    SalWinFd *entry = sal_win_fd_acquire(fd);
+    if (!entry) return -SAL_EBADF;
+    if (!write && length) {
+        int slot = sal_win_read_enter(entry, &timeout);
+        if (slot != 1) {
+            sal_win_fd_release(entry);
+            return slot == 0 ? -SAL_EAGAIN : -SAL_EIO;
+        }
+    }
+    int64_t result = -SAL_EIO;
+    if (entry->kind == SAL_WIN_FD_DIRECTORY) {
+        result = -SAL_EISDIR;
+    } else if (entry->kind == SAL_WIN_FD_SOCKET) {
+        int n = write ? sal_win_tcp_write(entry->native.socket, buf, (size_t)length)
+            : sal_win_tcp_read(entry->native.socket, buf, (size_t)length, timeout);
+        if (n == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            result = !write && timeout >= 0 && error == WSAETIMEDOUT
+                ? -SAL_EAGAIN : sal_win_socket_error(error);
+        } else result = n;
+    } else if (!length) {
+        result = 0;
+    } else {
+        if (!write && timeout >= 0) {
+            int64_t ready = handle_read_ready(entry->native.handle, timeout);
+            if (ready <= 0) {
+                result = ready;
+                goto done;
+            }
+        }
+        DWORD n = 0;
+        DWORD count = length > INT_MAX ? INT_MAX : (DWORD)length;
+        BOOL ok = write ? WriteFile(entry->native.handle, buf, count, &n, NULL)
+                        : ReadFile(entry->native.handle, buf, count, &n, NULL);
+        if (ok) result = n;
+        else {
+            DWORD error = GetLastError();
+            result = !write && (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF)
+                ? 0 : sal_win_error(error);
+        }
+    }
+done:
+    if (!write && length) sal_win_read_leave(entry);
+    sal_win_fd_release(entry);
+    return result;
+}
+
+static int64_t pipe_create(void) {
+    HANDLE read_end, write_end;
+    if (!CreatePipe(&read_end, &write_end, NULL, 0))
+        return sal_win_error(GetLastError());
+    int64_t rd = insert_handle(read_end);
+    if (rd < 0) {
+        CloseHandle(write_end);
+        return rd;
+    }
+    int64_t wr = insert_handle(write_end);
+    if (wr < 0) {
+        sal_win_fd_close(rd);
+        return wr;
+    }
+    return (wr << 32) | rd;
+}
+
+static int64_t tcp_accept(int64_t id, int64_t timeout) {
+    SalWinFd *entry = sal_win_fd_acquire(id);
+    if (!entry) return -SAL_EBADF;
+    int64_t result;
+    if (entry->kind != SAL_WIN_FD_SOCKET) {
+        result = -SAL_ENOTSOCK;
+    } else {
+        int slot = sal_win_read_enter(entry, &timeout);
+        if (slot != 1) {
+            sal_win_fd_release(entry);
+            return slot == 0 ? id : -SAL_EIO;
+        }
+        int n = sal_win_socket_wait(entry->native.socket, 0, timeout);
+        if (n < 0) result = sal_win_socket_error(WSAGetLastError());
+        else if (!n) result = id; /* same timeout sentinel as the POSIX shim */
+        else result = insert_socket(sal_win_tcp_accept(entry->native.socket));
+        sal_win_read_leave(entry);
+    }
+    sal_win_fd_release(entry);
+    return result;
+}
+
+static int64_t dns_resolve(int64_t ptr, int64_t len, int64_t output) {
+    if (!ptr || !output) return -SAL_EFAULT;
+    if (len <= 0 || (uint64_t)len >= SIZE_MAX) return -SAL_EINVAL;
+    const char *input = (const char *)(uintptr_t)ptr;
+    if (memchr(input, 0, (size_t)len)) return -SAL_EINVAL;
+    char *host = (char *)malloc((size_t)len + 1);
+    if (!host) return -SAL_ENOMEM;
+    memcpy(host, input, (size_t)len);
+    host[len] = 0;
+    wchar_t *wide = sal_win_wide(host);
+    free(host);
+    if (!wide) return errno == ENOMEM ? -SAL_ENOMEM : -SAL_EINVAL;
+    if (!sal_win_net_init()) {
+        int error = WSAGetLastError();
+        free(wide);
+        return sal_win_socket_error(error);
+    }
+    ADDRINFOW hints = {0}, *res = NULL;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = GetAddrInfoW(wide, NULL, &hints, &res);
+    free(wide);
+    if (rc) return sal_win_socket_error(rc);
+    int64_t result = -SAL_ENOENT;
+    for (ADDRINFOW *it = res; it; it = it->ai_next) {
+        if (it->ai_family == AF_INET && it->ai_addr &&
+            it->ai_addrlen >= sizeof(struct sockaddr_in)) {
+            struct sockaddr_in *in = (struct sockaddr_in *)it->ai_addr;
+            memcpy((void *)(uintptr_t)output, &in->sin_addr, 4);
+            result = 0;
+            break;
+        }
+    }
+    if (res) FreeAddrInfoW(res);
+    return result;
+}
+
+int64_t sal_os_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2,
+                       int64_t a3, int64_t a4, int64_t a5) {
+    (void)a4; (void)a5;
+    switch (nr) {
+    case SOSO_SYS_READ: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, -1);
+    case SOSO_SYS_WRITE: return fd_io(a0, (void *)(uintptr_t)a1, a2, 1, -1);
+    case SOSO_SYS_READ_TIMEOUT: return fd_io(a0, (void *)(uintptr_t)a1, a2, 0, a3);
+    case SOSO_SYS_CLOSE: return sal_win_fd_close(a0) ? 0 : -SAL_EBADF;
+    case SOSO_SYS_PIPE: return pipe_create();
+    case SOSO_SYS_OPEN: return sys_open(a0, a1, a2);
+    case SOSO_SYS_STAT: return sys_stat(a0, a1, a2, a3);
+    case SOSO_SYS_GETDENTS: return sys_getdents(a0, a1, a2);
+    case SOSO_SYS_MKDIR: case SOSO_SYS_UNLINK: case SOSO_SYS_RENAME: return sys_path_op(nr, a0, a1, a2, a3);
+    case SOSO_SYS_TCP_CONNECT: {
+        if (!a0) return -SAL_EFAULT;
+        SosoSockAddr addr;
+        memcpy(&addr, (const void *)(uintptr_t)a0, sizeof(addr));
+        return insert_socket(sal_win_tcp_connect(addr.addr, addr.port, a1));
+    }
+    case SOSO_SYS_TCP_LISTEN: {
+        if (a0 < 0 || a0 > UINT16_MAX) return -SAL_EINVAL;
+        const uint8_t loopback[4] = {127,0,0,1};
+        return insert_socket(sal_win_tcp_listen(loopback, (uint16_t)a0, 8));
+    }
+    case SOSO_SYS_TCP_ACCEPT: return tcp_accept(a0, a1);
+    case SOSO_SYS_DNS_RESOLVE: return dns_resolve(a0, a1, a2);
+    case SOSO_SYS_SPAWN_IO: return sys_spawn(a0);
+    case SOSO_SYS_WAIT: return sys_wait(a0);
+    case SOSO_SYS_KILL: return sys_kill(a0, a1);
+    case SOSO_SYS_CHDIR: return sys_chdir(a0, a1);
+    case SOSO_SYS_GETCWD: return sys_getcwd(a0, a1);
+    case SOSO_SYS_GETENV: return sys_getenv(a0, a1, a2, a3);
+    case SOSO_SYS_CLOCK_GETTIME: return sys_clock(a0, a1);
+    case SOSO_SYS_UPTIME_MS: return (int64_t)GetTickCount64();
+    case SOSO_SYS_SLEEP_MS: return sys_sleep(a0);
+    case SOSO_SYS_FLOCK: return sys_flock(a0, a1);
+    case SOSO_SYS_GETRANDOM:
+        if (a1 < 0) return -SAL_EINVAL;
+        if (a1 && !a0) return -SAL_EFAULT;
+        return sal_win_random((void *)(uintptr_t)a0, (size_t)a1) < 0 ? -SAL_EIO : a1;
+    default: return -SAL_ENOSYS;
+    }
+}
+#endif

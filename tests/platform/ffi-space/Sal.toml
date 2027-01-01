@@ -1,0 +1,6 @@
+[package]
+name = "native-ffi-smoke"
+version = "0.1.0"
+
+[rust]
+native = { path = "rust crate" }

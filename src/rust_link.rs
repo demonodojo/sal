@@ -38,9 +38,70 @@ pub struct ExternDecl {
     pub span: Span,
 }
 
-/// The native libraries of Rust's `std` on linux-gnu, used when cargo found the crate fresh and
-/// no earlier build left its list next to the library.
+/// Linux-only fallback when Cargo returns a fresh staticlib with no sidecar.
+#[cfg(target_os = "linux")]
 const STD_NATIVE: &[&str] = &["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"];
+
+fn missing_native_libraries(name: &str) -> Result<Vec<String>, Vec<Diagnostic>> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = name;
+        Ok(STD_NATIVE.iter().map(|s| s.to_string()).collect())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(vec![diag(format!(
+            "[rust] {name}: native-static-libs metadata unavailable; rebuild the crate with cargo clean"
+        ))])
+    }
+}
+
+/// Keep linker options in their original order, including repeated flags.
+/// Darwin in particular emits pairs such as `-framework Security -framework CoreFoundation`.
+fn append_native_libraries(out: &mut Vec<String>, native: Vec<String>) {
+    out.extend(native);
+}
+
+/// rustc's MSVC list is for link.exe, not the Clang driver. Forward each
+/// argument verbatim, including named SDK libraries, paths and slash options.
+/// Do not use -Wl: commas in a path would become argument separators.
+pub fn native_driver_args(native: &[String], msvc: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in native {
+        if msvc {
+            out.push("-Xlinker".into());
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+/// Preserve quoted Windows paths/options as one argument; backslashes are
+/// literal path separators. Unix retains its existing whitespace protocol.
+/// rustc's text format cannot distinguish spaces in an unquoted filename.
+fn parse_native_libraries(list: &str, msvc: bool) -> Vec<String> {
+    if !msvc {
+        return list.split_whitespace().map(str::to_string).collect();
+    }
+    let mut out = Vec::new();
+    let mut arg = String::new();
+    let mut quoted = false;
+    for ch in list.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !arg.is_empty() {
+                out.push(std::mem::take(&mut arg));
+            }
+        } else {
+            arg.push(ch);
+        }
+    }
+    if !arg.is_empty() {
+        out.push(arg);
+    }
+    out
+}
 
 fn diag(msg: String) -> Diagnostic {
     Diagnostic::new(ErrorCode::EType, msg, Span::default())
@@ -105,24 +166,20 @@ pub fn build_crates(root: &Path, release: bool) -> Result<RustLink, Vec<Diagnost
             Some(list) => {
                 let list = strip_ansi(list);
                 let _ = fs::write(&sidecar, list.trim());
-                list.split_whitespace().map(str::to_string).collect()
+                parse_native_libraries(&list, cfg!(target_env = "msvc"))
             }
             None => match fs::read_to_string(&sidecar) {
-                Ok(list) => strip_ansi(&list).split_whitespace().map(str::to_string).collect(),
-                Err(_) => STD_NATIVE.iter().map(|s| s.to_string()).collect(),
+                Ok(list) => parse_native_libraries(&strip_ansi(&list), cfg!(target_env = "msvc")),
+                Err(_) => missing_native_libraries(&name)?,
             },
         };
         out.libs.push(lib);
-        for n in native {
-            if !out.native.contains(&n) {
-                out.native.push(n);
-            }
-        }
+        append_native_libraries(&mut out.native, native);
     }
     Ok(out)
 }
 
-/// The `.a` of the last `compiler-artifact` message of the build (the crate itself).
+/// The static library of the last compiler-artifact message (.a on Unix, .lib on MSVC).
 fn static_lib_of(json_lines: &str) -> Option<PathBuf> {
     let mut found = None;
     for line in json_lines.lines() {
@@ -132,7 +189,7 @@ fn static_lib_of(json_lines: &str) -> Option<PathBuf> {
         }
         if let Some(files) = v.get("filenames").and_then(|f| f.as_array()) {
             for f in files.iter().filter_map(|f| f.as_str()) {
-                if f.ends_with(".a") {
+                if f.ends_with(".a") || f.ends_with(".lib") {
                     found = Some(PathBuf::from(f));
                 }
             }
@@ -154,10 +211,14 @@ fn defined_symbols(libs: &[PathBuf]) -> Option<HashSet<String>> {
                 .ok()
                 .filter(|o| o.status.success())
         };
-        let res = run("nm").or_else(|| run("llvm-nm"))?;
+        // llvm-nm supports the GNU flags above on Mach-O and COFF too.
+        let res = run("llvm-nm").or_else(|| run("nm"))?;
         for l in String::from_utf8_lossy(&res.stdout).lines() {
             let l = l.trim();
             if !l.is_empty() && !l.ends_with(':') {
+                // Mach-O prefixes external C symbols with one underscore.
+                #[cfg(target_os = "macos")]
+                let l = l.strip_prefix('_').unwrap_or(l);
                 out.insert(l.to_string());
             }
         }
@@ -222,4 +283,58 @@ fn strip_ansi(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod portability_tests {
+    use super::*;
+
+    #[test]
+    fn reads_static_library_artifact_on_both_formats() {
+        for file in ["target/libfixture.a", "target/fixture.lib"] {
+            let message = serde_json::json!({
+                "reason": "compiler-artifact",
+                "filenames": [file]
+            }).to_string();
+            assert_eq!(static_lib_of(&message), Some(PathBuf::from(file)));
+        }
+    }
+
+    #[test]
+    fn native_msvc_arguments_reach_linker_without_driver_file_lookup() {
+        let flags = parse_native_libraries(
+            r#"kernel32.lib ntdll.lib /defaultlib:msvcrt "C:\SDK with spaces\custom,lib.lib" /LIBPATH:"C:\SDK with spaces" kernel32.lib"#,
+            true,
+        );
+        let expected = [
+            "kernel32.lib", "ntdll.lib", "/defaultlib:msvcrt",
+            r"C:\SDK with spaces\custom,lib.lib",
+            r"/LIBPATH:C:\SDK with spaces", "kernel32.lib",
+        ].map(str::to_string);
+        assert_eq!(flags.as_slice(), &expected);
+        let args = native_driver_args(&flags, true);
+        let forwarded: Vec<String> = expected.iter()
+            .flat_map(|arg| ["-Xlinker".to_string(), arg.clone()]).collect();
+        assert_eq!(args, forwarded);
+        assert_eq!(native_driver_args(&flags, false), flags);
+    }
+
+    #[test]
+    fn native_unix_arguments_remain_unchanged() {
+        for list in ["-lgcc_s -lpthread -lc -lpthread", "-framework Security -framework CoreFoundation"] {
+            let expected: Vec<String> = list.split_whitespace().map(str::to_string).collect();
+            assert_eq!(native_driver_args(&parse_native_libraries(list, false), false), expected);
+        }
+    }
+
+    #[test]
+    fn native_framework_pairs_keep_order_and_repeated_flags() {
+        let flags: Vec<String> = ["-framework", "Security", "-framework", "CoreFoundation"]
+            .iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        append_native_libraries(&mut out, flags.clone());
+        assert_eq!(out, flags);
+        append_native_libraries(&mut out, vec!["-framework".into(), "SystemConfiguration".into()]);
+        assert_eq!(&out[4..], &["-framework".to_string(), "SystemConfiguration".to_string()]);
+    }
 }

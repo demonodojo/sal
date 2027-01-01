@@ -1,0 +1,150 @@
+name: native-portability
+
+# Development commits use [skip ci]. Once validation is authorized a
+# normal PR commit can run this gate before merging; manual dispatch alone
+# would require the workflow to already be on the default branch.
+# The Linux/Soso CI remains unchanged.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Exact candidate SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: native-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            arch: X64
+            rust: x86_64-apple-darwin
+          - platform: macos-arm64
+            runner: macos-15
+            arch: ARM64
+            rust: aarch64-apple-darwin
+          - platform: windows-x86_64
+            runner: windows-2022
+            arch: X64
+            rust: x86_64-pc-windows-msvc
+            msvc: amd64
+          - platform: windows-arm64
+            runner: windows-11-arm
+            arch: ARM64
+            rust: aarch64-pc-windows-msvc
+            msvc: arm64
+    env:
+      CARGO_TERM_COLOR: never
+      SAL_CARGO_LOCKED: "1"
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      EXPECTED_RUST: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require native runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw "Expected $env:EXPECTED_ARCH, got $env:RUNNER_ARCH"
+          }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Require native Rust host
+        shell: pwsh
+        run: |
+          $hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '')
+          if ($LASTEXITCODE -ne 0 -or $hostTriple -ne $env:EXPECTED_RUST) {
+            throw "Expected $env:EXPECTED_RUST, got $hostTriple"
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-${{ matrix.platform }}
+      - name: Initialize Windows MSVC SDK
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc }}
+      - name: Check Windows LLVM tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Prefer the LLVM tools supplied by the runner/VS installation.
+          # Fail explicitly if the image lacks a required tool rather than
+          # silently testing a different target or skipping the job.
+          Get-Command clang, llvm-lib, llvm-nm -ErrorAction Stop
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'clang failed' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Darwin native smoke gate
+        if: runner.os == 'macOS'
+        shell: bash
+        run: scripts/test-native-darwin.sh
+      - name: Windows native smoke gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/test-native-windows.ps1
+
+      - name: Test deterministic archive metadata
+        run: python scripts/test-native-reproducibility.py
+      - name: Build release-mode candidate
+        run: cargo build --locked --release --bin sal --bin standard
+      - name: Package native candidate
+        id: package
+        shell: pwsh
+        env:
+          PACKAGE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          $archive = python scripts/package-native.py $env:PACKAGE_PLATFORM target/release native-dist
+          if ($LASTEXITCODE -ne 0) { throw 'native packaging failed' }
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+      - name: Test relocated installation
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          python scripts/test-native-package.py $env:ARCHIVE
+          if ($LASTEXITCODE -ne 0) { throw 'installed package smoke failed' }
+      - name: Record verified source commit
+        shell: pwsh
+        env:
+          REQUESTED_SHA: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'cannot identify candidate commit'
+          }
+          if ($sha -cne $env:REQUESTED_SHA) {
+            throw "Checked-out commit $sha differs from $env:REQUESTED_SHA"
+          }
+          Set-Content -Encoding ascii -Path native-dist/source-sha.txt -Value $sha
+      - name: Upload verified candidate archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-package-${{ matrix.platform }}
+          path: native-dist/*
+          if-no-files-found: error
+
+  gate:
+    name: native-gate
+    if: always()
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all four native platforms
+        env:
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: test "$NATIVE_RESULT" = success

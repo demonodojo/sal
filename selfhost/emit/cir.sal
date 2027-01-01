@@ -126,7 +126,7 @@ fn cir_ops(cc: &mut Cc, args: &List[String], out: &mut List[String]) -> Int ! al
     0
 
 fn cir_decl(cc: &mut Cc, name: &String) -> Int ! alloc
-    cc_line(&mut cc, &("  extern int64_t R_" + cir_cname(name) + "() __asm__(\"" + name + "\");\n"))
+    cc_line(&mut cc, &("  extern int64_t R_" + cir_cname(name) + "() __asm__(SAL_ASM_NAME(\"" + name + "\"));\n"))
 
 # A C identifier for a symbol name (`drop.Parser` -> `drop_Parser`).
 fn cir_cname(name: &String) -> String ! alloc
@@ -726,7 +726,7 @@ fn cir_tbin(cc: &mut Cc, inst: &Inst) -> Int ! alloc
 
 # The scalar operand is a double; it goes through a typed prototype.
 fn cir_rt_dbl(cc: &mut Cc, name: &String, ops: &List[String]) -> String ! alloc
-    cc_line(&mut cc, &("  extern void R_" + cir_cname(name) + "(int, void *, void *, void *, int64_t, int, double) __asm__(\"" + name + "\");\n"))
+    cc_line(&mut cc, &("  extern void R_" + cir_cname(name) + "(int, void *, void *, void *, int64_t, int, double) __asm__(SAL_ASM_NAME(\"" + name + "\"));\n"))
     "R_" + cir_cname(name) + "((int)" + arg_at(ops, 0) + ", (void *)(uintptr_t)" + arg_at(ops, 1) + ", (void *)(uintptr_t)" + arg_at(ops, 2) + ", (void *)(uintptr_t)" + arg_at(ops, 3) + ", " + arg_at(ops, 4) + ", " + arg_at(ops, 5) + ", " + arg_at(ops, 6) + ")"
 
 # The text of the float constant `a`, else of its integer constant, else the double whose bits `a`
@@ -1241,7 +1241,7 @@ fn cir_glue(irf: &IrFn, user: &List[String], pool: &mut LitPool) -> String ! all
     cir_collect(&mut cc, &irf.insts)
     cir_collect_lits(&mut cc, &irf.lits)
     cir_insts(&mut cc, &irf.insts, 0, irf.insts.len())
-    proto = "int64_t " + c + "(int64_t v) __asm__(\"" + irf.name + "\");\n"
+    proto = "int64_t " + c + "(int64_t v) __asm__(SAL_ASM_NAME(\"" + irf.name + "\"));\n"
     header = proto + "int64_t " + c + "(int64_t v) {\n"
     acc = cir_decl_locals(&mut cc, &pnames, header)
     nlines = cc.lines.len()
