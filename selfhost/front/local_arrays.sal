@@ -11,6 +11,50 @@ struct LocalIntArray
     length: Int
     frozen: Int
 
+# A lexical loan is a checked slot capability, never an address passed
+# through the ordinary scalar ABI. Its hidden index is evaluated once.
+struct LocalIntArrayLoan
+    name: String
+    storage: String
+    length: Int
+    index_name: String
+    mutable: Bool
+
+fn la_loan_lookup(loans: &List[LocalIntArrayLoan], name: &String) -> Int ! alloc
+    i = 0
+    while i < loans.len()
+        if loans.get(i).name.eq(name) == 1
+            return i
+        i = i + 1
+    0 - 1
+
+fn la_check_access(array: &LocalIntArray, loans: &List[LocalIntArrayLoan], write: Bool, errs: &mut List[String]) -> Bool ! alloc
+    if write && array.frozen != 0
+        errs.push("E_BORROW: cannot modify or exclusively borrow a frozen Array")
+        return false
+    for loan in loans
+        if loan.storage.eq(&array.storage) == 1 && (write || loan.mutable)
+            errs.push("E_BORROW: Array access conflicts with an active lexical element loan")
+            return false
+    true
+
+fn la_deref_loan(e: &Expr, loans: &List[LocalIntArrayLoan]) -> Int ! alloc
+    match e
+        XUnary(op, inner) =>
+            if op.eq("deref") == 1
+                match &inner
+                    XIdent(n) => return la_loan_lookup(loans, &n)
+                    _ => ()
+            0 - 1
+        _ => 0 - 1
+
+fn la_loan_read(loan: &LocalIntArrayLoan) -> Expr ! alloc
+    actual = List.new[Expr]()
+    actual.push(XIdent(loan.storage.dup()))
+    actual.push(XInt(loan.length))
+    actual.push(XIdent(loan.index_name.dup()))
+    XCall("$array_local_get", actual, "", 0)
+
 fn la_fail(errs: &mut List[String], message: &String) -> Expr ! alloc
     errs.push("E_TYPE: " + message)
     XNone
@@ -33,23 +77,31 @@ fn la_index(e: &Expr, arrays: &List[LocalIntArray]) -> Int ! alloc
             0 - 1
         _ => 0 - 1
 
-fn la_key(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
+fn la_key(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
     match e
-        XCall(name, args, ta, xp) => la_expr(&args.get(1), arrays, names, errs)
+        XCall(name, args, ta, xp) => la_expr(&args.get(1), arrays, names, loans, errs)
         _ => XNone
 
-fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
+fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
+    li = la_deref_loan(e, loans)
+    if li >= 0
+        return la_loan_read(&loans.get(li))
     idx = la_index(e, arrays)
     if idx >= 0
         b = arrays.get(idx)
+        if !la_check_access(&b, loans, false, errs)
+            return XNone
         actual = List.new[Expr]()
         actual.push(XIdent(b.storage.dup()))
         actual.push(XInt(b.length))
-        actual.push(la_key(e, arrays, names, errs))
+        actual.push(la_key(e, arrays, names, loans, errs))
         return XCall("$array_local_get", actual, "", 0)
     match e
         XIdent(n) =>
-            if la_lookup(arrays, &n) >= 0
+            if la_loan_lookup(loans, &n) >= 0
+                errs.push("E_BORROW: Array element loan can only be dereferenced within its lexical scope")
+                XNone
+            elsif la_lookup(arrays, &n) >= 0
                 la_fail(errs, &"local Array cannot escape, be copied, borrowed or passed as a value")
             else
                 tc_expr(e)
@@ -59,38 +111,38 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], errs: &
         XBool(_) => tc_expr(e)
         XStr(_) => tc_expr(e)
         XBin(op, l, r) =>
-            left = la_expr(&l, arrays, names, errs)
-            right = la_expr(&r, arrays, names, errs)
+            left = la_expr(&l, arrays, names, loans, errs)
+            right = la_expr(&r, arrays, names, loans, errs)
             XBin(op.dup(), left, right)
         XUnary(op, inner) =>
             if op.eq("neg") + op.eq("not") == 0
                 la_fail(errs, &"local Array functions currently disallow explicit borrows")
             else
-                XUnary(op.dup(), la_expr(&inner, arrays, names, errs))
+                XUnary(op.dup(), la_expr(&inner, arrays, names, loans, errs))
         XCall(name, args, ta, xp) =>
             dot = name.index_of(".")
             if dot > 0
                 ai = la_lookup(arrays, &name.slice(0, dot))
                 if ai >= 0 && name.slice(dot + 1, name.len()).eq("len") == 1 && args.len() == 0 && ta.index_of("@") == 0
                     return XInt(arrays.get(ai).length)
-            if dot >= 0 || name.index_of("$") == 0 || name.eq("thread_spawn") + name.eq("thread_join") > 0 || la_lookup(arrays, &name) >= 0
+            if dot >= 0 || name.index_of("$") == 0 || name.eq("thread_spawn") + name.eq("thread_join") > 0 || la_lookup(arrays, &name) >= 0 || la_loan_lookup(loans, &name) >= 0
                 return la_fail(errs, &"unsupported call in a local Array function")
             actual = List.new[Expr]()
             for a in &args
-                actual.push(la_expr(&a, arrays, names, errs))
+                actual.push(la_expr(&a, arrays, names, loans, errs))
             XCall(name.dup(), actual, ta.dup(), xp)
-        XBlock(b) => XBlock(la_block(&b, arrays, names, errs))
+        XBlock(b) => XBlock(la_block(&b, arrays, names, loans, errs))
         XWhile(cond, b) =>
-            c = la_expr(&cond, arrays, names, errs)
-            XWhile(c, la_block(&b, arrays, names, errs))
+            c = la_expr(&cond, arrays, names, loans, errs)
+            XWhile(c, la_block(&b, arrays, names, loans, errs))
         XIf(cond, tb, eb, has_else, elsifs) =>
-            c = la_expr(&cond, arrays, names, errs)
-            t = la_block(&tb, arrays, names, errs)
-            el = la_block(&eb, arrays, names, errs)
+            c = la_expr(&cond, arrays, names, loans, errs)
+            t = la_block(&tb, arrays, names, loans, errs)
+            el = la_block(&eb, arrays, names, loans, errs)
             rest = List.new[TElsif]()
             for arm in &elsifs
-                arm_cond = la_expr(&arm.cond, arrays, names, errs)
-                rest.push(TElsif(arm_cond, la_block(&arm.body, arrays, names, errs)))
+                arm_cond = la_expr(&arm.cond, arrays, names, loans, errs)
+                rest.push(TElsif(arm_cond, la_block(&arm.body, arrays, names, loans, errs)))
             XIf(c, t, el, has_else, rest)
         _ => la_fail(errs, &"unsupported expression in local Array function")
 
@@ -106,7 +158,7 @@ fn la_literal_length(ty: &String) -> Int ! alloc
         return 0 - 1
     fixed_array_decimal(&trim_spaces(text.slice(bounds.comma + 1, bounds.close)))
 
-fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
+fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, ta, xp) =>
             if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != length
@@ -114,7 +166,7 @@ fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &L
             actual = List.new[Expr]()
             actual.push(XInt(length))
             for a in &args
-                actual.push(la_expr(&a, arrays, names, errs))
+                actual.push(la_expr(&a, arrays, names, loans, errs))
             XCall("$array_local_init", actual, "", xp)
         _ => la_fail(errs, &"local Array requires a sequence literal initializer")
 
@@ -161,57 +213,110 @@ fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
     for p in &f.params
         names.push(p.name.dup())
     arrays = List.new[LocalIntArray]()
-    b = la_block(&f.body, &arrays, &names, errs)
+    loans = List.new[LocalIntArrayLoan]()
+    b = la_block(&f.body, &arrays, &names, &loans, errs)
     f.body = b
     0
 
-fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], errs: &mut List[String]) -> TBlock ! alloc
+# 0 = not a loan initializer, 1 = lowered, -1 = rejected.
+fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String], loans: &mut List[LocalIntArrayLoan], stmts: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+    if st.kind != 1 || st.is_let == 0
+        return 0
+    match &st.expr
+        XUnary(op, inner) =>
+            if op.eq("ref") + op.eq("refmut") == 0
+                return 0
+            ai = la_index(&inner, arrays)
+            if ai < 0
+                return 0
+            mutable = op.eq("refmut") == 1
+            if la_has_name(names, &st.name) == 1
+                errs.push("E_BORROW: Array loan requires a fresh local binding")
+                return 0 - 1
+            annotation = trim_spaces(st.ty.dup())
+            if annotation.len() > 0
+                # Reject multiple reference layers and mismatched mutability.
+                if annotation.char(0) != 38 || annotation.slice(1, annotation.len()).contains("&") == 1 || ty_deref(&annotation).eq("Int") == 0 || (ty_is_mut_ref(&annotation) == 1) != mutable
+                    errs.push("E_TYPE: Array loan requires matching &Int or &mut Int annotation")
+                    return 0 - 1
+            b = arrays.get(ai)
+            if !la_check_access(&b, loans, mutable, errs)
+                return 0 - 1
+            key = la_key(&inner, arrays, names, loans, errs)
+            if errs.len() > 0
+                return 0 - 1
+            hidden = "$array_loan_index_" + st.id.to_str()
+            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, hidden.dup(), mutable)
+            stmts.push(TStmt(1, hidden, key, "Int", 1, XNone, 0, 0, st.id))
+            # Bounds check at acquisition, including an unused loan.
+            stmts.push(TStmt(0, "", la_loan_read(&loan), "", 0, XNone, 0, 0, 0))
+            loans.push(loan)
+            names.push(st.name.dup())
+            1
+        _ => 0
+
+fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> TBlock ! alloc
     arrays = outer_arrays.clone()
     names = outer_names.clone()
+    loans = outer_loans.clone()
     stmts = List.new[TStmt]()
     for st in &block.stmts
-        if ty_names_fixed_array(&st.ty) == 1
+        acquired = la_acquire(&st, &arrays, &mut names, &mut loans, &mut stmts, errs)
+        if acquired < 0
+            return tc_block(block)
+        elsif acquired == 1
+            ()
+        elsif ty_names_fixed_array(&st.ty) == 1
             length = la_literal_length(&st.ty)
             if st.kind != 1 || st.is_let == 0 || length < 0 || length > 9223372036854775807 / 8 || la_has_name(&names, &st.name) == 1
                 errs.push("E_TYPE: expected fresh local Array[Int,N] literal with valid layout")
                 return tc_block(block)
-            value = la_initializer(&st.expr, length, &arrays, &names, errs)
+            value = la_initializer(&st.expr, length, &arrays, &names, &loans, errs)
             storage = "$array_storage_" + st.id.to_str()
             arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, st.frozen))
             names.push(st.name.dup())
             stmts.push(TStmt(1, storage, value, "Int", 1, XNone, st.frozen, 0, st.id))
         elsif st.kind == 1
-            if la_lookup(&arrays, &st.name) >= 0
-                errs.push("E_TYPE: cannot shadow or replace a local Array")
+            if la_lookup(&arrays, &st.name) >= 0 || la_loan_lookup(&loans, &st.name) >= 0
+                errs.push("E_BORROW: cannot shadow or replace a local Array or element loan")
                 return tc_block(block)
-            value = la_expr(&st.expr, &arrays, &names, errs)
+            value = la_expr(&st.expr, &arrays, &names, &loans, errs)
             names.push(st.name.dup())
             stmts.push(TStmt(1, st.name.dup(), value, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
         elsif st.kind == 3
-            idx = la_index(&st.target, &arrays)
-            if idx < 0
-                errs.push("E_TYPE: only local Array subscript assignments are enabled")
-                return tc_block(block)
-            b = arrays.get(idx)
-            if b.frozen != 0
-                errs.push("E_BORROW: cannot modify a frozen Array")
-                return tc_block(block)
             actual = List.new[Expr]()
-            # RHS first, then the index. IR consumes already evaluated operands.
-            actual.push(la_expr(&st.expr, &arrays, &names, errs))
-            actual.push(XIdent(b.storage.dup()))
-            actual.push(XInt(b.length))
-            actual.push(la_key(&st.target, &arrays, &names, errs))
+            # RHS first, then the index. IR consumes evaluated operands.
+            actual.push(la_expr(&st.expr, &arrays, &names, &loans, errs))
+            li = la_deref_loan(&st.target, &loans)
+            if li >= 0
+                loan = loans.get(li)
+                if !loan.mutable
+                    errs.push("E_BORROW: cannot write through a shared Array element loan")
+                    return tc_block(block)
+                actual.push(XIdent(loan.storage.dup()))
+                actual.push(XInt(loan.length))
+                actual.push(XIdent(loan.index_name.dup()))
+            else
+                idx = la_index(&st.target, &arrays)
+                if idx < 0
+                    errs.push("E_TYPE: only local Array subscript assignments are enabled")
+                    return tc_block(block)
+                b = arrays.get(idx)
+                if !la_check_access(&b, &loans, true, errs)
+                    return tc_block(block)
+                actual.push(XIdent(b.storage.dup()))
+                actual.push(XInt(b.length))
+                actual.push(la_key(&st.target, &arrays, &names, &loans, errs))
             stmts.push(TStmt(0, "", XCall("$array_local_set", actual, "", 0), "", 0, XNone, 0, 0, st.id))
         elsif st.kind == 0 || st.kind == 2
-            value = la_expr(&st.expr, &arrays, &names, errs)
+            value = la_expr(&st.expr, &arrays, &names, &loans, errs)
             stmts.push(TStmt(st.kind, "", value, "", 0, XNone, 0, 0, st.id))
         else
             errs.push("E_TYPE: unsupported statement in local Array function")
             return tc_block(block)
         if errs.len() > 0
             return tc_block(block)
-    tail = la_expr(&block.tail, &arrays, &names, errs)
+    tail = la_expr(&block.tail, &arrays, &names, &loans, errs)
     TBlock(stmts, tail, block.id)
 
 # Standalone experimental programs only; imports and type declarations
