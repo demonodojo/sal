@@ -294,9 +294,10 @@ pub enum IrInst {
 pub(crate) const ARRAY_I64_INIT: &str = "$array_i64_init";
 pub(crate) const ARRAY_I64_GET: &str = "$array_i64_get";
 pub(crate) const ARRAY_I64_SET: &str = "$array_i64_set";
+pub(crate) const ARRAY_I64_AXIS: &str = "$array_i64_axis";
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
-    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET)
+    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -5654,6 +5655,16 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
+            if fname == crate::local_arrays::AXIS {
+                let Expr::Int { value: n, .. } = &args[1] else { unreachable!("static axis length") };
+                let index = lower_expr(&args[0], instructions, env, counter, regions,
+                    tensors, dim_params, fn_names, host_literals, strings);
+                *counter += 1;
+                let dest = format!("t{counter}");
+                instructions.push(IrInst::Call { dest: Some(dest.clone()), func: ARRAY_I64_AXIS.into(),
+                    args: vec![index, n.to_string()] });
+                return dest;
+            }
             if let Some((op, _elem)) = crate::local_arrays::decode_op(&fname) {
                 let len_at = match op {
                     crate::local_arrays::INIT => 0,

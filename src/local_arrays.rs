@@ -11,6 +11,7 @@ use crate::span::Span;
 pub(crate) const INIT: &str = "$array_local_init";
 pub(crate) const GET: &str = "$array_local_get";
 pub(crate) const SET: &str = "$array_local_set";
+pub(crate) const AXIS: &str = "$array_local_axis";
 
 // The frontend operation encodes the exact element type. IR uses the
 // existing scalar word ABI, including Float's unmodified IEEE-754 bits.
@@ -52,7 +53,8 @@ fn scalar_element(t: &Type) -> Option<&'static str> {
 #[derive(Clone)]
 struct Binding {
     storage: String,
-    len: i64,
+    len: i64, // total scalar words
+    shape: Vec<i64>,
     elem: &'static str,
     frozen: bool,
 }
@@ -133,12 +135,86 @@ fn binding(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<Binding> {
 }
 
 fn index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, Span)> {
-    let Expr::Call { func, args, type_args, span } = e else { return None };
-    if !type_args.is_empty() || args.len() != 2
-        || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) {
-        return None;
+    let span = e.span();
+    let mut keys = Vec::new();
+    let mut cursor = e;
+    while let Expr::Call { func, args, type_args, .. } = cursor {
+        if !type_args.is_empty() || args.len() != 2
+            || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) {
+            return None;
+        }
+        keys.push(args[1].clone());
+        cursor = &args[0];
     }
-    Some((binding(&args[0], arrays)?, args[1].clone(), *span))
+    let b = binding(cursor, arrays)?;
+    if keys.len() != b.shape.len() { return None; }
+    keys.reverse();
+    if keys.len() == 1 { return Some((b, keys.pop()?, span)); }
+    // A literal in every dimension proves a flat slot; otherwise retain
+    // individual runtime checks. Compute suffix strides from the shape,
+    // not a final flat bounds check alone.
+    let mut strides = vec![1i64; b.shape.len()];
+    for i in (0..b.shape.len()-1).rev() {
+        strides[i] = strides[i+1].checked_mul(b.shape[i+1])?;
+    }
+    let mut known = Some(0i64);
+    for ((key, n), stride) in keys.iter().zip(&b.shape).zip(&strides) {
+        known = known.and_then(|v| v.checked_add(constant_index(key, *n)?.checked_mul(*stride)?));
+    }
+    if let Some(flat) = known { return Some((b, int(flat, span), span)); }
+    let mut offset = None;
+    for ((key, n), stride) in keys.into_iter().zip(&b.shape).zip(strides) {
+        let at = key.span();
+        let checked = call(AXIS, vec![key, int(*n, at)], at);
+        let term = if stride == 1 { checked } else {
+            Expr::Binary { op: BinOp::Mul, left: Box::new(checked), right: Box::new(int(stride, at)), span: at }
+        };
+        offset = Some(match offset {
+            None => term,
+            Some(left) => Expr::Binary { op: BinOp::Add, left: Box::new(left), right: Box::new(term), span },
+        });
+    }
+    Some((b, offset?, span))
+}
+
+/// Rectangular scalar array shape. Reject non-scalar leaves, symbolic
+/// lengths and any invalid suffix layout, including an empty outer array.
+fn scalar_shape(t: &Type) -> Option<(Vec<i64>, &'static str, i64)> {
+    let mut shape = Vec::new();
+    let mut cur = t;
+    while let Type::Array(a) = cur {
+        let FixedArrayLength::Literal(n) = &a.length else { return None; };
+        shape.push(i64::try_from(*n).ok()?);
+        cur = &a.element;
+    }
+    let elem = scalar_element(cur)?;
+    let mut words = 1i64;
+    for n in shape.iter().rev() {
+        words = words.checked_mul(*n)?;
+        if words > i64::MAX / 8 { return None; }
+    }
+    Some((shape, elem, words))
+}
+
+fn flatten_literal(e: Expr, shape: &[i64], out: &mut Vec<Expr>) -> DiagResult<()> {
+    if shape.is_empty() {
+        // A leaf must not be another sequence literal.
+        if matches!(&e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)) {
+            return Err(error("Array literal has excess dimensions", e.span()));
+        }
+        out.push(e);
+        return Ok(());
+    }
+    let at = e.span();
+    let Expr::Call { func, args, type_args, .. } = e else {
+        return Err(error("Array requires a rectangular sequence literal", at));
+    };
+    if !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)
+        || i64::try_from(args.len()).ok() != Some(shape[0]) {
+        return Err(error("Array literal length mismatch in dimension", at));
+    }
+    for child in args { flatten_literal(child, &shape[1..], out)?; }
+    Ok(())
 }
 
 fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>) -> DiagResult<()> {
@@ -172,7 +248,7 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             if let Expr::Field { base, field, .. } = func.as_ref() {
                 if let Some(b) = binding(base, arrays) {
                     if field == "len" && args.is_empty() && type_args.is_empty() {
-                        *e = int(b.len, at);
+                        *e = int(b.shape[0], at);
                         return Ok(());
                     }
                     return Err(error("local Array currently supports only [] and len()", at));
@@ -181,7 +257,7 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             // Direct scalar calls only. Do not let a lambda, indirect
             // invocation, thread intrinsic or other syntax capture storage.
             if !matches!(func.as_ref(), Expr::Ident { name, .. }
-                if !name.starts_with('$') && !arrays.contains_key(name) && !loans.contains_key(name)
+                if (name == AXIS || !name.starts_with('$')) && !arrays.contains_key(name) && !loans.contains_key(name)
                 && name != "thread_spawn" && name != "thread_join")
             {
                 return Err(error("unsupported call in a local Array function", at));
@@ -258,34 +334,21 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 if names.contains(name) {
                     return Err(error("local Array must have a fresh binding", *span));
                 }
-                let FixedArrayLength::Literal(n) = a.length else {
-                    return Err(error("local Array requires a concrete length", a.span));
+                let ty = Type::Array(a.clone());
+                let Some((shape, elem, words)) = scalar_shape(&ty) else {
+                    return Err(error("Array requires a concrete rectangular scalar layout", a.span));
                 };
-                let Some(elem) = scalar_element(&a.element) else {
-                    return Err(error("local Array supports only Int, Float, Bool and Symbol elements", a.span));
-                };
-                if crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_none() {
-                    return Err(error("Array layout exceeds target object size", a.span));
-                }
                 let at = init.span();
-                let Expr::Call { func, args, type_args, .. } = init else {
-                    return Err(error("local Array requires a sequence literal initializer", at));
-                };
-                if !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL) {
-                    return Err(error("local Array requires a sequence literal initializer", at));
-                }
-                if u64::try_from(args.len()).ok() != Some(n) {
-                    return Err(error("Array literal length mismatch", at));
-                }
-                let mut values = std::mem::take(args);
+                let mut values = Vec::new();
+                flatten_literal(init.clone(), &shape, &mut values)?;
                 for e in &mut values { rewrite_expr(e, &arrays, &names, &loans)?; }
                 let original = name.clone();
                 let storage = format!("$array_storage_{}", span.start);
                 let mut operands = Vec::with_capacity(values.len() + 1);
-                operands.push(int(n as i64, a.span));
+                operands.push(int(words, a.span));
                 operands.extend(values);
                 *init = call(&typed_op(INIT, elem), operands, at);
-                let b = Binding { storage: storage.clone(), len: n as i64, elem, frozen: *frozen };
+                let b = Binding { storage: storage.clone(), len: words, shape, elem, frozen: *frozen };
                 // The lowered Int is a compiler-only storage identity. All
                 // source uses of the old name have been or will be rejected
                 // or rewritten; no source name aliases the hidden handle.

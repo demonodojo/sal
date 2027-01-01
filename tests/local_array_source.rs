@@ -140,3 +140,20 @@ fn scalar_array_elements_keep_exact_types() {
         assert!(check(&format!("fn main() -> Int ! panic\n    {body}\n")).is_err());
     }
 }
+
+#[test]
+fn rectangular_nested_literals_and_axis_checks() {
+    let s = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 3], 2] = [[1, 2, 3], [4, 5, 6]]\n    i = 1\n    j = 2\n    xs[i][j] = 40\n    xs[i][j] + xs.len()\n";
+    let ir = check(s).unwrap();
+    assert!(ir.contains("$array_i64_init"), "{ir}");
+    assert!(ir.matches("$array_i64_axis").count() >= 4, "{ir}");
+    assert!(ir.contains("$array_i64_set"), "{ir}");
+    let static_read = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 2], 2] = [[1, 2], [3, 42]]\n    xs[1][1]\n";
+    assert!(!check(static_read).unwrap().contains("$array_i64_axis"));
+    let invalid_axis = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 2], 2] = [[1, 2], [3, 4]]\n    xs[0][2]\n";
+    assert!(check(invalid_axis).unwrap().contains("$array_i64_axis"));
+    let bad = "fn main() -> Int\n    let xs: Array[Array[Int, 2], 2] = [[1], [2, 3, 4]]\n    0\n";
+    assert!(check(bad).is_err());
+    let partial = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 2], 1] = [[1, 2]]\n    xs[0]\n";
+    assert!(check(partial).is_err());
+}

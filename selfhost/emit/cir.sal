@@ -172,7 +172,7 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     args = inst.strs.clone()
     ops = List.new[String]()
     cir_ops(&mut cc, &args, &mut ops)
-    if fname.eq("$array_i64_init") + fname.eq("$array_i64_get") + fname.eq("$array_i64_set") > 0
+    if fname.eq("$array_i64_init") + fname.eq("$array_i64_get") + fname.eq("$array_i64_set") + fname.eq("$array_i64_axis") > 0
         cir_fixed_int_array(&mut cc, &dest, &fname, &args, &ops)
     elsif fname.eq("sal_tensor_lit") == 1
         cir_tensor_lit(&mut cc, &dest, &sc_split(&inst.s5, 44))
@@ -205,6 +205,14 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
 # Local native stack storage, matching the bootstrap's internal array calls.
 # Only straight-line fully initialized Int arrays are represented at present.
 fn cir_fixed_int_array(cc: &mut Cc, dest: &String, fname: &String, args: &List[String], ops: &List[String]) -> Int ! alloc
+    if fname.eq("$array_i64_axis") == 1
+        if ops.len() != 2
+            return cc_line(&mut cc, &"  __builtin_trap();\n")
+        index = cir_arg(ops, 0)
+        length = cir_arg(ops, 1)
+        cir_decl(&mut cc, &"sal_panic")
+        cc_line(&mut cc, &("  if ((uint64_t)(" + index + ") >= (uint64_t)(" + length + ")) { R_sal_panic((int64_t)(uintptr_t)\"Array index out of bounds\"); __builtin_trap(); }\n"))
+        return cir_set(&mut cc, dest, &index)
     if fname.eq("$array_i64_init") == 1
         if args.len() <= 0
             return cc_line(&mut cc, &"  __builtin_trap();\n")

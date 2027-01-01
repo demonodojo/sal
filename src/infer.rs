@@ -2877,6 +2877,16 @@ fn infer_call(
         }
     }
     match name {
+        crate::local_arrays::AXIS => {
+            let [index, Expr::Int { value: length, .. }] = args else {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid internal Array axis", span)]);
+            };
+            let t = check_expr(index, env, ctx, types, entries)?;
+            if *length < 0 || !matches!(t, Type::Named { ref name, ref args, .. } if name == "Int" && args.is_empty()) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "Array index requires exact Int type", span)]);
+            }
+            Ok(named0("Int", span))
+        }
         name if crate::local_arrays::is_op(name) => {
             let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
             let (op, elem) = crate::local_arrays::decode_op(name).expect("recognized Array operation");

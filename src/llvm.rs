@@ -4114,7 +4114,24 @@ fn emit_fixed_int_array_call(
     dest: Option<&str>, func: &str, args: &[String], consts: &HashMap<String, i64>,
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
-    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET};
+    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS};
+    if func == ARRAY_I64_AXIS {
+        assert_eq!(args.len(), 2);
+        let n: u64 = args[1].parse().expect("static Array axis length");
+        assert!(n <= i64::MAX as u64);
+        let index = i64_operand(&args[0], consts);
+        let d = dest.expect("checked axis destination");
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let ok = format!("sal_arr_axis_ok_{label_id}");
+        let bad = format!("sal_arr_axis_bad_{label_id}");
+        s.push_str(&format!("  %sal_arr_axis_check_{t} = icmp ult i64 {index}, {n}\n  br i1 %sal_arr_axis_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{ok}:\n  %{d} = add i64 {index}, 0\n"));
+        *cur_block = ok;
+        return;
+    }
     if func == ARRAY_I64_INIT {
         let d = dest.expect("array storage destination");
         let n: u64 = args.first().expect("array length").parse().expect("static array length");
