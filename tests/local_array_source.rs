@@ -37,11 +37,23 @@ fn reject_unsupported_or_escaping_values() {
         "let xs: Array[Int, 1] = [1]\n    print(xs)\n    0",
         "let xs: Array[Int, 1] = [1]\n    xs = [2]\n    0",
         "let xs: Array[Float, 1] = [1.0]\n    0",
-        "let xs: Array[Int, 1] = [1]\n    while false\n        xs[0] = 2\n    0",
+        "if true\n        let xs: Array[Int, 1] = [1]\n        0\n    xs[0]",
     ] {
         let s = format!("fn main() -> Int ! panic, io, alloc\n    {body}\n");
         assert!(check(&s).is_err(), "{s}");
     }
     assert!(check("fn f(x: Array[Int, 2]) -> Int\n    0\n").is_err());
     assert!(check("fn main() -> Int\n    let xs: Array[Int, 1] = [1]\n    xs[0]\n").is_err());
+}
+
+#[test]
+fn nested_scope_and_loop_lowering() {
+    let source = "fn main() -> Int ! panic\n    total = 0\n    i = 0\n    while i < 3\n        let xs: Array[Int, 2] = [i, 10]\n        xs[1] = xs[0] + 12\n        total = total + xs[1]\n        i = i + 1\n    total + 3\n";
+    let ir = check(source).unwrap();
+    assert!(ir.contains("While"), "{ir}");
+    assert!(ir.contains("$array_i64_init"), "{ir}");
+    assert!(ir.contains("$array_i64_set"), "{ir}");
+    assert!(!ir.contains("sal_list_new"), "{ir}");
+    let branch = "fn main() -> Int ! panic\n    let outer: Array[Int, 1] = [40]\n    if true\n        let inner: Array[Int, 1] = [2]\n        outer[0] + inner[0]\n    else\n        0\n";
+    assert!(check(branch).unwrap().contains("$array_i64_get"));
 }

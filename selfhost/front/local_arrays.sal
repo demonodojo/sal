@@ -33,19 +33,19 @@ fn la_index(e: &Expr, arrays: &List[LocalIntArray]) -> Int ! alloc
             0 - 1
         _ => 0 - 1
 
-fn la_key(e: &Expr, arrays: &List[LocalIntArray], errs: &mut List[String]) -> Expr ! alloc
+fn la_key(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
     match e
-        XCall(name, args, ta, xp) => la_expr(&args.get(1), arrays, errs)
+        XCall(name, args, ta, xp) => la_expr(&args.get(1), arrays, names, errs)
         _ => XNone
 
-fn la_expr(e: &Expr, arrays: &List[LocalIntArray], errs: &mut List[String]) -> Expr ! alloc
+fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
     idx = la_index(e, arrays)
     if idx >= 0
         b = arrays.get(idx)
         actual = List.new[Expr]()
         actual.push(XIdent(b.storage.dup()))
         actual.push(XInt(b.length))
-        actual.push(la_key(e, arrays, errs))
+        actual.push(la_key(e, arrays, names, errs))
         return XCall("$array_local_get", actual, "", 0)
     match e
         XIdent(n) =>
@@ -59,14 +59,14 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], errs: &mut List[String]) -> E
         XBool(_) => tc_expr(e)
         XStr(_) => tc_expr(e)
         XBin(op, l, r) =>
-            left = la_expr(&l, arrays, errs)
-            right = la_expr(&r, arrays, errs)
+            left = la_expr(&l, arrays, names, errs)
+            right = la_expr(&r, arrays, names, errs)
             XBin(op.dup(), left, right)
         XUnary(op, inner) =>
             if op.eq("neg") + op.eq("not") == 0
                 la_fail(errs, &"local Array functions currently disallow explicit borrows")
             else
-                XUnary(op.dup(), la_expr(&inner, arrays, errs))
+                XUnary(op.dup(), la_expr(&inner, arrays, names, errs))
         XCall(name, args, ta, xp) =>
             dot = name.index_of(".")
             if dot > 0
@@ -77,9 +77,22 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], errs: &mut List[String]) -> E
                 return la_fail(errs, &"unsupported call in a local Array function")
             actual = List.new[Expr]()
             for a in &args
-                actual.push(la_expr(&a, arrays, errs))
+                actual.push(la_expr(&a, arrays, names, errs))
             XCall(name.dup(), actual, ta.dup(), xp)
-        _ => la_fail(errs, &"local Array functions currently require straight-line scalar expressions")
+        XBlock(b) => XBlock(la_block(&b, arrays, names, errs))
+        XWhile(cond, b) =>
+            c = la_expr(&cond, arrays, names, errs)
+            XWhile(c, la_block(&b, arrays, names, errs))
+        XIf(cond, tb, eb, has_else, elsifs) =>
+            c = la_expr(&cond, arrays, names, errs)
+            t = la_block(&tb, arrays, names, errs)
+            el = la_block(&eb, arrays, names, errs)
+            rest = List.new[TElsif]()
+            for arm in &elsifs
+                arm_cond = la_expr(&arm.cond, arrays, names, errs)
+                rest.push(TElsif(arm_cond, la_block(&arm.body, arrays, names, errs)))
+            XIf(c, t, el, has_else, rest)
+        _ => la_fail(errs, &"unsupported expression in local Array function")
 
 fn la_literal_length(ty: &String) -> Int ! alloc
     text = trim_spaces(ty.dup())
@@ -93,7 +106,7 @@ fn la_literal_length(ty: &String) -> Int ! alloc
         return 0 - 1
     fixed_array_decimal(&trim_spaces(text.slice(bounds.comma + 1, bounds.close)))
 
-fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], errs: &mut List[String]) -> Expr ! alloc
+fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], names: &List[String], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, ta, xp) =>
             if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != length
@@ -101,7 +114,7 @@ fn la_initializer(e: &Expr, length: Int, arrays: &List[LocalIntArray], errs: &mu
             actual = List.new[Expr]()
             actual.push(XInt(length))
             for a in &args
-                actual.push(la_expr(&a, arrays, errs))
+                actual.push(la_expr(&a, arrays, names, errs))
             XCall("$array_local_init", actual, "", xp)
         _ => la_fail(errs, &"local Array requires a sequence literal initializer")
 
@@ -111,12 +124,35 @@ fn la_has_name(names: &List[String], name: &String) -> Int ! alloc
             return 1
     0
 
+# Discover declarations in the supported raw control-flow forms.
+fn la_block_has_array(b: &TBlock) -> Bool ! alloc
+    for st in &b.stmts
+        if ty_names_fixed_array(&st.ty) == 1 || la_expr_has_array(&st.expr)
+            return true
+    la_expr_has_array(&b.tail)
+
+fn la_expr_has_array(e: &Expr) -> Bool ! alloc
+    match e
+        XBlock(b) => la_block_has_array(&b)
+        XWhile(c, b) => la_expr_has_array(&c) || la_block_has_array(&b)
+        XIf(c, tb, eb, he, elsifs) =>
+            if la_expr_has_array(&c) || la_block_has_array(&tb) || la_block_has_array(&eb)
+                return true
+            for arm in &elsifs
+                if la_expr_has_array(&arm.cond) || la_block_has_array(&arm.body)
+                    return true
+            false
+        XBin(op, l, r) => la_expr_has_array(&l) || la_expr_has_array(&r)
+        XUnary(op, inner) => la_expr_has_array(&inner)
+        XCall(n, args, ta, xp) =>
+            for a in &args
+                if la_expr_has_array(&a)
+                    return true
+            false
+        _ => false
+
 fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
-    found = false
-    for st in &f.body.stmts
-        if ty_names_fixed_array(&st.ty) == 1
-            found = true
-    if !found
+    if !la_block_has_array(&f.body)
         return 0
     if f.mkind != 0 || f.tparams.len() > 0 || f.extern_sym.len() > 0
         errs.push("E_TYPE: local Array requires a non-generic ordinary function")
@@ -125,14 +161,21 @@ fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
     for p in &f.params
         names.push(p.name.dup())
     arrays = List.new[LocalIntArray]()
+    b = la_block(&f.body, &arrays, &names, errs)
+    f.body = b
+    0
+
+fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], errs: &mut List[String]) -> TBlock ! alloc
+    arrays = outer_arrays.clone()
+    names = outer_names.clone()
     stmts = List.new[TStmt]()
-    for st in &f.body.stmts
+    for st in &block.stmts
         if ty_names_fixed_array(&st.ty) == 1
             length = la_literal_length(&st.ty)
             if st.kind != 1 || st.is_let == 0 || length < 0 || length > 9223372036854775807 / 8 || la_has_name(&names, &st.name) == 1
                 errs.push("E_TYPE: expected fresh local Array[Int,N] literal with valid layout")
-                return 0
-            value = la_initializer(&st.expr, length, &arrays, errs)
+                return tc_block(block)
+            value = la_initializer(&st.expr, length, &arrays, &names, errs)
             storage = "$array_storage_" + st.id.to_str()
             arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, st.frozen))
             names.push(st.name.dup())
@@ -140,37 +183,36 @@ fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
         elsif st.kind == 1
             if la_lookup(&arrays, &st.name) >= 0
                 errs.push("E_TYPE: cannot shadow or replace a local Array")
-                return 0
-            value = la_expr(&st.expr, &arrays, errs)
+                return tc_block(block)
+            value = la_expr(&st.expr, &arrays, &names, errs)
             names.push(st.name.dup())
             stmts.push(TStmt(1, st.name.dup(), value, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
         elsif st.kind == 3
             idx = la_index(&st.target, &arrays)
             if idx < 0
                 errs.push("E_TYPE: only local Array subscript assignments are enabled")
-                return 0
+                return tc_block(block)
             b = arrays.get(idx)
             if b.frozen != 0
                 errs.push("E_BORROW: cannot modify a frozen Array")
-                return 0
+                return tc_block(block)
             actual = List.new[Expr]()
             # RHS first, then the index. IR consumes already evaluated operands.
-            actual.push(la_expr(&st.expr, &arrays, errs))
+            actual.push(la_expr(&st.expr, &arrays, &names, errs))
             actual.push(XIdent(b.storage.dup()))
             actual.push(XInt(b.length))
-            actual.push(la_key(&st.target, &arrays, errs))
+            actual.push(la_key(&st.target, &arrays, &names, errs))
             stmts.push(TStmt(0, "", XCall("$array_local_set", actual, "", 0), "", 0, XNone, 0, 0, st.id))
         elsif st.kind == 0 || st.kind == 2
-            value = la_expr(&st.expr, &arrays, errs)
+            value = la_expr(&st.expr, &arrays, &names, errs)
             stmts.push(TStmt(st.kind, "", value, "", 0, XNone, 0, 0, st.id))
         else
             errs.push("E_TYPE: unsupported statement in local Array function")
-            return 0
+            return tc_block(block)
         if errs.len() > 0
-            return 0
-    tail = la_expr(&f.body.tail, &arrays, errs)
-    f.body = TBlock(stmts, tail, f.body.id)
-    0
+            return tc_block(block)
+    tail = la_expr(&block.tail, &arrays, &names, errs)
+    TBlock(stmts, tail, block.id)
 
 # Standalone experimental programs only; imports and type declarations
 # require the general Array ABI and graph-aware type checking.
