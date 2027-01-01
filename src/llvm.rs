@@ -4124,9 +4124,9 @@ fn emit_fixed_int_array_call(
             s.push_str(&format!("  %{d} = add i64 0, 0\n"));
             return;
         }
-        *tmp += 1;
-        let storage = format!("sal_arr_storage_{tmp}");
-        s.push_str(&format!("  %{storage} = alloca [{n} x i64], align 8\n"));
+        // The fixed-size slot was allocated in the entry block. Only
+        // initialization executes here, on every visit to the declaration.
+        let storage = format!("sal_arr_storage_{d}");
         for (i, v) in args[1..].iter().enumerate() {
             *tmp += 1;
             let value = i64_operand(v, consts);
@@ -7184,7 +7184,37 @@ fn known_list(name: &str) -> Option<KnownList> {
 /// Reserves the alloca of each struct built only to be stored in a list (see
 /// `collect_fused_aggs`) and publishes them for the `Aggregate` and list-call emitters.
 /// Must sit in the entry block; `FUSED_AGG` is cleared when the function ends.
+/// Allocate a slot for each lexical declaration, not each execution of it.
+fn emit_fixed_array_slots(instructions: &[IrInst], s: &mut String) {
+    for inst in instructions {
+        match inst {
+            IrInst::Call { dest: Some(d), func, args } if func == crate::ir::ARRAY_I64_INIT => {
+                let n: u64 = args[0].parse().expect("static Array length");
+                assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+                assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+                if n != 0 {
+                    s.push_str(&format!("  %sal_arr_storage_{d} = alloca [{n} x i64], align 8\n"));
+                }
+            }
+            IrInst::If { then_body, else_body, .. } => {
+                emit_fixed_array_slots(then_body, s);
+                emit_fixed_array_slots(else_body, s);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                emit_fixed_array_slots(cond_insts, s);
+                emit_fixed_array_slots(body, s);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { emit_fixed_array_slots(&arm.body, s); }
+                emit_fixed_array_slots(default_body, s);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn begin_fused_aggs(f: &IrFunction, sig: Option<&crate::scalarize::FnSig>, s: &mut String) {
+    emit_fixed_array_slots(&f.instructions, s);
     let mut fused = HashMap::new();
     collect_fused_aggs(&f.instructions, &mut fused);
     let mut slots: Vec<_> = fused.values().collect();

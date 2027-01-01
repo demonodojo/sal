@@ -38,3 +38,32 @@ fn empty_and_invalid_layout() {
     assert!(FixedIntArrayLocal::init("a".into(), 2, vec!["1".into()], 100).is_err());
     assert!(FixedIntArrayLocal::init("a".into(), 1, vec!["1".into()], 7).is_err());
 }
+
+#[test]
+fn nested_init_reserves_slot_in_entry_before_conditional() {
+    let (_, init) = FixedIntArrayLocal::init("inner_array".into(), 2,
+        vec!["11".into(), "22".into()], i64::MAX as u64).unwrap();
+    let instructions = vec![
+        IrInst::If {
+            cond: "index".into(),
+            then_body: vec![init],
+            else_body: vec![],
+            then_val: "0".into(), else_val: "0".into(),
+            dest: "branch".into(), carried: vec![],
+        },
+        IrInst::Return { value: "branch".into() },
+    ];
+    let m = IrModule { functions: vec![IrFunction { name: "array_branch".into(),
+        params: vec!["index".into()], instructions, regions: vec![], dim_params: vec![], host_literals: vec![] }],
+        any_vtables: vec![], extern_fns: vec![] };
+    let opts = LlvmOptions { target: sal_compiler::target::Target::Linux,
+        instrument: false, extern_user_fns: Default::default(), emit_entry_main: false,
+        struct_defs: Default::default(), agg_structs: Default::default(), fn_sigs: Default::default(),
+        program_symbols: vec![] };
+    let ll = emit_llvm(&m, &opts);
+    let slot = ll.find("%sal_arr_storage_inner_array = alloca [2 x i64]").unwrap();
+    let branch = ll[slot..].find("br i1").unwrap() + slot;
+    let store = ll[slot..].find("store i64 11").unwrap() + slot;
+    assert!(slot < branch && branch < store, "{ll}");
+    assert_eq!(ll.matches("%sal_arr_storage_inner_array = alloca").count(), 1);
+}

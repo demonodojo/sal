@@ -213,8 +213,9 @@ fn cir_fixed_int_array(cc: &mut Cc, dest: &String, fname: &String, args: &List[S
             return cc_line(&mut cc, &"  __builtin_trap();\n")
         if n == 0
             return cir_set(&mut cc, dest, &"0")
-        storage = "sal_arr_storage_" + cc_uid(&mut cc).to_str()
-        cc_line(&mut cc, &("  int64_t " + storage + "[" + n.to_str() + "];\n"))
+        # The function prologue declares this fixed-size array. Initialize
+        # it again here rather than allocating storage inside a loop.
+        storage = "sal_arr_storage_" + dest
         for j in 0..n
             cc_line(&mut cc, &("  " + storage + "[" + j.to_str() + "] = " + cir_arg(ops, j + 1) + ";\n"))
         return cir_set(&mut cc, dest, &("((int64_t)(uintptr_t)" + storage + ")"))
@@ -1187,6 +1188,24 @@ fn cir_collect_carried(cc: &mut Cc, carried: &List[Inst]) -> Int ! alloc
         idx = idx + 1
     0
 
+# Mirror the bootstrap's entry-block slots, including declarations inside
+# loops and branches. IR destinations identify lexical declaration sites.
+fn cir_fixed_array_slots(cc: &mut Cc, insts: &List[Inst]) -> Int ! alloc
+    for inst in insts
+        k = inst.kind
+        if k == II_CALL() && inst.s1.eq("$array_i64_init") == 1
+            n = inst.strs.len() - 1
+            if n > 0
+                cc_line(&mut cc, &("  int64_t sal_arr_storage_" + inst.dest + "[" + n.to_str() + "];\n"))
+        elsif k == II_IF() || k == II_WHILE()
+            cir_fixed_array_slots(&mut cc, &inst.b1)
+            cir_fixed_array_slots(&mut cc, &inst.b2)
+        elsif k == II_SWITCH()
+            cir_fixed_array_slots(&mut cc, &inst.b1)
+            for arm in &inst.rows
+                cir_fixed_array_slots(&mut cc, &arm.b1)
+    0
+
 fn cir_decl_locals(cc: &mut Cc, params: &List[String], acc: String) -> String ! alloc
     idx = 0
     out = acc
@@ -1215,6 +1234,7 @@ fn cir_fn(f: &TFn, irf: &IrFn, user: &List[String], linkable: Int, allow_main: I
         orig = tparam_names_list(&f.params)
         insts = sc.run(&f.name, &orig, &irf.insts)
         cir_collect(&mut cc, &insts)
+        cir_fixed_array_slots(&mut cc, &insts)
         cc.temps.fn_body(f, &insts, sc)
         cc.keeps = cc.temps.keeps()
         if cc.keeps == 1

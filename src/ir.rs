@@ -301,8 +301,9 @@ pub(crate) fn is_fixed_array_op(name: &str) -> bool {
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
 /// this handle as a value, return it, merge it into phis, or pass it to calls.
-/// Until lexical lifetime lowering is implemented, construct only in a
-/// straight-line function body, not in a loop or conditional.
+/// The backends reserve one slot per declaration in the function prologue.
+/// Each execution initializes the slot again; the frontend must enforce
+/// lexical visibility and nonescape before permitting loops/conditionals.
 #[derive(Debug, Clone)]
 pub struct FixedIntArrayLocal {
     storage: String,
