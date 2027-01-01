@@ -121,3 +121,165 @@ mod fixed_array_layout_tests {
         assert_eq!(fixed_array_layout(1, 1, LIMIT, LIMIT).unwrap().size, LIMIT);
     }
 }
+
+/// Flattened scalar-word layout for the experimental local Array ABI.
+/// A struct or nested Array occupies its words inline, not a pointer to a
+/// heap object. This is intentionally distinct from repr(C) layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordAggregateLayout {
+    pub words: u64,
+    pub kind: WordAggregateKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WordAggregateKind {
+    Scalar(String),
+    Array { len: u64, element: Box<WordAggregateLayout> },
+    Struct { name: String, fields: Vec<WordAggregateField> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordAggregateField {
+    pub name: String,
+    pub offset_words: u64,
+    pub layout: WordAggregateLayout,
+}
+
+/// A statically checked projection. Dynamic indices will need individual
+/// dimension checks before flattening, not just a final word bounds check.
+#[derive(Debug, Clone, Copy)]
+pub enum WordProjection<'a> {
+    Index(u64),
+    Field(&'a str),
+}
+
+impl WordAggregateLayout {
+    pub fn byte_size(&self) -> Option<u64> { self.words.checked_mul(8) }
+
+    /// Walk every dimension/field before forming the final linear offset.
+    pub fn project(&self, path: &[WordProjection<'_>]) -> Option<(u64, &Self)> {
+        let mut current = self;
+        let mut offset = 0u64;
+        for step in path {
+            match (&current.kind, step) {
+                (WordAggregateKind::Array { len, element }, WordProjection::Index(i)) if i < len => {
+                    offset = offset.checked_add(i.checked_mul(element.words)?)?;
+                    current = element.as_ref();
+                }
+                (WordAggregateKind::Struct { fields, .. }, WordProjection::Field(name)) => {
+                    let field = fields.iter().find(|f| f.name == *name)?;
+                    offset = offset.checked_add(field.offset_words)?;
+                    current = &field.layout;
+                }
+                _ => return None,
+            }
+        }
+        Some((offset, current))
+    }
+
+    pub fn scalar_offset(&self, path: &[WordProjection<'_>]) -> Option<u64> {
+        let (offset, layout) = self.project(path)?;
+        if matches!(&layout.kind, WordAggregateKind::Scalar(_)) && offset < self.words {
+            Some(offset)
+        } else {
+            None
+        }
+    }
+}
+
+/// Compute a checked, recursive scalar-word layout. Do not expand an array
+/// into N individual layout records. Reject unresolved generics, references,
+/// custom Drop, cycles, unknown types, and repr(C), whose ABI is different.
+/// The caller provides the target object-size limit in bytes.
+pub fn word_aggregate_layout(
+    ty: &crate::ast::Type,
+    structs: &HashMap<String, StructDef>,
+    max_object_size: u64,
+) -> Option<WordAggregateLayout> {
+    use crate::ast::{FixedArrayLength, Type};
+    fn rec(ty: &Type, structs: &HashMap<String, StructDef>, limit: u64, visiting: &mut Vec<String>)
+        -> Option<WordAggregateLayout> {
+        let max_words = limit / 8;
+        match ty {
+            Type::Named { name, args, .. } if args.is_empty() => {
+                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol") {
+                    return (max_words >= 1).then(|| WordAggregateLayout {
+                        words: 1, kind: WordAggregateKind::Scalar(name.clone())
+                    });
+                }
+                let def = structs.get(name)?;
+                if def.layout_c || def.has_drop() || !def.type_params.is_empty()
+                    || !def.lifetimes.is_empty() || visiting.contains(name) {
+                    return None;
+                }
+                visiting.push(name.clone());
+                let result = (|| {
+                    let mut words = 0u64;
+                    let mut fields = Vec::with_capacity(def.fields.len());
+                    for f in &def.fields {
+                        if fields.iter().any(|old: &WordAggregateField| old.name == f.name) {
+                            return None;
+                        }
+                        let layout = rec(&f.ty, structs, limit, visiting)?;
+                        let offset_words = words;
+                        words = words.checked_add(layout.words)?;
+                        if words > max_words { return None; }
+                        fields.push(WordAggregateField { name: f.name.clone(), offset_words, layout });
+                    }
+                    Some(WordAggregateLayout {
+                        words, kind: WordAggregateKind::Struct { name: name.clone(), fields }
+                    })
+                })();
+                visiting.pop();
+                result
+            }
+            Type::Array(a) => {
+                let FixedArrayLength::Literal(len) = &a.length else { return None; };
+                if *len > i64::MAX as u64 { return None; }
+                let element = rec(&a.element, structs, limit, visiting)?;
+                let checked = fixed_array_layout(element.byte_size()?, 8, *len, limit)?;
+                Some(WordAggregateLayout { words: checked.size / 8,
+                    kind: WordAggregateKind::Array { len: *len, element: Box::new(element) } })
+            }
+            _ => None,
+        }
+    }
+    rec(ty, structs, max_object_size.min(i64::MAX as u64), &mut Vec::new())
+}
+
+#[cfg(test)]
+mod word_aggregate_tests {
+    use super::*;
+    use crate::ast::Item;
+    use crate::parser::parse_with_array_types;
+
+    #[test]
+    fn nested_arrays_and_structs_are_inline_and_project_each_dimension() {
+        let p = parse_with_array_types("struct Point\n    x: Float\n    y: Float\nstruct Scene\n    points: Array[Array[Point, 3], 2]\n    visible: Bool\n", &[]).unwrap();
+        let defs = collect_struct_defs(&p);
+        let Item::Struct(scene) = &p.items[1] else { panic!("Scene") };
+        let a = word_aggregate_layout(&scene.fields[0].ty, &defs, i64::MAX as u64).unwrap();
+        assert_eq!(a.words, 12);
+        assert_eq!(a.byte_size(), Some(96));
+        use WordProjection::{Index, Field};
+        assert_eq!(a.scalar_offset(&[Index(1), Index(2), Field("y")]), Some(11));
+        assert_eq!(a.scalar_offset(&[Index(0), Index(3), Field("x")]), None);
+        assert_eq!(a.scalar_offset(&[Index(2), Index(0), Field("x")]), None);
+        assert_eq!(a.scalar_offset(&[Index(1), Index(2)]), None);
+        assert_eq!(a.scalar_offset(&[Index(1), Index(2), Field("missing")]), None);
+        assert!(word_aggregate_layout(&scene.fields[0].ty, &defs, 95).is_none());
+    }
+
+    #[test]
+    fn refuse_owned_cycles_and_unresolved_lengths_even_when_empty() {
+        let p = parse_with_array_types("struct Owned\n    text: String\nstruct Cycle\n    next: Cycle\nstruct Example\n    a: Array[Owned, 0]\n    b: Array[Cycle, 1]\n    c: Array[Int, N]\n    d: Array[Array[Int, 2], 0]\n    e: Array[Array[Int, 2], 9223372036854775807]\n", &["N".into()]).unwrap();
+        let defs = collect_struct_defs(&p);
+        let Item::Struct(ex) = &p.items[2] else { panic!("Example") };
+        for i in [0, 1, 2, 4] {
+            assert!(word_aggregate_layout(&ex.fields[i].ty, &defs, i64::MAX as u64).is_none());
+        }
+        let empty = word_aggregate_layout(&ex.fields[3].ty, &defs, i64::MAX as u64).unwrap();
+        assert_eq!(empty.words, 0);
+        assert_eq!(empty.scalar_offset(&[WordProjection::Index(0), WordProjection::Index(0)]), None);
+    }
+}

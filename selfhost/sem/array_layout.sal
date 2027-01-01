@@ -1,3 +1,7 @@
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "array_types.sal"
+
 # Checked layout primitives for native fixed arrays. No allocation, no
 # runtime Array representation yet. The caller supplies actual ABI element
 # size/alignment and maximum object size. -1 denotes invalid arithmetic.
@@ -32,3 +36,82 @@ fn fixed_array_offset(element_size: Int, element_align: Int, length: Int, index:
         return 0 - 1
     stride = fixed_array_stride(element_size, element_align, max_object_size)
     index * stride
+
+# Inline word aggregate layout, matching the experimental scalar ABI.
+# Return -1 for an unsupported layout. Do not expand arrays into entries.
+fn word_aggregate_words(ty: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
+    if max_bytes < 0
+        return 0 - 1
+    visiting = List.new[String]()
+    word_aggregate_words_go(ty, structs, max_bytes / 8, &mut visiting)
+
+fn word_aggregate_words_go(ty: &String, structs: &List[TStruct], limit: Int, visiting: &mut List[String]) -> Int ! alloc
+    text = trim_spaces(ty.dup())
+    if text.eq("Int") + text.eq("Float") + text.eq("Bool") + text.eq("Symbol") > 0
+        if limit < 1
+            return 0 - 1
+        return 1
+    open = text.index_of("[")
+    if open >= 0
+        if trim_spaces(text.slice(0, open)).eq("Array") == 0
+            return 0 - 1
+        b = fixed_array_bounds(&text, open)
+        if b.comma < 0 || b.close != text.len() - 1
+            return 0 - 1
+        n = fixed_array_decimal(&trim_spaces(text.slice(b.comma + 1, b.close)))
+        if n < 0
+            return 0 - 1
+        elem = trim_spaces(text.slice(open + 1, b.comma))
+        words = word_aggregate_words_go(&elem, structs, limit, visiting)
+        if words < 0
+            return 0 - 1
+        if words == 0
+            return 0
+        if n > limit / words
+            return 0 - 1
+        return n * words
+    for name in visiting
+        if name.eq(&text) == 1
+            return 0 - 1
+    for def in structs
+        if def.name.eq(&text) == 1
+            if def.layout_c != 0 || def.is_frame != 0 || def.stays != 0 || def.tparams.len() > 0 || def.lifetimes.len() > 0
+                return 0 - 1
+            for claim in &def.protocols
+                if claim.eq("Drop") == 1
+                    return 0 - 1
+            visiting.push(text.dup())
+            words = 0
+            for field in &def.fields
+                count = word_aggregate_words_go(&field.ty, structs, limit, visiting)
+                if count < 0 || count > limit - words
+                    _old = visiting.pop()
+                    return 0 - 1
+                words = words + count
+            _old = visiting.pop()
+            return words
+    0 - 1
+
+# Static array projection. A separate bound check for every dimension is
+# essential: a flattened index alone could cross into the following row.
+fn word_array_project(element_words: Int, length: Int, index: Int, max_bytes: Int) -> Int
+    if max_bytes < 0 || element_words < 0 || element_words > max_bytes / 8 || length < 0 || index < 0 || index >= length
+        return 0 - 1
+    if element_words == 0
+        return 0
+    if length > (max_bytes / 8) / element_words
+        return 0 - 1
+    index * element_words
+
+fn word_struct_field_offset(ty: &String, field: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
+    total = word_aggregate_words(ty, structs, max_bytes)
+    if total < 0
+        return 0 - 1
+    for def in structs
+        if def.name.eq(ty) == 1
+            offset = 0
+            for f in &def.fields
+                if f.name.eq(field) == 1
+                    return offset
+                offset = offset + word_aggregate_words(&f.ty, structs, max_bytes)
+    0 - 1

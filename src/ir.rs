@@ -340,6 +340,33 @@ impl FixedIntArrayLocal {
     pub fn is_empty(&self) -> bool { self.len == 0 }
 }
 
+/// Compiler-only inline word aggregate. The layout retains shape and
+/// nominal field identities while the native backing storage is flat.
+/// This helper is not a source-level aggregate ABI. In particular only
+/// statically verified scalar projections are exposed here.
+pub struct FixedWordAggregateLocal {
+    storage: FixedIntArrayLocal,
+    layout: crate::layout::WordAggregateLayout,
+}
+
+impl FixedWordAggregateLocal {
+    pub fn init(storage: String, layout: crate::layout::WordAggregateLayout,
+        values: Vec<String>, max_object_size: u64) -> Result<(Self, IrInst), &'static str> {
+        let (storage, inst) = FixedIntArrayLocal::init(storage, layout.words, values, max_object_size)?;
+        Ok((Self { storage, layout }, inst))
+    }
+
+    pub fn read(&self, dest: String, path: &[crate::layout::WordProjection<'_>]) -> Option<IrInst> {
+        let offset = self.layout.scalar_offset(path)?;
+        Some(self.storage.read(dest, offset.to_string()))
+    }
+
+    pub fn replace(&self, path: &[crate::layout::WordProjection<'_>], value: String) -> Option<IrInst> {
+        let offset = self.layout.scalar_offset(path)?;
+        Some(self.storage.replace(offset.to_string(), value))
+    }
+}
+
 /// One `match` arm lowered to a switch case.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SwitchArm {
