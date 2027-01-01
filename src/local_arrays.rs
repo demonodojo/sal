@@ -27,6 +27,8 @@ struct Binding {
 struct Loan {
     array: Binding,
     index: String,
+    // Only a syntactic nonnegative literal in bounds proves disjointness.
+    constant_index: Option<i64>,
     mutable: bool,
 }
 
@@ -34,11 +36,23 @@ fn borrow_error(message: &str, span: Span) -> Vec<Diagnostic> {
     vec![Diagnostic::new(ErrorCode::EBorrow, message, span)]
 }
 
-fn check_access(array: &Binding, loans: &HashMap<String, Loan>, write: bool, at: Span) -> DiagResult<()> {
+fn constant_index(key: &Expr, len: i64) -> Option<i64> {
+    match key {
+        Expr::Int { value, .. } if *value >= 0 && *value < len => Some(*value),
+        _ => None,
+    }
+}
+
+fn indices_overlap(a: Option<i64>, b: Option<i64>) -> bool {
+    !matches!((a, b), (Some(a), Some(b)) if a != b)
+}
+
+fn check_access(array: &Binding, loans: &HashMap<String, Loan>, write: bool, key: Option<i64>, at: Span) -> DiagResult<()> {
     if write && array.frozen {
         return Err(borrow_error("cannot modify or exclusively borrow a frozen Array", at));
     }
-    if loans.values().any(|loan| loan.array.storage == array.storage && (write || loan.mutable)) {
+    if loans.values().any(|loan| loan.array.storage == array.storage
+        && (write || loan.mutable) && indices_overlap(key, loan.constant_index)) {
         return Err(borrow_error("Array access conflicts with an active lexical element loan", at));
     }
     Ok(())
@@ -103,7 +117,7 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
         return Ok(());
     }
     if let Some((b, mut key, span)) = index(e, arrays) {
-        check_access(&b, loans, false, span)?;
+        check_access(&b, loans, false, constant_index(&key, b.len), span)?;
         rewrite_expr(&mut key, arrays, names, loans)?;
         *e = call(GET, vec![ident(&b.storage, span), int(b.len, span), key], span);
         return Ok(());
@@ -193,12 +207,13 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                             return Err(error("Array loan requires matching &Int or &mut Int annotation", *span));
                         }
                     }
-                    check_access(&array, &loans, mutable, at)?;
+                    let proven_index = constant_index(&key, array.len);
+                    check_access(&array, &loans, mutable, proven_index, at)?;
                     rewrite_expr(&mut key, &arrays, &names, &loans)?;
                     let hidden = format!("$array_loan_index_{}", span.start);
                     lowered.push(Stmt::Let { name: hidden.clone(), ty: Some(int_type(key.span())),
                         init: key, frozen: false, stack: false, span: *span });
-                    let loan = Loan { array, index: hidden, mutable };
+                    let loan = Loan { array, index: hidden, constant_index: proven_index, mutable };
                     // Bounds failure belongs to acquisition, even if unused.
                     lowered.push(Stmt::Expr(loan_read(&loan, at)));
                     loans.insert(name.clone(), loan);
@@ -269,7 +284,7 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&loan.array.storage, at),
                         int(loan.array.len, at), ident(&loan.index, at)], *span));
                 } else if let Some((b, mut key, at)) = index(target, &arrays) {
-                    check_access(&b, &loans, true, at)?;
+                    check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
                     rewrite_expr(&mut key, &arrays, &names, &loans)?;
                     *st = Stmt::Expr(call(SET, vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
                 } else if let Expr::Ident { name, .. } = target {
@@ -332,4 +347,17 @@ pub fn parse_local_int_array_program(source: &str) -> DiagResult<Program> {
     crate::names::check(&p)?;
     lower(&mut p)?;
     Ok(p)
+}
+
+#[cfg(test)]
+mod disjoint_index_tests {
+    use super::*;
+    #[test]
+    fn only_different_known_indices_are_disjoint() {
+        assert!(!indices_overlap(Some(0), Some(1)));
+        assert!(indices_overlap(Some(0), Some(0)));
+        assert!(indices_overlap(None, Some(1)));
+        assert!(indices_overlap(Some(1), None));
+        assert!(indices_overlap(None, None));
+    }
 }

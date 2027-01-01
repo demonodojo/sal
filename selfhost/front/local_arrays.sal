@@ -18,6 +18,8 @@ struct LocalIntArrayLoan
     storage: String
     length: Int
     index_name: String
+    # -1 is unknown, not an actual in-bounds index.
+    constant_index: Int
     mutable: Bool
 
 fn la_loan_lookup(loans: &List[LocalIntArrayLoan], name: &String) -> Int ! alloc
@@ -28,12 +30,29 @@ fn la_loan_lookup(loans: &List[LocalIntArrayLoan], name: &String) -> Int ! alloc
         i = i + 1
     0 - 1
 
-fn la_check_access(array: &LocalIntArray, loans: &List[LocalIntArrayLoan], write: Bool, errs: &mut List[String]) -> Bool ! alloc
+# Only a nonnegative literal within the array is a proof. In particular,
+# variables and arithmetic expressions are not assumed stable or distinct.
+fn la_constant_index(e: &Expr, length: Int) -> Int ! alloc
+    match e
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                match args.get(1)
+                    XInt(v) =>
+                        if v >= 0 && v < length
+                            return v
+                    _ => ()
+            0 - 1
+        _ => 0 - 1
+
+fn la_indices_overlap(a: Int, b: Int) -> Bool
+    a < 0 || b < 0 || a == b
+
+fn la_check_access(array: &LocalIntArray, loans: &List[LocalIntArrayLoan], write: Bool, key: Int, errs: &mut List[String]) -> Bool ! alloc
     if write && array.frozen != 0
         errs.push("E_BORROW: cannot modify or exclusively borrow a frozen Array")
         return false
     for loan in loans
-        if loan.storage.eq(&array.storage) == 1 && (write || loan.mutable)
+        if loan.storage.eq(&array.storage) == 1 && (write || loan.mutable) && la_indices_overlap(key, loan.constant_index)
             errs.push("E_BORROW: Array access conflicts with an active lexical element loan")
             return false
     true
@@ -89,7 +108,7 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: 
     idx = la_index(e, arrays)
     if idx >= 0
         b = arrays.get(idx)
-        if !la_check_access(&b, loans, false, errs)
+        if !la_check_access(&b, loans, false, la_constant_index(e, b.length), errs)
             return XNone
         actual = List.new[Expr]()
         actual.push(XIdent(b.storage.dup()))
@@ -240,13 +259,14 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
                     errs.push("E_TYPE: Array loan requires matching &Int or &mut Int annotation")
                     return 0 - 1
             b = arrays.get(ai)
-            if !la_check_access(&b, loans, mutable, errs)
+            proven_index = la_constant_index(&inner, b.length)
+            if !la_check_access(&b, loans, mutable, proven_index, errs)
                 return 0 - 1
             key = la_key(&inner, arrays, names, loans, errs)
             if errs.len() > 0
                 return 0 - 1
             hidden = "$array_loan_index_" + st.id.to_str()
-            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, hidden.dup(), mutable)
+            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, hidden.dup(), proven_index, mutable)
             stmts.push(TStmt(1, hidden, key, "Int", 1, XNone, 0, 0, st.id))
             # Bounds check at acquisition, including an unused loan.
             stmts.push(TStmt(0, "", la_loan_read(&loan), "", 0, XNone, 0, 0, 0))
@@ -302,7 +322,7 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
                     errs.push("E_TYPE: only local Array subscript assignments are enabled")
                     return tc_block(block)
                 b = arrays.get(idx)
-                if !la_check_access(&b, &loans, true, errs)
+                if !la_check_access(&b, &loans, true, la_constant_index(&st.target, b.length), errs)
                     return tc_block(block)
                 actual.push(XIdent(b.storage.dup()))
                 actual.push(XInt(b.length))

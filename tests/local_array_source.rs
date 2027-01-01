@@ -72,10 +72,10 @@ fn lexical_element_loans_lower_without_escaping_addresses() {
 #[test]
 fn loans_are_exclusive_and_cannot_escape_or_rebind() {
     for body in [
-        "let p = &mut xs[0]\n    xs[1]",
-        "let p = &xs[0]\n    xs[1] = 2\n    0",
-        "let p = &xs[0]\n    let q = &mut xs[1]\n    0",
-        "let p = &mut xs[0]\n    let q = &xs[1]\n    0",
+        "let p = &mut xs[0]\n    xs[0]",
+        "let p = &xs[0]\n    xs[0] = 2\n    0",
+        "let p = &xs[0]\n    let q = &mut xs[0]\n    0",
+        "let p = &mut xs[0]\n    let q = &xs[0]\n    0",
         "let p = &xs[0]\n    *p = 2\n    0",
         "let p = &mut xs[0]\n    p",
         "let p = &xs[0]\n    q = p\n    0",
@@ -92,4 +92,28 @@ fn loans_are_exclusive_and_cannot_escape_or_rebind() {
 fn unused_loan_still_checks_bounds_at_acquisition() {
     let s = "fn main() -> Int ! panic\n    let xs: Array[Int, 0] = []\n    let p = &xs[0]\n    0\n";
     assert!(check(s).unwrap().contains("$array_i64_get"));
+}
+
+#[test]
+fn disjoint_literal_indices_allow_independent_mutation() {
+    let source = "fn main() -> Int ! panic\n    let xs: Array[Int, 3] = [10, 20, 1]\n    let a = &mut xs[0]\n    let b = &mut xs[1]\n    *a = *a + 11\n    *b = *b + xs[2]\n    xs[2] = 0\n    *a + *b\n";
+    let ir = check(source).unwrap();
+    assert!(ir.matches("$array_i64_set").count() >= 3, "{ir}");
+    let shared = "fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [20, 22]\n    let a = &xs[0]\n    let b = &mut xs[1]\n    *b = *b + 1\n    *a + *b\n";
+    assert!(check(shared).is_ok());
+}
+
+#[test]
+fn dynamic_or_equal_indices_remain_conflicting() {
+    for body in [
+        "i = 1\n    let p = &mut xs[0]\n    xs[i]",
+        "i = 1\n    let p = &mut xs[i]\n    xs[0]",
+        "i = 1\n    let p = &xs[i]\n    let q = &mut xs[0]\n    0",
+        "let p = &mut xs[0]\n    let q = &mut xs[0]\n    0",
+        "let p = &mut xs[0]\n    let q = &mut xs[0 + 1]\n    0",
+        "let p = &mut xs[0]\n    if true\n        xs[0] = 2\n    0",
+    ] {
+        let s = format!("fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [1, 2]\n    {body}\n");
+        assert!(check(&s).is_err(), "{s}");
+    }
 }
