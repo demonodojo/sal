@@ -199,7 +199,7 @@ fn dense_owned_literal_rejects_nonowners_and_unsupported_access() {
         "let xs: Array[String, 2] = [\"a\"]\n    0",
         "let xs: Array[String, 1] = [42]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs[0]",
-        "let xs: Array[String, 1] = [\"a\"]\n    xs[0] = \"b\"\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    xs[0] = 42\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    let p = &xs[0]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs",
     ] {
@@ -253,4 +253,39 @@ fn dense_owned_literal_break_lowers_through_scope_exit() {
     assert!(ir.contains("While"), "{ir}");
     assert!(ir.contains("$array_string_append"), "{ir}");
     assert_eq!(ir.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+}
+
+#[test]
+fn dense_owned_replacement_evaluates_rhs_then_index() {
+    let src = r#"fn fresh() -> String ! alloc
+    str_slice("second", 0, 3)
+fn position() -> Int
+    0
+fn main() -> Int ! alloc, panic
+    let xs: Array[String, 1] = ["first"]
+    xs[position()] = fresh()
+    xs.len()
+"#;
+    let ir = check(src).unwrap();
+    let main = ir.split("fn main").last().unwrap();
+    let rhs = main.find("func: \"fresh\"").unwrap();
+    let idx = main.find("func: \"position\"").unwrap();
+    let replace = main.find("$array_string_replace").unwrap();
+    let cleanup = main.find("$array_string_drop_prefix").unwrap();
+    assert!(rhs < idx && idx < replace && replace < cleanup, "{ir}");
+    assert_eq!(main.matches("$array_string_replace").count(), 1, "{ir}");
+    assert_eq!(main.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+}
+
+#[test]
+fn dense_owned_replacement_rejects_reference_and_wrong_index_type() {
+    for assignment in [
+        "xs[true] = \"b\"",
+        "xs[0] = 42",
+        "xs[0] = xs[0]",
+        "xs[0] = &xs[0]",
+    ] {
+        let src = format!("fn main() -> Int ! alloc, panic\n    let xs: Array[String, 1] = [\"a\"]\n    {assignment}\n    xs.len()\n");
+        assert!(check(&src).is_err(), "{src}");
+    }
 }

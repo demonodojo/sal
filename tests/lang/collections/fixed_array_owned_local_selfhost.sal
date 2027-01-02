@@ -51,4 +51,32 @@ fn main() -> Int ! alloc
                 XTry(_) => ()
                 _ => return 10
         _ => return 10
+    errs3 = List.new[String]()
+    replacement = "fn main() -> Int ! alloc, panic\n    let xs: Array[String, 1] = [\"a\"]\n    xs[position()] = fresh()\n    xs.len()\n"
+    rp3 = parse_local_int_array_program(&replacement, &mut errs3)
+    if errs3.len() > 0 || rp3.fns.len() != 1
+        return 11
+    body = rp3.fns.get(0).body
+    if body.stmts.len() != 6
+        return 12
+    match &body.stmts.get(3).expr
+        XCall(n, _, _, _) =>
+            if n.eq("fresh") == 0
+                return 13
+        _ => return 13
+    match &body.stmts.get(4).expr
+        XCall(n, _, _, _) =>
+            if n.eq("position") == 0
+                return 14
+        _ => return 14
+    match &body.stmts.get(5).expr
+        XCall(n, args, _, xp) =>
+            if n.eq("$array_string_replace") == 0 || args.len() != 4 || xp <= 0
+                return 15
+            match &args.get(3)
+                XIdent(owner) =>
+                    if owner.eq(&body.stmts.get(3).name) == 0
+                        return 16
+                _ => return 16
+        _ => return 15
     42

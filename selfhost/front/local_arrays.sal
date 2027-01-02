@@ -435,8 +435,8 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
             1
         _ => 0
 
-# Dense owner construction exposes length only. The existing scalar
-# projection checker rejects String reads, loans and stores. Each append
+# Dense owner construction exposes length and write-only replacement.
+# The existing scalar projection checker rejects String reads and loans. Each append
 # updates the prefix only after evaluating and transferring its owner.
 fn la_owned_literal(st: &TStmt, storage: &String, length: Int, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String], stmts: &mut List[TStmt]) -> Int ! alloc
     match &st.expr
@@ -462,6 +462,45 @@ fn la_owned_literal(st: &TStmt, storage: &String, length: Int, arrays: &List[Loc
         _ =>
             errs.push("E_TYPE: owned Array requires a sequence literal")
             0
+
+# Separate write-only target recognition. String never enters la_project,
+# so a read or a lexical loan cannot accidentally obtain an owner handle.
+# Returns 1 if handled, 0 for an ordinary scalar target, -1 on rejection.
+fn la_owned_replace(st: &TStmt, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String], stmts: &mut List[TStmt]) -> Int ! alloc
+    match &st.target
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2 || ta.len() > 0
+                return 0
+            root = match &args.get(0)
+                XIdent(n) => la_lookup(arrays, &n)
+                _ => 0 - 1
+            if root < 0
+                return 0
+            b = arrays.get(root)
+            if la_array_element(&b.ty).eq("String") == 0
+                return 0
+            if !la_check_access(&b, loans, true, la_literal_index(&args.get(1), b.length), errs)
+                return 0 - 1
+            owner = "$array_replace_owner_" + st.id.to_str()
+            index = "$array_replace_index_" + st.id.to_str()
+            rhs = la_expr(&st.expr, arrays, names, loans, defs, errs)
+            key = la_expr(&args.get(1), arrays, names, loans, defs, errs)
+            if errs.len() > 0
+                return 0 - 1
+            # Keep the new owner live across evaluation of the index. The
+            # existing try cleanup sees it as a normal local, before the move.
+            stmts.push(TStmt(1, owner.dup(), rhs, "", 1, XNone, 1, 0, st.id))
+            stmts.push(TStmt(1, index.dup(), key, "", 1, XNone, 1, 0, 0))
+            actual = List.new[Expr]()
+            actual.push(XIdent(b.storage.dup()))
+            actual.push(XInt(b.length))
+            actual.push(XIdent(index))
+            actual.push(XIdent(owner))
+            # Reuse the removed source subscript's call position for
+            # argument move flags, rather than an anonymous xp=0 call.
+            stmts.push(TStmt(0, "", XCall("$array_string_replace", actual, "", xp), "", 0, XNone, 0, 0, 0))
+            1
+        _ => 0
 
 fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> TBlock ! alloc
     arrays = outer_arrays.clone()
@@ -501,6 +540,11 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
             names.push(st.name.dup())
             stmts.push(TStmt(1, st.name.dup(), value, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
         elsif st.kind == 3
+            handled = la_owned_replace(&st, &arrays, &names, &loans, defs, errs, &mut stmts)
+            if handled < 0
+                return tc_block(block)
+            if handled == 1
+                continue
             actual = List.new[Expr]()
             # RHS first, then the index. IR consumes evaluated operands.
             actual.push(la_expr(&st.expr, &arrays, &names, &loans, defs, errs))

@@ -249,6 +249,19 @@ fn index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, 
     Some((b, key, span))
 }
 
+// A write-only projection for a fully constructed dense String array.
+// Do not expose String through the scalar GET/loan path.
+fn owned_index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, Span)> {
+    let Expr::Call { func, args, type_args, span } = e else { return None };
+    if !type_args.is_empty() || args.len() != 2
+        || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) {
+        return None;
+    }
+    let b = binding(&args[0], arrays)?;
+    if b.elem != "String" { return None; }
+    Some((b, args[1].clone(), *span))
+}
+
 fn flatten_literal(e: Expr, layout: &WordAggregateLayout, names: &HashSet<String>, out: &mut Vec<(&'static str, Expr)>) -> DiagResult<()> {
     match &layout.kind {
         WordAggregateKind::Scalar(name) => {
@@ -363,9 +376,9 @@ fn rewrite_function(f: &mut FnDef, defs: &HashMap<String, StructDef>) -> DiagRes
     rewrite_block(&mut f.body, &HashMap::new(), &names, &HashMap::new(), defs)
 }
 
-// The dense String cut exposes only length. Indexing and loans remain
-// rejected by the scalar projection walker, and whole-array uses cannot
-// escape. Each append is its own statement, so a failed try evaluating a
+// The dense String cut exposes length and write-only replacement.
+// Reads and loans remain rejected by the scalar projection walker, and
+// whole-array uses cannot escape. Each append is its own statement, so a failed try evaluating a
 // later owner observes exactly the prefix stored by earlier statements.
 fn lower_owned_literal(init: &Expr, storage: &str, len: i64, span: Span,
     arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>,
@@ -494,7 +507,27 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
             Stmt::Assign { target, value, span } => {
                 // RHS precedes the index, including if either reads this array.
                 rewrite_expr(value, &arrays, &names, &loans, defs)?;
-                if let Some(loan) = deref_loan(target, &loans) {
+                if let Some((b, mut key, at)) = owned_index(target, &arrays) {
+                    check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
+                    // Evaluate the RHS into a real owned local before evaluating
+                    // the index. A failing try in the index releases that local
+                    // and the unchanged array via the common drop elaborator.
+                    // Neither operand is duplicated; the final call moves only
+                    // the RHS local and leaves the initialized prefix unchanged.
+                    let owner = format!("$array_replace_owner_{}", span.start);
+                    let index = format!("$array_replace_index_{}", span.start);
+                    let rhs_at = Span { end: value.span().start, ..value.span() };
+                    let key_at = Span { end: key.span().start, ..key.span() };
+                    lowered.push(Stmt::Let { name: owner.clone(), ty: None, init: value.clone(),
+                        frozen: true, stack: false, span: rhs_at });
+                    lowered.push(Stmt::Let { name: index.clone(), ty: None, init: key,
+                        frozen: true, stack: false, span: key_at });
+                    let use_at = Span { start: span.end, ..*span };
+                    *st = Stmt::Expr(call(crate::ir::ARRAY_STRING_REPLACE, vec![
+                        ident(&b.storage, at), int(b.len, at), ident(&index, key_at), ident(&owner, use_at),
+                    ], *span));
+                } else if let Some(loan) = deref_loan(target, &loans) {
                     if !loan.mutable {
                         return Err(borrow_error("cannot write through a shared Array element loan", target.span()));
                     }
