@@ -506,6 +506,37 @@ fn la_owned_replace(st: &TStmt, arrays: &List[LocalIntArray], names: &List[Strin
             1
         _ => 0
 
+# Only a direct subscript in a fresh explicit let is a move. Borrowed
+# expression contexts and ordinary scalar reads remain deliberately gated.
+fn la_owned_take(st: &TStmt, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> Expr ! alloc
+    match &st.expr
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2 || ta.len() > 0
+                return la_expr(&st.expr, arrays, names, loans, defs, errs)
+            root = match &args.get(0)
+                XIdent(n) => la_lookup(arrays, &n)
+                _ => 0 - 1
+            if root < 0
+                return la_expr(&st.expr, arrays, names, loans, defs, errs)
+            b = arrays.get(root)
+            if la_array_element(&b.ty).eq("String") == 0
+                return la_expr(&st.expr, arrays, names, loans, defs, errs)
+            if st.is_let == 0 || la_has_name(names, &st.name) == 1
+                return la_fail(errs, &"String Array take requires a fresh let binding")
+            ty = trim_spaces(st.ty.dup())
+            if ty.len() > 0 && ty.eq("String") == 0
+                return la_fail(errs, &"String Array take requires an owned String binding")
+            if !la_check_access(&b, loans, true, la_literal_index(&args.get(1), b.length), errs)
+                return XNone
+            key = la_expr(&args.get(1), arrays, names, loans, defs, errs)
+            actual = List.new[Expr]()
+            actual.push(XIdent(b.storage.dup()))
+            actual.push(XInt(b.length))
+            actual.push(XIdent(array_owned_prefix_name(&b.storage)))
+            actual.push(key)
+            XCall("$array_string_take", actual, "", xp)
+        _ => la_expr(&st.expr, arrays, names, loans, defs, errs)
+
 fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> TBlock ! alloc
     arrays = outer_arrays.clone()
     names = outer_names.clone()
@@ -540,7 +571,7 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
             if la_lookup(&arrays, &st.name) >= 0 || la_loan_lookup(&loans, &st.name) >= 0
                 errs.push("E_BORROW: cannot shadow or replace a local Array or element loan")
                 return tc_block(block)
-            value = la_expr(&st.expr, &arrays, &names, &loans, defs, errs)
+            value = la_owned_take(&st, &arrays, &names, &loans, defs, errs)
             names.push(st.name.dup())
             stmts.push(TStmt(1, st.name.dup(), value, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
         elsif st.kind == 3

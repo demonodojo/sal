@@ -1488,6 +1488,9 @@ pub(crate) fn value_kind(init: &Expr) -> Option<(&'static str, bool)> {
             match name.as_str() {
                 // The payload `take_moved_payloads` moved out of a box the fn owns.
                 "enum_take" => taken_kind(init).map(|k| (k, false)),
+                // The checked Array take yields a unique String owner and
+                // leaves a tombstone; its result has an ordinary String drop.
+                crate::ir::ARRAY_STRING_TAKE => Some(("free", false)),
                 // The element moves out of the list: `elem_release` decides by the list.
                 "list_pop" => None,
                 // SPEC «Frontera de asas»: a cast of a handle somebody else owns.

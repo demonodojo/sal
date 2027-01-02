@@ -249,8 +249,8 @@ fn index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, 
     Some((b, key, span))
 }
 
-// A write-only projection for a fully constructed dense String array.
-// Do not expose String through the scalar GET/loan path.
+// A direct projection for a fully constructed String array.
+// Only explicit owner binding and replacement may use it, never scalar GET/loans.
 fn owned_index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, Span)> {
     let Expr::Call { func, args, type_args, span } = e else { return None };
     if !type_args.is_empty() || args.len() != 2
@@ -497,11 +497,32 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 let s = *span;
                 if let Stmt::Let { ty, .. } = st { *ty = Some(int_type(s)); }
             }
-            Stmt::Let { name, init, span, .. } => {
+            Stmt::Let { name, ty, init, span, .. } => {
                 if arrays.contains_key(name) || loans.contains_key(name) {
                     return Err(error("cannot shadow a local Array", *span));
                 }
-                rewrite_expr(init, &arrays, &names, &loans, defs)?;
+                if let Some((b, mut key, at)) = owned_index(init, &arrays) {
+                    // Only a fresh explicit owner binding is enabled. In
+                    // particular do not silently turn a borrowed use in an
+                    // arbitrary expression into a destructive move.
+                    if names.contains(name) {
+                        return Err(error("String Array take requires a fresh let binding", *span));
+                    }
+                    if ty.as_ref().is_some_and(|t| !matches!(t, Type::Named { name, args, .. }
+                        if name == "String" && args.is_empty())) {
+                        return Err(error("String Array take requires an owned String binding", *span));
+                    }
+                    check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
+                    let prefix = crate::ir::owned_array_prefix_name(&b.storage);
+                    // The operands before key are scalar reads. The take
+                    // happens only after key evaluation succeeds.
+                    *init = call(crate::ir::ARRAY_STRING_TAKE, vec![
+                        ident(&b.storage, at), int(b.len, at), ident(&prefix, at), key,
+                    ], at);
+                } else {
+                    rewrite_expr(init, &arrays, &names, &loans, defs)?;
+                }
                 names.insert(name.clone());
             }
             Stmt::Assign { target, value, span } => {
