@@ -1,0 +1,33 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/sem/borrowck.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn loan_error(body: &String) -> String ! alloc
+    src = "fn read(s: &String) -> Int\n    s.len()\nfn f(i: Int) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n" + body + "\n"
+    errs = List.new[String]()
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0
+        return errs.get(0).dup()
+    progs = List.new[TProgram]()
+    result = check_borrows(&tp, &progs)
+    match result
+        Err(msg) => msg
+        Ok(_) => ""
+
+fn main() -> Int ! alloc
+    if loan_error(&"    let r = &xs[0]\n    let q = &xs[0]\n    read(r) + read(q)").len() > 0
+        return 1
+    if loan_error(&"    let r: &String = &xs[0]\n    n = read(r)\n    xs[0] = \"c\"\n    n").len() > 0
+        return 2
+    if loan_error(&"    let r = &xs[0]\n    let s = xs[1]\n    read(r)").len() > 0
+        return 3
+    if loan_error(&"    let r = &xs[0]\n    xs[0] = \"c\"\n    read(r)").index_of("E_BORROW") < 0
+        return 4
+    if loan_error(&"    let r = &xs[0]\n    let s = xs[0]\n    read(r)").index_of("E_BORROW") < 0
+        return 5
+    if loan_error(&"    let r = &xs[i]\n    xs[1] = \"c\"\n    read(r)").index_of("E_BORROW") < 0
+        return 6
+    if loan_error(&"    let s = xs[0]\n    let r = &xs[0]\n    0").index_of("E_MOVED") < 0
+        return 7
+    42

@@ -200,7 +200,7 @@ fn dense_owned_literal_rejects_nonowners_and_unsupported_access() {
         "let xs: Array[String, 1] = [42]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs[0]",
         "let xs: Array[String, 1] = [\"a\"]\n    xs[0] = 42\n    0",
-        "let xs: Array[String, 1] = [\"a\"]\n    let p = &xs[0]\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    let p = &mut xs[0]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs",
     ] {
         let src = format!("fn main() -> Int ! panic, alloc\n    {body}\n");
@@ -377,11 +377,48 @@ fn source_take_keeps_other_expression_contexts_gated() {
     for body in [
         "    let s: &String = xs[0]",
         "    let s: Int = xs[0]",
-        "    let s = &xs[0]",
+        "    let s = &mut xs[0]",
         "    xs[0]",
         "    let s = xs[0]\n    let s = xs[0]",
     ] {
         let src = format!("{head}{body}\n    0\n");
         assert!(parse_local_int_array_program(&src).is_err(), "{src}");
     }
+}
+
+#[test]
+fn shared_string_slot_loan_uses_last_use_and_disjoint_places() {
+    let head = "fn read(s: &String) -> Int\n    s.len()\nfn f(i: Int) -> Int ! alloc, panic\n    let xs: Array[String, 2] = [str_slice(\"first\", 0, 3), \"b\"]\n";
+    for body in [
+        "    let r = &xs[0]\n    let q = &xs[0]\n    read(r) + read(q)",
+        "    let r: &String = &xs[0]\n    n = read(r)\n    xs[0] = \"c\"\n    n",
+        "    let r = &xs[0]\n    let s = xs[1]\n    read(r)",
+        "    let r = &xs[0]\n    xs[1] = \"c\"\n    read(r)",
+        "    let r = &xs[0]\n    n = read(r)\n    let s = xs[0]\n    n",
+    ] {
+        let src = format!("{head}{body}\n");
+        let ir = checked_owned_take(&src).unwrap();
+        assert!(ir.contains("$array_string_at"), "{ir}");
+        assert_eq!(ir.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+    }
+    for body in [
+        "    let r = &xs[0]\n    xs[0] = \"c\"\n    read(r)",
+        "    let r = &xs[0]\n    let s = xs[0]\n    read(r)",
+        "    let r = &xs[i]\n    xs[1] = \"c\"\n    read(r)",
+        "    let r = &xs[0]\n    let s = xs[i]\n    read(r)",
+        "    let r = &xs[0]\n    let q = r\n    xs[0] = \"c\"\n    read(q)",
+    ] {
+        let src = format!("{head}{body}\n");
+        let err = checked_owned_take(&src).unwrap_err();
+        assert!(err.iter().any(|d| d.code == sal_compiler::diag::ErrorCode::EBorrow), "{src}: {err:?}");
+    }
+}
+
+#[test]
+fn shared_string_slot_requires_live_owner_and_cannot_escape_storage() {
+    let moved = "fn f() -> Int ! panic\n    let xs: Array[String, 1] = [\"a\"]\n    let s = xs[0]\n    let r = &xs[0]\n    0\n";
+    let errs = checked_owned_take(moved).unwrap_err();
+    assert!(errs.iter().any(|d| d.code == sal_compiler::diag::ErrorCode::EMoved), "{errs:?}");
+    let escape = "fn f() -> &String ! panic\n    let xs: Array[String, 1] = [\"a\"]\n    let r = &xs[0]\n    r\n";
+    assert!(checked_owned_take(escape).is_err());
 }

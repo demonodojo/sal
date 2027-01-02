@@ -418,6 +418,36 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
     for mut statement in std::mem::take(&mut block.stmts) {
         if let Stmt::Let { name, ty, init: Expr::Unary { op, expr, .. }, span, .. } = &statement {
             if matches!(op, UnOp::Ref | UnOp::RefMut) {
+                if let Some((array, mut key, at)) = owned_index(expr, &arrays) {
+                    if matches!(op, UnOp::RefMut) {
+                        return Err(borrow_error("mutable String Array slot references require the owned cell ABI", *span));
+                    }
+                    if names.contains(name) || loans.contains_key(name) {
+                        return Err(borrow_error("Array loan requires a fresh local binding", *span));
+                    }
+                    if ty.as_ref().is_some_and(|t| !matches!(t, Type::Ref { mutable: false, inner, .. }
+                        if matches!(inner.as_ref(), Type::Named { name, args, .. }
+                            if name == "String" && args.is_empty()))) {
+                        return Err(error("String Array loan requires a shared String reference", *span));
+                    }
+                    check_access(&array, &loans, false, constant_index(&key, array.len), at)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
+                    let prefix = crate::ir::owned_array_prefix_name(&array.storage);
+                    let operand_at = Span { end: at.start, ..at };
+                    // This is an ordinary reference binding, not a local
+                    // lexical capability in the scalar loan table.
+                    let mut lowered_stmt = statement.clone();
+                    if let Stmt::Let { init, .. } = &mut lowered_stmt {
+                        let ref_span = init.span();
+                        *init = call(crate::ir::ARRAY_STRING_AT, vec![
+                            ident(&array.storage, operand_at), int(array.len, operand_at),
+                            ident(&prefix, operand_at), key,
+                        ], ref_span);
+                    }
+                    names.insert(name.clone());
+                    lowered.push(lowered_stmt);
+                    continue;
+                }
                 if let Some((array, mut key, at)) = index(expr, &arrays) {
                     let mutable = matches!(op, UnOp::RefMut);
                     if names.contains(name) || loans.contains_key(name) {

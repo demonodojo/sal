@@ -1516,17 +1516,18 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
-    slot_at = bk_tick(c)
-    if mode != 0
-        c.fl.array_call(name, args)
-        if name.eq("$array_string_at") == 1
-            bk_read(c, &bk_array_slot(args, 3), slot_at)
-        elsif name.eq("$array_string_take") == 1
-            bk_write(c, &bk_array_slot(args, 3), slot_at)
-        elsif name.eq("$array_string_replace") + name.eq("$array_string_append") > 0
-            bk_write(c, &bk_array_slot(args, 2), slot_at)
-        elsif name.eq("$array_string_drop_prefix") == 1 && args.len() == 3
-            bk_write(c, &bk_place(&args.get(0)), slot_at)
+    if array_owned_op(name) > 0
+        slot_at = bk_tick(c)
+        if mode != 0
+            c.fl.array_call(name, args)
+            if name.eq("$array_string_at") == 1
+                bk_read(c, &bk_array_slot(args, 3), slot_at)
+            elsif name.eq("$array_string_take") == 1
+                bk_write(c, &bk_array_slot(args, 3), slot_at)
+            elsif name.eq("$array_string_replace") + name.eq("$array_string_append") > 0
+                bk_write(c, &bk_array_slot(args, 2), slot_at)
+            elsif name.eq("$array_string_drop_prefix") == 1 && args.len() == 3
+                bk_write(c, &bk_place(&args.get(0)), slot_at)
     bk_protocol_recv(c, name, mode, bk_tick(c))
     bk_method_recv(c, name, args, mode, bk_tick(c))
     bk_recv_loan(c, name, args, mode, bk_tick(c))

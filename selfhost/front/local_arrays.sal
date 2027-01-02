@@ -405,6 +405,39 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
         XUnary(op, inner) =>
             if op.eq("ref") + op.eq("refmut") == 0
                 return 0
+            # Shared String loans use the ordinary reference origin/last-use
+            # machinery; do not enter the transitional scalar loan table.
+            match &inner
+                XCall(n, args, ta, xp) =>
+                    if n.eq("$mapping_index") == 1 && args.len() == 2 && ta.len() == 0
+                        root = match &args.get(0)
+                            XIdent(an) => la_lookup(arrays, &an)
+                            _ => 0 - 1
+                        if root >= 0
+                            owner_array = arrays.get(root)
+                            if la_array_element(&owner_array.ty).eq("String") == 1
+                                if op.eq("refmut") == 1
+                                    errs.push("E_BORROW: mutable String Array slot references require the owned cell ABI")
+                                    return 0 - 1
+                                if la_has_name(names, &st.name) == 1
+                                    errs.push("E_BORROW: Array loan requires a fresh local binding")
+                                    return 0 - 1
+                                annotation = trim_spaces(st.ty.dup())
+                                if annotation.len() > 0 && (annotation.char(0) != 38 || ty_is_mut_ref(&annotation) == 1 || ty_deref(&annotation).eq("String") == 0)
+                                    errs.push("E_TYPE: String Array loan requires a shared String reference")
+                                    return 0 - 1
+                                if !la_check_access(&owner_array, loans, false, la_literal_index(&args.get(1), owner_array.length), errs)
+                                    return 0 - 1
+                                key = la_expr(&args.get(1), arrays, names, loans, defs, errs)
+                                actual = List.new[Expr]()
+                                actual.push(XIdent(owner_array.storage.dup()))
+                                actual.push(XInt(owner_array.length))
+                                actual.push(XIdent(array_owned_prefix_name(&owner_array.storage)))
+                                actual.push(key)
+                                stmts.push(TStmt(1, st.name.dup(), XCall("$array_string_at", actual, "", xp), st.ty.dup(), 1, XNone, st.frozen, 0, st.id))
+                                names.push(st.name.dup())
+                                return 1
+                _ => ()
             projection = la_project(&inner, arrays, defs)
             if projection.root < 0
                 return 0
