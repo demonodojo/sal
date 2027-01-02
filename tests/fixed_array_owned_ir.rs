@@ -61,3 +61,46 @@ fn partial_initialization_reserves_and_stores_before_advancing_prefix() {
     assert!(FixedOwnedStringArrayLocal::reserve("".into(), 0, 0).is_err());
     assert!(FixedOwnedStringArrayLocal::reserve("empty".into(), 0, 0).is_ok());
 }
+
+#[test]
+fn owned_take_checks_prefix_and_liveness_before_clearing_slot() {
+    let (a, reserve) = FixedOwnedStringArrayLocal::reserve("holes".into(), 3, 24).unwrap();
+    let instructions = vec![
+        reserve,
+        a.append("p1".into(), "0".into(), "first".into()),
+        a.append("p2".into(), "p1".into(), "second".into()),
+        a.take("taken".into(), "p2".into(), "index".into()),
+        // Refill a hole by replacing zero; cleanup must still visit p2 words.
+        a.replace("index".into(), "replacement".into()),
+        a.drop_prefix("p2".into()),
+        IrInst::Return { value: "taken".into() },
+    ];
+    let m = IrModule { functions: vec![IrFunction { name: "take_array_test".into(),
+        params: vec!["first".into(), "second".into(), "index".into(), "replacement".into()],
+        instructions, regions: vec![], dim_params: vec![], host_literals: vec![] }],
+        any_vtables: vec![], extern_fns: vec![] };
+    let ir = ir_to_text(&m);
+    assert!(ir.contains("$array_string_take"));
+    let opts = LlvmOptions { target: sal_compiler::target::Target::Linux,
+        instrument: false, extern_user_fns: Default::default(), emit_entry_main: false,
+        struct_defs: Default::default(), agg_structs: Default::default(), fn_sigs: Default::default(),
+        program_symbols: vec![] };
+    let ll = emit_llvm(&m, &opts);
+    let prefix = ll.find("icmp ule i64 %p2, 3").unwrap();
+    let index = ll.find("icmp ult i64 %index, %p2").unwrap();
+    let load = ll.find(" = load i64, ptr %sal_arr_take_slot_").unwrap();
+    let check = ll.find(" = icmp ne i64 %sal_arr_take_word_").unwrap();
+    let clear = ll.find("store i64 0, ptr %sal_arr_take_slot_").unwrap();
+    let publish = ll.find("%taken = add i64 %sal_arr_take_word_").unwrap();
+    let refill = ll.find("store i64 %replacement, ptr %sal_arr_slot_").unwrap();
+    let cleanup = ll.rfind("icmp ule i64 %p2, 3").unwrap();
+    assert!(prefix < index && index < load && load < check && check < clear
+        && clear < publish && publish < refill && refill < cleanup, "{ll}");
+    assert!(!ll[prefix..publish].contains("call void @sal_free"), "{ll}");
+    assert!(ll.contains("icmp ne i64 %first, 0"));
+    assert!(ll.contains("icmp ne i64 %replacement, 0"));
+    assert!(ll.contains("call void @sal_panic(ptr @sal_array_dead)"));
+    assert!(ll.contains("store i64 0, ptr %sal_arr_drop_slot_"));
+    assert_eq!(ll.matches("alloca [3 x i64]").count(), 1);
+    assert!(!ll.contains("call i64 @$array_string_take"));
+}

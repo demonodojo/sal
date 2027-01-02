@@ -390,11 +390,12 @@ impl FixedWordAggregateLocal {
     }
 }
 
-/// Internal dense Array[String,N] operations. Every value passed to init
-/// or replace must already be a uniquely transferred owned String word.
-/// The caller tracks liveness and must arrange cleanup on all exits.
-/// A drop prefix is contiguous, initialized, and contains no moved-out
-/// holes; it is consumed by cleanup. Never use as an ordinary scalar value.
+/// Internal Array[String,N] operations. Every value passed to init,
+/// append or replace must already be a nonnull uniquely transferred owner.
+/// The initialized prefix is a high-water mark, with zero tombstones for
+/// moved slots. The caller arranges cleanup on all exits and must not
+/// replace uninitialized words outside that prefix. Never expose storage
+/// as an ordinary scalar value.
 pub struct FixedOwnedStringArrayLocal {
     storage: FixedIntArrayLocal,
 }
