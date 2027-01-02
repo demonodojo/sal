@@ -4115,7 +4115,7 @@ fn emit_fixed_int_array_call(
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
     use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
-        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE};
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND};
     if func == ARRAY_STRING_DROP_PREFIX {
         assert_eq!(args.len(), 3);
         assert!(dest.is_none());
@@ -4164,6 +4164,18 @@ fn emit_fixed_int_array_call(
         *cur_block = ok;
         return;
     }
+    if func == ARRAY_STRING_RESERVE {
+        assert_eq!(args.len(), 1);
+        let d = dest.expect("array storage destination");
+        let n: u64 = args[0].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        if n == 0 {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        } else {
+            s.push_str(&format!("  %{d} = ptrtoint ptr %sal_arr_storage_{d} to i64\n"));
+        }
+        return;
+    }
     if func == ARRAY_I64_INIT {
         let d = dest.expect("array storage destination");
         let n: u64 = args.first().expect("array length").parse().expect("static array length");
@@ -4185,7 +4197,7 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
         return;
     }
-    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_STRING_REPLACE));
+    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_STRING_REPLACE | ARRAY_STRING_APPEND));
     assert_eq!(args.len(), if func == ARRAY_I64_GET { 3 } else { 4 });
     let n: u64 = args[1].parse().expect("static array length");
     assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
@@ -4215,6 +4227,10 @@ fn emit_fixed_int_array_call(
             s.push_str(&format!("  %sal_arr_old_ptr_{t} = inttoptr i64 %sal_arr_old_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_old_ptr_{t})\n"));
         }
         s.push_str(&format!("  store i64 {value}, ptr %sal_arr_slot_{t}, align 8\n"));
+        if func == ARRAY_STRING_APPEND {
+            let d = dest.expect("new initialized prefix destination");
+            s.push_str(&format!("  %{d} = add i64 {index}, 1\n"));
+        }
     }
 }
 
@@ -7241,9 +7257,13 @@ fn known_list(name: &str) -> Option<KnownList> {
 fn emit_fixed_array_slots(instructions: &[IrInst], s: &mut String) {
     for inst in instructions {
         match inst {
-            IrInst::Call { dest: Some(d), func, args } if func == crate::ir::ARRAY_I64_INIT => {
+            IrInst::Call { dest: Some(d), func, args } if func == crate::ir::ARRAY_I64_INIT || func == crate::ir::ARRAY_STRING_RESERVE => {
                 let n: u64 = args[0].parse().expect("static Array length");
-                assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+                if func == crate::ir::ARRAY_STRING_RESERVE {
+                    assert_eq!(args.len(), 1);
+                } else {
+                    assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+                }
                 assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
                 if n != 0 {
                     s.push_str(&format!("  %sal_arr_storage_{d} = alloca [{n} x i64], align 8\n"));

@@ -29,3 +29,35 @@ fn dense_owned_cleanup_emits_a_loop_and_checked_replacement() {
     assert!(ll.contains("call void @sal_free(ptr %sal_arr_drop_ptr_"), "{ll}");
     assert!(!ll.contains("call void @$array_string_"));
 }
+
+#[test]
+fn partial_initialization_reserves_and_stores_before_advancing_prefix() {
+    let (a, reserve) = FixedOwnedStringArrayLocal::reserve("partial".into(), 3, 24).unwrap();
+    let instructions = vec![
+        reserve,
+        a.append("p1".into(), "0".into(), "first".into()),
+        a.append("p2".into(), "p1".into(), "second".into()),
+        a.drop_prefix("p2".into()),
+        IrInst::Return { value: "0".into() },
+    ];
+    let m = IrModule { functions: vec![IrFunction { name: "partial_array_test".into(),
+        params: vec!["first".into(), "second".into()], instructions, regions: vec![],
+        dim_params: vec![], host_literals: vec![] }], any_vtables: vec![], extern_fns: vec![] };
+    let opts = LlvmOptions { target: sal_compiler::target::Target::Linux,
+        instrument: false, extern_user_fns: Default::default(), emit_entry_main: false,
+        struct_defs: Default::default(), agg_structs: Default::default(), fn_sigs: Default::default(),
+        program_symbols: vec![] };
+    let ll = emit_llvm(&m, &opts);
+    assert_eq!(ll.matches("%sal_arr_storage_partial = alloca [3 x i64]").count(), 1, "{ll}");
+    assert!(ll.contains("icmp ult i64 0, 3") && ll.contains("icmp ult i64 %p1, 3"), "{ll}");
+    let first = ll.find("store i64 %first, ptr %sal_arr_slot_").unwrap();
+    let advance1 = ll.find("%p1 = add i64 0, 1").unwrap();
+    let second = ll.find("store i64 %second, ptr %sal_arr_slot_").unwrap();
+    let advance2 = ll.find("%p2 = add i64 %p1, 1").unwrap();
+    assert!(first < advance1 && advance1 < second && second < advance2, "{ll}");
+    assert!(ll.contains("icmp ule i64 %p2, 3"), "{ll}");
+    assert!(!ll.contains("sal_arr_old_word_"), "append must not load or release a previous owner: {ll}");
+    assert!(FixedOwnedStringArrayLocal::reserve("bad".into(), 2, 15).is_err());
+    assert!(FixedOwnedStringArrayLocal::reserve("".into(), 0, 0).is_err());
+    assert!(FixedOwnedStringArrayLocal::reserve("empty".into(), 0, 0).is_ok());
+}

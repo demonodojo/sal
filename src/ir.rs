@@ -297,10 +297,12 @@ pub(crate) const ARRAY_I64_SET: &str = "$array_i64_set";
 pub(crate) const ARRAY_I64_AXIS: &str = "$array_i64_axis";
 pub(crate) const ARRAY_STRING_DROP_PREFIX: &str = "$array_string_drop_prefix";
 pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
+pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
+pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
     matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
-        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE)
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -384,6 +386,30 @@ pub struct FixedOwnedStringArrayLocal {
 }
 
 impl FixedOwnedStringArrayLocal {
+    /// Reserve uninitialized native storage. Each execution starts a new
+    /// construction with prefix length zero; previous owners must already
+    /// have been destroyed. No element is read or written by this operation.
+    pub fn reserve(storage: String, len: u64, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        if storage.is_empty() { return Err("missing Array storage identity"); }
+        if crate::layout::fixed_array_layout(8, 8, len, max_object_size.min(i64::MAX as u64)).is_none() {
+            return Err("Array layout exceeds target object size");
+        }
+        let inst = IrInst::Call { dest: Some(storage.clone()), func: ARRAY_STRING_RESERVE.into(),
+            args: vec![len.to_string()] };
+        Ok((Self { storage: FixedIntArrayLocal { storage, len } }, inst))
+    }
+
+    /// Initialize exactly the next slot, without dropping uninitialized
+    /// memory. Return the new prefix length only after storing the owner.
+    /// The caller must pass the current live prefix, a fresh SSA destination
+    /// and a uniquely transferred owner, and use the new prefix on every exit.
+    pub fn append(&self, dest: String, initialized: String, moved_owner: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_APPEND.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, moved_owner,
+        ] }
+    }
+
     pub fn init(storage: String, len: u64, moved_owners: Vec<String>, max_object_size: u64)
         -> Result<(Self, IrInst), &'static str> {
         let (storage, inst) = FixedIntArrayLocal::init(storage, len, moved_owners, max_object_size)?;
