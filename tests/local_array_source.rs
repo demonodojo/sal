@@ -157,3 +157,26 @@ fn rectangular_nested_literals_and_axis_checks() {
     let partial = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 2], 1] = [[1, 2]]\n    xs[0]\n";
     assert!(check(partial).is_err());
 }
+
+#[test]
+fn struct_array_fields_use_inline_words_and_exact_types() {
+    let s = "struct Point\n    x: Int\n    y: Float\n    visible: Bool\nfn main() -> Int ! panic\n    let xs: Array[Point, 2] = [Point(10, 1.5, true), Point(20, 2.5, false)]\n    i = 1\n    xs[i].x = 42\n    if xs[0].visible\n        xs[i].x\n    else\n        0\n";
+    let ir = check(s).unwrap();
+    assert!(ir.contains("$array_i64_init"), "{ir}");
+    assert!(ir.contains("$array_i64_axis"), "{ir}");
+    assert!(ir.contains("$array_i64_set"), "{ir}");
+    let loans = "struct Pair\n    x: Int\n    y: Int\nfn main() -> Int ! panic\n    let xs: Array[Pair, 1] = [Pair(20, 22)]\n    let a = &mut xs[0].x\n    let b = &mut xs[0].y\n    *a + *b\n";
+    assert!(check(loans).is_ok());
+    for body in [
+        "let xs: Array[Point, 1] = [Point(1, 2, true)]\n    0",
+        "let xs: Array[Point, 1] = [Point(1, 2.0)]\n    0",
+        "let xs: Array[Point, 1] = [Point(1, 2.0, true)]\n    xs[0].missing",
+        "let xs: Array[Point, 1] = [Point(1, 2.0, true)]\n    xs[0].y = 3\n    0",
+        "let xs: Array[Point, 1] = [Point(1, 2.0, true)]\n    let p: &mut Int = &mut xs[0].y\n    0",
+        "let xs: Array[Point, 1] = [Point(1, 2.0, true)]\n    let p = &mut xs[0].x\n    xs[0].x",
+        "let xs: Array[Point, 1] = [Point(1, 2.0, true)]\n    xs[0]",
+    ] {
+        let s = format!("struct Point\n    x: Int\n    y: Float\n    visible: Bool\nfn main() -> Int ! panic\n    {body}\n");
+        assert!(check(&s).is_err(), "{s}");
+    }
+}

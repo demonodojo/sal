@@ -5655,6 +5655,22 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
+            if fname == crate::local_arrays::MIXED_INIT {
+                let Expr::Int { value: n, .. } = &args[0] else { unreachable!("static aggregate size") };
+                let mut values = Vec::new();
+                for pair in args[1..].chunks_exact(2) {
+                    // Scalar tags are compile-time metadata; the scalar
+                    // ABI already transports Float as its unmodified bits.
+                    values.push(lower_expr(&pair[1], instructions, env, counter, regions,
+                        tensors, dim_params, fn_names, host_literals, strings));
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                let (_, inst) = FixedIntArrayLocal::init(dest.clone(), *n as u64, values, i64::MAX as u64)
+                    .expect("validated local aggregate layout");
+                instructions.push(inst);
+                return dest;
+            }
             if fname == crate::local_arrays::AXIS {
                 let Expr::Int { value: n, .. } = &args[1] else { unreachable!("static axis length") };
                 let index = lower_expr(&args[0], instructions, env, counter, regions,

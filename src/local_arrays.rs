@@ -5,6 +5,8 @@
 //! keep storage identities scoped to their lexical declaration blocks.
 use std::collections::{HashMap, HashSet};
 use crate::ast::*;
+use crate::layout::{WordAggregateLayout, WordAggregateKind, word_aggregate_layout};
+use std::rc::Rc;
 use crate::diag::{DiagResult, Diagnostic, ErrorCode};
 use crate::span::Span;
 
@@ -12,6 +14,16 @@ pub(crate) const INIT: &str = "$array_local_init";
 pub(crate) const GET: &str = "$array_local_get";
 pub(crate) const SET: &str = "$array_local_set";
 pub(crate) const AXIS: &str = "$array_local_axis";
+pub(crate) const MIXED_INIT: &str = "$array_local_init_mixed";
+
+// Immediate tags on mixed initialization are checked before lowering.
+// They are not stored in the array or evaluated at runtime.
+pub(crate) fn word_tag_type(tag: i64) -> Option<&'static str> {
+    match tag { 0 => Some("Int"), 1 => Some("Float"), 2 => Some("Bool"), 3 => Some("Symbol"), _ => None }
+}
+fn word_tag(elem: &str) -> i64 {
+    match elem { "Int" => 0, "Float" => 1, "Bool" => 2, "Symbol" => 3, _ => unreachable!("scalar layout") }
+}
 
 // The frontend operation encodes the exact element type. IR uses the
 // existing scalar word ABI, including Float's unmodified IEEE-754 bits.
@@ -54,7 +66,8 @@ fn scalar_element(t: &Type) -> Option<&'static str> {
 struct Binding {
     storage: String,
     len: i64, // total scalar words
-    shape: Vec<i64>,
+    layout: Rc<WordAggregateLayout>,
+    // For a projected scalar this is the exact type of that slot.
     elem: &'static str,
     frozen: bool,
 }
@@ -134,97 +147,153 @@ fn binding(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<Binding> {
     }
 }
 
+enum AccessStep {
+    Index(Expr),
+    Field(String),
+}
+
+fn root_length(b: &Binding) -> i64 {
+    match &b.layout.kind {
+        WordAggregateKind::Array { len, .. } => *len as i64,
+        _ => unreachable!("local array root"),
+    }
+}
+
+fn leaf_type(name: &str) -> Option<&'static str> {
+    match name {
+        "Int" => Some("Int"), "Float" => Some("Float"),
+        "Bool" => Some("Bool"), "Symbol" => Some("Symbol"), _ => None,
+    }
+}
+
+fn uniform_scalar(layout: &WordAggregateLayout) -> Option<&'static str> {
+    match &layout.kind {
+        WordAggregateKind::Scalar(name) => leaf_type(name),
+        WordAggregateKind::Array { element, .. } => uniform_scalar(element),
+        // Preserve the per-field types of a struct even when all happen
+        // to be identical. Mixed initialization checks each leaf.
+        WordAggregateKind::Struct { .. } => None,
+    }
+}
+
+fn add_offset(left: Option<Expr>, right: Expr, span: Span) -> Expr {
+    match left {
+        None => right,
+        Some(left) => Expr::Binary { op: BinOp::Add, left: Box::new(left), right: Box::new(right), span },
+    }
+}
+
+// Walk the actual layout, including field offsets and checked axes. Only
+// a full projection to a scalar is permitted; an aggregate never escapes.
 fn index(e: &Expr, arrays: &HashMap<String, Binding>) -> Option<(Binding, Expr, Span)> {
     let span = e.span();
-    let mut keys = Vec::new();
+    let mut steps = Vec::new();
     let mut cursor = e;
-    while let Expr::Call { func, args, type_args, .. } = cursor {
-        if !type_args.is_empty() || args.len() != 2
-            || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) {
-            return None;
+    loop {
+        match cursor {
+            Expr::Call { func, args, type_args, .. } if type_args.is_empty() && args.len() == 2
+                && matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_INDEX) => {
+                    steps.push(AccessStep::Index(args[1].clone()));
+                    cursor = &args[0];
+                }
+            Expr::Field { base, field, .. } => {
+                steps.push(AccessStep::Field(field.clone()));
+                cursor = base;
+            }
+            _ => break,
         }
-        keys.push(args[1].clone());
-        cursor = &args[0];
     }
-    let b = binding(cursor, arrays)?;
-    if keys.len() != b.shape.len() { return None; }
-    keys.reverse();
-    if keys.len() == 1 { return Some((b, keys.pop()?, span)); }
-    // A literal in every dimension proves a flat slot; otherwise retain
-    // individual runtime checks. Compute suffix strides from the shape,
-    // not a final flat bounds check alone.
-    let mut strides = vec![1i64; b.shape.len()];
-    for i in (0..b.shape.len()-1).rev() {
-        strides[i] = strides[i+1].checked_mul(b.shape[i+1])?;
+    let mut b = binding(cursor, arrays)?;
+    if steps.is_empty() { return None; }
+    steps.reverse();
+    let mut layout = b.layout.as_ref();
+    // Preserve the original scalar rank-one path and final bounds check.
+    if steps.len() == 1 {
+        if let (AccessStep::Index(key), WordAggregateKind::Array { element, .. }) = (&steps[0], &layout.kind) {
+            if let WordAggregateKind::Scalar(name) = &element.kind {
+                b.elem = leaf_type(name)?;
+                return Some((b, key.clone(), span));
+            }
+        }
     }
-    let mut known = Some(0i64);
-    for ((key, n), stride) in keys.iter().zip(&b.shape).zip(&strides) {
-        known = known.and_then(|v| v.checked_add(constant_index(key, *n)?.checked_mul(*stride)?));
-    }
-    if let Some(flat) = known { return Some((b, int(flat, span), span)); }
     let mut offset = None;
-    for ((key, n), stride) in keys.into_iter().zip(&b.shape).zip(strides) {
-        let at = key.span();
-        let checked = call(AXIS, vec![key, int(*n, at)], at);
-        let term = if stride == 1 { checked } else {
-            Expr::Binary { op: BinOp::Mul, left: Box::new(checked), right: Box::new(int(stride, at)), span: at }
-        };
-        offset = Some(match offset {
-            None => term,
-            Some(left) => Expr::Binary { op: BinOp::Add, left: Box::new(left), right: Box::new(term), span },
-        });
-    }
-    Some((b, offset?, span))
-}
-
-/// Rectangular scalar array shape. Reject non-scalar leaves, symbolic
-/// lengths and any invalid suffix layout, including an empty outer array.
-fn scalar_shape(t: &Type) -> Option<(Vec<i64>, &'static str, i64)> {
-    let mut shape = Vec::new();
-    let mut cur = t;
-    while let Type::Array(a) = cur {
-        let FixedArrayLength::Literal(n) = &a.length else { return None; };
-        shape.push(i64::try_from(*n).ok()?);
-        cur = &a.element;
-    }
-    let elem = scalar_element(cur)?;
-    let mut words = 1i64;
-    for n in shape.iter().rev() {
-        words = words.checked_mul(*n)?;
-        if words > i64::MAX / 8 { return None; }
-    }
-    Some((shape, elem, words))
-}
-
-fn flatten_literal(e: Expr, shape: &[i64], out: &mut Vec<Expr>) -> DiagResult<()> {
-    if shape.is_empty() {
-        // A leaf must not be another sequence literal.
-        if matches!(&e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)) {
-            return Err(error("Array literal has excess dimensions", e.span()));
+    let mut known = Some(0i64);
+    for step in steps {
+        match (step, &layout.kind) {
+            (AccessStep::Index(key), WordAggregateKind::Array { len, element }) => {
+                let n = *len as i64;
+                let stride = element.words as i64;
+                let literal = constant_index(&key, n);
+                known = known.and_then(|v| v.checked_add(literal?.checked_mul(stride)?));
+                let at = key.span();
+                let checked = call(AXIS, vec![key, int(n, at)], at);
+                let term = if stride == 1 { checked } else {
+                    Expr::Binary { op: BinOp::Mul, left: Box::new(checked), right: Box::new(int(stride, at)), span: at }
+                };
+                offset = Some(add_offset(offset, term, span));
+                layout = element;
+            }
+            (AccessStep::Field(name), WordAggregateKind::Struct { fields, .. }) => {
+                let field = fields.iter().find(|f| f.name == name)?;
+                let word = field.offset_words as i64;
+                known = known.and_then(|v| v.checked_add(word));
+                if word != 0 { offset = Some(add_offset(offset, int(word, span), span)); }
+                layout = &field.layout;
+            }
+            _ => return None,
         }
-        out.push(e);
-        return Ok(());
     }
-    let at = e.span();
-    let Expr::Call { func, args, type_args, .. } = e else {
-        return Err(error("Array requires a rectangular sequence literal", at));
-    };
-    if !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)
-        || i64::try_from(args.len()).ok() != Some(shape[0]) {
-        return Err(error("Array literal length mismatch in dimension", at));
+    let WordAggregateKind::Scalar(name) = &layout.kind else { return None; };
+    b.elem = leaf_type(name)?;
+    let key = if let Some(flat) = known { int(flat, span) } else { offset? };
+    Some((b, key, span))
+}
+
+fn flatten_literal(e: Expr, layout: &WordAggregateLayout, names: &HashSet<String>, out: &mut Vec<(&'static str, Expr)>) -> DiagResult<()> {
+    match &layout.kind {
+        WordAggregateKind::Scalar(name) => {
+            if matches!(&e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)) {
+                return Err(error("Array literal has excess dimensions", e.span()));
+            }
+            let elem = leaf_type(name).ok_or_else(|| error("unsupported scalar field", e.span()))?;
+            out.push((elem, e));
+        }
+        WordAggregateKind::Array { len, element } => {
+            let at = e.span();
+            let Expr::Call { func, args, type_args, .. } = e else {
+                return Err(error("Array requires a rectangular sequence literal", at));
+            };
+            if !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)
+                || u64::try_from(args.len()).ok() != Some(*len) {
+                return Err(error("Array literal length mismatch in dimension", at));
+            }
+            for child in args { flatten_literal(child, element, names, out)?; }
+        }
+        WordAggregateKind::Struct { name, fields } => {
+            let at = e.span();
+            let Expr::Call { func, args, type_args, .. } = e else {
+                return Err(error("Array struct element requires a direct positional constructor", at));
+            };
+            if names.contains(name) || !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name: actual, .. } if actual == name)
+                || args.len() != fields.len() {
+                return Err(error("Array struct constructor must match the declared type and fields", at));
+            }
+            for (child, field) in args.into_iter().zip(fields) {
+                flatten_literal(child, &field.layout, names, out)?;
+            }
+        }
     }
-    for child in args { flatten_literal(child, &shape[1..], out)?; }
     Ok(())
 }
 
-fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>) -> DiagResult<()> {
+fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>, defs: &HashMap<String, StructDef>) -> DiagResult<()> {
     if let Some(loan) = deref_loan(e, loans) {
         *e = loan_read(&loan, e.span());
         return Ok(());
     }
     if let Some((b, mut key, span)) = index(e, arrays) {
         check_access(&b, loans, false, constant_index(&key, b.len), span)?;
-        rewrite_expr(&mut key, arrays, names, loans)?;
+        rewrite_expr(&mut key, arrays, names, loans, defs)?;
         *e = call(&typed_op(GET, b.elem), vec![ident(&b.storage, span), int(b.len, span), key], span);
         return Ok(());
     }
@@ -240,15 +309,15 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
         | Expr::Unit { .. } | Expr::Ident { .. } => Ok(()),
         Expr::String { parts, .. } if parts.is_empty() => Ok(()),
         Expr::Binary { left, right, .. } => {
-            rewrite_expr(left, arrays, names, loans)?;
-            rewrite_expr(right, arrays, names, loans)
+            rewrite_expr(left, arrays, names, loans, defs)?;
+            rewrite_expr(right, arrays, names, loans, defs)
         }
-        Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => rewrite_expr(expr, arrays, names, loans),
+        Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => rewrite_expr(expr, arrays, names, loans, defs),
         Expr::Call { func, type_args, args, .. } => {
             if let Expr::Field { base, field, .. } = func.as_ref() {
                 if let Some(b) = binding(base, arrays) {
                     if field == "len" && args.is_empty() && type_args.is_empty() {
-                        *e = int(b.shape[0], at);
+                        *e = int(root_length(&b), at);
                         return Ok(());
                     }
                     return Err(error("local Array currently supports only [] and len()", at));
@@ -262,25 +331,25 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             {
                 return Err(error("unsupported call in a local Array function", at));
             }
-            for a in args { rewrite_expr(a, arrays, names, loans)?; }
+            for a in args { rewrite_expr(a, arrays, names, loans, defs)?; }
             Ok(())
         }
-        Expr::Block(b) => rewrite_block(b, arrays, names, loans),
+        Expr::Block(b) => rewrite_block(b, arrays, names, loans, defs),
         Expr::If { cond, then_block, elsifs, else_block, .. } => {
-            rewrite_expr(cond, arrays, names, loans)?;
-            rewrite_block(then_block, arrays, names, loans)?;
+            rewrite_expr(cond, arrays, names, loans, defs)?;
+            rewrite_block(then_block, arrays, names, loans, defs)?;
             for arm in elsifs {
-                rewrite_expr(&mut arm.cond, arrays, names, loans)?;
-                rewrite_block(&mut arm.body, arrays, names, loans)?;
+                rewrite_expr(&mut arm.cond, arrays, names, loans, defs)?;
+                rewrite_block(&mut arm.body, arrays, names, loans, defs)?;
             }
-            if let Some(b) = else_block { rewrite_block(b, arrays, names, loans)?; }
+            if let Some(b) = else_block { rewrite_block(b, arrays, names, loans, defs)?; }
             Ok(())
         }
         _ => Err(error("unsupported expression in local Array function", at)),
     }
 }
 
-fn rewrite_function(f: &mut FnDef) -> DiagResult<()> {
+fn rewrite_function(f: &mut FnDef, defs: &HashMap<String, StructDef>) -> DiagResult<()> {
     // Detect declarations even inside control flow, without using the
     // post-desugaring walker on raw for/parallel/inline-for statements.
     let tree = serde_json::to_value(&f.body)
@@ -290,10 +359,10 @@ fn rewrite_function(f: &mut FnDef) -> DiagResult<()> {
         return Err(error("local Array construction currently requires a non-generic ordinary function", f.span));
     }
     let names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    rewrite_block(&mut f.body, &HashMap::new(), &names, &HashMap::new())
+    rewrite_block(&mut f.body, &HashMap::new(), &names, &HashMap::new(), defs)
 }
 
-fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, outer_names: &HashSet<String>, outer_loans: &HashMap<String, Loan>) -> DiagResult<()> {
+fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, outer_names: &HashSet<String>, outer_loans: &HashMap<String, Loan>, defs: &HashMap<String, StructDef>) -> DiagResult<()> {
     // Each lexical block starts with the visible outer bindings. Only
     // scalar values can cross its boundary; newly declared arrays do not.
     let mut arrays = outer_arrays.clone();
@@ -315,7 +384,7 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     }
                     let proven_index = constant_index(&key, array.len);
                     check_access(&array, &loans, mutable, proven_index, at)?;
-                    rewrite_expr(&mut key, &arrays, &names, &loans)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
                     let hidden = format!("$array_loan_index_{}", span.start);
                     lowered.push(Stmt::Let { name: hidden.clone(), ty: Some(int_type(key.span())),
                         init: key, frozen: false, stack: false, span: *span });
@@ -335,20 +404,30 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     return Err(error("local Array must have a fresh binding", *span));
                 }
                 let ty = Type::Array(a.clone());
-                let Some((shape, elem, words)) = scalar_shape(&ty) else {
-                    return Err(error("Array requires a concrete rectangular scalar layout", a.span));
+                let Some(layout) = word_aggregate_layout(&ty, defs, i64::MAX as u64) else {
+                    return Err(error("Array requires a concrete scalar-only inline aggregate layout", a.span));
                 };
+                let words = layout.words as i64;
+                let uniform = uniform_scalar(&layout);
                 let at = init.span();
                 let mut values = Vec::new();
-                flatten_literal(init.clone(), &shape, &mut values)?;
-                for e in &mut values { rewrite_expr(e, &arrays, &names, &loans)?; }
+                flatten_literal(init.clone(), &layout, &names, &mut values)?;
+                for (_, e) in &mut values { rewrite_expr(e, &arrays, &names, &loans, defs)?; }
                 let original = name.clone();
                 let storage = format!("$array_storage_{}", span.start);
-                let mut operands = Vec::with_capacity(values.len() + 1);
-                operands.push(int(words, a.span));
-                operands.extend(values);
-                *init = call(&typed_op(INIT, elem), operands, at);
-                let b = Binding { storage: storage.clone(), len: words, shape, elem, frozen: *frozen };
+                let mut operands = vec![int(words, a.span)];
+                if let Some(elem) = uniform {
+                    operands.extend(values.into_iter().map(|(_, e)| e));
+                    *init = call(&typed_op(INIT, elem), operands, at);
+                } else {
+                    for (elem, value) in values {
+                        operands.push(int(word_tag(elem), value.span()));
+                        operands.push(value);
+                    }
+                    *init = call(MIXED_INIT, operands, at);
+                }
+                let b = Binding { storage: storage.clone(), len: words, layout: Rc::new(layout),
+                    elem: uniform.unwrap_or("Int"), frozen: *frozen };
                 // The lowered Int is a compiler-only storage identity. All
                 // source uses of the old name have been or will be rejected
                 // or rewritten; no source name aliases the hidden handle.
@@ -363,12 +442,12 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                 if arrays.contains_key(name) || loans.contains_key(name) {
                     return Err(error("cannot shadow a local Array", *span));
                 }
-                rewrite_expr(init, &arrays, &names, &loans)?;
+                rewrite_expr(init, &arrays, &names, &loans, defs)?;
                 names.insert(name.clone());
             }
             Stmt::Assign { target, value, span } => {
                 // RHS precedes the index, including if either reads this array.
-                rewrite_expr(value, &arrays, &names, &loans)?;
+                rewrite_expr(value, &arrays, &names, &loans, defs)?;
                 if let Some(loan) = deref_loan(target, &loans) {
                     if !loan.mutable {
                         return Err(borrow_error("cannot write through a shared Array element loan", target.span()));
@@ -378,7 +457,7 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                         int(loan.array.len, at), ident(&loan.index, at)], *span));
                 } else if let Some((b, mut key, at)) = index(target, &arrays) {
                     check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
-                    rewrite_expr(&mut key, &arrays, &names, &loans)?;
+                    rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
                     *st = Stmt::Expr(call(&typed_op(SET, b.elem), vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
                 } else if let Expr::Ident { name, .. } = target {
                     if arrays.contains_key(name) || loans.contains_key(name) {
@@ -389,20 +468,20 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     return Err(error("only scalar local or Array subscript assignments are enabled", *span));
                 }
             }
-            Stmt::Expr(e) => rewrite_expr(e, &arrays, &names, &loans)?,
+            Stmt::Expr(e) => rewrite_expr(e, &arrays, &names, &loans, defs)?,
             Stmt::Return { value, .. } => {
-                if let Some(v) = value { rewrite_expr(v, &arrays, &names, &loans)?; }
+                if let Some(v) = value { rewrite_expr(v, &arrays, &names, &loans, defs)?; }
             }
             Stmt::While { cond, body, .. } => {
-                rewrite_expr(cond, &arrays, &names, &loans)?;
-                rewrite_block(body, &arrays, &names, &loans)?;
+                rewrite_expr(cond, &arrays, &names, &loans, defs)?;
+                rewrite_block(body, &arrays, &names, &loans, defs)?;
             }
             Stmt::Break { .. } => {}
             _ => return Err(error("unsupported statement in local Array function", block.span)),
         }
         lowered.push(statement);
     }
-    if let Some(e) = block.tail.as_mut() { rewrite_expr(e, &arrays, &names, &loans)?; }
+    if let Some(e) = block.tail.as_mut() { rewrite_expr(e, &arrays, &names, &loans, defs)?; }
     block.stmts = lowered;
     Ok(())
 }
@@ -422,13 +501,14 @@ fn residual_array(v: &serde_json::Value) -> bool {
 }
 
 pub(crate) fn lower(p: &mut Program) -> DiagResult<()> {
+    let defs = crate::layout::collect_struct_defs(p);
     for item in &mut p.items {
-        if let Item::Fn(f) = item { rewrite_function(f)?; }
+        if let Item::Fn(f) = item { rewrite_function(f, &defs)?; }
     }
     let value = serde_json::to_value(&*p)
         .map_err(|_| error("cannot inspect experimental Array AST", Span::default()))?;
     if residual_array(&value) {
-        return Err(error("Array type is not enabled outside a local scalar literal declaration", Span::default()));
+        return Err(error("Array type is not enabled outside a local inline literal declaration", Span::default()));
     }
     Ok(())
 }

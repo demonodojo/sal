@@ -2877,6 +2877,30 @@ fn infer_call(
         }
     }
     match name {
+        crate::local_arrays::MIXED_INIT => {
+            let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+            let Some(Expr::Int { value: n, .. }) = args.first() else {
+                return Err(err("invalid internal Array aggregate length", span));
+            };
+            if *n < 0 || args.len() % 2 != 1
+                || u64::try_from((args.len() - 1) / 2).ok() != Some(*n as u64)
+                || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none() {
+                return Err(err("invalid Array aggregate layout", span));
+            }
+            for pair in args[1..].chunks_exact(2) {
+                let Expr::Int { value: tag, .. } = &pair[0] else {
+                    return Err(err("invalid Array scalar tag", span));
+                };
+                let Some(expected) = crate::local_arrays::word_tag_type(*tag) else {
+                    return Err(err("invalid Array scalar tag", span));
+                };
+                let t = check_expr(&pair[1], env, ctx, types, entries)?;
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("Array field requires exact {expected} type"), pair[1].span()));
+                }
+            }
+            Ok(named0("Int", span))
+        }
         crate::local_arrays::AXIS => {
             let [index, Expr::Int { value: length, .. }] = args else {
                 return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid internal Array axis", span)]);
