@@ -332,7 +332,7 @@ impl Flow<'_> {
         for n in self.scopes.pop().unwrap_or_default() {
             self.exit(&n);
             self.st.init(&n);
-            if self.breaks_leave { self.st.init(&array_place(&n)); }
+            if self.breaks_leave && n.starts_with("$array_storage_") { self.st.init(&array_place(&n)); }
         }
     }
 
@@ -584,5 +584,61 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod array_slot_flow_tests {
+    use super::*;
+
+    // Test the production dataflow on internal AST, without exposing the
+    // internal operations to the source parser or depending on codegen.
+    fn diagnostics(body: &str) -> Vec<Diagnostic> {
+        let source = format!("fn f(i: Int, b: Bool) -> Int\n{body}\n    0\n");
+        let p = crate::parser::parse(&source).unwrap();
+        let tree = serde_json::to_string(&p).unwrap()
+            .replace("\"slot_reserve\"", "\"$array_string_reserve\"")
+            .replace("\"slot_take\"", "\"$array_string_take\"")
+            .replace("\"slot_replace\"", "\"$array_string_replace\"")
+            .replace("\"storage\"", "\"$array_storage_test\"")
+            .replace("\"other\"", "\"$array_storage_other\"");
+        let p: Program = serde_json::from_str(&tree).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        // Ordinary scalar/owner events are supplied by borrowck in real
+        // compilation; the slot transfer effects are replayed separately.
+        check(f, &Uses::new())
+    }
+
+    #[test]
+    fn exact_slot_moves_and_reinitialization() {
+        let head = "    let storage = slot_reserve(2)\n";
+        for (body, ok) in [
+            ("    slot_take(storage, 2, 2, 0)\n    slot_take(storage, 2, 2, 1)", true),
+            ("    slot_take(storage, 2, 2, 0)\n    slot_take(storage, 2, 2, 0)", false),
+            ("    slot_take(storage, 2, 2, 0)\n    slot_replace(storage, 2, 0, \"x\")\n    slot_take(storage, 2, 2, 0)", true),
+            ("    slot_take(storage, 2, 2, 0)\n    slot_replace(storage, 2, 1, \"x\")\n    slot_take(storage, 2, 2, 0)", false),
+            ("    slot_take(storage, 2, 2, i)\n    slot_replace(storage, 2, 0, \"x\")\n    slot_take(storage, 2, 2, 0)", false),
+            ("    slot_take(storage, 2, 2, 0)\n    slot_replace(storage, 2, i, \"x\")\n    slot_take(storage, 2, 2, 0)", false),
+            ("    slot_take(storage, 2, 2, 0)\n    slot_take(storage, 2, 2, i)", false),
+            ("    let other = slot_reserve(2)\n    slot_take(storage, 2, 2, i)\n    slot_take(other, 2, 2, 0)", true),
+        ] {
+            assert_eq!(diagnostics(&format!("{head}{body}")).is_empty(), ok, "{body}");
+        }
+    }
+
+    #[test]
+    fn branch_join_and_loop_backedge_slot_moves() {
+        let head = "    let storage = slot_reserve(2)\n";
+        for (body, ok) in [
+            ("    if b\n        slot_take(storage, 2, 2, 0)\n    slot_take(storage, 2, 2, 0)", false),
+            ("    if b\n        slot_take(storage, 2, 2, 0)\n    else\n        slot_take(storage, 2, 2, 0)\n    slot_replace(storage, 2, 0, \"x\")\n    slot_take(storage, 2, 2, 0)", true),
+            ("    if b\n        slot_take(storage, 2, 2, 0)\n        return 0\n    slot_take(storage, 2, 2, 0)", true),
+            ("    while b\n        slot_take(storage, 2, 2, 0)", false),
+            ("    while b\n        slot_take(storage, 2, 2, 0)\n        slot_replace(storage, 2, 0, \"x\")", true),
+            ("    while b\n        slot_take(storage, 2, 2, 0)\n    slot_take(storage, 2, 2, 0)", false),
+        ] {
+            assert_eq!(diagnostics(&format!("{head}{body}")).is_empty(), ok, "{body}");
+        }
+        assert!(diagnostics("    while b\n        let storage = slot_reserve(2)\n        slot_take(storage, 2, 2, 0)").is_empty());
     }
 }

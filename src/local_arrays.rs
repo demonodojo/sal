@@ -521,11 +521,18 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     let key_at = Span { end: key.span().start, ..key.span() };
                     lowered.push(Stmt::Let { name: owner.clone(), ty: None, init: value.clone(),
                         frozen: true, stack: false, span: rhs_at });
-                    lowered.push(Stmt::Let { name: index.clone(), ty: None, init: key,
-                        frozen: true, stack: false, span: key_at });
+                    // Preserve literal index evidence for move-flow. A
+                    // dynamic index still runs exactly once after the RHS.
+                    let index_arg = if matches!(&key, Expr::Int { .. }) {
+                        key
+                    } else {
+                        lowered.push(Stmt::Let { name: index.clone(), ty: None, init: key,
+                            frozen: true, stack: false, span: key_at });
+                        ident(&index, key_at)
+                    };
                     let use_at = Span { start: span.end, ..*span };
                     *st = Stmt::Expr(call(crate::ir::ARRAY_STRING_REPLACE, vec![
-                        ident(&b.storage, at), int(b.len, at), ident(&index, key_at), ident(&owner, use_at),
+                        ident(&b.storage, at), int(b.len, at), index_arg, ident(&owner, use_at),
                     ], *span));
                 } else if let Some(loan) = deref_loan(target, &loans) {
                     if !loan.mutable {

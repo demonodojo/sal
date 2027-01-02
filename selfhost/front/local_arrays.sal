@@ -490,11 +490,15 @@ fn la_owned_replace(st: &TStmt, arrays: &List[LocalIntArray], names: &List[Strin
             # Keep the new owner live across evaluation of the index. The
             # existing try cleanup sees it as a normal local, before the move.
             stmts.push(TStmt(1, owner.dup(), rhs, "", 1, XNone, 1, 0, st.id))
-            stmts.push(TStmt(1, index.dup(), key, "", 1, XNone, 1, 0, 0))
+            index_arg = match &key
+                XInt(n) => XInt(n)
+                _ =>
+                    stmts.push(TStmt(1, index.dup(), tc_expr(&key), "", 1, XNone, 1, 0, 0))
+                    XIdent(index)
             actual = List.new[Expr]()
             actual.push(XIdent(b.storage.dup()))
             actual.push(XInt(b.length))
-            actual.push(XIdent(index))
+            actual.push(index_arg)
             actual.push(XIdent(owner))
             # Reuse the removed source subscript's call position for
             # argument move flags, rather than an anonymous xp=0 call.
