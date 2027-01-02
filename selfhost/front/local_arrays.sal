@@ -4,13 +4,14 @@
 import "../ast/tast.sal"
 import "../ast/tytext.sal"
 import "../sem/array_types.sal"
+import "../sem/array_layout.sal"
 
 struct LocalIntArray
     name: String
     storage: String
     length: Int
-    shape: List[Int]
-    elem: String
+    ty: String
+    outer_length: Int
     frozen: Int
 
 # A lexical loan is a checked slot capability, never an address passed
@@ -33,17 +34,36 @@ fn la_loan_lookup(loans: &List[LocalIntArrayLoan], name: &String) -> Int ! alloc
         i = i + 1
     0 - 1
 
-# Collect the index path from the root outwards, not in evaluation-reversed order.
-fn la_collect_indices(e: &Expr, arrays: &List[LocalIntArray], keys: &mut List[Expr]) -> Int ! alloc
+# A projection step is either a source index expression or a field.
+struct LocalArrayStep
+    field: String
+    key: Expr
+
+struct LocalArrayProjection
+    root: Int
+    elem: String
+    known: Int
+    key: Expr
+
+fn la_invalid_projection() -> LocalArrayProjection ! alloc
+    LocalArrayProjection(0 - 1, "", 0 - 1, XNone)
+
+fn la_collect_steps(e: &Expr, arrays: &List[LocalIntArray], steps: &mut List[LocalArrayStep]) -> Int ! alloc
     match e
         XIdent(n) => la_lookup(arrays, &n)
         XCall(name, args, ta, xp) =>
             if name.eq("$mapping_index") == 0 || args.len() != 2 || ta.len() > 0
                 return 0 - 1
-            root = la_collect_indices(&args.get(0), arrays, keys)
+            root = la_collect_steps(&args.get(0), arrays, steps)
             if root < 0
                 return 0 - 1
-            keys.push(tc_expr(&args.get(1)))
+            steps.push(LocalArrayStep("", tc_expr(&args.get(1))))
+            root
+        XField(base, field) =>
+            root = la_collect_steps(&base, arrays, steps)
+            if root < 0
+                return 0 - 1
+            steps.push(LocalArrayStep(field.dup(), XNone))
             root
         _ => 0 - 1
 
@@ -55,36 +75,95 @@ fn la_literal_index(e: &Expr, n: Int) -> Int
             0 - 1
         _ => 0 - 1
 
-# Reverse-order strides, so no insertion or repeated scanning is needed.
-# The validated shape guarantees each suffix product fits in signed Int.
-# In particular, a zero inner dimension makes its outer strides zero.
-fn la_reverse_strides(shape: &List[Int]) -> List[Int] ! alloc
-    out = List.new[Int]()
-    stride = 1
-    i = shape.len()
-    while i > 0
-        i = i - 1
-        out.push(stride)
-        stride = stride * shape.get(i)
-    out
+fn la_is_scalar(t: &String) -> Bool ! alloc
+    t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("Symbol") > 0
 
-# Only complete, in-bounds literal paths prove disjointness.
-fn la_constant_index(e: &Expr, arrays: &List[LocalIntArray], array: &LocalIntArray) -> Int ! alloc
-    keys = List.new[Expr]()
-    root = la_collect_indices(e, arrays, &mut keys)
-    if root < 0 || keys.len() != array.shape.len()
+fn la_array_element(ty: &String) -> String ! alloc
+    open = ty.index_of("[")
+    if open < 0 || trim_spaces(ty.slice(0, open)).eq("Array") == 0
+        return ""
+    b = fixed_array_bounds(ty, open)
+    if b.comma < 0 || b.close != ty.len() - 1
+        return ""
+    trim_spaces(ty.slice(open + 1, b.comma))
+
+fn la_array_length(ty: &String) -> Int ! alloc
+    open = ty.index_of("[")
+    if open < 0 || trim_spaces(ty.slice(0, open)).eq("Array") == 0
         return 0 - 1
-    strides = la_reverse_strides(&array.shape)
-    flat = 0
-    i = 0
-    while i < keys.len()
-        n = array.shape.get(i)
-        v = la_literal_index(&keys.get(i), n)
-        if v < 0
-            return 0 - 1
-        flat = flat + v * strides.get(keys.len() - 1 - i)
-        i = i + 1
-    flat
+    b = fixed_array_bounds(ty, open)
+    if b.comma < 0 || b.close != ty.len() - 1
+        return 0 - 1
+    fixed_array_decimal(&trim_spaces(ty.slice(b.comma + 1, b.close)))
+
+fn la_field_type(ty: &String, field: &String, defs: &List[TStruct]) -> String ! alloc
+    for def in defs
+        if def.name.eq(ty) == 1
+            for f in &def.fields
+                if f.name.eq(field) == 1
+                    return f.ty.dup()
+    ""
+
+# Retain the selected scalar type, and walk the layout before evaluating any
+# user index. Each generated axis check precedes its offset multiplication.
+fn la_project(e: &Expr, arrays: &List[LocalIntArray], defs: &List[TStruct]) -> LocalArrayProjection ! alloc
+    steps = List.new[LocalArrayStep]()
+    root = la_collect_steps(e, arrays, &mut steps)
+    if root < 0 || steps.len() == 0
+        return la_invalid_projection()
+    ty = arrays.get(root).ty.dup()
+    if steps.len() == 1 && steps.get(0).field.len() == 0
+        elem = la_array_element(&ty)
+        if la_is_scalar(&elem)
+            n = la_array_length(&ty)
+            key = tc_expr(&steps.get(0).key)
+            known = la_literal_index(&key, n)
+            return LocalArrayProjection(root, elem, known, key)
+    flat = XNone
+    known = 0
+    for step in &steps
+        if step.field.len() == 0
+            n = la_array_length(&ty)
+            elem = la_array_element(&ty)
+            stride = word_aggregate_words(&elem, defs, 9223372036854775807)
+            if n < 0 || stride < 0
+                return la_invalid_projection()
+            v = la_literal_index(&step.key, n)
+            if v < 0 || known < 0
+                known = 0 - 1
+            else
+                known = known + v * stride
+            args = List.new[Expr]()
+            args.push(tc_expr(&step.key))
+            args.push(XInt(n))
+            checked = XCall("$array_local_axis", args, "", 0)
+            term = if stride == 1
+                checked
+            else
+                XBin("mul", checked, XInt(stride))
+            if expr_is_none(&flat) == 1
+                flat = term
+            else
+                flat = XBin("add", flat, term)
+            ty = elem
+        else
+            offset = word_struct_field_offset(&ty, &step.field, defs, 9223372036854775807)
+            next = la_field_type(&ty, &step.field, defs)
+            if offset < 0 || next.len() == 0
+                return la_invalid_projection()
+            if known >= 0
+                known = known + offset
+            if offset != 0
+                if expr_is_none(&flat) == 1
+                    flat = XInt(offset)
+                else
+                    flat = XBin("add", flat, XInt(offset))
+            ty = next
+    if !la_is_scalar(&ty)
+        return la_invalid_projection()
+    if known >= 0
+        return LocalArrayProjection(root, ty, known, XInt(known))
+    LocalArrayProjection(root, ty, known, flat)
 
 fn la_indices_overlap(a: Int, b: Int) -> Bool
     a < 0 || b < 0 || a == b
@@ -128,66 +207,20 @@ fn la_lookup(arrays: &List[LocalIntArray], name: &String) -> Int ! alloc
         i = i + 1
     0 - 1
 
-fn la_index(e: &Expr, arrays: &List[LocalIntArray]) -> Int ! alloc
-    keys = List.new[Expr]()
-    root = la_collect_indices(e, arrays, &mut keys)
-    if root < 0 || keys.len() == 0
-        return 0 - 1
-    if keys.len() != arrays.get(root).shape.len()
-        return 0 - 1
-    root
-
-fn la_key(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
-    keys = List.new[Expr]()
-    root = la_collect_indices(e, arrays, &mut keys)
-    if root < 0 || keys.len() == 0
-        return la_fail(errs, &"expected full-rank Array index")
-    b = arrays.get(root)
-    if keys.len() != b.shape.len()
-        return la_fail(errs, &"expected full-rank Array index")
-    if keys.len() == 1
-        return la_expr(&keys.get(0), arrays, names, loans, errs)
-    known = la_constant_index(e, arrays, &b)
-    if known >= 0
-        return XInt(known)
-    # Match bootstrap's left-associated sum of checked axis * suffix stride.
-    # Unlike a prefix product, this cannot overflow before a zero inner
-    # dimension is reached. Never eliminate the axis check for stride zero.
-    strides = la_reverse_strides(&b.shape)
-    flat = XNone
-    i = 0
-    while i < keys.len()
-        n = b.shape.get(i)
-        stride = strides.get(keys.len() - 1 - i)
-        args = List.new[Expr]()
-        args.push(la_expr(&keys.get(i), arrays, names, loans, errs))
-        args.push(XInt(n))
-        checked = XCall("$array_local_axis", args, "", 0)
-        term = if stride == 1
-            checked
-        else
-            XBin("mul", checked, XInt(stride))
-        if i == 0
-            flat = term
-        else
-            flat = XBin("add", flat, term)
-        i = i + 1
-    flat
-
-fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
+fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> Expr ! alloc
     li = la_deref_loan(e, loans)
     if li >= 0
         return la_loan_read(&loans.get(li))
-    idx = la_index(e, arrays)
-    if idx >= 0
-        b = arrays.get(idx)
-        if !la_check_access(&b, loans, false, la_constant_index(e, arrays, &b), errs)
+    projection = la_project(e, arrays, defs)
+    if projection.root >= 0
+        b = arrays.get(projection.root)
+        if !la_check_access(&b, loans, false, projection.known, errs)
             return XNone
         actual = List.new[Expr]()
         actual.push(XIdent(b.storage.dup()))
         actual.push(XInt(b.length))
-        actual.push(la_key(e, arrays, names, loans, errs))
-        return XCall(array_local_typed_op(&"$array_local_get", &b.elem), actual, "", 0)
+        actual.push(la_expr(&projection.key, arrays, names, loans, defs, errs))
+        return XCall(array_local_typed_op(&"$array_local_get", &projection.elem), actual, "", 0)
     match e
         XIdent(n) =>
             if la_loan_lookup(loans, &n) >= 0
@@ -203,105 +236,116 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: 
         XBool(_) => tc_expr(e)
         XStr(_) => tc_expr(e)
         XBin(op, l, r) =>
-            left = la_expr(&l, arrays, names, loans, errs)
-            right = la_expr(&r, arrays, names, loans, errs)
+            left = la_expr(&l, arrays, names, loans, defs, errs)
+            right = la_expr(&r, arrays, names, loans, defs, errs)
             XBin(op.dup(), left, right)
         XUnary(op, inner) =>
             if op.eq("neg") + op.eq("not") == 0
                 la_fail(errs, &"local Array functions currently disallow explicit borrows")
             else
-                XUnary(op.dup(), la_expr(&inner, arrays, names, loans, errs))
+                XUnary(op.dup(), la_expr(&inner, arrays, names, loans, defs, errs))
         XCall(name, args, ta, xp) =>
             dot = name.index_of(".")
             if dot > 0
                 ai = la_lookup(arrays, &name.slice(0, dot))
                 if ai >= 0 && name.slice(dot + 1, name.len()).eq("len") == 1 && args.len() == 0 && ta.index_of("@") == 0
-                    return XInt(arrays.get(ai).shape.get(0))
-            if dot >= 0 || name.index_of("$") == 0 || name.eq("thread_spawn") + name.eq("thread_join") > 0 || la_lookup(arrays, &name) >= 0 || la_loan_lookup(loans, &name) >= 0
+                    return XInt(arrays.get(ai).outer_length)
+            if dot >= 0 || (name.index_of("$") == 0 && name.eq("$array_local_axis") == 0) || name.eq("thread_spawn") + name.eq("thread_join") > 0 || la_lookup(arrays, &name) >= 0 || la_loan_lookup(loans, &name) >= 0
                 return la_fail(errs, &"unsupported call in a local Array function")
             actual = List.new[Expr]()
             for a in &args
-                actual.push(la_expr(&a, arrays, names, loans, errs))
+                actual.push(la_expr(&a, arrays, names, loans, defs, errs))
             XCall(name.dup(), actual, ta.dup(), xp)
-        XBlock(b) => XBlock(la_block(&b, arrays, names, loans, errs))
+        XBlock(b) => XBlock(la_block(&b, arrays, names, loans, defs, errs))
         XWhile(cond, b) =>
-            c = la_expr(&cond, arrays, names, loans, errs)
-            XWhile(c, la_block(&b, arrays, names, loans, errs))
+            c = la_expr(&cond, arrays, names, loans, defs, errs)
+            XWhile(c, la_block(&b, arrays, names, loans, defs, errs))
         XIf(cond, tb, eb, has_else, elsifs) =>
-            c = la_expr(&cond, arrays, names, loans, errs)
-            t = la_block(&tb, arrays, names, loans, errs)
-            el = la_block(&eb, arrays, names, loans, errs)
+            c = la_expr(&cond, arrays, names, loans, defs, errs)
+            t = la_block(&tb, arrays, names, loans, defs, errs)
+            el = la_block(&eb, arrays, names, loans, defs, errs)
             rest = List.new[TElsif]()
             for arm in &elsifs
-                arm_cond = la_expr(&arm.cond, arrays, names, loans, errs)
-                rest.push(TElsif(arm_cond, la_block(&arm.body, arrays, names, loans, errs)))
+                arm_cond = la_expr(&arm.cond, arrays, names, loans, defs, errs)
+                rest.push(TElsif(arm_cond, la_block(&arm.body, arrays, names, loans, defs, errs)))
             XIf(c, t, el, has_else, rest)
         _ => la_fail(errs, &"unsupported expression in local Array function")
 
-# Parse the concrete rectangular shape without expanding it into per-element
-# metadata. Reject unsupported scalar leaves and every overflowing suffix.
-fn la_shape(ty: &String, shape: &mut List[Int]) -> String ! alloc
-    text = trim_spaces(ty.dup())
-    while true
-        open = text.index_of("[")
-        if open < 0
-            if shape.len() > 0 && text.eq("Int") + text.eq("Float") + text.eq("Bool") + text.eq("Symbol") > 0
-                return text
-            return ""
-        if trim_spaces(text.slice(0, open)).eq("Array") == 0
-            return ""
-        bounds = fixed_array_bounds(&text, open)
-        if bounds.comma < 0 || bounds.close != text.len() - 1
-            return ""
-        n = fixed_array_decimal(&trim_spaces(text.slice(bounds.comma + 1, bounds.close)))
-        if n < 0
-            return ""
-        shape.push(n)
-        text = trim_spaces(text.slice(open + 1, bounds.comma))
-    ""
+fn la_uniform_scalar(ty: &String) -> String ! alloc
+    text = ty.dup()
+    while la_array_length(&text) >= 0
+        text = la_array_element(&text)
+    if la_is_scalar(&text)
+        text
+    else
+        ""
 
-fn la_shape_words(shape: &List[Int]) -> Int ! alloc
-    words = 1
-    i = shape.len()
-    while i > 0
-        i = i - 1
-        n = shape.get(i)
-        if n < 0
-            return 0 - 1
-        if n != 0 && words > (9223372036854775807 / 8) / n
-            return 0 - 1
-        words = words * n
-    words
+fn la_scalar_tag(ty: &String) -> Int ! alloc
+    if ty.eq("Float") == 1
+        1
+    elsif ty.eq("Bool") == 1
+        2
+    elsif ty.eq("Symbol") == 1
+        3
+    else
+        0
 
-fn la_flatten(e: &Expr, shape: &List[Int], axis: Int, actual: &mut List[Expr], arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Int ! alloc
-    if axis == shape.len()
+fn la_flatten(e: &Expr, ty: &String, mixed: Bool, actual: &mut List[Expr], arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> Int ! alloc
+    if la_is_scalar(ty)
         match e
             XCall(name, args, ta, xp) =>
                 if name.eq("$sequence_literal") == 1
                     errs.push("E_TYPE: Array literal has excess dimensions")
                     return 0
             _ => ()
-        actual.push(la_expr(e, arrays, names, loans, errs))
+        if mixed
+            actual.push(XInt(la_scalar_tag(ty)))
+        actual.push(la_expr(e, arrays, names, loans, defs, errs))
         return 0
-    match e
-        XCall(name, args, ta, xp) =>
-            if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != shape.get(axis)
-                errs.push("E_TYPE: Array literal length mismatch in dimension")
-                return 0
-            for a in &args
-                la_flatten(&a, shape, axis + 1, actual, arrays, names, loans, errs)
-                if errs.len() > 0
+    length = la_array_length(ty)
+    if length >= 0
+        elem = la_array_element(ty)
+        match e
+            XCall(name, args, ta, xp) =>
+                if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != length
+                    errs.push("E_TYPE: Array literal length mismatch in dimension")
                     return 0
-        _ => errs.push("E_TYPE: Array requires a rectangular sequence literal")
+                for a in &args
+                    la_flatten(&a, &elem, mixed, actual, arrays, names, loans, defs, errs)
+                    if errs.len() > 0
+                        return 0
+            _ => errs.push("E_TYPE: Array requires a rectangular sequence literal")
+        return 0
+    for def in defs
+        if def.name.eq(ty) == 1
+            match e
+                XCall(name, args, ta, xp) =>
+                    if name.eq(ty) == 0 || ta.len() > 0 || args.len() != def.fields.len() || la_has_name(names, ty) == 1
+                        errs.push("E_TYPE: Array struct constructor must match the declared type and fields")
+                        return 0
+                    i = 0
+                    while i < args.len()
+                        la_flatten(&args.get(i), &def.fields.get(i).ty, mixed, actual, arrays, names, loans, defs, errs)
+                        if errs.len() > 0
+                            return 0
+                        i = i + 1
+                _ => errs.push("E_TYPE: Array struct element requires a direct positional constructor")
+            return 0
+    errs.push("E_TYPE: unsupported Array aggregate leaf")
     0
 
-fn la_initializer(e: &Expr, length: Int, shape: &List[Int], elem: &String, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> Expr ! alloc
+fn la_initializer(e: &Expr, length: Int, ty: &String, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> Expr ! alloc
+    elem = la_uniform_scalar(ty)
+    mixed = elem.len() == 0
     actual = List.new[Expr]()
     actual.push(XInt(length))
-    la_flatten(e, shape, 0, &mut actual, arrays, names, loans, errs)
+    la_flatten(e, ty, mixed, &mut actual, arrays, names, loans, defs, errs)
     if errs.len() > 0
         return XNone
-    XCall(array_local_typed_op(&"$array_local_init", elem), actual, "", 0)
+    if mixed
+        XCall("$array_local_init_mixed", actual, "", 0)
+    else
+        XCall(array_local_typed_op(&"$array_local_init", &elem), actual, "", 0)
 
 fn la_has_name(names: &List[String], name: &String) -> Int ! alloc
     for n in names
@@ -336,7 +380,7 @@ fn la_expr_has_array(e: &Expr) -> Bool ! alloc
             false
         _ => false
 
-fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
+fn la_function(f: &mut TFn, defs: &List[TStruct], errs: &mut List[String]) -> Int ! alloc
     if !la_block_has_array(&f.body)
         return 0
     if f.mkind != 0 || f.tparams.len() > 0 || f.extern_sym.len() > 0
@@ -347,40 +391,40 @@ fn la_function(f: &mut TFn, errs: &mut List[String]) -> Int ! alloc
         names.push(p.name.dup())
     arrays = List.new[LocalIntArray]()
     loans = List.new[LocalIntArrayLoan]()
-    b = la_block(&f.body, &arrays, &names, &loans, errs)
+    b = la_block(&f.body, &arrays, &names, &loans, defs, errs)
     f.body = b
     0
 
 # 0 = not a loan initializer, 1 = lowered, -1 = rejected.
-fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String], loans: &mut List[LocalIntArrayLoan], stmts: &mut List[TStmt], errs: &mut List[String]) -> Int ! alloc
+fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String], loans: &mut List[LocalIntArrayLoan], stmts: &mut List[TStmt], defs: &List[TStruct], errs: &mut List[String]) -> Int ! alloc
     if st.kind != 1 || st.is_let == 0
         return 0
     match &st.expr
         XUnary(op, inner) =>
             if op.eq("ref") + op.eq("refmut") == 0
                 return 0
-            ai = la_index(&inner, arrays)
-            if ai < 0
+            projection = la_project(&inner, arrays, defs)
+            if projection.root < 0
                 return 0
             mutable = op.eq("refmut") == 1
             if la_has_name(names, &st.name) == 1
                 errs.push("E_BORROW: Array loan requires a fresh local binding")
                 return 0 - 1
-            b = arrays.get(ai)
+            b = arrays.get(projection.root)
             annotation = trim_spaces(st.ty.dup())
             if annotation.len() > 0
                 # Reject multiple reference layers and mismatched mutability.
-                if annotation.char(0) != 38 || annotation.slice(1, annotation.len()).contains("&") == 1 || ty_deref(&annotation).eq(&b.elem) == 0 || (ty_is_mut_ref(&annotation) == 1) != mutable
+                if annotation.char(0) != 38 || annotation.slice(1, annotation.len()).contains("&") == 1 || ty_deref(&annotation).eq(&projection.elem) == 0 || (ty_is_mut_ref(&annotation) == 1) != mutable
                     errs.push("E_TYPE: Array loan annotation must match the element type and mutability")
                     return 0 - 1
-            proven_index = la_constant_index(&inner, arrays, &b)
+            proven_index = projection.known
             if !la_check_access(&b, loans, mutable, proven_index, errs)
                 return 0 - 1
-            key = la_key(&inner, arrays, names, loans, errs)
+            key = la_expr(&projection.key, arrays, names, loans, defs, errs)
             if errs.len() > 0
                 return 0 - 1
             hidden = "$array_loan_index_" + st.id.to_str()
-            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, b.elem.dup(), hidden.dup(), proven_index, mutable)
+            loan = LocalIntArrayLoan(st.name.dup(), b.storage.dup(), b.length, projection.elem.dup(), hidden.dup(), proven_index, mutable)
             stmts.push(TStmt(1, hidden, key, "Int", 1, XNone, 0, 0, st.id))
             # Bounds check at acquisition, including an unused loan.
             stmts.push(TStmt(0, "", la_loan_read(&loan), "", 0, XNone, 0, 0, 0))
@@ -389,40 +433,40 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
             1
         _ => 0
 
-fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], errs: &mut List[String]) -> TBlock ! alloc
+fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> TBlock ! alloc
     arrays = outer_arrays.clone()
     names = outer_names.clone()
     loans = outer_loans.clone()
     stmts = List.new[TStmt]()
     for st in &block.stmts
-        acquired = la_acquire(&st, &arrays, &mut names, &mut loans, &mut stmts, errs)
+        acquired = la_acquire(&st, &arrays, &mut names, &mut loans, &mut stmts, defs, errs)
         if acquired < 0
             return tc_block(block)
         elsif acquired == 1
             ()
         elsif ty_names_fixed_array(&st.ty) == 1
-            shape = List.new[Int]()
-            elem = la_shape(&st.ty, &mut shape)
-            length = la_shape_words(&shape)
-            if st.kind != 1 || st.is_let == 0 || elem.len() == 0 || shape.len() == 0 || length < 0 || la_has_name(&names, &st.name) == 1
-                errs.push("E_TYPE: expected fresh local scalar Array literal with valid layout")
+            ty = trim_spaces(st.ty.dup())
+            outer = la_array_length(&ty)
+            length = word_aggregate_words(&ty, defs, 9223372036854775807)
+            if st.kind != 1 || st.is_let == 0 || outer < 0 || length < 0 || la_has_name(&names, &st.name) == 1
+                errs.push("E_TYPE: expected fresh local inline Array literal with valid layout")
                 return tc_block(block)
-            value = la_initializer(&st.expr, length, &shape, &elem, &arrays, &names, &loans, errs)
+            value = la_initializer(&st.expr, length, &ty, &arrays, &names, &loans, defs, errs)
             storage = "$array_storage_" + st.id.to_str()
-            arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, shape, elem, st.frozen))
+            arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, ty, outer, st.frozen))
             names.push(st.name.dup())
             stmts.push(TStmt(1, storage, value, "Int", 1, XNone, st.frozen, 0, st.id))
         elsif st.kind == 1
             if la_lookup(&arrays, &st.name) >= 0 || la_loan_lookup(&loans, &st.name) >= 0
                 errs.push("E_BORROW: cannot shadow or replace a local Array or element loan")
                 return tc_block(block)
-            value = la_expr(&st.expr, &arrays, &names, &loans, errs)
+            value = la_expr(&st.expr, &arrays, &names, &loans, defs, errs)
             names.push(st.name.dup())
             stmts.push(TStmt(1, st.name.dup(), value, st.ty.dup(), st.is_let, XNone, st.frozen, st.stack, st.id))
         elsif st.kind == 3
             actual = List.new[Expr]()
             # RHS first, then the index. IR consumes evaluated operands.
-            actual.push(la_expr(&st.expr, &arrays, &names, &loans, errs))
+            actual.push(la_expr(&st.expr, &arrays, &names, &loans, defs, errs))
             li = la_deref_loan(&st.target, &loans)
             elem = ""
             if li >= 0
@@ -435,35 +479,40 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
                 actual.push(XInt(loan.length))
                 actual.push(XIdent(loan.index_name.dup()))
             else
-                idx = la_index(&st.target, &arrays)
-                if idx < 0
-                    errs.push("E_TYPE: only local Array subscript assignments are enabled")
+                projection = la_project(&st.target, &arrays, defs)
+                if projection.root < 0
+                    errs.push("E_TYPE: only local Array scalar projections are enabled")
                     return tc_block(block)
-                b = arrays.get(idx)
-                if !la_check_access(&b, &loans, true, la_constant_index(&st.target, &arrays, &b), errs)
+                b = arrays.get(projection.root)
+                if !la_check_access(&b, &loans, true, projection.known, errs)
                     return tc_block(block)
-                elem = b.elem.dup()
+                elem = projection.elem.dup()
                 actual.push(XIdent(b.storage.dup()))
                 actual.push(XInt(b.length))
-                actual.push(la_key(&st.target, &arrays, &names, &loans, errs))
+                actual.push(la_expr(&projection.key, &arrays, &names, &loans, defs, errs))
             stmts.push(TStmt(0, "", XCall(array_local_typed_op(&"$array_local_set", &elem), actual, "", 0), "", 0, XNone, 0, 0, st.id))
         elsif st.kind == 0 || st.kind == 2
-            value = la_expr(&st.expr, &arrays, &names, &loans, errs)
+            value = la_expr(&st.expr, &arrays, &names, &loans, defs, errs)
             stmts.push(TStmt(st.kind, "", value, "", 0, XNone, 0, 0, st.id))
         else
             errs.push("E_TYPE: unsupported statement in local Array function")
             return tc_block(block)
         if errs.len() > 0
             return tc_block(block)
-    tail = la_expr(&block.tail, &arrays, &names, &loans, errs)
+    tail = la_expr(&block.tail, &arrays, &names, &loans, defs, errs)
     TBlock(stmts, tail, block.id)
 
 # Standalone experimental programs only; imports and type declarations
 # require the general Array ABI and graph-aware type checking.
 fn lower_local_int_arrays(tp: &mut TProgram, errs: &mut List[String]) -> Int ! alloc
-    if tp.imports.len() + tp.structs.len() + tp.enums.len() + tp.protocols.len() + tp.consts.len() + tp.impls.len() > 0
-        errs.push("E_TYPE: experimental local Array path requires a standalone function-only program")
+    if tp.imports.len() + tp.aliases.len() + tp.enums.len() + tp.protocols.len() + tp.consts.len() + tp.impls.len() > 0
+        errs.push("E_TYPE: experimental local Array path requires standalone functions and structs")
         return 0
+    for def in &tp.structs
+        for field in &def.fields
+            if ty_names_fixed_array(&field.ty) == 1
+                errs.push("E_TYPE: Array fields require the general aggregate ABI")
+                return 0
     i = 0
     while i < tp.fns.len()
         f = tp.fns.get_mut(i)
@@ -474,7 +523,7 @@ fn lower_local_int_arrays(tp: &mut TProgram, errs: &mut List[String]) -> Int ! a
             if ty_names_fixed_array(&p.ty) == 1
                 errs.push("E_TYPE: Array parameter ABI is not enabled")
                 return 0
-        la_function(f, errs)
+        la_function(f, &tp.structs, errs)
         if errs.len() > 0
             return 0
         i = i + 1

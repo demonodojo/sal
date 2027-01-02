@@ -82,7 +82,13 @@ fn word_aggregate_words_go(ty: &String, structs: &List[TStruct], limit: Int, vis
                     return 0 - 1
             visiting.push(text.dup())
             words = 0
+            seen = List.new[String]()
             for field in &def.fields
+                for old in &seen
+                    if old.eq(&field.name) == 1
+                        _old = visiting.pop()
+                        return 0 - 1
+                seen.push(field.name.dup())
                 count = word_aggregate_words_go(&field.ty, structs, limit, visiting)
                 if count < 0 || count > limit - words
                     _old = visiting.pop()

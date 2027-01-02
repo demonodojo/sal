@@ -1,0 +1,37 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn accepts(body: &String) -> Bool ! alloc
+    errs = List.new[String]()
+    src = "struct Point\n    x: Int\n    y: Float\n    visible: Bool\nfn main() -> Int ! panic\n    " + body + "\n"
+    tp = parse_local_int_array_program(&src, &mut errs)
+    errs.len() == 0 && tp.fns.len() == 1
+
+fn main() -> Int ! alloc
+    errs = List.new[String]()
+    src = "struct Point\n    x: Int\n    y: Float\n    visible: Bool\nfn main() -> Int ! panic\n    let xs: Array[Point, 2] = [Point(10, 1.5, true), Point(20, 2.5, false)]\n    i = 1\n    xs[i].x = 42\n    xs[i].x\n"
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0 || tp.fns.len() != 1
+        return 1
+    match &tp.fns.get(0).body.stmts.get(0).expr
+        XCall(n, args, ta, xp) =>
+            if n.eq("$array_local_init_mixed") == 0 || args.len() != 13
+                return 2
+            match args.get(3)
+                XInt(tag) =>
+                    if tag != 1
+                        return 3
+                _ => return 4
+        _ => return 5
+    if !accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5, true)]\n    let a: &mut Int = &mut xs[0].x\n    let b: &mut Float = &mut xs[0].y\n    *a = 42\n    *a")
+        return 6
+    if accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5)]\n    0")
+        return 7
+    if accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5, true)]\n    xs[0].missing") || accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5, true)]\n    xs[0]")
+        return 8
+    if accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5, true)]\n    let a = &mut xs[0].x\n    xs[0].x")
+        return 9
+    if accepts(&"let xs: Array[Point, 1] = [Point(20, 1.5, true)]\n    let a: &mut Int = &mut xs[0].y\n    0")
+        return 10
+    42

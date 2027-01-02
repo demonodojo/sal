@@ -2960,7 +2960,9 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$array_local_axis") == 1
+    if name.eq("$array_local_init_mixed") == 1
+        infer_local_array_mixed(c, args)
+    elsif name.eq("$array_local_axis") == 1
         infer_local_array_axis(c, args)
     elsif array_local_op_base(name).len() > 0
         infer_local_array_op(c, name, args)
@@ -3066,6 +3068,43 @@ fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
 # Exact owned Int operands; the length remains a literal in the AST.
+fn infer_local_array_mixed(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() == 0 || args.len() % 2 != 1
+        ic_fail(c, &"E_TYPE: invalid Array aggregate layout")
+        return "Unknown"
+    n = 0 - 1
+    match args.get(0)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8 || n != (args.len() - 1) / 2
+        ic_fail(c, &"E_TYPE: invalid Array aggregate layout")
+        return "Unknown"
+    i = 1
+    while i < args.len()
+        tag = 0 - 1
+        match args.get(i)
+            XInt(v) => tag = v
+            _ => ()
+        expected = if tag == 0
+            "Int"
+        elsif tag == 1
+            "Float"
+        elsif tag == 2
+            "Bool"
+        elsif tag == 3
+            "Symbol"
+        else
+            ""
+        if expected.len() == 0
+            ic_fail(c, &"E_TYPE: invalid Array scalar tag")
+            return "Unknown"
+        actual = infer_expr(c, &args.get(i + 1))
+        if trim_spaces(actual).eq(&expected) == 0
+            ic_fail(c, &("E_TYPE: Array field requires exact " + expected + " type"))
+            return "Unknown"
+        i = i + 2
+    "Int"
+
 fn infer_local_array_axis(c: &mut IC, args: &List[Expr]) -> String ! alloc
     if args.len() != 2
         ic_fail(c, &"E_TYPE: invalid internal Array axis")
