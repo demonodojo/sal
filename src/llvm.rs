@@ -620,6 +620,7 @@ pub fn emit_llvm_with_externs(
     s.push_str("@sal_list_oob = private unnamed_addr constant [24 x i8] c\"list_get: out of bounds\\00\"\n");
     s.push_str("@sal_list_set_oob = private unnamed_addr constant [24 x i8] c\"list_set: out of bounds\\00\"\n");
     s.push_str("@sal_array_oob = private unnamed_addr constant [26 x i8] c\"Array index out of bounds\\00\"\n");
+    s.push_str("@sal_array_dead = private unnamed_addr constant [31 x i8] c\"Array String slot has no owner\\00\"\n");
     s.push_str("@sal_tensor_shape_unknown = private unnamed_addr constant [46 x i8] c\"tensor op needs a shape known at compile time\\00\"\n\n");
     s.push_str("declare i64 @sal_print_i64(i64)\n");
     s.push_str("declare i64 @sal_float_to_int(i64)\n");
@@ -4115,7 +4116,7 @@ fn emit_fixed_int_array_call(
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
     use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
-        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND};
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE};
     if func == ARRAY_STRING_DROP_PREFIX {
         assert_eq!(args.len(), 3);
         assert!(dest.is_none());
@@ -4197,6 +4198,30 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
         return;
     }
+    if func == ARRAY_STRING_TAKE {
+        assert_eq!(args.len(), 4);
+        let d = dest.expect("moved String destination");
+        let n: u64 = args[1].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        let base = i64_operand(&args[0], consts);
+        let prefix = i64_operand(&args[2], consts);
+        let index = i64_operand(&args[3], consts);
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let id = *label_id;
+        let bounds = format!("sal_arr_take_bounds_{id}");
+        let bad = format!("sal_arr_take_bad_{id}");
+        let dead = format!("sal_arr_take_dead_{id}");
+        let live = format!("sal_arr_take_live_{id}");
+        s.push_str(&format!("  %sal_arr_take_prefix_{t} = icmp ule i64 {prefix}, {n}\n  %sal_arr_take_index_{t} = icmp ult i64 {index}, {prefix}\n  %sal_arr_take_check_{t} = and i1 %sal_arr_take_prefix_{t}, %sal_arr_take_index_{t}\n  br i1 %sal_arr_take_check_{t}, label %{bounds}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{bounds}:\n  %sal_arr_take_base_{t} = inttoptr i64 {base} to ptr\n  %sal_arr_take_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_take_base_{t}, i64 0, i64 {index}\n  %sal_arr_take_word_{t} = load i64, ptr %sal_arr_take_slot_{t}, align 8\n  %sal_arr_take_nonzero_{t} = icmp ne i64 %sal_arr_take_word_{t}, 0\n  br i1 %sal_arr_take_nonzero_{t}, label %{live}, label %{dead}\n{dead}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_dead)\n  unreachable\n");
+        s.push_str(&format!("{live}:\n  store i64 0, ptr %sal_arr_take_slot_{t}, align 8\n  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
+        *cur_block = live;
+        return;
+    }
     assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_STRING_REPLACE | ARRAY_STRING_APPEND));
     assert_eq!(args.len(), if func == ARRAY_I64_GET { 3 } else { 4 });
     let n: u64 = args[1].parse().expect("static array length");
@@ -4222,6 +4247,16 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
     } else {
         let value = i64_operand(&args[3], consts);
+        if matches!(func, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE) {
+            // Reserve zero as a tombstone. Null is not a valid new owner
+            // in this experimental representation, even across FFI.
+            let live = format!("sal_arr_owner_live_{id}");
+            let dead = format!("sal_arr_owner_dead_{id}");
+            s.push_str(&format!("  %sal_arr_owner_nonzero_{t} = icmp ne i64 {value}, 0\n  br i1 %sal_arr_owner_nonzero_{t}, label %{live}, label %{dead}\n{dead}:\n"));
+            s.push_str("  call void @sal_panic(ptr @sal_array_dead)\n  unreachable\n");
+            s.push_str(&format!("{live}:\n"));
+            *cur_block = live;
+        }
         if func == ARRAY_STRING_REPLACE {
             s.push_str(&format!("  %sal_arr_old_word_{t} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
             s.push_str(&format!("  %sal_arr_old_ptr_{t} = inttoptr i64 %sal_arr_old_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_old_ptr_{t})\n"));

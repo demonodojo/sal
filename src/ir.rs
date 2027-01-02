@@ -299,6 +299,7 @@ pub(crate) const ARRAY_STRING_DROP_PREFIX: &str = "$array_string_drop_prefix";
 pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
 pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
 pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
+pub(crate) const ARRAY_STRING_TAKE: &str = "$array_string_take";
 
 /// Compiler-only AST and IR operations with identical operand ordering.
 pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
@@ -306,7 +307,7 @@ pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
 }
 
 pub(crate) fn is_owned_array_op(name: &str) -> bool {
-    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX)
+    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE)
 }
 
 pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool {
@@ -315,7 +316,7 @@ pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool 
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
     matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
-        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND)
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -429,6 +430,17 @@ impl FixedOwnedStringArrayLocal {
         Ok((Self { storage }, inst))
     }
 
+    /// Move an initialized live slot out, leaving a zero tombstone. The
+    /// prefix is a high-water mark, not a count of remaining owners.
+    /// Both prefix bounds and slot liveness are checked before the move.
+    pub fn take(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_TAKE.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Replace a slot within a fully initialized prefix, including a hole.
+    /// The incoming String must be nonnull and uniquely transferred.
     pub fn replace(&self, index: String, moved_owner: String) -> IrInst {
         IrInst::Call { dest: None, func: ARRAY_STRING_REPLACE.into(), args: vec![
             self.storage.storage.clone(), self.storage.len.to_string(), index, moved_owner,
@@ -5749,7 +5761,7 @@ fn lower_expr_inner(
                 }
                 *counter += 1;
                 let dest = format!("t{counter}");
-                let returns_value = reserve || fname == ARRAY_STRING_APPEND;
+                let returns_value = reserve || fname == ARRAY_STRING_APPEND || fname == ARRAY_STRING_TAKE;
                 instructions.push(IrInst::Call { dest: returns_value.then(|| dest.clone()),
                     func: fname, args: operands });
                 if !returns_value {

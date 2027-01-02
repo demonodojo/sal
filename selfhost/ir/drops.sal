@@ -1063,7 +1063,7 @@ fn dr_fresh_call(c: &DC, e: &Expr, name: &String, targs: &String) -> Int ! alloc
     elsif name.eq("enum_copy") == 1
         # `x.clone()` of an enum: a new box, not the receiver's (SPEC «Memoria»).
         5
-    elsif dr_returns_fresh(name) == 1
+    elsif dr_returns_fresh(name) == 1 || name.eq("$array_string_take") == 1
         1
     elsif name.eq("dict_pop") + name.eq("dict_pop_or") + name.eq("dict_get_or") > 0
         match e

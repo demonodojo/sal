@@ -462,8 +462,9 @@ fn ir_fixed_int_array_set(storage: &String, length: Int, index: &String, value: 
     args.push(value.dup())
     ir_call_s(&"", &"$array_i64_set", &args, 0)
 
-# Dense String owner operations. The caller must track moves and supply a
-# live initialized prefix; no borrowed String or moved-out slot is allowed.
+# String owner operations. The caller supplies the initialized high-water
+# prefix; slots within it may be zero tombstones after a take. No borrowed
+# or null String may be inserted as a new owner.
 # Reserve a native slot, leaving its initialized prefix empty. The caller
 # must destroy any previous live owners before revisiting the declaration.
 fn ir_fixed_string_array_reserve(dest: &String, length: Int, max_object_size: Int) -> Result[Inst, String] ! alloc
@@ -484,6 +485,16 @@ fn ir_fixed_string_array_append(dest: &String, storage: &String, length: Int, in
     args.push(initialized.dup())
     args.push(moved_owner.dup())
     ir_call_s(dest, &"$array_string_append", &args, 1)
+
+# A checked move returns the owner and clears its slot. The prefix does
+# not shrink: it describes which words have been initialized, not liveness.
+fn ir_fixed_string_array_take(dest: &String, storage: &String, length: Int, initialized: &String, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_string_take", &args, 1)
 
 fn ir_fixed_string_array_replace(storage: &String, length: Int, index: &String, moved_owner: &String) -> Inst ! alloc
     args = List.new[String]()

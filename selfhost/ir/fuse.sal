@@ -855,7 +855,7 @@ fn lower_owned_array_op(cx: &mut Cx, name: &String, args: &List[Expr]) -> Int ! 
             v = lower_expr(cx, &args.get(i))
             operands.push(ir_s(v))
     d = fresh(cx)
-    if reserve || name.eq("$array_string_append") == 1
+    if reserve || name.eq("$array_string_append") + name.eq("$array_string_take") > 0
         ir_push(cx, ir_call_s(&ir_s(d), name, &operands, 1))
     else
         ir_push(cx, ir_call_s(&"", name, &operands, 0))

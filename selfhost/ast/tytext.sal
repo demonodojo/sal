@@ -266,7 +266,7 @@ fn array_owned_prefix_name(storage: &String) -> String ! alloc
     "$array_prefix_" + storage
 
 fn array_owned_op(name: &String) -> Int ! alloc
-    name.eq("$array_string_reserve") + name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix")
+    name.eq("$array_string_reserve") + name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") + name.eq("$array_string_take")
 
 fn array_owned_takes_arg(name: &String, i: Int) -> Int ! alloc
     if i == 3 && name.eq("$array_string_append") + name.eq("$array_string_replace") > 0

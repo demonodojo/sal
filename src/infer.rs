@@ -2878,11 +2878,11 @@ fn infer_call(
     }
     match name {
         name if crate::ir::is_owned_array_op(name) => {
-            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE};
+            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE, ARRAY_STRING_TAKE};
             let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
             let reserve = name == ARRAY_STRING_RESERVE;
             let takes = matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE);
-            let arity = if reserve { 1 } else if takes { 4 } else { 3 };
+            let arity = if reserve { 1 } else if takes || name == ARRAY_STRING_TAKE { 4 } else { 3 };
             if args.len() != arity {
                 return Err(err("invalid internal owned Array operation", span));
             }
@@ -2902,6 +2902,7 @@ fn infer_call(
                 }
             }
             if reserve || name == ARRAY_STRING_APPEND { Ok(named0("Int", span)) }
+            else if name == ARRAY_STRING_TAKE { Ok(named0("String", span)) }
             else { Ok(unit_type(span)) }
         }
         crate::local_arrays::MIXED_INIT => {

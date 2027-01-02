@@ -602,6 +602,8 @@ fn tt_dict_nested_leaf(env: &TEnv, args: &List[Expr]) -> String ! alloc
 fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
     if name.eq("$array_string_reserve") + name.eq("$array_string_append") > 0
         "Int"
+    elsif name.eq("$array_string_take") == 1
+        "String"
     elsif name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") > 0
         "Unit"
     elsif name.eq("$array_local_axis") + name.eq("$array_local_init_mixed") == 1 || array_local_op_base(name).eq("$array_local_init") == 1

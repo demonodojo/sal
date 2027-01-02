@@ -95,7 +95,7 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         # `d.popitem()`: copies the last key, and panics on an empty dict.
         _a = fx_mark(used, 1)
         fx_mark(used, 2)
-    elsif name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") > 0
+    elsif name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") + name.eq("$array_string_take") > 0
         fx_mark(used, 2)
     elsif name.eq("$array_local_axis") + array_local_op_base(name).eq("$array_local_get") + array_local_op_base(name).eq("$array_local_set") > 0
         fx_mark(used, 2)
