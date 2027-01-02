@@ -45,8 +45,8 @@ fn word_aggregate_words(ty: &String, structs: &List[TStruct], max_bytes: Int) ->
     visiting = List.new[String]()
     word_aggregate_words_go(ty, structs, max_bytes / 8, &mut visiting, false)
 
-# Separate opt-in mode; existing scalar source lowering must still reject
-# owner types. The layout is only a word count, not a transfer of ownership.
+# Separate opt-in mode: only rank-one String uses dense owner source lowering.
+# The layout is only a word count, not a transfer of ownership.
 fn owned_word_aggregate_words(ty: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
     if max_bytes < 0
         return 0 - 1

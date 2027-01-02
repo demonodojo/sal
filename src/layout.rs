@@ -273,8 +273,8 @@ pub fn word_aggregate_layout(
     word_aggregate_layout_mode(ty, structs, max_object_size, false)
 }
 
-/// Separate opt-in layout for owned String words. No source path may use
-/// this until move tracking and cleanup on every exit are implemented.
+/// Separate opt-in layout for owned String words. The experimental dense
+/// source path uses only rank-one String; other owner layouts stay gated.
 pub fn owned_word_aggregate_layout(
     ty: &crate::ast::Type,
     structs: &HashMap<String, StructDef>,

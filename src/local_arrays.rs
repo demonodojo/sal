@@ -5,7 +5,7 @@
 //! keep storage identities scoped to their lexical declaration blocks.
 use std::collections::{HashMap, HashSet};
 use crate::ast::*;
-use crate::layout::{WordAggregateLayout, WordAggregateKind, word_aggregate_layout};
+use crate::layout::{WordAggregateLayout, WordAggregateKind, word_aggregate_layout, owned_word_aggregate_layout};
 use std::rc::Rc;
 use crate::diag::{DiagResult, Diagnostic, ErrorCode};
 use crate::span::Span;
@@ -334,6 +334,7 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             for a in args { rewrite_expr(a, arrays, names, loans, defs)?; }
             Ok(())
         }
+        Expr::Try { expr, on_err, .. } if on_err.is_empty() => rewrite_expr(expr, arrays, names, loans, defs),
         Expr::Block(b) => rewrite_block(b, arrays, names, loans, defs),
         Expr::If { cond, then_block, elsifs, else_block, .. } => {
             rewrite_expr(cond, arrays, names, loans, defs)?;
@@ -360,6 +361,38 @@ fn rewrite_function(f: &mut FnDef, defs: &HashMap<String, StructDef>) -> DiagRes
     }
     let names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
     rewrite_block(&mut f.body, &HashMap::new(), &names, &HashMap::new(), defs)
+}
+
+// The dense String cut exposes only length. Indexing and loans remain
+// rejected by the scalar projection walker, and whole-array uses cannot
+// escape. Each append is its own statement, so a failed try evaluating a
+// later owner observes exactly the prefix stored by earlier statements.
+fn lower_owned_literal(init: &Expr, storage: &str, len: i64, span: Span,
+    arrays: &HashMap<String, Binding>, names: &HashSet<String>, loans: &HashMap<String, Loan>,
+    defs: &HashMap<String, StructDef>, out: &mut Vec<Stmt>) -> DiagResult<()> {
+    let Expr::Call { func, args, type_args, .. } = init else {
+        return Err(error("owned Array requires a sequence literal", init.span()));
+    };
+    if !type_args.is_empty() || !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)
+        || u64::try_from(args.len()).ok() != Some(len as u64) {
+        return Err(error("owned Array literal length mismatch", init.span()));
+    }
+    let prefix = crate::ir::owned_array_prefix_name(storage);
+    let at = Span { end: span.start, ..span };
+    out.push(Stmt::Let { name: prefix.clone(), ty: Some(int_type(at)), init: int(0, at),
+        frozen: false, stack: false, span: at });
+    out.push(Stmt::Let { name: storage.into(), ty: Some(int_type(span)),
+        init: call(crate::ir::ARRAY_STRING_RESERVE, vec![int(len, span)], span),
+        frozen: true, stack: false, span });
+    for value in args {
+        let mut value = value.clone();
+        rewrite_expr(&mut value, arrays, names, loans, defs)?;
+        let sp = value.span();
+        let at = Span { start: sp.end, ..sp };
+        out.push(Stmt::Assign { target: ident(&prefix, at), value: call(crate::ir::ARRAY_STRING_APPEND,
+            vec![ident(storage, at), int(len, at), ident(&prefix, at), value], at), span: at });
+    }
+    Ok(())
 }
 
 fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, outer_names: &HashSet<String>, outer_loans: &HashMap<String, Loan>, defs: &HashMap<String, StructDef>) -> DiagResult<()> {
@@ -404,6 +437,19 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     return Err(error("local Array must have a fresh binding", *span));
                 }
                 let ty = Type::Array(a.clone());
+                if matches!(a.element.as_ref(), Type::Named { name, args, .. } if name == "String" && args.is_empty()) {
+                    let Some(layout) = owned_word_aggregate_layout(&ty, defs, i64::MAX as u64) else {
+                        return Err(error("invalid owned Array layout", a.span));
+                    };
+                    let original = name.clone();
+                    let storage = format!("$array_storage_{}", span.start);
+                    let words = layout.words as i64;
+                    lower_owned_literal(init, &storage, words, *span, &arrays, &names, &loans, defs, &mut lowered)?;
+                    arrays.insert(original.clone(), Binding { storage, len: words, layout: Rc::new(layout),
+                        elem: "String", frozen: *frozen });
+                    names.insert(original);
+                    continue;
+                }
                 let Some(layout) = word_aggregate_layout(&ty, defs, i64::MAX as u64) else {
                     return Err(error("Array requires a concrete scalar-only inline aggregate layout", a.span));
                 };

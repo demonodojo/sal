@@ -256,6 +256,7 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: 
             for a in &args
                 actual.push(la_expr(&a, arrays, names, loans, defs, errs))
             XCall(name.dup(), actual, ta.dup(), xp)
+        XTry(inner) => XTry(la_expr(&inner, arrays, names, loans, defs, errs))
         XBlock(b) => XBlock(la_block(&b, arrays, names, loans, defs, errs))
         XWhile(cond, b) =>
             c = la_expr(&cond, arrays, names, loans, defs, errs)
@@ -373,6 +374,7 @@ fn la_expr_has_array(e: &Expr) -> Bool ! alloc
             false
         XBin(op, l, r) => la_expr_has_array(&l) || la_expr_has_array(&r)
         XUnary(op, inner) => la_expr_has_array(&inner)
+        XTry(inner) => la_expr_has_array(&inner)
         XCall(n, args, ta, xp) =>
             for a in &args
                 if la_expr_has_array(&a)
@@ -433,6 +435,34 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
             1
         _ => 0
 
+# Dense owner construction exposes length only. The existing scalar
+# projection checker rejects String reads, loans and stores. Each append
+# updates the prefix only after evaluating and transferring its owner.
+fn la_owned_literal(st: &TStmt, storage: &String, length: Int, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String], stmts: &mut List[TStmt]) -> Int ! alloc
+    match &st.expr
+        XCall(name, args, ta, xp) =>
+            if name.eq("$sequence_literal") == 0 || ta.len() > 0 || args.len() != length
+                errs.push("E_TYPE: owned Array literal length mismatch")
+                return 0
+            prefix = array_owned_prefix_name(storage)
+            stmts.push(TStmt(1, prefix.dup(), XInt(0), "Int", 1, XNone, 0, 0, 0))
+            cap = List.new[Expr]()
+            cap.push(XInt(length))
+            stmts.push(TStmt(1, storage.dup(), XCall("$array_string_reserve", cap, "", 0), "Int", 1, XNone, 1, 0, st.id))
+            for a in &args
+                actual = List.new[Expr]()
+                actual.push(XIdent(storage.dup()))
+                actual.push(XInt(length))
+                actual.push(XIdent(prefix.dup()))
+                actual.push(la_expr(&a, arrays, names, loans, defs, errs))
+                if errs.len() > 0
+                    return 0
+                stmts.push(TStmt(1, prefix.dup(), XCall("$array_string_append", actual, "", 0), "", 0, XNone, 0, 0, 0))
+            0
+        _ =>
+            errs.push("E_TYPE: owned Array requires a sequence literal")
+            0
+
 fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &List[String], outer_loans: &List[LocalIntArrayLoan], defs: &List[TStruct], errs: &mut List[String]) -> TBlock ! alloc
     arrays = outer_arrays.clone()
     names = outer_names.clone()
@@ -447,15 +477,22 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
         elsif ty_names_fixed_array(&st.ty) == 1
             ty = trim_spaces(st.ty.dup())
             outer = la_array_length(&ty)
-            length = word_aggregate_words(&ty, defs, 9223372036854775807)
+            owned = la_array_element(&ty).eq("String") == 1
+            length = if owned
+                owned_word_aggregate_words(&ty, defs, 9223372036854775807)
+            else
+                word_aggregate_words(&ty, defs, 9223372036854775807)
             if st.kind != 1 || st.is_let == 0 || outer < 0 || length < 0 || la_has_name(&names, &st.name) == 1
                 errs.push("E_TYPE: expected fresh local inline Array literal with valid layout")
                 return tc_block(block)
-            value = la_initializer(&st.expr, length, &ty, &arrays, &names, &loans, defs, errs)
             storage = "$array_storage_" + st.id.to_str()
+            if owned
+                la_owned_literal(&st, &storage, length, &arrays, &names, &loans, defs, errs, &mut stmts)
+            else
+                value = la_initializer(&st.expr, length, &ty, &arrays, &names, &loans, defs, errs)
+                stmts.push(TStmt(1, storage.dup(), value, "Int", 1, XNone, st.frozen, 0, st.id))
             arrays.push(LocalIntArray(st.name.dup(), storage.dup(), length, ty, outer, st.frozen))
             names.push(st.name.dup())
-            stmts.push(TStmt(1, storage, value, "Int", 1, XNone, st.frozen, 0, st.id))
         elsif st.kind == 1
             if la_lookup(&arrays, &st.name) >= 0 || la_loan_lookup(&loans, &st.name) >= 0
                 errs.push("E_BORROW: cannot shadow or replace a local Array or element loan")

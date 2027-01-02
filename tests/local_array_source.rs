@@ -180,3 +180,30 @@ fn struct_array_fields_use_inline_words_and_exact_types() {
         assert!(check(&s).is_err(), "{s}");
     }
 }
+
+#[test]
+fn dense_owned_literal_constructs_and_drops_in_order() {
+    let src = "fn main() -> Int ! panic, alloc\n    let xs: Array[String, 2] = [str_slice(\"hello\", 0, 2), \"world\"]\n    xs.len()\n";
+    let ir = check(src).unwrap();
+    let reserve = ir.find("$array_string_reserve").unwrap();
+    let first = ir.find("$array_string_append").unwrap();
+    let last = ir.rfind("$array_string_append").unwrap();
+    let drop = ir.find("$array_string_drop_prefix").unwrap();
+    assert!(reserve < first && first < last && last < drop, "{ir}");
+    assert!(!ir.contains("sal_list_new"), "{ir}");
+}
+
+#[test]
+fn dense_owned_literal_rejects_nonowners_and_unsupported_access() {
+    for body in [
+        "let xs: Array[String, 2] = [\"a\"]\n    0",
+        "let xs: Array[String, 1] = [42]\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    xs[0]",
+        "let xs: Array[String, 1] = [\"a\"]\n    xs[0] = \"b\"\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    let p = &xs[0]\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    xs",
+    ] {
+        let src = format!("fn main() -> Int ! panic, alloc\n    {body}\n");
+        assert!(check(&src).is_err(), "{src}");
+    }
+}
