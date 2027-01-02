@@ -224,6 +224,9 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("$array_string_at")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("$array_string_at_mut")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
     c.refs.rf_name.push("dict_at")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(0)
@@ -361,7 +364,7 @@ fn bk_array_slot(args: &List[Expr], index: Int) -> String ! alloc
         _ => root
 
 fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! alloc
-    if name.eq("$array_string_at") == 1
+    if name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
         return bk_array_slot(args, 3)
     k = bk_rf_find(c, name)
     if k >= 0
@@ -1522,7 +1525,7 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
             c.fl.array_call(name, args)
             if name.eq("$array_string_at") == 1
                 bk_read(c, &bk_array_slot(args, 3), slot_at)
-            elsif name.eq("$array_string_take") == 1
+            elsif name.eq("$array_string_take") + name.eq("$array_string_at_mut") > 0
                 bk_write(c, &bk_array_slot(args, 3), slot_at)
             elsif name.eq("$array_string_replace") + name.eq("$array_string_append") > 0
                 bk_write(c, &bk_array_slot(args, 2), slot_at)

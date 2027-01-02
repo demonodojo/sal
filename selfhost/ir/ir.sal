@@ -506,6 +506,16 @@ fn ir_fixed_string_array_at(dest: &String, storage: &String, length: Int, initia
     args.push(index.dup())
     ir_call_s(dest, &"$array_string_at", &args, 1)
 
+# Exclusive borrow of a live slot: a non-owning cell handle pointing
+# directly at the backing word. Never cell_free this reference.
+fn ir_fixed_string_array_at_mut(dest: &String, storage: &String, length: Int, initialized: &String, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_string_at_mut", &args, 1)
+
 fn ir_fixed_string_array_replace(storage: &String, length: Int, index: &String, moved_owner: &String) -> Inst ! alloc
     args = List.new[String]()
     args.push(storage.dup())

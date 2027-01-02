@@ -4116,7 +4116,7 @@ fn emit_fixed_int_array_call(
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
     use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
-        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE, ARRAY_STRING_AT};
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE, ARRAY_STRING_AT, ARRAY_STRING_AT_MUT};
     if func == ARRAY_STRING_DROP_PREFIX {
         assert_eq!(args.len(), 3);
         assert!(dest.is_none());
@@ -4198,7 +4198,7 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
         return;
     }
-    if matches!(func, ARRAY_STRING_TAKE | ARRAY_STRING_AT) {
+    if matches!(func, ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) {
         assert_eq!(args.len(), 4);
         let d = dest.expect("String slot result");
         let n: u64 = args[1].parse().expect("static String array capacity");
@@ -4224,7 +4224,13 @@ fn emit_fixed_int_array_call(
         }
         // Shared String references use the same immutable String word as
         // dict_at; unlike take they leave the slot and its owner untouched.
-        s.push_str(&format!("  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
+        if func == ARRAY_STRING_AT_MUT {
+            // The common cell ABI accepts an aligned address of a word.
+            // No cell allocation, clearing, or ownership transfer.
+            s.push_str(&format!("  %{d} = ptrtoint ptr %sal_arr_take_slot_{t} to i64\n"));
+        } else {
+            s.push_str(&format!("  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
+        }
         *cur_block = live;
         return;
     }

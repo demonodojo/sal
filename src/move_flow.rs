@@ -308,7 +308,7 @@ impl Flow<'_> {
         if !self.breaks_leave || self.st.dead || args.len() != 4 { return; }
         let Expr::Ident { name, .. } = func else { return };
         let Expr::Ident { name: storage, .. } = &args[0] else { return };
-        if matches!(name.as_str(), crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT) {
+        if matches!(name.as_str(), crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT | crate::ir::ARRAY_STRING_AT_MUT) {
             let (place, _) = array_slot(storage, &args[3]);
             self.check_use(&place, span);
             if name == crate::ir::ARRAY_STRING_TAKE {

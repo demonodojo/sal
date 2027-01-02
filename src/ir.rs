@@ -301,6 +301,7 @@ pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
 pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
 pub(crate) const ARRAY_STRING_TAKE: &str = "$array_string_take";
 pub(crate) const ARRAY_STRING_AT: &str = "$array_string_at";
+pub(crate) const ARRAY_STRING_AT_MUT: &str = "$array_string_at_mut";
 
 /// Compiler-only AST and IR operations with identical operand ordering.
 pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
@@ -308,7 +309,7 @@ pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
 }
 
 pub(crate) fn is_owned_array_op(name: &str) -> bool {
-    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE | ARRAY_STRING_AT)
+    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT)
 }
 
 pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool {
@@ -317,7 +318,7 @@ pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool 
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
     matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
-        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT)
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -445,6 +446,14 @@ impl FixedOwnedStringArrayLocal {
     /// the slot. The common borrow checker must keep its storage alive.
     pub fn at(&self, dest: String, initialized: String, index: String) -> IrInst {
         IrInst::Call { dest: Some(dest), func: ARRAY_STRING_AT.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Exclusively borrow the address of an initialized live word. This
+    /// is an ordinary non-owning cell handle, never an allocated cell.
+    pub fn at_mut(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_AT_MUT.into(), args: vec![
             self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
         ] }
     }
@@ -1701,7 +1710,7 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "dict_setdefault" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "dict_setdefault" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter" | ARRAY_STRING_AT_MUT)
                     || strings.fn_cell_rets.contains(name)) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
@@ -5771,7 +5780,7 @@ fn lower_expr_inner(
                 }
                 *counter += 1;
                 let dest = format!("t{counter}");
-                let returns_value = reserve || matches!(fname.as_str(), ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT);
+                let returns_value = reserve || matches!(fname.as_str(), ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT);
                 instructions.push(IrInst::Call { dest: returns_value.then(|| dest.clone()),
                     func: fname, args: operands });
                 if !returns_value {

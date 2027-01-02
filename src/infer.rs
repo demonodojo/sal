@@ -2878,11 +2878,11 @@ fn infer_call(
     }
     match name {
         name if crate::ir::is_owned_array_op(name) => {
-            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE, ARRAY_STRING_TAKE, ARRAY_STRING_AT};
+            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE, ARRAY_STRING_TAKE, ARRAY_STRING_AT, ARRAY_STRING_AT_MUT};
             let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
             let reserve = name == ARRAY_STRING_RESERVE;
             let takes = matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE);
-            let arity = if reserve { 1 } else if takes || matches!(name, ARRAY_STRING_TAKE | ARRAY_STRING_AT) { 4 } else { 3 };
+            let arity = if reserve { 1 } else if takes || matches!(name, ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) { 4 } else { 3 };
             if args.len() != arity {
                 return Err(err("invalid internal owned Array operation", span));
             }
@@ -2903,7 +2903,7 @@ fn infer_call(
             }
             if reserve || name == ARRAY_STRING_APPEND { Ok(named0("Int", span)) }
             else if name == ARRAY_STRING_TAKE { Ok(named0("String", span)) }
-            else if name == ARRAY_STRING_AT { Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(named0("String", span)), span }) }
+            else if matches!(name, ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) { Ok(Type::Ref { mutable: name == ARRAY_STRING_AT_MUT, lifetime: None, inner: Box::new(named0("String", span)), span }) }
             else { Ok(unit_type(span)) }
         }
         crate::local_arrays::MIXED_INIT => {

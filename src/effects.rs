@@ -289,7 +289,7 @@ fn scan_expr(e: &Expr, used: &mut EffectsUsed, strings: &mut StringEnv) {
                         used.alloc = true;
                     }
                     "syscall" => used.io = true,
-                    crate::local_arrays::AXIS | crate::ir::ARRAY_STRING_APPEND | crate::ir::ARRAY_STRING_REPLACE | crate::ir::ARRAY_STRING_DROP_PREFIX | crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT => used.panic = true,
+                    crate::local_arrays::AXIS | crate::ir::ARRAY_STRING_APPEND | crate::ir::ARRAY_STRING_REPLACE | crate::ir::ARRAY_STRING_DROP_PREFIX | crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT | crate::ir::ARRAY_STRING_AT_MUT => used.panic = true,
                     n if matches!(crate::local_arrays::decode_op(n), Some((crate::local_arrays::GET | crate::local_arrays::SET, _))) => used.panic = true,
                     "panic" | "dict_at" | "dict_at_mut" | "dict_index" | "$dict_nested_at" | "$dict_nested_index" | "$dict_nested_has" | "$dict_nested_remove" | "$dict_nested_slot" => used.panic = true,
                     "$dict_nested_put" | "$dict_nested_put_owned" => { used.panic = true; used.alloc = true; }

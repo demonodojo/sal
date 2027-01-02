@@ -785,11 +785,11 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
-                if fname == Some(crate::ir::ARRAY_STRING_AT) {
+                if matches!(fname, Some(crate::ir::ARRAY_STRING_AT | crate::ir::ARRAY_STRING_AT_MUT)) {
                     let mut out = Src::default();
                     if let Some(place) = array_loan_place(args, 3) {
                         if self.root_binding(&place).is_some() || self.is_gone(&place) {
-                            out.new.push((place, false, result_span));
+                            out.new.push((place, fname == Some(crate::ir::ARRAY_STRING_AT_MUT), result_span));
                         }
                     }
                     return out;
@@ -1385,7 +1385,7 @@ impl Cx<'_> {
                 if let Some(n) = fname.as_deref() {
                     let access = match n {
                         crate::ir::ARRAY_STRING_AT => array_loan_place(args, 3).map(|p| (p, EventKind::Read)),
-                        crate::ir::ARRAY_STRING_TAKE => array_loan_place(args, 3).map(|p| (p, EventKind::Mutation)),
+                        crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT_MUT => array_loan_place(args, 3).map(|p| (p, EventKind::Mutation)),
                         crate::ir::ARRAY_STRING_REPLACE | crate::ir::ARRAY_STRING_APPEND =>
                             array_loan_place(args, 2).map(|p| (p, EventKind::Mutation)),
                         crate::ir::ARRAY_STRING_DROP_PREFIX => args.first().and_then(place_of)
@@ -1401,7 +1401,7 @@ impl Cx<'_> {
                 // could pass overlapping mutable references.
                 for arg in args {
                     if matches!(arg, Expr::Call { func, .. }
-                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot" | crate::ir::ARRAY_STRING_AT))) {
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot" | crate::ir::ARRAY_STRING_AT | crate::ir::ARRAY_STRING_AT_MUT))) {
                         let src = self.sources(arg);
                         self.mint(src, call_end);
                     }

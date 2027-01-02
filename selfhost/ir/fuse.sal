@@ -855,7 +855,7 @@ fn lower_owned_array_op(cx: &mut Cx, name: &String, args: &List[Expr]) -> Int ! 
             v = lower_expr(cx, &args.get(i))
             operands.push(ir_s(v))
     d = fresh(cx)
-    if reserve || name.eq("$array_string_append") + name.eq("$array_string_take") + name.eq("$array_string_at") > 0
+    if reserve || name.eq("$array_string_append") + name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
         ir_push(cx, ir_call_s(&ir_s(d), name, &operands, 1))
     else
         ir_push(cx, ir_call_s(&"", name, &operands, 0))
@@ -4240,7 +4240,7 @@ fn is_cell_handle(cx: &Cx, expr: &Expr) -> Int ! alloc
                 ty = texpr_type(&cx.env, expr)
                 if ty_is_mut_ref(&ty) == 0
                     0
-                elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("dict_setdefault") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") > 0
+                elsif name.eq("list_option_get_mut") + name.eq("dict_at_mut") + name.eq("dict_setdefault") + name.eq("$dict_scalar_slot") + name.eq("$dict_nested_slot") + name.eq("$array_string_at_mut") > 0
                     value_ty = ty_deref(&ty)
                     if tt_is_cell(&cx.env, &value_ty) == 1
                         1
