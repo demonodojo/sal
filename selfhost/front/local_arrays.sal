@@ -543,35 +543,34 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
             handled = la_owned_replace(&st, &arrays, &names, &loans, defs, errs, &mut stmts)
             if handled < 0
                 return tc_block(block)
-            if handled == 1
-                continue
-            actual = List.new[Expr]()
-            # RHS first, then the index. IR consumes evaluated operands.
-            actual.push(la_expr(&st.expr, &arrays, &names, &loans, defs, errs))
-            li = la_deref_loan(&st.target, &loans)
-            elem = ""
-            if li >= 0
-                loan = loans.get(li)
-                if !loan.mutable
-                    errs.push("E_BORROW: cannot write through a shared Array element loan")
-                    return tc_block(block)
-                elem = loan.elem.dup()
-                actual.push(XIdent(loan.storage.dup()))
-                actual.push(XInt(loan.length))
-                actual.push(XIdent(loan.index_name.dup()))
-            else
-                projection = la_project(&st.target, &arrays, defs)
-                if projection.root < 0
-                    errs.push("E_TYPE: only local Array scalar projections are enabled")
-                    return tc_block(block)
-                b = arrays.get(projection.root)
-                if !la_check_access(&b, &loans, true, projection.known, errs)
-                    return tc_block(block)
-                elem = projection.elem.dup()
-                actual.push(XIdent(b.storage.dup()))
-                actual.push(XInt(b.length))
-                actual.push(la_expr(&projection.key, &arrays, &names, &loans, defs, errs))
-            stmts.push(TStmt(0, "", XCall(array_local_typed_op(&"$array_local_set", &elem), actual, "", 0), "", 0, XNone, 0, 0, st.id))
+            if handled == 0
+                actual = List.new[Expr]()
+                # RHS first, then the index. IR consumes evaluated operands.
+                actual.push(la_expr(&st.expr, &arrays, &names, &loans, defs, errs))
+                li = la_deref_loan(&st.target, &loans)
+                elem = ""
+                if li >= 0
+                    loan = loans.get(li)
+                    if !loan.mutable
+                        errs.push("E_BORROW: cannot write through a shared Array element loan")
+                        return tc_block(block)
+                    elem = loan.elem.dup()
+                    actual.push(XIdent(loan.storage.dup()))
+                    actual.push(XInt(loan.length))
+                    actual.push(XIdent(loan.index_name.dup()))
+                else
+                    projection = la_project(&st.target, &arrays, defs)
+                    if projection.root < 0
+                        errs.push("E_TYPE: only local Array scalar projections are enabled")
+                        return tc_block(block)
+                    b = arrays.get(projection.root)
+                    if !la_check_access(&b, &loans, true, projection.known, errs)
+                        return tc_block(block)
+                    elem = projection.elem.dup()
+                    actual.push(XIdent(b.storage.dup()))
+                    actual.push(XInt(b.length))
+                    actual.push(la_expr(&projection.key, &arrays, &names, &loans, defs, errs))
+                stmts.push(TStmt(0, "", XCall(array_local_typed_op(&"$array_local_set", &elem), actual, "", 0), "", 0, XNone, 0, 0, st.id))
         elsif st.kind == 0 || st.kind == 2
             value = la_expr(&st.expr, &arrays, &names, &loans, defs, errs)
             stmts.push(TStmt(st.kind, "", value, "", 0, XNone, 0, 0, st.id))

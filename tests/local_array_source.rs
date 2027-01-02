@@ -289,3 +289,30 @@ fn dense_owned_replacement_rejects_reference_and_wrong_index_type() {
         assert!(check(&src).is_err(), "{src}");
     }
 }
+
+#[test]
+fn dense_owned_replacement_failed_index_try_keeps_rhs_live() {
+    let source = r#"enum Result[T, E]
+    Ok(T)
+    Err(E)
+fn position(n: Int) -> Result[Int, Int]
+    if n == 0
+        Err(7)
+    else
+        Ok(0)
+fn build(n: Int) -> Result[Int, Int] ! alloc, panic
+    let xs: Array[String, 1] = [str_slice("old", 0, 3)]
+    xs[try position(n)] = str_slice("new", 0, 3)
+    Ok(xs.len())
+"#;
+    let ir = check(source).unwrap();
+    let body = ir.split("fn build:").last().unwrap();
+    let replace = body.find("$array_string_replace").unwrap();
+    let rollback = body.find("$array_string_drop_prefix").unwrap();
+    let normal = body.rfind("$array_string_drop_prefix").unwrap();
+    let failed_path = &body[..replace];
+    assert!(failed_path.contains("sal_free"), "{ir}");
+    assert!(rollback < replace && replace < normal, "{ir}");
+    assert_eq!(body.matches("$array_string_replace").count(), 1, "{ir}");
+    assert_eq!(body.matches("$array_string_drop_prefix").count(), 2, "{ir}");
+}
