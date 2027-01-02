@@ -55,12 +55,26 @@ fn la_literal_index(e: &Expr, n: Int) -> Int
             0 - 1
         _ => 0 - 1
 
+# Reverse-order strides, so no insertion or repeated scanning is needed.
+# The validated shape guarantees each suffix product fits in signed Int.
+# In particular, a zero inner dimension makes its outer strides zero.
+fn la_reverse_strides(shape: &List[Int]) -> List[Int] ! alloc
+    out = List.new[Int]()
+    stride = 1
+    i = shape.len()
+    while i > 0
+        i = i - 1
+        out.push(stride)
+        stride = stride * shape.get(i)
+    out
+
 # Only complete, in-bounds literal paths prove disjointness.
 fn la_constant_index(e: &Expr, arrays: &List[LocalIntArray], array: &LocalIntArray) -> Int ! alloc
     keys = List.new[Expr]()
     root = la_collect_indices(e, arrays, &mut keys)
     if root < 0 || keys.len() != array.shape.len()
         return 0 - 1
+    strides = la_reverse_strides(&array.shape)
     flat = 0
     i = 0
     while i < keys.len()
@@ -68,7 +82,7 @@ fn la_constant_index(e: &Expr, arrays: &List[LocalIntArray], array: &LocalIntArr
         v = la_literal_index(&keys.get(i), n)
         if v < 0
             return 0 - 1
-        flat = flat * n + v
+        flat = flat + v * strides.get(keys.len() - 1 - i)
         i = i + 1
     flat
 
@@ -136,20 +150,27 @@ fn la_key(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &
     known = la_constant_index(e, arrays, &b)
     if known >= 0
         return XInt(known)
-    # Horner form: evaluate/check one axis at a time, in source order.
-    # Each prefix is in range before the next multiplication.
+    # Match bootstrap's left-associated sum of checked axis * suffix stride.
+    # Unlike a prefix product, this cannot overflow before a zero inner
+    # dimension is reached. Never eliminate the axis check for stride zero.
+    strides = la_reverse_strides(&b.shape)
     flat = XNone
     i = 0
     while i < keys.len()
         n = b.shape.get(i)
+        stride = strides.get(keys.len() - 1 - i)
         args = List.new[Expr]()
         args.push(la_expr(&keys.get(i), arrays, names, loans, errs))
         args.push(XInt(n))
         checked = XCall("$array_local_axis", args, "", 0)
-        if i == 0
-            flat = checked
+        term = if stride == 1
+            checked
         else
-            flat = XBin("add", XBin("mul", flat, XInt(n)), checked)
+            XBin("mul", checked, XInt(stride))
+        if i == 0
+            flat = term
+        else
+            flat = XBin("add", flat, term)
         i = i + 1
     flat
 

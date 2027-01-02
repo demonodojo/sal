@@ -40,4 +40,12 @@ fn main() -> Int ! alloc
         return 7
     if accepts(&"let xs: Array[Array[Int, 2], 2] = [[1, 2], [3, 4]]\n    let a = &mut xs[0][1]\n    let b = &mut xs[0][1]\n    0")
         return 8
+    zero_errs = List.new[String]()
+    zero_src = "fn main() -> Int ! panic\n    let xs: Array[Array[Int, 0], 2] = [[], []]\n    i = 1\n    xs[i][0]\n"
+    zero_tp = parse_local_int_array_program(&zero_src, &mut zero_errs)
+    if zero_errs.len() > 0 || zero_tp.fns.len() != 1
+        return 9
+    # Even though the row stride is zero, both axis checks remain present.
+    if axis_count(&zero_tp.fns.get(0).body.tail) != 2
+        return 10
     42
