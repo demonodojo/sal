@@ -262,6 +262,9 @@ fn copy_mark_struct(targs: &String) -> String ! alloc
 # Keep the operation names closed: a user or unknown intrinsic cannot
 # accidentally be treated as an Array operation.
 # Compiler-only owned Array calls share operand positions with IR.
+fn array_owned_prefix_name(storage: &String) -> String ! alloc
+    "$array_prefix_" + storage
+
 fn array_owned_op(name: &String) -> Int ! alloc
     name.eq("$array_string_reserve") + name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix")
 

@@ -2542,6 +2542,9 @@ struct Ctx<'a> {
     /// Their reference bindings do not count as bindings of an owned value.
     ref_then_owned: HashMap<String, u32>,
     live: Vec<(String, &'static str, bool)>,
+    /// Dense owned-array capacities keyed by fresh, nonescaping storage locals.
+    /// The matching prefix local is emitted and initialized by the frontend.
+    array_caps: HashMap<String, i64>,
     tmp: u32,
     /// Locals built as `list_new_owned[E]()`: enum lists the pass releases (see `own_enum_list`).
     owned_elems: HashMap<String, &'static str>,
@@ -3851,6 +3854,7 @@ fn drop_fn(f: &mut FnDef, variants: &Variants, ro: &ReadOnly) {
         all_params: f.params.iter().map(|p| p.name.clone()).collect(),
         ref_then_owned: ref_then_owned(f),
         live: Vec::new(),
+        array_caps: HashMap::new(),
         tmp: 0,
         owned_elems: HashMap::new(),
         popped: HashSet::new(),
@@ -4223,6 +4227,43 @@ fn flag_clear(name: &str, span: Span) -> Stmt {
     }
 }
 
+/// Recognize a compiler-generated fresh reserve binding. The frontend
+/// also declares the corresponding prefix local initialized to zero before
+/// the reservation, and assigns the result of every append back to it.
+fn owned_array_capacity(init: &Expr) -> Option<i64> {
+    let Expr::Call { func, args, .. } = init else { return None };
+    if !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::ir::ARRAY_STRING_RESERVE) {
+        return None;
+    }
+    let [Expr::Int { value, .. }] = args.as_slice() else { return None };
+    (*value >= 0).then_some(*value)
+}
+
+fn owned_array_release(storage: &str, capacity: i64, span: Span) -> Stmt {
+    Stmt::Expr(Expr::Call {
+        func: Box::new(Expr::Ident { name: crate::ir::ARRAY_STRING_DROP_PREFIX.into(), span }),
+        type_args: vec![],
+        args: vec![
+            Expr::Ident { name: storage.into(), span },
+            int_expr(capacity, span),
+            Expr::Ident { name: crate::ir::owned_array_prefix_name(storage), span },
+        ],
+        span,
+    })
+}
+
+fn release_live(cx: &Ctx, name: &str, kind: &str, flagged: bool, span: Span) -> Stmt {
+    if let Some(cap) = cx.array_caps.get(name) {
+        return owned_array_release(name, *cap, span);
+    }
+    release(name, kind, flagged, shell_box(cx, name), span)
+}
+
+fn should_release(cx: &Ctx, name: &str) -> bool {
+    cx.array_caps.contains_key(name)
+        || (!cx.facts.escaped.contains(name) && !cx.shell_freed.contains(name))
+}
+
 /// The release of a live local: guarded by its flag when a statement may have moved it.
 fn release(name: &str, kind: &str, flagged: bool, box_shell: bool, span: Span) -> Stmt {
     let call = free_call(name, kind, span);
@@ -4275,15 +4316,15 @@ fn try_releases<'a>(cx: &'a Ctx, key: (u32, u32), span: Span) -> TryRel<'a> {
         .live
         .iter()
         .rev()
-        .filter(|(n, _, _)| !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) && !moved.is_some_and(|m| m.contains(n)))
-        .map(|(n, k, fl)| (n.clone(), *k, *fl, shell_box(cx, n)))
+        .filter(|(n, _, _)| cx.array_caps.contains_key(n) || (should_release(cx, n) && !moved.is_some_and(|m| m.contains(n))))
+        .map(|(n, k, fl)| (n.clone(), *k, *fl, shell_box(cx, n), cx.array_caps.get(n).copied()))
         .collect();
     TryRel { live, span, moves: &cx.facts.expr_moves }
 }
 
 /// The locals a failing `try` of a statement may release: name, release kind, flagged, box apart.
 struct TryRel<'a> {
-    live: Vec<(String, &'static str, bool, bool)>,
+    live: Vec<(String, &'static str, bool, bool, Option<i64>)>,
     span: Span,
     /// The moves that clear their flag at the use (`expr_moves`).
     moves: &'a HashSet<(String, u32, u32)>,
@@ -4297,7 +4338,10 @@ impl TryRel<'_> {
     fn at(&self, pending: &[String]) -> Vec<Stmt> {
         self.live
             .iter()
-            .map(|(n, k, fl, shell)| release(n, k, *fl && !pending.contains(n), *shell, self.span))
+            .map(|(n, k, fl, shell, cap)| {
+                if let Some(capacity) = cap { owned_array_release(n, *capacity, self.span) }
+                else { release(n, k, *fl && !pending.contains(n), *shell, self.span) }
+            })
             .collect()
     }
 }
@@ -4368,7 +4412,7 @@ fn clear_moved(cx: &mut Ctx, key: (u32, u32), span: Span, out: &mut Vec<Stmt>) {
 /// A local that fully escaped is released elsewhere; drop it from the pending list.
 fn drop_escaped_from_live(cx: &mut Ctx) {
     cx.live.retain(|(n, _, _)| {
-        !cx.facts.escaped.contains(n) || cx.facts.box_shell.contains(n)
+        cx.array_caps.contains_key(n) || !cx.facts.escaped.contains(n) || cx.facts.box_shell.contains(n)
     });
 }
 
@@ -4530,6 +4574,15 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
             Stmt::Parallel { .. } => unreachable!("`parallel` is rewritten before this pass"),
             Stmt::Break { span } => stmts.push(Stmt::Break { span }),
             Stmt::Let { name, ty, init, frozen, stack, span } => {
+                if let Some(capacity) = owned_array_capacity(&init) {
+                    // Reserve never evaluates an owner or a failing try.
+                    // Register only after the backing identity exists. The
+                    // prefix, not a second Boolean drop flag, tracks liveness.
+                    stmts.push(Stmt::Let { name: name.clone(), ty, init, frozen, stack, span });
+                    cx.array_caps.insert(name.clone(), capacity);
+                    cx.live.push((name, "array_string_prefix", false));
+                    continue;
+                }
                 let cand = cx.candidate(&name, &ty, &init);
                 note_popped(&name, &init, cx);
                 if cand.is_some() && cx.rebound.contains(&name) && cx.live.iter().any(|(l, _, _)| l == &name) {
@@ -4669,8 +4722,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     };
                     clear_moved(cx, stmt_key(span), span, &mut stmts);
                     for (n, k, fl) in cx.live.iter().rev() {
-                        if !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) {
-                            stmts.push(release(n, k, *fl, shell_box(cx, n), span));
+                        if should_release(cx, n) {
+                            stmts.push(release_live(cx, n, k, *fl, span));
                         }
                     }
                     stmts.push(Stmt::Return { value, span });
@@ -4709,8 +4762,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                     span,
                 });
                 for (n, k, fl) in own.iter().rev() {
-                    if !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) {
-                        stmts.push(release(n, k, *fl, shell_box(cx, n), span));
+                    if should_release(cx, n) {
+                        stmts.push(release_live(cx, n, k, *fl, span));
                     }
                 }
                 tail = Some(Box::new(Expr::Ident { name, span }));
@@ -4723,8 +4776,8 @@ fn xform_block_scope(b: Block, cx: &mut Ctx, mark: usize) -> Block {
                         stmts.push(struct_box_free_call(n, b.span));
                         cx.shell_freed.insert(n.clone());
                     }
-                    if !cx.facts.escaped.contains(n) && !cx.shell_freed.contains(n) {
-                        stmts.push(release(n, k, *fl, shell_box(cx, n), b.span));
+                    if should_release(cx, n) {
+                        stmts.push(release_live(cx, n, k, *fl, b.span));
                     }
                 }
             }

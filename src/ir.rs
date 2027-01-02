@@ -301,6 +301,10 @@ pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
 pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
 
 /// Compiler-only AST and IR operations with identical operand ordering.
+pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
+    format!("$array_prefix_{storage}")
+}
+
 pub(crate) fn is_owned_array_op(name: &str) -> bool {
     matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX)
 }
