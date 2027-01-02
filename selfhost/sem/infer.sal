@@ -2960,7 +2960,9 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if array_local_op_base(name).len() > 0
+    if name.eq("$array_local_axis") == 1
+        infer_local_array_axis(c, args)
+    elsif array_local_op_base(name).len() > 0
         infer_local_array_op(c, name, args)
     elsif name.eq("$mapping_dot_condition") == 1
         mapping_dot_condition_checked(c, args, at)
@@ -3064,6 +3066,20 @@ fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
 # Exact owned Int operands; the length remains a literal in the AST.
+fn infer_local_array_axis(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Array axis")
+        return "Unknown"
+    length = 0 - 1
+    match args.get(1)
+        XInt(n) => length = n
+        _ => ()
+    index_ty = infer_expr(c, &args.get(0))
+    if length < 0 || trim_spaces(index_ty).eq("Int") == 0
+        ic_fail(c, &"E_TYPE: Array index requires exact Int type")
+        return "Unknown"
+    "Int"
+
 fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
     base = array_local_op_base(name)
     elem = array_local_op_elem(name)

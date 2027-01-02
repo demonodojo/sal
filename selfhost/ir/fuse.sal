@@ -818,7 +818,9 @@ fn lower_container_new(cx: &mut Cx, name: &String, txt: &String, d: Int, nkinds:
     d
 
 fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
-    if array_local_op_base(name).len() > 0
+    if name.eq("$array_local_axis") == 1
+        lower_local_array_axis(cx, args)
+    elsif array_local_op_base(name).len() > 0
         lower_local_array_op(cx, &array_local_op_base(name), args)
     elsif name.eq("$tensor_cells") == 1
         lower_tensor_cells(cx, args)
@@ -832,6 +834,19 @@ fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &Str
         lower_call_runtime_args(cx, &"list_slot", args, targs)
     else
         lower_call_runtime_args(cx, name, args, targs)
+
+fn lower_local_array_axis(cx: &mut Cx, args: &List[Expr]) -> Int ! alloc
+    length = 0
+    match args.get(1)
+        XInt(n) => length = n
+        _ => ()
+    v = lower_expr(cx, &args.get(0))
+    d = fresh(cx)
+    operands = List.new[String]()
+    operands.push(ir_s(v))
+    operands.push(length.to_str())
+    ir_push(cx, ir_call_s(&ir_s(d), &"$array_i64_axis", &operands, 1))
+    d
 
 fn lower_local_array_op(cx: &mut Cx, name: &String, args: &List[Expr]) -> Int ! alloc
     init = name.eq("$array_local_init") == 1
