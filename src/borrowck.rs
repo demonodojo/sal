@@ -785,6 +785,15 @@ impl Cx<'_> {
                     Expr::Ident { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
+                if fname == Some(crate::ir::ARRAY_STRING_AT) {
+                    let mut out = Src::default();
+                    if let Some(place) = array_loan_place(args, 3) {
+                        if self.root_binding(&place).is_some() || self.is_gone(&place) {
+                            out.new.push((place, false, result_span));
+                        }
+                    }
+                    return out;
+                }
                 // Dict slot references originate exclusively in the receiver.
                 // The key is read during lookup and never retained by the loan.
                 if matches!(fname, Some("dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot")) {
@@ -1305,6 +1314,13 @@ impl Cx<'_> {
                 }
                 let mut receiver: Option<(String, Span, ParamKind)> = None;
                 for (i, a) in args.iter().enumerate() {
+                    // The internal handle is only an address. The actual
+                    // read/write event is the slot operation below, after
+                    // evaluation of its remaining operands.
+                    if i == 0 && fname.as_deref().is_some_and(|n|
+                        crate::ir::is_owned_array_op(n) && n != crate::ir::ARRAY_STRING_RESERVE) {
+                        continue;
+                    }
                     let kind = self.param_kind(fname.as_deref(), i);
                     if let Some((_, mutable)) = self.ref_of(a) {
                         if kind == ParamKind::Mut && !mutable {
@@ -1366,12 +1382,26 @@ impl Cx<'_> {
                     let at = Span { start: call_end, end: call_end, ..sp };
                     self.event(place, at, EventKind::Mutation);
                 }
+                if let Some(n) = fname.as_deref() {
+                    let access = match n {
+                        crate::ir::ARRAY_STRING_AT => array_loan_place(args, 3).map(|p| (p, EventKind::Read)),
+                        crate::ir::ARRAY_STRING_TAKE => array_loan_place(args, 3).map(|p| (p, EventKind::Mutation)),
+                        crate::ir::ARRAY_STRING_REPLACE | crate::ir::ARRAY_STRING_APPEND =>
+                            array_loan_place(args, 2).map(|p| (p, EventKind::Mutation)),
+                        crate::ir::ARRAY_STRING_DROP_PREFIX => args.first().and_then(place_of)
+                            .map(|p| (p, EventKind::Mutation)),
+                        _ => None,
+                    };
+                    if let Some((place, kind)) = access {
+                        self.event(place, Span { start: call_end, end: call_end, ..*span }, kind);
+                    }
+                }
                 // A nested slot lookup is a temporary loan until its parent
                 // call finishes. Without it, f(d.at_mut(k), d.at_mut(j))
                 // could pass overlapping mutable references.
                 for arg in args {
                     if matches!(arg, Expr::Call { func, .. }
-                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot"))) {
+                        if matches!(func.as_ref(), Expr::Ident { name, .. } if matches!(name.as_str(), "dict_at" | "dict_at_mut" | "dict_setdefault" | "$dict_nested_at" | "$dict_nested_slot" | crate::ir::ARRAY_STRING_AT))) {
                         let src = self.sources(arg);
                         self.mint(src, call_end);
                     }
@@ -1706,6 +1736,18 @@ fn ref_of(e: &Expr) -> Option<(String, bool)> {
         Expr::Unary { op: UnOp::Ref, expr, .. } => place_of(expr).map(|p| (p, false)),
         Expr::Unary { op: UnOp::RefMut, expr, .. } => place_of(expr).map(|p| (p, true)),
         _ => None,
+    }
+}
+
+// The root is the real lexical backing binding, not the index or prefix.
+// A dynamic projection overlaps every slot but never another backing array.
+fn array_loan_place(args: &[Expr], index: usize) -> Option<String> {
+    let Expr::Ident { name, .. } = args.first()? else { return None };
+    if !name.starts_with("$array_storage_") { return None; }
+    let root = format!("{name}.$slots");
+    match args.get(index)? {
+        Expr::Int { value, .. } => Some(format!("{root}.{value}")),
+        _ => Some(root),
     }
 }
 

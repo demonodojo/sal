@@ -308,10 +308,12 @@ impl Flow<'_> {
         if !self.breaks_leave || self.st.dead || args.len() != 4 { return; }
         let Expr::Ident { name, .. } = func else { return };
         let Expr::Ident { name: storage, .. } = &args[0] else { return };
-        if name == crate::ir::ARRAY_STRING_TAKE {
+        if matches!(name.as_str(), crate::ir::ARRAY_STRING_TAKE | crate::ir::ARRAY_STRING_AT) {
             let (place, _) = array_slot(storage, &args[3]);
             self.check_use(&place, span);
-            self.st.moves(&place, span);
+            if name == crate::ir::ARRAY_STRING_TAKE {
+                self.st.moves(&place, span);
+            }
         } else if name == crate::ir::ARRAY_STRING_REPLACE {
             let (place, exact) = array_slot(storage, &args[2]);
             // Replacing an unproven index might initialize any slot,

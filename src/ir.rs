@@ -300,6 +300,7 @@ pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
 pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
 pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
 pub(crate) const ARRAY_STRING_TAKE: &str = "$array_string_take";
+pub(crate) const ARRAY_STRING_AT: &str = "$array_string_at";
 
 /// Compiler-only AST and IR operations with identical operand ordering.
 pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
@@ -307,7 +308,7 @@ pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
 }
 
 pub(crate) fn is_owned_array_op(name: &str) -> bool {
-    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE)
+    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE | ARRAY_STRING_AT)
 }
 
 pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool {
@@ -316,7 +317,7 @@ pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool 
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
     matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
-        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE)
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -436,6 +437,14 @@ impl FixedOwnedStringArrayLocal {
     /// Both prefix bounds and slot liveness are checked before the move.
     pub fn take(&self, dest: String, initialized: String, index: String) -> IrInst {
         IrInst::Call { dest: Some(dest), func: ARRAY_STRING_TAKE.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Borrow a live String word without transferring ownership or clearing
+    /// the slot. The common borrow checker must keep its storage alive.
+    pub fn at(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_AT.into(), args: vec![
             self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
         ] }
     }
@@ -5762,7 +5771,7 @@ fn lower_expr_inner(
                 }
                 *counter += 1;
                 let dest = format!("t{counter}");
-                let returns_value = reserve || fname == ARRAY_STRING_APPEND || fname == ARRAY_STRING_TAKE;
+                let returns_value = reserve || matches!(fname.as_str(), ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT);
                 instructions.push(IrInst::Call { dest: returns_value.then(|| dest.clone()),
                     func: fname, args: operands });
                 if !returns_value {

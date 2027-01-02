@@ -221,6 +221,9 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("$dict_scalar_slot")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("$array_string_at")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
     c.refs.rf_name.push("dict_at")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(0)
@@ -342,7 +345,24 @@ fn bk_call_ref_place(c: &BK, e: &Expr) -> String ! alloc
         XCall(name, args, targs, xp) => bk_call_ref_place_go(c, &name, &args)
         _ => ""
 
+# Ordinary loan origins use the actual lexical backing root. A dynamic
+# index overlaps every slot of that root, not every Array in the function.
+fn bk_array_slot(args: &List[Expr], index: Int) -> String ! alloc
+    if args.len() <= index
+        return ""
+    storage = match &args.get(0)
+        XIdent(n) => n.dup()
+        _ => ""
+    if storage.index_of("$array_storage_") != 0
+        return ""
+    root = storage + ".$slots"
+    match &args.get(index)
+        XInt(n) => root + "." + n.to_str()
+        _ => root
+
 fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! alloc
+    if name.eq("$array_string_at") == 1
+        return bk_array_slot(args, 3)
     k = bk_rf_find(c, name)
     if k >= 0
         bk_call_ref_place_arg(c, args, c.refs.rf_arg.get(k))
@@ -1496,8 +1516,17 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
+    slot_at = bk_tick(c)
     if mode != 0
         c.fl.array_call(name, args)
+        if name.eq("$array_string_at") == 1
+            bk_read(c, &bk_array_slot(args, 3), slot_at)
+        elsif name.eq("$array_string_take") == 1
+            bk_write(c, &bk_array_slot(args, 3), slot_at)
+        elsif name.eq("$array_string_replace") + name.eq("$array_string_append") > 0
+            bk_write(c, &bk_array_slot(args, 2), slot_at)
+        elsif name.eq("$array_string_drop_prefix") == 1 && args.len() == 3
+            bk_write(c, &bk_place(&args.get(0)), slot_at)
     bk_protocol_recv(c, name, mode, bk_tick(c))
     bk_method_recv(c, name, args, mode, bk_tick(c))
     bk_recv_loan(c, name, args, mode, bk_tick(c))
@@ -1511,7 +1540,11 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
         0
     else
         a = list_get(args, i)
-        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, n, mode))
+        amode = if i == 0 && array_owned_op(name) > 0 && name.eq("$array_string_reserve") == 0
+            0
+        else
+            bk_arg_mode(c, name, &a, i, n, mode)
+        apos = bk_visit(c, &a, amode)
         c.fl.pend_arg(&a)
         _l = bk_call_arg_loan(c, &a, mode, apos)
         bk_call_args(c, name, args, i + 1, n, mode)

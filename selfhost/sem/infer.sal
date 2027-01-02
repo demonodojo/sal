@@ -3126,7 +3126,7 @@ fn infer_owned_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String 
     takes = array_owned_takes_arg(name, 3) == 1
     arity = if reserve
         1
-    elsif takes || name.eq("$array_string_take") == 1
+    elsif takes || name.eq("$array_string_take") + name.eq("$array_string_at") > 0
         4
     else
         3
@@ -3158,6 +3158,8 @@ fn infer_owned_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String 
         "Int"
     elsif name.eq("$array_string_take") == 1
         "String"
+    elsif name.eq("$array_string_at") == 1
+        "&String"
     else
         "Unit"
 

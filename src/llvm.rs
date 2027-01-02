@@ -4116,7 +4116,7 @@ fn emit_fixed_int_array_call(
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
     use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
-        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE};
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE, ARRAY_STRING_AT};
     if func == ARRAY_STRING_DROP_PREFIX {
         assert_eq!(args.len(), 3);
         assert!(dest.is_none());
@@ -4198,9 +4198,9 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
         return;
     }
-    if func == ARRAY_STRING_TAKE {
+    if matches!(func, ARRAY_STRING_TAKE | ARRAY_STRING_AT) {
         assert_eq!(args.len(), 4);
-        let d = dest.expect("moved String destination");
+        let d = dest.expect("String slot result");
         let n: u64 = args[1].parse().expect("static String array capacity");
         assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
         let base = i64_operand(&args[0], consts);
@@ -4218,7 +4218,13 @@ fn emit_fixed_int_array_call(
         s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
         s.push_str(&format!("{bounds}:\n  %sal_arr_take_base_{t} = inttoptr i64 {base} to ptr\n  %sal_arr_take_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_take_base_{t}, i64 0, i64 {index}\n  %sal_arr_take_word_{t} = load i64, ptr %sal_arr_take_slot_{t}, align 8\n  %sal_arr_take_nonzero_{t} = icmp ne i64 %sal_arr_take_word_{t}, 0\n  br i1 %sal_arr_take_nonzero_{t}, label %{live}, label %{dead}\n{dead}:\n"));
         s.push_str("  call void @sal_panic(ptr @sal_array_dead)\n  unreachable\n");
-        s.push_str(&format!("{live}:\n  store i64 0, ptr %sal_arr_take_slot_{t}, align 8\n  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
+        s.push_str(&format!("{live}:\n"));
+        if func == ARRAY_STRING_TAKE {
+            s.push_str(&format!("  store i64 0, ptr %sal_arr_take_slot_{t}, align 8\n"));
+        }
+        // Shared String references use the same immutable String word as
+        // dict_at; unlike take they leave the slot and its owner untouched.
+        s.push_str(&format!("  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
         *cur_block = live;
         return;
     }

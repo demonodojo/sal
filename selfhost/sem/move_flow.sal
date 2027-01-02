@@ -353,7 +353,7 @@ fn mf_array_root(storage: &String) -> String ! alloc
 method MoveFlow.array_call(&mut self, name: &String, args: &List[Expr]) -> Int ! alloc
     if self.live() == 0 || self.dead != 0 || args.len() != 4
         return 0
-    if name.eq("$array_string_take") + name.eq("$array_string_replace") == 0
+    if name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_replace") == 0
         return 0
     storage = match &args.get(0)
         XIdent(n) => n.dup()
@@ -361,7 +361,7 @@ method MoveFlow.array_call(&mut self, name: &String, args: &List[Expr]) -> Int !
     if storage.len() == 0
         return 0
     taking = name.eq("$array_string_take") == 1
-    idx = if taking
+    idx = if taking || name.eq("$array_string_at") == 1
         3
     else
         2
@@ -376,6 +376,8 @@ method MoveFlow.array_call(&mut self, name: &String, args: &List[Expr]) -> Int !
     if taking
         self.use_place(&place)
         self.move_place(&place)
+    elsif name.eq("$array_string_at") == 1
+        self.use_place(&place)
     elsif exact
         self.init(&place)
     0
