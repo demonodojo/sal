@@ -179,6 +179,21 @@ fn run<'a>(f: &FnDef, uses: &'a Uses, breaks_leave: bool) -> Flow<'a> {
     fl
 }
 
+// A disjoint compiler-only place namespace: taking a slot does not move
+// the scalar backing identity. A dynamic index is the synthetic root,
+// overlapping every slot; a literal store cannot clear that root.
+fn array_place(storage: &str) -> String {
+    format!("$array_slots.{storage}")
+}
+
+fn array_slot(storage: &str, index: &Expr) -> (String, bool) {
+    let root = array_place(storage);
+    if let Expr::Int { value, .. } = index {
+        return (format!("{root}.{value}"), true);
+    }
+    (root, false)
+}
+
 fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}.")) || b.starts_with(&format!("{a}."))
 }
@@ -286,6 +301,25 @@ impl Flow<'_> {
         self.st = saved;
     }
 
+    // Internal operations run after their arguments. They change the
+    // slot state, not the ordinary ownership of the Int storage handle.
+    // These synthetic places must not participate in drop publication.
+    fn array_call(&mut self, func: &Expr, args: &[Expr], span: Span) {
+        if !self.breaks_leave || self.st.dead || args.len() != 4 { return; }
+        let Expr::Ident { name, .. } = func else { return };
+        let Expr::Ident { name: storage, .. } = &args[0] else { return };
+        if name == crate::ir::ARRAY_STRING_TAKE {
+            let (place, _) = array_slot(storage, &args[3]);
+            self.check_use(&place, span);
+            self.st.moves(&place, span);
+        } else if name == crate::ir::ARRAY_STRING_REPLACE {
+            let (place, exact) = array_slot(storage, &args[2]);
+            // Replacing an unproven index might initialize any slot,
+            // but establishes no particular slot as definitely live.
+            if exact { self.st.init(&place); }
+        }
+    }
+
     fn block(&mut self, b: &Block) {
         self.scopes.push(Vec::new());
         for st in &b.stmts {
@@ -298,6 +332,7 @@ impl Flow<'_> {
         for n in self.scopes.pop().unwrap_or_default() {
             self.exit(&n);
             self.st.init(&n);
+            if self.breaks_leave { self.st.init(&array_place(&n)); }
         }
     }
 
@@ -318,6 +353,10 @@ impl Flow<'_> {
             Stmt::Let { name, init, .. } => {
                 self.expr(init);
                 self.bind(name);
+                if self.breaks_leave && matches!(init, Expr::Call { func, .. }
+                    if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::ir::ARRAY_STRING_RESERVE)) {
+                    self.st.init(&array_place(name));
+                }
             }
             Stmt::Assign { target: Expr::Ident { name, .. }, value: Expr::Int { value: 1, .. }, .. }
                 if self.breaks_leave && is_break_flag(name) =>
@@ -362,7 +401,6 @@ impl Flow<'_> {
                 // brings, until it does not grow.
                 let mut entry = self.st.clone();
                 let mut exit;
-                let mut rounds = 0;
                 let cursor = self.cursor.clone();
                 loop {
                     self.cursor = cursor.clone();
@@ -376,8 +414,9 @@ impl Flow<'_> {
                     exit.join(&brk);
                     let mut next = entry.clone();
                     next.join(&self.st);
-                    rounds += 1;
-                    if next == entry || rounds > 8 {
+                    // Union of finitely many syntactic move sites and
+                    // intersection of must facts converge monotonically.
+                    if next == entry {
                         break;
                     }
                     entry = next;
@@ -433,6 +472,7 @@ impl Flow<'_> {
                 self.pending.truncate(mark);
                 // The receiver an autoref call mutates (`xs.push(v)`), after the arguments.
                 self.apply(Span { start: span.end, end: span.end, ..*span });
+                self.array_call(func, args, *span);
             }
             Expr::Binary { op, left, right, .. } => {
                 self.expr(left);
