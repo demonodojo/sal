@@ -4114,7 +4114,39 @@ fn emit_fixed_int_array_call(
     dest: Option<&str>, func: &str, args: &[String], consts: &HashMap<String, i64>,
     s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
 ) {
-    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS};
+    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE};
+    if func == ARRAY_STRING_DROP_PREFIX {
+        assert_eq!(args.len(), 3);
+        assert!(dest.is_none());
+        let n: u64 = args[1].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        let base = i64_operand(&args[0], consts);
+        let count = i64_operand(&args[2], consts);
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let id = *label_id;
+        let ok = format!("sal_arr_drop_ok_{id}");
+        let bad = format!("sal_arr_drop_bad_{id}");
+        let head = format!("sal_arr_drop_head_{id}");
+        let body = format!("sal_arr_drop_body_{id}");
+        let done = format!("sal_arr_drop_done_{id}");
+        // Validate the entire prefix before the first release. In
+        // particular negative counts and counts > capacity trap.
+        s.push_str(&format!("  %sal_arr_drop_check_{t} = icmp ule i64 {count}, {n}\n  br i1 %sal_arr_drop_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{ok}:\n  br label %{head}\n{head}:\n"));
+        s.push_str(&format!("  %sal_arr_drop_remaining_{t} = phi i64 [ {count}, %{ok} ], [ %sal_arr_drop_index_{t}, %{body} ]\n"));
+        s.push_str(&format!("  %sal_arr_drop_more_{t} = icmp ne i64 %sal_arr_drop_remaining_{t}, 0\n  br i1 %sal_arr_drop_more_{t}, label %{body}, label %{done}\n{body}:\n"));
+        s.push_str(&format!("  %sal_arr_drop_index_{t} = sub i64 %sal_arr_drop_remaining_{t}, 1\n"));
+        s.push_str(&format!("  %sal_arr_drop_base_{t} = inttoptr i64 {base} to ptr\n"));
+        s.push_str(&format!("  %sal_arr_drop_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_drop_base_{t}, i64 0, i64 %sal_arr_drop_index_{t}\n"));
+        s.push_str(&format!("  %sal_arr_drop_word_{t} = load i64, ptr %sal_arr_drop_slot_{t}, align 8\n  store i64 0, ptr %sal_arr_drop_slot_{t}, align 8\n"));
+        s.push_str(&format!("  %sal_arr_drop_ptr_{t} = inttoptr i64 %sal_arr_drop_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_drop_ptr_{t})\n  br label %{head}\n{done}:\n"));
+        *cur_block = done;
+        return;
+    }
     if func == ARRAY_I64_AXIS {
         assert_eq!(args.len(), 2);
         let n: u64 = args[1].parse().expect("static Array axis length");
@@ -4153,7 +4185,7 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
         return;
     }
-    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET));
+    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_STRING_REPLACE));
     assert_eq!(args.len(), if func == ARRAY_I64_GET { 3 } else { 4 });
     let n: u64 = args[1].parse().expect("static array length");
     assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
@@ -4178,6 +4210,10 @@ fn emit_fixed_int_array_call(
         s.push_str(&format!("  %{d} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
     } else {
         let value = i64_operand(&args[3], consts);
+        if func == ARRAY_STRING_REPLACE {
+            s.push_str(&format!("  %sal_arr_old_word_{t} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
+            s.push_str(&format!("  %sal_arr_old_ptr_{t} = inttoptr i64 %sal_arr_old_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_old_ptr_{t})\n"));
+        }
         s.push_str(&format!("  store i64 {value}, ptr %sal_arr_slot_{t}, align 8\n"));
     }
 }

@@ -179,11 +179,85 @@ impl WordAggregateLayout {
 
     pub fn scalar_offset(&self, path: &[WordProjection<'_>]) -> Option<u64> {
         let (offset, layout) = self.project(path)?;
-        if matches!(&layout.kind, WordAggregateKind::Scalar(_)) && offset < self.words {
+        if matches!(&layout.kind, WordAggregateKind::Scalar(name) if name != "String") && offset < self.words {
             Some(offset)
         } else {
             None
         }
+    }
+}
+
+impl WordAggregateLayout {
+    /// True even for an empty Array[String,0]: layout eligibility must
+    /// not depend on a particular instance having live owner slots.
+    pub fn contains_owned_string_type(&self) -> bool {
+        match &self.kind {
+            WordAggregateKind::Scalar(name) => name == "String",
+            WordAggregateKind::Array { element, .. } => element.contains_owned_string_type(),
+            WordAggregateKind::Struct { fields, .. } => fields.iter().any(|f| f.layout.contains_owned_string_type()),
+        }
+    }
+
+    /// Count owned words within a contiguous initialized prefix. The
+    /// prefix is in scalar words, not elements; it can end inside a struct
+    /// or a nested array. No owner count is materialized per array element.
+    pub fn owned_strings_in_prefix(&self, prefix: u64) -> Option<u64> {
+        if prefix > self.words { return None; }
+        if prefix == 0 { return Some(0); }
+        match &self.kind {
+            WordAggregateKind::Scalar(name) => Some(u64::from(name == "String")),
+            WordAggregateKind::Array { len, element } => {
+                if element.words == 0 { return Some(0); }
+                let complete = prefix / element.words;
+                let remainder = prefix % element.words;
+                if complete > *len || (complete == *len && remainder != 0) { return None; }
+                let per = element.owned_strings_in_prefix(element.words)?;
+                complete.checked_mul(per)?.checked_add(element.owned_strings_in_prefix(remainder)?)
+            }
+            WordAggregateKind::Struct { fields, .. } => {
+                let mut count = 0u64;
+                for field in fields {
+                    let part = prefix.saturating_sub(field.offset_words).min(field.layout.words);
+                    count = count.checked_add(field.layout.owned_strings_in_prefix(part)?)?;
+                }
+                Some(count)
+            }
+        }
+    }
+
+    /// Map an ownership ordinal in construction order to a physical word
+    /// offset. Large homogeneous arrays use division, not a linear scan.
+    pub fn owned_string_slot(&self, ordinal: u64) -> Option<u64> {
+        if ordinal >= self.owned_strings_in_prefix(self.words)? { return None; }
+        match &self.kind {
+            WordAggregateKind::Scalar(name) if name == "String" => Some(0),
+            WordAggregateKind::Scalar(_) => None,
+            WordAggregateKind::Array { element, .. } => {
+                let per = element.owned_strings_in_prefix(element.words)?;
+                if per == 0 { return None; }
+                (ordinal / per).checked_mul(element.words)?
+                    .checked_add(element.owned_string_slot(ordinal % per)?)
+            }
+            WordAggregateKind::Struct { fields, .. } => {
+                let mut remaining = ordinal;
+                for field in fields {
+                    let count = field.layout.owned_strings_in_prefix(field.layout.words)?;
+                    if remaining < count {
+                        return field.offset_words.checked_add(field.layout.owned_string_slot(remaining)?);
+                    }
+                    remaining -= count;
+                }
+                None
+            }
+        }
+    }
+
+    /// Roll back initialized owners in reverse construction order. This
+    /// is for a contiguous prefix with no moved-out holes, not arbitrary
+    /// live-slot tracking or the final source-level Drop policy.
+    pub fn rollback_owned_strings(&self, prefix: u64) -> Option<impl Iterator<Item = u64> + '_> {
+        let count = self.owned_strings_in_prefix(prefix)?;
+        Some((0..count).rev().map(move |i| self.owned_string_slot(i).expect("validated ownership layout")))
     }
 }
 
@@ -196,13 +270,33 @@ pub fn word_aggregate_layout(
     structs: &HashMap<String, StructDef>,
     max_object_size: u64,
 ) -> Option<WordAggregateLayout> {
+    word_aggregate_layout_mode(ty, structs, max_object_size, false)
+}
+
+/// Separate opt-in layout for owned String words. No source path may use
+/// this until move tracking and cleanup on every exit are implemented.
+pub fn owned_word_aggregate_layout(
+    ty: &crate::ast::Type,
+    structs: &HashMap<String, StructDef>,
+    max_object_size: u64,
+) -> Option<WordAggregateLayout> {
+    word_aggregate_layout_mode(ty, structs, max_object_size, true)
+}
+
+fn word_aggregate_layout_mode(
+    ty: &crate::ast::Type,
+    structs: &HashMap<String, StructDef>,
+    max_object_size: u64,
+    allow_strings: bool,
+) -> Option<WordAggregateLayout> {
     use crate::ast::{FixedArrayLength, Type};
-    fn rec(ty: &Type, structs: &HashMap<String, StructDef>, limit: u64, visiting: &mut Vec<String>)
+    fn rec(ty: &Type, structs: &HashMap<String, StructDef>, limit: u64, visiting: &mut Vec<String>, allow_strings: bool)
         -> Option<WordAggregateLayout> {
         let max_words = limit / 8;
         match ty {
             Type::Named { name, args, .. } if args.is_empty() => {
-                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol") {
+                if matches!(name.as_str(), "Int" | "Float" | "Bool" | "Symbol")
+                    || (allow_strings && name == "String") {
                     return (max_words >= 1).then(|| WordAggregateLayout {
                         words: 1, kind: WordAggregateKind::Scalar(name.clone())
                     });
@@ -220,7 +314,7 @@ pub fn word_aggregate_layout(
                         if fields.iter().any(|old: &WordAggregateField| old.name == f.name) {
                             return None;
                         }
-                        let layout = rec(&f.ty, structs, limit, visiting)?;
+                        let layout = rec(&f.ty, structs, limit, visiting, allow_strings)?;
                         let offset_words = words;
                         words = words.checked_add(layout.words)?;
                         if words > max_words { return None; }
@@ -236,7 +330,7 @@ pub fn word_aggregate_layout(
             Type::Array(a) => {
                 let FixedArrayLength::Literal(len) = &a.length else { return None; };
                 if *len > i64::MAX as u64 { return None; }
-                let element = rec(&a.element, structs, limit, visiting)?;
+                let element = rec(&a.element, structs, limit, visiting, allow_strings)?;
                 let checked = fixed_array_layout(element.byte_size()?, 8, *len, limit)?;
                 Some(WordAggregateLayout { words: checked.size / 8,
                     kind: WordAggregateKind::Array { len: *len, element: Box::new(element) } })
@@ -244,7 +338,7 @@ pub fn word_aggregate_layout(
             _ => None,
         }
     }
-    rec(ty, structs, max_object_size.min(i64::MAX as u64), &mut Vec::new())
+    rec(ty, structs, max_object_size.min(i64::MAX as u64), &mut Vec::new(), allow_strings)
 }
 
 #[cfg(test)]
@@ -281,5 +375,51 @@ mod word_aggregate_tests {
         let empty = word_aggregate_layout(&ex.fields[3].ty, &defs, i64::MAX as u64).unwrap();
         assert_eq!(empty.words, 0);
         assert_eq!(empty.scalar_offset(&[WordProjection::Index(0), WordProjection::Index(0)]), None);
+    }
+}
+
+#[cfg(test)]
+mod owned_word_layout_tests {
+    use super::*;
+    use crate::ast::Item;
+    use crate::parser::parse_with_array_types;
+
+    #[test]
+    fn mixed_owned_layout_prefix_and_reverse_rollback() {
+        let p = parse_with_array_types("struct Entry\n    a: String\n    id: Int\n    b: String\nstruct Test\n    data: Array[Entry, 3]\n", &[]).unwrap();
+        let defs = collect_struct_defs(&p);
+        let Item::Struct(t) = &p.items[1] else { panic!("Test") };
+        let ty = &t.fields[0].ty;
+        assert!(word_aggregate_layout(ty, &defs, 72).is_none());
+        let layout = owned_word_aggregate_layout(ty, &defs, 72).unwrap();
+        assert_eq!(layout.words, 9);
+        assert!(layout.contains_owned_string_type());
+        assert_eq!(layout.owned_strings_in_prefix(5), Some(3));
+        assert_eq!(layout.rollback_owned_strings(5).unwrap().collect::<Vec<_>>(), vec![3, 2, 0]);
+        assert_eq!(layout.rollback_owned_strings(9).unwrap().collect::<Vec<_>>(), vec![8, 6, 5, 3, 2, 0]);
+        assert_eq!(layout.owned_strings_in_prefix(10), None);
+        assert_eq!(layout.owned_string_slot(6), None);
+        assert_eq!(layout.scalar_offset(&[WordProjection::Index(0), WordProjection::Field("a")]), None);
+        assert_eq!(layout.scalar_offset(&[WordProjection::Index(0), WordProjection::Field("id")]), Some(1));
+    }
+
+    #[test]
+    fn huge_and_empty_owned_arrays_keep_compact_layouts() {
+        use crate::parser::parse_fixed_array_type;
+        let to_ty = |source| {
+            let a = parse_fixed_array_type(source).unwrap();
+            crate::ast::Type::Array(crate::ast::FixedArrayTemplate {
+                element: a.element, length: crate::ast::FixedArrayLength::Literal(a.length), span: a.span,
+            })
+        };
+        let defs = HashMap::new();
+        let ty = to_ty("Array[String, 1000000000]");
+        let l = owned_word_aggregate_layout(&ty, &defs, 8000000000).unwrap();
+        assert_eq!(l.owned_string_slot(999999999), Some(999999999));
+        assert_eq!(l.rollback_owned_strings(1000000000).unwrap().next(), Some(999999999));
+        let z = owned_word_aggregate_layout(&to_ty("Array[String, 0]"), &defs, 8).unwrap();
+        assert!(z.contains_owned_string_type());
+        assert_eq!(z.owned_strings_in_prefix(0), Some(0));
+        assert_eq!(z.rollback_owned_strings(0).unwrap().next(), None);
     }
 }

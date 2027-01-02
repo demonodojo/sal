@@ -462,6 +462,23 @@ fn ir_fixed_int_array_set(storage: &String, length: Int, index: &String, value: 
     args.push(value.dup())
     ir_call_s(&"", &"$array_i64_set", &args, 0)
 
+# Dense String owner operations. The caller must track moves and supply a
+# live initialized prefix; no borrowed String or moved-out slot is allowed.
+fn ir_fixed_string_array_replace(storage: &String, length: Int, index: &String, moved_owner: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    args.push(moved_owner.dup())
+    ir_call_s(&"", &"$array_string_replace", &args, 0)
+
+fn ir_fixed_string_array_drop_prefix(storage: &String, length: Int, initialized: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    ir_call_s(&"", &"$array_string_drop_prefix", &args, 0)
+
 # A call whose tensor shape the C emitter needs (`shape` = [rows, cols, axis], -1 when unknown).
 # The shape is not printed: the IR text is the bootstrap's.
 fn ir_call_shaped(dest: &String, func: &String, args: &List[String], has_dest: Int, shape: List[Int]) -> Inst ! alloc

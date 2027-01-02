@@ -295,9 +295,12 @@ pub(crate) const ARRAY_I64_INIT: &str = "$array_i64_init";
 pub(crate) const ARRAY_I64_GET: &str = "$array_i64_get";
 pub(crate) const ARRAY_I64_SET: &str = "$array_i64_set";
 pub(crate) const ARRAY_I64_AXIS: &str = "$array_i64_axis";
+pub(crate) const ARRAY_STRING_DROP_PREFIX: &str = "$array_string_drop_prefix";
+pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
 
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
-    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS)
+    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE)
 }
 
 /// A local, fully initialized Array[Int,N] storage identity. Do not expose
@@ -353,6 +356,9 @@ pub struct FixedWordAggregateLocal {
 impl FixedWordAggregateLocal {
     pub fn init(storage: String, layout: crate::layout::WordAggregateLayout,
         values: Vec<String>, max_object_size: u64) -> Result<(Self, IrInst), &'static str> {
+        if layout.contains_owned_string_type() {
+            return Err("owned String layout requires ownership-aware lowering");
+        }
         let (storage, inst) = FixedIntArrayLocal::init(storage, layout.words, values, max_object_size)?;
         Ok((Self { storage, layout }, inst))
     }
@@ -365,6 +371,38 @@ impl FixedWordAggregateLocal {
     pub fn replace(&self, path: &[crate::layout::WordProjection<'_>], value: String) -> Option<IrInst> {
         let offset = self.layout.scalar_offset(path)?;
         Some(self.storage.replace(offset.to_string(), value))
+    }
+}
+
+/// Internal dense Array[String,N] operations. Every value passed to init
+/// or replace must already be a uniquely transferred owned String word.
+/// The caller tracks liveness and must arrange cleanup on all exits.
+/// A drop prefix is contiguous, initialized, and contains no moved-out
+/// holes; it is consumed by cleanup. Never use as an ordinary scalar value.
+pub struct FixedOwnedStringArrayLocal {
+    storage: FixedIntArrayLocal,
+}
+
+impl FixedOwnedStringArrayLocal {
+    pub fn init(storage: String, len: u64, moved_owners: Vec<String>, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        let (storage, inst) = FixedIntArrayLocal::init(storage, len, moved_owners, max_object_size)?;
+        Ok((Self { storage }, inst))
+    }
+
+    pub fn replace(&self, index: String, moved_owner: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_STRING_REPLACE.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), index, moved_owner,
+        ] }
+    }
+
+    /// Also usable by future partial initialization lowering, given a
+    /// backing slot with a tracked initialized prefix. Bounds are checked
+    /// before touching any word, and zero never dereferences storage.
+    pub fn drop_prefix(&self, initialized: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_STRING_DROP_PREFIX.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized,
+        ] }
     }
 }
 

@@ -172,7 +172,7 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
     args = inst.strs.clone()
     ops = List.new[String]()
     cir_ops(&mut cc, &args, &mut ops)
-    if fname.eq("$array_i64_init") + fname.eq("$array_i64_get") + fname.eq("$array_i64_set") + fname.eq("$array_i64_axis") > 0
+    if fname.eq("$array_i64_init") + fname.eq("$array_i64_get") + fname.eq("$array_i64_set") + fname.eq("$array_i64_axis") + fname.eq("$array_string_replace") + fname.eq("$array_string_drop_prefix") > 0
         cir_fixed_int_array(&mut cc, &dest, &fname, &args, &ops)
     elsif fname.eq("sal_tensor_lit") == 1
         cir_tensor_lit(&mut cc, &dest, &sc_split(&inst.s5, 44))
@@ -205,6 +205,21 @@ fn cir_call(cc: &mut Cc, inst: &Inst) -> Int ! alloc
 # Local native stack storage, matching the bootstrap's internal array calls.
 # Only straight-line fully initialized Int arrays are represented at present.
 fn cir_fixed_int_array(cc: &mut Cc, dest: &String, fname: &String, args: &List[String], ops: &List[String]) -> Int ! alloc
+    if fname.eq("$array_string_drop_prefix") == 1
+        if ops.len() != 3
+            return cc_line(&mut cc, &"  __builtin_trap();\n")
+        base = cir_arg(ops, 0)
+        length = cir_arg(ops, 1)
+        count = cir_arg(ops, 2)
+        remaining = "sal_arr_remaining_" + cc_uid(&mut cc).to_str()
+        slot = "((int64_t *)(uintptr_t)(" + base + "))[" + remaining + "]"
+        old = "sal_arr_old_" + cc_uid(&mut cc).to_str()
+        cir_decl(&mut cc, &"sal_panic")
+        cir_decl(&mut cc, &"sal_free")
+        cc_line(&mut cc, &("  if ((uint64_t)(" + count + ") > (uint64_t)(" + length + ")) { R_sal_panic((int64_t)(uintptr_t)\"Array index out of bounds\"); __builtin_trap(); }\n"))
+        cc_line(&mut cc, &("  for (uint64_t " + remaining + " = (uint64_t)(" + count + "); " + remaining + " != 0;) {\n"))
+        cc_line(&mut cc, &("    --" + remaining + ";\n    int64_t " + old + " = " + slot + ";\n    " + slot + " = 0;\n    R_sal_free(" + old + ");\n  }\n"))
+        return 0
     if fname.eq("$array_i64_axis") == 1
         if ops.len() != 2
             return cc_line(&mut cc, &"  __builtin_trap();\n")
@@ -242,6 +257,9 @@ fn cir_fixed_int_array(cc: &mut Cc, dest: &String, fname: &String, args: &List[S
     if fname.eq("$array_i64_get") == 1
         cir_set(&mut cc, dest, &slot)
     else
+        if fname.eq("$array_string_replace") == 1
+            cir_decl(&mut cc, &"sal_free")
+            cc_line(&mut cc, &("  R_sal_free(" + slot + ");\n"))
         cc_line(&mut cc, &("  " + slot + " = " + cir_arg(ops, 3) + ";\n"))
 
 # A nested Dict path (`d.a.b`, `d["s"][1][:ok]`) is one `sal_dict_nested_*` call in the IR, as
