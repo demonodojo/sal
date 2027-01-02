@@ -316,3 +316,72 @@ fn build(n: Int) -> Result[Int, Int] ! alloc, panic
     assert_eq!(body.matches("$array_string_replace").count(), 1, "{ir}");
     assert_eq!(body.matches("$array_string_drop_prefix").count(), 2, "{ir}");
 }
+
+// Exercise the real checker rather than just inspecting the lowered AST.
+// The ordinary compile path also checks the move-desugared body.
+fn checked_owned_take(src: &str) -> Result<String, Vec<sal_compiler::diag::Diagnostic>> {
+    let p = parse_local_int_array_program(src)?;
+    let typed = infer_program(&p)?;
+    check_effects_with_infer(&p, &typed)?;
+    sal_compiler::borrowck::check_borrows(&p, &typed)?;
+    Ok(ir_to_text(&lower_program(&p)))
+}
+
+#[test]
+fn explicit_string_take_is_an_owned_binding_with_native_cleanup() {
+    let src = r#"fn f() -> Int ! alloc, panic
+    let xs: Array[String, 2] = [str_slice("first", 0, 3), str_slice("second", 0, 3)]
+    let s: String = xs[0]
+    let t = xs[1]
+    xs[0] = str_slice("third", 0, 3)
+    let u = xs[0]
+    xs.len()
+"#;
+    let ir = checked_owned_take(src).unwrap();
+    assert_eq!(ir.matches("$array_string_take").count(), 3, "{ir}");
+    assert_eq!(ir.matches("$array_string_replace").count(), 1, "{ir}");
+    assert_eq!(ir.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+    // All three extracted locals own independent allocations. Releasing
+    // the array does not release these locals a second time.
+    assert_eq!(ir.matches("func: \"sal_free\"").count(), 3, "{ir}");
+}
+
+#[test]
+fn source_take_reports_moved_slot_across_control_flow() {
+    let head = "fn f(i: Int, b: Bool) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n";
+    for body in [
+        "    let s = xs[0]\n    let t = xs[0]",
+        "    let s = xs[0]\n    let t = xs[i]",
+        "    let s = xs[i]\n    xs[0] = \"c\"\n    let t = xs[0]",
+        "    if b\n        let s = xs[0]\n    let t = xs[0]",
+        "    while b\n        let s = xs[0]",
+    ] {
+        let src = format!("{head}{body}\n    0\n");
+        let err = checked_owned_take(&src).unwrap_err();
+        assert!(err.iter().any(|d| d.code == sal_compiler::diag::ErrorCode::EMoved), "{src}: {err:?}");
+    }
+    for body in [
+        "    let s = xs[0]\n    let t = xs[1]",
+        "    let s = xs[0]\n    xs[0] = \"c\"\n    let t = xs[0]",
+        "    if b\n        let s = xs[0]\n    xs[0] = \"c\"\n    let t = xs[0]",
+        "    while b\n        let s = xs[0]\n        xs[0] = \"c\"",
+    ] {
+        let src = format!("{head}{body}\n    0\n");
+        assert!(checked_owned_take(&src).is_ok(), "{src}");
+    }
+}
+
+#[test]
+fn source_take_keeps_other_expression_contexts_gated() {
+    let head = "fn f() -> Int ! panic\n    let xs: Array[String, 1] = [\"a\"]\n";
+    for body in [
+        "    let s: &String = xs[0]",
+        "    let s: Int = xs[0]",
+        "    let s = &xs[0]",
+        "    xs[0]",
+        "    let s = xs[0]\n    let s = xs[0]",
+    ] {
+        let src = format!("{head}{body}\n    0\n");
+        assert!(parse_local_int_array_program(&src).is_err(), "{src}");
+    }
+}
