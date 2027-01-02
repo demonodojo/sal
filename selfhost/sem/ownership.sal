@@ -198,7 +198,9 @@ fn own_mode_at(modes: &String, i: Int) -> Int ! alloc
 # `list_set` and `dict_put`, any constructor argument (`ctors`), or an argument at a `take`
 # parameter (`operand_is_moved` in src/ownership.rs).
 fn own_call_moves_arg(ctors: &List[String], name: &String, i: Int, modes: &String) -> Int ! alloc
-    if is_move_fn(name) + is_free_fn(name) > 0
+    if array_owned_op(name) > 0
+        array_owned_takes_arg(name, i)
+    elsif is_move_fn(name) + is_free_fn(name) > 0
         1
     elsif name.eq("list_push") == 1
         if i == 1

@@ -261,6 +261,16 @@ fn copy_mark_struct(targs: &String) -> String ! alloc
 # Local scalar array operations carry an exact type suffix until IR lowering.
 # Keep the operation names closed: a user or unknown intrinsic cannot
 # accidentally be treated as an Array operation.
+# Compiler-only owned Array calls share operand positions with IR.
+fn array_owned_op(name: &String) -> Int ! alloc
+    name.eq("$array_string_reserve") + name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix")
+
+fn array_owned_takes_arg(name: &String, i: Int) -> Int ! alloc
+    if i == 3 && name.eq("$array_string_append") + name.eq("$array_string_replace") > 0
+        1
+    else
+        0
+
 fn array_local_op_base(name: &String) -> String ! alloc
     match name
         "$array_local_init" => "$array_local_init"

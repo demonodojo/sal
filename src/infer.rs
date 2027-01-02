@@ -2877,6 +2877,33 @@ fn infer_call(
         }
     }
     match name {
+        name if crate::ir::is_owned_array_op(name) => {
+            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE};
+            let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+            let reserve = name == ARRAY_STRING_RESERVE;
+            let takes = matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE);
+            let arity = if reserve { 1 } else if takes { 4 } else { 3 };
+            if args.len() != arity {
+                return Err(err("invalid internal owned Array operation", span));
+            }
+            let len_at = if reserve { 0 } else { 1 };
+            let Expr::Int { value: n, .. } = &args[len_at] else {
+                return Err(err("Array capacity must be static", span));
+            };
+            if *n < 0 || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none() {
+                return Err(err("invalid owned Array layout", span));
+            }
+            for (i, a) in args.iter().enumerate() {
+                if i == len_at { continue; }
+                let expected = if crate::ir::owned_array_takes_arg(name, i, arity) { "String" } else { "Int" };
+                let t = check_expr(a, env, ctx, types, entries)?;
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("owned Array operand requires exact {expected} type"), a.span()));
+                }
+            }
+            if reserve || name == ARRAY_STRING_APPEND { Ok(named0("Int", span)) }
+            else { Ok(unit_type(span)) }
+        }
         crate::local_arrays::MIXED_INIT => {
             let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
             let Some(Expr::Int { value: n, .. }) = args.first() else {

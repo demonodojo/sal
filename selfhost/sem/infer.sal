@@ -2960,7 +2960,9 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$array_local_init_mixed") == 1
+    if array_owned_op(name) > 0
+        infer_owned_array_op(c, name, args)
+    elsif name.eq("$array_local_init_mixed") == 1
         infer_local_array_mixed(c, args)
     elsif name.eq("$array_local_axis") == 1
         infer_local_array_axis(c, args)
@@ -3118,6 +3120,44 @@ fn infer_local_array_axis(c: &mut IC, args: &List[Expr]) -> String ! alloc
         ic_fail(c, &"E_TYPE: Array index requires exact Int type")
         return "Unknown"
     "Int"
+
+fn infer_owned_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    reserve = name.eq("$array_string_reserve") == 1
+    takes = array_owned_takes_arg(name, 3) == 1
+    arity = if reserve
+        1
+    elsif takes
+        4
+    else
+        3
+    if args.len() != arity
+        ic_fail(c, &"E_TYPE: invalid internal owned Array operation")
+        return "Unknown"
+    len_at = if reserve
+        0
+    else
+        1
+    n = 0 - 1
+    match args.get(len_at)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8
+        ic_fail(c, &"E_TYPE: invalid owned Array layout")
+        return "Unknown"
+    for i in 0..arity
+        if i != len_at
+            actual = infer_expr(c, &args.get(i))
+            expected = if array_owned_takes_arg(name, i) == 1
+                "String"
+            else
+                "Int"
+            if trim_spaces(actual).eq(&expected) == 0
+                ic_fail(c, &("E_TYPE: owned Array operand requires exact " + expected + " type"))
+                return "Unknown"
+    if reserve || name.eq("$array_string_append") == 1
+        "Int"
+    else
+        "Unit"
 
 fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
     base = array_local_op_base(name)

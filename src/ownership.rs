@@ -131,6 +131,7 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
         "dict_get_or" | "dict_pop_or" | "dict_setdefault" => return i == 2,
         "dict_update" => return i == 1,
         "$dict_nested_put_owned" => return nargs >= 4 && i == nargs - 1,
+        n if crate::ir::is_owned_array_op(n) => return crate::ir::owned_array_takes_arg(n, i, nargs),
         // `enum_set(e, i, v)` stores `v` in payload `i` of the box (and releases the old one).
         "enum_set" => return i == 2,
         // SPEC «Hilos»: `t.join()` consumes the thread; `ch.send(v)` moves `v` into the channel;
@@ -180,6 +181,9 @@ fn call_moves_arg(name: &str, i: usize, nargs: usize) -> bool {
 /// so a move under a live loan is `E_BORROW`). Borrowing builtins and unknown
 /// callees do not.
 pub(crate) fn operand_is_moved(name: &str, i: usize, nargs: usize) -> bool {
+    if crate::ir::is_owned_array_op(name) {
+        return crate::ir::owned_array_takes_arg(name, i, nargs);
+    }
     if name == "$dict_nested_put_owned" {
         return nargs >= 4 && i == nargs - 1;
     }
@@ -969,5 +973,23 @@ mod nested_owned_store_move_tests {
             }
         }
         assert!(!operand_is_moved("$dict_nested_put", 3, 4));
+    }
+}
+
+#[cfg(test)]
+mod owned_array_move_tests {
+    use super::*;
+    #[test]
+    fn only_the_owned_string_argument_moves() {
+        for name in [crate::ir::ARRAY_STRING_APPEND, crate::ir::ARRAY_STRING_REPLACE] {
+            for i in 0..4 {
+                assert_eq!(operand_is_moved(name, i, 4), i == 3);
+            }
+            assert!(!operand_is_moved(name, 3, 3));
+        }
+        for i in 0..3 {
+            assert!(!operand_is_moved(crate::ir::ARRAY_STRING_DROP_PREFIX, i, 3));
+        }
+        assert!(!operand_is_moved(crate::ir::ARRAY_STRING_RESERVE, 0, 1));
     }
 }

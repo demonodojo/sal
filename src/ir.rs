@@ -300,6 +300,15 @@ pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
 pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
 pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
 
+/// Compiler-only AST and IR operations with identical operand ordering.
+pub(crate) fn is_owned_array_op(name: &str) -> bool {
+    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX)
+}
+
+pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool {
+    matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE) && nargs == 4 && i == 3
+}
+
 pub(crate) fn is_fixed_array_op(name: &str) -> bool {
     matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
         | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND)
@@ -5719,6 +5728,31 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
+            if is_owned_array_op(&fname) {
+                let reserve = fname == ARRAY_STRING_RESERVE;
+                let len_at = if reserve { 0 } else { 1 };
+                let Expr::Int { value: n, .. } = &args[len_at] else {
+                    unreachable!("validated static owned Array capacity")
+                };
+                let mut operands = Vec::with_capacity(args.len());
+                for (i, a) in args.iter().enumerate() {
+                    if i == len_at {
+                        operands.push(n.to_string());
+                    } else {
+                        operands.push(lower_expr(a, instructions, env, counter, regions,
+                            tensors, dim_params, fn_names, host_literals, strings));
+                    }
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                let returns_value = reserve || fname == ARRAY_STRING_APPEND;
+                instructions.push(IrInst::Call { dest: returns_value.then(|| dest.clone()),
+                    func: fname, args: operands });
+                if !returns_value {
+                    instructions.push(IrInst::ConstInt { dest: dest.clone(), value: 0 });
+                }
+                return dest;
+            }
             if fname == crate::local_arrays::MIXED_INIT {
                 let Expr::Int { value: n, .. } = &args[0] else { unreachable!("static aggregate size") };
                 let mut values = Vec::new();

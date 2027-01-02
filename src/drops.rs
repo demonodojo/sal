@@ -1906,7 +1906,9 @@ fn expr(e: &Expr, f: &mut Facts) {
                     || (callee == "map_put" && i == 2)
                     || f.variants.contains_key(callee))
                     && str_handle_local(a).is_some();
-                let mov = if callee == "$dict_nested_put_owned" && i + 1 == args.len() && !stores {
+                let mov = if crate::ir::is_owned_array_op(callee) {
+                    if crate::ir::owned_array_takes_arg(callee, i, args.len()) { ArgMove::TransferBox } else { ArgMove::Read }
+                } else if callee == "$dict_nested_put_owned" && i + 1 == args.len() && !stores {
                     ArgMove::TransferBox
                 } else if enum_set_take {
                     ArgMove::TransferBox

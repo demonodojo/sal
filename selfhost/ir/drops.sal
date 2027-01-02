@@ -2036,7 +2036,12 @@ fn dr_call_args(c: &mut DC, callee: &String, args: &List[Expr], i: Int, n: Int, 
     else
         reads = dr_ro_at(ro, i)
         # `enum_set(e, i, v)`: borrow the box and the index; move `v` into the slot.
-        mov = if callee.eq("$dict_nested_put_owned") == 1
+        mov = if array_owned_op(callee) > 0
+            if array_owned_takes_arg(callee, i) == 1
+                2
+            else
+                1
+        elsif callee.eq("$dict_nested_put_owned") == 1
             if i + 1 == n
                 2
             else

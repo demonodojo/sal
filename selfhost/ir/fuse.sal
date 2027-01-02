@@ -818,7 +818,9 @@ fn lower_container_new(cx: &mut Cx, name: &String, txt: &String, d: Int, nkinds:
     d
 
 fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &String) -> Int ! alloc
-    if name.eq("$array_local_init_mixed") == 1
+    if array_owned_op(name) > 0
+        lower_owned_array_op(cx, name, args)
+    elsif name.eq("$array_local_init_mixed") == 1
         lower_local_array_mixed(cx, args)
     elsif name.eq("$array_local_axis") == 1
         lower_local_array_axis(cx, args)
@@ -836,6 +838,29 @@ fn lower_call_runtime(cx: &mut Cx, name: &String, args: &List[Expr], targs: &Str
         lower_call_runtime_args(cx, &"list_slot", args, targs)
     else
         lower_call_runtime_args(cx, name, args, targs)
+
+fn lower_owned_array_op(cx: &mut Cx, name: &String, args: &List[Expr]) -> Int ! alloc
+    reserve = name.eq("$array_string_reserve") == 1
+    len_at = if reserve
+        0
+    else
+        1
+    operands = List.new[String]()
+    for i in 0..args.len()
+        if i == len_at
+            match args.get(i)
+                XInt(n) => operands.push(n.to_str())
+                _ => operands.push("0")
+        else
+            v = lower_expr(cx, &args.get(i))
+            operands.push(ir_s(v))
+    d = fresh(cx)
+    if reserve || name.eq("$array_string_append") == 1
+        ir_push(cx, ir_call_s(&ir_s(d), name, &operands, 1))
+    else
+        ir_push(cx, ir_call_s(&"", name, &operands, 0))
+        push_const_int(cx, d, 0)
+    d
 
 fn lower_local_array_mixed(cx: &mut Cx, args: &List[Expr]) -> Int ! alloc
     length = 0
