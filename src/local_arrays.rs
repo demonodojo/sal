@@ -325,6 +325,12 @@ fn rewrite_expr(e: &mut Expr, arrays: &HashMap<String, Binding>, names: &HashSet
             rewrite_expr(left, arrays, names, loans, defs)?;
             rewrite_expr(right, arrays, names, loans, defs)
         }
+        // Ordinary dereferences are checked by inference and the common
+        // borrow checker, including the prohibition on moving non-Copy
+        // values out through a reference. No direct Array projection here.
+        Expr::Unary { op: UnOp::Deref, expr, .. }
+            if matches!(expr.as_ref(), Expr::Ident { name, .. } if names.contains(name) && !arrays.contains_key(name)) =>
+                rewrite_expr(expr, arrays, names, loans, defs),
         Expr::Unary { op: UnOp::Neg | UnOp::Not, expr, .. } => rewrite_expr(expr, arrays, names, loans, defs),
         Expr::Call { func, type_args, args, .. } => {
             if let Expr::Field { base, field, .. } = func.as_ref() {
@@ -419,18 +425,16 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
         if let Stmt::Let { name, ty, init: Expr::Unary { op, expr, .. }, span, .. } = &statement {
             if matches!(op, UnOp::Ref | UnOp::RefMut) {
                 if let Some((array, mut key, at)) = owned_index(expr, &arrays) {
-                    if matches!(op, UnOp::RefMut) {
-                        return Err(borrow_error("mutable String Array slot references require the owned cell ABI", *span));
-                    }
+                    let mutable = matches!(op, UnOp::RefMut);
                     if names.contains(name) || loans.contains_key(name) {
                         return Err(borrow_error("Array loan requires a fresh local binding", *span));
                     }
-                    if ty.as_ref().is_some_and(|t| !matches!(t, Type::Ref { mutable: false, inner, .. }
-                        if matches!(inner.as_ref(), Type::Named { name, args, .. }
+                    if ty.as_ref().is_some_and(|t| !matches!(t, Type::Ref { mutable: m, inner, .. }
+                        if *m == mutable && matches!(inner.as_ref(), Type::Named { name, args, .. }
                             if name == "String" && args.is_empty()))) {
-                        return Err(error("String Array loan requires a shared String reference", *span));
+                        return Err(error("String Array loan annotation must match String and mutability", *span));
                     }
-                    check_access(&array, &loans, false, constant_index(&key, array.len), at)?;
+                    check_access(&array, &loans, mutable, constant_index(&key, array.len), at)?;
                     rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
                     let prefix = crate::ir::owned_array_prefix_name(&array.storage);
                     let operand_at = Span { end: at.start, ..at };
@@ -439,7 +443,8 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     let mut lowered_stmt = statement.clone();
                     if let Stmt::Let { init, .. } = &mut lowered_stmt {
                         let ref_span = init.span();
-                        *init = call(crate::ir::ARRAY_STRING_AT, vec![
+                        let operation = if mutable { crate::ir::ARRAY_STRING_AT_MUT } else { crate::ir::ARRAY_STRING_AT };
+                        *init = call(operation, vec![
                             ident(&array.storage, operand_at), int(array.len, operand_at),
                             ident(&prefix, operand_at), key,
                         ], ref_span);
@@ -596,6 +601,11 @@ fn rewrite_block(block: &mut Block, outer_arrays: &HashMap<String, Binding>, out
                     check_access(&b, &loans, true, constant_index(&key, b.len), at)?;
                     rewrite_expr(&mut key, &arrays, &names, &loans, defs)?;
                     *st = Stmt::Expr(call(&typed_op(SET, b.elem), vec![value.clone(), ident(&b.storage, at), int(b.len, at), key], *span));
+                } else if matches!(target, Expr::Unary { op: UnOp::Deref, expr, .. }
+                    if matches!(expr.as_ref(), Expr::Ident { name, .. } if names.contains(name) && !arrays.contains_key(name) && !loans.contains_key(name))) {
+                    // Preserve the ordinary cell assignment. Common type
+                    // and loan checks enforce &mut, RHS transfer and NLL;
+                    // IR drops the old String before writing the new word.
                 } else if let Expr::Ident { name, .. } = target {
                     if arrays.contains_key(name) || loans.contains_key(name) {
                         return Err(error("cannot replace or alias a whole local Array", *span));

@@ -200,7 +200,7 @@ fn dense_owned_literal_rejects_nonowners_and_unsupported_access() {
         "let xs: Array[String, 1] = [42]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs[0]",
         "let xs: Array[String, 1] = [\"a\"]\n    xs[0] = 42\n    0",
-        "let xs: Array[String, 1] = [\"a\"]\n    let p = &mut xs[0]\n    0",
+        "let xs: Array[String, 1] = [\"a\"]\n    let p: &mut Int = &mut xs[0]\n    0",
         "let xs: Array[String, 1] = [\"a\"]\n    xs",
     ] {
         let src = format!("fn main() -> Int ! panic, alloc\n    {body}\n");
@@ -377,7 +377,7 @@ fn source_take_keeps_other_expression_contexts_gated() {
     for body in [
         "    let s: &String = xs[0]",
         "    let s: Int = xs[0]",
-        "    let s = &mut xs[0]",
+        "    let s: &String = &mut xs[0]",
         "    xs[0]",
         "    let s = xs[0]\n    let s = xs[0]",
     ] {

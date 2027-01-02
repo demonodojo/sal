@@ -188,6 +188,18 @@ fn la_deref_loan(e: &Expr, loans: &List[LocalIntArrayLoan]) -> Int ! alloc
             0 - 1
         _ => 0 - 1
 
+# Named ordinary references remain normal AST dereferences. The common
+# checker, not a local lexical capability, decides whether they are valid.
+fn la_named_deref(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: &List[LocalIntArrayLoan]) -> Bool ! alloc
+    match e
+        XUnary(op, inner) =>
+            if op.eq("deref") == 0
+                return false
+            match &inner
+                XIdent(n) => la_has_name(names, &n) == 1 && la_lookup(arrays, &n) < 0 && la_loan_lookup(loans, &n) < 0
+                _ => false
+        _ => false
+
 fn la_loan_read(loan: &LocalIntArrayLoan) -> Expr ! alloc
     actual = List.new[Expr]()
     actual.push(XIdent(loan.storage.dup()))
@@ -240,8 +252,8 @@ fn la_expr(e: &Expr, arrays: &List[LocalIntArray], names: &List[String], loans: 
             right = la_expr(&r, arrays, names, loans, defs, errs)
             XBin(op.dup(), left, right)
         XUnary(op, inner) =>
-            if op.eq("neg") + op.eq("not") == 0
-                la_fail(errs, &"local Array functions currently disallow explicit borrows")
+            if op.eq("neg") + op.eq("not") == 0 && !la_named_deref(e, arrays, names, loans)
+                la_fail(errs, &"local Array functions currently disallow this explicit borrow")
             else
                 XUnary(op.dup(), la_expr(&inner, arrays, names, loans, defs, errs))
         XCall(name, args, ta, xp) =>
@@ -405,7 +417,7 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
         XUnary(op, inner) =>
             if op.eq("ref") + op.eq("refmut") == 0
                 return 0
-            # Shared String loans use the ordinary reference origin/last-use
+            # String loans use the ordinary reference origin/last-use
             # machinery; do not enter the transitional scalar loan table.
             match &inner
                 XCall(n, args, ta, xp) =>
@@ -416,17 +428,15 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
                         if root >= 0
                             owner_array = arrays.get(root)
                             if la_array_element(&owner_array.ty).eq("String") == 1
-                                if op.eq("refmut") == 1
-                                    errs.push("E_BORROW: mutable String Array slot references require the owned cell ABI")
-                                    return 0 - 1
+                                exclusive = op.eq("refmut") == 1
                                 if la_has_name(names, &st.name) == 1
                                     errs.push("E_BORROW: Array loan requires a fresh local binding")
                                     return 0 - 1
                                 annotation = trim_spaces(st.ty.dup())
-                                if annotation.len() > 0 && (annotation.char(0) != 38 || ty_is_mut_ref(&annotation) == 1 || ty_deref(&annotation).eq("String") == 0)
-                                    errs.push("E_TYPE: String Array loan requires a shared String reference")
+                                if annotation.len() > 0 && (annotation.char(0) != 38 || (ty_is_mut_ref(&annotation) == 1) != exclusive || ty_deref(&annotation).eq("String") == 0)
+                                    errs.push("E_TYPE: String Array loan annotation must match String and mutability")
                                     return 0 - 1
-                                if !la_check_access(&owner_array, loans, false, la_literal_index(&args.get(1), owner_array.length), errs)
+                                if !la_check_access(&owner_array, loans, exclusive, la_literal_index(&args.get(1), owner_array.length), errs)
                                     return 0 - 1
                                 key = la_expr(&args.get(1), arrays, names, loans, defs, errs)
                                 actual = List.new[Expr]()
@@ -434,7 +444,11 @@ fn la_acquire(st: &TStmt, arrays: &List[LocalIntArray], names: &mut List[String]
                                 actual.push(XInt(owner_array.length))
                                 actual.push(XIdent(array_owned_prefix_name(&owner_array.storage)))
                                 actual.push(key)
-                                stmts.push(TStmt(1, st.name.dup(), XCall("$array_string_at", actual, "", xp), st.ty.dup(), 1, XNone, st.frozen, 0, st.id))
+                                operation = if exclusive
+                                    "$array_string_at_mut"
+                                else
+                                    "$array_string_at"
+                                stmts.push(TStmt(1, st.name.dup(), XCall(operation, actual, "", xp), st.ty.dup(), 1, XNone, st.frozen, 0, st.id))
                                 names.push(st.name.dup())
                                 return 1
                 _ => ()
@@ -611,7 +625,12 @@ fn la_block(block: &TBlock, outer_arrays: &List[LocalIntArray], outer_names: &Li
             handled = la_owned_replace(&st, &arrays, &names, &loans, defs, errs, &mut stmts)
             if handled < 0
                 return tc_block(block)
-            if handled == 0
+            if handled == 0 && la_named_deref(&st.target, &arrays, &names, &loans)
+                # Retain ordinary dereference assignment, with common
+                # reference checking and owned-cell destruction.
+                rhs = la_expr(&st.expr, &arrays, &names, &loans, defs, errs)
+                stmts.push(TStmt(3, "", rhs, "", 0, tc_expr(&st.target), 0, 0, st.id))
+            elsif handled == 0
                 actual = List.new[Expr]()
                 # RHS first, then the index. IR consumes evaluated operands.
                 actual.push(la_expr(&st.expr, &arrays, &names, &loans, defs, errs))
