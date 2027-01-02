@@ -99,6 +99,8 @@ Tras `lower_program`, `fuse_module` (`src/fuse.rs`) puede añadir `sal_struct_fr
 
 ## Efectos y lugares
 
+Ampliación prevista (posterior a la estabilización de arrays, colecciones y préstamos): [typed-effects.md](typed-effects.md). Este roadmap es una propuesta, no modifica todavía la SPEC ni las reglas vigentes de este pase.
+
 El cuerpo no puede hacer un efecto que la firma no declara (`E_EFFECT`).
 
 | Construcción | Efectos |
