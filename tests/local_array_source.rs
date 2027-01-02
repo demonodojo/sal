@@ -207,3 +207,50 @@ fn dense_owned_literal_rejects_nonowners_and_unsupported_access() {
         assert!(check(&src).is_err(), "{src}");
     }
 }
+
+#[test]
+fn dense_owned_literal_failed_try_has_prefix_cleanup() {
+    let source = r#"enum Result[T, E]
+    Ok(T)
+    Err(E)
+fn next(n: Int) -> Result[String, Int] ! alloc
+    if n == 0
+        Err(7)
+    else
+        Ok(str_slice("second", 0, 3))
+fn build(n: Int) -> Result[Int, Int] ! alloc, panic
+    let xs: Array[String, 2] = [str_slice("first", 0, 3), try next(n)]
+    Ok(xs.len())
+"#;
+    let ir = check(source).unwrap();
+    // One release belongs to the failing try, one to normal completion.
+    let releases = ir.match_indices("$array_string_drop_prefix").map(|(i, _)| i).collect::<Vec<_>>();
+    let appends = ir.match_indices("$array_string_append").map(|(i, _)| i).collect::<Vec<_>>();
+    assert_eq!(appends.len(), 2, "{ir}");
+    assert_eq!(releases.len(), 2, "{ir}");
+    assert!(appends[0] < releases[0] && releases[0] < appends[1] && appends[1] < releases[1], "{ir}");
+}
+
+#[test]
+fn dense_owned_literal_transfers_local_only_once() {
+    let valid = "fn main() -> Int ! alloc, panic\n    s = str_slice(\"first\", 0, 3)\n    let xs: Array[String, 1] = [s]\n    xs.len()\n";
+    let moved_twice = "fn main() -> Int ! alloc, panic\n    s = str_slice(\"first\", 0, 3)\n    let xs: Array[String, 2] = [s, s]\n    xs.len()\n";
+    for (src, ok) in [(valid, true), (moved_twice, false)] {
+        let p = parse_local_int_array_program(src).unwrap();
+        let typed = infer_program(&p).unwrap();
+        assert_eq!(sal_compiler::borrowck::check_borrows(&p, &typed).is_ok(), ok, "{src}");
+    }
+}
+
+#[test]
+fn dense_owned_literal_break_lowers_through_scope_exit() {
+    let src = "fn main() -> Int ! alloc, panic\n    i = 0\n    while i < 2\n        let xs: Array[String, 1] = [str_slice(\"first\", 0, 3)]\n        if i == 1\n            break\n        i = i + xs.len()\n    i\n";
+    let mut p = parse_local_int_array_program(src).unwrap();
+    sal_compiler::loops::desugar_break(&mut p).unwrap();
+    let typed = infer_program(&p).unwrap();
+    check_effects_with_infer(&p, &typed).unwrap();
+    let ir = ir_to_text(&lower_program(&p));
+    assert!(ir.contains("While"), "{ir}");
+    assert!(ir.contains("$array_string_append"), "{ir}");
+    assert_eq!(ir.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+}

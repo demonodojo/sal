@@ -40,4 +40,15 @@ fn main() -> Int ! alloc
     rejected = parse_local_int_array_program(&bad, &mut errs)
     if errs.len() == 0
         return 8
+    errs2 = List.new[String]()
+    rollback = "fn build(n: Int) -> Result[Int, Int] ! alloc, panic\n    let xs: Array[String, 2] = [str_slice(\"first\", 0, 3), try next(n)]\n    Ok(xs.len())\n"
+    rp = parse_local_int_array_program(&rollback, &mut errs2)
+    if errs2.len() > 0 || rp.fns.len() != 1
+        return 9
+    match &rp.fns.get(0).body.stmts.get(3).expr
+        XCall(n, args, ta, xp) =>
+            match &args.get(3)
+                XTry(_) => ()
+                _ => return 10
+        _ => return 10
     42
