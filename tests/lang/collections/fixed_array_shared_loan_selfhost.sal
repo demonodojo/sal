@@ -30,4 +30,8 @@ fn main() -> Int ! alloc
         return 6
     if loan_error(&"    let s = xs[0]\n    let r = &xs[0]\n    0").index_of("E_MOVED") < 0
         return 7
+    if loan_error(&"    let r = &xs[0]\n    let q = r\n    xs[0] = \"c\"\n    read(q)").index_of("E_BORROW") < 0
+        return 8
+    if loan_error(&"    let r = &xs[0]\n    let q = r\n    n = read(q)\n    xs[0] = \"c\"\n    n").len() > 0
+        return 9
     42

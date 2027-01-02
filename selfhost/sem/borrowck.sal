@@ -1773,7 +1773,22 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         bk_write(c, &st.name, bk_clock(c))
     place = bk_payload_place(c, &bk_ref_place(&st.expr))
     cplace = bk_call_ref_place(c, &st.expr)
-    if bk_binds_payload(c, st) == 1
+    # Copying a shared reference (or transferring an exclusive reference)
+    # to a fresh name must preserve its provenance and keep the referent
+    # borrowed until that new name's last use. Each alias gets its own
+    # last-use key: rebinding one alias must not kill another's loan.
+    alias_place = bk_ref_copy_place(c, &st.expr)
+    alias_ty = bk_bound_ty(c, st)
+    fresh_alias = alias_place.len() > 0 && own_ty_is_ref(&alias_ty) == 1 && (st.is_let == 1 || bk_idx(c, &st.name) < 0)
+    if fresh_alias
+        epos = bk_visit(c, &st.expr, bk_move_mode(mode))
+        if mode == 0
+            bk_ne_set(c, epos, epos)
+        else
+            bk_loan_key(c, &alias_place, bk_mut_ref(&alias_ty), bk_clock(c) + 1, bk_ne_get(c, epos), epos)
+        bk_bind(c, &st.name, &alias_ty, 2, &alias_place, epos)
+        0
+    elsif bk_binds_payload(c, st) == 1
         epos = bk_visit(c, &st.expr, bk_child(mode))
         name = bk_place(&st.expr)
         bk_bind_ref(c, st, &bk_payload_place(c, &name), epos, mode)

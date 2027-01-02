@@ -104,3 +104,39 @@ fn owned_take_checks_prefix_and_liveness_before_clearing_slot() {
     assert_eq!(ll.matches("alloca [3 x i64]").count(), 1);
     assert!(!ll.contains("call i64 @$array_string_take"));
 }
+
+#[test]
+fn shared_and_exclusive_string_slot_have_distinct_nonowning_abi() {
+    let (a, reserve) = FixedOwnedStringArrayLocal::reserve("owners".into(), 2, 16).unwrap();
+    let instructions = vec![
+        reserve,
+        a.append("p1".into(), "0".into(), "first".into()),
+        a.append("p2".into(), "p1".into(), "second".into()),
+        a.at("shared".into(), "p2".into(), "0".into()),
+        a.at_mut("exclusive".into(), "p2".into(), "1".into()),
+        IrInst::Call { dest: Some("old".into()), func: "sal_cell_get".into(), args: vec!["exclusive".into()] },
+        IrInst::Call { dest: None, func: "sal_free".into(), args: vec!["old".into()] },
+        IrInst::Call { dest: None, func: "sal_cell_set".into(), args: vec!["exclusive".into(), "replacement".into()] },
+        a.drop_prefix("p2".into()),
+        IrInst::Return { value: "0".into() },
+    ];
+    let m = IrModule { functions: vec![IrFunction { name: "borrow_array_test".into(),
+        params: vec!["first".into(), "second".into(), "replacement".into()],
+        instructions, regions: vec![], dim_params: vec![], host_literals: vec![] }],
+        any_vtables: vec![], extern_fns: vec![] };
+    let opts = LlvmOptions { target: sal_compiler::target::Target::Linux,
+        instrument: false, extern_user_fns: Default::default(), emit_entry_main: false,
+        struct_defs: Default::default(), agg_structs: Default::default(), fn_sigs: Default::default(),
+        program_symbols: vec![] };
+    let ll = emit_llvm(&m, &opts);
+    let shared = ll.find("%shared = add i64 %sal_arr_take_word_").unwrap();
+    let exclusive = ll.find("%exclusive = ptrtoint ptr %sal_arr_take_slot_").unwrap();
+    let cleanup = ll.find("store i64 0, ptr %sal_arr_drop_slot_").unwrap();
+    assert!(shared < exclusive && exclusive < cleanup, "{ll}");
+    assert_eq!(ll.matches("icmp ule i64 %p2, 2").count(), 3, "{ll}");
+    assert_eq!(ll.matches(" = icmp ne i64 %sal_arr_take_word_").count(), 2, "{ll}");
+    assert!(!ll.contains("store i64 0, ptr %sal_arr_take_slot_"), "{ll}");
+    assert!(!ll.contains("call i64 @sal_cell_new("), "{ll}");
+    assert!(!ll.contains("call void @sal_cell_free("), "{ll}");
+    assert!(ll.contains("call void @sal_free(ptr %sal_arr_drop_ptr_"), "{ll}");
+}
