@@ -30,12 +30,22 @@ protocol DictEntries[K, V]
 
 impl Dict[K, V] DictEntries[K, V]
 
+# Read-only functional algorithms. The current traversal contract still
+# uses dense integer positions; a future cursor contract will remove that
+# requirement for non-positional containers.
 protocol Collection[T]
     method len(&self) -> Int
     method get(&self, i: Int) -> &T
-    method set(&mut self, i: Int, value: T) -> Unit
-    method push(&mut self, value: T) -> Unit
-    method pop(&mut self) -> T
+    method is_empty(&self) -> Bool
+        self.len() == 0
+    # Return the first matching dense position, or -1. No element clone.
+    method find_index(&self, f: fn(&T) -> Bool) -> Int
+        i = 0
+        while i < self.len()
+            if f(self.get(i))
+                return i
+            i = i + 1
+        0 - 1
     method each(&self, f: fn(&T) -> Unit) -> Unit
         i = 0
         while i < self.len()
@@ -87,7 +97,16 @@ protocol Collection[T]
             i = i + 1
         total
 
+# Legacy indexed mutation signatures remain available as a separate
+# nominal capability, not a requirement of read-only Collection.
+# Sequence/MutableSequence/GrowableSequence will eventually unify these.
+protocol ListMutation[T]
+    method set(&mut self, i: Int, value: T) -> Unit
+    method push(&mut self, value: T) -> Unit
+    method pop(&mut self) -> T
+
 impl List[T] Collection[T]
+impl List[T] ListMutation[T]
 
 fn list_new() -> List[Int] ! alloc
     list_new()

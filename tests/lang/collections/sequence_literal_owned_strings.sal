@@ -1,0 +1,8 @@
+# exit: 2
+fn fresh() -> List[String] ! alloc
+    a = "a".dup()
+    [a, "b" + "c"]
+
+fn main() -> Int ! alloc
+    xs = fresh()
+    xs.len()

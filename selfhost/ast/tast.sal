@@ -7,6 +7,17 @@ import thash
 # and `name` the mangled `Recv__name` (`Recv__new` for an `init`).
 # `XNone` stands for an absent expression (handle 0): a missing block tail, `else` or `let` type.
 
+# Parsed fixed-array type syntax. Not a runtime type yet.
+struct TFixedArrayType
+    element: String
+    length: Int
+
+# An empty length_parameter denotes a literal, never a missing binding.
+struct TFixedArrayTemplate
+    element: String
+    length_literal: Int
+    length_parameter: String
+
 struct TGenericBound
     parameter: String
     protocols: List[String]

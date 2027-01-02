@@ -600,7 +600,23 @@ fn tt_dict_nested_leaf(env: &TEnv, args: &List[Expr]) -> String ! alloc
     current
 
 fn tt_call_type(env: &TEnv, name: &String, args: &List[Expr], targs: &String) -> String ! alloc
-    if name.eq("$tensor_cells") == 1
+    if name.eq("$array_string_reserve") + name.eq("$array_string_append") > 0
+        "Int"
+    elsif name.eq("$array_string_take") == 1
+        "String"
+    elsif name.eq("$array_string_at") == 1
+        "&String"
+    elsif name.eq("$array_string_at_mut") == 1
+        "&mut String"
+    elsif name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") > 0
+        "Unit"
+    elsif name.eq("$array_local_axis") + name.eq("$array_local_init_mixed") == 1 || array_local_op_base(name).eq("$array_local_init") == 1
+        "Int"
+    elsif array_local_op_base(name).eq("$array_local_get") == 1
+        array_local_op_elem(name)
+    elsif array_local_op_base(name).eq("$array_local_set") == 1
+        "Unit"
+    elsif name.eq("$tensor_cells") == 1
         texpr_type(env, &args.get(0))
     elsif name.eq("$dict_nested_at") + name.eq("$dict_nested_index") + name.eq("$dict_nested_slot") > 0
         val = tt_dict_nested_leaf(env, args)

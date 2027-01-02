@@ -1,0 +1,82 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn main() -> Int ! alloc
+    errs = List.new[String]()
+    src = "fn main() -> Int ! panic, alloc\n    let xs: Array[String, 2] = [str_slice(\"hello\", 0, 2), \"world\"]\n    xs.len()\n"
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0 || tp.fns.len() != 1
+        return 1
+    f = tp.fns.get(0)
+    if f.body.stmts.len() != 4
+        return 2
+    prefix = f.body.stmts.get(0).name.dup()
+    match &f.body.stmts.get(0).expr
+        XInt(n) =>
+            if n != 0
+                return 3
+        _ => return 3
+    match &f.body.stmts.get(1).expr
+        XCall(n, args, ta, xp) =>
+            if n.eq("$array_string_reserve") == 0 || args.len() != 1
+                return 4
+        _ => return 4
+    for i in 2..4
+        st = f.body.stmts.get(i)
+        if st.name.eq(&prefix) == 0 || st.is_let != 0
+            return 5
+        match &st.expr
+            XCall(n, args, ta, xp) =>
+                if n.eq("$array_string_append") == 0 || args.len() != 4
+                    return 6
+            _ => return 6
+    match &f.body.tail
+        XInt(n) =>
+            if n != 2
+                return 7
+        _ => return 7
+    bad = "fn main() -> Int ! panic\n    let xs: Array[String, 1] = [\"a\"]\n    xs[0]\n"
+    rejected = parse_local_int_array_program(&bad, &mut errs)
+    if errs.len() == 0
+        return 8
+    errs2 = List.new[String]()
+    rollback = "fn build(n: Int) -> Result[Int, Int] ! alloc, panic\n    let xs: Array[String, 2] = [str_slice(\"first\", 0, 3), try next(n)]\n    Ok(xs.len())\n"
+    rp = parse_local_int_array_program(&rollback, &mut errs2)
+    if errs2.len() > 0 || rp.fns.len() != 1
+        return 9
+    match &rp.fns.get(0).body.stmts.get(3).expr
+        XCall(n, args, ta, xp) =>
+            match &args.get(3)
+                XTry(_) => ()
+                _ => return 10
+        _ => return 10
+    errs3 = List.new[String]()
+    replacement = "fn main() -> Int ! alloc, panic\n    let xs: Array[String, 1] = [\"a\"]\n    xs[position()] = fresh()\n    xs.len()\n"
+    rp3 = parse_local_int_array_program(&replacement, &mut errs3)
+    if errs3.len() > 0 || rp3.fns.len() != 1
+        return 11
+    body = rp3.fns.get(0).body
+    if body.stmts.len() != 6
+        return 12
+    match &body.stmts.get(3).expr
+        XCall(n, _, _, _) =>
+            if n.eq("fresh") == 0
+                return 13
+        _ => return 13
+    match &body.stmts.get(4).expr
+        XCall(n, _, _, _) =>
+            if n.eq("position") == 0
+                return 14
+        _ => return 14
+    match &body.stmts.get(5).expr
+        XCall(n, args, _, xp) =>
+            if n.eq("$array_string_replace") == 0 || args.len() != 4 || xp <= 0
+                return 15
+            match &args.get(3)
+                XIdent(owner) =>
+                    if owner.eq(&body.stmts.get(3).name) == 0
+                        return 16
+                _ => return 16
+        _ => return 15
+    42

@@ -619,6 +619,8 @@ pub fn emit_llvm_with_externs(
     s.push_str("@sal_bytes_oob = private unnamed_addr constant [20 x i8] c\"bytes: out of bounds\"\n");
     s.push_str("@sal_list_oob = private unnamed_addr constant [24 x i8] c\"list_get: out of bounds\\00\"\n");
     s.push_str("@sal_list_set_oob = private unnamed_addr constant [24 x i8] c\"list_set: out of bounds\\00\"\n");
+    s.push_str("@sal_array_oob = private unnamed_addr constant [26 x i8] c\"Array index out of bounds\\00\"\n");
+    s.push_str("@sal_array_dead = private unnamed_addr constant [31 x i8] c\"Array String slot has no owner\\00\"\n");
     s.push_str("@sal_tensor_shape_unknown = private unnamed_addr constant [46 x i8] c\"tensor op needs a shape known at compile time\\00\"\n\n");
     s.push_str("declare i64 @sal_print_i64(i64)\n");
     s.push_str("declare i64 @sal_float_to_int(i64)\n");
@@ -1621,6 +1623,7 @@ fn is_straight_line(f: &IrFunction) -> bool {
     let last = f.instructions.len().saturating_sub(1);
     f.instructions.iter().enumerate().all(|(i, inst)| match inst {
         IrInst::Return { .. } => i == last,
+        IrInst::Call { func, .. } if crate::ir::is_fixed_array_op(func) => false,
         IrInst::If { .. } | IrInst::While { .. } | IrInst::Switch { .. } | IrInst::Aggregate { .. }
         | IrInst::Extract { .. } | IrInst::EnumMake { .. } | IrInst::EnumTag { .. } | IrInst::EnumField { .. } => false,
         _ => true,
@@ -4122,6 +4125,179 @@ fn emit_inline_list_get(
     *cur_block = done_l;
 }
 
+/// Native stack storage and checked scalar accesses, with no List header or
+/// runtime allocator. Only the internal straight-line array builder can
+/// produce these calls at present; its operands are already evaluated.
+fn emit_fixed_int_array_call(
+    dest: Option<&str>, func: &str, args: &[String], consts: &HashMap<String, i64>,
+    s: &mut String, tmp: &mut u32, label_id: &mut u32, cur_block: &mut String,
+) {
+    use crate::ir::{ARRAY_I64_INIT, ARRAY_I64_GET, ARRAY_I64_SET, ARRAY_I64_AXIS,
+        ARRAY_STRING_DROP_PREFIX, ARRAY_STRING_REPLACE, ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_TAKE, ARRAY_STRING_AT, ARRAY_STRING_AT_MUT};
+    if func == ARRAY_STRING_DROP_PREFIX {
+        assert_eq!(args.len(), 3);
+        assert!(dest.is_none());
+        let n: u64 = args[1].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        let base = i64_operand(&args[0], consts);
+        let count = i64_operand(&args[2], consts);
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let id = *label_id;
+        let ok = format!("sal_arr_drop_ok_{id}");
+        let bad = format!("sal_arr_drop_bad_{id}");
+        let head = format!("sal_arr_drop_head_{id}");
+        let body = format!("sal_arr_drop_body_{id}");
+        let done = format!("sal_arr_drop_done_{id}");
+        // Validate the entire prefix before the first release. In
+        // particular negative counts and counts > capacity trap.
+        s.push_str(&format!("  %sal_arr_drop_check_{t} = icmp ule i64 {count}, {n}\n  br i1 %sal_arr_drop_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{ok}:\n  br label %{head}\n{head}:\n"));
+        s.push_str(&format!("  %sal_arr_drop_remaining_{t} = phi i64 [ {count}, %{ok} ], [ %sal_arr_drop_index_{t}, %{body} ]\n"));
+        s.push_str(&format!("  %sal_arr_drop_more_{t} = icmp ne i64 %sal_arr_drop_remaining_{t}, 0\n  br i1 %sal_arr_drop_more_{t}, label %{body}, label %{done}\n{body}:\n"));
+        s.push_str(&format!("  %sal_arr_drop_index_{t} = sub i64 %sal_arr_drop_remaining_{t}, 1\n"));
+        s.push_str(&format!("  %sal_arr_drop_base_{t} = inttoptr i64 {base} to ptr\n"));
+        s.push_str(&format!("  %sal_arr_drop_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_drop_base_{t}, i64 0, i64 %sal_arr_drop_index_{t}\n"));
+        s.push_str(&format!("  %sal_arr_drop_word_{t} = load i64, ptr %sal_arr_drop_slot_{t}, align 8\n  store i64 0, ptr %sal_arr_drop_slot_{t}, align 8\n"));
+        s.push_str(&format!("  %sal_arr_drop_ptr_{t} = inttoptr i64 %sal_arr_drop_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_drop_ptr_{t})\n  br label %{head}\n{done}:\n"));
+        *cur_block = done;
+        return;
+    }
+    if func == ARRAY_I64_AXIS {
+        assert_eq!(args.len(), 2);
+        let n: u64 = args[1].parse().expect("static Array axis length");
+        assert!(n <= i64::MAX as u64);
+        let index = i64_operand(&args[0], consts);
+        let d = dest.expect("checked axis destination");
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let ok = format!("sal_arr_axis_ok_{label_id}");
+        let bad = format!("sal_arr_axis_bad_{label_id}");
+        s.push_str(&format!("  %sal_arr_axis_check_{t} = icmp ult i64 {index}, {n}\n  br i1 %sal_arr_axis_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{ok}:\n  %{d} = add i64 {index}, 0\n"));
+        *cur_block = ok;
+        return;
+    }
+    if func == ARRAY_STRING_RESERVE {
+        assert_eq!(args.len(), 1);
+        let d = dest.expect("array storage destination");
+        let n: u64 = args[0].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        if n == 0 {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+        } else {
+            s.push_str(&format!("  %{d} = ptrtoint ptr %sal_arr_storage_{d} to i64\n"));
+        }
+        return;
+    }
+    if func == ARRAY_I64_INIT {
+        let d = dest.expect("array storage destination");
+        let n: u64 = args.first().expect("array length").parse().expect("static array length");
+        assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        if n == 0 {
+            s.push_str(&format!("  %{d} = add i64 0, 0\n"));
+            return;
+        }
+        // The fixed-size slot was allocated in the entry block. Only
+        // initialization executes here, on every visit to the declaration.
+        let storage = format!("sal_arr_storage_{d}");
+        for (i, v) in args[1..].iter().enumerate() {
+            *tmp += 1;
+            let value = i64_operand(v, consts);
+            s.push_str(&format!("  %sal_arr_init_{tmp} = getelementptr inbounds [{n} x i64], ptr %{storage}, i64 0, i64 {i}\n"));
+            s.push_str(&format!("  store i64 {value}, ptr %sal_arr_init_{tmp}, align 8\n"));
+        }
+        s.push_str(&format!("  %{d} = ptrtoint ptr %{storage} to i64\n"));
+        return;
+    }
+    if matches!(func, ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) {
+        assert_eq!(args.len(), 4);
+        let d = dest.expect("String slot result");
+        let n: u64 = args[1].parse().expect("static String array capacity");
+        assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+        let base = i64_operand(&args[0], consts);
+        let prefix = i64_operand(&args[2], consts);
+        let index = i64_operand(&args[3], consts);
+        *tmp += 1;
+        *label_id += 1;
+        let t = *tmp;
+        let id = *label_id;
+        let bounds = format!("sal_arr_take_bounds_{id}");
+        let bad = format!("sal_arr_take_bad_{id}");
+        let dead = format!("sal_arr_take_dead_{id}");
+        let live = format!("sal_arr_take_live_{id}");
+        s.push_str(&format!("  %sal_arr_take_prefix_{t} = icmp ule i64 {prefix}, {n}\n  %sal_arr_take_index_{t} = icmp ult i64 {index}, {prefix}\n  %sal_arr_take_check_{t} = and i1 %sal_arr_take_prefix_{t}, %sal_arr_take_index_{t}\n  br i1 %sal_arr_take_check_{t}, label %{bounds}, label %{bad}\n{bad}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+        s.push_str(&format!("{bounds}:\n  %sal_arr_take_base_{t} = inttoptr i64 {base} to ptr\n  %sal_arr_take_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_take_base_{t}, i64 0, i64 {index}\n  %sal_arr_take_word_{t} = load i64, ptr %sal_arr_take_slot_{t}, align 8\n  %sal_arr_take_nonzero_{t} = icmp ne i64 %sal_arr_take_word_{t}, 0\n  br i1 %sal_arr_take_nonzero_{t}, label %{live}, label %{dead}\n{dead}:\n"));
+        s.push_str("  call void @sal_panic(ptr @sal_array_dead)\n  unreachable\n");
+        s.push_str(&format!("{live}:\n"));
+        if func == ARRAY_STRING_TAKE {
+            s.push_str(&format!("  store i64 0, ptr %sal_arr_take_slot_{t}, align 8\n"));
+        }
+        // Shared String references use the same immutable String word as
+        // dict_at; unlike take they leave the slot and its owner untouched.
+        if func == ARRAY_STRING_AT_MUT {
+            // The common cell ABI accepts an aligned address of a word.
+            // No cell allocation, clearing, or ownership transfer.
+            s.push_str(&format!("  %{d} = ptrtoint ptr %sal_arr_take_slot_{t} to i64\n"));
+        } else {
+            s.push_str(&format!("  %{d} = add i64 %sal_arr_take_word_{t}, 0\n"));
+        }
+        *cur_block = live;
+        return;
+    }
+    assert!(matches!(func, ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_STRING_REPLACE | ARRAY_STRING_APPEND));
+    assert_eq!(args.len(), if func == ARRAY_I64_GET { 3 } else { 4 });
+    let n: u64 = args[1].parse().expect("static array length");
+    assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+    let base = i64_operand(&args[0], consts);
+    let index = i64_operand(&args[2], consts);
+    *tmp += 1;
+    let t = *tmp;
+    *label_id += 1;
+    let id = *label_id;
+    let ok = format!("sal_arr_ok_{id}");
+    let bad = format!("sal_arr_bad_{id}");
+    // Unsigned comparison rejects negative Int indices as well.
+    s.push_str(&format!("  %sal_arr_check_{t} = icmp ult i64 {index}, {n}\n"));
+    s.push_str(&format!("  br i1 %sal_arr_check_{t}, label %{ok}, label %{bad}\n{bad}:\n"));
+    s.push_str("  call void @sal_panic(ptr @sal_array_oob)\n  unreachable\n");
+    s.push_str(&format!("{ok}:\n"));
+    *cur_block = ok;
+    s.push_str(&format!("  %sal_arr_ptr_{t} = inttoptr i64 {base} to ptr\n"));
+    s.push_str(&format!("  %sal_arr_slot_{t} = getelementptr inbounds [{n} x i64], ptr %sal_arr_ptr_{t}, i64 0, i64 {index}\n"));
+    if func == ARRAY_I64_GET {
+        let d = dest.expect("array read destination");
+        s.push_str(&format!("  %{d} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
+    } else {
+        let value = i64_operand(&args[3], consts);
+        if matches!(func, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE) {
+            // Reserve zero as a tombstone. Null is not a valid new owner
+            // in this experimental representation, even across FFI.
+            let live = format!("sal_arr_owner_live_{id}");
+            let dead = format!("sal_arr_owner_dead_{id}");
+            s.push_str(&format!("  %sal_arr_owner_nonzero_{t} = icmp ne i64 {value}, 0\n  br i1 %sal_arr_owner_nonzero_{t}, label %{live}, label %{dead}\n{dead}:\n"));
+            s.push_str("  call void @sal_panic(ptr @sal_array_dead)\n  unreachable\n");
+            s.push_str(&format!("{live}:\n"));
+            *cur_block = live;
+        }
+        if func == ARRAY_STRING_REPLACE {
+            s.push_str(&format!("  %sal_arr_old_word_{t} = load i64, ptr %sal_arr_slot_{t}, align 8\n"));
+            s.push_str(&format!("  %sal_arr_old_ptr_{t} = inttoptr i64 %sal_arr_old_word_{t} to ptr\n  call void @sal_free(ptr %sal_arr_old_ptr_{t})\n"));
+        }
+        s.push_str(&format!("  store i64 {value}, ptr %sal_arr_slot_{t}, align 8\n"));
+        if func == ARRAY_STRING_APPEND {
+            let d = dest.expect("new initialized prefix destination");
+            s.push_str(&format!("  %{d} = add i64 {index}, 1\n"));
+        }
+    }
+}
+
 fn i64_operand(name: &str, consts: &HashMap<String, i64>) -> String {
     if let Some(v) = consts.get(name) {
         return format!("{v}");
@@ -6560,6 +6736,11 @@ fn emit_inst_list(
                 }
             }
             IrInst::Call { dest, func, args } => {
+                if crate::ir::is_fixed_array_op(func) {
+                    emit_fixed_int_array_call(dest.as_deref(), func, args, &consts, s, tmp, label_id, cur_block);
+                    i += 1;
+                    continue;
+                }
                 if let Some(te) = tensor.as_deref_mut() {
                     if emit_tensor_call(te, func, args, dest.as_deref(), str_globals, s) {
                         leave_to_ir(te, dest.as_deref());
@@ -7136,7 +7317,41 @@ fn known_list(name: &str) -> Option<KnownList> {
 /// Reserves the alloca of each struct built only to be stored in a list (see
 /// `collect_fused_aggs`) and publishes them for the `Aggregate` and list-call emitters.
 /// Must sit in the entry block; `FUSED_AGG` is cleared when the function ends.
+/// Allocate a slot for each lexical declaration, not each execution of it.
+fn emit_fixed_array_slots(instructions: &[IrInst], s: &mut String) {
+    for inst in instructions {
+        match inst {
+            IrInst::Call { dest: Some(d), func, args } if func == crate::ir::ARRAY_I64_INIT || func == crate::ir::ARRAY_STRING_RESERVE => {
+                let n: u64 = args[0].parse().expect("static Array length");
+                if func == crate::ir::ARRAY_STRING_RESERVE {
+                    assert_eq!(args.len(), 1);
+                } else {
+                    assert_eq!(u64::try_from(args.len() - 1).ok(), Some(n));
+                }
+                assert!(crate::layout::fixed_array_layout(8, 8, n, i64::MAX as u64).is_some());
+                if n != 0 {
+                    s.push_str(&format!("  %sal_arr_storage_{d} = alloca [{n} x i64], align 8\n"));
+                }
+            }
+            IrInst::If { then_body, else_body, .. } => {
+                emit_fixed_array_slots(then_body, s);
+                emit_fixed_array_slots(else_body, s);
+            }
+            IrInst::While { cond_insts, body, .. } => {
+                emit_fixed_array_slots(cond_insts, s);
+                emit_fixed_array_slots(body, s);
+            }
+            IrInst::Switch { arms, default_body, .. } => {
+                for arm in arms { emit_fixed_array_slots(&arm.body, s); }
+                emit_fixed_array_slots(default_body, s);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn begin_fused_aggs(f: &IrFunction, sig: Option<&crate::scalarize::FnSig>, s: &mut String) {
+    emit_fixed_array_slots(&f.instructions, s);
     let mut fused = HashMap::new();
     collect_fused_aggs(&f.instructions, &mut fused);
     let mut slots: Vec<_> = fused.values().collect();

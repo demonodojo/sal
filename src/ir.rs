@@ -288,6 +288,194 @@ pub enum IrInst {
     SretStore { values: Vec<String> },
 }
 
+/// Compiler-only array operations. The initial local Int cut uses the
+/// existing Call envelope so IR text and operand passes preserve the same
+/// representation in bootstrap and selfhost. These are never runtime calls.
+pub(crate) const ARRAY_I64_INIT: &str = "$array_i64_init";
+pub(crate) const ARRAY_I64_GET: &str = "$array_i64_get";
+pub(crate) const ARRAY_I64_SET: &str = "$array_i64_set";
+pub(crate) const ARRAY_I64_AXIS: &str = "$array_i64_axis";
+pub(crate) const ARRAY_STRING_DROP_PREFIX: &str = "$array_string_drop_prefix";
+pub(crate) const ARRAY_STRING_REPLACE: &str = "$array_string_replace";
+pub(crate) const ARRAY_STRING_RESERVE: &str = "$array_string_reserve";
+pub(crate) const ARRAY_STRING_APPEND: &str = "$array_string_append";
+pub(crate) const ARRAY_STRING_TAKE: &str = "$array_string_take";
+pub(crate) const ARRAY_STRING_AT: &str = "$array_string_at";
+pub(crate) const ARRAY_STRING_AT_MUT: &str = "$array_string_at_mut";
+
+/// Compiler-only AST and IR operations with identical operand ordering.
+pub(crate) fn owned_array_prefix_name(storage: &str) -> String {
+    format!("$array_prefix_{storage}")
+}
+
+pub(crate) fn is_owned_array_op(name: &str) -> bool {
+    matches!(name, ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT)
+}
+
+pub(crate) fn owned_array_takes_arg(name: &str, i: usize, nargs: usize) -> bool {
+    matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE) && nargs == 4 && i == 3
+}
+
+pub(crate) fn is_fixed_array_op(name: &str) -> bool {
+    matches!(name, ARRAY_I64_INIT | ARRAY_I64_GET | ARRAY_I64_SET | ARRAY_I64_AXIS
+        | ARRAY_STRING_DROP_PREFIX | ARRAY_STRING_REPLACE | ARRAY_STRING_RESERVE | ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT)
+}
+
+/// A local, fully initialized Array[Int,N] storage identity. Do not expose
+/// this handle as a value, return it, merge it into phis, or pass it to calls.
+/// The backends reserve one slot per declaration in the function prologue.
+/// Each execution initializes the slot again; the frontend must enforce
+/// lexical visibility and nonescape before permitting loops/conditionals.
+#[derive(Debug, Clone)]
+pub struct FixedIntArrayLocal {
+    storage: String,
+    len: u64,
+}
+
+impl FixedIntArrayLocal {
+    pub fn init(storage: String, len: u64, values: Vec<String>, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        if storage.is_empty() || u64::try_from(values.len()).ok() != Some(len) {
+            return Err("Array literal length mismatch");
+        }
+        if crate::layout::fixed_array_layout(8, 8, len, max_object_size.min(i64::MAX as u64)).is_none() {
+            return Err("Array layout exceeds target object size");
+        }
+        let mut args = Vec::with_capacity(values.len() + 1);
+        args.push(len.to_string());
+        args.extend(values);
+        let inst = IrInst::Call { dest: Some(storage.clone()), func: ARRAY_I64_INIT.into(), args };
+        Ok((Self { storage, len }, inst))
+    }
+
+    pub fn read(&self, dest: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_I64_GET.into(),
+            args: vec![self.storage.clone(), self.len.to_string(), index] }
+    }
+
+    pub fn replace(&self, index: String, value: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_I64_SET.into(),
+            args: vec![self.storage.clone(), self.len.to_string(), index, value] }
+    }
+
+    pub fn len(&self) -> u64 { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+}
+
+/// Compiler-only inline word aggregate. The layout retains shape and
+/// nominal field identities while the native backing storage is flat.
+/// This helper is not a source-level aggregate ABI. In particular only
+/// statically verified scalar projections are exposed here.
+pub struct FixedWordAggregateLocal {
+    storage: FixedIntArrayLocal,
+    layout: crate::layout::WordAggregateLayout,
+}
+
+impl FixedWordAggregateLocal {
+    pub fn init(storage: String, layout: crate::layout::WordAggregateLayout,
+        values: Vec<String>, max_object_size: u64) -> Result<(Self, IrInst), &'static str> {
+        if layout.contains_owned_string_type() {
+            return Err("owned String layout requires ownership-aware lowering");
+        }
+        let (storage, inst) = FixedIntArrayLocal::init(storage, layout.words, values, max_object_size)?;
+        Ok((Self { storage, layout }, inst))
+    }
+
+    pub fn read(&self, dest: String, path: &[crate::layout::WordProjection<'_>]) -> Option<IrInst> {
+        let offset = self.layout.scalar_offset(path)?;
+        Some(self.storage.read(dest, offset.to_string()))
+    }
+
+    pub fn replace(&self, path: &[crate::layout::WordProjection<'_>], value: String) -> Option<IrInst> {
+        let offset = self.layout.scalar_offset(path)?;
+        Some(self.storage.replace(offset.to_string(), value))
+    }
+}
+
+/// Internal Array[String,N] operations. Every value passed to init,
+/// append or replace must already be a nonnull uniquely transferred owner.
+/// The initialized prefix is a high-water mark, with zero tombstones for
+/// moved slots. The caller arranges cleanup on all exits and must not
+/// replace uninitialized words outside that prefix. Never expose storage
+/// as an ordinary scalar value.
+pub struct FixedOwnedStringArrayLocal {
+    storage: FixedIntArrayLocal,
+}
+
+impl FixedOwnedStringArrayLocal {
+    /// Reserve uninitialized native storage. Each execution starts a new
+    /// construction with prefix length zero; previous owners must already
+    /// have been destroyed. No element is read or written by this operation.
+    pub fn reserve(storage: String, len: u64, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        if storage.is_empty() { return Err("missing Array storage identity"); }
+        if crate::layout::fixed_array_layout(8, 8, len, max_object_size.min(i64::MAX as u64)).is_none() {
+            return Err("Array layout exceeds target object size");
+        }
+        let inst = IrInst::Call { dest: Some(storage.clone()), func: ARRAY_STRING_RESERVE.into(),
+            args: vec![len.to_string()] };
+        Ok((Self { storage: FixedIntArrayLocal { storage, len } }, inst))
+    }
+
+    /// Initialize exactly the next slot, without dropping uninitialized
+    /// memory. Return the new prefix length only after storing the owner.
+    /// The caller must pass the current live prefix, a fresh SSA destination
+    /// and a uniquely transferred owner, and use the new prefix on every exit.
+    pub fn append(&self, dest: String, initialized: String, moved_owner: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_APPEND.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, moved_owner,
+        ] }
+    }
+
+    pub fn init(storage: String, len: u64, moved_owners: Vec<String>, max_object_size: u64)
+        -> Result<(Self, IrInst), &'static str> {
+        let (storage, inst) = FixedIntArrayLocal::init(storage, len, moved_owners, max_object_size)?;
+        Ok((Self { storage }, inst))
+    }
+
+    /// Move an initialized live slot out, leaving a zero tombstone. The
+    /// prefix is a high-water mark, not a count of remaining owners.
+    /// Both prefix bounds and slot liveness are checked before the move.
+    pub fn take(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_TAKE.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Borrow a live String word without transferring ownership or clearing
+    /// the slot. The common borrow checker must keep its storage alive.
+    pub fn at(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_AT.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Exclusively borrow the address of an initialized live word. This
+    /// is an ordinary non-owning cell handle, never an allocated cell.
+    pub fn at_mut(&self, dest: String, initialized: String, index: String) -> IrInst {
+        IrInst::Call { dest: Some(dest), func: ARRAY_STRING_AT_MUT.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized, index,
+        ] }
+    }
+
+    /// Replace a slot within a fully initialized prefix, including a hole.
+    /// The incoming String must be nonnull and uniquely transferred.
+    pub fn replace(&self, index: String, moved_owner: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_STRING_REPLACE.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), index, moved_owner,
+        ] }
+    }
+
+    /// Also usable by future partial initialization lowering, given a
+    /// backing slot with a tracked initialized prefix. Bounds are checked
+    /// before touching any word, and zero never dereferences storage.
+    pub fn drop_prefix(&self, initialized: String) -> IrInst {
+        IrInst::Call { dest: None, func: ARRAY_STRING_DROP_PREFIX.into(), args: vec![
+            self.storage.storage.clone(), self.storage.len.to_string(), initialized,
+        ] }
+    }
+}
+
 /// One `match` arm lowered to a switch case.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SwitchArm {
@@ -1522,7 +1710,7 @@ fn is_cell_handle(e: &Expr, strings: &StringEnv) -> bool {
         // Mutable slot-producing builtins return a cell handle for cell/enum payloads.
         Expr::Call { func, span, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. }
-                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "dict_setdefault" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter")
+                if matches!(name.as_str(), "list_option_get_mut" | "dict_at_mut" | "dict_setdefault" | "$dict_scalar_slot" | "$dict_nested_slot" | "mutex_enter" | ARRAY_STRING_AT_MUT)
                     || strings.fn_cell_rets.contains(name)) =>
         {
             matches!(strings.types.get(&(span.start, span.end)), Some(Type::Ref { mutable: true, inner, .. })
@@ -1915,7 +2103,7 @@ fn export_tag(e: &Expr, strings: &StringEnv) -> Option<(i64, String)> {
     let ty = strings.expr_type(e)?;
     let (name, args) = match ty {
         Type::Named { name, args, .. } | Type::Qualified { name, args, .. } => (name.as_str(), args),
-        Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => return None,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } | Type::Ref { .. } => return None,
     };
     let _ = args;
     match name {
@@ -5575,6 +5763,95 @@ fn lower_expr_inner(
                 Expr::Ident { name, .. } => name.clone(),
                 _ => "unknown".into(),
             };
+            if is_owned_array_op(&fname) {
+                let reserve = fname == ARRAY_STRING_RESERVE;
+                let len_at = if reserve { 0 } else { 1 };
+                let Expr::Int { value: n, .. } = &args[len_at] else {
+                    unreachable!("validated static owned Array capacity")
+                };
+                let mut operands = Vec::with_capacity(args.len());
+                for (i, a) in args.iter().enumerate() {
+                    if i == len_at {
+                        operands.push(n.to_string());
+                    } else {
+                        operands.push(lower_expr(a, instructions, env, counter, regions,
+                            tensors, dim_params, fn_names, host_literals, strings));
+                    }
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                let returns_value = reserve || matches!(fname.as_str(), ARRAY_STRING_APPEND | ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT);
+                instructions.push(IrInst::Call { dest: returns_value.then(|| dest.clone()),
+                    func: fname, args: operands });
+                if !returns_value {
+                    instructions.push(IrInst::ConstInt { dest: dest.clone(), value: 0 });
+                }
+                return dest;
+            }
+            if fname == crate::local_arrays::MIXED_INIT {
+                let Expr::Int { value: n, .. } = &args[0] else { unreachable!("static aggregate size") };
+                let mut values = Vec::new();
+                for pair in args[1..].chunks_exact(2) {
+                    // Scalar tags are compile-time metadata; the scalar
+                    // ABI already transports Float as its unmodified bits.
+                    values.push(lower_expr(&pair[1], instructions, env, counter, regions,
+                        tensors, dim_params, fn_names, host_literals, strings));
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                let (_, inst) = FixedIntArrayLocal::init(dest.clone(), *n as u64, values, i64::MAX as u64)
+                    .expect("validated local aggregate layout");
+                instructions.push(inst);
+                return dest;
+            }
+            if fname == crate::local_arrays::AXIS {
+                let Expr::Int { value: n, .. } = &args[1] else { unreachable!("static axis length") };
+                let index = lower_expr(&args[0], instructions, env, counter, regions,
+                    tensors, dim_params, fn_names, host_literals, strings);
+                *counter += 1;
+                let dest = format!("t{counter}");
+                instructions.push(IrInst::Call { dest: Some(dest.clone()), func: ARRAY_I64_AXIS.into(),
+                    args: vec![index, n.to_string()] });
+                return dest;
+            }
+            if let Some((op, _elem)) = crate::local_arrays::decode_op(&fname) {
+                let len_at = match op {
+                    crate::local_arrays::INIT => 0,
+                    crate::local_arrays::GET => 1,
+                    _ => 2,
+                };
+                let Expr::Int { value: n, .. } = &args[len_at] else {
+                    unreachable!("validated static Array length")
+                };
+                let len = *n as u64;
+                let mut values = Vec::new();
+                // Source replacement order: RHS, storage identity, index.
+                // The backend instruction reorders already evaluated operands.
+                for (i, a) in args.iter().enumerate() {
+                    if i == len_at { continue; }
+                    values.push(lower_expr(a, instructions, env, counter, regions,
+                        tensors, dim_params, fn_names, host_literals, strings));
+                }
+                *counter += 1;
+                let dest = format!("t{counter}");
+                match op {
+                    crate::local_arrays::INIT => {
+                        let (_, inst) = FixedIntArrayLocal::init(dest.clone(), len, values, i64::MAX as u64)
+                            .expect("validated local Array layout");
+                        instructions.push(inst);
+                    }
+                    crate::local_arrays::GET => {
+                        let a = FixedIntArrayLocal { storage: values[0].clone(), len };
+                        instructions.push(a.read(dest.clone(), values[1].clone()));
+                    }
+                    _ => {
+                        let a = FixedIntArrayLocal { storage: values[1].clone(), len };
+                        instructions.push(a.replace(values[2].clone(), values[0].clone()));
+                        instructions.push(IrInst::ConstInt { dest: dest.clone(), value: 0 });
+                    }
+                }
+                return dest;
+            }
             // SPEC «Hilos»: `thread_spawn(f(a…))` does not run the call here. The arguments are
             // evaluated as for `f(a…)` and go with `f` to `sal_thread_spawn`, which runs `f` on a
             // new thread and keeps its result in a `List[R]` that owns it until `join`.

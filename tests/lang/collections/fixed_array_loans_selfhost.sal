@@ -1,0 +1,44 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn accepts(body: &String) -> Bool ! alloc
+    src = "fn main() -> Int ! panic\n    let xs: Array[Int, 2] = [20, 22]\n    " + body + "\n"
+    errs = List.new[String]()
+    tp = parse_local_int_array_program(&src, &mut errs)
+    errs.len() == 0 && tp.fns.len() == 1
+
+fn main() -> Int ! alloc
+    if !accepts(&"let a = &xs[0]\n    let b = &xs[1]\n    *a + *b")
+        return 1
+    if !accepts(&"if true\n        let p: &mut Int = &mut xs[0]\n        *p = *p + 1\n    xs[0] + xs[1]")
+        return 2
+    if accepts(&"let p = &mut xs[0]\n    xs[0]") || accepts(&"let p = &xs[0]\n    xs[0] = 2\n    0")
+        return 3
+    if accepts(&"let p = &xs[0]\n    let q = &mut xs[0]\n    0") || accepts(&"let p = &mut xs[0]\n    let q = &xs[0]\n    0")
+        return 4
+    if accepts(&"let p = &xs[0]\n    *p = 2\n    0") || accepts(&"let p = &mut xs[0]\n    p")
+        return 5
+    if accepts(&"let p = &xs[0]\n    q = p\n    0") || accepts(&"let p: &Bool = &xs[0]\n    0")
+        return 6
+    if !accepts(&"let a = &mut xs[0]\n    let b = &mut xs[1]\n    *a = *a + 1\n    *b = *b + 1\n    *a + *b")
+        return 10
+    if !accepts(&"let a = &xs[0]\n    xs[1] = 22\n    *a + xs[1]")
+        return 11
+    if !accepts(&"let a = &mut xs[0]\n    xs[1]")
+        return 12
+    if accepts(&"i = 1\n    let a = &mut xs[0]\n    xs[i]") || accepts(&"i = 1\n    let a = &mut xs[i]\n    xs[0]")
+        return 13
+    if accepts(&"let a = &mut xs[0]\n    let b = &mut xs[0]\n    0") || accepts(&"let a = &mut xs[0]\n    let b = &mut xs[0 + 1]\n    0")
+        return 14
+    errs = List.new[String]()
+    src = "fn main() -> Int ! panic\n    let xs: Array[Int, 0] = []\n    let p = &xs[0]\n    0\n"
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0 || tp.fns.get(0).body.stmts.len() != 3
+        return 7
+    match &tp.fns.get(0).body.stmts.get(2).expr
+        XCall(name, args, ta, xp) =>
+            if name.eq("$array_local_get") == 0 || args.len() != 3
+                return 8
+        _ => return 9
+    42

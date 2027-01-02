@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod local_arrays;
 pub mod attrs;
 pub mod block_copy;
 pub mod borrowck;

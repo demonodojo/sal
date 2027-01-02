@@ -890,6 +890,17 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
     for item in &prog.items {
         let Item::Impl(imp) = item else { continue };
         let Type::Named { name, args, .. } = &imp.target else { continue };
+        if impl_type_params(&imp.target).is_some() {
+            if !env.builtin_protocol_impls.iter().any(|previous| {
+                types_equal_modulo_span(&previous.target, &imp.target)
+                    && previous.protocols.len() == imp.protocols.len()
+                    && previous.protocols.iter().zip(&imp.protocols).all(|(a, b)|
+                        a.name == b.name && same_protocol_args(&a.args, &b.args))
+            }) {
+                env.builtin_protocol_impls.push(imp.clone());
+            }
+            continue;
+        }
         if !args.is_empty() || !crate::methods::primitive_protocol_receiver(name) { continue; }
         let claims = env.primitive_protocols.entry(name.clone()).or_default();
         for claim in &imp.protocols {
@@ -901,9 +912,14 @@ pub(crate) fn record_primitive_claims(env: &mut TypeEnv, prog: &Program) {
 }
 
 fn protocol_name_matches(actual: &str, requested: &str) -> bool {
-    let prefix = "std__collections__mapping__";
-    actual.strip_prefix(prefix).unwrap_or(actual)
-        == requested.strip_prefix(prefix).unwrap_or(requested)
+    if actual == requested { return true; }
+    // A qualified standard contract may be referred to by its short name.
+    // Do not collapse two different qualified modules with the same suffix.
+    for prefix in ["std__collections__mapping__", "std__collections__sequence__"] {
+        if actual.strip_prefix(prefix) == Some(requested)
+            || requested.strip_prefix(prefix) == Some(actual) { return true; }
+    }
+    false
 }
 
 fn same_protocol_args(a: &[Type], b: &[Type]) -> bool {
@@ -919,6 +935,19 @@ pub(crate) fn concrete_protocol_evidence(env: &TypeEnv, ty: &Type, want: &Protoc
     if name == "Dict" && args.len() == 2 && is_builtin_mapping_protocol(&want.name) {
         return builtin_dict_key(&args[0])
             && same_protocol_args(args, &want.args);
+    }
+    // A validated explicit builtin impl supplies nominal evidence, not
+    // merely a coincidentally named method or a hard-coded Collection claim.
+    if env.builtin_protocol_impls.iter().any(|imp| {
+        let Type::Named { name: target, .. } = &imp.target else { return false; };
+        let Some(params) = impl_type_params(&imp.target) else { return false; };
+        if target != name || params.len() != args.len() { return false; }
+        let sub: HashMap<String, Type> = params.into_iter().zip(args.iter().cloned()).collect();
+        imp.protocols.iter().any(|claim| protocol_name_matches(&claim.name, &want.name)
+            && same_protocol_args(&claim.args.iter().map(|a|
+                crate::specialize::subst(a, &sub)).collect::<Vec<_>>(), &want.args))
+    }) {
+        return true;
     }
     let (claims, params): (&[ProtocolClaim], &[String]) = if let Some(s) = env.structs.get(name) {
         (&s.protocols, &s.type_params)
@@ -1045,6 +1074,7 @@ pub(crate) fn validate_struct_bounds(
 
 pub(crate) fn types_equal_modulo_span(a: &Type, b: &Type) -> bool {
     match (a, b) {
+        (Type::Array(a), Type::Array(b)) => a.length == b.length && types_equal_modulo_span(&a.element, &b.element),
         (
             Type::Named { name: na, args: aa, .. },
             Type::Named { name: nb, args: ab, .. },
@@ -1168,6 +1198,45 @@ pub(crate) fn nominal_mapping_args(
         }
     }
     Ok(Some((shared[0].clone(), shared[1].clone())))
+}
+
+/// Resolve nominal positional access, with matching element arguments.
+pub(crate) fn nominal_sequence_elem(types: &TypeEnv, target: &Type, mutable: bool) -> DiagResult<Option<Type>> {
+    let read = nominal_protocol_args(types, target, "Sequence")?;
+    let write = if mutable { nominal_protocol_args(types, target, "MutableSequence")? } else { None };
+    let Some(read) = read else {
+        if write.is_some() {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "MutableSequence requires Sequence", target.span())]);
+        }
+        return Ok(None);
+    };
+    if read.len() != 1 {
+        return Err(vec![Diagnostic::new(ErrorCode::EType, "Sequence requires one element type", target.span())]);
+    }
+    if mutable {
+        let Some(write) = write else { return Ok(None); };
+        if write.len() != 1 || !types_equal_modulo_span(&read[0], &write[0]) {
+            return Err(vec![Diagnostic::new(ErrorCode::EType, "MutableSequence element type must match Sequence", target.span())]);
+        }
+    }
+    Ok(Some(read[0].clone()))
+}
+
+/// Resolve an opt-in sequence builder and its matching read contract.
+/// A consuming builder is sufficient; mutable/growable evidence is not required.
+pub(crate) fn nominal_sequence_builder_elem(types: &TypeEnv, target: &Type) -> DiagResult<Option<Type>> {
+    let Some(builder) = nominal_protocol_args(types, target, "SequenceBuilder")? else {
+        return Ok(None);
+    };
+    let Some(read) = nominal_protocol_args(types, target, "Sequence")? else {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "SequenceBuilder requires a matching Sequence claim", target.span())]);
+    };
+    if builder.len() != 1 || read.len() != 1 || !types_equal_modulo_span(&builder[0], &read[0]) {
+        return Err(vec![Diagnostic::new(ErrorCode::EType,
+            "SequenceBuilder element type must match Sequence", target.span())]);
+    }
+    Ok(Some(read[0].clone()))
 }
 
 /// A literal's contextual type must have a builder for the same key/value

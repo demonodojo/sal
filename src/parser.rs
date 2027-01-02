@@ -6,6 +6,8 @@ use crate::span::Span;
 /// Internal AST marker: the spelling cannot be written as a SAL identifier.
 /// Keep ordinary Expr::Call traversal until contextual builder lowering runs.
 pub(crate) const MAPPING_LITERAL: &str = "$mapping_literal";
+/// Ordered sequence entries; semantic lowering chooses the concrete container.
+pub(crate) const SEQUENCE_LITERAL: &str = "$sequence_literal";
 /// `{key: value for x in it if c …}`: args are the key, the value and a block holding the
 /// clauses as nested `for` / `if` with an empty innermost body (`comprehensions::expand`).
 pub(crate) const MAPPING_COMPREHENSION: &str = "$mapping_comprehension";
@@ -33,15 +35,49 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     parse_with_generic_bounds(source)
 }
 
+/// Parse a fixed-array type in isolation. This frontend API is intentionally
+/// not used by executable type parsing until the native type is integrated.
+/// It shares lexing and element type parsing with the ordinary parser.
+pub fn parse_fixed_array_type(source: &str) -> Result<FixedArrayType, Diagnostic> {
+    let template = parse_fixed_array_template(source, &[])?;
+    crate::specialize::instantiate_fixed_array(&template, &Default::default(), &Default::default())
+}
+
+/// Parse a length parameter only when the caller provides its declaration.
+pub fn parse_fixed_array_template(source: &str, const_params: &[String]) -> Result<FixedArrayTemplate, Diagnostic> {
+    let tokens = crate::lexer::lex(source)?;
+    let mut p = Parser { tokens, pos: 0, group: 0, deprecated: None, array_const_params: Some(const_params.to_vec()) };
+    p.skip_layout();
+    let start = p.peek().span;
+    if !matches!(&p.peek().kind, TokenKind::Ident(name) if name == "Array") {
+        return Err(Diagnostic::new(ErrorCode::EParse, "expected Array type", start));
+    }
+    p.bump();
+    let array = p.parse_array_after_name(start)?;
+    p.skip_layout();
+    p.expect(TokenKind::Eof, "unexpected text after Array type")?;
+    Ok(array)
+}
+
 /// Shared parser entry point used by compilation and tooling; semantic
 /// validation of protocol bounds runs after module qualification.
 pub fn parse_with_generic_bounds(source: &str) -> Result<Program, Diagnostic> {
+    parse_program_syntax(source, None)
+}
+
+/// Tooling-only entry point; no executable ABI or source-level const declarations.
+pub fn parse_with_array_types(source: &str, const_params: &[String]) -> Result<Program, Diagnostic> {
+    parse_program_syntax(source, Some(const_params.to_vec()))
+}
+
+fn parse_program_syntax(source: &str, array_const_params: Option<Vec<String>>) -> Result<Program, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut p = Parser {
         tokens,
         pos: 0,
         group: 0,
         deprecated: None,
+        array_const_params,
     };
     let mut items = Vec::new();
     p.skip_layout();
@@ -63,6 +99,7 @@ struct Parser {
     group: i32,
     /// The message of an `@deprecated("…")` read by `parse_attrs`, taken by the item it precedes.
     deprecated: Option<String>,
+    array_const_params: Option<Vec<String>>,
 }
 
 impl Parser {
@@ -1008,6 +1045,9 @@ impl Parser {
         }
         if self.at_ident() {
             let name = self.parse_ident()?;
+            if name == "Array" && self.array_const_params.is_some() && self.at(TokenKind::LBracket) {
+                return Ok(Type::Array(self.parse_array_after_name(span)?));
+            }
             if name == "Tensor" {
                 return self.parse_tensor_type(span);
             }
@@ -1072,6 +1112,21 @@ impl Parser {
             });
         }
         Err(Diagnostic::new(ErrorCode::EParse, "expected type", span))
+    }
+
+    fn parse_array_after_name(&mut self, span: Span) -> Result<FixedArrayTemplate, Diagnostic> {
+        self.expect(TokenKind::LBracket, "expected [ after Array")?;
+        self.enter_group();
+        self.skip_group_newlines();
+        let element = TypeArg::Type(self.parse_type()?);
+        self.skip_group_newlines();
+        self.expect(TokenKind::Comma, "expected comma before Array length")?;
+        self.skip_group_newlines();
+        let length = self.parse_type_arg()?;
+        self.skip_group_newlines();
+        let end = self.expect(TokenKind::RBracket, "expected ] after Array length")?.span;
+        self.leave_group();
+        FixedArrayTemplate::from_args(&[element, length], self.array_const_params.as_deref().unwrap_or(&[]), Span::merge(span, end))
     }
 
     fn parse_tensor_type(&mut self, span: Span) -> Result<Type, Diagnostic> {
@@ -2043,6 +2098,7 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind.clone() {
             TokenKind::LBrace => self.parse_mapping_literal(),
+            TokenKind::LBracket => self.parse_sequence_literal(),
             TokenKind::Int(n) => {
                 let sp = self.bump().span;
                 Ok(Expr::Int { value: n, span: sp })
@@ -2146,6 +2202,29 @@ impl Parser {
                 self.peek().span,
             )),
         }
+    }
+
+    /// A prefix bracket is a literal; postfix brackets remain indexing or type arguments.
+    fn parse_sequence_literal(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span;
+        self.enter_group();
+        self.skip_group_newlines();
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RBracket) {
+            args.push(self.parse_expr()?);
+            self.skip_group_newlines();
+            if !self.at(TokenKind::Comma) { break; }
+            self.bump();
+            self.skip_group_newlines();
+        }
+        let close = self.expect(TokenKind::RBracket, "expected ] after sequence entries")?.span;
+        self.leave_group();
+        let mut span = Span::merge(start, close);
+        span.end = span.end.max(close.start + 1);
+        Ok(Expr::Call {
+            func: Box::new(Expr::Ident { name: SEQUENCE_LITERAL.into(), span: start }),
+            type_args: Vec::new(), args, span,
+        })
     }
 
     /// JavaScript-style literal keys, native symbols, and bracketed computed
@@ -2687,7 +2766,10 @@ impl Parser {
     /// `type_arg → type | INT | "?"`
     fn parse_type_arg(&mut self) -> Result<TypeArg, Diagnostic> {
         if let TokenKind::Int(n) = self.peek().kind {
-            self.bump();
+            let at = self.bump().span;
+            if n < 0 {
+                return Err(Diagnostic::new(ErrorCode::EParse, "expected nonnegative constant argument", at));
+            }
             return Ok(TypeArg::Dim(Dim::Static(n as u64)));
         }
         if self.at(TokenKind::Question) {
@@ -3023,6 +3105,7 @@ mod generic_bound_parser_tests {
             pos: 0,
             group: 0,
             deprecated: None,
+            array_const_params: None,
         };
         p.parse_type_parameter_declaration()
     }
@@ -3101,5 +3184,113 @@ mod borrow_after_block_tests {
         let p = parse("fn mask(x: Int) -> Int\n    x & 7\n").unwrap();
         let Item::Fn(f) = &p.items[0] else { panic!("fn") };
         assert!(matches!(f.body.tail.as_deref(), Some(Expr::Binary { op: BinOp::Band, .. })));
+    }
+}
+
+#[cfg(test)]
+mod sequence_literal_parser_tests {
+    use super::*;
+
+    fn literal(src: &str) -> Expr {
+        let p = parse(&format!("fn main() -> Int\n    {src}\n")).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        *f.body.tail.clone().unwrap()
+    }
+
+    #[test]
+    fn empty_nested_and_multiline() {
+        assert!(matches!(literal("[]"), Expr::Call { func, args, .. }
+            if args.is_empty() && matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL)));
+        let Expr::Call { func, args, .. } = literal("[\n        [1, 2],\n        f(3),\n    ]")
+            else { panic!("expected sequence literal") };
+        assert!(matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL));
+        assert_eq!(args.len(), 2);
+        assert!(matches!(&args[0], Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == SEQUENCE_LITERAL)));
+    }
+
+    #[test]
+    fn prefix_literal_does_not_change_postfix_brackets() {
+        assert!(matches!(literal("[1, 2][0]"), Expr::Call { func, args, .. }
+            if args.len() == 2 && matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_INDEX)));
+        assert!(matches!(literal("f[Int](1)"), Expr::Call { type_args, .. } if type_args.len() == 1));
+    }
+
+    #[test]
+    fn malformed_sequences_are_rejected() {
+        for src in ["[,]", "[1,,2]", "[1 2]", "[1,2"] {
+            assert!(parse(&format!("fn main() -> Int\n    {src}\n")).is_err(), "{src}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_type_syntax_tests {
+    use super::*;
+    #[test]
+    fn typed_length_and_round_trip() {
+        let a = parse_fixed_array_type("Array[List[Int], 0004]").unwrap();
+        assert_eq!(a.length, 4);
+        assert!(matches!(a.element.as_ref(), Type::Named { name, args, .. }
+            if name == "List" && args.len() == 1));
+        assert_eq!(a.to_source(), "Array[List[Int], 4]");
+        let b = parse_fixed_array_type(&a.to_source()).unwrap();
+        assert_eq!(b.length, 4);
+        assert_eq!(crate::fmt::type_text(&b.element), crate::fmt::type_text(&a.element));
+        assert!(a.check_literal_count(4).is_ok());
+        assert!(a.check_literal_count(3).is_err());
+        assert_eq!(a.checked_layout(24, 8, i64::MAX as u64).unwrap().size, 96);
+    }
+
+    #[test]
+    fn empty_and_large_lengths_remain_exact() {
+        let zero = parse_fixed_array_type("Array[Int, 0]").unwrap();
+        assert!(zero.check_literal_count(0).is_ok());
+        assert!(zero.check_literal_count(1).is_err());
+        let max = parse_fixed_array_type("Array[Int, 9223372036854775807]").unwrap();
+        assert_eq!(max.length, i64::MAX as u64);
+        assert!(max.checked_layout(8, 8, i64::MAX as u64).is_none());
+    }
+
+    #[test]
+    fn wrong_argument_kinds_and_malformed_syntax() {
+        for text in ["Array[Int]", "Array[4, Int]", "Array[Int, ?]", "Array[Int, -1]",
+            "Array[Int, N]", "Array[Int, 1 + 2]", "Array[Int, 4, 5]", "Array[Int,,4]",
+            "Array[Int, 9223372036854775808]", "Array[Int, 4] extra", "List[Int, 4]"] {
+            assert!(parse_fixed_array_type(text).is_err(), "{text}");
+        }
+        let a = parse_fixed_array_type("Array[\n    Dict[Int, String],\n    2\n]").unwrap();
+        assert_eq!(a.length, 2);
+    }
+}
+
+#[cfg(test)]
+mod array_ast_integration_tests {
+    use super::*;
+    #[test]
+    fn nested_arrays_keep_each_length() {
+        let a = parse_fixed_array_type("Array[Array[Int, 3], 2]").unwrap();
+        assert_eq!(a.to_source(), "Array[Array[Int, 3], 2]");
+        assert!(matches!(a.element.as_ref(), Type::Array(inner)
+            if inner.length == FixedArrayLength::Literal(3)));
+        let t = parse_fixed_array_template("Array[Array[T, M], N]", &["M".into(), "N".into()]).unwrap();
+        let int = *parse_fixed_array_type("Array[Int, 0]").unwrap().element;
+        let resolved = crate::specialize::instantiate_fixed_array(&t,
+            &std::collections::HashMap::from([("T".into(), int)]),
+            &std::collections::HashMap::from([("M".into(), 3), ("N".into(), 2)])).unwrap();
+        assert_eq!(resolved.to_source(), "Array[Array[Int, 3], 2]");
+    }
+
+    #[test]
+    fn program_tooling_round_trips_array_types_without_enabling_execution() {
+        let source = "fn f(x: &Array[Int, 4]) -> Int\n    0\n";
+        let p = parse_with_array_types(source, &[]).unwrap();
+        let Item::Fn(f) = &p.items[0] else { panic!("function") };
+        assert!(matches!(&f.params[0].ty, Type::Ref { inner, .. }
+            if matches!(inner.as_ref(), Type::Array(a) if a.length == FixedArrayLength::Literal(4))));
+        let formatted = crate::fmt::format_program(&p);
+        assert!(formatted.contains("Array[Int, 4]"));
+        assert!(parse_with_array_types(&formatted, &[]).is_ok());
+        assert!(parse(source).is_err());
     }
 }

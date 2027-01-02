@@ -1,0 +1,46 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/sem/borrowck.sal"
+import "../../../selfhost/ast/tast.sal"
+import "../../../selfhost/pkg/result.sal"
+
+fn accepts(body: &String) -> Bool ! alloc
+    src = "fn f(i: Int, b: Bool) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n" + body + "\n    0\n"
+    errs = List.new[String]()
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() != 0
+        return false
+    progs = List.new[TProgram]()
+    result = check_borrows(&tp, &progs)
+    result_is_err(&result) == 0
+
+fn moved(body: &String) -> Bool ! alloc
+    src = "fn f(i: Int, b: Bool) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n" + body + "\n    0\n"
+    errs = List.new[String]()
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() != 0
+        return false
+    progs = List.new[TProgram]()
+    result = check_borrows(&tp, &progs)
+    match result
+        Err(msg) => msg.index_of("E_MOVED") >= 0
+        Ok(_) => false
+
+fn main() -> Int ! alloc
+    if !accepts(&"    let s: String = xs[0]\n    let t = xs[1]")
+        return 1
+    if !accepts(&"    let s = xs[0]\n    xs[0] = \"c\"\n    let t = xs[0]")
+        return 2
+    if !moved(&"    let s = xs[0]\n    let t = xs[0]")
+        return 3
+    if !moved(&"    let s = xs[0]\n    let t = xs[i]")
+        return 4
+    if !moved(&"    if b\n        let s = xs[0]\n    let t = xs[0]")
+        return 5
+    if !moved(&"    while b\n        let s = xs[0]")
+        return 6
+    if !accepts(&"    while b\n        let s = xs[0]\n        xs[0] = \"c\"")
+        return 7
+    if accepts(&"    let s: &String = xs[0]")
+        return 8
+    42

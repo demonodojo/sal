@@ -434,6 +434,103 @@ fn ir_call(dest: Int, func: Int, args: Int, has_dest: Int) -> Inst ! alloc
 fn ir_call_s(dest: &String, func: &String, args: &List[String], has_dest: Int) -> Inst ! alloc
     ir_mk(II_CALL(), dest.dup(), func.dup(), "".dup(), "".dup(), "".dup(), "".dup(), has_dest, 0, 0, args.clone(), ir_no_insts(), ir_no_insts(), ir_no_insts())
 
+# Compiler-only Array[Int,N] calls. The length is an immediate, not a
+# value fetched from a descriptor. No source path constructs them yet.
+fn ir_fixed_int_array_init(dest: &String, length: Int, values: &List[String], max_object_size: Int) -> Result[Inst, String] ! alloc
+    if length < 0 || values.len() != length || dest.len() == 0
+        return Err("Array literal length mismatch")
+    if max_object_size < 0 || length > max_object_size / 8
+        return Err("Array layout exceeds target object size")
+    args = List.new[String]()
+    args.push(length.to_str())
+    for value in values
+        args.push(value.dup())
+    Ok(ir_call_s(dest, &"$array_i64_init", &args, 1))
+
+fn ir_fixed_int_array_get(dest: &String, storage: &String, length: Int, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_i64_get", &args, 1)
+
+fn ir_fixed_int_array_set(storage: &String, length: Int, index: &String, value: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    args.push(value.dup())
+    ir_call_s(&"", &"$array_i64_set", &args, 0)
+
+# String owner operations. The caller supplies the initialized high-water
+# prefix; slots within it may be zero tombstones after a take. No borrowed
+# or null String may be inserted as a new owner.
+# Reserve a native slot, leaving its initialized prefix empty. The caller
+# must destroy any previous live owners before revisiting the declaration.
+fn ir_fixed_string_array_reserve(dest: &String, length: Int, max_object_size: Int) -> Result[Inst, String] ! alloc
+    if length < 0 || dest.len() == 0
+        return Err("invalid Array storage")
+    if max_object_size < 0 || length > max_object_size / 8
+        return Err("Array layout exceeds target object size")
+    args = List.new[String]()
+    args.push(length.to_str())
+    Ok(ir_call_s(dest, &"$array_string_reserve", &args, 1))
+
+# Append to the current initialized prefix and return the new prefix.
+# Unlike replacement, this must not read or free the uninitialized slot.
+fn ir_fixed_string_array_append(dest: &String, storage: &String, length: Int, initialized: &String, moved_owner: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(moved_owner.dup())
+    ir_call_s(dest, &"$array_string_append", &args, 1)
+
+# A checked move returns the owner and clears its slot. The prefix does
+# not shrink: it describes which words have been initialized, not liveness.
+fn ir_fixed_string_array_take(dest: &String, storage: &String, length: Int, initialized: &String, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_string_take", &args, 1)
+
+# Shared borrowed String word: identical checked slot lookup to take,
+# without clearing the initialized word or transferring the owner.
+fn ir_fixed_string_array_at(dest: &String, storage: &String, length: Int, initialized: &String, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_string_at", &args, 1)
+
+# Exclusive borrow of a live slot: a non-owning cell handle pointing
+# directly at the backing word. Never cell_free this reference.
+fn ir_fixed_string_array_at_mut(dest: &String, storage: &String, length: Int, initialized: &String, index: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    args.push(index.dup())
+    ir_call_s(dest, &"$array_string_at_mut", &args, 1)
+
+fn ir_fixed_string_array_replace(storage: &String, length: Int, index: &String, moved_owner: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(index.dup())
+    args.push(moved_owner.dup())
+    ir_call_s(&"", &"$array_string_replace", &args, 0)
+
+fn ir_fixed_string_array_drop_prefix(storage: &String, length: Int, initialized: &String) -> Inst ! alloc
+    args = List.new[String]()
+    args.push(storage.dup())
+    args.push(length.to_str())
+    args.push(initialized.dup())
+    ir_call_s(&"", &"$array_string_drop_prefix", &args, 0)
+
 # A call whose tensor shape the C emitter needs (`shape` = [rows, cols, axis], -1 when unknown).
 # The shape is not printed: the IR text is the bootstrap's.
 fn ir_call_shaped(dest: &String, func: &String, args: &List[String], has_dest: Int, shape: List[Int]) -> Inst ! alloc

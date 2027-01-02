@@ -78,7 +78,7 @@ fn comprehension_lower_put(e: &Expr, fname: &String, records: &HT, counter: &mut
 
 fn mapping_literal_marker(e: &Expr) -> Int ! alloc
     match e
-        XCall(name, args, targs, xp) => name.eq("$mapping_literal")
+        XCall(name, args, targs, xp) => name.eq("$mapping_literal") + name.eq("$sequence_literal")
         _ => 0
 
 fn mapping_stable_key(e: &Expr) -> Int ! alloc
@@ -540,7 +540,7 @@ fn mapping_materialize(e: &Expr, fname: &String, records: &HT, counter: &mut Lis
 fn mapping_materialize_after(e: &Expr, before: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     if mapping_literal_marker(e) == 1
         match e
-            XCall(name, args, targs, xp) => mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+            XCall(name, args, targs, xp) => mapping_materialize_collection(&name, &args, fname, xp, records, counter, out, errs)
             _ => XNone
     else
         state = List.new[Int]()
@@ -575,9 +575,9 @@ fn mapping_inert(e: &Expr) -> Int ! alloc
 fn mapping_hoist(e: &Expr, state: &mut List[Int], reads: &mut List[String], fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     match e
         XCall(name, args, targs, xp) =>
-            if name.eq("$mapping_literal") == 1
+            if name.eq("$mapping_literal") + name.eq("$sequence_literal") > 0
                 if state.get(0) == 1 && map_hoist_touches(e, reads) == 0
-                    mapping_materialize_entries(&args, fname, xp, records, counter, out, errs)
+                    mapping_materialize_collection(&name, &args, fname, xp, records, counter, out, errs)
                 else
                     tc_expr(e)
             else
@@ -637,6 +637,44 @@ fn mapping_hoist(e: &Expr, state: &mut List[Int], reads: &mut List[String], fnam
             # more may be built ahead.
             state.set(0, 0)
             tc_expr(e)
+
+fn mapping_materialize_collection(name: &String, args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    if name.eq("$sequence_literal") == 1
+        sequence_materialize_entries(args, fname, xp, records, counter, out, errs)
+    else
+        mapping_materialize_entries(args, fname, xp, records, counter, out, errs)
+
+# Insert each element immediately before evaluating the next one.
+# No runtime-specific sequence operations or new ownership conventions.
+fn sequence_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
+    mapping_note_offset(counter, xp)
+    target = records.get(&mapping_record_key(fname, xp, 0 - 1))
+    if target.len() == 0
+        errs.push("E_TYPE: sequence literal has no resolved construction type")
+        return XNone
+    base = ty_base(&target)
+    builtin = base.eq("List") == 1
+    type_args = mapping_type_args(&target)
+    constructor = if builtin
+        "list_new"
+    else
+        base + "__build_empty"
+    at = mapping_fresh_offset_at(counter, xp)
+    local = "$seq_" + at.to_str()
+    out.push(mapping_bind(&local, &target, XCall(constructor, List.new[Expr](), type_args.dup(), at)))
+    i = 0
+    while i < args.len() && errs.len() == 0
+        value = mapping_materialize(&args.get(i), fname, records, counter, out, errs)
+        actual = List.new[Expr]()
+        actual.push(XIdent(local.dup()))
+        actual.push(value)
+        insert_at = mapping_fresh_offset_at(counter, xp)
+        if builtin
+            out.push(TStmt(0, "", XCall("list_push", actual, "", insert_at), "", 0, XNone, 0, 0, 0))
+        else
+            out.push(TStmt(1, local.dup(), XCall(base + "__build_append", actual, type_args.dup(), insert_at), "", 0, XNone, 0, 0, 0))
+        i = i + 1
+    XIdent(local)
 
 fn mapping_materialize_entries(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String]) -> Expr ! alloc
     mapping_note_offset(counter, xp)
@@ -821,7 +859,7 @@ fn mapping_visit(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int]
                     XNone
                 else
                     mapping_lower_dot_at(&args.get(0), xp, fname, &"Q/", records, counter, errs)
-            elsif name.eq("$mapping_literal") == 1
+            elsif name.eq("$mapping_literal") + name.eq("$sequence_literal") > 0
                 mapping_in_place(e, fname, records, counter, errs)
             elsif name.eq("$mapping_index") == 1
                 mapping_lower_read(&args, fname, xp, records, counter, errs)
@@ -877,6 +915,39 @@ fn mapping_lower_read(args: &List[Expr], fname: &String, xp: Int, records: &HT, 
         return mapping_lower_read_resolved(&actual, fname, xp, records, counter, errs)
     mapping_lower_read_resolved(args, fname, xp, records, counter, errs)
 
+# Build the borrowed intermediate locals of a native List read. The caller
+# returns only a scalar from the containing block, never an interior loan.
+fn sequence_read_parent(e: &Expr, fname: &String, records: &HT, counter: &mut List[Int], out: &mut List[TStmt], errs: &mut List[String], mutable: Bool) -> Expr ! alloc
+    match e
+        XIdent(name) => XIdent(name.dup())
+        XCall(name, args, ta, xp) =>
+            if name.eq("$mapping_index") == 0 || args.len() != 2
+                errs.push("E_TYPE: nested sequence read requires a native List path")
+                return XNone
+            owner = mapping_path_record_owner(fname, &ta)
+            recv_ty = records.get(&mapping_record_key(&owner, xp, 0))
+            result_ty = records.get(&mapping_record_key(&owner, xp, 0 - 1))
+            if ty_base(&ty_deref(&recv_ty)).eq("List") == 0 || tg_is_ref(&result_ty) == 0 || ty_base(&ty_deref(&result_ty)).eq("List") == 0
+                errs.push("E_TYPE: nested sequence path must traverse List elements")
+                return XNone
+            receiver = sequence_read_parent(&args.get(0), &owner, records, counter, out, errs, mutable)
+            actual = List.new[Expr]()
+            if mutable
+                if ty_is_mut_ref(&result_ty) == 0
+                    errs.push("E_BORROW: sequence write path requires exclusive loans")
+                    return XNone
+                actual.push(XUnary("refmut", receiver))
+            else
+                actual.push(receiver)
+            actual.push(tc_expr(&args.get(1)))
+            at = mapping_fresh_offset_at(counter, xp)
+            local = "$seq_path_" + at.to_str()
+            out.push(mapping_bind(&local, &result_ty, XCall("list_get", actual, "", at)))
+            XIdent(local)
+        _ =>
+            errs.push("E_TYPE: nested sequence read requires an owned local root")
+            XNone
+
 fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, records: &HT, counter: &mut List[Int], errs: &mut List[String]) -> Expr ! alloc
     receiver_ty = records.get(&mapping_record_key(fname, xp, 0))
     key_ty = records.get(&mapping_record_key(fname, xp, 1))
@@ -890,6 +961,26 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
         errs.push("E_TYPE: mapping index requires contextual lowering")
         return XNone
     actual = List.new[Expr]()
+    if base.eq("List") == 1
+        if mapping_is_index(&args.get(0)) == 1
+            if tg_is_ref(&result_ty) == 1
+                errs.push("E_TYPE: nested sequence read must end in a scalar element")
+                return XNone
+            stmts = List.new[TStmt]()
+            receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs, false)
+            actual.push(receiver)
+            actual.push(mapping_visit(&args.get(1), fname, records, counter, errs))
+            return XBlock(TBlock(stmts, XCall("list_get", actual, "", mapping_fresh_offset_at(counter, xp)), 0))
+        if mapping_stable_key(&args.get(0)) == 0
+            errs.push("E_TYPE: sequence indexing requires a stable receiver")
+            return XNone
+        receiver = tc_expr(&args.get(0))
+        if tg_is_ref(&result_ty) == 1 || tg_is_ref(&receiver_ty) == 1
+            actual.push(receiver)
+        else
+            actual.push(XUnary("ref", receiver))
+        actual.push(mapping_visit(&args.get(1), fname, records, counter, errs))
+        return XCall("list_get", actual, "", mapping_fresh_offset_at(counter, xp))
     if mapping_stable_key(&args.get(0)) == 0
         if base.eq("Dict") == 0 || mapping_read_path(&args.get(0), fname, records, &mut actual, errs) == 0
             return XNone
@@ -921,7 +1012,7 @@ fn mapping_lower_read_resolved(args: &List[Expr], fname: &String, xp: Int, recor
             return XNone
         actual.push(key)
         return XCall("$dict_scalar_index", actual, "", mapping_fresh_offset(counter))
-    if tg_is_ref(&key_ty) == 1
+    if records.get(&mapping_record_key(fname, xp, 4)).eq("sequence") == 1 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
@@ -1029,11 +1120,34 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     target = ty_deref(&receiver_ty)
     base = ty_base(&target)
     nested = mapping_direct_local(&args.get(0)) == 0
-    inert = mapping_write_inert(value) == 1
+    positional = records.get(&mapping_record_key(fname, xp, 4)).eq("sequence") == 1
+    inert = mapping_write_inert(value) == 1 && !(nested && base.eq("List") == 1) && !positional
     local = "$map_val_" + sid.to_str()
     if !inert
         out.push(mapping_bind(&local, &records.get(&mapping_record_key(fname, xp, 3)), mapping_lower_dot_at(value, sid, fname, &"W/", records, counter, errs)))
     actual = List.new[Expr]()
+    if positional
+        index = "$seq_index_" + sid.to_str()
+        out.push(mapping_bind(&index, &"Int", mapping_visit(&args.get(1), fname, records, counter, errs)))
+        receiver = tc_expr(&args.get(0))
+        if tg_is_ref(&receiver_ty) == 1
+            actual.push(receiver)
+        else
+            actual.push(XUnary("refmut", receiver))
+        actual.push(XIdent(index))
+        lookup = XCall(base + "__at_mut", actual, mapping_type_args(&target), mapping_fresh_offset_at(counter, xp))
+        stmts = List.new[TStmt]()
+        stmts.push(TStmt(3, "", XIdent(local.dup()), "", 0, XUnary("deref", lookup), 0, 0, 0))
+        return XBlock(TBlock(stmts, XNone, 0))
+    if nested && base.eq("List") == 1
+        stmts = List.new[TStmt]()
+        receiver = sequence_read_parent(&args.get(0), fname, records, counter, &mut stmts, errs, true)
+        actual.push(receiver)
+        actual.push(tc_expr(&args.get(1)))
+        actual.push(XIdent(local.dup()))
+        call = XCall("list_set", actual, "", mapping_fresh_offset_at(counter, xp))
+        stmts.push(TStmt(0, "", call, "", 0, XNone, 0, 0, 0))
+        return XBlock(TBlock(stmts, XNone, 0))
     if nested
         if base.eq("Dict") == 0 || mapping_nested_loan(&args.get(0), fname, records, &mut actual, 1, errs) == 0
             return XNone
@@ -1069,6 +1183,8 @@ fn mapping_lower_put_resolved(args: &List[Expr], value: &Expr, fname: &String, x
     at = mapping_fresh_offset_at(counter, xp)
     if base.eq("Dict") == 1
         XCall("dict_put", actual, "", at)
+    elsif base.eq("List") == 1
+        XCall("list_set", actual, "", at)
     else
         XCall(base + "__put", actual, mapping_type_args(&target), at)
 
@@ -1274,7 +1390,7 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
         key_name = slot + "_key"
         out.push(mapping_bind(&key_name, &key_ty, key))
         key = XIdent(key_name)
-    if base.eq("Dict") == 1 || tg_is_ref(&key_ty) == 1
+    if base.eq("Dict") + base.eq("List") > 0 || tg_is_ref(&key_ty) == 1
         actual.push(key)
     else
         actual.push(XUnary("ref", key))
@@ -1282,6 +1398,8 @@ fn mapping_lower_slot_resolved(name: &String, operands: &List[Expr], rhs: &Expr,
         XCall("$dict_nested_slot", actual, "", at)
     elsif base.eq("Dict") == 1
         XCall("dict_at_mut", actual, "", at)
+    elsif base.eq("List") == 1
+        XCall("list_get", actual, "", at)
     else
         XCall(base + "__at_mut", actual, mapping_type_args(&receiver_ty), at)
     out.push(mapping_bind(&slot, &("&mut " + val_ty), call))

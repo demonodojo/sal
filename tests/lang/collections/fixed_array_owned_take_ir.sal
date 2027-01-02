@@ -1,0 +1,47 @@
+# exit: 42
+import "../../../selfhost/ir/ir.sal"
+import "../../../selfhost/emit/cir.sal"
+import "../../../selfhost/emit/lit_pool.sal"
+import "../../../selfhost/pkg/result.sal"
+
+fn main() -> Int ! alloc
+    insts = List.new[Inst]()
+    r = ir_fixed_string_array_reserve(&"holes", 3, 24)
+    match r
+        Ok(a) => insts.push(a)
+        Err(_) => return 1
+    insts.push(ir_fixed_string_array_append(&"p1", &"holes", 3, &"0", &"first"))
+    insts.push(ir_fixed_string_array_append(&"p2", &"holes", 3, &"p1", &"second"))
+    insts.push(ir_fixed_string_array_take(&"taken", &"holes", 3, &"p2", &"index"))
+    insts.push(ir_fixed_string_array_replace(&"holes", 3, &"index", &"replacement"))
+    insts.push(ir_fixed_string_array_drop_prefix(&"holes", 3, &"p2"))
+    pool = LitPool.new()
+    users = List.new[String]()
+    cc = cc_new(&pool, &users, 0)
+    cir_add_local(&mut cc, &"first")
+    cir_add_local(&mut cc, &"second")
+    cir_add_local(&mut cc, &"index")
+    cir_add_local(&mut cc, &"replacement")
+    cir_collect(&mut cc, &insts)
+    cir_fixed_array_slots(&mut cc, &insts)
+    for inst in &insts
+        cir_call(&mut cc, inst)
+    out = ""
+    for line in &cc.lines
+        out = out + line
+    bounds = out.index_of("if ((uint64_t)(p2) > (uint64_t)(3LL) || (uint64_t)(index) >= (uint64_t)(p2))")
+    load = out.index_of("int64_t sal_arr_take_word_")
+    clear = out.index_of("[index] = 0;")
+    publish = out.index_of("taken = sal_arr_take_word_")
+    refill = out.index_of("[index] = replacement;")
+    cleanup = out.index_of("if ((uint64_t)(p2) > (uint64_t)(3LL))")
+    if bounds < 0 || load <= bounds || clear <= load || publish <= clear || refill <= publish || cleanup <= refill
+        return 2
+    take_text = out.slice(load, publish)
+    if take_text.index_of("== 0") < 0 || take_text.index_of("Array String slot has no owner") < 0 || take_text.index_of("R_sal_free") >= 0
+        return 3
+    if out.index_of("if ((first) == 0)") < 0 || out.index_of("if ((replacement) == 0)") < 0
+        return 4
+    if out.index_of("R_sal_free(sal_arr_old_") < 0
+        return 5
+    42

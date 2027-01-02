@@ -221,6 +221,12 @@ fn bk_ref_fns(c: &mut BK, fns: &List[TFn]) -> Int ! alloc
     c.refs.rf_name.push("$dict_scalar_slot")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(1)
+    c.refs.rf_name.push("$array_string_at")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(0)
+    c.refs.rf_name.push("$array_string_at_mut")
+    c.refs.rf_arg.push(0)
+    c.refs.rf_mut.push(1)
     c.refs.rf_name.push("dict_at")
     c.refs.rf_arg.push(0)
     c.refs.rf_mut.push(0)
@@ -342,7 +348,24 @@ fn bk_call_ref_place(c: &BK, e: &Expr) -> String ! alloc
         XCall(name, args, targs, xp) => bk_call_ref_place_go(c, &name, &args)
         _ => ""
 
+# Ordinary loan origins use the actual lexical backing root. A dynamic
+# index overlaps every slot of that root, not every Array in the function.
+fn bk_array_slot(args: &List[Expr], index: Int) -> String ! alloc
+    if args.len() <= index
+        return ""
+    storage = match &args.get(0)
+        XIdent(n) => n.dup()
+        _ => ""
+    if storage.index_of("$array_storage_") != 0
+        return ""
+    root = storage + ".$slots"
+    match &args.get(index)
+        XInt(n) => root + "." + n.to_str()
+        _ => root
+
 fn bk_call_ref_place_go(c: &BK, name: &String, args: &List[Expr]) -> String ! alloc
+    if name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
+        return bk_array_slot(args, 3)
     k = bk_rf_find(c, name)
     if k >= 0
         bk_call_ref_place_arg(c, args, c.refs.rf_arg.get(k))
@@ -1496,6 +1519,18 @@ fn bk_visit_call(c: &mut BK, name: &String, args: &List[Expr], mode: Int, slot_i
     mark = c.fl.pend_mark()
     bk_call_args(c, name, args, 0, args.len(), mode)
     c.fl.pend_reset(mark)
+    if array_owned_op(name) > 0
+        slot_at = bk_tick(c)
+        if mode != 0
+            c.fl.array_call(name, args)
+            if name.eq("$array_string_at") == 1
+                bk_read(c, &bk_array_slot(args, 3), slot_at)
+            elsif name.eq("$array_string_take") + name.eq("$array_string_at_mut") > 0
+                bk_write(c, &bk_array_slot(args, 3), slot_at)
+            elsif name.eq("$array_string_replace") + name.eq("$array_string_append") > 0
+                bk_write(c, &bk_array_slot(args, 2), slot_at)
+            elsif name.eq("$array_string_drop_prefix") == 1 && args.len() == 3
+                bk_write(c, &bk_place(&args.get(0)), slot_at)
     bk_protocol_recv(c, name, mode, bk_tick(c))
     bk_method_recv(c, name, args, mode, bk_tick(c))
     bk_recv_loan(c, name, args, mode, bk_tick(c))
@@ -1509,7 +1544,11 @@ fn bk_call_args(c: &mut BK, name: &String, args: &List[Expr], i: Int, n: Int, mo
         0
     else
         a = list_get(args, i)
-        apos = bk_visit(c, &a, bk_arg_mode(c, name, &a, i, n, mode))
+        amode = if i == 0 && array_owned_op(name) > 0 && name.eq("$array_string_reserve") == 0
+            0
+        else
+            bk_arg_mode(c, name, &a, i, n, mode)
+        apos = bk_visit(c, &a, amode)
         c.fl.pend_arg(&a)
         _l = bk_call_arg_loan(c, &a, mode, apos)
         bk_call_args(c, name, args, i + 1, n, mode)
@@ -1697,6 +1736,12 @@ fn bk_stmt_go(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         r = bk_stmt_bind(c, st, mode)
         bk_bind_walked(c, st)
         c.fl.bind(&st.name)
+        if st.is_let == 1
+            match &st.expr
+                XCall(n, _, _, _) =>
+                    if n.eq("$array_string_reserve") == 1
+                        c.fl.init(&mf_array_root(&st.name))
+                _ => ()
         if st.is_let == 0 && mf_is_break_flag(&st.name) == 1 && mf_is_int(&st.expr, 1) == 1
             c.fl.break_loop()
         r
@@ -1728,7 +1773,22 @@ fn bk_stmt_bind(c: &mut BK, st: &TStmt, mode: Int) -> Int ! alloc
         bk_write(c, &st.name, bk_clock(c))
     place = bk_payload_place(c, &bk_ref_place(&st.expr))
     cplace = bk_call_ref_place(c, &st.expr)
-    if bk_binds_payload(c, st) == 1
+    # Copying a shared reference (or transferring an exclusive reference)
+    # to a fresh name must preserve its provenance and keep the referent
+    # borrowed until that new name's last use. Each alias gets its own
+    # last-use key: rebinding one alias must not kill another's loan.
+    alias_place = bk_ref_copy_place(c, &st.expr)
+    alias_ty = bk_bound_ty(c, st)
+    fresh_alias = alias_place.len() > 0 && own_ty_is_ref(&alias_ty) == 1 && (st.is_let == 1 || bk_idx(c, &st.name) < 0)
+    if fresh_alias
+        epos = bk_visit(c, &st.expr, bk_move_mode(mode))
+        if mode == 0
+            bk_ne_set(c, epos, epos)
+        else
+            bk_loan_key(c, &alias_place, bk_mut_ref(&alias_ty), bk_clock(c) + 1, bk_ne_get(c, epos), epos)
+        bk_bind(c, &st.name, &alias_ty, 2, &alias_place, epos)
+        0
+    elsif bk_binds_payload(c, st) == 1
         epos = bk_visit(c, &st.expr, bk_child(mode))
         name = bk_place(&st.expr)
         bk_bind_ref(c, st, &bk_payload_place(c, &name), epos, mode)

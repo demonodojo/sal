@@ -95,6 +95,10 @@ fn fx_call(name: &String, used: &mut Fx) -> Int ! alloc
         # `d.popitem()`: copies the last key, and panics on an empty dict.
         _a = fx_mark(used, 1)
         fx_mark(used, 2)
+    elsif name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") + name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
+        fx_mark(used, 2)
+    elsif name.eq("$array_local_axis") + array_local_op_base(name).eq("$array_local_get") + array_local_op_base(name).eq("$array_local_set") > 0
+        fx_mark(used, 2)
     elsif name.eq("dict_pop") == 1
         fx_mark(used, 2)
     elsif str_eq(name, "panic") + str_eq(name, "$dict_scalar_index") + str_eq(name, "$dict_scalar_slot") + str_eq(name, "dict_at") + str_eq(name, "dict_at_mut") + str_eq(name, "dict_index") + str_eq(name, "$dict_nested_at") + str_eq(name, "$dict_nested_index") + str_eq(name, "$dict_nested_has") + str_eq(name, "$dict_nested_remove") + str_eq(name, "$dict_nested_slot") > 0
@@ -236,7 +240,7 @@ fn fx_scan_call(name: &String, args: &List[Expr], targs: &String, used: &mut Fx,
 # building a literal has effect `alloc` (SPEC «Literales»), also when no construction call is left
 # (`{...m, k: v}` starts as `m` and only puts).
 fn fx_literal_binding(name: &String) -> Int ! alloc
-    if name.index_of("$map_") != 0 || name.len() < 6
+    if (name.index_of("$map_") != 0 && name.index_of("$seq_") != 0) || name.len() < 6
         return 0
     c = name.char(5)
     if c >= 48 && c <= 57

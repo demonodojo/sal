@@ -247,6 +247,8 @@ method MoveFlow.block_exit(&mut self) -> Int ! alloc
             else
                 self.exit(&n)
                 _i = self.init(&n)
+                if n.index_of("$array_storage_") == 0
+                    self.init(&mf_array_root(&n))
     0
 
 # The names an arm's pattern binds leave their scope at the end of the arm.
@@ -341,6 +343,43 @@ method MoveFlow.move_place_pat(&mut self, place: &String) -> Int ! alloc
         self.unmark(place)
         if mf_index(&self.moved, place) < 0
             self.moved.push(place.clone())
+    0
+
+# A compiler-only place namespace, disjoint from the Int storage handle.
+# A dynamic index denotes the entire synthetic root, not a definite slot.
+fn mf_array_root(storage: &String) -> String ! alloc
+    "$array_slots." + storage
+
+method MoveFlow.array_call(&mut self, name: &String, args: &List[Expr]) -> Int ! alloc
+    if self.live() == 0 || self.dead != 0 || args.len() != 4
+        return 0
+    if name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_at_mut") + name.eq("$array_string_replace") == 0
+        return 0
+    storage = match &args.get(0)
+        XIdent(n) => n.dup()
+        _ => ""
+    if storage.len() == 0
+        return 0
+    taking = name.eq("$array_string_take") == 1
+    idx = if taking || name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
+        3
+    else
+        2
+    root = mf_array_root(&storage)
+    place = root.dup()
+    exact = false
+    match &args.get(idx)
+        XInt(n) =>
+            place = root + "." + n.to_str()
+            exact = true
+        _ => ()
+    if taking
+        self.use_place(&place)
+        self.move_place(&place)
+    elsif name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
+        self.use_place(&place)
+    elsif exact
+        self.init(&place)
     0
 
 # `place` holds a value again, and so does every field of it.

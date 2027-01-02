@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use crate::ast::*;
 use crate::diag::{DiagResult, Diagnostic, ErrorCode};
-use crate::parser::{MAPPING_COMPREHENSION, MAPPING_LITERAL, MAPPING_SPREAD};
+use crate::parser::{MAPPING_COMPREHENSION, MAPPING_LITERAL, MAPPING_SPREAD, SEQUENCE_LITERAL};
 use crate::span::Span;
 
 pub(crate) const COMP_EMPTY: &str = "$comprehension_empty";
@@ -70,7 +70,7 @@ pub(crate) fn is_comprehension(e: &Expr) -> bool {
 
 fn is_literal(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. }
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL))
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL || name == SEQUENCE_LITERAL))
 }
 
 /// True when some body of `prog` still holds a comprehension.
@@ -248,7 +248,7 @@ fn is_inert(e: &Expr) -> bool {
         Expr::Binary { op: BinOp::Bor, .. } => false,
         Expr::Binary { left, right, .. } => is_inert(left) && is_inert(right),
         Expr::Call { func, args, .. } => matches!(func.as_ref(), Expr::Ident { name, .. }
-            if name == MAPPING_LITERAL || name == MAPPING_SPREAD) && args.iter().all(is_inert),
+            if name == MAPPING_LITERAL || name == MAPPING_SPREAD || name == SEQUENCE_LITERAL) && args.iter().all(is_inert),
         _ => false,
     }
 }
@@ -352,7 +352,7 @@ fn expr(e: &mut Expr, h: &mut Hoist<'_>, errs: &mut Vec<Diagnostic>) {
         Expr::Ident { name, .. } => h.reads.push(name.clone()),
         Expr::Call { func, args, .. } => {
             let inert = matches!(func.as_ref(), Expr::Ident { name, .. }
-                if name == MAPPING_LITERAL || name == MAPPING_SPREAD);
+                if name == MAPPING_LITERAL || name == MAPPING_SPREAD || name == SEQUENCE_LITERAL);
             if !matches!(func.as_ref(), Expr::Ident { .. }) {
                 expr(func, h, errs);
             }

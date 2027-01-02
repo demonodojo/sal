@@ -135,7 +135,7 @@ fn cm_arms(xs: &List[TArm], errs: &mut List[String]) -> List[TArm] ! alloc
     out
 
 fn cm_is_literal_part(name: &String) -> Int ! alloc
-    name.eq("$mapping_literal") + name.eq("$mapping_spread")
+    name.eq("$mapping_literal") + name.eq("$sequence_literal") + name.eq("$mapping_spread")
 
 # Evaluates nothing with an effect. A `|` may be a map union, which is lowered later and may call
 # `put`; a literal of such entries only builds a `Dict`.
@@ -252,7 +252,7 @@ fn cm_expand(e: &Expr, ty: &String, out: &mut List[TStmt], errs: &mut List[Strin
             built = List.new[TStmt]()
             key = cm_fixed(&args.get(0), errs)
             value = cm_first(&args.get(1), &mut built, errs)
-            if cm_is(&value, &"$mapping_literal") == 1
+            if cm_is(&value, &"$mapping_literal") + cm_is(&value, &"$sequence_literal") > 0
                 value_name = local + "_value"
                 built.push(TStmt(1, value_name.dup(), value, "", 1, XNone, 0, 0, 0))
                 value = XIdent(value_name)

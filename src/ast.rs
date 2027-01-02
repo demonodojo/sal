@@ -195,8 +195,94 @@ pub enum TypeArg {
     Dim(Dim),
 }
 
+/// The length belongs to the constant namespace, independently of type
+/// parameters. A parameter is resolved only by a constant substitution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FixedArrayLength {
+    Literal(u64),
+    Parameter(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FixedArrayTemplate {
+    pub element: Box<Type>,
+    pub length: FixedArrayLength,
+    pub span: Span,
+}
+
+impl FixedArrayTemplate {
+    pub fn from_args(args: &[TypeArg], const_params: &[String], span: Span) -> Result<Self, crate::diag::Diagnostic> {
+        use crate::diag::{Diagnostic, ErrorCode};
+        let [TypeArg::Type(element), length] = args else {
+            return Err(Diagnostic::new(ErrorCode::EType, "Array requires a type and a constant length", span));
+        };
+        let length = match length {
+            TypeArg::Dim(Dim::Static(n)) if *n <= i64::MAX as u64 => FixedArrayLength::Literal(*n),
+            TypeArg::Type(Type::Named { name, args, .. })
+                if args.is_empty() && const_params.iter().any(|p| p == name) =>
+                    FixedArrayLength::Parameter(name.clone()),
+            _ => return Err(Diagnostic::new(ErrorCode::EType,
+                "Array length must be a nonnegative Int literal or a declared constant parameter", span)),
+        };
+        Ok(Self { element: Box::new(element.clone()), length, span })
+    }
+
+    pub fn to_source(&self) -> String {
+        let length = match &self.length {
+            FixedArrayLength::Literal(n) => n.to_string(),
+            FixedArrayLength::Parameter(name) => name.clone(),
+        };
+        format!("Array[{}, {}]", crate::fmt::type_text(&self.element), length)
+    }
+}
+
+/// Parsed fixed-array type syntax. Kept separate from the executable
+/// Type enum until all ownership/layout/backend consumers support it.
+/// The length is a value, never a nominal type name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FixedArrayType {
+    pub element: Box<Type>,
+    pub length: u64,
+    pub span: Span,
+}
+
+impl FixedArrayType {
+    /// Resolve the two kinds of argument independently. Dynamic dimensions
+    /// and type-valued lengths are not concrete fixed-array lengths.
+    pub fn from_args(args: &[TypeArg], span: Span) -> Result<Self, crate::diag::Diagnostic> {
+        use crate::diag::{Diagnostic, ErrorCode};
+        let [TypeArg::Type(element), TypeArg::Dim(Dim::Static(length))] = args else {
+            return Err(Diagnostic::new(ErrorCode::EType,
+                "Array requires an element type and a nonnegative constant Int length", span));
+        };
+        if *length > i64::MAX as u64 {
+            return Err(Diagnostic::new(ErrorCode::EType, "Array length exceeds Int range", span));
+        }
+        Ok(Self { element: Box::new(element.clone()), length: *length, span })
+    }
+
+    pub fn check_literal_count(&self, count: usize) -> Result<(), crate::diag::Diagnostic> {
+        if u64::try_from(count).ok() != Some(self.length) {
+            return Err(crate::diag::Diagnostic::new(crate::diag::ErrorCode::EType,
+                format!("Array length mismatch: expected {}, found {}", self.length, count), self.span));
+        }
+        Ok(())
+    }
+
+    pub fn checked_layout(&self, element_size: u64, element_align: u64, max_object_size: u64)
+        -> Option<crate::layout::FixedArrayLayout> {
+        crate::layout::fixed_array_layout(element_size, element_align, self.length, max_object_size)
+    }
+
+    pub fn to_source(&self) -> String {
+        format!("Array[{}, {}]", crate::fmt::type_text(&self.element), self.length)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum Type {
+    /// Inline homogeneous aggregate; currently tooling-only.
+    Array(FixedArrayTemplate),
     Named {
         name: String,
         args: Vec<Type>,
@@ -674,6 +760,7 @@ impl Expr {
 impl Type {
     pub fn span(&self) -> Span {
         match self {
+            Type::Array(array) => array.span,
             Type::Named { span, .. }
             | Type::Qualified { span, .. }
             | Type::Tensor { span, .. }

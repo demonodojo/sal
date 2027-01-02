@@ -12,7 +12,7 @@ type ExprTypes = HashMap<(u32, u32), Type>;
 
 fn is_literal(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. }
-        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL))
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == MAPPING_LITERAL || name == crate::parser::SEQUENCE_LITERAL))
 }
 
 fn is_marker(e: &Expr, marker: &str) -> bool {
@@ -80,7 +80,7 @@ pub(crate) fn lower(program: &mut Program, env: &TypeEnv) -> DiagResult<()> {
     }
     if has_literals(program) {
         return Err(vec![Diagnostic::new(ErrorCode::EType,
-            "mapping literal remains in an unsupported expression context", Span::default())]);
+            "collection literal remains in an unsupported expression context", Span::default())]);
     }
     if has_union_assign(program) {
         return Err(vec![Diagnostic::new(ErrorCode::EType,
@@ -269,7 +269,8 @@ fn drain_map(
 /// `$map_slot_` of a nested path): building a literal has effect `alloc` (SPEC «Literales»), also
 /// when no construction call is left (`{...m, k: v}` starts as `m` and only puts).
 pub(crate) fn is_literal_binding(name: &str) -> bool {
-    name.strip_prefix("$map_").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    name.strip_prefix("$map_").or_else(|| name.strip_prefix("$seq_"))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The local a drain moves its `Dict` into: a `dict_pop` on it cannot miss.
@@ -306,7 +307,50 @@ fn materialize_value(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) ->
     materialize(e, prefix, types)
 }
 
+/// Construct a list with ordinary checked operations, immediately inserting
+/// each element before evaluating the next one. Reuse the surrounding
+/// literal hoist/block machinery so conditional execution is preserved.
+fn materialize_sequence(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
+    let Expr::Call { args, span, .. } = e else { unreachable!() };
+    let span = *span;
+    let err = |message: &str| vec![Diagnostic::new(ErrorCode::EType, message, span)];
+    let ty = types.get(&(span.start, span.end)).cloned()
+        .ok_or_else(|| err("sequence literal has no resolved construction type"))?;
+    let Type::Named { name, args: parameters, .. } = &ty else {
+        return Err(err("sequence literal requires an owned named builder type"));
+    };
+    let builtin = name == "List";
+    let constructor = if builtin { "list_new".into() } else { format!("{name}__build_empty") };
+    let append = format!("{name}__build_append");
+    let local = format!("$seq_{}_{}", span.start, span.end);
+    let open = point(span, span.start);
+    let generic_args: Vec<TypeArg> = parameters.iter().cloned().map(TypeArg::Type).collect();
+    prefix.push(binding(local.clone(), Some(ty), call(&constructor, generic_args.clone(), vec![], open), open));
+    for mut value in std::mem::take(args) {
+        let source = value.span();
+        materialize_value(&mut value, prefix, types)?;
+        // Do not share the element's type-table entry with the Unit-valued push.
+        let mut spans = SyntheticSpans::at(source, types);
+        let receiver = ident(&local, point(source, source.end));
+        let push_span = spans.next();
+        if builtin {
+            prefix.push(Stmt::Expr(call("list_push", vec![], vec![receiver, value], push_span)));
+        } else {
+            prefix.push(Stmt::Assign {
+                target: ident(&local, push_span),
+                value: call(&append, generic_args.clone(), vec![receiver, value], push_span),
+                span: push_span,
+            });
+        }
+    }
+    *e = ident(&local, span);
+    Ok(())
+}
+
 fn materialize(e: &mut Expr, prefix: &mut Vec<Stmt>, types: &ExprTypes) -> DiagResult<()> {
+    if is_marker(e, crate::parser::SEQUENCE_LITERAL) {
+        return materialize_sequence(e, prefix, types);
+    }
     if !is_literal(e) { return hoist_expr(e, &mut Hoist::new(prefix, true), types); }
     let Expr::Call { args, span, .. } = e else { unreachable!() };
     let span = *span;
@@ -732,5 +776,39 @@ mod tests {
         let mut p = crate::parser::parse("fn main() -> Int ! alloc\n    d = {}\n    0\n").unwrap();
         let env = crate::infer::type_env_of_program(&p);
         assert!(lower(&mut p, &env).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sequence_literal_lowering_tests {
+    use super::*;
+
+    #[test]
+    fn typed_and_nested_lists_lower_to_list_operations() {
+        let mut p = crate::parser::parse("fn main() -> Int ! alloc\n    let xs: List[List[Int]] = [[], [1, 2]]\n    xs.len()\n").unwrap();
+        let env = crate::infer::type_env_of_program(&p);
+        lower(&mut p, &env).unwrap();
+        assert!(!has_literals(&p));
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        let mut body = f.body.clone();
+        let (mut news, mut pushes) = (0, 0);
+        crate::specialize::walk_block(&mut body, &mut |e| {
+            if let Expr::Call { func, .. } = e {
+                if let Expr::Ident { name, .. } = func.as_ref() {
+                    if name == "list_new" { news += 1; }
+                    if name == "list_push" { pushes += 1; }
+                }
+            }
+        }, &mut |_| {});
+        assert_eq!((news, pushes), (3, 4));
+    }
+
+    #[test]
+    fn sequence_literal_rejects_mixed_elements_and_untyped_empty() {
+        for expr in ["[1, true]", "[]"] {
+            let mut p = crate::parser::parse(&format!("fn main() -> Int ! alloc\n    xs = {expr}\n    0\n")).unwrap();
+            let env = crate::infer::type_env_of_program(&p);
+            assert!(lower(&mut p, &env).is_err(), "{expr}");
+        }
     }
 }

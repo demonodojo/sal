@@ -1,0 +1,15 @@
+# error: E_TYPE
+import "../../../std/collections/sequence.sal"
+
+struct BuilderOnly impl SequenceBuilder[Int]
+    count: Int
+
+static BuilderOnly.build_empty() -> BuilderOnly ! alloc
+    BuilderOnly(0)
+
+method BuilderOnly.build_append(self, value: Int) -> BuilderOnly ! alloc
+    BuilderOnly(self.count + 1)
+
+fn main() -> Int ! alloc
+    let xs: BuilderOnly = [1]
+    xs.count

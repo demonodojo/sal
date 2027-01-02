@@ -1,0 +1,212 @@
+import "../ast/tast.sal"
+import "../ast/tytext.sal"
+import "array_types.sal"
+
+# Checked layout primitives for native fixed arrays. No allocation, no
+# runtime Array representation yet. The caller supplies actual ABI element
+# size/alignment and maximum object size. -1 denotes invalid arithmetic.
+fn fixed_array_stride(element_size: Int, element_align: Int, max_object_size: Int) -> Int
+    if element_size < 0 || element_align <= 0 || max_object_size < 0 || element_size > max_object_size
+        return 0 - 1
+    if (element_align & (element_align - 1)) != 0
+        return 0 - 1
+    remainder = element_size % element_align
+    padding = if remainder == 0
+        0
+    else
+        element_align - remainder
+    if padding > max_object_size - element_size
+        return 0 - 1
+    element_size + padding
+
+fn fixed_array_size(element_size: Int, element_align: Int, length: Int, max_object_size: Int) -> Int
+    stride = fixed_array_stride(element_size, element_align, max_object_size)
+    if stride < 0 || length < 0
+        return 0 - 1
+    if stride == 0
+        return 0
+    if length > max_object_size / stride
+        return 0 - 1
+    stride * length
+
+fn fixed_array_offset(element_size: Int, element_align: Int, length: Int, index: Int, max_object_size: Int) -> Int
+    if index < 0 || index >= length
+        return 0 - 1
+    if fixed_array_size(element_size, element_align, length, max_object_size) < 0
+        return 0 - 1
+    stride = fixed_array_stride(element_size, element_align, max_object_size)
+    index * stride
+
+# Inline word aggregate layout, matching the experimental scalar ABI.
+# Return -1 for an unsupported layout. Do not expand arrays into entries.
+fn word_aggregate_words(ty: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
+    if max_bytes < 0
+        return 0 - 1
+    visiting = List.new[String]()
+    word_aggregate_words_go(ty, structs, max_bytes / 8, &mut visiting, false)
+
+# Separate opt-in mode: only rank-one String uses dense owner source lowering.
+# The layout is only a word count, not a transfer of ownership.
+fn owned_word_aggregate_words(ty: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
+    if max_bytes < 0
+        return 0 - 1
+    visiting = List.new[String]()
+    word_aggregate_words_go(ty, structs, max_bytes / 8, &mut visiting, true)
+
+fn word_aggregate_words_go(ty: &String, structs: &List[TStruct], limit: Int, visiting: &mut List[String], allow_strings: Bool) -> Int ! alloc
+    text = trim_spaces(ty.dup())
+    if text.eq("Int") + text.eq("Float") + text.eq("Bool") + text.eq("Symbol") > 0 || (allow_strings && text.eq("String") == 1)
+        if limit < 1
+            return 0 - 1
+        return 1
+    open = text.index_of("[")
+    if open >= 0
+        if trim_spaces(text.slice(0, open)).eq("Array") == 0
+            return 0 - 1
+        b = fixed_array_bounds(&text, open)
+        if b.comma < 0 || b.close != text.len() - 1
+            return 0 - 1
+        n = fixed_array_decimal(&trim_spaces(text.slice(b.comma + 1, b.close)))
+        if n < 0
+            return 0 - 1
+        elem = trim_spaces(text.slice(open + 1, b.comma))
+        words = word_aggregate_words_go(&elem, structs, limit, visiting, allow_strings)
+        if words < 0
+            return 0 - 1
+        if words == 0
+            return 0
+        if n > limit / words
+            return 0 - 1
+        return n * words
+    for name in visiting
+        if name.eq(&text) == 1
+            return 0 - 1
+    for def in structs
+        if def.name.eq(&text) == 1
+            if def.layout_c != 0 || def.is_frame != 0 || def.stays != 0 || def.tparams.len() > 0 || def.lifetimes.len() > 0
+                return 0 - 1
+            for claim in &def.protocols
+                if claim.eq("Drop") == 1
+                    return 0 - 1
+            visiting.push(text.dup())
+            words = 0
+            seen = List.new[String]()
+            for field in &def.fields
+                for old in &seen
+                    if old.eq(&field.name) == 1
+                        _old = visiting.pop()
+                        return 0 - 1
+                seen.push(field.name.dup())
+                count = word_aggregate_words_go(&field.ty, structs, limit, visiting, allow_strings)
+                if count < 0 || count > limit - words
+                    _old = visiting.pop()
+                    return 0 - 1
+                words = words + count
+            _old = visiting.pop()
+            return words
+    0 - 1
+
+# Static array projection. A separate bound check for every dimension is
+# essential: a flattened index alone could cross into the following row.
+fn word_array_project(element_words: Int, length: Int, index: Int, max_bytes: Int) -> Int
+    if max_bytes < 0 || element_words < 0 || element_words > max_bytes / 8 || length < 0 || index < 0 || index >= length
+        return 0 - 1
+    if element_words == 0
+        return 0
+    if length > (max_bytes / 8) / element_words
+        return 0 - 1
+    index * element_words
+
+fn word_struct_field_offset(ty: &String, field: &String, structs: &List[TStruct], max_bytes: Int) -> Int ! alloc
+    total = word_aggregate_words(ty, structs, max_bytes)
+    if total < 0
+        return 0 - 1
+    for def in structs
+        if def.name.eq(ty) == 1
+            offset = 0
+            for f in &def.fields
+                if f.name.eq(field) == 1
+                    return offset
+                offset = offset + word_aggregate_words(&f.ty, structs, max_bytes)
+    0 - 1
+
+# Owned words in a contiguous initialized prefix; each homogeneous array
+# contributes complete elements plus at most one partial element.
+fn owned_string_prefix_count(ty: &String, structs: &List[TStruct], max_bytes: Int, prefix: Int) -> Int ! alloc
+    words = owned_word_aggregate_words(ty, structs, max_bytes)
+    if prefix < 0 || words < 0 || prefix > words
+        return 0 - 1
+    owned_string_prefix_go(ty, structs, max_bytes, prefix)
+
+fn owned_string_prefix_go(ty: &String, structs: &List[TStruct], max_bytes: Int, prefix: Int) -> Int ! alloc
+    if prefix == 0
+        return 0
+    text = trim_spaces(ty.dup())
+    if text.eq("String") == 1
+        return 1
+    if text.eq("Int") + text.eq("Float") + text.eq("Bool") + text.eq("Symbol") > 0
+        return 0
+    open = text.index_of("[")
+    if open >= 0
+        bounds = fixed_array_bounds(&text, open)
+        elem = trim_spaces(text.slice(open + 1, bounds.comma))
+        stride = owned_word_aggregate_words(&elem, structs, max_bytes)
+        if stride <= 0
+            return 0
+        per = owned_string_prefix_go(&elem, structs, max_bytes, stride)
+        rest = owned_string_prefix_go(&elem, structs, max_bytes, prefix % stride)
+        return (prefix / stride) * per + rest
+    for def in structs
+        if def.name.eq(&text) == 1
+            remaining = prefix
+            count = 0
+            for field in &def.fields
+                if remaining == 0
+                    return count
+                size = owned_word_aggregate_words(&field.ty, structs, max_bytes)
+                part = if remaining < size
+                    remaining
+                else
+                    size
+                count = count + owned_string_prefix_go(&field.ty, structs, max_bytes, part)
+                remaining = remaining - part
+            return count
+    0 - 1
+
+# Map a construction-order owner ordinal to a word offset. Rollback uses
+# ordinals prefix_count-1 down to zero, without expanding repeated layouts.
+fn owned_string_slot(ty: &String, structs: &List[TStruct], max_bytes: Int, ordinal: Int) -> Int ! alloc
+    words = owned_word_aggregate_words(ty, structs, max_bytes)
+    if words < 0 || ordinal < 0
+        return 0 - 1
+    count = owned_string_prefix_go(ty, structs, max_bytes, words)
+    if ordinal >= count
+        return 0 - 1
+    owned_string_slot_go(ty, structs, max_bytes, ordinal)
+
+fn owned_string_slot_go(ty: &String, structs: &List[TStruct], max_bytes: Int, ordinal: Int) -> Int ! alloc
+    text = trim_spaces(ty.dup())
+    if text.eq("String") == 1
+        return 0
+    open = text.index_of("[")
+    if open >= 0
+        bounds = fixed_array_bounds(&text, open)
+        elem = trim_spaces(text.slice(open + 1, bounds.comma))
+        stride = owned_word_aggregate_words(&elem, structs, max_bytes)
+        per = owned_string_prefix_go(&elem, structs, max_bytes, stride)
+        if per <= 0
+            return 0 - 1
+        return (ordinal / per) * stride + owned_string_slot_go(&elem, structs, max_bytes, ordinal % per)
+    for def in structs
+        if def.name.eq(&text) == 1
+            remaining = ordinal
+            offset = 0
+            for field in &def.fields
+                size = owned_word_aggregate_words(&field.ty, structs, max_bytes)
+                count = owned_string_prefix_go(&field.ty, structs, max_bytes, size)
+                if remaining < count
+                    return offset + owned_string_slot_go(&field.ty, structs, max_bytes, remaining)
+                remaining = remaining - count
+                offset = offset + size
+            return 0 - 1
+    0 - 1

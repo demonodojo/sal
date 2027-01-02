@@ -42,6 +42,9 @@ pub struct TypeEnv {
     pub protocols: HashMap<String, ProtocolDef>,
     /// Explicit primitive claims visible in the current module; never inferred from method names.
     pub primitive_protocols: HashMap<String, Vec<ProtocolClaim>>,
+    /// Visible generic builtin impl headers. The ordinary protocol pass
+    /// validates the signatures; evidence instantiates their declared parameters.
+    pub builtin_protocol_impls: Vec<ImplDef>,
     /// `FnDef` for signature checks (protocols, effects on methods); bodies are empty
     /// (`FnDef::signature`), except in a fn with a callback parameter.
     pub fn_defs: HashMap<String, FnDef>,
@@ -109,6 +112,7 @@ impl Default for TypeEnv {
             statics: Default::default(),
             protocols: HashMap::new(),
             primitive_protocols: HashMap::new(),
+            builtin_protocol_impls: Vec::new(),
             fn_defs: HashMap::new(),
             protocol_calls: Default::default(),
             any_coercions: Default::default(),
@@ -227,6 +231,7 @@ fn lifetime_in_type(ty: &Type, declared: &HashSet<String>, allow_elision: bool) 
             }
             lifetime_in_type(ret, declared, allow_elision)
         }
+        Type::Array(a) => lifetime_in_type(&a.element, declared, allow_elision),
         Type::Tensor { .. } => Ok(()),
     }
 }
@@ -275,6 +280,7 @@ fn collect_input_lts(
             }
             collect_input_lts(ret, false, inputs, self_lt, n);
         }
+        Type::Array(a) => collect_input_lts(&a.element, false, inputs, self_lt, n),
         Type::Tensor { .. } => {}
     }
 }
@@ -307,6 +313,7 @@ fn output_elision_ok(ty: &Type, inputs: &[String], self_lt: &Option<String>) -> 
             }
             output_elision_ok(ret, inputs, self_lt)
         }
+        Type::Array(a) => output_elision_ok(&a.element, inputs, self_lt),
         Type::Tensor { .. } => Ok(()),
     }
 }
@@ -410,6 +417,7 @@ fn erase_type_params(ty: &Type, params: &[String]) -> Type {
             inner: Box::new(erase_type_params(inner, params)),
             span: *span,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(erase_type_params(&a.element, params)), length: a.length.clone(), span: a.span }),
         other => other.clone(),
     }
 }
@@ -630,6 +638,7 @@ fn check_type_well_formed(ty: &Type, types: &TypeEnv) -> DiagResult<()> {
             }
             Ok(())
         }
+        Type::Array(a) => Err(vec![Diagnostic::new(ErrorCode::EType, "native Array execution is not enabled yet", a.span)]),
         Type::Tensor { dims: _, .. } => Ok(()),
         Type::Ref { inner, lifetime, span, .. } => {
             if let Some(name) = lifetime {
@@ -1022,6 +1031,7 @@ fn contains_fn_type(ty: &Type) -> bool {
         Type::Fn { .. } => true,
         Type::Named { args, .. } | Type::Qualified { args, .. } => args.iter().any(contains_fn_type),
         Type::Ref { inner, .. } => contains_fn_type(inner),
+        Type::Array(a) => contains_fn_type(&a.element),
         Type::Tensor { .. } => false,
     }
 }
@@ -1038,6 +1048,11 @@ fn check_expr_expected(
     entries: &mut Vec<ExprTypeEntry>,
 ) -> DiagResult<Type> {
     if let Expr::Call { func, args, span, .. } = e {
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL) {
+            let ty = infer_sequence_literal(args, expected, env, ctx, types, entries, *span)?;
+            entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
+            return Ok(ty);
+        }
         if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) {
             let ty = infer_mapping_literal(args, expected, env, ctx, types, entries, *span)?;
             entries.push(ExprTypeEntry { span_start: span.start, span_end: span.end, ty: ty.clone() });
@@ -1046,6 +1061,19 @@ fn check_expr_expected(
         if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::comprehensions::COMP_EMPTY) {
             return infer_comprehension_empty(expected, types, *span);
         }
+    }
+    check_expr(e, env, ctx, types, entries)
+}
+
+// Only sequence literals acquire new argument-context rules here. Other
+// expressions keep the existing inference behavior, including map literals.
+fn check_sequence_argument(
+    e: &Expr, expected: &Type, env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>, types: &TypeEnv, entries: &mut Vec<ExprTypeEntry>,
+) -> DiagResult<Type> {
+    if matches!(e, Expr::Call { func, .. }
+        if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL)) {
+        return check_expr_expected(e, Some(expected), env, ctx, types, entries);
     }
     check_expr(e, env, ctx, types, entries)
 }
@@ -2031,6 +2059,7 @@ pub fn subst_type_params(ty: &Type, params: &[String], args: &[Type], span: Span
                 span,
             }
         }
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(subst_type_params(&a.element, params, args, span)), length: a.length.clone(), span }),
         Type::Tensor {
             elem,
             dims,
@@ -2072,6 +2101,7 @@ pub fn subst_type_params(ty: &Type, params: &[String], args: &[Type], span: Span
 
 fn ty_with_span(mut ty: Type, span: Span) -> Type {
     match &mut ty {
+        Type::Array(a) => a.span = span,
         Type::Named { span: s, .. }
         | Type::Qualified { span: s, .. }
         | Type::Tensor { span: s, .. }
@@ -2121,7 +2151,7 @@ fn infer_struct_constructor(
         )]);
     }
     for (arg, field) in args.iter().zip(def.fields.iter()) {
-        let aty = check_expr(arg, env, ctx, types, entries)?;
+        let aty = check_sequence_argument(arg, &field.ty, env, ctx, types, entries)?;
         let aty = lend_payload(aty, &field.ty, arg.span(), types, entries);
         if !types_compatible(&aty, &field.ty) {
             // A field `any[P]` takes an owned value of a type that claims `P` in a box.
@@ -2864,6 +2894,100 @@ fn infer_call(
         }
     }
     match name {
+        name if crate::ir::is_owned_array_op(name) => {
+            use crate::ir::{ARRAY_STRING_RESERVE, ARRAY_STRING_APPEND, ARRAY_STRING_REPLACE, ARRAY_STRING_TAKE, ARRAY_STRING_AT, ARRAY_STRING_AT_MUT};
+            let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+            let reserve = name == ARRAY_STRING_RESERVE;
+            let takes = matches!(name, ARRAY_STRING_APPEND | ARRAY_STRING_REPLACE);
+            let arity = if reserve { 1 } else if takes || matches!(name, ARRAY_STRING_TAKE | ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) { 4 } else { 3 };
+            if args.len() != arity {
+                return Err(err("invalid internal owned Array operation", span));
+            }
+            let len_at = if reserve { 0 } else { 1 };
+            let Expr::Int { value: n, .. } = &args[len_at] else {
+                return Err(err("Array capacity must be static", span));
+            };
+            if *n < 0 || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none() {
+                return Err(err("invalid owned Array layout", span));
+            }
+            for (i, a) in args.iter().enumerate() {
+                if i == len_at { continue; }
+                let expected = if crate::ir::owned_array_takes_arg(name, i, arity) { "String" } else { "Int" };
+                let t = check_expr(a, env, ctx, types, entries)?;
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("owned Array operand requires exact {expected} type"), a.span()));
+                }
+            }
+            if reserve || name == ARRAY_STRING_APPEND { Ok(named0("Int", span)) }
+            else if name == ARRAY_STRING_TAKE { Ok(named0("String", span)) }
+            else if matches!(name, ARRAY_STRING_AT | ARRAY_STRING_AT_MUT) { Ok(Type::Ref { mutable: name == ARRAY_STRING_AT_MUT, lifetime: None, inner: Box::new(named0("String", span)), span }) }
+            else { Ok(unit_type(span)) }
+        }
+        crate::local_arrays::MIXED_INIT => {
+            let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+            let Some(Expr::Int { value: n, .. }) = args.first() else {
+                return Err(err("invalid internal Array aggregate length", span));
+            };
+            if *n < 0 || args.len() % 2 != 1
+                || u64::try_from((args.len() - 1) / 2).ok() != Some(*n as u64)
+                || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none() {
+                return Err(err("invalid Array aggregate layout", span));
+            }
+            for pair in args[1..].chunks_exact(2) {
+                let Expr::Int { value: tag, .. } = &pair[0] else {
+                    return Err(err("invalid Array scalar tag", span));
+                };
+                let Some(expected) = crate::local_arrays::word_tag_type(*tag) else {
+                    return Err(err("invalid Array scalar tag", span));
+                };
+                let t = check_expr(&pair[1], env, ctx, types, entries)?;
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("Array field requires exact {expected} type"), pair[1].span()));
+                }
+            }
+            Ok(named0("Int", span))
+        }
+        crate::local_arrays::AXIS => {
+            let [index, Expr::Int { value: length, .. }] = args else {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "invalid internal Array axis", span)]);
+            };
+            let t = check_expr(index, env, ctx, types, entries)?;
+            if *length < 0 || !matches!(t, Type::Named { ref name, ref args, .. } if name == "Int" && args.is_empty()) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "Array index requires exact Int type", span)]);
+            }
+            Ok(named0("Int", span))
+        }
+        name if crate::local_arrays::is_op(name) => {
+            let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+            let (op, elem) = crate::local_arrays::decode_op(name).expect("recognized Array operation");
+            let len_at = match op {
+                crate::local_arrays::INIT if !args.is_empty() => 0,
+                crate::local_arrays::GET if args.len() == 3 => 1,
+                crate::local_arrays::SET if args.len() == 4 => 2,
+                _ => return Err(err("invalid internal Array operation", span)),
+            };
+            let Expr::Int { value: n, .. } = &args[len_at] else {
+                return Err(err("Array length must be static", span));
+            };
+            if *n < 0 || crate::layout::fixed_array_layout(8, 8, *n as u64, i64::MAX as u64).is_none()
+                || (op == crate::local_arrays::INIT && u64::try_from(args.len()-1).ok() != Some(*n as u64))
+            {
+                return Err(err("invalid Array layout or literal length", span));
+            }
+            for (i, a) in args.iter().enumerate() {
+                if i == len_at { continue; }
+                let t = check_expr(a, env, ctx, types, entries)?;
+                let expected = if op == crate::local_arrays::INIT
+                    || (op == crate::local_arrays::SET && i == 0) { elem } else { "Int" };
+                if !matches!(t, Type::Named { ref name, ref args, .. } if name == expected && args.is_empty()) {
+                    return Err(err(&format!("Array operand requires exact {expected} type"), a.span()));
+                }
+            }
+            if op == crate::local_arrays::SET { Ok(unit_type(span)) }
+            else if op == crate::local_arrays::GET { Ok(named0(elem, span)) }
+            else { Ok(named0("Int", span)) }
+        }
+        crate::parser::SEQUENCE_LITERAL => infer_sequence_literal(args, None, env, ctx, types, entries, span),
         crate::parser::MAPPING_LITERAL => infer_mapping_literal(args, None, env, ctx, types, entries, span),
         crate::comprehensions::COMP_EMPTY => infer_comprehension_empty(None, types, span),
         crate::comprehensions::COMP_PUT => infer_comprehension_put(args, env, ctx, types, entries, span),
@@ -2910,8 +3034,11 @@ fn infer_call(
             let (base, key, field) = crate::mapping_access::parts(&args[0])
                 .ok_or_else(|| err("compound assignment requires a mapping entry"))?;
             let bt = check_mapping_mut_receiver(base, env, ctx, types, entries)?;
-            let selection = crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
-                .ok_or_else(|| err("compound assignment requires MutableMapping"))?;
+            let selection = if field.is_none() && matches!(peel_refs(&bt), Type::Named { name, .. } if name == "List") {
+                crate::mapping_access::select(types, &bt, field, true, span)?
+            } else {
+                crate::mapping_access::select_operation(types, &bt, field, "at_mut", span)?
+            }.ok_or_else(|| err("compound assignment requires a mutable mapping or sequence"))?;
             check_mapping_key(key, &selection, false, env, ctx, types, entries)?;
             let rhs = check_expr(&args[1], env, ctx, types, entries)?;
             let (op, _) = crate::parser::compound_op(name).unwrap();
@@ -3742,7 +3869,7 @@ fn infer_call(
                     let sub: HashMap<String, Type> = tps.into_iter().zip(actual.iter().cloned()).collect();
                     for (a, p) in args.iter().zip(&fd.params) {
                         let pt = crate::specialize::subst(&p.ty, &sub);
-                        let aty = check_expr(a, env, ctx, types, entries)?;
+                        let aty = check_sequence_argument(a, &pt, env, ctx, types, entries)?;
                         let aty = lend_payload(aty, &pt, a.span(), types, entries);
                         if let Err(d) = types_compatible_or_any_coerce(&aty, &pt, a.span(), ctx, types) {
                             return Err(vec![d]);
@@ -3772,7 +3899,7 @@ fn infer_call(
                             }
                             fty
                         } else { check_expr(a, env, ctx, types, entries)? }
-                    } else { check_expr(a, env, ctx, types, entries)? };
+                    } else { check_sequence_argument(a, pt, env, ctx, types, entries)? };
                     let aty = lend_payload(aty, pt, a.span(), types, entries);
                     arg_tys.push(aty.clone());
                     if let Err(d) =
@@ -3817,7 +3944,7 @@ fn infer_call(
                     )]);
                 }
                 for (a, pt) in args.iter().zip(params.iter()) {
-                    let aty = check_expr(a, env, ctx, types, entries)?;
+                    let aty = check_sequence_argument(a, pt, env, ctx, types, entries)?;
                     let aty = lend_payload(aty, pt, a.span(), types, entries);
                     let copy_ref = matches!(pt, Type::Ref { inner, .. } if elem_is_copy(inner, types) && types_compatible(&aty, inner));
                     if !types_compatible(&aty, pt) && !copy_ref {
@@ -4986,6 +5113,7 @@ fn types_compatible(a: &Type, b: &Type) -> bool {
 
 fn types_compatible_core(a: &Type, b: &Type) -> bool {
     match (a, b) {
+        (Type::Array(a), Type::Array(b)) => a.length == b.length && types_compatible_core(&a.element, &b.element),
         (Type::Tensor { .. }, Type::Tensor { .. }) => true,
         (
             Type::Named {
@@ -5094,7 +5222,7 @@ fn named0(name: &str, span: Span) -> Type {
 fn crosses_thread_in_one_slot(t: &Type, types: &TypeEnv) -> bool {
     match peel_refs(t) {
         Type::Named { name, .. } => types.structs.get(name).is_none_or(|sd| sd.fields.len() < 2),
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         _ => true,
     }
 }
@@ -5345,6 +5473,7 @@ pub fn type_has_drop(ty: &Type, types: &TypeEnv) -> bool {
                 seen.pop();
                 found
             }
+            Type::Array(a) => rec(&a.element, types, seen),
             Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
@@ -5373,6 +5502,7 @@ pub fn type_holds_any(ty: &Type, types: &TypeEnv) -> bool {
                 seen.pop();
                 found
             }
+            Type::Array(a) => rec(&a.element, types, seen),
             Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
@@ -5410,7 +5540,7 @@ fn elem_is_copy(ty: &Type, types: &TypeEnv) -> bool {
                 }
             }
             Type::Ref { mutable, .. } => !mutable,
-            Type::Tensor { .. } | Type::Fn { .. } => false,
+            Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
         }
     }
     rec(ty, types, 0)
@@ -5639,6 +5769,76 @@ fn infer_dict_extra(
             Ok(named("Bool"))
         }
     }
+}
+
+/// Preliminary inference for a dynamic sequence. The marker must be lowered
+/// before ownership checking or code generation. Fixed arrays are a
+/// separate construction target; dynamic custom sequences opt in nominally.
+fn infer_sequence_literal(
+    args: &[Expr],
+    expected: Option<&Type>,
+    env: &HashMap<String, Type>,
+    ctx: &ReturnCtx<'_>,
+    types: &TypeEnv,
+    entries: &mut Vec<ExprTypeEntry>,
+    span: Span,
+) -> DiagResult<Type> {
+    let err = |message: &str, at: Span| vec![Diagnostic::new(ErrorCode::EType, message, at)];
+    if !types.mapping_syntax {
+        return Err(err("sequence literal requires contextual lowering", span));
+    }
+    fn owned_concrete(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name != "Unknown" && args.iter().all(owned_concrete),
+            Type::Array(_) | Type::Ref { .. } | Type::Tensor { .. } | Type::Fn { .. } => false,
+        }
+    }
+    fn has_unknown(t: &Type) -> bool {
+        match t {
+            Type::Named { name, args, .. } | Type::Qualified { name, args, .. } =>
+                name == "Unknown" || args.iter().any(has_unknown),
+            _ => false,
+        }
+    }
+    let mut custom_target = None;
+    let mut elem = match expected {
+        Some(Type::Named { name, args, .. }) if name == "List" && args.len() == 1 => {
+            if has_unknown(&args[0]) { None } else {
+                if !owned_concrete(&args[0]) {
+                    return Err(err("sequence literal requires a concrete owned element type", span));
+                }
+                Some(args[0].clone())
+            }
+        }
+        Some(t) if type_head(t) == "Unknown" => None,
+        Some(t @ Type::Named { .. }) if owned_concrete(t) => {
+            let item = crate::protocols::nominal_sequence_builder_elem(types, t)?
+                .ok_or_else(|| err("sequence literal target must implement Sequence and SequenceBuilder", span))?;
+            if !owned_concrete(&item) {
+                return Err(err("sequence literal requires a concrete owned element type", span));
+            }
+            custom_target = Some(t.clone());
+            Some(item)
+        }
+        Some(_) => return Err(err("sequence literal requires an owned concrete target type", span)),
+        None => None,
+    };
+    for arg in args {
+        let actual = check_expr_expected(arg, elem.as_ref(), env, ctx, types, entries)?;
+        if !owned_concrete(&actual) {
+            return Err(err("sequence literal requires concrete owned elements", arg.span()));
+        }
+        if let Some(want) = &elem {
+            if !types_compatible(&actual, want) {
+                return Err(err("sequence literal element type mismatch", arg.span()));
+            }
+        } else {
+            elem = Some(actual);
+        }
+    }
+    let elem = elem.ok_or_else(|| err("empty sequence literal requires a contextual type", span))?;
+    Ok(custom_target.unwrap_or_else(|| list_type(elem, span)))
 }
 
 /// A literal uses its owned contextual builder if one is supplied;
@@ -6040,6 +6240,18 @@ fn check_mapping_mut_receiver(
 ) -> DiagResult<Type> {
     if let Some((root, key, field)) = crate::mapping_access::parts(e) {
         let rt = check_mapping_mut_receiver(root, env, ctx, types, entries)?;
+        if field.is_none() && matches!(peel_refs(&rt), Type::Named { name, .. } if name == "List") {
+            let s = crate::mapping_access::select(types, &rt, None, true, e.span())?
+                .ok_or_else(|| vec![Diagnostic::new(ErrorCode::EType, "nested sequence assignment requires a typed List", e.span())])?;
+            if !matches!(&s.value, Type::Named { name, args, .. } if name == "List" && args.len() == 1) {
+                return Err(vec![Diagnostic::new(ErrorCode::EType, "nested sequence mutation requires List elements", e.span())]);
+            }
+            check_mapping_key(key, &s, false, env, ctx, types, entries)?;
+            let sp = e.span();
+            let t = Type::Ref { mutable: true, lifetime: None, inner: Box::new(s.value), span: sp };
+            entries.push(ExprTypeEntry { span_start: sp.start, span_end: sp.end, ty: t.clone() });
+            return Ok(t);
+        }
         if let Some(t) = crate::mapping_access::nested_receiver(types, &rt, field, e.span())? {
             let s = crate::mapping_access::select_operation(types, &rt, field, "at_mut", e.span())?
                 .expect("checked nested receiver");
@@ -6126,7 +6338,7 @@ fn check_mapping_key(
 ) -> DiagResult<()> {
     if let Some(key) = key {
         let kt = check_expr(key, env, ctx, types, entries)?;
-        let matches = if owned {
+        let matches = if owned || selection.positional {
             crate::protocols::types_equal_modulo_span(&kt, &selection.key)
         } else {
             !matches!(&kt, Type::Ref { mutable: true, .. })
@@ -6146,6 +6358,12 @@ fn mapping_read_type(selection: &crate::mapping_access::Selection, types: &TypeE
     }
     if crate::mapping_access::scalar(&selection.value) {
         return Ok(selection.value.clone());
+    }
+    if selection.native_sequence() {
+        if crate::mapping_access::owned_nested_value(&selection.value) {
+            return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
+        }
+        return Err(err("borrowed sequence element representation is not yet enabled; use get"));
     }
     if selection.builtin() && dict_lent_value_supported(&selection.value) {
         return Ok(Type::Ref { mutable: false, lifetime: None, inner: Box::new(selection.value.clone()), span });
@@ -6513,6 +6731,7 @@ pub fn type_name(t: &Type) -> String {
             format!("{}[{}]", display_name(name), args.join(", "))
         }
         Type::Named { name, .. } | Type::Qualified { name, .. } => display_name(name),
+        Type::Array(a) => a.to_source(),
         Type::Tensor { elem, .. } => format!("Tensor[{elem:?}]"),
         Type::Fn { .. } => "fn".into(),
         Type::Ref { mutable, inner, .. } => {

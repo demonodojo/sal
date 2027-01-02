@@ -1,0 +1,29 @@
+# error: E_BORROW
+import "../../../std/collections/sequence.sal"
+
+struct Pair impl Sequence[Int], MutableSequence[Int]
+    first: Int
+    last: Int
+
+method Pair.len(&self) -> Int
+    2
+
+method Pair.at(&self, index: Int) -> &Int ! panic
+    if index == 0
+        &self.first
+    else
+        &self.last
+
+method Pair.at_mut(&mut self, index: Int) -> &mut Int ! panic
+    if index == 0
+        &mut self.first
+    else
+        &mut self.last
+
+fn change(pair: &Pair) -> Unit ! panic
+    pair[0] = 1
+
+fn main() -> Int ! panic
+    pair = Pair(10, 20)
+    change(&pair)
+    0

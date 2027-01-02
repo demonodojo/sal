@@ -1,0 +1,55 @@
+# exit: 42
+import "../../../selfhost/ir/ir.sal"
+import "../../../selfhost/emit/cir.sal"
+import "../../../selfhost/emit/lit_pool.sal"
+import "../../../selfhost/pkg/result.sal"
+
+fn main() -> Int ! alloc
+    invalid = ir_fixed_string_array_reserve(&"bad", 2, 15)
+    if result_is_err(&invalid) == 0
+        return 1
+    empty_name = ir_fixed_string_array_reserve(&"", 0, 0)
+    if result_is_err(&empty_name) == 0
+        return 2
+    insts = List.new[Inst]()
+    r = ir_fixed_string_array_reserve(&"partial", 3, 24)
+    match r
+        Ok(a) => insts.push(a)
+        Err(_) => return 3
+    insts.push(ir_fixed_string_array_append(&"p1", &"partial", 3, &"0", &"first"))
+    insts.push(ir_fixed_string_array_append(&"p2", &"partial", 3, &"p1", &"second"))
+    insts.push(ir_fixed_string_array_drop_prefix(&"partial", 3, &"p2"))
+    z = ir_fixed_string_array_reserve(&"empty", 0, 0)
+    match z
+        Ok(a) => insts.push(a)
+        Err(_) => return 4
+    insts.push(ir_fixed_string_array_drop_prefix(&"empty", 0, &"0"))
+    pool = LitPool.new()
+    users = List.new[String]()
+    cc = cc_new(&pool, &users, 0)
+    cir_add_local(&mut cc, &"first")
+    cir_add_local(&mut cc, &"second")
+    cir_collect(&mut cc, &insts)
+    cir_fixed_array_slots(&mut cc, &insts)
+    for inst in &insts
+        cir_call(&mut cc, inst)
+    out = ""
+    for line in &cc.lines
+        out = out + line
+    slot = out.index_of("int64_t sal_arr_storage_partial[3];")
+    check = out.index_of("if ((uint64_t)(0LL) >= (uint64_t)(3LL))")
+    first = out.index_of("[0LL] = first;")
+    advance1 = out.index_of("p1 = (0LL + 1);")
+    second = out.index_of("[p1] = second;")
+    advance2 = out.index_of("p2 = (p1 + 1);")
+    if slot < 0 || check <= slot || first <= check || advance1 <= first || second <= advance1 || advance2 <= second
+        return 5
+    cleanup = out.index_of("if ((uint64_t)(p2) > (uint64_t)(3LL))")
+    release = out.index_of("R_sal_free(sal_arr_old_")
+    if cleanup <= advance2 || release <= cleanup
+        return 6
+    if out.index_of("R_sal_free(((") >= 0
+        return 7
+    if out.index_of("sal_arr_storage_empty") >= 0 || out.index_of("empty = 0;") < 0
+        return 8
+    42

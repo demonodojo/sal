@@ -47,8 +47,23 @@ pub struct CompileArtifacts {
 }
 
 pub fn compile_source(source: &str, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    compile_source_mode(source, opts, false)
+}
+
+/// Experimental bootstrap-only local Array[Int,N] source path. Keep the
+/// ordinary file/CLI and selfhost paths gated until parity is established.
+pub fn compile_local_int_array_source(source: &str, opts: &CompileOptions) -> Result<CompileArtifacts, Vec<Diagnostic>> {
+    compile_source_mode(source, opts, true)
+}
+
+fn compile_source_mode(source: &str, opts: &CompileOptions, local_arrays: bool) -> Result<CompileArtifacts, Vec<Diagnostic>> {
     let source = crate::reflect::with_reflect(source).map_err(|d| vec![d])?;
-    let mut program = parse(&crate::interp::with_prelude_enums(&source)).map_err(|d| vec![d])?;
+    let source = crate::interp::with_prelude_enums(&source);
+    let mut program = if local_arrays {
+        crate::local_arrays::parse_local_int_array_program(&source)?
+    } else {
+        parse(&source).map_err(|d| vec![d])?
+    };
     crate::names::check(&program)?;
     crate::interp::expand_interpolation(&mut program);
     crate::inline_for::unroll_inline_for(&mut program)?;

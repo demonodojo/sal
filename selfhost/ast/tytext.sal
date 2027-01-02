@@ -125,6 +125,25 @@ fn ty_names_tensor(t: &String) -> Int ! alloc
                 return 1
     0
 
+# Detect unqualified Array[...] at any depth, without matching user types
+# such as ArrayList or module-qualified names. Executable lowering is gated.
+fn ty_names_fixed_array(t: &String) -> Int ! alloc
+    i = 0
+    while i + 5 <= t.len()
+        if t.char(i) == 65 && t.slice(i, i + 5).eq("Array") == 1
+            boundary = true
+            if i > 0
+                prev = t.char(i - 1)
+                boundary = !(prev == 46 || prev == 39 || prev == 95 || prev == 36 || (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122))
+            if boundary
+                end = i + 5
+                while end < t.len() && t.char(end) == 32
+                    end = end + 1
+                if end < t.len() && t.char(end) == 91
+                    return 1
+        i = i + 1
+    0
+
 # `&mut T` / `&'a mut T`: an exclusive reference (not `&T`, not a plain type).
 fn ty_is_mut_ref(t: &String) -> Int ! alloc
     n = t.len()
@@ -238,3 +257,58 @@ fn copy_mark_struct(targs: &String) -> String ! alloc
         ""
     else
         targs.slice(targs.index_of(":") + 1, targs.len())
+
+# Local scalar array operations carry an exact type suffix until IR lowering.
+# Keep the operation names closed: a user or unknown intrinsic cannot
+# accidentally be treated as an Array operation.
+# Compiler-only owned Array calls share operand positions with IR.
+fn array_owned_prefix_name(storage: &String) -> String ! alloc
+    "$array_prefix_" + storage
+
+fn array_owned_op(name: &String) -> Int ! alloc
+    name.eq("$array_string_reserve") + name.eq("$array_string_append") + name.eq("$array_string_replace") + name.eq("$array_string_drop_prefix") + name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_at_mut")
+
+fn array_owned_takes_arg(name: &String, i: Int) -> Int ! alloc
+    if i == 3 && name.eq("$array_string_append") + name.eq("$array_string_replace") > 0
+        1
+    else
+        0
+
+fn array_local_op_base(name: &String) -> String ! alloc
+    match name
+        "$array_local_init" => "$array_local_init"
+        "$array_local_init_float" => "$array_local_init"
+        "$array_local_init_bool" => "$array_local_init"
+        "$array_local_init_symbol" => "$array_local_init"
+        "$array_local_get" => "$array_local_get"
+        "$array_local_get_float" => "$array_local_get"
+        "$array_local_get_bool" => "$array_local_get"
+        "$array_local_get_symbol" => "$array_local_get"
+        "$array_local_set" => "$array_local_set"
+        "$array_local_set_float" => "$array_local_set"
+        "$array_local_set_bool" => "$array_local_set"
+        "$array_local_set_symbol" => "$array_local_set"
+        _ => ""
+
+fn array_local_op_elem(name: &String) -> String ! alloc
+    match name
+        "$array_local_init_float" => "Float"
+        "$array_local_get_float" => "Float"
+        "$array_local_set_float" => "Float"
+        "$array_local_init_bool" => "Bool"
+        "$array_local_get_bool" => "Bool"
+        "$array_local_set_bool" => "Bool"
+        "$array_local_init_symbol" => "Symbol"
+        "$array_local_get_symbol" => "Symbol"
+        "$array_local_set_symbol" => "Symbol"
+        _ => "Int"
+
+fn array_local_typed_op(base: &String, elem: &String) -> String ! alloc
+    if elem.eq("Float") == 1
+        base + "_float"
+    elsif elem.eq("Bool") == 1
+        base + "_bool"
+    elsif elem.eq("Symbol") == 1
+        base + "_symbol"
+    else
+        base.dup()

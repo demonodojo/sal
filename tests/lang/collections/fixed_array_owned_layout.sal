@@ -1,0 +1,27 @@
+# exit: 42
+import "../../../selfhost/sem/array_layout.sal"
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn main() -> Int ! alloc
+    errs = List.new[String]()
+    tp = parse_program(&"struct Entry\n    a: String\n    id: Int\n    b: String\n", &mut errs)
+    if errs.len() > 0
+        return 1
+    ty = "Array[Entry, 3]"
+    if word_aggregate_words(&ty, &tp.structs, 72) != 0 - 1
+        return 2
+    if owned_word_aggregate_words(&ty, &tp.structs, 72) != 9
+        return 3
+    if owned_string_prefix_count(&ty, &tp.structs, 72, 5) != 3 || owned_string_prefix_count(&ty, &tp.structs, 72, 9) != 6
+        return 4
+    if owned_string_slot(&ty, &tp.structs, 72, 0) != 0 || owned_string_slot(&ty, &tp.structs, 72, 1) != 2 || owned_string_slot(&ty, &tp.structs, 72, 2) != 3 || owned_string_slot(&ty, &tp.structs, 72, 5) != 8
+        return 5
+    if owned_string_prefix_count(&ty, &tp.structs, 72, 10) != 0 - 1 || owned_string_slot(&ty, &tp.structs, 72, 6) != 0 - 1
+        return 6
+    huge = "Array[String, 1000000000]"
+    if owned_string_slot(&huge, &tp.structs, 8000000000, 999999999) != 999999999
+        return 7
+    if owned_string_prefix_count(&"Array[String, 0]", &tp.structs, 8, 0) != 0
+        return 8
+    42

@@ -168,6 +168,7 @@ pub fn mentions_unknown(t: &Type) -> bool {
         Type::Named { name, args, .. } => name == "Unknown" || args.iter().any(mentions_unknown),
         Type::Qualified { args, .. } => args.iter().any(mentions_unknown),
         Type::Ref { inner, .. } => mentions_unknown(inner),
+        Type::Array(a) => mentions_unknown(&a.element),
         _ => false,
     }
 }
@@ -182,7 +183,7 @@ fn is_concrete(t: &Type) -> bool {
         Type::Named { name, args, .. } => name != "Unknown" && args.iter().all(is_concrete),
         Type::Qualified { args, .. } => args.iter().all(is_concrete),
         Type::Ref { inner, .. } => is_concrete(inner),
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
     }
 }
 
@@ -223,6 +224,7 @@ fn strip_span(t: &Type) -> Type {
             inner: Box::new(strip_span(inner)),
             span: s,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(strip_span(&a.element)), length: a.length.clone(), span: s }),
         other => other.clone(),
     }
 }
@@ -248,6 +250,13 @@ fn mangle_ty(t: &Type) -> String {
         }
         Type::Ref { mutable, inner, .. } => {
             format!("{}_{}", if *mutable { "mut" } else { "ref" }, mangle_ty(inner))
+        }
+        Type::Array(a) => {
+            let length = match &a.length {
+                FixedArrayLength::Literal(n) => format!("n{n}"),
+                FixedArrayLength::Parameter(p) => format!("p{}_{}", p.len(), p),
+            };
+            format!("Array_{}_{}", mangle_ty(&a.element), length)
         }
         Type::Tensor { .. } | Type::Fn { .. } => "x".into(),
     }
@@ -628,7 +637,7 @@ fn is_copy_capture(ty: &Type, structs: &HashMap<String, StructDef>) -> bool {
             structs.get(name).is_some_and(|s| !s.has_drop() && s.fields.iter().all(|f| is_copy_capture(&f.ty, structs))) && args.is_empty()
         }
         Type::Ref { mutable, .. } => !mutable,
-        Type::Tensor { .. } | Type::Fn { .. } => false,
+        Type::Array(_) | Type::Tensor { .. } | Type::Fn { .. } => false,
     }
 }
 
@@ -930,6 +939,57 @@ fn instantiate(g: &FnDef, name: &str, args: &[Type]) -> FnDef {
     f
 }
 
+/// Substitute types and constant lengths using independent environments.
+    /// No default length or unresolved/dynamic value may reach layout.
+pub fn instantiate_fixed_array(
+    array: &FixedArrayTemplate,
+    type_sub: &HashMap<String, Type>,
+    const_sub: &HashMap<String, i64>,
+) -> Result<FixedArrayType, crate::diag::Diagnostic> {
+    use crate::diag::{Diagnostic, ErrorCode};
+    let length = match &array.length {
+        FixedArrayLength::Literal(n) if *n <= i64::MAX as u64 => *n,
+        FixedArrayLength::Literal(_) => return Err(Diagnostic::new(ErrorCode::EType,
+            "Array length exceeds Int range", array.span)),
+        FixedArrayLength::Parameter(name) => match const_sub.get(name) {
+            Some(n) if *n >= 0 => *n as u64,
+            Some(_) => return Err(Diagnostic::new(ErrorCode::EType, "negative Array length", array.span)),
+            None => return Err(Diagnostic::new(ErrorCode::EType,
+                format!("unbound constant Array length `{name}`"), array.span)),
+        },
+    };
+    let mut element = subst(&array.element, type_sub);
+    resolve_nested_array_lengths(&mut element, const_sub)?;
+    Ok(FixedArrayType { element: Box::new(element), length, span: array.span })
+}
+
+fn resolve_nested_array_lengths(t: &mut Type, const_sub: &HashMap<String, i64>) -> Result<(), Diagnostic> {
+    match t {
+        Type::Array(a) => {
+            let resolved = instantiate_fixed_array(a, &HashMap::new(), const_sub)?;
+            a.element = resolved.element;
+            a.length = FixedArrayLength::Literal(resolved.length);
+        }
+        Type::Named { args, .. } | Type::Qualified { args, .. } => {
+            for arg in args { resolve_nested_array_lengths(arg, const_sub)?; }
+        }
+        Type::Ref { inner, .. } => resolve_nested_array_lengths(inner, const_sub)?,
+        Type::Fn { params, ret, .. } => {
+            for p in params { resolve_nested_array_lengths(p, const_sub)?; }
+            resolve_nested_array_lengths(ret, const_sub)?;
+        }
+        Type::Tensor { .. } => {}
+    }
+    Ok(())
+}
+
+/// Canonical identity for a concrete fixed-array specialization. Keep the
+/// element's canonical type text and the length as separate fields until
+/// the executable ABI's symbol scheme is selected.
+pub fn fixed_array_specialization_key(array: &FixedArrayType) -> (String, u64) {
+    (crate::fmt::type_text(&strip_span(&array.element)), array.length)
+}
+
 pub fn subst(t: &Type, sub: &HashMap<String, Type>) -> Type {
     match t {
         Type::Named { name, args, span } => {
@@ -958,6 +1018,7 @@ pub fn subst(t: &Type, sub: &HashMap<String, Type>) -> Type {
             effects: effects.clone(),
             span: *span,
         },
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(subst(&a.element, sub)), length: a.length.clone(), span: a.span }),
         other => other.clone(),
     }
 }
@@ -971,6 +1032,7 @@ fn with_span(t: &Type, span: Span) -> Type {
         Type::Ref { mutable, lifetime, inner, .. } => {
             Type::Ref { mutable: *mutable, lifetime: lifetime.clone(), inner: inner.clone(), span }
         }
+        Type::Array(a) => Type::Array(FixedArrayTemplate { element: a.element.clone(), length: a.length.clone(), span }),
         other => other.clone(),
     }
 }
@@ -1611,6 +1673,7 @@ impl Instancer<'_> {
                 effects: effects.clone(),
                 span: *span,
             },
+            Type::Array(a) => Type::Array(FixedArrayTemplate { element: Box::new(self.rewrite(&a.element)?), length: a.length.clone(), span: a.span }),
             other => other.clone(),
         })
     }
@@ -1990,5 +2053,39 @@ mod generic_dict_factory_regressions {
             }).expect("specialized method");
             assert!(method.body.tail.is_some(), "{name} lost its return expression");
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_substitution_tests {
+    use super::*;
+    use crate::parser::{parse_fixed_array_template, parse_fixed_array_type};
+
+    #[test]
+    fn separate_type_and_const_namespaces_and_identity() {
+        let t = parse_fixed_array_template("Array[List[T], N]", &["N".into()]).unwrap();
+        assert_eq!(t.to_source(), "Array[List[T], N]");
+        let int = *parse_fixed_array_type("Array[Int, 0]").unwrap().element;
+        let types = HashMap::from([("T".into(), int.clone()), ("N".into(), int)]);
+        assert!(instantiate_fixed_array(&t, &types, &HashMap::new()).is_err());
+        let a = instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), 4)])).unwrap();
+        let b = instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), 8)])).unwrap();
+        assert_eq!(a.to_source(), "Array[List[Int], 4]");
+        assert_ne!(fixed_array_specialization_key(&a), fixed_array_specialization_key(&b));
+        assert_eq!(fixed_array_specialization_key(&a),
+            fixed_array_specialization_key(&parse_fixed_array_type("Array[List[Int], 4]").unwrap()));
+        assert!(a.check_literal_count(4).is_ok());
+        assert!(a.check_literal_count(8).is_err());
+        assert!(instantiate_fixed_array(&t, &types, &HashMap::from([("N".into(), -1)])).is_err());
+        assert!(parse_fixed_array_template("Array[T, M]", &["N".into()]).is_err());
+        assert!(parse_fixed_array_template("Array[T, N[Int]]", &["N".into()]).is_err());
+    }
+
+    #[test]
+    fn zero_is_a_real_binding_not_an_unbound_default() {
+        let t = parse_fixed_array_template("Array[Int, N]", &["N".into()]).unwrap();
+        let a = instantiate_fixed_array(&t, &HashMap::new(), &HashMap::from([("N".into(), 0)])).unwrap();
+        assert_eq!(a.length, 0);
+        assert!(a.check_literal_count(0).is_ok());
     }
 }

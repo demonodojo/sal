@@ -1,0 +1,41 @@
+# exit: 42
+import "../../../selfhost/ir/ir.sal"
+import "../../../selfhost/emit/cir.sal"
+import "../../../selfhost/emit/lit_pool.sal"
+import "../../../selfhost/pkg/result.sal"
+
+fn main() -> Int ! alloc
+    insts = List.new[Inst]()
+    r = ir_fixed_string_array_reserve(&"owners", 2, 16)
+    match r
+        Ok(a) => insts.push(a)
+        Err(_) => return 1
+    insts.push(ir_fixed_string_array_append(&"p1", &"owners", 2, &"0", &"first"))
+    insts.push(ir_fixed_string_array_append(&"p2", &"owners", 2, &"p1", &"second"))
+    insts.push(ir_fixed_string_array_at(&"shared", &"owners", 2, &"p2", &"0"))
+    insts.push(ir_fixed_string_array_at_mut(&"exclusive", &"owners", 2, &"p2", &"1"))
+    insts.push(ir_fixed_string_array_drop_prefix(&"owners", 2, &"p2"))
+    pool = LitPool.new()
+    users = List.new[String]()
+    cc = cc_new(&pool, &users, 0)
+    cir_add_local(&mut cc, &"first")
+    cir_add_local(&mut cc, &"second")
+    cir_collect(&mut cc, &insts)
+    cir_fixed_array_slots(&mut cc, &insts)
+    for inst in &insts
+        cir_call(&mut cc, inst)
+    out = ""
+    for line in &cc.lines
+        out = out + line
+    shared = out.index_of("shared = sal_arr_take_word_")
+    exclusive = out.index_of("exclusive = ((int64_t)(uintptr_t)&")
+    cleanup = out.index_of("R_sal_free(sal_arr_old_")
+    if shared < 0 || exclusive <= shared || cleanup <= exclusive
+        return 2
+    if out.index_of("[0LL] = 0;") >= 0 || out.index_of("[1LL] = 0;") >= 0
+        return 3
+    if out.index_of("R_sal_cell_new(") >= 0 || out.index_of("R_sal_cell_free(") >= 0
+        return 4
+    if out.index_of("Array String slot has no owner") < 0
+        return 5
+    42

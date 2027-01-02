@@ -1,0 +1,21 @@
+# exit: 42
+import "../../../selfhost/sem/ownership.sal"
+import "../../../selfhost/ast/tytext.sal"
+
+fn main() -> Int ! alloc
+    ctors = List.new[String]()
+    names = ["$array_string_append".dup(), "$array_string_replace".dup()]
+    for name in &names
+        for i in 0..4
+            expected = if i == 3
+                1
+            else
+                0
+            if own_call_moves_arg(&ctors, name, i, &"") != expected
+                return 1
+    for i in 0..3
+        if own_call_moves_arg(&ctors, &"$array_string_drop_prefix", i, &"") != 0
+            return 2
+    if own_call_moves_arg(&ctors, &"$array_string_reserve", 0, &"") != 0
+        return 3
+    42

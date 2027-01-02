@@ -1,0 +1,5 @@
+# exit: 3
+fn main() -> Int ! alloc
+    xs = ["old".dup()]
+    xs[0] = "new".dup()
+    xs.get(0).len()

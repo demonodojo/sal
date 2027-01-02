@@ -671,6 +671,11 @@ fn format_expr(e: &Expr, indent: usize) -> String {
             format!("{}[{}]", format_postfix_base(&args[0], indent), format_expr(&args[1], indent))
         }
         Expr::Call { func, args, .. }
+            if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::SEQUENCE_LITERAL) => {
+            let entries = args.iter().map(|arg| format_expr(arg, indent)).collect::<Vec<_>>();
+            format!("[{}]", entries.join(", "))
+        }
+        Expr::Call { func, args, .. }
             if matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::parser::MAPPING_LITERAL) => {
             let entries = args.chunks_exact(2).map(|pair| {
                 if matches!(&pair[0], Expr::Call { func, .. }
@@ -971,6 +976,7 @@ pub fn type_text(t: &Type) -> String {
 
 pub(crate) fn format_type(t: &Type) -> String {
     match t {
+        Type::Array(a) => a.to_source(),
         Type::Named { name, args, .. } => format_type_name(name, args),
         Type::Qualified {
             qual,
@@ -1393,5 +1399,21 @@ mod compound_mapping_format_tests {
         assert!(s.contains("d[key()] += 2"));
         assert!(s.contains("d.port *= 3"));
         assert_eq!(format_program(&crate::parser::parse(&s).unwrap()), s);
+    }
+}
+
+#[cfg(test)]
+mod sequence_literal_format_tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_nested_and_empty_sequences() {
+        let source = "fn main() -> Int\n    xs = [ [1,2], [], f(3), ]\n    0\n";
+        let program = crate::parser::parse(source).unwrap();
+        let formatted = format_program(&program);
+        assert!(formatted.contains("[[1, 2], [], f(3)]"), "{formatted}");
+        assert!(!formatted.contains(crate::parser::SEQUENCE_LITERAL));
+        let reparsed = crate::parser::parse(&formatted).unwrap();
+        assert_eq!(format_program(&reparsed), formatted);
     }
 }

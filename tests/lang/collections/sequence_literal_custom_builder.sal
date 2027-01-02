@@ -1,0 +1,32 @@
+# exit: 42
+import "../../../std/collections/sequence.sal"
+
+# A fixed-capacity example with a consuming builder, no mutable contract.
+struct FrozenPair impl Sequence[Int], SequenceBuilder[Int]
+    first: Int
+    last: Int
+    count: Int
+
+static FrozenPair.build_empty() -> FrozenPair ! alloc
+    FrozenPair(0, 0, 0)
+
+method FrozenPair.build_append(self, value: Int) -> FrozenPair ! alloc
+    if self.count == 0
+        FrozenPair(value, 0, 1)
+    else
+        FrozenPair(self.first, value, self.count + 1)
+
+method FrozenPair.len(&self) -> Int
+    self.count
+
+method FrozenPair.at(&self, index: Int) -> &Int ! panic
+    if index == 0
+        &self.first
+    else
+        &self.last
+
+fn main() -> Int ! alloc
+    let pair: FrozenPair = [10, 32]
+    if pair.len() != 2
+        return 1
+    pair.first + pair.last

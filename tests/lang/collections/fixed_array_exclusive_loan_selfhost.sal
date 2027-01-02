@@ -1,0 +1,39 @@
+# exit: 42
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/sem/borrowck.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn exclusive_error(body: &String) -> String ! alloc
+    src = "fn read(s: &String) -> Int\n    s.len()\nfn f(i: Int) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n" + body + "\n"
+    errs = List.new[String]()
+    tp = parse_local_int_array_program(&src, &mut errs)
+    if errs.len() > 0
+        return errs.get(0).dup()
+    progs = List.new[TProgram]()
+    result = check_borrows(&tp, &progs)
+    match result
+        Err(msg) => msg
+        Ok(_) => ""
+
+fn main() -> Int ! alloc
+    if exclusive_error(&"    let r: &mut String = &mut xs[0]\n    *r = \"c\"\n    let q = &mut xs[0]\n    *q = \"d\"\n    0").len() > 0
+        return 1
+    if exclusive_error(&"    let r = &mut xs[0]\n    let q = &mut xs[1]\n    *r = \"c\"\n    *q = \"d\"\n    0").len() > 0
+        return 2
+    if exclusive_error(&"    let r = &mut xs[0]\n    *r = \"c\"\n    xs[0] = \"d\"\n    0").len() > 0
+        return 3
+    if exclusive_error(&"    let r = &mut xs[0]\n    let q = &mut xs[0]\n    *r = \"c\"\n    *q = \"d\"\n    0").index_of("E_BORROW") < 0
+        return 4
+    if exclusive_error(&"    let r = &xs[0]\n    let q = &mut xs[0]\n    *q = \"c\"\n    read(r)").index_of("E_BORROW") < 0
+        return 5
+    if exclusive_error(&"    let r = &mut xs[i]\n    let q = &mut xs[1]\n    *r = \"c\"\n    *q = \"d\"\n    0").index_of("E_BORROW") < 0
+        return 6
+    if exclusive_error(&"    let r = &mut xs[0]\n    xs[0] = \"d\"\n    *r = \"c\"\n    0").index_of("E_BORROW") < 0
+        return 7
+    if exclusive_error(&"    let r = &mut xs[0]\n    let s = *r\n    0").index_of("E_BORROW") < 0
+        return 8
+    if exclusive_error(&"    let r = &xs[0]\n    *r = \"c\"\n    0").index_of("E_BORROW") < 0
+        return 9
+    if exclusive_error(&"    let s = xs[0]\n    let r = &mut xs[0]\n    0").index_of("E_MOVED") < 0
+        return 10
+    42

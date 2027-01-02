@@ -1,0 +1,10 @@
+# error: E_TYPE
+import "../../../std/prelude.sal"
+
+fn size[C: Collection[Int]](xs: &C) -> Int
+    xs.len()
+
+fn main() -> Int ! alloc
+    xs = List.new[Bool]()
+    xs.push(true)
+    size(&xs)

@@ -1,0 +1,69 @@
+# exit: 42
+import "../../../selfhost/sem/move_flow.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn slot_args(storage: &String, index: Expr, taking: Bool) -> List[Expr] ! alloc
+    args = List.new[Expr]()
+    args.push(XIdent(storage.dup()))
+    args.push(XInt(2))
+    if taking
+        args.push(XInt(2))
+        args.push(index)
+    else
+        args.push(index)
+        args.push(XStr("new"))
+    args
+
+fn main() -> Int ! alloc
+    enums = List.new[TEnum]()
+    structs = List.new[TStruct]()
+    f = MoveFlow.new(&enums, &structs)
+    f.start()
+    storage = "$array_storage_test"
+    a = slot_args(&storage, XInt(0), true)
+    b = slot_args(&storage, XInt(1), true)
+    refill = slot_args(&storage, XInt(0), false)
+    dyn = slot_args(&storage, XIdent("i"), true)
+    f.array_call(&"$array_string_take", &a)
+    f.array_call(&"$array_string_take", &b)
+    if f.first_err().len() != 0
+        return 1
+    f.array_call(&"$array_string_replace", &refill)
+    f.array_call(&"$array_string_take", &a)
+    if f.first_err().len() != 0
+        return 2
+    f.array_call(&"$array_string_take", &a)
+    if f.first_err().len() == 0
+        return 3
+    f.start()
+    f.array_call(&"$array_string_take", &dyn)
+    f.array_call(&"$array_string_replace", &refill)
+    f.array_call(&"$array_string_take", &a)
+    if f.first_err().len() == 0
+        return 4
+    f.start()
+    before = f.snap()
+    f.array_call(&"$array_string_take", &a)
+    joined = f.snap()
+    f.restore(&before)
+    f.join_into(&mut joined)
+    f.restore(&joined)
+    f.array_call(&"$array_string_take", &a)
+    if f.first_err().len() == 0
+        return 5
+    f.start()
+    f.loop_enter()
+    after_cond = f.snap()
+    f.array_call(&"$array_string_take", &a)
+    f.loop_exit(&after_cond)
+    if f.first_err().len() == 0
+        return 6
+    f.start()
+    f.loop_enter()
+    after_cond2 = f.snap()
+    f.init(&mf_array_root(&storage))
+    f.array_call(&"$array_string_take", &a)
+    f.loop_exit(&after_cond2)
+    if f.first_err().len() != 0
+        return 7
+    42

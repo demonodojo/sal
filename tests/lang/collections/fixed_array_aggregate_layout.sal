@@ -1,0 +1,27 @@
+# exit: 42
+import "../../../selfhost/sem/array_layout.sal"
+import "../../../selfhost/front/parser.sal"
+import "../../../selfhost/ast/tast.sal"
+
+fn main() -> Int ! alloc
+    errs = List.new[String]()
+    tp = parse_program(&"struct Point\n    x: Float\n    y: Float\nstruct Owned\n    text: String\n", &mut errs)
+    if errs.len() > 0
+        return 1
+    if word_aggregate_words(&"Array[Array[Point, 3], 2]", &tp.structs, 96) != 12
+        return 2
+    if word_aggregate_words(&"Array[Array[Point, 3], 2]", &tp.structs, 95) != 0 - 1
+        return 3
+    if word_struct_field_offset(&"Point", &"y", &tp.structs, 96) != 1
+        return 4
+    if word_array_project(6, 2, 1, 96) + word_array_project(2, 3, 2, 96) + 1 != 11
+        return 5
+    if word_array_project(2, 3, 3, 96) != 0 - 1
+        return 6
+    if word_aggregate_words(&"Array[Owned, 0]", &tp.structs, 96) != 0 - 1
+        return 7
+    if word_aggregate_words(&"Array[Array[Int, 2], 0]", &tp.structs, 96) != 0
+        return 8
+    if word_aggregate_words(&"Array[Int, N]", &tp.structs, 96) != 0 - 1
+        return 9
+    42

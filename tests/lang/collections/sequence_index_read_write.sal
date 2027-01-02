@@ -1,0 +1,8 @@
+# exit: 42
+fn update(xs: &mut List[Int]) -> Int
+    xs[1] = 40
+    xs[0] + xs[1]
+
+fn main() -> Int ! alloc
+    xs = [2, 3]
+    update(&mut xs)

@@ -558,6 +558,8 @@ fn infer_builtin_type(b: &String) -> Int ! alloc
 fn infer_check_known(c: &mut IC, t: &String) -> Int ! alloc
     if t.len() == 0
         0
+    elsif ty_names_fixed_array(t) == 1
+        ic_fail(c, &"E_TYPE: native Array execution is not enabled yet")
     else
         txt = ts_trim(t)
         base = infer_type_base(txt.dup(), 0, txt.len())
@@ -1878,7 +1880,31 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_BORROW: nested assignment requires an exclusive root")
     receiver = infer_expr(c, &args.get(0))
     target = ty_deref(&receiver)
+    if ty_base(&target).eq("List") == 1
+        return sequence_index_assign(c, args, value, xp, sid, &receiver, &target)
     read = mapping_read_pair(c, &target)
+    elem = sequence_nominal_elem(c, &target, &"Sequence")
+    if elem.len() > 0
+        if read.len() > 0
+            return ic_fail(c, &"E_TYPE: ambiguous bracket access: receiver claims both Sequence and Mapping")
+        write_elem = sequence_nominal_elem(c, &target, &"MutableSequence")
+        if mapping_type_equal(&elem, &write_elem) == 0 || write_elem.len() == 0
+            return ic_fail(c, &"E_TYPE: sequence assignment requires matching MutableSequence")
+        if tg_is_ref(&receiver) == 1 && ty_is_mut_ref(&receiver) == 0
+            return ic_fail(c, &"E_BORROW: cannot mutate a shared sequence")
+        if mapping_direct_local(&args.get(0)) == 0 || tg_is_ref(&mapping_index_result(&elem)) == 1 || sequence_access_contract(c, &target, &elem, false) == 0 || sequence_access_contract(c, &target, &elem, true) == 0
+            return ic_fail(c, &"E_TYPE: custom sequence replacement requires a local, scalar element and valid contracts")
+        mapping_write_path_leave(c)
+        key = infer_expr(c, &args.get(1))
+        vt = mapping_dot_value_at(c, value, sid, &elem, &"W/")
+        if mapping_type_equal(&key, &"Int") == 0 || mapping_type_equal(&vt, &elem) == 0 || c.rec != 2
+            return ic_fail(c, &"E_TYPE: sequence assignment type mismatch")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 3), &elem)
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 4), &"sequence")
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
+        return 0
     write = mapping_write_pair(c, &target)
     if read.len() != 2 || write.len() != 2
         return ic_fail(c, &"E_TYPE: mapping index assignment requires MutableMapping")
@@ -1919,6 +1945,38 @@ fn mapping_index_assign_args_resolved(c: &mut IC, args: &List[Expr], value: &Exp
         return ic_fail(c, &"E_TYPE: Dict assignment requires an owned Int, String or Symbol key")
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), &receiver)
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
+    0
+
+# Native List replacement shares RHS-before-place lowering with mappings.
+fn sequence_index_assign(c: &mut IC, args: &List[Expr], value: &Expr, xp: Int, sid: Int, receiver: &String, target: &String) -> Int ! alloc
+    nested = mapping_is_index(&args.get(0)) == 1
+    if mapping_direct_local(&args.get(0)) == 0 && !nested
+        return ic_fail(c, &"E_TYPE: sequence assignment requires a stable List receiver")
+    if nested
+        root = mapping_nested_root_type(c, &args.get(0))
+        if tg_is_ref(&root) == 1 || ty_base(&root).eq("List") == 0 || sequence_path_int_key(&args.get(1)) == 0
+            return ic_fail(c, &"E_TYPE: nested sequence assignment requires an owned local List root and inert Int indices")
+    if tg_is_ref(receiver) == 1 && ty_is_mut_ref(receiver) == 0
+        return ic_fail(c, &"E_BORROW: cannot mutate a shared sequence")
+    params = tg_args(target)
+    if params.len() != 1
+        return ic_fail(c, &"E_TYPE: sequence assignment requires a typed List")
+    elem = params.get(0).dup()
+    if nested && sequence_owned_slot(&elem) == 0
+        return ic_fail(c, &"E_TYPE: nested sequence replacement requires a supported owned element")
+    mapping_write_path_leave(c)
+    key = infer_expr(c, &args.get(1))
+    vt = mapping_dot_value_at(c, value, sid, &elem, &"W/")
+    if mapping_type_equal(&key, &"Int") == 0
+        return ic_fail(c, &"E_TYPE: sequence index must be Int")
+    if mapping_type_equal(&vt, &elem) == 0
+        return ic_fail(c, &"E_TYPE: sequence assignment value type mismatch")
+    if c.rec != 2
+        return ic_fail(c, &"E_TYPE: sequence assignment requires contextual lowering")
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 3), &elem)
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &"Unit")
     0
 
@@ -2181,6 +2239,8 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
         return "Unknown"
     receiver = mapping_infer_receiver(c, &operands.get(0))
     target = ty_deref(&receiver)
+    if ty_base(&target).eq("List") == 1
+        return sequence_compound_checked(c, name, operands, rhs, xp, &receiver, &target)
     read = mapping_read_pair(c, &target)
     write = mapping_write_pair(c, &target)
     if read.len() != 2 || write.len() != 2
@@ -2246,6 +2306,32 @@ fn mapping_compound_operands_resolved(c: &mut IC, name: &String, operands: &List
     c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &expected)
     "Unit"
 
+# Evaluate the index once; ordinary list_get(&mut xs, i) supplies the slot loan.
+fn sequence_compound_checked(c: &mut IC, name: &String, operands: &List[Expr], rhs: &Expr, xp: Int, receiver: &String, target: &String) -> String ! alloc
+    if mapping_direct_local(&operands.get(0)) == 0 || tg_is_ref(receiver) == 1
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires an owned local")
+        return "Unknown"
+    params = tg_args(target)
+    if params.len() != 1
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires a typed List")
+        return "Unknown"
+    elem = trim_spaces(params.get(0).dup())
+    key = infer_expr(c, &operands.get(1))
+    value = infer_expr(c, rhs)
+    if mapping_type_equal(&key, &"Int") == 0 || elem.eq("Int") + elem.eq("Float") == 0 || mapping_type_equal(&value, &elem) == 0
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires Int index and matching numeric values")
+        return "Unknown"
+    if name.eq("$mapping_mod_assign") == 1 && elem.eq("Int") == 0
+        ic_fail(c, &"E_TYPE: compound remainder requires Int values")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: sequence compound assignment requires contextual lowering")
+        return "Unknown"
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0), receiver)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 1), &key)
+    c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &elem)
+    "Unit"
+
 # Private scalar slot ABI, minted only by contextual lowering.
 # The result is a mutable loan of the first argument, not an owned handle.
 fn infer_dict_scalar_slot(c: &mut IC, args: &List[Expr]) -> String ! alloc
@@ -2294,7 +2380,26 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     receiver = mapping_infer_receiver(c, &args.get(0))
     mapping_path_set(c, &"")
     target = ty_deref(&receiver)
+    if ty_base(&target).eq("List") == 1
+        result = sequence_index_read(c, args, xp, record_fn, &receiver, &target, &intermediate)
+        mapping_path_set(c, &intermediate)
+        return result
     pair = mapping_read_pair(c, &target)
+    elem = sequence_nominal_elem(c, &target, &"Sequence")
+    if elem.len() > 0
+        if pair.len() > 0
+            ic_fail(c, &"E_TYPE: ambiguous bracket access: receiver claims both Sequence and Mapping")
+            return "Unknown"
+        key = infer_expr(c, &args.get(1))
+        mapping_path_set(c, &intermediate)
+        if c.rec != 2 || mapping_direct_local(&args.get(0)) == 0 || tg_is_ref(&mapping_index_result(&elem)) == 1 || mapping_type_equal(&key, &"Int") == 0 || sequence_access_contract(c, &target, &elem, false) == 0
+            ic_fail(c, &"E_TYPE: custom sequence read requires a local, scalar element and valid at contract")
+            return "Unknown"
+        c.res.put(&mapping_record_key(record_fn, xp, 0), &receiver)
+        c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
+        c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &elem)
+        c.res.put(&mapping_record_key(record_fn, xp, 4), &"sequence")
+        return elem
     if pair.len() != 2
         ic_fail(c, &"E_TYPE: indexing requires a Mapping receiver")
         return "Unknown"
@@ -2331,6 +2436,68 @@ fn mapping_index_checked_record_resolved(c: &mut IC, args: &List[Expr], xp: Int,
     elsif computed && !in_path && tg_is_ref(&result) == 1
         ic_fail(c, &"E_TYPE: mapping index requires stable receiver and inert nested or borrowed key")
     result
+
+# Initially expose scalar List reads only; persistent loans are separate.
+fn sequence_index_read(c: &mut IC, args: &List[Expr], xp: Int, record_fn: &String, receiver: &String, target: &String, intermediate: &String) -> String ! alloc
+    params = tg_args(target)
+    nested = mapping_is_index(&args.get(0)) == 1
+    if params.len() != 1 || (mapping_direct_local(&args.get(0)) == 0 && !nested)
+        ic_fail(c, &"E_TYPE: sequence indexing requires a stable typed List receiver")
+        return "Unknown"
+    elem = params.get(0).dup()
+    result = mapping_index_result(&elem)
+    if intermediate.eq("w") == 1
+        if ty_base(&elem).eq("List") == 0 || (tg_is_ref(receiver) == 1 && ty_is_mut_ref(receiver) == 0)
+            ic_fail(c, &"E_BORROW: nested sequence mutation requires exclusive List elements")
+            return "Unknown"
+        result = "&mut " + elem
+    if nested || intermediate.len() > 0
+        if sequence_path_int_key(&args.get(1)) == 0
+            ic_fail(c, &"E_TYPE: bind nested sequence indices to Int locals first")
+            return "Unknown"
+        if nested
+            if tg_is_ref(receiver) == 0 || (tg_is_ref(&result) == 1 && (intermediate.eq("r") + intermediate.eq("w") == 0 || ty_base(&elem).eq("List") == 0))
+                ic_fail(c, &"E_TYPE: nested sequence read must end in a scalar element")
+                return "Unknown"
+        elsif tg_is_ref(receiver) == 1
+            ic_fail(c, &"E_TYPE: nested sequence read requires an owned local root")
+            return "Unknown"
+    if tg_is_ref(&result) == 1
+        if sequence_owned_slot(&elem) == 0 || (!nested && tg_is_ref(receiver) == 1) || mapping_inert_read_key(&args.get(1)) == 0
+            ic_fail(c, &"E_TYPE: borrowed sequence indexing requires an owned local and inert Int index; use get for other cases")
+            return "Unknown"
+    key = infer_expr(c, &args.get(1))
+    if mapping_type_equal(&key, &"Int") == 0
+        ic_fail(c, &"E_TYPE: sequence index must be Int")
+        return "Unknown"
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: sequence index requires contextual lowering")
+        return "Unknown"
+    c.res.put(&mapping_record_key(record_fn, xp, 0), receiver)
+    c.res.put(&mapping_record_key(record_fn, xp, 1), &key)
+    c.res.put(&mapping_record_key(record_fn, xp, 0 - 1), &result)
+    result
+
+fn sequence_path_int_key(e: &Expr) -> Int
+    match e
+        XIdent(name) => 1
+        XInt(value) => 1
+        _ => 0
+
+# Mirror owned_nested_value in bootstrap; no reference or nominal slots.
+fn sequence_owned_slot(ty: &String) -> Int ! alloc
+    t = trim_spaces(ty.dup())
+    if tg_is_ref(&t) == 1
+        return 0
+    if t.eq("Int") + t.eq("Float") + t.eq("Bool") + t.eq("Symbol") + t.eq("String") + t.eq("Bytes") > 0
+        return 1
+    base = ty_base(&t)
+    params = tg_args(&t)
+    if base.eq("List") == 1 && params.len() == 1
+        return sequence_owned_slot(&params.get(0))
+    if base.eq("Dict") == 1 && params.len() == 2 && mapping_dict_key_supported(&params.get(0)) == 1
+        return sequence_owned_slot(&params.get(1))
+    0
 
 fn mapping_dict_key_supported(key: &String) -> Int ! alloc
     k = trim_spaces(key.dup())
@@ -2433,9 +2600,171 @@ fn mapping_literal_value_type(c: &mut IC, expr: &Expr, expected: &String) -> Str
         XCall(name, args, targs, xp) =>
             if name.eq("$mapping_literal") == 1
                 mapping_literal_type(c, &args, expected, xp)
+            elsif name.eq("$sequence_literal") == 1
+                sequence_literal_checked(c, &args, expected, xp)
             else
                 infer_expr(c, expr)
         _ => infer_expr(c, expr)
+
+# Nominal claims of a sequence target. Unlike mapping claims, each has one
+# type argument. Keep contract matching independent of method-name matching.
+fn sequence_claim_elem(c: &mut IC, claims: &List[String], proto: &String, tps: &List[String], actual: &List[String]) -> String ! alloc
+    found = ""
+    for claim in claims
+        claim_name = ty_base(&claim)
+        if proto_name_eq(&claim_name, proto) == 1
+            if found.len() > 0
+                ic_fail(c, &"E_TYPE: ambiguous sequence protocol claim")
+                return ""
+            instantiated = tg_subst(&claim, tps, actual)
+            params = tg_args(&instantiated)
+            if params.len() != 1
+                ic_fail(c, &"E_TYPE: sequence protocol requires one element type")
+                return ""
+            found = params.get(0).dup()
+    found
+
+# Resolve only declared claims; method spelling alone is not evidence.
+fn sequence_nominal_elem(c: &mut IC, target: &String, proto: &String) -> String ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    idx = tt_struct_find(&c.env.structs, &base)
+    if idx >= 0
+        st = c.env.structs.get(idx)
+        tps = tg_type_params(&st.tparams)
+        if tps.len() == actual.len()
+            return sequence_claim_elem(c, &st.protocols, proto, &tps, &actual)
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        tps = tg_type_params(&en.tparams)
+        if tps.len() == actual.len()
+            return sequence_claim_elem(c, &en.protocols, proto, &tps, &actual)
+    ""
+
+fn sequence_access_contract(c: &mut IC, target: &String, elem: &String, mutable: Bool) -> Int ! alloc
+    operation = if mutable
+        "__at_mut"
+    else
+        "__at"
+    idx = ic_get(&c.sigs, &(ty_base(target) + operation))
+    if idx <= 0
+        return 0
+    f = c.fns.get(idx - 1)
+    tps = tg_type_params(&f.tparams)
+    actual = tg_args(target)
+    if f.mkind != 1 || f.params.len() != 2 || tps.len() != actual.len()
+        return 0
+    self_ty = tg_subst(&f.params.get(0).ty, &tps, &actual)
+    key_ty = tg_subst(&f.params.get(1).ty, &tps, &actual)
+    ret = tg_subst(&f.ret, &tps, &actual)
+    if mapping_type_equal(&key_ty, &"Int") == 0 || mapping_panic_only(&f.fx) == 0
+        return 0
+    if mutable
+        if ty_is_mut_ref(&self_ty) == 0 || ty_is_mut_ref(&ret) == 0
+            return 0
+        if mapping_type_equal(&ty_peel_ref(&self_ty), target) == 0 || mapping_type_equal(&ty_peel_ref(&ret), elem) == 0
+            return 0
+        return 1
+    if mapping_shared_type_matches(&self_ty, target) == 0 || mapping_shared_type_matches(&ret, elem) == 0
+        return 0
+    1
+
+fn sequence_builder_claims(c: &mut IC, claims: &List[String], declared: &List[String], actual: &List[String]) -> String ! alloc
+    tps = tg_type_params(declared)
+    if tps.len() != actual.len()
+        return ""
+    read = sequence_claim_elem(c, claims, &"Sequence", &tps, actual)
+    build = sequence_claim_elem(c, claims, &"SequenceBuilder", &tps, actual)
+    if build.len() == 0
+        return ""
+    if read.len() == 0
+        ic_fail(c, &"E_TYPE: SequenceBuilder requires a matching Sequence claim")
+        return ""
+    if mapping_type_equal(&read, &build) == 0
+        ic_fail(c, &"E_TYPE: SequenceBuilder element type must match Sequence")
+        return ""
+    read
+
+fn sequence_nominal_builder_elem(c: &mut IC, target: &String) -> String ! alloc
+    base = ty_base(target)
+    actual = tg_args(target)
+    idx = tt_struct_find(&c.env.structs, &base)
+    if idx >= 0
+        st = c.env.structs.get(idx)
+        return sequence_builder_claims(c, &st.protocols, &st.tparams, &actual)
+    # Enums are handled by the same nominal rules once their claims are in view.
+    ei = enum_find(&c.enums, &base, 0, c.enums.len())
+    if ei >= 0
+        en = c.enums.get(ei)
+        return sequence_builder_claims(c, &en.protocols, &en.tparams, &actual)
+    ""
+
+# Contextual dynamic sequence construction; fixed arrays are separate.
+fn sequence_literal_checked(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
+    if c.rec != 2
+        ic_fail(c, &"E_TYPE: sequence literal requires contextual lowering")
+        return "Unknown"
+    target = trim_spaces(expected.dup())
+    elem = ""
+    custom = false
+    if target.len() > 0 && target.eq("Unknown") == 0
+        if tg_is_ref(&target) == 1
+            ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
+            return "Unknown"
+        if ty_base(&target).eq("List") == 1
+            params = tg_args(&target)
+            if params.len() != 1
+                ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
+                return "Unknown"
+            elem = params.get(0).dup()
+            if elem.contains("Unknown") == 1
+                elem = ""
+        else
+            if sequence_owned_concrete(&target) == 0
+                ic_fail(c, &"E_TYPE: sequence literal requires an owned concrete target type")
+                return "Unknown"
+            elem = sequence_nominal_builder_elem(c, &target)
+            if elem.len() == 0
+                ic_fail(c, &"E_TYPE: sequence literal target must implement Sequence and SequenceBuilder")
+                return "Unknown"
+            custom = true
+        if elem.len() > 0 && sequence_owned_concrete(&elem) == 0
+            ic_fail(c, &"E_TYPE: sequence literal requires a concrete owned element type")
+            return "Unknown"
+    i = 0
+    while i < args.len()
+        actual = mapping_literal_value_type(c, &args.get(i), &elem)
+        if sequence_owned_concrete(&actual) == 0
+            ic_fail(c, &"E_TYPE: sequence literal requires concrete owned elements")
+            return "Unknown"
+        if elem.len() == 0
+            elem = actual
+        elsif mapping_type_equal(&elem, &actual) == 0
+            ic_fail(c, &"E_TYPE: sequence literal element type mismatch")
+            return "Unknown"
+        i = i + 1
+    if elem.len() == 0
+        ic_fail(c, &"E_TYPE: empty sequence literal requires a contextual type")
+        return "Unknown"
+    result = if custom
+        target.dup()
+    else
+        infer_t_wrap_list(&elem)
+    if ic_failed(c) == 0
+        c.res.put(&mapping_record_key(&c.cur.get(0), xp, 0 - 1), &result)
+    result
+
+fn sequence_owned_concrete(ty: &String) -> Int ! alloc
+    if tg_concrete(ty) == 0 || tg_is_ref(ty) == 1
+        return 0
+    params = tg_args(ty)
+    i = 0
+    while i < params.len()
+        if sequence_owned_concrete(&params.get(i)) == 0
+            return 0
+        i = i + 1
+    1
 
 fn mapping_literal_type(c: &mut IC, args: &List[Expr], expected: &String, xp: Int) -> String ! alloc
     if args.len() % 2 != 0
@@ -2552,6 +2881,7 @@ fn infer_mapping_expected(c: &mut IC, expr: &Expr, expected: &String) -> String 
         XCall(name, args, targs, xp) =>
             match name
                 "$mapping_literal" => mapping_literal_checked(c, &args, expected, xp)
+                "$sequence_literal" => sequence_literal_checked(c, &args, expected, xp)
                 "$comprehension_empty" => comprehension_empty_type(c, expected)
                 _ => infer_expr(c, expr)
         _ => infer_expr(c, expr)
@@ -2630,10 +2960,20 @@ fn infer_call_go(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[St
 fn infer_call_go_skip(c: &mut IC, name: &String, args: &List[Expr], tys: &mut List[String], targs: &String, dot_skip: Int) -> String ! alloc
     si = ic_get(&c.sigs, name)
     at = c.xp.get(0)
-    if name.eq("$mapping_dot_condition") == 1
+    if array_owned_op(name) > 0
+        infer_owned_array_op(c, name, args)
+    elsif name.eq("$array_local_init_mixed") == 1
+        infer_local_array_mixed(c, args)
+    elsif name.eq("$array_local_axis") == 1
+        infer_local_array_axis(c, args)
+    elsif array_local_op_base(name).len() > 0
+        infer_local_array_op(c, name, args)
+    elsif name.eq("$mapping_dot_condition") == 1
         mapping_dot_condition_checked(c, args, at)
     elsif name.eq("$mapping_literal") == 1
         mapping_literal_checked(c, args, &"", at)
+    elsif name.eq("$sequence_literal") == 1
+        sequence_literal_checked(c, args, &"", at)
     elsif name.eq("$tensor_cells") == 1
         infer_tensor_cells(c, args)
     elsif name.eq("$comprehension_empty") == 1
@@ -2729,6 +3069,142 @@ fn infer_swept_callback(c: &IC, args: &List[Expr]) -> Int ! alloc
 
 # The arguments of a builtin: a dot read in one (`print(d.b + "x")`) has the path `C<i>/` that
 # `mapping_visit_args` lowers it under, as in a user call.
+# Exact owned Int operands; the length remains a literal in the AST.
+fn infer_local_array_mixed(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() == 0 || args.len() % 2 != 1
+        ic_fail(c, &"E_TYPE: invalid Array aggregate layout")
+        return "Unknown"
+    n = 0 - 1
+    match args.get(0)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8 || n != (args.len() - 1) / 2
+        ic_fail(c, &"E_TYPE: invalid Array aggregate layout")
+        return "Unknown"
+    i = 1
+    while i < args.len()
+        tag = 0 - 1
+        match args.get(i)
+            XInt(v) => tag = v
+            _ => ()
+        expected = if tag == 0
+            "Int"
+        elsif tag == 1
+            "Float"
+        elsif tag == 2
+            "Bool"
+        elsif tag == 3
+            "Symbol"
+        else
+            ""
+        if expected.len() == 0
+            ic_fail(c, &"E_TYPE: invalid Array scalar tag")
+            return "Unknown"
+        actual = infer_expr(c, &args.get(i + 1))
+        if trim_spaces(actual).eq(&expected) == 0
+            ic_fail(c, &("E_TYPE: Array field requires exact " + expected + " type"))
+            return "Unknown"
+        i = i + 2
+    "Int"
+
+fn infer_local_array_axis(c: &mut IC, args: &List[Expr]) -> String ! alloc
+    if args.len() != 2
+        ic_fail(c, &"E_TYPE: invalid internal Array axis")
+        return "Unknown"
+    length = 0 - 1
+    match args.get(1)
+        XInt(n) => length = n
+        _ => ()
+    index_ty = infer_expr(c, &args.get(0))
+    if length < 0 || trim_spaces(index_ty).eq("Int") == 0
+        ic_fail(c, &"E_TYPE: Array index requires exact Int type")
+        return "Unknown"
+    "Int"
+
+fn infer_owned_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    reserve = name.eq("$array_string_reserve") == 1
+    takes = array_owned_takes_arg(name, 3) == 1
+    arity = if reserve
+        1
+    elsif takes || name.eq("$array_string_take") + name.eq("$array_string_at") + name.eq("$array_string_at_mut") > 0
+        4
+    else
+        3
+    if args.len() != arity
+        ic_fail(c, &"E_TYPE: invalid internal owned Array operation")
+        return "Unknown"
+    len_at = if reserve
+        0
+    else
+        1
+    n = 0 - 1
+    match args.get(len_at)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8
+        ic_fail(c, &"E_TYPE: invalid owned Array layout")
+        return "Unknown"
+    for i in 0..arity
+        if i != len_at
+            actual = infer_expr(c, &args.get(i))
+            expected = if array_owned_takes_arg(name, i) == 1
+                "String"
+            else
+                "Int"
+            if trim_spaces(actual).eq(&expected) == 0
+                ic_fail(c, &("E_TYPE: owned Array operand requires exact " + expected + " type"))
+                return "Unknown"
+    if reserve || name.eq("$array_string_append") == 1
+        "Int"
+    elsif name.eq("$array_string_take") == 1
+        "String"
+    elsif name.eq("$array_string_at") == 1
+        "&String"
+    elsif name.eq("$array_string_at_mut") == 1
+        "&mut String"
+    else
+        "Unit"
+
+fn infer_local_array_op(c: &mut IC, name: &String, args: &List[Expr]) -> String ! alloc
+    base = array_local_op_base(name)
+    elem = array_local_op_elem(name)
+    init = base.eq("$array_local_init") == 1
+    store = base.eq("$array_local_set") == 1
+    len_at = if init
+        0
+    elsif store
+        2
+    else
+        1
+    if (init && args.len() == 0) || (store && args.len() != 4) || (!init && !store && args.len() != 3)
+        ic_fail(c, &"E_TYPE: invalid internal Array operation")
+        return "Unknown"
+    n = 0 - 1
+    match args.get(len_at)
+        XInt(v) => n = v
+        _ => ()
+    if n < 0 || n > 9223372036854775807 / 8 || (init && n != args.len() - 1)
+        ic_fail(c, &"E_TYPE: invalid Array layout or literal length")
+        return "Unknown"
+    i = 0
+    while i < args.len()
+        if i != len_at
+            actual = infer_expr(c, &args.get(i))
+            expected = if init || (store && i == 0)
+                elem.dup()
+            else
+                "Int"
+            if trim_spaces(actual).eq(&expected) == 0
+                ic_fail(c, &("E_TYPE: Array operand requires exact " + expected + " type"))
+                return "Unknown"
+        i = i + 1
+    if store
+        "Unit"
+    elsif init
+        "Int"
+    else
+        elem
+
 fn infer_builtin_args(c: &mut IC, args: &List[Expr], at: Int, dot_skip: Int, tys: &mut List[String]) -> Int ! alloc
     i = 0
     while i < args.len()
@@ -3573,8 +4049,22 @@ fn infer_impl_list_has(impls: &List[TImpl], actual: &String, want: &String, i: I
         empty = List.new[String]()
         if mapping_type_equal(&imp.target, actual) == 1 && infer_claim_list_has(&imp.protocols, &empty, &empty, want, 0) == 1
             1
+        elsif infer_builtin_impl_evidence(&imp, actual, want) == 1
+            1
         else
             infer_impl_list_has(impls, actual, want, i + 1)
+
+# Generic builtin impl headers are checked by the protocol pass. Substitute
+# their target parameters with the concrete container arguments.
+fn infer_builtin_impl_evidence(imp: &TImpl, actual: &String, want: &String) -> Int ! alloc
+    base = ty_base(&imp.target)
+    if builtin_impl_target(&base) == 0 || ty_base(actual).eq(&base) == 0
+        return 0
+    params = tg_args(&imp.target)
+    values = tg_args(actual)
+    if params.len() != builtin_impl_arity(&base) || params.len() != values.len()
+        return 0
+    infer_claim_list_has(&imp.protocols, &params, &values, want, 0)
 
 fn ic_fill_empty(xs: &mut List[String], n: Int) -> Int ! alloc
     if n <= 0

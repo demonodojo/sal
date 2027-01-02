@@ -1,0 +1,4 @@
+# exit: 42
+fn main() -> Int ! alloc
+    cube = [[[1], [2]], [[40], [42]]]
+    cube[1][1][0]

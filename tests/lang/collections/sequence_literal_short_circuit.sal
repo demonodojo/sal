@@ -1,0 +1,17 @@
+# exit: 42
+fn count(xs: List[Int]) -> Int
+    xs.len()
+
+fn tick(n: &mut Int) -> Int
+    *n = *n + 1
+    *n
+
+fn main() -> Int ! alloc
+    n = 0
+    if false && count([tick(&mut n)]) > 0
+        return 1
+    if true && count([tick(&mut n)]) != 1
+        return 2
+    if n != 1
+        return 3
+    42
