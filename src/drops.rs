@@ -4236,7 +4236,7 @@ fn owned_array_capacity(init: &Expr) -> Option<i64> {
         return None;
     }
     let [Expr::Int { value, .. }] = args.as_slice() else { return None };
-    (*value >= 0).then_some(*value)
+    (0..=i64::MAX / 8).contains(value).then_some(*value)
 }
 
 fn owned_array_release(storage: &str, capacity: i64, span: Span) -> Stmt {
@@ -5316,5 +5316,84 @@ mod nested_owned_drop_classification_tests {
         assert!(annotation_matches_release(&dict, "dict_free"));
         assert!(annotation_matches_release(&bytes, "bytes_free"));
         assert!(!annotation_matches_release(&int, "dict_free"));
+    }
+}
+
+#[cfg(test)]
+mod dense_array_drop_tests {
+    use super::*;
+
+    fn span(n: u32) -> Span {
+        Span { start: n, end: n + 1, line: 1, col: n }
+    }
+
+    fn binding(name: String, init: Expr, at: Span) -> Stmt {
+        Stmt::Let { name, ty: None, init, frozen: false, stack: false, span: at }
+    }
+
+    fn reserve(name: &str, capacity: i64, at: u32) -> Vec<Stmt> {
+        vec![
+            binding(crate::ir::owned_array_prefix_name(name), int_expr(0, span(at)), span(at)),
+            binding(name.into(), Expr::Call {
+                func: Box::new(Expr::Ident { name: crate::ir::ARRAY_STRING_RESERVE.into(), span: span(at + 1) }),
+                type_args: vec![], args: vec![int_expr(capacity, span(at + 2))], span: span(at + 1),
+            }, span(at + 1)),
+        ]
+    }
+
+    fn cleanup(stmt: &Stmt) -> Option<(&str, i64, &str)> {
+        let Stmt::Expr(Expr::Call { func, args, .. }) = stmt else { return None };
+        if !matches!(func.as_ref(), Expr::Ident { name, .. } if name == crate::ir::ARRAY_STRING_DROP_PREFIX) {
+            return None;
+        }
+        let [Expr::Ident { name: storage, .. }, Expr::Int { value, .. }, Expr::Ident { name: prefix, .. }] =
+            args.as_slice() else { panic!("invalid array cleanup operands") };
+        Some((storage, *value, prefix))
+    }
+
+    fn transform(stmts: Vec<Stmt>) -> Block {
+        let mut p = crate::parser::parse("fn main() -> Int\n    42\n").unwrap();
+        let Item::Fn(f) = &mut p.items[0] else { panic!("expected function") };
+        f.body.stmts = stmts;
+        f.body.tail = None;
+        let p = elaborate_drops(&p, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[]);
+        let Item::Fn(f) = &p.items[0] else { panic!("expected function") };
+        f.body.clone()
+    }
+
+    #[test]
+    fn scope_end_and_return_use_current_prefix_in_reverse_order() {
+        for explicit_return in [false, true] {
+            let mut stmts = reserve("$outer", 3, 10);
+            stmts.extend(reserve("$inner", 0, 20));
+            if explicit_return {
+                stmts.push(Stmt::Return { value: Some(int_expr(42, span(30))), span: span(30) });
+            }
+            let body = transform(stmts);
+            let found = body.stmts.iter().filter_map(cleanup).collect::<Vec<_>>();
+            assert_eq!(found, vec![("$inner", 0, "$array_prefix_$inner"), ("$outer", 3, "$array_prefix_$outer")]);
+            if explicit_return {
+                assert!(matches!(body.stmts.last(), Some(Stmt::Return { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn failing_try_snapshot_releases_guards_without_boolean_flags() {
+        let sp = span(30);
+        let moves = HashSet::new();
+        let rel = TryRel {
+            live: vec![("$inner".into(), "array_string_prefix", false, false, Some(0)),
+                       ("$outer".into(), "array_string_prefix", false, false, Some(3))],
+            span: sp, moves: &moves,
+        };
+        let mut expr = Expr::Try {
+            expr: Box::new(Expr::Ident { name: "result".into(), span: sp }),
+            on_err: vec![], span: sp,
+        };
+        fill_try(&mut expr, &rel);
+        let Expr::Try { on_err, .. } = expr else { panic!("expected try") };
+        assert_eq!(on_err.iter().filter_map(cleanup).collect::<Vec<_>>(),
+            vec![("$inner", 0, "$array_prefix_$inner"), ("$outer", 3, "$array_prefix_$outer")]);
     }
 }

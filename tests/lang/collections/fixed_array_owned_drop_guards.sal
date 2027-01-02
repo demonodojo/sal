@@ -1,0 +1,58 @@
+# exit: 42
+import "../../../selfhost/ir/drops.sal"
+import "../../../selfhost/ast/tast.sal"
+import "../../../selfhost/ast/tytext.sal"
+
+fn guard_binding(name: &String, capacity: Int) -> TStmt ! alloc
+    args = List.new[Expr]()
+    args.push(XInt(capacity))
+    TStmt(1, name.dup(), XCall("$array_string_reserve", args, "", 0), "Int", 1, XNone, 0, 0, 0)
+
+fn guard_cleanup(st: &TStmt, storage: &String, capacity: Int) -> Bool ! alloc
+    match &st.expr
+        XCall(name, args, _, _) =>
+            if name.eq("$array_string_drop_prefix") == 0 || args.len() != 3
+                return false
+            match args.get(0)
+                XIdent(n) =>
+                    if n.eq(storage) == 0
+                        return false
+                _ => return false
+            match args.get(1)
+                XInt(n) =>
+                    if n != capacity
+                        return false
+                _ => return false
+            match args.get(2)
+                XIdent(n) => n.eq(&array_owned_prefix_name(storage)) == 1
+                _ => false
+        _ => false
+
+fn main() -> Int ! alloc
+    params = List.new[TParam]()
+    c = dr_new(0, 0, nm_new(), &params, List.new[String](), List.new[Int](), nm_new())
+    out = List.new[TStmt]()
+    outer = guard_binding(&"$outer", 3)
+    inner = guard_binding(&"$inner", 0)
+    dr_xform_bind(&mut c, &mut outer, &mut out)
+    mark = c.live.len()
+    dr_xform_bind(&mut c, &mut inner, &mut out)
+    if mark != 1 || c.live.len() != 2
+        return 1
+    snapshot = dr_try_rel(&c, 0)
+    pending = List.new[String]()
+    cleanup = dr_try_rel_at(&c, &snapshot, &pending)
+    if cleanup.len() != 2
+        return 2
+    if !guard_cleanup(&cleanup.get(0), &"$inner", 0) || !guard_cleanup(&cleanup.get(1), &"$outer", 3)
+        return 3
+    releases = List.new[TStmt]()
+    dr_push_frees(&c, &mut releases, mark, c.live.len() - 1)
+    if releases.len() != 1 || !guard_cleanup(&releases.get(0), &"$inner", 0)
+        return 4
+    dr_truncate(&mut c, mark)
+    rest = List.new[TStmt]()
+    dr_push_frees(&c, &mut rest, 0, c.live.len() - 1)
+    if rest.len() != 1 || !guard_cleanup(&rest.get(0), &"$outer", 3)
+        return 5
+    42
