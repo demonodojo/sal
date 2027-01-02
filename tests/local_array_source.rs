@@ -422,3 +422,60 @@ fn shared_string_slot_requires_live_owner_and_cannot_escape_storage() {
     let escape = "fn f() -> &String ! panic\n    let xs: Array[String, 1] = [\"a\"]\n    let r = &xs[0]\n    r\n";
     assert!(checked_owned_take(escape).is_err());
 }
+
+#[test]
+fn exclusive_string_slot_writes_use_the_common_owned_cell_abi() {
+    let source = r#"fn fresh() -> String ! alloc
+    str_slice("replacement", 0, 3)
+fn main() -> Int ! alloc, panic
+    let xs: Array[String, 1] = [str_slice("original", 0, 3)]
+    let r: &mut String = &mut xs[0]
+    *r = fresh()
+    xs.len()
+"#;
+    let ir = checked_owned_take(source).unwrap();
+    let main = ir.split("fn main:").last().unwrap();
+    let slot = main.find("$array_string_at_mut").unwrap();
+    let rhs = main.find("func: \"fresh\"").unwrap();
+    let read = main.find("func: \"sal_cell_get\"").unwrap();
+    let release = main.find("func: \"sal_free\"").unwrap();
+    let store = main.find("func: \"sal_cell_set\"").unwrap();
+    let cleanup = main.find("$array_string_drop_prefix").unwrap();
+    assert!(slot < rhs && rhs < read && read < release && release < store && store < cleanup, "{ir}");
+    assert_eq!(main.matches("func: \"sal_free\"").count(), 1, "{ir}");
+    assert_eq!(main.matches("$array_string_drop_prefix").count(), 1, "{ir}");
+    assert!(!main.contains("sal_cell_new") && !main.contains("sal_cell_free"), "{ir}");
+}
+
+#[test]
+fn exclusive_string_slot_respects_nll_and_independent_places() {
+    let head = "fn read(s: &String) -> Int\n    s.len()\nfn f(i: Int) -> Int ! panic\n    let xs: Array[String, 2] = [\"a\", \"b\"]\n";
+    for body in [
+        "    let r = &mut xs[0]\n    *r = \"c\"\n    let q = &mut xs[0]\n    *q = \"d\"\n    0",
+        "    let r = &mut xs[0]\n    let q = &mut xs[1]\n    *r = \"c\"\n    *q = \"d\"\n    0",
+        "    let r = &mut xs[0]\n    let q = &xs[1]\n    *r = \"c\"\n    read(q)",
+        "    let r = &mut xs[0]\n    *r = \"c\"\n    xs[0] = \"d\"\n    0",
+        "    let r = &mut xs[0]\n    *r = \"c\"\n    let s = xs[0]\n    0",
+        "    let r = &xs[0]\n    n = read(r)\n    let q = &mut xs[0]\n    *q = \"c\"\n    n",
+    ] {
+        let src = format!("{head}{body}\n");
+        assert!(checked_owned_take(&src).is_ok(), "{src}");
+    }
+    for body in [
+        "    let r = &mut xs[0]\n    let q = &mut xs[0]\n    *r = \"c\"\n    *q = \"d\"\n    0",
+        "    let r = &mut xs[0]\n    let q = &xs[0]\n    *r = \"c\"\n    read(q)",
+        "    let r = &xs[0]\n    let q = &mut xs[0]\n    *q = \"c\"\n    read(r)",
+        "    let r = &mut xs[i]\n    let q = &mut xs[1]\n    *r = \"c\"\n    *q = \"d\"\n    0",
+        "    let r = &mut xs[0]\n    let s = xs[0]\n    *r = \"c\"\n    0",
+        "    let r = &mut xs[0]\n    xs[0] = \"d\"\n    *r = \"c\"\n    0",
+        "    let r = &mut xs[0]\n    let s = *r\n    0",
+        "    let r = &xs[0]\n    *r = \"c\"\n    0",
+    ] {
+        let src = format!("{head}{body}\n");
+        let err = checked_owned_take(&src).unwrap_err();
+        assert!(err.iter().any(|d| d.code == sal_compiler::diag::ErrorCode::EBorrow), "{src}: {err:?}");
+    }
+    let moved = format!("{head}    let s = xs[0]\n    let r = &mut xs[0]\n    0\n");
+    let err = checked_owned_take(&moved).unwrap_err();
+    assert!(err.iter().any(|d| d.code == sal_compiler::diag::ErrorCode::EMoved), "{err:?}");
+}
